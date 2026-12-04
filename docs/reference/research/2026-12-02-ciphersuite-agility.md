@@ -61,7 +61,7 @@ WebFetch summary of rfc-editor.org, so they are cited by section and paraphrased
 So the suite is not literally hard-coded, but it is resolved from *options* at every entry point rather than from the group:
 
 - `createGroup`: `packages/mls/src/group-create.ts:161`.
-- `restoreGroup`: `packages/mls/src/group-create.ts:233` calls `resolveMlsContext(params.options)`.
+- `restoreGroup`: `packages/mls/src/group-create.ts:233` calls `resolveMLSContext(params.options)`.
   - `restoreGroupState` (`packages/mls/src/group-state.ts:85-99`) passes only `crypto` and the ledger callbacks, so a persisted non-default-suite group is **restored with the default suite's primitives**.
   - ts-mls does not cross-check `context.cipherSuite.id` against `state.groupContext.cipherSuite` on restore. The only checks are KeyPackage-vs-group (`ts-mls src/clientState.ts:879`, `src/validationStructural.ts:109`) and the state migration (`src/clientStateMigration.ts:209`).
   - Suite 1 to suite 3 differs only in the AEAD. The expected result is AEAD failures at decrypt rather than a clean suite-mismatch error. This is untested.

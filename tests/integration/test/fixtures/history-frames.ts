@@ -2,7 +2,6 @@ import { createControllerIdentity, createRotate, type SignedEvent } from '@kokui
 import { encodeMultibase, now, stringifyToken } from '@kokuin/token'
 import {
   createGroup,
-  createKeyPackageBundle,
   createRecoveryRequest,
   exportGroupInfo,
   ledgerEntryDigest,
@@ -12,6 +11,7 @@ import {
   sealGroupInfo,
   signLedgerEntry,
 } from '@kumiai/mls'
+import { independentPeer } from '@kumiai/mls-rpc-testing'
 import {
   encodeCommitFrame,
   encodeHandshakeFrame,
@@ -33,16 +33,23 @@ import {
   seed,
 } from './history-probe.js'
 
+export type OnHorizonFramesParams = {
+  frames: Record<string, Uint8Array>
+  delta: number
+  attestationGrowth: number
+}
+
 export type FrameMeasurementsOptions = {
+  logSize?: number
   onlyHorizon?: boolean
-  onHorizonFrames?: (frames: Record<string, Uint8Array>, delta: number) => Promise<void>
+  onHorizonFrames?: (params: OnHorizonFramesParams) => Promise<void>
 }
 
 export async function frameMeasurements(options?: FrameMeasurementsOptions) {
   const alice = await peer(41)
   const bob = await peer(51)
   const target = await peer(71)
-  const log = await buildLog(options?.onlyHorizon ? 900 : 2000, target.id)
+  const log = await buildLog(options?.logSize ?? (options?.onlyHorizon ? 900 : 2000), target.id)
   const sums = [0]
   for (const event of log) sums.push((sums.at(-1) ?? 0) + jsonBytes(event).length)
   const groupID = 'history-probe'
@@ -121,7 +128,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     if (exactHorizon && distribution === 'tree') {
       const prior = prefix.at(-2)
       if (prior == null) throw new Error('Missing rotation prior')
-      const gap = (393216 - 2 * historyBytes(prefix)) / 2
+      const gap = (393216 - 3 * historyBytes(prefix)) / 3
       prefix[count - 1] = await createRotate({
         seed: seed,
         profile: 0,
@@ -139,12 +146,16 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       controllerLog: { chain: prefix, events: [] },
       commitPolicy: () => 'accept',
     })
-    const bundle = await createKeyPackageBundle({
-      now: Date.now,
+    const stock = await independentPeer({
       identity: bob,
       controller: await binding(bob, prefix),
+      lifetime: {
+        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+      },
     })
-    const tokens: Array<string> = []
+    const bundle = stock.bundle
+    const tokens: Array<string> = [...group.ledgerTokens]
     let proof: Array<SignedEvent> = []
     if (distribution === 'proof') {
       const rotations = log.slice(0, count)
@@ -163,7 +174,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       if (exactHorizon) {
         const priorRotate = rotations.at(-2)
         if (priorRotate == null) throw new Error('Missing proof rotation prior')
-        const sealSize = 393216 - 2 * historyBytes(prefix) - historyBytes(proof) - 7
+        const sealSize = 393216 - 3 * historyBytes(prefix) - historyBytes(proof.slice(1)) - 7
         let matched = false
         for (let offset = -2; offset <= 2; offset++) {
           const rotation = await createRotate({
@@ -185,7 +196,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
               subject: target.id,
             }),
           ]
-          if (2 * historyBytes(prefix) + historyBytes(proof) === 393216) {
+          if (3 * historyBytes(prefix) + historyBytes(proof.slice(1)) === 393216) {
             matched = true
             break
           }
@@ -204,7 +215,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
               removed: [],
               op: 'revoke',
               subject: target.id,
-              proof: { chain: proof, events: [] },
+              proof: { chain: proof.slice(1), events: [] },
               revoked: [{ did: target.id }],
             },
           },
@@ -249,7 +260,8 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     new DataView(plaintext.buffer).setUint32(4 + tokenBytes.length, groupInfo.length)
     plaintext.set(groupInfo, 8 + tokenBytes.length)
     plaintext.set(ledger, 8 + tokenBytes.length + groupInfo.length)
-    const hpke = group.context.cipherSuite.hpke
+    await stock.welcome(welcome)
+    const hpke = stock.context.cipherSuite.hpke
     const ephemeral = await hpke.generateKeyPair()
     const info = new TextEncoder().encode('kumiai/mls/recovery/v1')
     const field = (text: string) => {
@@ -294,6 +306,47 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       kind: 2,
       payload: encodeRecoveryReply({ requestID, groupInfo: finalSeal }),
     })
+    const finalPlaintext = await hpke.open(
+      await hpke.importPrivateKey(request.ephemeralPrivateKey),
+      finalSeal.slice(1, 33),
+      finalSeal.slice(33),
+      info,
+      aad,
+    )
+    const finalTokenLength = new DataView(
+      finalPlaintext.buffer,
+      finalPlaintext.byteOffset,
+    ).getUint32(0)
+    const finalToken = new TextDecoder().decode(finalPlaintext.slice(4, 4 + finalTokenLength))
+    const finalPayload: { ledgerDigest: string; groupInfoDigest: string } = JSON.parse(
+      Buffer.from(finalToken.split('.')[1] ?? '', 'base64url').toString(),
+    )
+    const finalGroupInfoOffset = 8 + finalTokenLength
+    const finalGroupInfoLength = new DataView(
+      finalPlaintext.buffer,
+      finalPlaintext.byteOffset,
+    ).getUint32(4 + finalTokenLength)
+    if (
+      !Buffer.from(
+        finalPlaintext.slice(finalGroupInfoOffset, finalGroupInfoOffset + finalGroupInfoLength),
+      ).equals(Buffer.from(groupInfo))
+    )
+      throw new Error('Recovery GroupInfo changed between exports')
+    if (finalPlaintext.length - finalGroupInfoOffset - finalGroupInfoLength !== ledger.length + 1)
+      throw new Error('Unexpected recovery ledger framing overhead')
+
+    const provisionalPayload: Record<string, unknown> = JSON.parse(
+      Buffer.from(attestation.split('.')[1] ?? '', 'base64url').toString(),
+    )
+    const expectedPayload = jsonBytes({
+      ...provisionalPayload,
+      ledgerDigest: finalPayload.ledgerDigest,
+    })
+    const attestationGrowth =
+      Buffer.from(expectedPayload).toString('base64url').length -
+      (attestation.split('.')[1]?.length ?? 0)
+    if (finalTokenLength !== tokenBytes.length + attestationGrowth)
+      throw new Error('Unexpected recovery attestation overhead')
     const delta = reply.length - provisional.length
     const invite = jsonBytes({
       groupID,
@@ -337,7 +390,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       'verdict (estimated shape)': verdict,
     }
     if (exactHorizon && consumer) {
-      await options?.onHorizonFrames?.(frames, delta)
+      await options?.onHorizonFrames?.({ frames, delta, attestationGrowth })
       printTable([
         {
           distribution,
@@ -346,10 +399,14 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
           provisionalReplyBytes: provisional.length,
           finalReplyBytes: reply.length,
           byteDelta: delta,
+          attestationGrowth,
+          ledgerFramingGrowth: 1,
+          ledgerDigestChars: finalPayload.ledgerDigest.length,
+          groupInfoDigestChars: finalPayload.groupInfoDigest.length,
         },
       ])
     }
-    const history = 2 * historyBytes(prefix) + historyBytes(proof)
+    const history = 3 * historyBytes(prefix) + historyBytes(proof.slice(1))
     const measured = {
       history,
       frames: Object.fromEntries(
@@ -358,8 +415,8 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
           { rawBytes: bytes.length, base64Chars: Buffer.from(bytes).toString('base64').length },
         ]),
       ),
-      proofBytes: historyBytes(proof),
-      proofTokenBytes: distribution === 'proof' ? (tokens[0]?.length ?? 0) : 0,
+      proofBytes: historyBytes(proof.slice(1)),
+      proofTokenBytes: distribution === 'proof' ? (tokens[1]?.length ?? 0) : 0,
       consumer,
       count,
       distribution,
@@ -373,9 +430,10 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     for (const consumer of options?.onlyHorizon ? [true] : [false, true]) {
       let near = 1
       while (
+        near + 1 <= log.length &&
         (distribution === 'tree'
-          ? 2 * (sums[near + 1] ?? 0)
-          : 2 * jsonBytes(inception).length + (sums[near + 1] ?? 0) + 337) <= 393216
+          ? 3 * (sums[near + 1] ?? 0)
+          : 3 * jsonBytes(inception).length + (sums[near + 1] ?? 0) + 337) <= 393216
       )
         near++
       const horizon = await measure({ count: near, distribution, consumer, exactHorizon: true })
@@ -414,6 +472,22 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
             ceiling: 'no history-dependent ceiling in this fixture shape',
             rawBytes: horizon.frames[frame]?.rawBytes,
             base64Chars: horizon.frames[frame]?.base64Chars,
+          })
+          continue
+        }
+        const horizonSize = horizon.frames[frame]
+        if (
+          horizonSize != null &&
+          horizonSize.rawBytes <= 786432 &&
+          horizonSize.base64Chars <= 1048576
+        ) {
+          ceilings.push({
+            distribution,
+            consumerBytes: consumer ? 65536 : 0,
+            frame,
+            ceiling: 'unreachable within the valid history range',
+            historyBytes: horizon.history,
+            ...horizonSize,
           })
           continue
         }

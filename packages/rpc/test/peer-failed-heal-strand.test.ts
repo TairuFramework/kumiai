@@ -1,3 +1,4 @@
+import { drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { RecoveryRequiredError } from '../src/commit.js'
@@ -5,10 +6,8 @@ import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent } from '../src/peer.js'
 import { commitTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { encodeMemoryCommit, memoryEntryID } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
-import { drainUntil } from './fixtures/recovery-clock.js'
 
 type WaitForHealParams = {
   bob: TestPeer
@@ -20,8 +19,8 @@ type WaitForHealParams = {
 async function waitForHeal(params: WaitForHealParams): Promise<void> {
   const { bob, hub, events, withResponder } = params
   if (!withResponder) {
-    await drainUntil(
-      () =>
+    await drainUntil({
+      done: () =>
         hub.published.some((message) => {
           if (message.senderDID !== 'bob') return false
           try {
@@ -30,14 +29,14 @@ async function waitForHeal(params: WaitForHealParams): Promise<void> {
             return false
           }
         }),
-      'Bob recovery request publication',
-    )
+      description: 'Bob recovery request publication',
+    })
     await vi.advanceTimersByTimeAsync(recovery.timeoutMs)
   }
-  await drainUntil(
-    () => events.some((event) => event.phase === (withResponder ? 'succeeded' : 'failed')),
-    `recovery ${withResponder ? 'success' : 'failure'} event`,
-  )
+  await drainUntil({
+    done: () => events.some((event) => event.phase === (withResponder ? 'succeeded' : 'failed')),
+    description: `recovery ${withResponder ? 'success' : 'failure'} event`,
+  })
   await bob.peer.resync()
 }
 

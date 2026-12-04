@@ -1,16 +1,19 @@
-import { commitLedgerEntries, encodeClientState, signLedgerEntry } from '@kumiai/mls'
+import { commitLedgerEntries, serializeGroupState, signLedgerEntry } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory, type RealGroup } from '@kumiai/mls-rpc-testing'
 import { type AppFrameRef, AppFrameStorageError } from '@kumiai/rpc'
 import { describe, expect, test } from 'vitest'
 
 import { type HandleAccess, simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
-import { createRealGroup, type RealGroup } from './fixtures/real-group.js'
 import {
   createTransactionalAccess,
   createTransactionalStore,
   RevisionConflictError,
 } from './fixtures/transactional-access.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 const utf8 = new TextEncoder()
 const aad = utf8.encode('topic')
@@ -127,9 +130,9 @@ describe('transactional access: atomic durable open', () => {
     const opened = store.snapshot()
     expect(Number(host.live().epoch)).toBe(host.access.epoch())
 
-    await expect(store.save(stale.revision, stale.state, stale.ledger)).rejects.toBeInstanceOf(
-      RevisionConflictError,
-    )
+    await expect(
+      store.save({ expected: stale.revision, state: stale.state, ledger: stale.ledger }),
+    ).rejects.toBeInstanceOf(RevisionConflictError)
     expect(store.snapshot()).toBe(opened)
   })
 
@@ -144,7 +147,7 @@ describe('transactional access: atomic durable open', () => {
       holding = false
       await hold.promise
     }
-    const earlier = store.save(row.revision, row.state, row.ledger)
+    const earlier = store.save({ expected: row.revision, state: row.state, ledger: row.ledger })
     const opening = crypto.unwrap({ bytes: sealed, expectedAAD: aad, frame: frameRef('f1') })
     hold.resolve()
     await earlier
@@ -220,7 +223,7 @@ describe('transactional access: atomic durable open', () => {
   test('the stored state is the state the live handle publishes', async () => {
     const { store, host, crypto, seal } = await setup('tx-stored-state')
     await crypto.unwrap({ bytes: await seal('hello'), expectedAAD: aad, frame: frameRef('f1') })
-    expect(store.snapshot().state).toEqual(encodeClientState(host.live().state))
+    expect(store.snapshot().state).toEqual(serializeGroupState(host.live()).mlsState)
   })
 })
 
@@ -299,7 +302,7 @@ test('an open cannot publish over a newer mutation that committed after its writ
   await Promise.all([opening, holding, mutating])
 
   expect(store.snapshot().revision).toBe(2)
-  expect(encodeClientState(host.live().state)).toEqual(store.snapshot().state)
+  expect(serializeGroupState(host.live()).mlsState).toEqual(store.snapshot().state)
 })
 
 test('a bootstrap whose host callback throws after the write still publishes the stored ledger', async () => {

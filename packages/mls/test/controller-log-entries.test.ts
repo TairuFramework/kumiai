@@ -17,13 +17,19 @@ import { type OwnIdentity, stringifyToken } from '@kokuin/token'
 import { defaultProposalTypes, encode, joinGroup, mlsMessageEncoder, nodeTypes } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import type { JudgingContext } from '../src/authentication.js'
 import { asControllerLog, foldControllerLog } from '../src/controller-log.js'
 import type { ControllerBinding } from '../src/credential.js'
+import type { JudgingContext } from '../src/engine/authentication.js'
+import {
+  type NativeContext as EngineContext,
+  type NativeState as EngineState,
+  nativeContext,
+  nativeState,
+} from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import { commitWithEntries } from '../src/group-commit.js'
-import { deviceDenyHolderFor, resolveMlsContext, withJudging } from '../src/group-context.js'
+import { deviceDenyHolderFor, resolveMLSContext, withJudging } from '../src/group-context.js'
 import { createGroup } from '../src/group-create.js'
-import { deriveGroup, GroupHandle } from '../src/group-handle.js'
 import { computeHead, extendHead, genesisHead, readLedgerHead } from '../src/head.js'
 import * as api from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
@@ -34,6 +40,14 @@ import { DEVICE_ENTRY_TYPE, recordedLogOf } from '../src/registry.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { denyEffects } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import {
+  bundleBytes,
+  constructFromEngine,
+  reconstructGroup as deriveGroup,
+  engineContext,
+  engineState,
+  publicPackageBytes,
+} from './fixtures/engine.js'
 import {
   agent,
   belowGateWelcome,
@@ -49,8 +63,8 @@ test.each(['first', 'second'] as const)(
   'judging scopes stay isolated when %s finishes first',
   async (finishesFirst) => {
     const f = await fixture()
-    const context = f.group.context
-    const holder = deviceDenyHolderFor(context)
+    const context = engineContext(f.group)
+    const holder = deviceDenyHolderFor(context as EngineContext)
     if (holder == null) throw new Error('Missing holder')
     const previous = { judging: holder.judging, provider: holder.provider }
     const denied = {
@@ -63,18 +77,22 @@ test.each(['first', 'second'] as const)(
     ]
     const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
     const scopes = judgements.map((judging, index) =>
-      withJudging(context, judging, async (scoped) => {
-        await gates[index]?.promise
-        const leaf = leafAt(f.group.state.ratchetTree, 0)
-        if (leaf == null) throw new Error('Missing leaf')
-        return {
-          judging: deviceDenyHolderFor(scoped)?.judging?.(),
-          denied: deviceDenyHolderFor(scoped)?.provider(),
-          valid: await acceptsCredential(scoped.authService, {
-            credential: leaf.credential,
-            signaturePublicKey: leaf.signaturePublicKey,
-          }),
-        }
+      withJudging({
+        context: context as EngineContext,
+        judging,
+        fn: async (scoped) => {
+          await gates[index]?.promise
+          const leaf = leafAt(engineState(f.group).ratchetTree, 0)
+          if (leaf == null) throw new Error('Missing leaf')
+          return {
+            judging: deviceDenyHolderFor(nativeContext(nativeContext(scoped)))?.judging?.(),
+            denied: deviceDenyHolderFor(nativeContext(nativeContext(scoped)))?.provider(),
+            valid: await acceptsCredential(nativeContext(nativeContext(scoped)).authService, {
+              credential: leaf.credential,
+              signaturePublicKey: leaf.signaturePublicKey,
+            }),
+          }
+        },
       }),
     )
     const during = { judging: holder.judging, provider: holder.provider }
@@ -97,13 +115,17 @@ test.each(['first', 'second'] as const)(
 
 test('a throwing judging scope leaves the original context unchanged', async () => {
   const f = await fixture()
-  const holder = deviceDenyHolderFor(f.group.context)
+  const holder = deviceDenyHolderFor(engineContext(f.group) as EngineContext)
   if (holder == null) throw new Error('Missing holder')
   const previous = { judging: holder.judging, provider: holder.provider }
   const failure = new Error('Judging failed')
   await expect(
-    withJudging(f.group.context, { stage: 'structural', mode: 'admit' }, async () => {
-      throw failure
+    withJudging({
+      context: engineContext(f.group) as EngineContext,
+      judging: { stage: 'structural', mode: 'admit' },
+      fn: async () => {
+        throw failure
+      },
     }),
   ).rejects.toBe(failure)
   expect({ judging: holder.judging, provider: holder.provider }).toEqual(previous)
@@ -250,14 +272,14 @@ test('createGroup with a creator log that already denies an edge device seeds th
   const result = await api.commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const { group: joined } = await api.processWelcome({
     identity: peer,
     invite,
     welcome: result.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: peer.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: peer.id }),
   })
   const deniedBundle = await rawBundle(
     joined,
@@ -269,7 +291,7 @@ test('createGroup with a creator log that already denies an edge device seeds th
     api.commitInvite({
       now: Date.now,
       group: joined,
-      keyPackage: deniedBundle.publicPackage,
+      keyPackage: publicPackageBytes(deniedBundle.publicPackage),
       invite: next.invite,
     }),
   ).rejects.toMatchObject({ reason: 'denied-id' })
@@ -291,13 +313,13 @@ test('lifecycle createGroup without controllerLog is refused', async () => {
 test('renewLeaf with a new grant past the recorded lease succeeds when the bundled renewal covers it', async () => {
   const f = await fixture()
   const binding = await grant(f, f.identity, 1500)
-  const leaf = leafAt(f.group.state.ratchetTree, 0)
+  const leaf = leafAt(engineState(f.group).ratchetTree, 0)
   if (leaf == null) throw new Error('Missing leaf')
   const credential = {
     ...leaf.credential,
     identity: new TextEncoder().encode(JSON.stringify({ id: f.identity.id, controller: binding })),
   }
-  await expect(validateEntry(f.group, { ...leaf, credential })).rejects.toThrow()
+  await expect(validateEntry(f.group, ownedLeaf({ ...leaf, credential }))).rejects.toThrow()
   const result = await api.renewLeaf({
     now: Date.now,
     group: f.group,
@@ -330,7 +352,7 @@ test('commitWithEntries validates an Add against the candidate registry', async 
   const result = await api.commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   expect(result.newGroup.findMemberLeafIndex(bob.id)).toBeDefined()
@@ -353,7 +375,7 @@ test("member processes an invite commit whose log entry carries the issuing memb
   const result = await api.commitInvite({
     now: Date.now,
     group: author,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   f.publish(result.newGroup.ledgerTokens)
@@ -386,11 +408,16 @@ test('author refuses to build a commit its receivers would reject', async () => 
     identity: f.identity,
     recipientDID: bob.id,
   })
-  const previous = f.group.state
+  const previous = engineState(f.group)
   await expect(
-    api.commitInvite({ now: Date.now, group: f.group, keyPackage: bundle.publicPackage, invite }),
+    api.commitInvite({
+      now: Date.now,
+      group: f.group,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toThrow()
-  expect(f.group.state).toBe(previous)
+  expect(engineState(f.group)).toBe(previous)
 })
 
 test('publishControllerLog settles without a revoke', async () => {
@@ -442,7 +469,7 @@ test('log entry from a device bound to another controller is refused', async () 
     ),
   }
   const bundle = await rawBundle(f.group, outsider, binding)
-  f.group.state.ratchetTree.push(undefined, {
+  engineState(f.group).ratchetTree.push(undefined, {
     nodeType: nodeTypes.leaf,
     leaf: bundle.publicPackage.leafNode,
   })
@@ -463,7 +490,7 @@ test('two log entries in one commit are refused', async () => {
   const f = await fixture()
   const token = await logToken(f, { chain: [], events: [] })
   await expect(
-    commitWithEntries({ group: f.group, extraProposals: [], enacted: [token, token] }),
+    commitWithEntries({ group: f.group, proposals: [], enacted: [token, token] }),
   ).rejects.toMatchObject({ reason: 'effects-mismatch' })
 })
 
@@ -495,7 +522,7 @@ test('log entry beside a proof is refused', async () => {
   await expect(
     commitWithEntries({
       group: f.group,
-      extraProposals: [],
+      proposals: [],
       enacted: [await logToken(f, { chain: [], events: [] }), proof],
     }),
   ).rejects.toMatchObject({ reason: 'effects-mismatch' })
@@ -527,7 +554,9 @@ test('renewLeaf with controllerLog carries the renewal the new grant needs', asy
   f.publish(result.newGroup.ledgerTokens)
   await joined.processMessage({ message: result.commitMessage })
   expect(joined.registry).toEqual(result.newGroup.registry)
-  expect(joined.state.groupContext.treeHash).toEqual(result.newGroup.state.groupContext.treeHash)
+  expect(engineState(joined).groupContext.treeHash).toEqual(
+    engineState(result.newGroup).groupContext.treeHash,
+  )
 })
 
 test.each(['deny', 'remove', 'generation'] as const)(
@@ -609,7 +638,7 @@ test('live lifecycle gate refuses a seed after ledger position zero', async () =
   await expect(
     commitWithEntries({
       group: f.group,
-      extraProposals: [],
+      proposals: [],
       enacted: [await logToken(f, f.log, 'seed')],
     }),
   ).rejects.toMatchObject({ reason: 'detached' })
@@ -658,13 +687,13 @@ test('an unchanged evidenced child retains its binding against the candidate reg
   await result.result.newGroup.processMessage({ message: encode(mlsMessageEncoder, update.commit) })
   await withBystander.joined.processMessage({ message: encode(mlsMessageEncoder, update.commit) })
   expect(withBystander.joined.epoch).toBe(update.newState.groupContext.epoch)
-  expect(withBystander.joined.state.groupContext.treeHash).toEqual(
+  expect(engineState(withBystander.joined).groupContext.treeHash).toEqual(
     update.newState.groupContext.treeHash,
   )
   const childIndex = withBystander.joined.findMemberLeafIndex(child.id)
   expect(childIndex).toBe(withChild.author.findMemberLeafIndex(child.id))
   if (childIndex == null) throw new Error('Missing retained child')
-  expect(leafAt(withBystander.joined.state.ratchetTree, childIndex)?.credential).toEqual(
+  expect(leafAt(engineState(withBystander.joined).ratchetTree, childIndex)?.credential).toEqual(
     leafAt(update.newState.ratchetTree, childIndex)?.credential,
   )
   expect(withBystander.joined.bindingOfDID(child.id)?.capability).toBe(childBinding.capability)
@@ -688,26 +717,26 @@ test.each(['author', 'receiver'] as const)(
       ],
     })
     if (added.welcome == null) throw new Error('Missing Welcome')
-    const context = await resolveMlsContext()
+    const context = nativeContext(nativeContext(await resolveMLSContext()))
     const welcome = added.welcome.welcome
-    const state = await withJudging(
-      context,
-      { registry: f.group.registry, stage: 'full', mode: 'admit' },
-      (judgedContext) =>
+    const state = await withJudging({
+      context: nativeContext(context),
+      judging: { registry: f.group.registry, stage: 'full', mode: 'admit' },
+      fn: (judgedContext) =>
         joinGroup({
-          context: judgedContext,
+          context: nativeContext(nativeContext(judgedContext)),
           welcome,
           keyPackage: bundle.publicPackage,
           privateKeys: bundle.privatePackage,
         }),
-    )
-    const member = await GroupHandle.create({
+    })
+    const member = await constructFromEngine({
       state,
       context,
       credential: { id: f.member.identity.id, groupID: f.group.groupID },
       ledger: [...f.group.ledger],
     })
-    const firstAuthor = await deriveGroup(f.group, added.newState)
+    const firstAuthor = await deriveGroup({ group: f.group, state: added.newState as EngineState })
     const peer = agent(63)
     const peerBundle = await rawBundle(
       firstAuthor,
@@ -722,47 +751,52 @@ test.each(['author', 'receiver'] as const)(
     })
     if (peerCommit.welcome == null) throw new Error('Missing peer Welcome')
     const peerWelcome = peerCommit.welcome.welcome
-    const peerContext = await resolveMlsContext()
-    const peerState = await withJudging(
-      peerContext,
-      { registry: firstAuthor.registry, stage: 'full', mode: 'admit' },
-      (judgedContext) =>
+    const peerContext = nativeContext(nativeContext(await resolveMLSContext()))
+    const peerState = await withJudging({
+      context: nativeContext(peerContext),
+      judging: { registry: firstAuthor.registry, stage: 'full', mode: 'admit' },
+      fn: (judgedContext) =>
         joinGroup({
-          context: judgedContext,
+          context: nativeContext(nativeContext(judgedContext)),
           welcome: peerWelcome,
           keyPackage: peerBundle.publicPackage,
           privateKeys: peerBundle.privatePackage,
         }),
-    )
-    const receiver = await GroupHandle.create({
+    })
+    const receiver = await constructFromEngine({
       state: peerState,
-      context: peerContext,
+      context: nativeContext(peerContext),
       credential: { id: peer.id, groupID: f.group.groupID },
       ledger: [...f.group.ledger],
     })
     await member.processMessage({ message: encode(mlsMessageEncoder, peerCommit.commit) })
-    const author = await deriveGroup(firstAuthor, peerCommit.newState)
+    const author = await deriveGroup({
+      group: firstAuthor,
+      state: peerCommit.newState as EngineState,
+    })
     for (const group of [member, author, receiver])
       (group.registry.controllers as Map<string, unknown>).clear()
     const result = await commitWithEntries({
       group: member,
-      extraProposals: [],
+      proposals: [],
       enacted: [],
       requireAdmin: false,
     })
     if (side === 'receiver') {
-      await receiver.processMessage({ message: encode(mlsMessageEncoder, result.commit) })
-      expect(receiver.epoch).toBe(result.newState.groupContext.epoch)
-      expect(receiver.state.groupContext.treeHash).toEqual(result.newState.groupContext.treeHash)
+      await receiver.processMessage({ message: result.commit })
+      expect(receiver.epoch).toBe(nativeState(nativeState(result.state)).groupContext.epoch)
+      expect(engineState(receiver).groupContext.treeHash).toEqual(
+        nativeState(nativeState(result.state)).groupContext.treeHash,
+      )
       const index = receiver.findMemberLeafIndex(f.member.identity.id)
-      expect(index).toBe(member.state.privatePath.leafIndex)
+      expect(index).toBe(member.ownLeafIndex)
       if (index == null) throw new Error('Missing retained member')
-      expect(leafAt(receiver.state.ratchetTree, index)?.credential).toEqual(
-        leafAt(result.newState.ratchetTree, index)?.credential,
+      expect(leafAt(engineState(receiver).ratchetTree, index)?.credential).toEqual(
+        leafAt(nativeState(nativeState(result.state)).ratchetTree, index)?.credential,
       )
       expect(receiver.bindingOfDID(f.member.identity.id)?.member).toEqual(binding.member)
     }
-    expect(result.newState.groupContext.epoch).toBe(member.epoch + 1n)
+    expect(nativeState(nativeState(result.state)).groupContext.epoch).toBe(member.epoch + 1n)
   },
 )
 
@@ -802,7 +836,7 @@ test.each(['completed', 'failed'] as const)(
         api.commitInvite({
           now: Date.now,
           group: receiving.author,
-          keyPackage: bundle.publicPackage,
+          keyPackage: publicPackageBytes(bundle.publicPackage),
           invite,
         }),
       ).rejects.toBe(failure)
@@ -810,7 +844,7 @@ test.each(['completed', 'failed'] as const)(
       const completed = await api.commitInvite({
         now: Date.now,
         group: receiving.author,
-        keyPackage: bundle.publicPackage,
+        keyPackage: publicPackageBytes(bundle.publicPackage),
         invite,
       })
       expect(completed.invite).toBe(invite)
@@ -821,7 +855,7 @@ test.each(['completed', 'failed'] as const)(
     const result = await api.commitInvite({
       now: Date.now,
       group: receiving.author,
-      keyPackage: bundle.publicPackage,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
       invite,
     })
     expect(result.newGroup.ledger.at(-1)?.verified.entry.value).toEqual({ op: 'clock', time: 150 })
@@ -858,7 +892,7 @@ test.each(['completed', 'failed'] as const)(
       api.commitInvite({
         now: Date.now,
         group: renewed.newGroup,
-        keyPackage: bundle.publicPackage,
+        keyPackage: publicPackageBytes(bundle.publicPackage),
         invite,
       }),
     ).rejects.toBe(failure)
@@ -866,7 +900,7 @@ test.each(['completed', 'failed'] as const)(
     const withoutClock = await api.commitInvite({
       now: Date.now,
       group: renewed.newGroup,
-      keyPackage: bundle.publicPackage,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
       invite,
     })
     expect(withoutClock.invite).toBe(invite)

@@ -4,17 +4,17 @@ import { stringifyToken } from '@kokuin/token'
 import { defaultCredentialTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import {
-  type DIDAuthenticationDependencies,
-  type JudgingContext,
-  verifyLeafCredential,
-} from '../src/authentication.js'
 import { mintLeafCapability, mintTrustedGrant, readCapability } from '../src/capability.js'
 import { asControllerLog } from '../src/controller-log.js'
 import type { ControllerBinding } from '../src/credential.js'
 import { createRegistryControllerResolver } from '../src/embedded-resolver.js'
+import {
+  type DIDAuthenticationDependencies,
+  type JudgingContext,
+  verifyLeafCredential,
+} from '../src/engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { LeafBindingError } from '../src/errors.js'
-import { makeMLSCredential } from '../src/group-credential.js'
 import {
   CommitRejectedError,
   commitInvite,
@@ -27,6 +27,7 @@ import {
 import { registryForLog, registrySeed } from '../src/registry.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { publicPackageBytes } from './fixtures/engine.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 import { controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import {
@@ -81,7 +82,7 @@ test.each(['build', 'receipt', 'Welcome'] as const)(
         commitInvite({
           now: Date.now,
           group: f.group,
-          keyPackage: bundle.publicPackage,
+          keyPackage: publicPackageBytes(bundle.publicPackage),
           invite,
         }).then(() => undefined),
       ).rejects.toMatchObject({
@@ -174,10 +175,13 @@ test.each(['aud', 'cnf'] as const)('holderGrantMustNameLeafKey: %s', async (clai
     }),
   )
   await expect(
-    verifyLeafCredential(
-      makeMLSCredential({ identity: f.device, controller: { ...f.evidenced, holderGrant } }),
-      f.device.publicKey,
-    ),
+    verifyLeafCredential({
+      credential: makeMLSCredential({
+        identity: f.device,
+        controller: { ...f.evidenced, holderGrant },
+      }),
+      signaturePublicKey: f.device.publicKey,
+    }),
   ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
 })
 
@@ -202,7 +206,12 @@ test('deniedHolderGrantRefused', async () => {
   const bundle = await rawBundle(group, f.device, f.evidenced)
   const { invite } = await createInvite({ group, identity: f.identity, recipientDID: f.device.id })
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toMatchObject({
     reason: 'denied-id',
   })
@@ -212,7 +221,9 @@ test('directCLeafUnchanged', async () => {
   const f = await fixture()
   const binding = await timedBinding({ identity: f.device, iat: 100, exp: 200 })
   const credential = makeMLSCredential({ identity: f.device, controller: binding })
-  await expect(verifyLeafCredential(credential, f.device.publicKey)).resolves.toBeUndefined()
+  await expect(
+    verifyLeafCredential({ credential, signaturePublicKey: f.device.publicKey }),
+  ).resolves.toBeUndefined()
   expect(credential.credentialType).toBe(defaultCredentialTypes.basic)
 })
 
@@ -242,10 +253,13 @@ test.each(['signature', 'issuer', 'subject', 'chain', 'permission', 'lifetime'] 
       holderGrant = `${holderGrant.slice(0, holderGrant.lastIndexOf('.') + 1)}${forged.signature}`
     }
     await expect(
-      verifyLeafCredential(
-        makeMLSCredential({ identity: f.device, controller: { ...f.evidenced, holderGrant } }),
-        f.device.publicKey,
-      ),
+      verifyLeafCredential({
+        credential: makeMLSCredential({
+          identity: f.device,
+          controller: { ...f.evidenced, holderGrant },
+        }),
+        signaturePublicKey: f.device.publicKey,
+      }),
     ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
   },
 )
@@ -292,7 +306,7 @@ test('external replacement refuses missing evidence', async () => {
   const { newGroup: author } = await commitInvite({
     now: Date.now,
     group: f.group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const replacement = await timedBinding({
@@ -345,7 +359,7 @@ test.each(
       commitInvite({
         now: Date.now,
         group: f.group,
-        keyPackage: bundle.publicPackage,
+        keyPackage: publicPackageBytes(bundle.publicPackage),
         invite,
       }).then(() => undefined),
     ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
@@ -464,7 +478,7 @@ test('expired holder grant refused on external replacement', async () => {
   const { newGroup: author } = await commitInvite({
     now: Date.now,
     group: f.group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const grant = await timedBinding({ identity: f.identity, iat: 10, exp: 50 })
@@ -527,11 +541,14 @@ async function memberHolderFixture() {
     trustedGrantLifetime: () => 2_592_000,
   }
   const verify = (overrides = {}, dependencies = deps) =>
-    verifyLeafCredential(
-      makeMLSCredential({ identity: agent(41), controller: { ...binding, ...overrides } }),
-      f.device.publicKey,
-      dependencies,
-    )
+    verifyLeafCredential({
+      credential: makeMLSCredential({
+        identity: agent(41),
+        controller: { ...binding, ...overrides },
+      }),
+      signaturePublicKey: f.device.publicKey,
+      deps: dependencies,
+    })
   return { ...epoch, member, f, parent, holderGrant, leafPayload, binding, registry, deps, verify }
 }
 

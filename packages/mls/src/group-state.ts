@@ -1,14 +1,15 @@
 import type { CryptoProvider } from '@kokuin/crypto'
-import { equalBytes } from '@sozai/bytes'
 
-import { type ClientState, decodeClientState, encodeClientState } from './codec.js'
 import type { MemberCredential } from './credential.js'
-import { mergeReservations, ownHandshakeGeneration } from './engine/reservation.js'
+import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
+import { handleInternals } from './engine/handle-internals.js'
+import { mergeReceiveEngineState } from './engine/persistence.js'
+import type { EngineCheckpoint } from './engine/state.js'
+import { stateCiphersuiteName, stateSummary } from './engine/state-access.js'
 import { GroupStateMismatchError } from './errors.js'
-import { restoreGroup } from './group-create.js'
-import type { GroupHandle } from './group-handle.js'
+import { resolveMLSContext } from './group-context.js'
+import { createGroupHandle, type GroupHandle } from './group-handle.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
-import { mergeReceiveSecretTree } from './secret-tree.js'
 
 export type SerializedGroupState = {
   mlsState: Uint8Array
@@ -25,21 +26,11 @@ export type GroupStateSummary = {
 
 export function readGroupStateSummary(serialized: SerializedGroupState): GroupStateSummary {
   const state = decodeState(serialized.mlsState)
-  if (
-    !Number.isSafeInteger(serialized.epoch) ||
-    BigInt(serialized.epoch) !== state.groupContext.epoch
-  ) {
-    throw new GroupStateMismatchError('serializedEpoch')
-  }
-  return {
-    groupID: state.groupContext.groupId.slice(),
-    epoch: state.groupContext.epoch,
-    treeHash: state.groupContext.treeHash.slice(),
-  }
+  checkSerializedEpoch(serialized, state)
+  return stateSummary(state.state)
 }
 
 export type DeserializedGroupState = {
-  state: ClientState
   credential: MemberCredential
   ledgerEntries: Array<string>
 }
@@ -58,7 +49,7 @@ export type RestoreGroupStateParams = {
 
 export function serializeGroupState(group: GroupHandle): SerializedGroupState {
   return {
-    mlsState: encodeClientState(group.state),
+    mlsState: encodeEnvelope(handleInternals(group).checkpoint()),
     credential: JSON.stringify(group.credential),
     epoch: Number(group.epoch),
     ledgerEntries: JSON.stringify(group.ledgerTokens),
@@ -70,63 +61,53 @@ export function mergeReceiveState(
   volatile: Uint8Array,
 ): SerializedGroupState {
   const state = decodeState(durable.mlsState)
+  checkSerializedEpoch(durable, state)
   const source = decodeState(volatile)
-  if (!equalBytes(state.groupContext.groupId, source.groupContext.groupId)) {
-    throw new GroupStateMismatchError('groupID')
-  }
-  if (state.groupContext.epoch !== source.groupContext.epoch) {
-    throw new GroupStateMismatchError('epoch')
-  }
-  if (!equalBytes(state.groupContext.treeHash, source.groupContext.treeHash)) {
-    throw new GroupStateMismatchError('treeHash')
-  }
-  if (state.privatePath.leafIndex !== source.privatePath.leafIndex) {
-    throw new GroupStateMismatchError('leafIndex')
-  }
-  const secretTree = mergeReceiveSecretTree({ target: state.secretTree, source: source.secretTree })
-  const reservation = mergeReservations({
-    epoch: state.groupContext.epoch,
-    durable: state,
-    volatile: source,
-    mergedGeneration: ownHandshakeGeneration({ ...state, secretTree }),
-  })
-  state.secretTree = secretTree
-  if (reservation === undefined) delete state.handshakeReservation
-  else state.handshakeReservation = reservation
+  mergeReceiveEngineState(state, source)
   return {
     ...durable,
-    mlsState: encodeClientState(state),
-    epoch: Number(state.groupContext.epoch),
+    mlsState: encodeEnvelope(state),
+    epoch: Number(stateSummary(state.state).epoch),
   }
 }
 
 export function deserializeGroupState(serialized: SerializedGroupState): DeserializedGroupState {
   const state = decodeState(serialized.mlsState)
+  checkSerializedEpoch(serialized, state)
+  return deserializeColumns(serialized)
+}
+
+function deserializeColumns(serialized: SerializedGroupState): DeserializedGroupState {
   const ledgerEntries = parseLedgerEntries(
     serialized.ledgerEntries === '' ? [] : (JSON.parse(serialized.ledgerEntries) as unknown),
   )
-  return { state, credential: JSON.parse(serialized.credential) as MemberCredential, ledgerEntries }
+  return { credential: JSON.parse(serialized.credential) as MemberCredential, ledgerEntries }
 }
 
 export async function restoreGroupState(params: RestoreGroupStateParams): Promise<GroupHandle> {
-  const { state, credential, ledgerEntries } = deserializeGroupState(params.serialized)
-  return await restoreGroup({
+  const checkpoint = decodeState(params.serialized.mlsState)
+  checkSerializedEpoch(params.serialized, checkpoint)
+  const { credential, ledgerEntries } = deserializeColumns(params.serialized)
+  const group = await createGroupHandle({
     yield: params.yield,
-    state,
-    credential,
-    ledgerEntries,
-    options: {
+    ...checkpoint,
+    context: await resolveMLSContext({
       crypto: params.crypto,
-      ...(params.resolveLedgerEntries != null
-        ? { resolveLedgerEntries: params.resolveLedgerEntries }
-        : {}),
-      ...(params.onLedgerEntries != null ? { onLedgerEntries: params.onLedgerEntries } : {}),
-    },
+      ciphersuiteName: stateCiphersuiteName(checkpoint.state),
+    }),
+    credential,
+    crypto: params.crypto,
+    ...(params.resolveLedgerEntries != null
+      ? { resolveLedgerEntries: params.resolveLedgerEntries }
+      : {}),
+    ...(params.onLedgerEntries != null ? { onLedgerEntries: params.onLedgerEntries } : {}),
   })
+  await group.applyLedgerEntries(ledgerEntries, params)
+  return group
 }
 
-function decodeState(encoded: Uint8Array): ClientState {
-  const state = decodeClientState(encoded)
+function decodeState(encoded: Uint8Array): EngineCheckpoint {
+  const state = decodeEnvelope(encoded)
   if (state == null) throw new Error('Could not decode ClientState')
   return state
 }
@@ -135,4 +116,13 @@ function parseLedgerEntries(value: unknown): Array<string> {
   if (!Array.isArray(value) || value.some((token) => typeof token !== 'string'))
     throw new Error('Could not decode persisted control-ledger tokens')
   return value as Array<string>
+}
+
+function checkSerializedEpoch(serialized: SerializedGroupState, state: EngineCheckpoint): void {
+  if (
+    !Number.isSafeInteger(serialized.epoch) ||
+    BigInt(serialized.epoch) !== stateSummary(state.state).epoch
+  ) {
+    throw new GroupStateMismatchError('serializedEpoch')
+  }
 }

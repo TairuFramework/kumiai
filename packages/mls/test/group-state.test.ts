@@ -2,14 +2,13 @@ import { randomIdentity } from '@kokuin/token'
 import { createProposal, defaultProposalTypes } from 'ts-mls'
 import { describe, expect, expectTypeOf, test } from 'vitest'
 
-import { encodeClientState } from '../src/codec.js'
+import { GroupStateMismatchError } from '../src/errors.js'
 import {
   commitInvite,
   createGroup,
   createInvite,
   createKeyPackageBundle,
   processWelcome,
-  restoreGroup,
 } from '../src/group.js'
 import { isGenerationExpired } from '../src/group-context.js'
 import {
@@ -20,6 +19,7 @@ import {
   serializeGroupState,
 } from '../src/group-state.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import { encodeEngine, engineContext, engineState, restoreFromState } from './fixtures/engine.js'
 
 const utf8 = new TextEncoder()
 
@@ -58,7 +58,6 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries },
   })
   return { aliceGroup: added.newGroup, bobGroup }
@@ -110,7 +109,7 @@ describe('group state codec', () => {
 
   test('undecodable state bytes are refused', async () => {
     const valid = serializeGroupState(await soloGroup('state-bad-bytes'))
-    const bytes = new Uint8Array([1, 2, 3])
+    const bytes = new Uint8Array([4, 0, 1, 0, 1, 2])
     expect(() => deserializeGroupState({ ...valid, mlsState: bytes })).toThrow(/ClientState/)
     expect(() => mergeReceiveState(valid, bytes)).toThrow(/ClientState/)
     expect(() => mergeReceiveState({ ...valid, mlsState: bytes }, valid.mlsState)).toThrow(
@@ -125,22 +124,24 @@ describe('group state codec', () => {
     await bobGroup.decrypt({ message: frame })
 
     const { newState: volatile } = await createProposal({
-      context: bobGroup.context,
-      state: bobGroup.state,
+      context: engineContext(bobGroup),
+      state: engineState(bobGroup),
       proposal: { proposalType: defaultProposalTypes.remove, remove: { removed: 0 } },
     })
     expect(Object.keys(volatile.unappliedProposals)).toHaveLength(1)
-    const merged = mergeReceiveState(durable, encodeClientState(volatile))
+    const volatileBytes = encodeEngine({ state: volatile, reservation: null })
+    const volatileHandle = await restoreGroupState({
+      serialized: { ...durable, mlsState: volatileBytes },
+    })
+    const merged = mergeReceiveState(durable, volatileBytes)
     expect(merged.credential).toBe(durable.credential)
     expect(merged.ledgerEntries).toBe(durable.ledgerEntries)
     expect(merged.epoch).toBe(durable.epoch)
-    const mergedState = deserializeGroupState(merged).state
-    expect(mergedState.unappliedProposals).toEqual(
-      deserializeGroupState(durable).state.unappliedProposals,
-    )
-    expect(mergedState.secretTree).toEqual(volatile.secretTree)
-
     const fromMerged = await restoreGroupState({ serialized: merged })
+    const durableHandle = await restoreGroupState({ serialized: durable })
+    expect(fromMerged.pendingProposals()).toEqual(durableHandle.pendingProposals())
+    expect(fromMerged.receiveGenerations()).toEqual(volatileHandle.receiveGenerations())
+    expect(fromMerged.receiveUnusedGenerations()).toEqual(volatileHandle.receiveUnusedGenerations())
     const replay = await fromMerged.decrypt({ message: frame }).then(
       () => undefined,
       (error: unknown) => error,
@@ -152,25 +153,27 @@ describe('group state codec', () => {
 
   test('a leaf-zero proposal keeps its sender through serialize, merge and restore', async () => {
     const group = await soloGroup('state-leaf-zero')
-    expect(group.state.privatePath.leafIndex).toBe(0)
+    expect(group.ownLeafIndex).toBe(0)
     const { newState } = await createProposal({
-      context: group.context,
-      state: group.state,
+      context: engineContext(group),
+      state: engineState(group),
       proposal: { proposalType: defaultProposalTypes.remove, remove: { removed: 0 } },
     })
-    const proposed = await restoreGroup({
+    const proposed = await restoreFromState({
       state: newState,
       credential: group.credential,
       ledgerEntries: group.ledgerTokens,
     })
     const serialized = serializeGroupState(proposed)
     const merged = mergeReceiveState(serialized, serialized.mlsState)
-    const pending = Object.values(deserializeGroupState(merged).state.unappliedProposals)
+    const pending = (await restoreGroupState({ serialized: merged })).pendingProposals()
     expect(pending).toHaveLength(1)
-    expect(pending.every((entry) => entry.senderLeafIndex === 0)).toBe(true)
+    expect(
+      pending.every((entry) => entry.sender.kind === 'member' && entry.sender.leafIndex === 0),
+    ).toBe(true)
 
     const restored = await restoreGroupState({ serialized: merged })
-    expect(Object.values(restored.state.unappliedProposals)[0]?.senderLeafIndex).toBe(0)
+    expect(restored.pendingProposals()[0]?.sender).toEqual({ kind: 'member', leafIndex: 0 })
   })
 
   test('restore forwards ledger hooks only when given', async () => {
@@ -196,4 +199,15 @@ describe('group state codec', () => {
       resolveLedgerEntries: () => Promise<Array<string>>
     }>().toExtend<RestoreGroupStateParams>()
   })
+})
+
+test.each([2 ** 53, 1])('restoreGroupState checks the epoch column: %s', async (epoch) => {
+  const serialized = { ...serializeGroupState(await soloGroup('epoch-restore')), epoch }
+  await expect(restoreGroupState({ serialized })).rejects.toThrow(GroupStateMismatchError)
+  await expect(restoreGroupState({ serialized })).rejects.toThrow(
+    expect.objectContaining({ field: 'serializedEpoch' }),
+  )
+  expect(() => deserializeGroupState(serialized)).toThrow(
+    expect.objectContaining({ field: 'serializedEpoch' }),
+  )
 })

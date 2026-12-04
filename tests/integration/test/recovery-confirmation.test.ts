@@ -6,7 +6,7 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  GroupHandle,
+  type GroupHandle,
   ledgerEntryDigest,
   processWelcome,
   removeMember,
@@ -18,6 +18,7 @@ import {
   guardedReplace,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
+import { independentPeer, sealRealRecoveryVerdict } from '@kumiai/mls-rpc-testing'
 import {
   commitTopic,
   createGroupPeer,
@@ -49,7 +50,6 @@ const crypto = createNapiCrypto()
 
 beforeAll(async () => {
   expect(crypto.backend).toBe('napi')
-  await import(new URL('../../../packages/mls/src/recovery.ts', import.meta.url).href)
 })
 
 const cleanup: Array<() => Promise<unknown>> = []
@@ -563,15 +563,6 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
   controlRecoveryClock()
   const s = await setup({ timeoutMs: 60 })
   const outsider = randomIdentity({ crypto })
-  const { sealRealRecoveryVerdict } = (await import(
-    new URL('../../../packages/mls-rpc/test/fixtures/real-group.ts', import.meta.url).href
-  )) as {
-    sealRealRecoveryVerdict: (
-      member: { identity: OwnIdentity; handle: GroupHandle },
-      request: Uint8Array,
-      verdict: Record<string, unknown>,
-    ) => Promise<Uint8Array>
-  }
   let refusalOpened = false
   const open = s.bobMLS.openRecoveryVerdict.bind(s.bobMLS)
   vi.spyOn(s.bobMLS, 'openRecoveryVerdict').mockImplementation(async (...args) => {
@@ -585,7 +576,21 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
   vi.spyOn(s.aliceMLS, 'sealRecoveryVerdict').mockImplementation(async ({ request, verdict }) => {
     if (verdict.verdict !== 'confirmed') return seal({ request, verdict })
     const refusal = { ...verdict, verdict: 'refused', reason: 'policy' }
-    return sealRealRecoveryVerdict({ identity: outsider, handle: s.aliceGroup() }, request, refusal)
+    return sealRealRecoveryVerdict({
+      member: {
+        identity: outsider,
+        handle: s.aliceGroup(),
+        peer: await independentPeer({
+          identity: outsider,
+          lifetime: {
+            notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+            notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+          },
+        }),
+      },
+      request,
+      verdict: refusal,
+    })
   })
   const publish = s.bobConnection.publish.bind(s.bobConnection)
   s.bobConnection.publish = async (value) => {
@@ -758,9 +763,6 @@ test.each([false, true])(
     await guardedReplace({ access: s.aliceAccess, next: removal.newGroup })
     expect(s.bobGroup().findMemberLeafIndex(s.carolID.id)).toBeDefined()
     expect(s.aliceGroup().findMemberLeafIndex(s.carolID.id)).toBeUndefined()
-    const { sealRealRecoveryVerdict } = await import(
-      new URL('../../../packages/mls-rpc/test/fixtures/real-group.ts', import.meta.url).href
-    )
     const publish = s.bobConnection.publish.bind(s.bobConnection)
     let injected = false
     s.bobConnection.publish = async (value) => {
@@ -768,10 +770,20 @@ test.each([false, true])(
       if (frame.kind === HANDSHAKE_KIND.recoveryConfirmRequest && !injected) {
         injected = true
         const request = decodeRecoveryConfirmRequest(frame.payload)
-        const sealed = await sealRealRecoveryVerdict(
-          { identity: s.carolID, handle: removedGroup },
-          request.request,
-          {
+        const sealed = await sealRealRecoveryVerdict({
+          member: {
+            identity: s.carolID,
+            handle: removedGroup,
+            peer: await independentPeer({
+              identity: s.carolID,
+              lifetime: {
+                notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+                notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+              },
+            }),
+          },
+          request: request.request,
+          verdict: {
             groupID: removedGroup.groupID,
             requestID: request.requestID,
             position: request.position,
@@ -779,7 +791,7 @@ test.each([false, true])(
             verdict: 'refused',
             reason: 'policy',
           },
-        )
+        })
         await s.aliceConnection.publish({
           senderDID: s.aliceID.id,
           topicID: value.topicID,
@@ -835,19 +847,14 @@ test.each(['policy', 'invalid'] as const)(
     const s = await setup({ deadlineMs: 10_000 })
     const original = s.aliceGroup()
     if (reason === 'policy') {
-      const rejector = await GroupHandle.create({
-        state: original.state,
-        context: original.context,
-        credential: original.credential,
-        commitPolicy: () => 'reject',
-        crypto,
-      })
-      await rejector.bootstrapLedger({ tokens: original.ledgerTokens })
+      const rejector = original.clone()
+      const process = rejector.processMessage.bind(rejector)
+      vi.spyOn(rejector, 'processMessage').mockImplementation((params) =>
+        process({ ...params, commitPolicy: () => 'reject' }),
+      )
       await guardedReplace({ access: s.aliceAccess, next: rejector })
     } else {
-      const { lowLevelExternal } = await import(
-        new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-      )
+      const { lowLevelExternal } = await import('./fixtures/lifecycle.js')
       const malformed = await lowLevelExternal({
         group: original,
         identity: s.bobID,

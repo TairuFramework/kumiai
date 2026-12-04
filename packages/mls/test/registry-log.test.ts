@@ -24,6 +24,7 @@ import { authenticateLifecycleProof, verifyLifecycleProof } from '../src/lifecyc
 import { memberRootStatus } from '../src/member-root.js'
 import * as registry from '../src/registry.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { engineState } from './fixtures/engine.js'
 import { belowGateWelcome, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
 
 const groupID = 'registry-log'
@@ -750,9 +751,9 @@ test('attestTreeTime does not author a clock beyond the member lease', async () 
     member: { add: member.add, g: 0 },
     iat: 100,
   })
-  const state = joined.state
+  const state = engineState(joined)
   const ledger = joined.ledgerTokens
   await expect(attestTreeTime({ group: joined, now: () => 1001000 })).resolves.toBeNull()
-  expect(joined.state).toBe(state)
+  expect(engineState(joined)).toBe(state)
   expect(joined.ledgerTokens).toEqual(ledger)
 })

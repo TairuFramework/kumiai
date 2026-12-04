@@ -1,19 +1,26 @@
 import { randomIdentity } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
-import { decodeClientState, encodeClientState } from '../src/codec.js'
 import {
   commitInvite,
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  GroupHandle,
+  type GroupHandle,
   processWelcome,
-  restoreGroup,
 } from '../src/group.js'
 import { KUMIAI_KEY_RETENTION_CONFIG } from '../src/group-context.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import {
+  constructFromEngine,
+  decodeEngine,
+  encodeEngine,
+  engineCheckpoint,
+  engineContext,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 
 const utf8 = new TextEncoder()
 const text = new TextDecoder()
@@ -56,7 +63,6 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries },
   })
   return { aliceGroup: added.newGroup, bobGroup, resolveLedgerEntries }
@@ -85,7 +91,7 @@ describe('out-of-order receive within an epoch', () => {
 
   test('a backlog the size of the retention window opens after a newer frame', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('out-of-order-window')
-    const size = KUMIAI_KEY_RETENTION_CONFIG.retainKeysForGenerations
+    const size = KUMIAI_KEY_RETENTION_CONFIG.retainGenerations
     const backlog = await sealMany(aliceGroup, size)
     const newest = await aliceGroup.encrypt({ plaintext: utf8.encode('newest') })
 
@@ -100,7 +106,7 @@ describe('out-of-order receive within an epoch', () => {
 
   test('a frame older than the retention window is refused as in the past', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('out-of-order-expired')
-    const size = KUMIAI_KEY_RETENTION_CONFIG.retainKeysForGenerations
+    const size = KUMIAI_KEY_RETENTION_CONFIG.retainGenerations
     const backlog = await sealMany(aliceGroup, size + 1)
     const newest = await aliceGroup.encrypt({ plaintext: utf8.encode('newest') })
 
@@ -116,8 +122,10 @@ describe('out-of-order receive within an epoch', () => {
   test('the retention survives a persist and restore of the receiver', async () => {
     const { aliceGroup, bobGroup, resolveLedgerEntries } =
       await twoMemberGroup('out-of-order-restore')
-    const restored = await restoreGroup({
-      state: decodeClientState(encodeClientState(bobGroup.state)) as typeof bobGroup.state,
+    const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(bobGroup)))
+    if (checkpoint == null) throw new Error('Missing receiver checkpoint')
+    const restored = await restoreFromState({
+      ...checkpoint,
       credential: bobGroup.credential,
       ledgerEntries: bobGroup.ledgerTokens,
       options: { resolveLedgerEntries },
@@ -126,8 +134,10 @@ describe('out-of-order receive within an epoch', () => {
     await restored.decrypt({
       message: await aliceGroup.encrypt({ plaintext: utf8.encode('newest') }),
     })
-    const again = await restoreGroup({
-      state: decodeClientState(encodeClientState(restored.state)) as typeof restored.state,
+    const saved = decodeEngine(encodeEngine(engineCheckpoint(restored)))
+    if (saved == null) throw new Error('Missing restored checkpoint')
+    const again = await restoreFromState({
+      ...saved,
       credential: restored.credential,
       ledgerEntries: restored.ledgerTokens,
       options: { resolveLedgerEntries },
@@ -146,13 +156,17 @@ describe('out-of-order receive within an epoch', () => {
 
   test('a handle built on a caller context without a client config gets the kumiai retention', async () => {
     const { bobGroup } = await twoMemberGroup('out-of-order-caller-context')
-    const { clientConfig: _omitted, ...context } = bobGroup.context
-    const handle = await GroupHandle.create({
-      state: bobGroup.state,
+    const { clientConfig: _omitted, ...context } = engineContext(bobGroup)
+    const handle = await constructFromEngine({
+      state: engineState(bobGroup),
       credential: bobGroup.credential,
       context,
       ledger: bobGroup.ledger,
     })
-    expect(handle.context.clientConfig?.keyRetentionConfig).toEqual(KUMIAI_KEY_RETENTION_CONFIG)
+    expect(engineContext(handle).clientConfig?.keyRetentionConfig).toEqual({
+      retainKeysForGenerations: KUMIAI_KEY_RETENTION_CONFIG.retainGenerations,
+      retainKeysForEpochs: KUMIAI_KEY_RETENTION_CONFIG.retainEpochs,
+      maximumForwardRatchetSteps: KUMIAI_KEY_RETENTION_CONFIG.maxForwardSteps,
+    })
   })
 })

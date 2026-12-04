@@ -4,10 +4,10 @@ import type {
   HubPublishParams,
   LogHub,
 } from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { memoryEntryID } from './fixtures/memory-group-mls.js'
 import {

@@ -277,3 +277,19 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
     await expect(bobGroup.readCommitHeader(truncated)).resolves.toBeNull()
   })
 })
+
+test('probing an external commit preserves live epoch decryption', async () => {
+  const { bob, aliceAfterBob, bobGroup, bobCred } = await twoMemberGroup()
+  const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
+  const { commitMessage } = await joinGroupExternal({
+    now: Date.now,
+    identity: bob,
+    groupInfo,
+    credential: bobCred,
+    resync: true,
+  })
+  const message = await bobGroup.encrypt({ plaintext: new TextEncoder().encode('after probe') })
+  expect((await aliceAfterBob.readCommitHeader(commitMessage))?.committerDID).toBe(bob.id)
+  const opened = await aliceAfterBob.decrypt({ message })
+  expect(new TextDecoder().decode(opened.payload)).toBe('after probe')
+})

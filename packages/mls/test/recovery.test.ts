@@ -24,6 +24,7 @@ import {
   sealGroupInfo,
 } from '../src/recovery.js'
 import type { Invite } from '../src/types.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 
 type Fixture = {
   publish: (invite: Invite) => void
@@ -74,7 +75,6 @@ async function inviteMember(
     invite,
     welcome: commit.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: commit.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
   })
   return { admin: commit.newGroup, group }
@@ -199,7 +199,7 @@ describe('sealed GroupInfo recovery', () => {
         group: carolGroup,
         sealed,
         requestID: 'req-1',
-        ephemeralPrivateKey: ownLeafPrivateKey(carolGroup.state),
+        ephemeralPrivateKey: ownLeafPrivateKey(engineState(carolGroup)),
       }),
     ).rejects.toThrow(SealedGroupInfoError)
 
@@ -208,7 +208,7 @@ describe('sealed GroupInfo recovery', () => {
         group: aliceGroup,
         sealed,
         requestID: 'req-1',
-        ephemeralPrivateKey: ownLeafPrivateKey(aliceGroup.state),
+        ephemeralPrivateKey: ownLeafPrivateKey(engineState(aliceGroup)),
       }),
     ).rejects.toThrow(SealedGroupInfoError)
 
@@ -217,11 +217,11 @@ describe('sealed GroupInfo recovery', () => {
         group: bobGroup,
         sealed,
         requestID: 'req-1',
-        ephemeralPrivateKey: ownLeafPrivateKey(bobGroup.state),
+        ephemeralPrivateKey: ownLeafPrivateKey(engineState(bobGroup)),
       }),
     ).rejects.toThrow(SealedGroupInfoError)
 
-    const { hpke } = aliceGroup.context.cipherSuite
+    const { hpke } = engineContext(aliceGroup).cipherSuite
     const info = new TextEncoder().encode('kumiai/mls/recovery/v1')
     const aad = recoveryAAD(bobGroup.groupID, bob.id, 'req-1')
     const enc = sealed.slice(1, 33)
@@ -407,7 +407,7 @@ describe('sealed GroupInfo recovery', () => {
       reason: 'unverified',
     })
 
-    const { hpke } = aliceGroup.context.cipherSuite
+    const { hpke } = engineContext(aliceGroup).cipherSuite
     const attackerKeyPair = await hpke.generateKeyPair()
     const attackerKey = await hpke.exportPublicKey(attackerKeyPair.publicKey)
     const substituted = tamperPayload(request, (payload) => {
@@ -522,9 +522,11 @@ describe('sealed GroupInfo recovery', () => {
     const aliceLeaf = bobGroup.findMemberLeafIndex(alice.id)
     expect(aliceLeaf).toBeDefined()
 
-    const staleLeafPrivateKey = ownLeafPrivateKey(aliceGroup.state)
-    const treeLeafPublicKey = leafPublicKey(bobGroup.state, aliceLeaf as number)
-    expect(treeLeafPublicKey).not.toEqual(leafPublicKey(aliceGroup.state, aliceLeaf as number))
+    const staleLeafPrivateKey = ownLeafPrivateKey(engineState(aliceGroup))
+    const treeLeafPublicKey = leafPublicKey(engineState(bobGroup), aliceLeaf as number)
+    expect(treeLeafPublicKey).not.toEqual(
+      leafPublicKey(engineState(aliceGroup), aliceLeaf as number),
+    )
 
     const { request, ephemeralPrivateKey } = await createRecoveryRequest({
       group: aliceGroup,

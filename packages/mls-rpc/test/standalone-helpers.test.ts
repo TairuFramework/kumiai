@@ -1,6 +1,10 @@
 import { randomIdentity } from '@kokuin/token'
 import { createGroup, GroupHandle } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
+import { hkdf } from '@noble/hashes/hkdf.js'
+import { sha256 } from '@noble/hashes/sha2.js'
 import type { Runtime } from '@sozai/runtime'
 import { afterEach, expect, expectTypeOf, test, vi } from 'vitest'
 
@@ -16,7 +20,8 @@ import {
   RECOVERY_LABEL,
   sealEntries,
 } from '../src/index.js'
-import { createRealGroup } from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -135,12 +140,13 @@ test('entry and recovery derivation use the existing labels, context and bytes',
     await handle.exportSecret({ label, context: new Uint8Array(), length: 32 }),
   )
   const recovery = await deriveRecoverySecret(handle)
-  const { cipherSuite } = handle.context
   const { encodeGroupAnchor } = await import('@kumiai/mls')
   const utf8 = new TextEncoder()
   expect(recovery).toEqual(
-    await cipherSuite.kdf.expand(
-      await cipherSuite.kdf.extract(utf8.encode(handle.groupID), encodeGroupAnchor(handle.anchor)),
+    hkdf(
+      sha256,
+      encodeGroupAnchor(handle.anchor),
+      utf8.encode(handle.groupID),
       utf8.encode(RECOVERY_LABEL),
       32,
     ),

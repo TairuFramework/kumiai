@@ -5,32 +5,28 @@ import {
   type InceptionEvent,
   pruneLog,
 } from '@kokuin/controller'
-import {
-  type CryptoOptions,
-  createSigningIdentityForDID,
-  type DIDString,
-  normalizeDID,
-} from '@kokuin/token'
+import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
-import {
-  type ClientState,
-  type DefaultProposal,
-  defaultProposalTypes,
-  encode,
-  isDefaultProposal,
-  mlsMessageEncoder,
-  nodeTypes,
-} from 'ts-mls'
 
 import { effectDelta, ingestControllerLog } from './controller-ingest.js'
 import { closureOf, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
-import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
+import type { ControllerBinding } from './credential.js'
+import {
+  type EngineProposal,
+  pendingSelfRemovals,
+  removeProposal,
+  restoreRenewalHistory,
+} from './engine/commit.js'
+import { renewalTree } from './engine/lifecycle.js'
+import type { EngineState } from './engine/state.js'
+import { hasPendingProposals, ownSigningIdentity, stateLeaf } from './engine/state-access.js'
+import { type TreeView, treeView } from './engine/tree.js'
 import { foldEnvelope } from './envelope-fold.js'
 import { LeafBindingError, RevokeProofError, type RevokeProofReason } from './errors.js'
 import { commitWithEntries } from './group-commit.js'
 import { assertBindingAuthorTime } from './group-credential.js'
 import type { DeviceWriteResult } from './group-device.js'
-import { deriveGroup, type GroupHandle, mutexFor } from './group-handle.js'
+import { deriveGroup, engineStateFor, type GroupHandle, mutexFor } from './group-handle.js'
 import { HISTORY_HORIZON, historySize } from './history.js'
 import {
   ledgerEntryDigest,
@@ -38,7 +34,7 @@ import {
   type VerifiedLedgerEntry,
   verifyLedgerEntry,
 } from './ledger.js'
-import { attestedTreeTime, isLapsed, leafAt, treeTime, validateEntry } from './lifecycle.js'
+import { attestedTreeTime, isLapsed, treeTime, validateEntry } from './lifecycle.js'
 import {
   authenticateLifecycleProof,
   lifecycleProofEffects,
@@ -169,7 +165,7 @@ export async function publishControllerLog({
 
 export async function proposeSelfRemoval(
   group: GroupHandle,
-  options?: YieldOptions,
+  options: YieldOptions & { persist: (handle: GroupHandle) => Promise<void> | void },
 ): Promise<{ frame: Uint8Array; epoch: bigint }> {
   return group.proposeSelfRemoval(options)
 }
@@ -179,29 +175,21 @@ export async function commitSelfRemovals(
   options?: YieldOptions,
 ): Promise<CommitResult | null> {
   return mutexFor(group).run(async () => {
-    const pendingProposals = Object.fromEntries(
-      Object.entries(group.state.unappliedProposals).filter(
-        ([, { proposal, senderLeafIndex }]) =>
-          isDefaultProposal(proposal) &&
-          proposal.proposalType === defaultProposalTypes.remove &&
-          proposal.remove.removed === senderLeafIndex &&
-          senderLeafIndex !== group.state.privatePath.leafIndex,
-      ),
-    )
-    if (Object.keys(pendingProposals).length === 0) return null
+    const pendingState = pendingSelfRemovals(engineStateFor(group))
+    if (!hasPendingProposals(pendingState)) return null
     const tokens: Array<string> = []
     const result = await commitWithEntries({
       yield: options?.yield,
       group,
-      extraProposals: [],
-      pendingProposals,
+      proposals: [],
+      pendingState,
       enacted: tokens,
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup(group, result.newState, options)
+    const newGroup = await deriveGroup(group, result.state, options)
     await newGroup.applyLedgerEntries(result.enacted, options)
     return {
-      commitMessage: encode(mlsMessageEncoder, result.commit),
+      commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
     }
@@ -215,20 +203,12 @@ export type RevokeBuildResult =
   | { status: 'not-provable'; reason: RevokeProofReason }
 
 function ownIdentity(group: GroupHandle) {
-  const leaf = leafAt(group.state.ratchetTree, group.state.privatePath.leafIndex)
-  if (leaf == null || !('identity' in leaf.credential))
-    throw new LeafBindingError('identity-change')
-  const parsed = parseMLSCredentialIdentity(leaf.credential.identity)
-  return createSigningIdentityForDID({
-    id: (parsed.longForm ?? parsed.id) as DIDString,
-    privateKey: group.state.signaturePrivateKey,
-    crypto: group.crypto,
-  })
+  return ownSigningIdentity(engineStateFor(group), { crypto: group.crypto })
 }
 
 export type PreservationClockParams = YieldOptions & {
   group: GroupHandle
-  candidateTree: ClientState['ratchetTree']
+  candidateTree: TreeView
   candidateRegistry: DeviceRegistry
 }
 
@@ -308,9 +288,9 @@ export async function attestTreeTime({
 
 type BuildResultParams = YieldOptions & {
   group: GroupHandle
-  proposals: Array<DefaultProposal>
+  proposals: Array<EngineProposal>
   tokens: Array<string>
-  commitState?: ClientState
+  commitState?: EngineState
 }
 
 async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult> {
@@ -318,17 +298,20 @@ async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult
   const result = await commitWithEntries({
     yield: params.yield,
     group,
-    extraProposals: proposals,
+    proposals: proposals,
     enacted: tokens,
     requireAdmin: false,
     commitState,
   })
-  const historical = result.newState.historicalReceiverData.get(group.epoch)
-  if (historical != null && commitState != null) historical.ratchetTree = group.state.ratchetTree
-  const newGroup = await deriveGroup(group, result.newState, params)
+  restoreRenewalHistory({
+    state: result.state,
+    previous: engineStateFor(group),
+    renewed: commitState,
+  })
+  const newGroup = await deriveGroup(group, result.state, params)
   await newGroup.applyLedgerEntries(result.enacted, params)
   return {
-    commitMessage: encode(mlsMessageEncoder, result.commit),
+    commitMessage: result.commit,
     newGroup,
     epoch: newGroup.epoch,
   }
@@ -352,18 +335,7 @@ export async function renewLeaf({
       controller: binding,
       nowSeconds: Math.floor(now() / 1000),
     })
-    const index = group.state.privatePath.leafIndex * 2
-    const tree = group.state.ratchetTree.slice()
-    const original = tree[index]
-    if (original?.nodeType !== nodeTypes.leaf || !('identity' in original.leaf.credential))
-      throw new LeafBindingError('identity-change')
-    const own = structuredClone(original)
-    if (!('identity' in own.leaf.credential)) throw new LeafBindingError('identity-change')
-    const parsed = parseMLSCredentialIdentity(own.leaf.credential.identity)
-    own.leaf.credential.identity = new TextEncoder().encode(
-      JSON.stringify({ v: 1, ...parsed, controller: binding }),
-    )
-    tree[index] = own
+    const { state: renewed, original, own } = renewalTree(engineStateFor(group), binding)
     const tokens: Array<string> = []
     let candidate = group.registry
     if (options?.controllerLog != null) {
@@ -409,7 +381,7 @@ export async function renewLeaf({
         tokens.push(token)
       }
     }
-    await validateEntry(group, own.leaf, original.leaf, {
+    await validateEntry(group, own, original, {
       yield: options.yield,
       registry: candidate,
       stage: 'full',
@@ -417,15 +389,18 @@ export async function renewLeaf({
     })
     if (group.anchor.controller != null) {
       const entries = group.ledger.map(({ verified }) => verified)
-      const before = historySize({ tree: group.state.ratchetTree, entries })
-      const after = historySize({ tree, entries })
+      const before = historySize({ tree: treeView(engineStateFor(group)), entries })
+      const after = historySize({
+        tree: treeView(renewed),
+        entries,
+      })
       if (after > HISTORY_HORIZON && after > before) throw new LeafBindingError('history-horizon')
     }
     return buildResult({
       group,
       proposals: [],
       tokens,
-      commitState: { ...group.state, ratchetTree: tree },
+      commitState: renewed,
       yield: options.yield,
     })
   })
@@ -442,15 +417,12 @@ export async function removeLapsedLeaves(
 ): Promise<RemoveLapsedLeavesResult> {
   return mutexFor(group).run(async () => {
     const removed: Array<string> = []
-    const proposals: Array<DefaultProposal> = []
+    const proposals: Array<EngineProposal> = []
     for (const member of group.listMembers()) {
-      const leaf = leafAt(group.state.ratchetTree, member.leafIndex)
+      const leaf = stateLeaf(engineStateFor(group), member.leafIndex)
       if (leaf == null || !(await isLapsed(group, leaf, group.registry, options))) continue
       removed.push(member.id)
-      proposals.push({
-        proposalType: defaultProposalTypes.remove,
-        remove: { removed: member.leafIndex },
-      })
+      proposals.push(removeProposal(member.leafIndex))
     }
     if (removed.length === 0) return { removed }
     const tokens: Array<string> = []
@@ -667,13 +639,10 @@ export async function revokeWithProof({
       const derived = await lifecycleProofEffects(group, verified, group.registry, params)
       value.revoked = derived.revoked
       value.removed = derived.removed
-      if (derived.removeLeafIndices.includes(group.state.privatePath.leafIndex))
+      if (derived.removeLeafIndices.includes(group.ownLeafIndex))
         return { status: 'self-affected', subject: group.credential.id }
       await verifyLifecycleProof(group, verified, group.registry, params)
-      const proposals: Array<DefaultProposal> = derived.removeLeafIndices.map((removed) => ({
-        proposalType: defaultProposalTypes.remove,
-        remove: { removed },
-      }))
+      const proposals: Array<EngineProposal> = derived.removeLeafIndices.map(removeProposal)
       const tokens = [
         await signLedgerEntry({
           yield: params.yield,

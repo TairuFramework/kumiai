@@ -14,6 +14,7 @@ import { signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import { foldControl, recordedLogOf } from '../src/registry.js'
 import { denyEffects, revokeChain, snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { engineKeyPackage, treeSnapshot } from './fixtures/engine.js'
 import { buildLog, historyBytes, logMeasurements } from './fixtures/history-probe.js'
 import {
   addMember,
@@ -93,7 +94,7 @@ test('historyCountsUtf8AndEveryCopy', async () => {
   expect(historyBytes(prefix)).toBeGreaterThan(
     prefix.reduce((size, event) => size + JSON.stringify(event).length, 0),
   )
-  expect(history.historySize({ tree: added.group.state.ratchetTree, entries })).toBe(
+  expect(history.historySize({ tree: added.group.members(), entries })).toBe(
     historyBytes(prefix) * 2 + proofUtf8Bytes,
   )
   const resetGroup = await lifecycleGroup(resetPrefix)
@@ -105,7 +106,7 @@ test('historyCountsUtf8AndEveryCopy', async () => {
   const revoked = await enact(renewed.group, [tokens[0] as string])
   const recorded = await enact(revoked.group, [tokens[1] as string])
   expect(recorded.group.ledgerTokens).toEqual([...renewed.group.ledgerTokens, ...tokens])
-  expect(history.historySize({ tree: recorded.group.state.ratchetTree, entries })).toBe(
+  expect(history.historySize({ tree: recorded.group.members(), entries })).toBe(
     historyBytes(resetPrefix) * 2 + proofUtf8Bytes,
   )
   const consumer: VerifiedLedgerEntry = {
@@ -118,16 +119,17 @@ test('historyCountsUtf8AndEveryCopy', async () => {
     },
   }
   expect(
-    history.historySize({ tree: renewed.group.state.ratchetTree, entries: [...entries, consumer] }),
+    history.historySize({
+      tree: renewed.group.members(),
+      entries: [...entries, consumer],
+    }),
   ).toBe(historyBytes(resetPrefix) * 2 + proofUtf8Bytes)
   const floating = await createGroup({
     now: Date.now,
     identity: agent(71),
     groupID: 'floating-history',
   })
-  expect(history.historySize({ tree: floating.group.state.ratchetTree, entries: [consumer] })).toBe(
-    0,
-  )
+  expect(history.historySize({ tree: floating.group.members(), entries: [consumer] })).toBe(0)
 })
 
 test('history shares the UTF-8 log size primitive with proof accounting', async () => {
@@ -159,7 +161,7 @@ test('history counts every proof copy', async () => {
   const entries = [logEntry(did, 'seed', log), logEntry(did, 'log', repeated)]
   const each = history.controllerLogSize(log.chain) + history.controllerLogSize(log.events)
   expect(history.proofSize(log)).toBe(each)
-  expect(history.historySize({ tree: [], entries })).toBe(
+  expect(history.historySize({ tree: treeSnapshot([]), entries })).toBe(
     each + history.controllerLogSize(repeated.events),
   )
   expect(history.proofSize(asControllerLog(log.chain))).toBe(history.controllerLogSize(log.chain))
@@ -191,8 +193,9 @@ test('history does not shrink after a settlement', async () => {
   })
   expect(recordedLogOf({ registry: state.registry, controller: did })?.events).toEqual([])
   expect(recordedLogOf({ registry: state.registry, controller: did })?.chain).toHaveLength(2)
-  expect(history.historySize({ tree: [], entries })).toBe(
-    history.historySize({ tree: [], entries: [seedEntry] }) + history.controllerLogSize([rotate]),
+  expect(history.historySize({ tree: treeSnapshot([]), entries })).toBe(
+    history.historySize({ tree: treeSnapshot([]), entries: [seedEntry] }) +
+      history.controllerLogSize([rotate]),
   )
 })
 
@@ -227,9 +230,9 @@ test('P2 workload fits the horizon held once', async () => {
       controller: await bindingFor(identity, log.chain),
     })
     if (index > 0) tree.push(undefined)
-    tree.push({ nodeType: nodeTypes.leaf, leaf: bundle.publicPackage.leafNode })
+    tree.push({ nodeType: nodeTypes.leaf, leaf: engineKeyPackage(bundle.publicPackage).leafNode })
   }
-  const bytes = history.historySize({ tree, entries })
+  const bytes = history.historySize({ tree: treeSnapshot(tree), entries })
   expect(bytes).toBe(
     50 * history.controllerLogSize(log.chain) +
       history.controllerLogSize(log.chain) +

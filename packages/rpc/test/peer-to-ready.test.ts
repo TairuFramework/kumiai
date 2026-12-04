@@ -1,9 +1,9 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { createGroupPeer } from '../src/peer.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 const chat = {
   'chat/echo': { type: 'request', param: { type: 'object' }, result: { type: 'object' } },

@@ -3,8 +3,8 @@ import { createIdentity } from '@kokuin/token'
 import { b64uToJSON } from '@sozai/json'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { verifyLeafCredential } from '../src/authentication.js'
-import { makeMLSCredential } from '../src/group-credential.js'
+import { verifyLeafCredential } from '../src/engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import * as mls from '../src/index.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 import { agent } from './fixtures/lifecycle-pipeline.js'
@@ -69,8 +69,8 @@ describe('capability issuing', () => {
     })
     expect(payloadOf(token).cap).toBeUndefined()
     await expect(
-      verifyLeafCredential(
-        makeMLSCredential({
+      verifyLeafCredential({
+        credential: makeMLSCredential({
           identity: agent(41),
           controller: {
             id: f.controller.id,
@@ -78,8 +78,8 @@ describe('capability issuing', () => {
             capability: token,
           },
         }),
-        f.device.publicKey,
-      ),
+        signaturePublicKey: f.device.publicKey,
+      }),
     ).resolves.toBeUndefined()
   })
 
@@ -128,7 +128,10 @@ describe('capability issuing', () => {
       cap: f.parent,
     })
     await expect(
-      verifyLeafCredential(f.credential(token), f.device.publicKey),
+      verifyLeafCredential({
+        credential: f.credential(token),
+        signaturePublicKey: f.device.publicKey,
+      }),
     ).resolves.toBeUndefined()
   })
 
@@ -252,7 +255,10 @@ describe('capability issuing', () => {
         parent,
       })
       await expect(
-        verifyLeafCredential(f.credential(token), f.device.publicKey),
+        verifyLeafCredential({
+          credential: f.credential(token),
+          signaturePublicKey: f.device.publicKey,
+        }),
       ).resolves.toBeUndefined()
     }
   })

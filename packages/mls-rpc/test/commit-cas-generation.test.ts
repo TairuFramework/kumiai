@@ -1,13 +1,16 @@
 import {
   commitLedgerEntries,
-  decodeClientState,
-  encodeClientState,
   type GroupHandle,
   HandshakeWindowError,
   ledgerEntryDigest,
-  restoreGroup,
+  restoreGroupState,
+  serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import type { IndependentPeer } from '@kumiai/mls-rpc-testing'
+import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import { readSenderData } from '@kumiai/mls-testing'
 import {
   CommitDeadlineError,
   commitTopic,
@@ -26,6 +29,7 @@ import {
   encode,
   mlsMessageDecoder,
   mlsMessageEncoder,
+  processMessage,
   wireformats,
 } from 'ts-mls'
 import { expect, test } from 'vitest'
@@ -38,20 +42,30 @@ import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
-import { createRealGroup } from './fixtures/real-group.js'
-import { readSenderData } from './fixtures/sender-data-oracle.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 type Hub = GroupPeerParams<Record<string, never>>['hub']
-
-async function generation(group: GroupHandle, frame: Uint8Array): Promise<number> {
+async function generation(peer: IndependentPeer, frame: Uint8Array): Promise<number> {
   const message = decode(mlsMessageDecoder, frame)
   if (message?.wireformat !== wireformats.mls_private_message) throw new Error('not private')
-  const sender = await readSenderData({
-    message: message.privateMessage,
-    senderDataSecret: group.state.keySchedule.senderDataSecret,
-    cipherSuite: group.context.cipherSuite,
+  return (
+    await readSenderData({
+      message: message.privateMessage,
+      senderDataSecret: peer.state.keySchedule.senderDataSecret,
+      cipherSuite: peer.context.cipherSuite,
+    })
+  ).generation
+}
+async function buildCheckpoint(
+  group: GroupHandle,
+  identity: Parameters<typeof signLedgerEntry>[0]['identity'],
+) {
+  const token = await signLedgerEntry({
+    identity,
+    entry: { type: 'test.advance', groupID: group.groupID, subject: identity.id, value: 'advance' },
   })
-  return sender.generation
+  return { ...(await commitLedgerEntries({ group, tokens: [token] })), token }
 }
 
 for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as const) {
@@ -62,33 +76,26 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
       const author = group.committer
       const observer = group.members[0]
       if (observer == null) throw new Error('missing observer')
-      const credential = author.handle.credential
       const ledger = author.handle.ledgerTokens
       const epoch = author.handle.epoch
-      const historical = (
-        await createCommit({
-          context: author.handle.context,
-          state: {
-            ...author.handle.state,
-            groupContext: { ...author.handle.state.groupContext, epoch: epoch - 1n },
-          },
-        })
-      ).commit
-      const competing = await createCommit({
-        context: observer.handle.context,
-        state: observer.handle.state,
-      })
+      const historical = group.commits.at(-1)
+      if (historical == null) throw new Error('missing historical commit')
+      const peerState = observer.peer
+      if (peerState == null) throw new Error('missing independent observer')
+      const competing = await createCommit({ context: peerState.context, state: peerState.state })
       const competitor =
         winner === 'malformed'
           ? new Uint8Array()
-          : encode(mlsMessageEncoder, winner === 'historical' ? historical : competing.commit)
+          : winner === 'historical'
+            ? historical
+            : encode(mlsMessageEncoder, competing.commit)
       const hub = new FakeHub()
       const journal = createMemoryCommitJournal()
       const anchorStore = createMemoryAnchorStore()
       const appCursorStore = createMemoryAppCursorStore()
       const appOutbox = createMemoryAppOutbox()
       const secret = new Uint8Array(32).fill(0x62)
-      let saved = encodeClientState(author.handle.state)
+      let saved = serializeGroupState(author.handle).mlsState
       let publishes = 0
       let failSave = false
       const makeAccess = () =>
@@ -99,29 +106,27 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
           },
           persist: (handle) => {
             if (failSave) throw new Error('disk failed')
-            saved = encodeClientState(handle.state)
+            saved = serializeGroupState(handle).mlsState
           },
         })
       let access = makeAccess()
       let crypto = createGroupCrypto({ access })
-      const makeMLS = () =>
-        createGroupMLS({
+      const makeMLS = () => {
+        const port = createGroupMLS({
           access,
           identity: author.identity,
           entrySlot: author.slot,
           recoverySecret: async () => secret,
         })
-      let mls = makeMLS()
-      if (winner === 'policy-refused') {
-        const state = decodeClientState(saved)
-        if (state == null) throw new Error('invalid state')
-        author.handle = await restoreGroup({
-          state,
-          credential,
-          ledgerEntries: ledger,
-          options: { commitPolicy: () => 'reject' },
-        })
+        if (winner === 'policy-refused')
+          port.processCommit = async () => ({
+            advanced: false,
+            epochBefore: Number(author.handle.epoch),
+            epochAfter: Number(author.handle.epoch),
+          })
+        return port
       }
+      let mls = makeMLS()
       const view: Hub = {
         publish: async (params) => {
           if (params.publishID != null && ++publishes === 1) {
@@ -176,14 +181,17 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
         const built = await commitLedgerEntries({ group: source, tokens: [token] })
         frames.push({
           epoch: source.epoch,
-          generation: await generation(source, built.commitMessage),
+          generation: await generation(
+            source.epoch === epoch ? peerState : { ...peerState, state: competing.newState },
+            built.commitMessage,
+          ),
           commit: built.commitMessage,
         })
         return {
           commit: built.commitMessage,
           bodies: [token],
           kind: 'ledger' as const,
-          journal: encodeClientState(built.newGroup.state),
+          journal: serializeGroupState(built.newGroup).mlsState,
           onAccepted: async () => {
             await guardedReplace({ access, next: built.newGroup })
           },
@@ -195,16 +203,13 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
           await expect(peer.commit({ build })).rejects.toThrow(CommitDeadlineError)
           expect(await journal.get()).toBeNull()
           await peer.dispose()
-          const state = decodeClientState(saved)
-          if (state == null) throw new Error('invalid saved state')
-          author.handle = await restoreGroup({
-            state,
-            credential,
-            ledgerEntries: ledger,
-            options: {
-              ...(winner === 'policy-refused' ? { commitPolicy: () => 'reject' as const } : {}),
-              resolveLedgerEntries: author.slot.resolve,
+          author.handle = await restoreGroupState({
+            serialized: {
+              ...serializeGroupState(author.handle),
+              mlsState: saved,
+              ledgerEntries: JSON.stringify(ledger),
             },
+            resolveLedgerEntries: author.slot.resolve,
           })
           access = makeAccess()
           crypto = createGroupCrypto({ access })
@@ -220,20 +225,24 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
         expect(author.handle.epoch).toBe(epoch + (winner === 'applied' ? 2n : 1n))
         expect(author.handle.ledgerTokens).toContain(token)
         expect(await journal.get()).toBeNull()
-        if (winner === 'applied') {
-          observer.handle = await restoreGroup({
-            state: competing.newState,
-            credential: observer.handle.credential,
-            ledgerEntries: observer.handle.ledgerTokens,
-            options: { resolveLedgerEntries: observer.slot.resolve },
-          })
-        }
         group.bodies.set(ledgerEntryDigest(token), token)
         const landed = frames[1]?.commit
         if (landed == null) throw new Error('missing retry')
-        await observer.handle.processMessage({ message: landed })
-        expect(observer.handle.ledgerTokens).toContain(token)
-        expect(observer.handle.epoch).toBe(author.handle.epoch)
+        if (winner === 'applied') {
+          const message = decode(mlsMessageDecoder, landed)
+          if (message?.wireformat !== wireformats.mls_private_message)
+            throw new Error('not private')
+          const result = await processMessage({
+            context: peerState.context,
+            state: competing.newState,
+            message,
+          })
+          expect(result.newState.groupContext.epoch).toBe(author.handle.epoch)
+        } else {
+          await observer.handle.processMessage({ message: landed })
+          expect(observer.handle.ledgerTokens).toContain(token)
+          expect(observer.handle.epoch).toBe(author.handle.epoch)
+        }
         failSave = true
         await expect(peer.commit({ build })).rejects.toThrow('disk failed')
         expect(frames).toHaveLength(2)
@@ -249,26 +258,28 @@ async function reservationPeer(name: string, loseCAS: boolean) {
   const author = group.committer
   const receiver = group.members[0]
   if (receiver == null) throw new Error('missing receiver')
-  const credential = author.handle.credential
   const ledgerEntries = author.handle.ledgerTokens
-  let saved = encodeClientState(author.handle.state)
+  let saved = serializeGroupState(author.handle).mlsState
   let saves = 0
   let failConsumptionSave = false
+  let framedSinceSave = false
   const access = simpleHandleAccess({
     handle: () => author.handle,
     adopt: (next) => {
       author.handle = next
     },
     persist: (handle) => {
-      saved = encodeClientState(handle.state)
+      saved = serializeGroupState(handle).mlsState
       saves++
     },
   })
   access.mutate = async (fn) =>
     await fn(author.handle, async (handle) => {
-      if (failConsumptionSave && handle.state.handshakeReservation?.consumed)
+      if (failConsumptionSave && framedSinceSave) {
+        framedSinceSave = false
         throw new Error('consumption disk failed')
-      saved = encodeClientState(handle.state)
+      }
+      saved = serializeGroupState(handle).mlsState
       saves++
     })
   const crypto = createGroupCrypto({ access })
@@ -329,19 +340,23 @@ async function reservationPeer(name: string, loseCAS: boolean) {
     },
   })
   const build = async () => {
-    const built = await createCommit({ context: author.handle.context, state: author.handle.state })
-    const commit = encode(mlsMessageEncoder, built.commit)
+    const source = author.handle
+    const built = await buildCheckpoint(source, author.identity)
+    group.bodies.set(ledgerEntryDigest(built.token), built.token)
+    const commit = built.commitMessage
+    framedSinceSave = true
     frames.push(commit)
-    generations.push(await generation(author.handle, commit))
+    if (receiver.peer == null) throw new Error('missing independent receiver')
+    generations.push(await generation(receiver.peer, commit))
     return {
       commit,
       bodies: [],
       kind: 'ledger' as const,
-      journal: encodeClientState(built.newState),
+      journal: serializeGroupState(built.newGroup).mlsState,
       onAccepted: async () => {
         await guardedReplace({
           access,
-          next: await restoreGroup({ state: built.newState, credential, ledgerEntries }),
+          next: built.newGroup,
         })
       },
     }
@@ -362,9 +377,13 @@ async function reservationPeer(name: string, loseCAS: boolean) {
     publishes: () => publishes,
     strands: () => strands,
     restartHandle: async () => {
-      const state = decodeClientState(saved)
-      if (state == null) throw new Error('missing durable state')
-      author.handle = await restoreGroup({ state, credential, ledgerEntries })
+      author.handle = await restoreGroupState({
+        serialized: {
+          ...serializeGroupState(author.handle),
+          mlsState: saved,
+          ledgerEntries: JSON.stringify(ledgerEntries),
+        },
+      })
     },
   }
 }

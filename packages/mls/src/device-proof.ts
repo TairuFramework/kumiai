@@ -1,7 +1,7 @@
 import type { SignedEvent } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
-import { verifyManagementCapability } from './authentication.js'
+import { verifyManagementCapability } from './engine/authentication.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import type { DeviceValue } from './registry.js'
 import type { YieldOptions } from './types.js'

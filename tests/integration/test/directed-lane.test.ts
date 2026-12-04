@@ -52,7 +52,6 @@ describe('directed RPC over real MLS, end to end', () => {
       invite: material.invite,
       welcome: addBob.welcomeMessage,
       bundle: material.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
       entrySlot: bobSlot,
     })
 
@@ -121,7 +120,6 @@ describe('directed RPC over real MLS, end to end', () => {
       invite: material.invite,
       welcome: addBob.welcomeMessage,
       bundle: material.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
       entrySlot: bobSlot,
     })
 
@@ -188,7 +186,6 @@ describe('a member that reconnects while its old connection is still up', () => 
       invite: material.invite,
       welcome: addBob.welcomeMessage,
       bundle: material.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
       entrySlot: bobSlot,
     })
 

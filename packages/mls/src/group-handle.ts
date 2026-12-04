@@ -6,50 +6,71 @@ import {
   normalizeDID,
 } from '@kokuin/token'
 import { createMutex, type Mutex, maybeYield } from '@sozai/async'
-import { equalBytes } from '@sozai/bytes'
 import { toB64 } from '@sozai/codec'
 import { EventEmitter, type EventsSource } from '@sozai/event'
-import {
-  contentTypes,
-  createApplicationMessage,
-  createProposal,
-  decode,
-  defaultCredentialTypes,
-  defaultKeyRetentionConfig,
-  defaultProposalTypes,
-  encode,
-  type IncomingMessageAction,
-  type IncomingMessageCallback,
-  isDefaultCredential,
-  isDefaultProposal,
-  type LeafNode,
-  leafNodeSources,
-  type MlsContext,
-  type MlsFramedMessage,
-  mlsExporter,
-  mlsMessageDecoder,
-  mlsMessageEncoder,
-  processMessage as mlsProcessMessage,
-  nodeTypes,
-  type ProcessMessageResult,
-  type ProposalWithSender,
-  type SecretTree,
-  senderTypes,
-  UsageError,
-  wireformats,
-} from 'ts-mls'
 
-import { type GroupAnchor, readGroupAnchor } from './anchor.js'
-import { batchAuthService, verifyLeafCredential } from './authentication.js'
-import { type ClientState, encodeClientState } from './codec.js'
+import { encodeGroupAnchor, type GroupAnchor, readGroupAnchor } from './anchor.js'
 import {
-  didFromCredential,
   type GroupMember,
   type MemberCredential,
   parseMLSCredentialIdentity,
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
-import { toPendingProposals } from './engine/proposals.js'
+import { credentialContext } from './engine/authentication.js'
+import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
+import { fromEngineExtensions } from './engine/extensions.js'
+import {
+  cloneEngineContext,
+  deriveEngineContext,
+  ensureClientConfig,
+} from './engine/group-context.js'
+import { HANDLE_INTERNALS, handleInternals } from './engine/handle-internals.js'
+import { type IncomingFacts, toIncomingChange } from './engine/incoming.js'
+import { assertStateHasNoPendingLeafProposals } from './engine/pending-proposals.js'
+import {
+  authenticatedCommitHeader,
+  createSelfRemovalProposal,
+  decodeFrame,
+  decrypt,
+  decryptStaged,
+  isCommitFrame,
+  type ProcessedFrame,
+  processFrame,
+  type ReceiveCallback,
+  readApplicationFrame,
+  readExternalCommit,
+  readExternalLeaf,
+  readPrivateCommit,
+  readProposalEpoch,
+  selfRemovalFacts,
+} from './engine/receive.js'
+import { deriveRecoverySecret } from './engine/recovery.js'
+import {
+  advanceSenderGeneration,
+  checkCanSendApplicationMessages,
+  consumeHandshake,
+  encryptApplication,
+  exportSecret,
+  reserveHandshake,
+  zeroFreshSecrets,
+} from './engine/send.js'
+import type {
+  EngineCheckpoint,
+  EngineContext,
+  EngineState,
+  HandshakeReservation,
+} from './engine/state.js'
+import {
+  applicationSenderFacts,
+  type OwnedTree,
+  ownLeaf,
+  stateEpoch,
+  stateLeafTree,
+  stateLeaves,
+  stateMemberCount,
+  statePendingProposals,
+  stateSummary,
+} from './engine/state-access.js'
 import {
   canAdvanceSender,
   ownLeafIndex,
@@ -57,27 +78,17 @@ import {
   receiveGenerations,
   receiveUnusedGenerations,
 } from './engine/state-facts.js'
+import { type TreeView, treeView } from './engine/tree.js'
 import { decodeControlEnvelope } from './envelope.js'
 import { foldEnvelope, GROUP_TYPE_PREFIX } from './envelope-fold.js'
 import {
-  DecryptSenderMismatchError,
-  HandshakeReservationError,
-  HandshakeWindowConfigError,
-  HandshakeWindowError,
   LeafBindingError,
   LeafLapsedError,
   RevokeProofError,
   StandaloneProposalRefusedError,
 } from './errors.js'
 import type { FoldInput } from './fold.js'
-import {
-  copyClientConfig,
-  createMlsContext,
-  deviceDenyHolderFor,
-  kumiaiClientConfig,
-  withJudging,
-} from './group-context.js'
-import { readMessageEpoch } from './group-info.js'
+import { deviceDenyHolderFor } from './group-context.js'
 import {
   assertHeadMatches,
   computeHead,
@@ -94,16 +105,13 @@ import { ledgerEntryDigest, type VerifiedLedgerEntry, verifyLedgerEntry } from '
 import {
   assertSenderNotLapsed,
   type CommitRejectionReason,
-  type IncomingMessage,
   isLapsed,
   isUnchangedCredential,
   type LifecycleGate,
-  leafAt,
   prepareLifecycleGate,
   rejectionReason,
 } from './lifecycle.js'
 import type { ProofRef } from './member-root.js'
-import { assertNoPendingLeafProposals } from './pending-proposals.js'
 import {
   type CommitPolicyContext,
   defaultCommitPolicy,
@@ -124,9 +132,13 @@ import {
   revocationOf,
 } from './registry.js'
 import type { RosterState } from './roster.js'
-import { advanceSendingRatchet } from './secret-tree.js'
-import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
-import type { PendingProposal, YieldOptions } from './types.js'
+import type {
+  CommitPolicy,
+  GroupExtension,
+  IncomingProposal,
+  PendingProposal,
+  YieldOptions,
+} from './types.js'
 
 const MUTEXES = new WeakMap<GroupHandle, Mutex>()
 
@@ -142,12 +154,14 @@ type FoldedControl = {
 type FoldedGroupHandleParams = GroupHandleParams & { [FOLDED_CONTROL]: FoldedControl }
 
 async function computeAdmission(
-  view: Pick<GroupHandle, 'state' | 'anchor' | 'registry'> & CryptoOptions & YieldOptions,
+  view: Pick<GroupHandle, 'anchor' | 'registry'> & { state: EngineState } & CryptoOptions &
+    YieldOptions,
 ): Promise<SendAdmission> {
-  const leaf = leafAt(view.state.ratchetTree, view.state.privatePath.leafIndex)
-  const epoch = Number(view.state.groupContext.epoch)
+  const leaf = ownLeaf(view.state)
+  const epoch = Number(stateEpoch(view.state))
   return Object.freeze(
-    leaf != null && (await isLapsed(view, leaf, view.registry, view))
+    leaf != null &&
+      (await isLapsed({ ...view, members: () => treeView(view.state) }, leaf, view.registry, view))
       ? { epoch, admissible: false, reason: 'lapsed' }
       : { epoch, admissible: true },
   )
@@ -195,8 +209,6 @@ export async function registryAt({
   return registry
 }
 
-const HANDSHAKE_WINDOW_DIVISOR = 2
-
 export function mutexFor(handle: GroupHandle): Mutex {
   let mutex = MUTEXES.get(handle)
   if (mutex === undefined) {
@@ -239,48 +251,14 @@ function zeroAll(buffers: Array<Uint8Array>): void {
   for (const buffer of buffers) buffer.fill(0)
 }
 
-function zeroFreshSecrets(
-  prior: SecretTree,
-  next: SecretTree,
-  consumed: Array<Uint8Array> = [],
-): void {
-  const held = new Set<Uint8Array>()
-  for (const secret of Object.values(prior.intermediateNodes)) held.add(secret)
-  for (const leaf of Object.values(prior.leafNodes)) {
-    held.add(leaf.application.secret)
-    held.add(leaf.handshake.secret)
-    for (const secret of Object.values(leaf.application.unusedGenerations))
-      held.add(secret.key).add(secret.nonce)
-    for (const secret of Object.values(leaf.handshake.unusedGenerations))
-      held.add(secret.key).add(secret.nonce)
-  }
-  const fresh = [...Object.values(next.intermediateNodes), ...consumed]
-  for (const leaf of Object.values(next.leafNodes)) {
-    fresh.push(leaf.application.secret, leaf.handshake.secret)
-  }
-  for (const secret of fresh) if (!held.has(secret)) secret.fill(0)
-}
-
-function checkCanSendApplicationMessages(state: ClientState): void {
-  if (Object.keys(state.unappliedProposals).length !== 0) {
-    throw new UsageError('Cannot send application message with unapplied proposals')
-  }
-  if (state.groupActiveState.kind === 'suspendedPendingReinit') {
-    throw new UsageError('Cannot send messages while Group is suspended pending reinit')
-  }
-  if (state.groupActiveState.kind === 'removedFromGroup') {
-    throw new UsageError('Cannot send messages after being removed from group')
-  }
-}
-
 export type CommitRejectedErrorParams = {
-  proposals: Array<ProposalWithSender>
+  proposals: Array<IncomingProposal>
   senderLeafIndex?: number
   reason?: CommitRejectionReason
 }
 
 export class CommitRejectedError extends Error {
-  #proposals: Array<ProposalWithSender>
+  #proposals: Array<IncomingProposal>
   #senderLeafIndex?: number
   #reason: CommitRejectionReason
 
@@ -296,7 +274,7 @@ export class CommitRejectedError extends Error {
     return this.#reason
   }
 
-  get proposals(): Array<ProposalWithSender> {
+  get proposals(): Array<IncomingProposal> {
     return this.#proposals
   }
 
@@ -305,7 +283,7 @@ export class CommitRejectedError extends Error {
   }
 }
 
-type RejectedCommit = { proposals: Array<ProposalWithSender>; senderLeafIndex?: number }
+type RejectedCommit = { proposals: Array<IncomingProposal>; senderLeafIndex?: number }
 
 type CommitCapture = {
   rejected?: RejectedCommit
@@ -316,95 +294,30 @@ type CommitCapture = {
 
 type CommitPipeline = {
   candidateRegistry: DeviceRegistry
-  callback: IncomingMessageCallback | undefined
-  prejudge: (incoming: IncomingMessage) => Promise<void>
+  callback: ReceiveCallback | undefined
+  prejudge: (incoming: IncomingFacts) => Promise<void>
   capture: CommitCapture
   applyOnAccept: (notify?: boolean) => Promise<() => void>
-  postApply: (state: ClientState) => Promise<void>
+  postApply: (state: EngineState) => Promise<void>
 }
 
 function wrapCommitPolicy(
-  callback: IncomingMessageCallback | undefined,
+  callback: ReceiveCallback | undefined,
   capture: { rejected?: RejectedCommit },
-): IncomingMessageCallback | undefined {
+): ReceiveCallback | undefined {
   if (callback == null) return undefined
   return (incoming) => {
     const action = callback(incoming)
     if (incoming.kind === 'commit') {
       const senderLeafIndex =
-        incoming.senderLeafIndex == null ? undefined : Number(incoming.senderLeafIndex)
-      capture.rejected = { proposals: incoming.proposals, senderLeafIndex }
+        incoming.committer?.kind === 'member' ? incoming.committer.leafIndex : undefined
+      const projected = toIncomingChange(incoming)
+      capture.rejected = {
+        proposals: projected.kind === 'commit' ? projected.proposals : [],
+        senderLeafIndex,
+      }
     }
     return action
-  }
-}
-
-function readPrivateCommit(decoded: unknown): { authenticatedData: Uint8Array } | undefined {
-  if (decoded == null || typeof decoded !== 'object') return undefined
-  const frame = decoded as { wireformat?: unknown; privateMessage?: unknown }
-  if (frame.wireformat !== wireformats.mls_private_message) return undefined
-  const pm = frame.privateMessage as
-    | { contentType?: unknown; authenticatedData?: unknown }
-    | undefined
-  if (pm == null || pm.contentType !== contentTypes.commit) return undefined
-  const data = pm.authenticatedData
-  return { authenticatedData: data instanceof Uint8Array ? data : new Uint8Array() }
-}
-
-function readPrivateFrame(decoded: unknown, contentType: number): PrivateCommitFrame | undefined {
-  if (decoded == null || typeof decoded !== 'object') return undefined
-  const frame = decoded as { wireformat?: unknown; privateMessage?: unknown }
-  if (frame.wireformat !== wireformats.mls_private_message) return undefined
-  const pm = frame.privateMessage as
-    | {
-        groupId?: unknown
-        epoch?: unknown
-        contentType?: unknown
-        encryptedSenderData?: unknown
-        ciphertext?: unknown
-        authenticatedData?: unknown
-      }
-    | undefined
-  if (pm == null || pm.contentType !== contentType) return undefined
-  if (
-    !(pm.groupId instanceof Uint8Array) ||
-    typeof pm.epoch !== 'bigint' ||
-    !(pm.encryptedSenderData instanceof Uint8Array) ||
-    !(pm.ciphertext instanceof Uint8Array) ||
-    !(pm.authenticatedData instanceof Uint8Array)
-  ) {
-    return undefined
-  }
-  return {
-    groupId: pm.groupId,
-    epoch: pm.epoch,
-    contentType: pm.contentType,
-    encryptedSenderData: pm.encryptedSenderData,
-    ciphertext: pm.ciphertext,
-    authenticatedData: pm.authenticatedData,
-  }
-}
-
-function readExternalCommit(decoded: unknown): { did: string | undefined } | undefined {
-  if (decoded == null || typeof decoded !== 'object') return undefined
-  const frame = decoded as { wireformat?: unknown; publicMessage?: unknown }
-  if (frame.wireformat !== wireformats.mls_public_message) return undefined
-  const pm = frame.publicMessage as { senderType?: unknown; content?: unknown } | undefined
-  if (pm == null || pm.senderType !== senderTypes.new_member_commit) return undefined
-  const content = pm.content as { contentType?: unknown; commit?: unknown } | undefined
-  if (content == null || content.contentType !== contentTypes.commit) return undefined
-  const commit = content.commit as { path?: unknown } | undefined
-  const path = commit?.path as { leafNode?: unknown } | undefined
-  if (path == null) return { did: undefined }
-  const leafNode = path.leafNode as { credential?: unknown } | undefined
-  const credential = leafNode?.credential as { identity?: unknown } | undefined
-  if (credential == null || !(credential.identity instanceof Uint8Array)) {
-    return { did: undefined }
-  }
-  try {
-    return { did: parseMLSCredentialIdentity(credential.identity).id }
-  } catch {
-    return { did: undefined }
   }
 }
 
@@ -490,22 +403,17 @@ function ledgerLogEntry(
 
 async function registryWithTreeBindings(
   registry: DeviceRegistry,
-  tree: ClientState['ratchetTree'],
+  tree: OwnedTree,
   anchor: GroupAnchor,
   options?: CryptoOptions & YieldOptions,
 ): Promise<DeviceRegistry> {
   if (anchor.controller == null) return registry
   const devices = new Map(registry.devices)
-  for (const node of tree) {
-    if (
-      node?.nodeType !== nodeTypes.leaf ||
-      !isDefaultCredential(node.leaf.credential) ||
-      node.leaf.credential.credentialType !== defaultCredentialTypes.basic
-    )
-      continue
+  for (const leaf of tree.leaves) {
+    if (leaf?.identity == null) continue
     let parsed: ReturnType<typeof parseMLSCredentialIdentity>
     try {
-      parsed = parseMLSCredentialIdentity(node.leaf.credential.identity)
+      parsed = parseMLSCredentialIdentity(leaf.identity)
     } catch {
       continue
     }
@@ -534,16 +442,31 @@ async function foldLedgerControl(
 
 export type GroupHandleParams = CryptoOptions &
   YieldOptions & {
-    state: ClientState
+    state: EngineState
+    reservation?: HandshakeReservation | null
     credential: MemberCredential
-    context: MlsContext
+    context: EngineContext
     ledger?: ReadonlyArray<LedgerLogEntry>
-    commitPolicy?: IncomingMessageCallback
+    commitPolicy?: CommitPolicy
     resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
     onLedgerEntries?: (entries: Array<VerifiedLedgerEntry>) => void
     events?: EventEmitter<GroupHandleEvents>
     speculative?: boolean
   }
+
+declare const constructionBrand: unique symbol
+type GroupHandleToken = { [constructionBrand]: true }
+const CONSTRUCTION_PARAMS = new WeakMap<
+  GroupHandleToken,
+  CloneGroupHandleParams | FoldedGroupHandleParams
+>()
+function constructionToken(
+  params: CloneGroupHandleParams | FoldedGroupHandleParams,
+): GroupHandleToken {
+  const token = Object.freeze({}) as GroupHandleToken
+  CONSTRUCTION_PARAMS.set(token, params)
+  return token
+}
 
 export type GroupHandleBootstrapLedgerParams = YieldOptions & {
   tokens: Array<string>
@@ -581,17 +504,17 @@ export type GroupHandleDecryptStagedParams = {
 }
 
 export type GroupHandleProcessMessageParams = YieldOptions & {
-  message: Uint8Array | MlsFramedMessage
-  commitPolicy?: IncomingMessageCallback
+  message: Uint8Array
+  commitPolicy?: CommitPolicy
   persist?: (handle: GroupHandle) => Promise<void> | void
 }
 
 export class GroupHandle {
-  #state: ClientState
+  #checkpoint: EngineCheckpoint
   #credential: MemberCredential
-  #context: MlsContext
+  #context: EngineContext
   #crypto: CryptoProvider | undefined
-  #commitPolicy?: IncomingMessageCallback
+  #commitPolicy?: CommitPolicy
   #resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
   #onLedgerEntries?: (entries: Array<VerifiedLedgerEntry>) => void
   #anchor: GroupAnchor
@@ -602,45 +525,15 @@ export class GroupHandle {
   #admission: SendAdmission
   #pendingControlEvents?: Array<VerifiedLedgerEntry>
 
-  static async create(params: GroupHandleParams): Promise<GroupHandle> {
-    assertNoPendingLeafProposals(params.state.unappliedProposals)
-    const anchor = readGroupAnchor(params)
-    if (anchor == null) {
-      throw new Error('group has no anchor extension; cannot seed a control roster')
-    }
-    const crypto = params.crypto ?? deviceDenyHolderFor(params.context)?.crypto
-    const folded = await foldLedgerControl(
-      [...(params.ledger ?? [])],
-      anchor,
-      params.credential.groupID,
-      { crypto, yield: params.yield },
-    )
-    const registry = await registryWithTreeBindings(
-      folded.registry,
-      params.state.ratchetTree,
-      anchor,
-      { crypto, yield: params.yield },
-    )
-    const admission = await computeAdmission({
-      state: params.state,
-      anchor,
-      registry,
-      crypto,
-      yield: params.yield,
-    })
-    const seeded: FoldedGroupHandleParams = {
-      ...params,
-      crypto,
-      [FOLDED_CONTROL]: { anchor, roster: folded.roster, registry, admission },
-    }
-    return new GroupHandle(seeded)
-  }
-
-  constructor(params: CloneGroupHandleParams | FoldedGroupHandleParams) {
-    this.#state = params.state
+  constructor(token: GroupHandleToken) {
+    const params = CONSTRUCTION_PARAMS.get(token)
+    if (params == null) throw new Error('Invalid group construction token')
+    CONSTRUCTION_PARAMS.delete(token)
+    this.#checkpoint = { state: params.state, reservation: params.reservation ?? null }
+    HANDLE_INTERNALS.set(this, { checkpoint: () => this.#checkpoint, context: () => this.#context })
     this.#credential = params.credential
     this.#context = params.context
-    this.#context.clientConfig ??= kumiaiClientConfig()
+    ensureClientConfig(this.#context)
     this.#crypto = params.crypto
     this.#commitPolicy = params.commitPolicy
     this.#resolveLedgerEntries = params.resolveLedgerEntries
@@ -702,34 +595,24 @@ export class GroupHandle {
     resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
     onLedgerEntries?: (entries: Array<VerifiedLedgerEntry>) => void
   }): GroupHandle {
-    const context: MlsContext =
-      deviceDenyHolderFor(this.#context) == null
-        ? {
-            ...this.#context,
-            authService: {
-              batchSize: this.#context.authService.batchSize,
-              validateCredentialBatch: this.#context.authService.validateCredentialBatch.bind(
-                this.#context.authService,
-              ),
-            },
-          }
-        : createMlsContext(this.#context.cipherSuite, this.#anchor, undefined, {
-            crypto: this.#crypto,
-          })
-    const config = this.#context.clientConfig
-    if (config != null) context.clientConfig = copyClientConfig(config)
-    context.externalPsks = structuredClone(this.#context.externalPsks)
+    const context = cloneEngineContext({
+      source: this.#context,
+      anchor: this.#anchor,
+      options: { crypto: this.#crypto },
+    })
+    const checkpoint = decodeEnvelope(encodeEnvelope(this.#checkpoint))
+    if (checkpoint == null) throw new Error('Could not decode ClientState')
     const params: CloneGroupHandleParams = {
       [CLONE_SOURCE]: this,
       crypto: this.#crypto,
-      state: structuredClone(this.#state),
+      ...checkpoint,
       credential: structuredClone(this.#credential),
       context,
       commitPolicy: this.#commitPolicy,
       resolveLedgerEntries: options?.resolveLedgerEntries ?? this.#resolveLedgerEntries,
       onLedgerEntries: options?.onLedgerEntries ?? this.#onLedgerEntries,
     }
-    return new GroupHandle(params)
+    return new GroupHandle(constructionToken(params))
   }
 
   sendAdmission(): SendAdmission {
@@ -742,59 +625,59 @@ export class GroupHandle {
     if (pending != null) this.emitControlEvents(pending)
   }
 
+  members(): TreeView {
+    return treeView(this.#checkpoint.state)
+  }
+
   get groupID(): string {
     return this.#credential.groupID
   }
 
   get epoch(): bigint {
-    return this.#state.groupContext.epoch
+    return stateEpoch(this.#checkpoint.state)
   }
 
   get treeHash(): Uint8Array {
-    return this.#state.groupContext.treeHash
+    return stateSummary(this.#checkpoint.state).treeHash
+  }
+
+  extensions(): Array<GroupExtension> {
+    return fromEngineExtensions(this.#checkpoint.state)
   }
 
   pendingProposals(): Array<PendingProposal> {
-    return toPendingProposals(this.#state.unappliedProposals)
+    return statePendingProposals(this.#checkpoint.state)
   }
 
   get ownLeafIndex(): number {
-    return ownLeafIndex(this.#state)
+    return ownLeafIndex(this.#checkpoint.state)
   }
 
   senderGeneration(): number {
-    return ownSenderGeneration(this.#state)
+    return ownSenderGeneration(this.#checkpoint.state)
   }
 
   receiveGenerations(): Map<number, number> {
-    return receiveGenerations(this.#state)
+    return receiveGenerations(this.#checkpoint.state)
   }
 
   receiveUnusedGenerations(): Map<number, Set<number>> {
-    return receiveUnusedGenerations(this.#state)
+    return receiveUnusedGenerations(this.#checkpoint.state)
   }
 
   get canAdvanceSender(): boolean {
-    return canAdvanceSender(this.#state)
+    return canAdvanceSender(this.#checkpoint.state)
   }
 
   get credential(): MemberCredential {
     return this.#credential
   }
 
-  get state(): ClientState {
-    return this.#state
-  }
-
-  get context(): MlsContext {
-    return this.#context
-  }
-
   get crypto(): CryptoProvider | undefined {
     return this.#crypto
   }
 
-  get commitPolicy(): IncomingMessageCallback | undefined {
+  get commitPolicy(): CommitPolicy | undefined {
     return this.#commitPolicy
   }
 
@@ -975,12 +858,12 @@ export class GroupHandle {
       })
       const registry = await registryWithTreeBindings(
         folded.registry,
-        this.#state.ratchetTree,
+        stateLeafTree(this.#checkpoint.state),
         this.#anchor,
         { crypto: this.#crypto, yield: options?.yield },
       )
       const admission = await computeAdmission({
-        state: this.#state,
+        state: this.#checkpoint.state,
         anchor: this.#anchor,
         registry,
         crypto: this.#crypto,
@@ -1065,7 +948,7 @@ export class GroupHandle {
         .map(({ verified }) => verified)
 
       const previous = {
-        state: this.#state,
+        state: this.#checkpoint.state,
         ledger: this.#ledger,
         entryBodies: this.#entryBodies,
         roster: this.#roster,
@@ -1078,12 +961,12 @@ export class GroupHandle {
       })
       const registry = await registryWithTreeBindings(
         folded.registry,
-        this.#state.ratchetTree,
+        stateLeafTree(this.#checkpoint.state),
         this.#anchor,
         { crypto: this.#crypto, yield: opts?.yield },
       )
       const admission = await computeAdmission({
-        state: this.#state,
+        state: this.#checkpoint.state,
         anchor: this.#anchor,
         registry,
         crypto: this.#crypto,
@@ -1099,7 +982,7 @@ export class GroupHandle {
       try {
         await opts?.persist?.(this)
       } catch (error) {
-        this.#state = previous.state
+        this.#checkpoint.state = previous.state
         this.#ledger = previous.ledger
         this.#entryBodies = previous.entryBodies
         this.#roster = previous.roster
@@ -1113,41 +996,31 @@ export class GroupHandle {
   }
 
   get memberCount(): number {
-    return this.#state.ratchetTree.filter(
-      (node) => node != null && node.nodeType === nodeTypes.leaf,
-    ).length
+    return stateMemberCount(this.#checkpoint.state)
   }
 
   *#iterateMembers(): Generator<GroupMember> {
-    const tree = this.#state.ratchetTree
-    for (let i = 0; i < tree.length; i++) {
-      const node = tree[i]
-      if (node != null && node.nodeType === nodeTypes.leaf) {
-        const credential = node.leaf.credential
-        if ('identity' in credential) {
-          let parsed: ReturnType<typeof parseMLSCredentialIdentity>
-          try {
-            parsed = parseMLSCredentialIdentity(credential.identity)
-          } catch {
-            continue
-          }
-          const controller = parsed.controller ? parsed.controller.id : undefined
-          const beacon =
-            controller != null
-              ? beaconOf({ registry: this.#registry, controllerDID: controller })
-              : undefined
-          const admission =
-            node.leaf.leafNodeSource === leafNodeSources.key_package
-              ? toB64(node.leaf.hpkePublicKey)
-              : undefined
-          yield {
-            leafIndex: i / 2,
-            id: parsed.id,
-            longForm: parsed.longForm ?? parsed.id,
-            ...(controller ? { controller } : {}),
-            ...(beacon ? { controllerBeacon: beacon } : {}),
-            ...(admission != null ? { admission } : {}),
-          }
+    for (const { leafIndex, leaf } of stateLeaves(this.#checkpoint.state)) {
+      if (leaf.identity != null) {
+        let parsed: ReturnType<typeof parseMLSCredentialIdentity>
+        try {
+          parsed = parseMLSCredentialIdentity(leaf.identity)
+        } catch {
+          continue
+        }
+        const controller = parsed.controller ? parsed.controller.id : undefined
+        const beacon =
+          controller != null
+            ? beaconOf({ registry: this.#registry, controllerDID: controller })
+            : undefined
+        const admission = leaf.lifetime != null ? toB64(leaf.encryptionKey) : undefined
+        yield {
+          leafIndex,
+          id: parsed.id,
+          longForm: parsed.longForm ?? parsed.id,
+          ...(controller ? { controller } : {}),
+          ...(beacon ? { controllerBeacon: beacon } : {}),
+          ...(admission != null ? { admission } : {}),
         }
       }
     }
@@ -1173,27 +1046,33 @@ export class GroupHandle {
     return [...this.#iterateMembers()]
   }
 
+  async deriveRecoverySecret(): Promise<Uint8Array> {
+    return await deriveRecoverySecret({
+      context: this.#context,
+      groupID: new TextEncoder().encode(this.groupID),
+      anchor: encodeGroupAnchor(this.#anchor),
+    })
+  }
+
   async exportSecret({
     label,
     context,
     length = 32,
   }: GroupHandleExportSecretParams): Promise<Uint8Array> {
-    return await mlsExporter(
-      this.#state.keySchedule.exporterSecret,
+    return await exportSecret({
+      state: this.#checkpoint.state,
+      context: this.#context,
       label,
-      context,
+      exporterContext: context,
       length,
-      this.#context.cipherSuite,
-    )
+    })
   }
 
-  async proposeSelfRemoval(options?: YieldOptions): Promise<{ frame: Uint8Array; epoch: bigint }> {
+  async proposeSelfRemoval(
+    options: YieldOptions & { persist: (handle: GroupHandle) => Promise<void> | void },
+  ): Promise<{ frame: Uint8Array; epoch: bigint }> {
+    if (options?.persist == null) throw new Error('Self-removal requires persistence')
     return mutexFor(this).run(async () => {
-      const senderLeafIndex = this.#state.privatePath.leafIndex
-      const proposal = {
-        proposalType: defaultProposalTypes.remove,
-        remove: { removed: senderLeafIndex },
-      }
       const gate = await prepareLifecycleGate({
         group: this,
         yield: options?.yield,
@@ -1206,27 +1085,41 @@ export class GroupHandle {
           enactedDeviceEntries: [],
         }),
       })
-      await gate.check({ kind: 'proposal', proposal: { proposal, senderLeafIndex } })
-      const result = await createProposal({ context: this.#context, state: this.#state, proposal })
-      this.#state = result.newState
-      zeroAll(result.consumed)
-      return { frame: encode(mlsMessageEncoder, result.message), epoch: this.epoch }
+      await gate.check(selfRemovalFacts(this.#checkpoint.state))
+      const prior = this.#checkpoint
+      const transition = await reserveHandshake({ ...prior, context: this.#context })
+      this.#checkpoint = { state: transition.next, reservation: transition.reservation }
+      try {
+        await options.persist(this)
+      } catch (error) {
+        this.#checkpoint = prior
+        transition.onPersistFailed()
+        throw error
+      }
+      transition.onPersisted()
+      this.#checkpoint.reservation = await consumeHandshake({
+        ...this.#checkpoint,
+        context: this.#context,
+      })
+      await options.persist(this)
+      const result = await createSelfRemovalProposal(this.#checkpoint.state, this.#context)
+      this.#checkpoint.state = result.state
+      return { frame: result.frame, epoch: this.epoch }
     })
   }
 
   async encrypt({ plaintext, ...opts }: GroupHandleEncryptParams): Promise<Uint8Array> {
     return mutexFor(this).run(async () => {
-      const own = leafAt(this.#state.ratchetTree, this.#state.privatePath.leafIndex)
+      const own = ownLeaf(this.#checkpoint.state)
       if (own != null && (await isLapsed(this, own))) throw new LeafLapsedError('lapsed')
-      const { newState, message, consumed } = await createApplicationMessage({
+      const result = await encryptApplication({
         context: this.#context,
-        state: this.#state,
-        message: plaintext,
+        state: this.#checkpoint.state,
+        plaintext,
         authenticatedData: opts?.aad ?? new Uint8Array(),
       })
-      this.#state = newState
-      zeroAll(consumed)
-      return encode(mlsMessageEncoder, message)
+      this.#checkpoint.state = result.state
+      return result.message
     })
   }
 
@@ -1242,52 +1135,21 @@ export class GroupHandle {
       throw new RangeError(`advanceSenderGeneration: maxSteps ${maxSteps} is not a step count`)
     }
     return mutexFor(this).run(async () => {
-      const own = leafAt(this.#state.ratchetTree, this.#state.privatePath.leafIndex)
+      const own = ownLeaf(this.#checkpoint.state)
       if (own != null && (await isLapsed(this, own))) throw new LeafLapsedError('lapsed')
-      checkCanSendApplicationMessages(this.#state)
-      const node = Number(this.#state.privatePath.leafIndex) * 2
-      const current = this.#state.secretTree.leafNodes[node]?.application.generation ?? 0
+      checkCanSendApplicationMessages(this.#checkpoint.state)
+      const current = ownSenderGeneration(this.#checkpoint.state)
       if (target <= current) return
       if (maxSteps != null && target - current > maxSteps) {
         throw new RangeError(
           `advanceSenderGeneration: ${target - current} steps exceed maxSteps ${maxSteps}`,
         )
       }
-      const prior = this.#state
-      let base = prior
-      let retired: Array<Uint8Array> = []
-      if (prior.secretTree.leafNodes[node] == null) {
-        const { newState, consumed } = await createApplicationMessage({
-          context: this.#context,
-          state: prior,
-          message: new Uint8Array(),
-          authenticatedData: new Uint8Array(),
-        })
-        base = newState
-        retired = consumed
-      }
-      const secretTree = base.secretTree
-      const leaf = secretTree.leafNodes[node]
-      if (leaf == null) throw new Error('unreachable: an encrypt derives the sender leaf')
-      let advanced: Awaited<ReturnType<typeof advanceSendingRatchet>>
-      try {
-        advanced = await advanceSendingRatchet(this.#context, leaf.application, target)
-      } catch (error) {
-        if (base !== prior) zeroFreshSecrets(prior.secretTree, secretTree)
-        throw error
-      }
-      this.#state = {
-        ...base,
-        secretTree: {
-          ...secretTree,
-          leafNodes: {
-            ...secretTree.leafNodes,
-            [node]: { ...leaf, application: advanced.ratchet },
-          },
-        },
-      }
-      zeroAll(retired)
-      zeroAll(advanced.consumed)
+      this.#checkpoint.state = await advanceSenderGeneration({
+        state: this.#checkpoint.state,
+        context: this.#context,
+        to: target,
+      })
     })
   }
 
@@ -1295,72 +1157,17 @@ export class GroupHandle {
     persist: (handle: GroupHandle) => Promise<void> | void,
   ): Promise<void> {
     return mutexFor(this).run(async () => {
-      const prior = this.#state
-      if (prior.groupActiveState.kind === 'suspendedPendingReinit') {
-        throw new UsageError('Cannot send messages while Group is suspended pending reinit')
-      }
-      if (prior.groupActiveState.kind === 'removedFromGroup') {
-        throw new UsageError('Cannot send messages after being removed from group')
-      }
-      const node = Number(prior.privatePath.leafIndex) * 2
-      const leaf = prior.secretTree.leafNodes[node]
-      const current = leaf?.handshake.generation ?? 0
-      const reservation = prior.handshakeReservation
-      if (
-        reservation?.epoch === this.epoch &&
-        reservation.generation === current &&
-        !reservation.consumed
-      ) {
-        await persist(this)
-        return
-      }
-      const window =
-        this.#context.clientConfig?.keyRetentionConfig?.maximumForwardRatchetSteps ??
-        defaultKeyRetentionConfig.maximumForwardRatchetSteps
-      const limit = Math.floor(
-        Math.min(window, defaultKeyRetentionConfig.maximumForwardRatchetSteps) /
-          HANDSHAKE_WINDOW_DIVISOR,
-      )
-      if (limit < 1) throw new HandshakeWindowConfigError()
-      if (current + 1 > limit) throw new HandshakeWindowError()
-      if (current >= 0xfffffffe) throw new RangeError('handshake sender generation exhausted')
-      let tree: SecretTree
-      let consumed: Array<Uint8Array>
-      if (leaf == null) {
-        const result = await createProposal({
-          context: this.#context,
-          state: prior,
-          proposal: {
-            proposalType: defaultProposalTypes.remove,
-            remove: { removed: prior.privatePath.leafIndex },
-          },
-        })
-        tree = result.newState.secretTree
-        consumed = result.consumed
-      } else {
-        const advanced = await advanceSendingRatchet(this.#context, leaf.handshake, current + 1)
-        tree = {
-          ...prior.secretTree,
-          leafNodes: {
-            ...prior.secretTree.leafNodes,
-            [node]: { ...leaf, handshake: advanced.ratchet },
-          },
-        }
-        consumed = advanced.consumed
-      }
-      this.#state = {
-        ...prior,
-        secretTree: tree,
-        handshakeReservation: { epoch: this.epoch, generation: current + 1, consumed: false },
-      }
+      const prior = this.#checkpoint
+      const transition = await reserveHandshake({ ...prior, context: this.#context })
+      this.#checkpoint = { state: transition.next, reservation: transition.reservation }
       try {
         await persist(this)
       } catch (error) {
-        this.#state = prior
-        zeroFreshSecrets(prior.secretTree, tree, consumed)
+        this.#checkpoint = prior
+        transition.onPersistFailed()
         throw error
       }
-      zeroAll(consumed)
+      transition.onPersisted()
     })
   }
 
@@ -1368,18 +1175,10 @@ export class GroupHandle {
     persist: (handle: GroupHandle) => Promise<void> | void,
   ): Promise<void> {
     return mutexFor(this).run(async () => {
-      const prior = this.#state
-      const reservation = prior.handshakeReservation
-      const current =
-        prior.secretTree.leafNodes[Number(prior.privatePath.leafIndex) * 2]?.handshake.generation
-      if (
-        reservation == null ||
-        reservation.epoch !== this.epoch ||
-        reservation.generation !== current
-      ) {
-        throw new HandshakeReservationError()
-      }
-      this.#state = { ...prior, handshakeReservation: { ...reservation, consumed: true } }
+      this.#checkpoint.reservation = await consumeHandshake({
+        ...this.#checkpoint,
+        context: this.#context,
+      })
       await persist(this)
     })
   }
@@ -1389,41 +1188,19 @@ export class GroupHandle {
     senderDID?: string
     aad: Uint8Array
   }> {
-    const decoded = decode(mlsMessageDecoder, message)
-    if (decoded == null) throw new Error('decrypt: failed to decode MLSMessage')
     return mutexFor(this).run(async () => {
-      const pm = readPrivateFrame(decoded, contentTypes.application)
-      if (pm == null) throw new Error('decrypt: not a PrivateMessage application frame')
-      if (opts?.expectedAAD != null && !equalBytes(pm.authenticatedData, opts.expectedAAD)) {
-        throw new Error('decrypt: frame authenticated data does not match expected AAD')
-      }
-      const historical = this.#state.historicalReceiverData.get(pm.epoch)
-      const epochTree = historical?.ratchetTree ?? this.#state.ratchetTree
-      const leafIndex = await readSenderLeafIndex(
-        this.#context,
-        historical?.senderDataSecret ?? this.#state.keySchedule.senderDataSecret,
-        pm,
-      )
-      await assertSenderNotLapsed({
-        group: this,
-        tree: epochTree,
-        leafIndex,
-        extensions: (historical?.groupContext ?? this.#state.groupContext).extensions,
-      })
-      const result = await mlsProcessMessage({
+      const result = await decrypt({
+        state: this.#checkpoint.state,
         context: this.#context,
-        state: this.#state,
-        message: decoded as MlsFramedMessage,
+        group: this,
+        params: {
+          message,
+          ...opts,
+        },
       })
-      if (result.kind !== 'applicationMessage') {
-        throw new Error('decrypt: frame was not an application message')
-      }
-      if (result.senderLeafIndex !== leafIndex) throw new DecryptSenderMismatchError()
-      this.#state = result.newState
+      this.#checkpoint.state = result.state
       zeroAll(result.consumed)
-      const senderLeaf = leafIndex == null ? undefined : leafAt(epochTree, leafIndex)
-      const senderDID = senderLeaf == null ? undefined : didFromCredential(senderLeaf.credential)
-      return { payload: result.message, aad: result.aad, ...(senderDID != null && { senderDID }) }
+      return result.opened
     })
   }
 
@@ -1432,50 +1209,26 @@ export class GroupHandle {
     senderDID: string
     aad: Uint8Array
   }> {
-    const decoded = decode(mlsMessageDecoder, message)
-    if (decoded == null) throw new Error('decryptStaged: failed to decode MLSMessage')
     return mutexFor(this).run(async () => {
-      const pm = readPrivateFrame(decoded, contentTypes.application)
-      if (pm == null) throw new Error('decryptStaged: not a PrivateMessage application frame')
-      if (opts.expectedAAD != null && !equalBytes(pm.authenticatedData, opts.expectedAAD)) {
-        throw new Error('decryptStaged: frame authenticated data does not match expected AAD')
-      }
-      const historical = this.#state.historicalReceiverData.get(pm.epoch)
-      const epochTree = historical?.ratchetTree ?? this.#state.ratchetTree
-      const leafIndex = await readSenderLeafIndex(
-        this.#context,
-        historical?.senderDataSecret ?? this.#state.keySchedule.senderDataSecret,
-        pm,
-      )
-      await assertSenderNotLapsed({
-        group: this,
-        tree: epochTree,
-        leafIndex,
-        extensions: (historical?.groupContext ?? this.#state.groupContext).extensions,
-      })
-      const result = await mlsProcessMessage({
+      const result = await decryptStaged({
+        checkpoint: this.#checkpoint,
         context: this.#context,
-        state: this.#state,
-        message: decoded as MlsFramedMessage,
+        group: this,
+        params: {
+          message,
+          opts,
+          persist,
+        },
       })
-      if (result.kind !== 'applicationMessage') {
-        throw new Error('decryptStaged: frame was not an application message')
-      }
-      if (result.senderLeafIndex !== leafIndex) throw new DecryptSenderMismatchError()
-      const senderLeaf = leafIndex == null ? undefined : leafAt(epochTree, leafIndex)
-      const senderDID = senderLeaf == null ? undefined : didFromCredential(senderLeaf.credential)
-      if (senderDID == null) throw new Error('decryptStaged: unnamed sender')
-      const opened = { payload: result.message, senderDID, aad: result.aad }
-      await persist(encodeClientState(result.newState), opened)
-      this.#state = result.newState
+      this.#checkpoint.state = result.state
       zeroAll(result.consumed)
-      return opened
+      return result.opened
     })
   }
 
   async #prepareCommitPipeline(
     decoded: unknown,
-    opts?: YieldOptions & { commitPolicy?: IncomingMessageCallback },
+    opts?: YieldOptions & { commitPolicy?: CommitPolicy },
   ): Promise<CommitPipeline> {
     const callerPolicy = opts?.commitPolicy ?? this.#commitPolicy
     const capture: CommitCapture = {}
@@ -1612,13 +1365,7 @@ export class GroupHandle {
 
     let gate: LifecycleGate | undefined
     try {
-      const frame = decoded as MlsFramedMessage
-      const externalLeaf: LeafNode | undefined =
-        frame.wireformat === wireformats.mls_public_message &&
-        frame.publicMessage.content.contentType === contentTypes.commit &&
-        frame.publicMessage.senderType === senderTypes.new_member_commit
-          ? frame.publicMessage.content.commit.path?.leafNode
-          : undefined
+      const externalLeaf = readExternalLeaf(decoded)
       gate = await prepareLifecycleGate({
         group: this,
         yield: opts?.yield,
@@ -1633,9 +1380,9 @@ export class GroupHandle {
       if (error instanceof RevokeProofError) capture.proofError = error
       if (error instanceof LeafBindingError) capture.bindingError = error
     }
-    let judged: IncomingMessage | undefined
+    let judged: IncomingFacts | undefined
     let gateRejection: { error: unknown } | undefined
-    const prejudge = async (incoming: IncomingMessage): Promise<void> => {
+    const prejudge = async (incoming: IncomingFacts): Promise<void> => {
       judged = incoming
       if (precomputedReject) return
       try {
@@ -1644,7 +1391,7 @@ export class GroupHandle {
         gateRejection = { error }
       }
     }
-    const combined: IncomingMessageCallback = (incoming) => {
+    const combined: ReceiveCallback = (incoming) => {
       if (precomputedReject) {
         capture.reason ??=
           capture.proofError == null ? 'invalid' : rejectionReason(capture.proofError)
@@ -1661,8 +1408,11 @@ export class GroupHandle {
         if (error instanceof LeafBindingError) capture.bindingError = error
         return 'reject'
       }
-      if (callerPolicy != null) return callerPolicy(incoming)
-      return this.#anchor.controller == null ? defaultCommitPolicy({ incoming, context }) : 'accept'
+      const projected = toIncomingChange(incoming)
+      if (callerPolicy != null) return callerPolicy(projected, context)
+      return this.#anchor.controller == null
+        ? defaultCommitPolicy({ incoming: projected, context })
+        : 'accept'
     }
 
     const applyOnAccept = async (notify = true): Promise<() => void> => {
@@ -1676,12 +1426,12 @@ export class GroupHandle {
       })
       const registry = await registryWithTreeBindings(
         folded.registry,
-        this.#state.ratchetTree,
+        stateLeafTree(this.#checkpoint.state),
         this.#anchor,
         { crypto: this.#crypto, yield: opts?.yield },
       )
       const admission = await computeAdmission({
-        state: this.#state,
+        state: this.#checkpoint.state,
         anchor: this.#anchor,
         registry,
         crypto: this.#crypto,
@@ -1718,34 +1468,6 @@ export class GroupHandle {
     }
   }
 
-  async #externalCommitAuthenticates(decoded: unknown, opts: YieldOptions): Promise<boolean> {
-    try {
-      const run = (context: MlsContext) =>
-        mlsProcessMessage({
-          context,
-          state: this.#state,
-          message: decoded as MlsFramedMessage,
-          callback: (): IncomingMessageAction => 'reject',
-        })
-      const holder = deviceDenyHolderFor(this.#context)
-      const result =
-        holder == null
-          ? await run(this.#context)
-          : await withJudging(
-              this.#context,
-              {
-                ...(holder.judging?.() ?? { stage: 'full', mode: 'admit' }),
-                yield: opts.yield,
-              },
-              run,
-            )
-      zeroAll(result.consumed)
-      return result.kind === 'newState' && result.actionTaken === 'reject'
-    } catch {
-      return false
-    }
-  }
-
   #didOfLeaf(leafIndex: number): string | undefined {
     for (const member of this.#iterateMembers()) {
       if (member.leafIndex === leafIndex) return member.id
@@ -1755,20 +1477,17 @@ export class GroupHandle {
 
   bindingOfDID(did: string): LeafBinding | undefined {
     const target = normalizeDID(did)
-    const tree = this.#state.ratchetTree
-    for (const node of tree) {
-      if (node == null || node.nodeType !== nodeTypes.leaf) continue
-      const credential = node.leaf.credential
-      if (!('identity' in credential)) continue
+    for (const { leaf } of stateLeaves(this.#checkpoint.state)) {
+      if (leaf.identity == null) continue
       let parsed: ReturnType<typeof parseMLSCredentialIdentity>
       try {
-        parsed = parseMLSCredentialIdentity(credential.identity)
+        parsed = parseMLSCredentialIdentity(leaf.identity)
       } catch {
         continue
       }
       if (normalizeDID(parsed.id) !== target) continue
       return {
-        leafKey: node.leaf.signaturePublicKey,
+        leafKey: leaf.signaturePublicKey,
         ...(parsed.controller != null
           ? {
               controller: parsed.controller.id,
@@ -1791,37 +1510,13 @@ export class GroupHandle {
     opts: YieldOptions = {},
   ): Promise<{ epoch: bigint; committerDID?: string; external?: boolean } | null> {
     return mutexFor(this).run(async () => {
-      let decoded: unknown
-      try {
-        decoded = decode(mlsMessageDecoder, commit)
-      } catch {
-        return null
-      }
-      if (decoded == null) return null
-      const epoch = readMessageEpoch(commit)
-      if (epoch == null) return null
-
-      const external = readExternalCommit(decoded)
-      if (external != null) {
-        const authentic =
-          external.did != null && (await this.#externalCommitAuthenticates(decoded, opts))
-        return {
-          epoch,
-          external: true,
-          ...(authentic && { committerDID: external.did }),
-        }
-      }
-
-      const pm = readPrivateFrame(decoded, contentTypes.commit)
-      if (pm == null) return null
-      const leafIndex = await readSenderLeafIndex(
-        this.#context,
-        this.#state.keySchedule.senderDataSecret,
-        pm,
-      )
-      if (leafIndex == null) return { epoch }
-      const committerDID = this.#didOfLeaf(leafIndex)
-      return committerDID == null ? { epoch } : { epoch, committerDID }
+      return await authenticatedCommitHeader({
+        state: this.#checkpoint.state,
+        context: this.#context,
+        commit,
+        didOfLeaf: (index) => this.#didOfLeaf(index),
+        opts,
+      })
     })
   }
 
@@ -1829,120 +1524,67 @@ export class GroupHandle {
     message,
     ...opts
   }: GroupHandleProcessMessageParams): Promise<Uint8Array | null> {
-    let decoded: unknown = message
-    if (message instanceof Uint8Array) {
-      const parsed = decode(mlsMessageDecoder, message)
-      if (parsed == null) {
-        throw new Error('processMessage: failed to decode MLSMessage')
-      }
-      decoded = parsed
-    }
+    const decoded = decodeFrame(message)
+    if (decoded == null) throw new Error('processMessage: failed to decode MLSMessage')
     return mutexFor(this).run(async () => {
-      const privateProposal = readPrivateFrame(decoded, contentTypes.proposal)
-      const frame = decoded as MlsFramedMessage
-      if (
-        readPrivateFrame(decoded, contentTypes.commit) != null ||
-        (frame.wireformat === wireformats.mls_public_message &&
-          frame.publicMessage.content.contentType === contentTypes.commit)
-      ) {
-        assertNoPendingLeafProposals(this.#state.unappliedProposals)
-      }
-      const proposalEpoch =
-        privateProposal?.epoch ??
-        (frame.wireformat === wireformats.mls_public_message &&
-        frame.publicMessage.content.contentType === contentTypes.proposal
-          ? frame.publicMessage.content.epoch
-          : undefined)
+      if (isCommitFrame(decoded)) assertStateHasNoPendingLeafProposals(this.#checkpoint.state)
+      const proposalEpoch = readProposalEpoch(decoded)
       if (proposalEpoch != null && proposalEpoch < this.epoch) return null
       const { callback, prejudge, capture, applyOnAccept, postApply, candidateRegistry } =
         await this.#prepareCommitPipeline(decoded, opts)
-      const previousState = this.#state
+      const previousCheckpoint = this.#checkpoint
+      const previousState = previousCheckpoint.state
       const previousAdmission = this.#admission
-      const application = readPrivateFrame(decoded, contentTypes.application)
+      const application = readApplicationFrame(decoded)
       if (application != null) {
-        const historical = this.#state.historicalReceiverData.get(application.epoch)
-        const index = await readSenderLeafIndex(
-          this.#context,
-          historical?.senderDataSecret ?? this.#state.keySchedule.senderDataSecret,
+        const facts = await applicationSenderFacts({
+          state: this.#checkpoint.state,
+          context: this.#context,
           application,
-        )
-        await assertSenderNotLapsed({
-          group: this,
-          yield: opts.yield,
-          tree: historical?.ratchetTree ?? this.#state.ratchetTree,
-          leafIndex: index,
-          extensions: (historical?.groupContext ?? this.#state.groupContext).extensions,
         })
+        await assertSenderNotLapsed({ group: this, yield: opts.yield, ...facts })
       }
-      let result: ProcessMessageResult
+      let result: ProcessedFrame
       try {
-        const state = this.#state
-        const run = async (
-          action: IncomingMessageCallback | undefined,
-        ): Promise<ProcessMessageResult> =>
-          await mlsProcessMessage({
-            context: {
-              ...this.#context,
-              authService: batchAuthService(async (item) => {
-                const { credential, signaturePublicKey: key } = item
-                try {
-                  const retained =
-                    item.oldCredential != null && isUnchangedCredential(item.oldCredential, item)
-                  await verifyLeafCredential(credential, key, {
-                    crypto: this.#crypto,
-                    yield: opts?.yield,
-                    deviceDenySet: () => denySetOf(candidateRegistry),
-                    judging: () => ({
-                      registry: this.#anchor.controller == null ? undefined : candidateRegistry,
-                      stage: 'full',
-                      mode: retained ? 'retain' : 'admit',
-                    }),
-                    mayKeepDeniedIssuer: () => this.#anchor.controller != null && retained,
-                    leafLifetime: () =>
-                      this.#anchor.controller == null
-                        ? undefined
-                        : (this.#anchor.leafLifetime ?? 86_400),
-                    trustedGrantLifetime: () =>
-                      this.#anchor.controller == null
-                        ? undefined
-                        : (this.#anchor.trustedGrantLifetime ?? 2_592_000),
-                  })
-                  return true
-                } catch (error) {
-                  capture.reason = rejectionReason(error)
-                  if (error instanceof LeafBindingError) {
-                    capture.bindingError = error
-                    throw error
-                  }
-                  return false
-                }
-              }),
-            },
-            state,
-            message: decoded as MlsFramedMessage,
-            callback: (incoming) => {
-              if (incoming.kind === 'proposal') {
-                const { proposal } = incoming.proposal
-                if (
-                  isDefaultProposal(proposal) &&
-                  (proposal.proposalType === defaultProposalTypes.add ||
-                    proposal.proposalType === defaultProposalTypes.update)
-                ) {
-                  throw new StandaloneProposalRefusedError()
-                }
+        result = await processFrame({
+          state: this.#checkpoint.state,
+          context: credentialContext(this.#context, async (item) => {
+            try {
+              const retained =
+                item.previous != null && isUnchangedCredential(item.previous, item.leaf)
+              await item.leaf.verify({
+                crypto: this.#crypto,
+                yield: opts?.yield,
+                deviceDenySet: () => denySetOf(candidateRegistry),
+                judging: () => ({
+                  registry: this.#anchor.controller == null ? undefined : candidateRegistry,
+                  stage: 'full',
+                  mode: retained ? 'retain' : 'admit',
+                }),
+                mayKeepDeniedIssuer: () => this.#anchor.controller != null && retained,
+                leafLifetime: () =>
+                  this.#anchor.controller == null
+                    ? undefined
+                    : (this.#anchor.leafLifetime ?? 86_400),
+                trustedGrantLifetime: () =>
+                  this.#anchor.controller == null
+                    ? undefined
+                    : (this.#anchor.trustedGrantLifetime ?? 2_592_000),
+              })
+              return true
+            } catch (error) {
+              capture.reason = rejectionReason(error)
+              if (error instanceof LeafBindingError) {
+                capture.bindingError = error
+                throw error
               }
-              return action?.(incoming) ?? 'accept'
-            },
-          })
-        if (application == null && callback != null) {
-          let incoming: IncomingMessage | undefined
-          await run((seen) => {
-            incoming = seen
-            return 'reject'
-          })
-          if (incoming != null) await prejudge(incoming)
-        }
-        result = await run(callback)
+              return false
+            }
+          }),
+          frame: decoded,
+          callback,
+          prejudge,
+        })
       } catch (error) {
         if (application != null || error instanceof StandaloneProposalRefusedError) throw error
         const rejection = new CommitRejectedError({
@@ -1955,6 +1597,7 @@ export class GroupHandle {
         throw rejection
       }
       if (result.kind === 'newState' && result.actionTaken === 'reject') {
+        zeroFreshSecrets(previousState, result.newState)
         const rejection = new CommitRejectedError({
           proposals: capture.rejected?.proposals ?? [],
           senderLeafIndex: capture.rejected?.senderLeafIndex,
@@ -1968,6 +1611,7 @@ export class GroupHandle {
         try {
           await postApply(result.newState)
         } catch (error) {
+          zeroFreshSecrets(previousState, result.newState)
           const rejection = new CommitRejectedError({
             proposals: capture.rejected?.proposals ?? [],
             senderLeafIndex: capture.rejected?.senderLeafIndex,
@@ -1977,36 +1621,39 @@ export class GroupHandle {
           throw rejection
         }
       }
-      this.#state = result.newState
+      this.#checkpoint = {
+        state: result.newState,
+        reservation:
+          stateEpoch(result.newState) === stateEpoch(previousState)
+            ? this.#checkpoint.reservation
+            : null,
+      }
       if (result.kind === 'applicationMessage') {
         zeroAll(result.consumed)
         return result.message
       }
-      if (opts?.persist != null) {
-        const previousLedger = this.#ledger
-        const previousEntryBodies = this.#entryBodies
-        const previousRoster = this.#roster
-        const previousRegistry = this.#registry
-        this.#ledger = [...previousLedger]
-        this.#entryBodies = new Map(previousEntryBodies)
-        const notify = await applyOnAccept(false)
-        try {
-          await opts.persist(this)
-        } catch (error) {
-          this.#state = previousState
-          this.#ledger = previousLedger
-          this.#entryBodies = previousEntryBodies
-          this.#roster = previousRoster
-          this.#registry = previousRegistry
-          this.#admission = previousAdmission
-          throw error
-        }
-        zeroAll(result.consumed)
-        notify()
-      } else {
-        zeroAll(result.consumed)
-        await applyOnAccept()
+      const previousLedger = this.#ledger
+      const previousEntryBodies = this.#entryBodies
+      const previousRoster = this.#roster
+      const previousRegistry = this.#registry
+      this.#ledger = [...previousLedger]
+      this.#entryBodies = new Map(previousEntryBodies)
+      let notify: () => void
+      try {
+        notify = await applyOnAccept(false)
+        await opts.persist?.(this)
+      } catch (error) {
+        zeroFreshSecrets(previousState, this.#checkpoint.state)
+        this.#checkpoint = previousCheckpoint
+        this.#ledger = previousLedger
+        this.#entryBodies = previousEntryBodies
+        this.#roster = previousRoster
+        this.#registry = previousRegistry
+        this.#admission = previousAdmission
+        throw error
       }
+      zeroAll(result.consumed)
+      notify()
       return null
     })
   }
@@ -2026,9 +1673,7 @@ export function buildCommitPolicyContext(
   for (const member of handle.listMembers()) leafToDID.set(member.leafIndex, member.id)
   const headExt = readLedgerHeadExtension(handle)
   const currentHead =
-    headExt != null && headExt.extensionData instanceof Uint8Array
-      ? decodeLedgerHead(headExt.extensionData)
-      : null
+    headExt != null && headExt.data instanceof Uint8Array ? decodeLedgerHead(headExt.data) : null
   const expectedHeadExtensionData =
     currentHead == null
       ? new Uint8Array()
@@ -2041,7 +1686,7 @@ export function buildCommitPolicyContext(
       const record = handle.registry.devices.get(normalizeDID(did))
       return record != null && record.status === 'active' ? record.controller : undefined
     },
-    currentExtensions: handle.state.groupContext.extensions,
+    currentExtensions: handle.extensions(),
     expectedHeadExtensionData,
     commitEnactsEntries: args.entryIDs.length > 0,
     enactedDeviceEntries: args.enactedDeviceEntries,
@@ -2053,14 +1698,19 @@ export function buildCommitPolicyContext(
 
 export async function deriveGroup(
   group: GroupHandle,
-  state: ClientState,
+  state: EngineState,
   options?: YieldOptions,
 ): Promise<GroupHandle> {
-  return await GroupHandle.create({
-    state,
+  if (stateEpoch(state) <= group.epoch) throw new Error('Derived group epoch must advance')
+  return await createGroupHandle({
+    state: structuredClone(state),
     credential: group.credential,
-    context: createMlsContext(group.context.cipherSuite, group.anchor, group.context.clientConfig, {
-      crypto: group.crypto,
+    context: deriveEngineContext({
+      source: engineContextFor(group),
+      anchor: group.anchor,
+      options: {
+        crypto: group.crypto,
+      },
     }),
     crypto: group.crypto,
     yield: options?.yield,
@@ -2071,4 +1721,47 @@ export async function deriveGroup(
     events: emitterOf(group),
     speculative: true,
   })
+}
+
+export type InternalHandleParams = GroupHandleParams
+
+export async function createGroupHandle(params: InternalHandleParams): Promise<GroupHandle> {
+  assertStateHasNoPendingLeafProposals(params.state)
+  const anchor = readGroupAnchor({ extensions: () => fromEngineExtensions(params.state) })
+  if (anchor == null) {
+    throw new Error('group has no anchor extension; cannot seed a control roster')
+  }
+  const crypto = params.crypto ?? deviceDenyHolderFor(params.context)?.crypto
+  const folded = await foldLedgerControl(
+    [...(params.ledger ?? [])],
+    anchor,
+    params.credential.groupID,
+    { crypto, yield: params.yield },
+  )
+  const registry = await registryWithTreeBindings(
+    folded.registry,
+    stateLeafTree(params.state),
+    anchor,
+    { crypto, yield: params.yield },
+  )
+  const admission = await computeAdmission({
+    state: params.state,
+    anchor,
+    registry,
+    crypto,
+    yield: params.yield,
+  })
+  const seeded: FoldedGroupHandleParams = {
+    ...params,
+    crypto,
+    [FOLDED_CONTROL]: { anchor, roster: folded.roster, registry, admission },
+  }
+  return new GroupHandle(constructionToken(seeded))
+}
+
+export function engineStateFor(group: GroupHandle): EngineState {
+  return handleInternals(group).checkpoint().state
+}
+export function engineContextFor(group: GroupHandle): EngineContext {
+  return handleInternals(group).context()
 }

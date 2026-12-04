@@ -1,15 +1,9 @@
 import { randomIdentity } from '@kokuin/token'
-import {
-  createCommit,
-  defaultProposalTypes,
-  encode,
-  type IncomingMessageCallback,
-  makeCustomExtension,
-  mlsMessageEncoder,
-} from 'ts-mls'
+import { createCommit, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
 import { controlCapabilities } from '../src/anchor.js'
+import { toEngineExtensions } from '../src/engine/extensions.js'
 import {
   CommitRejectedError,
   commitInvite,
@@ -20,7 +14,8 @@ import {
   removeMember,
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
-import type { Invite } from '../src/types.js'
+import type { CommitPolicy, Invite } from '../src/types.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 
 function inviteLedger() {
   const tokens = new Map<string, string>()
@@ -38,10 +33,10 @@ function inviteLedger() {
 const ANCHOR_TYPE = 0xff00
 
 function anchorExtension(did: string) {
-  return makeCustomExtension({
-    extensionType: ANCHOR_TYPE,
-    extensionData: new TextEncoder().encode(did),
-  })
+  return {
+    type: ANCHOR_TYPE,
+    data: new TextEncoder().encode(did),
+  }
 }
 
 function memberCapabilities() {
@@ -51,14 +46,14 @@ function memberCapabilities() {
 
 function readAnchor(
   extensions: ReadonlyArray<{
-    extensionType: number
-    extensionData: unknown
+    type: number
+    data: unknown
   }>,
 ): string | undefined {
-  const ext = extensions.find((e) => e.extensionType === ANCHOR_TYPE)
-  return ext == null || !(ext.extensionData instanceof Uint8Array)
+  const ext = extensions.find((e) => e.type === ANCHOR_TYPE)
+  return ext == null || !(ext.data instanceof Uint8Array)
     ? undefined
-    : new TextDecoder().decode(ext.extensionData)
+    : new TextDecoder().decode(ext.data)
 }
 
 describe('Gap 1 — custom GroupContext extension capabilities', () => {
@@ -72,7 +67,7 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
       groupID: 'anchored-group',
       extensions: [anchorExtension(alice.id)],
     })
-    expect(readAnchor(aliceGroup.state.groupContext.extensions)).toBe(alice.id)
+    expect(readAnchor(aliceGroup.extensions())).toBe(alice.id)
 
     const bobBundle = await createKeyPackageBundle({
       now: Date.now,
@@ -101,7 +96,7 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
       welcome: welcomeMessage,
       keyPackageBundle: bobBundle,
     })
-    expect(readAnchor(bobGroup.state.groupContext.extensions)).toBe(alice.id)
+    expect(readAnchor(bobGroup.extensions())).toBe(alice.id)
   })
 
   test('group without custom extensions is unaffected', async () => {
@@ -135,13 +130,12 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
   })
 })
 
-const rejectAnchorMutation: IncomingMessageCallback = (incoming) => {
+const rejectAnchorMutation: CommitPolicy = (incoming) => {
   if (incoming.kind === 'commit') {
-    for (const { proposal } of incoming.proposals) {
+    for (const proposal of incoming.proposals) {
       if (
-        proposal.proposalType === defaultProposalTypes.group_context_extensions &&
-        'groupContextExtensions' in proposal &&
-        proposal.groupContextExtensions.extensions.some((e) => e.extensionType === ANCHOR_TYPE)
+        proposal.kind === 'groupContextExtensions' &&
+        proposal.extensions.some((e) => e.type === ANCHOR_TYPE)
       ) {
         return 'reject'
       }
@@ -189,12 +183,12 @@ describe('Gap 2 — commit policy hook', () => {
     const epochBefore = bobGroup.epoch
 
     const mutation = await createCommit({
-      context: aliceAfterBob.context,
-      state: aliceAfterBob.state,
+      context: engineContext(aliceAfterBob),
+      state: engineState(aliceAfterBob),
       extraProposals: [
         {
           proposalType: defaultProposalTypes.group_context_extensions,
-          groupContextExtensions: { extensions: [anchorExtension(bob.id)] },
+          groupContextExtensions: { extensions: toEngineExtensions([anchorExtension(bob.id)]) },
         },
       ],
     })
@@ -264,8 +258,8 @@ describe('Gap 2 — commit policy hook', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const carol = randomIdentity()
-    const acceptAll: IncomingMessageCallback = () => 'accept'
-    const rejectAll: IncomingMessageCallback = () => 'reject'
+    const acceptAll: CommitPolicy = () => 'accept'
+    const rejectAll: CommitPolicy = () => 'reject'
 
     const ledger = inviteLedger()
     const { group: aliceGroup } = await createGroup({
@@ -348,4 +342,40 @@ describe('Gap 2 — commit policy hook', () => {
     })
     expect(aliceAfterRemove.commitPolicy).toBe(rejectAnchorMutation)
   })
+})
+
+test('capabilities pass unknown codepoints through', async () => {
+  const base = controlCapabilities()
+  const capabilities = {
+    versions: [...base.versions, 0xff00],
+    ciphersuites: [...base.ciphersuites, 0xff01],
+    extensions: [...base.extensions, 0xf1ff],
+    proposals: [...base.proposals, 0xf2ff],
+    credentials: [...base.credentials, 0xf3ff],
+  }
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'unknown-capabilities',
+    capabilities,
+  })
+  const node = engineState(group).ratchetTree[0]
+  if (node?.nodeType !== 1) throw new Error('expected leaf')
+  for (const key of Object.keys(capabilities) as Array<keyof typeof capabilities>) {
+    expect(node.leaf.capabilities[key]).toEqual(expect.arrayContaining(capabilities[key]))
+  }
+})
+
+test('an unknown group extension round-trips', async () => {
+  const data = new Uint8Array([1, 2, 3])
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'unknown-extension',
+    extensions: [{ type: 0xff10, data }],
+  })
+  expect(group.extensions()).toContainEqual({ type: 0xff10, data })
+  const copy = group.extensions().find((ext) => ext.type === 0xff10)
+  copy?.data.fill(9)
+  expect(group.extensions()).toContainEqual({ type: 0xff10, data })
 })

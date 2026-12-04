@@ -3,15 +3,20 @@ import { nodeTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
 import { parseMLSCredentialIdentity } from '../src/credential.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { createGroup } from '../src/group-create.js'
 import {
   assertBindingAuthorTime,
   createKeyPackageBundle,
   createLastResortKeyPackageBundle,
-  makeMLSCredential,
 } from '../src/group-credential.js'
-import { deriveGroup } from '../src/group-handle.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
+import {
+  reconstructGroup as deriveGroup,
+  engineKeyPackage,
+  engineState,
+} from './fixtures/engine.js'
 
 const enc = (obj: unknown) => new TextEncoder().encode(JSON.stringify(obj))
 
@@ -84,12 +89,15 @@ test('bindingOfDID returns the membership form', async () => {
   })
   const { group } = await createGroup({ now: Date.now, identity, groupID: 'membership-reader' })
   const controller = { ...membershipController, prefix: [] }
-  const ratchetTree = group.state.ratchetTree.map((node) =>
+  const ratchetTree = engineState(group).ratchetTree.map((node) =>
     node?.nodeType === nodeTypes.leaf
       ? { ...node, leaf: { ...node.leaf, credential: makeMLSCredential({ identity, controller }) } }
       : node,
   )
-  const bound = await deriveGroup(group, { ...group.state, ratchetTree })
+  const bound = await deriveGroup({
+    group,
+    state: { ...engineState(group), ratchetTree } as EngineState,
+  })
   expect(bound.bindingOfDID(identity.id)).toEqual({
     controller: controller.id,
     prefix: [],
@@ -166,7 +174,8 @@ test('bound constructors preserve the authenticated controller binding', async (
     const bundle = await construct({ now: Date.now, identity, controller })
     expect(
       parseMLSCredentialIdentity(
-        (bundle.publicPackage.leafNode.credential as { identity: Uint8Array }).identity,
+        (engineKeyPackage(bundle.publicPackage).leafNode.credential as { identity: Uint8Array })
+          .identity,
       ).controller,
     ).toEqual(controller)
   }

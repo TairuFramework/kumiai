@@ -1,5 +1,4 @@
 import { randomIdentity } from '@kokuin/token'
-import { makeCustomExtension } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
 import { controlCapabilities, LEDGER_HEAD_EXTENSION_TYPE } from '../src/anchor.js'
@@ -105,8 +104,8 @@ describe('ledger head chain', () => {
     expect(read?.head).toEqual(head)
 
     const extension = readLedgerHeadExtension(group)
-    expect(extension?.extensionType).toBe(LEDGER_HEAD_EXTENSION_TYPE)
-    expect(extension?.extensionData).toEqual(encodeLedgerHead(head))
+    expect(extension?.type).toBe(LEDGER_HEAD_EXTENSION_TYPE)
+    expect(extension?.data).toEqual(encodeLedgerHead(head))
   })
 
   test('createGroup auto-seeds the ledger head at genesis', async () => {
@@ -119,10 +118,10 @@ describe('ledger head chain', () => {
 
   test('readLedgerHead throws when the head extension is present but undecodable', async () => {
     const alice = randomIdentity()
-    const corrupt = makeCustomExtension({
-      extensionType: LEDGER_HEAD_EXTENSION_TYPE,
-      extensionData: new Uint8Array([0xff, 0xff]),
-    })
+    const corrupt = {
+      type: LEDGER_HEAD_EXTENSION_TYPE,
+      data: new Uint8Array([0xff, 0xff]),
+    }
     const { group } = await createGroup({
       now: Date.now,
       identity: alice,
@@ -155,4 +154,10 @@ describe('ledger head chain', () => {
     expect(error.expectedHead).toEqual(head)
     expect(error.actualHead).toEqual(other)
   })
+})
+
+test('buildLedgerHeadExtension returns a GroupExtension', () => {
+  const ext = buildLedgerHeadExtension(genesisHead('extension-shape'))
+  expect(typeof ext.type).toBe('number')
+  expect(ext.data).toBeInstanceOf(Uint8Array)
 })

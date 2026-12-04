@@ -1,8 +1,8 @@
+import { FakeHub } from '@kumiai/rpc-testing'
 import { expect, expectTypeOf, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
 import * as epochRuntime from '../src/peer-epoch.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 
 function gate() {

@@ -1,3 +1,4 @@
+import { FakeHub } from '@kumiai/rpc-testing'
 import { equalBytes } from '@sozai/bytes'
 import { fromUTF } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
@@ -5,7 +6,6 @@ import { describe, expect, test } from 'vitest'
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { encodeMemoryCommit, memoryEntryID } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 

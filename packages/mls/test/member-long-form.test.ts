@@ -68,7 +68,6 @@ describe('GroupMember.longForm', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: updatedAliceGroup.state.ratchetTree,
     })
 
     expect(bobGroup.findMemberLongForm(alice.id)).toBe(alice.longForm)

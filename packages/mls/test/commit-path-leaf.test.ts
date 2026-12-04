@@ -3,10 +3,12 @@ import { defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
 import { asControllerLog } from '../src/controller-log.js'
+import { nativeState } from '../src/engine/native-state.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { createGroup } from '../src/group-create.js'
 import { renewLeaf, revokeWithProof } from '../src/group-lifecycle.js'
 import { revokeChain } from './fixtures/controller-chain.js'
+import { commitProposals } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -102,16 +104,20 @@ for (const direction of ['process', 'create'] as const) {
         await f.joined.processMessage({ message: revoked.commitMessage })
         const committed = await commitWithEntries({
           group: f.joined,
-          extraProposals: [],
+          proposals: [],
           enacted: [],
           requireAdmin: false,
         })
-        expect(committed.newState.groupContext.epoch).toBe(f.joined.state.groupContext.epoch + 1n)
+        expect(nativeState(nativeState(committed.state)).groupContext.epoch).toBe(
+          f.joined.epoch + 1n,
+        )
         if (direction === 'process') {
           await revoked.newGroup.processMessage({
-            message: encode(mlsMessageEncoder, committed.commit),
+            message: committed.commit,
           })
-          expect(revoked.newGroup.epoch).toBe(committed.newState.groupContext.epoch)
+          expect(revoked.newGroup.epoch).toBe(
+            nativeState(nativeState(committed.state)).groupContext.epoch,
+          )
         }
       },
     )
@@ -164,9 +170,10 @@ for (const direction of ['process', 'create'] as const) {
         if (direction === 'create') {
           await expect(
             commitWithEntries({
+              ratchetTreeExtension: true,
               now: Date.now,
               group: f.author,
-              extraProposals: proposals,
+              proposals: commitProposals(proposals),
               enacted: tokens,
               requireAdmin: false,
             }),
@@ -211,11 +218,12 @@ test('create refuses an inline Add whose device was already denied', async () =>
   )
   await expect(
     commitWithEntries({
+      ratchetTreeExtension: true,
       now: Date.now,
       group: revoked.newGroup,
-      extraProposals: [
+      proposals: commitProposals([
         { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
-      ],
+      ]),
       enacted: [],
       requireAdmin: false,
     }),
@@ -231,7 +239,7 @@ test('a credential without prior authentication evidence must pass admission', a
     await expect(
       commitWithEntries({
         group: f.joined,
-        extraProposals: [],
+        proposals: [],
         enacted: [],
         requireAdmin: false,
       }),

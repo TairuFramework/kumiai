@@ -1,16 +1,10 @@
 import type { ControllerLog } from '@kokuin/controller'
 import type { CryptoProvider as KokuinCryptoProvider } from '@kokuin/crypto'
-import type {
-  Capabilities,
-  CryptoProvider,
-  GroupContextExtension,
-  IncomingMessageCallback,
-  KeyPackage,
-  PrivateKeyPackage,
-} from 'ts-mls'
 
 import type { ControllerBinding } from './credential.js'
+import type { KeyPackageBytes, PrivateKeyPackageBytes } from './engine/key-package-codec.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
+import type { CommitPolicyContext } from './policy.js'
 
 export type { YieldOptions } from '@kokuin/token'
 
@@ -19,12 +13,11 @@ export type GroupOptions = {
   controllerLog?: ControllerLog
   leafLifetime?: number
   trustedGrantLifetime?: number
-  cryptoProvider?: CryptoProvider
   crypto?: KokuinCryptoProvider
   ciphersuiteName?: string
-  extensions?: Array<GroupContextExtension>
-  capabilities?: Capabilities
-  commitPolicy?: IncomingMessageCallback
+  extensions?: Array<GroupExtension>
+  capabilities?: LeafCapabilities
+  commitPolicy?: CommitPolicy
   resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
   onLedgerEntries?: (entries: Array<VerifiedLedgerEntry>) => void
 }
@@ -37,9 +30,17 @@ export type Invite = {
 }
 
 export type KeyPackageBundle = {
-  publicPackage: KeyPackage
-  privatePackage: PrivateKeyPackage
+  publicPackage: KeyPackageBytes
+  privatePackage: PrivateKeyPackageBytes
   ownerDID: string
+}
+
+export type LeafCapabilities = {
+  versions: Array<number>
+  ciphersuites: Array<number>
+  extensions: Array<number>
+  proposals: Array<number>
+  credentials: Array<number>
 }
 
 export type GroupExtension = { type: number; data: Uint8Array }
@@ -49,3 +50,15 @@ export type PendingProposal =
   | { kind: 'groupContextExtensions'; extensions: Array<GroupExtension>; sender: ProposalSender }
   | { kind: 'psk' | 'reinit' | 'externalInit'; sender: ProposalSender }
   | { kind: 'other'; proposalType: number; sender: ProposalSender }
+
+export type IncomingProposal =
+  | { kind: 'add'; identity: Uint8Array; sender: ProposalSender }
+  | { kind: 'update'; leafIndex: number; identity: Uint8Array; sender: ProposalSender }
+  | PendingProposal
+export type IncomingChange =
+  | { kind: 'commit'; committer: ProposalSender | null; proposals: Array<IncomingProposal> }
+  | { kind: 'proposal'; proposal: PendingProposal }
+export type CommitPolicy = (
+  change: IncomingChange,
+  context: CommitPolicyContext,
+) => 'accept' | 'reject'

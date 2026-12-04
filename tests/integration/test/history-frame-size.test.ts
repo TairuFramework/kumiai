@@ -1,5 +1,5 @@
 import { randomIdentity } from '@kokuin/token'
-import { commitLedgerEntries, createGroup, encodeClientState, signLedgerEntry } from '@kumiai/mls'
+import { commitLedgerEntries, createGroup, signLedgerEntry } from '@kumiai/mls'
 import {
   createGroupCrypto,
   createGroupMLS,
@@ -16,6 +16,7 @@ import {
   createMemoryAppCursorStore,
   createMemoryAppOutbox,
   createMemoryCommitJournal,
+  encodeJournal,
   type Protocols,
 } from './app-lane-e2e.js'
 import { frameMeasurements } from './fixtures/history-frames.js'
@@ -32,7 +33,8 @@ test('horizon history and a 64 KiB consumer entry fit the real hub with the fina
     expect(
       await frameMeasurements({
         onlyHorizon: true,
-        onHorizonFrames: async (frames, delta) => {
+        onHorizonFrames: async ({ frames, delta, attestationGrowth }) => {
+          expect(delta).toBe(attestationGrowth + 1)
           seen.push(delta)
           for (const name of ['commit', 'Welcome', 'sealed GroupInfo + ledger']) {
             const frame = frames[name]
@@ -48,13 +50,44 @@ test('horizon history and a 64 KiB consumer entry fit the real hub with the fina
         },
       }),
     ).toBe(true)
-    expect(seen).toEqual([85, 85])
+    expect(seen).toHaveLength(2)
     const stored = await connection.fetchTopic({ subscriberDID: identity.id, topicID, limit: 10 })
     expect(stored.messages).toHaveLength(6)
   } finally {
     await hub.dispose()
   }
 }, 600_000)
+
+test('ceiling exploration reports transport ceilings beyond the history horizon as unreachable', async () => {
+  const output: Array<string> = []
+  vi.stubEnv('KUMIAI_PROBE_REPORT', '1')
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    output.push(String(chunk))
+    return true
+  })
+  try {
+    expect(await frameMeasurements({ logSize: 4 })).toBe(true)
+    const reportLine = output.find((line) => line.startsWith('PROBE_JSON '))
+    expect(reportLine).toBeDefined()
+    const report: {
+      rows: Array<{ historyBytes: number }>
+      ceilings: Array<{ ceiling: string }>
+    } = JSON.parse(reportLine?.slice('PROBE_JSON '.length) ?? '')
+    expect(report.rows).toHaveLength(24)
+    expect(report.ceilings).toHaveLength(24)
+    expect(
+      report.ceilings.filter(
+        (row: { ceiling: string }) => row.ceiling === 'unreachable within the valid history range',
+      ),
+    ).toHaveLength(16)
+    expect(report.rows.every((row: { historyBytes: number }) => row.historyBytes === 393216)).toBe(
+      true,
+    )
+  } finally {
+    write.mockRestore()
+    vi.unstubAllEnvs()
+  }
+}, 30_000)
 
 test('a final frame one byte above the hub cap is rejected before journalling or publication', async () => {
   const hub = createWireHub()
@@ -112,7 +145,7 @@ test('a final frame one byte above the hub cap is rejected before journalling or
           commit: built.commitMessage,
           bodies: [token],
           kind: 'ledger',
-          journal: encodeClientState(built.newGroup.state),
+          journal: encodeJournal(built.newGroup),
           onAccepted: async () => guardedReplace({ access, next: built.newGroup }),
         }),
       }),

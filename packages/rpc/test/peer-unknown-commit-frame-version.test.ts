@@ -1,12 +1,11 @@
+import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { RecoveryRequiredError } from '../src/commit.js'
 import { COMMIT_FRAME_VERSION, encodeCommitFrame } from '../src/commit-frame.js'
 import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
-import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 
 const flush = (ms = 40) => new Promise((r) => setTimeout(r, ms))
 
@@ -68,7 +67,7 @@ describe('a frame whose commit-frame version this build does not know', {
     expect(carol.mls.epoch()).toBe(1)
 
     const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
-    await drainUntil(() => bob.mls.epoch() > 1, 'Bob epoch advance')
+    await drainUntil({ done: () => bob.mls.epoch() > 1, description: 'Bob epoch advance' })
     await bob.peer.resync()
     await carol.peer.resync()
 

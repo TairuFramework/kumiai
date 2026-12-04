@@ -1,8 +1,7 @@
-import type { Capabilities, GroupContextExtension } from 'ts-mls'
-import { defaultCapabilities, makeCustomExtension } from 'ts-mls'
-
 import { MAX_LEAF_LIFETIME, MAX_TRUSTED_GRANT_LIFETIME } from './capability.js'
+import { defaultLeafCapabilities } from './engine/extensions.js'
 import type { GroupHandle } from './group.js'
+import type { GroupExtension, LeafCapabilities } from './types.js'
 
 export const GROUP_ANCHOR_EXTENSION_TYPE = 0xf100
 
@@ -70,11 +69,11 @@ export function decodeGroupAnchor(bytes: Uint8Array): GroupAnchor | null {
   return anchor
 }
 
-export function buildGroupAnchorExtension(anchor: GroupAnchor): GroupContextExtension {
-  return makeCustomExtension({
-    extensionType: GROUP_ANCHOR_EXTENSION_TYPE,
-    extensionData: encodeGroupAnchor(anchor),
-  })
+export function buildGroupAnchorExtension(anchor: GroupAnchor): GroupExtension {
+  return {
+    type: GROUP_ANCHOR_EXTENSION_TYPE,
+    data: encodeGroupAnchor(anchor),
+  }
 }
 
 export type BuildCurrentGroupAnchorExtensionParams = {
@@ -85,12 +84,12 @@ export type BuildCurrentGroupAnchorExtensionParams = {
 export function buildCurrentGroupAnchorExtension({
   creatorDID,
   app,
-}: BuildCurrentGroupAnchorExtensionParams): GroupContextExtension {
+}: BuildCurrentGroupAnchorExtensionParams): GroupExtension {
   return buildGroupAnchorExtension({ creatorDID, version: CURRENT_VERSION, app })
 }
 
-export function controlCapabilities(): Capabilities {
-  const base = defaultCapabilities()
+export function controlCapabilities(): LeafCapabilities {
+  const base = defaultLeafCapabilities()
   const extensions = new Set<number>(base.extensions)
   extensions.add(GROUP_ANCHOR_EXTENSION_TYPE)
   extensions.add(LEDGER_HEAD_EXTENSION_TYPE)
@@ -98,24 +97,20 @@ export function controlCapabilities(): Capabilities {
   return { ...base, extensions: [...extensions] }
 }
 
-function findAnchorExtension(
-  handle: Pick<GroupHandle, 'state'>,
-): GroupContextExtension | undefined {
-  return handle.state.groupContext.extensions.find(
-    (ext) => ext.extensionType === GROUP_ANCHOR_EXTENSION_TYPE,
-  )
+function findAnchorExtension(handle: Pick<GroupHandle, 'extensions'>): GroupExtension | undefined {
+  return handle.extensions().find((ext) => ext.type === GROUP_ANCHOR_EXTENSION_TYPE)
 }
 
-export function readGroupAnchorExtension(handle: GroupHandle): GroupContextExtension | null {
+export function readGroupAnchorExtension(handle: GroupHandle): GroupExtension | null {
   return findAnchorExtension(handle) ?? null
 }
 
-export function readGroupAnchor(handle: Pick<GroupHandle, 'state'>): GroupAnchor | null {
+export function readGroupAnchor(handle: Pick<GroupHandle, 'extensions'>): GroupAnchor | null {
   const extension = findAnchorExtension(handle)
   if (extension == null) {
     return null
   }
-  const data = extension.extensionData
+  const data = extension.data
   const anchor = data instanceof Uint8Array ? decodeGroupAnchor(data) : null
   if (anchor == null) {
     throw new Error('group anchor extension present but could not be decoded')

@@ -1,5 +1,6 @@
 import { DuplicateFrameError, encodeEnvelope, type HubPublishParams } from '@kumiai/hub-tunnel'
 import { readMessageEpoch } from '@kumiai/mls'
+import { buildRealCommit } from '@kumiai/mls-rpc-testing'
 import { toB64 } from '@sozai/codec'
 import { beforeAll, describe, expect, test, vi } from 'vitest'
 
@@ -13,7 +14,6 @@ import {
 } from './fixtures/encryptor-group.js'
 import { EncryptorTestRegistry } from './fixtures/encryptor-registry.js'
 import { FakeHub } from './fixtures/fake-hub.js'
-import { buildRealCommit } from './fixtures/real-group.js'
 
 const STALE = 'MLS stale or nameless frame is not an outstanding reply'
 

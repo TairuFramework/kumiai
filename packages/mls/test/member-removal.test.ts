@@ -21,13 +21,15 @@ import { toB64U } from '@sozai/codec'
 import { defaultProposalTypes, type LeafIndex } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { verifyLeafCredential } from '../src/authentication.js'
 import { readCapability } from '../src/capability.js'
 import { foldControllerLog, memberTombstoneIndices } from '../src/controller-log.js'
 import type { ControllerBinding } from '../src/credential.js'
+import { verifyLeafCredential } from '../src/engine/authentication.js'
+import { incomingFacts } from '../src/engine/incoming.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import { LeafBindingError, RevokeProofError } from '../src/errors.js'
 import { commitLedgerEntries } from '../src/group.js'
-import { restoreGroup } from '../src/group-create.js'
 import { buildCommitPolicyContext } from '../src/group-handle.js'
 import * as api from '../src/group-lifecycle.js'
 import { processWelcome } from '../src/group-welcome.js'
@@ -40,6 +42,7 @@ import { claimsFor, effectiveAuthorityOf, effectOf } from '../src/member-root.js
 import { recoverySignerEligible } from '../src/recovery-verdict.js'
 import { DEVICE_ENTRY_TYPE, denySetOf, registryForLog } from '../src/registry.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { bundleBytes, engineState, restoreFromState, welcomeBytes } from './fixtures/engine.js'
 import {
   agent,
   belowGateWelcome,
@@ -426,8 +429,8 @@ test('revokeWithProof with retained removal evidence lands after a tombstone-dro
     await timedBinding({ identity: agent(82), iat: 100, exp: 900 }),
   )
   const joined = await welcome.process()
-  const restored = await restoreGroup({
-    state: received.newGroup.state,
+  const restored = await restoreFromState({
+    state: engineState(received.newGroup),
     credential: received.newGroup.credential,
     ledgerEntries: received.newGroup.ledgerTokens,
   })
@@ -454,8 +457,12 @@ test('losing a managing device is rmv only', async () => {
     })
   ).publicPackage.leafNode
   await expect(
-    verifyLeafCredential(leaf.credential, leaf.signaturePublicKey, {
-      judging: () => ({ registry: result.newGroup.registry, stage: 'full', mode: 'admit' }),
+    verifyLeafCredential({
+      credential: leaf.credential,
+      signaturePublicKey: leaf.signaturePublicKey,
+      deps: {
+        judging: () => ({ registry: result.newGroup.registry, stage: 'full', mode: 'admit' }),
+      },
     }),
   ).resolves.toBeUndefined()
 })
@@ -475,8 +482,12 @@ test("removed member's earlier-signed leaf arriving after the removal is refused
   })
   for (const mode of ['admit', 'retain', 'rejudge'] as const) {
     await expect(
-      verifyLeafCredential(stale.publicPackage.leafNode.credential, agent(83).publicKey, {
-        judging: () => ({ registry: published.newGroup.registry, stage: 'full', mode }),
+      verifyLeafCredential({
+        credential: stale.publicPackage.leafNode.credential,
+        signaturePublicKey: agent(83).publicKey,
+        deps: {
+          judging: () => ({ registry: published.newGroup.registry, stage: 'full', mode }),
+        },
       }),
     ).rejects.toMatchObject({ reason: 'member-removed' })
   }
@@ -634,11 +645,18 @@ test('removed membership with a registered survivor refuses admission but keeps 
   const projection = newGroup.registry.controllers.get(f.did)
   expect(projection?.removedMembers.has(f.a.add)).toBe(true)
   expect(projection?.survivorGrants.get(f.device.id)).toBe(survivor)
-  const leaf = leafAt(newGroup.state.ratchetTree, newGroup.findMemberLeafIndex(f.device.id) ?? -1)
+  const leaf = leafAt(
+    engineState(newGroup).ratchetTree,
+    newGroup.findMemberLeafIndex(f.device.id) ?? -1,
+  )
   if (leaf == null) throw new Error('Missing membership survivor')
   for (const mode of ['admit', 'retain', 'rejudge'] as const) {
-    const result = verifyLeafCredential(leaf.credential, leaf.signaturePublicKey, {
-      judging: () => ({ registry: newGroup.registry, stage: 'full', mode }),
+    const result = verifyLeafCredential({
+      credential: leaf.credential,
+      signaturePublicKey: leaf.signaturePublicKey,
+      deps: {
+        judging: () => ({ registry: newGroup.registry, stage: 'full', mode }),
+      },
     })
     if (mode === 'admit') {
       await expect(result).rejects.toBeInstanceOf(LeafBindingError)
@@ -672,11 +690,13 @@ test.each(['direct', 'membership'] as const)(
       }),
     })
     const check = async () =>
-      await gate.check({
-        kind: 'commit',
-        senderLeafIndex: f.group.state.privatePath.leafIndex as LeafIndex,
-        proposals: [],
-      })
+      await gate.check(
+        incomingFacts(engineState(f.group) as EngineState, {
+          kind: 'commit',
+          senderLeafIndex: f.group.ownLeafIndex as LeafIndex,
+          proposals: [],
+        }),
+      )
     await expect(check()).rejects.toThrow(LeafBindingError)
     await expect(check()).rejects.toThrow(expect.objectContaining({ reason: 'member-removed' }))
   },
@@ -789,7 +809,7 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
     }),
   ).toBe(true)
   const leaf = leafAt(
-    result.newGroup.state.ratchetTree,
+    engineState(result.newGroup).ratchetTree,
     result.newGroup.findMemberLeafIndex(f.device.id) ?? -1,
   )
   if (leaf == null) throw new Error('Missing survivor')
@@ -805,7 +825,7 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
   const group = later.author
   await f.receiver.processMessage({ message: later.message })
   const late = await rawApplication(f.receiver)
-  expect(await isLapsed(group, leaf)).toBe(true)
+  expect(await isLapsed(group, ownedLeaf(leaf))).toBe(true)
   expect(
     await recoverySignerEligible({
       group,
@@ -822,7 +842,7 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
     await timedBinding({ identity: agent(85), iat: 251, exp: 900 }),
   )
   const joined = await welcome.process()
-  expect(await isLapsed(joined.group, leaf)).toBe(true)
+  expect(await isLapsed(joined.group, ownedLeaf(leaf))).toBe(true)
   expect((await api.removeLapsedLeaves(later.joined)).removed).toContain(f.device.id)
 })
 
@@ -880,8 +900,8 @@ test('Welcome joiner refuses a leaf the ledger removed', async () => {
         recipientDID: joiner.id,
         ledgerEntries: [...f.group.ledgerTokens, token],
       },
-      welcome: result.welcome.welcome,
-      keyPackageBundle: { ...bundle, ownerDID: joiner.id },
+      welcome: welcomeBytes(result.welcome.welcome),
+      keyPackageBundle: bundleBytes({ ...bundle, ownerDID: joiner.id }),
     }),
   ).rejects.toMatchObject({ reason: 'member-removed' })
   expect(observed).toEqual([true])
@@ -1091,11 +1111,18 @@ test.each(['retain', 'Welcome rejudge'] as const)(
   'a real member removal cascades a root-primary leaf with that holder grant at %s',
   async (boundary) => {
     const f = await fixture('root-holder')
-    const leaf = leafAt(f.group.state.ratchetTree, f.group.findMemberLeafIndex(f.device.id) ?? -1)
+    const leaf = leafAt(
+      engineState(f.group).ratchetTree,
+      f.group.findMemberLeafIndex(f.device.id) ?? -1,
+    )
     if (leaf == null) throw new Error('Missing child')
     await expect(
-      verifyLeafCredential(leaf.credential, leaf.signaturePublicKey, {
-        judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
+      verifyLeafCredential({
+        credential: leaf.credential,
+        signaturePublicKey: leaf.signaturePublicKey,
+        deps: {
+          judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
+        },
       }),
     ).resolves.toBeUndefined()
     const result = built(await f.build())

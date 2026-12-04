@@ -1,12 +1,14 @@
 import { expect, test } from 'vitest'
 
 import {
+  createDIDAuthenticationService,
+  type DIDAuthenticationDependencies,
+} from '../src/engine/authentication.js'
+import {
   type ControllerProjection,
   cascadeOf,
   claimsFor,
-  createDIDAuthenticationService,
   createRegistryControllerResolver,
-  type DIDAuthenticationDependencies,
   type EvidenceSlot,
   effectDelta,
   effectiveAuthorityOf,

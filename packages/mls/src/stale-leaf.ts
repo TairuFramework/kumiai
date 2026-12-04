@@ -1,17 +1,10 @@
 import { normalizeDID } from '@kokuin/token'
-import {
-  type ClientState,
-  defaultCredentialTypes,
-  defaultProposalTypes,
-  isDefaultCredential,
-  isDefaultProposal,
-  type LeafNode,
-  nodeTypes,
-  type ProposalWithSender,
-} from 'ts-mls'
 
 import { readCapability } from './capability.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
+import { type LeafFacts, leafFacts, type ProposalFacts } from './engine/incoming.js'
+import { leafFromTree as leafAt } from './engine/lifecycle.js'
+import type { OwnedTree } from './engine/state-access.js'
 import { LeafBindingError } from './errors.js'
 
 export class DuplicateMemberLeafError extends Error {
@@ -28,14 +21,10 @@ export class DuplicateMemberLeafError extends Error {
   }
 }
 
-function leafDID(leaf: LeafNode): string | undefined {
-  if (
-    !isDefaultCredential(leaf.credential) ||
-    leaf.credential.credentialType !== defaultCredentialTypes.basic
-  )
-    return undefined
+function leafDID(leaf: LeafFacts): string | undefined {
+  if (leaf.identity == null) return undefined
   try {
-    const { id } = parseMLSCredentialIdentity(leaf.credential.identity)
+    const { id } = parseMLSCredentialIdentity(leaf.identity)
     return id === '' ? undefined : normalizeDID(id)
   } catch {
     return undefined
@@ -48,35 +37,29 @@ export function bindingIssuedAt(binding: ControllerBinding): number {
   return readCapability(binding.capability).payload.iat
 }
 
-function leafBindingIssuedAt(leaf: LeafNode): number | undefined {
-  if (
-    !isDefaultCredential(leaf.credential) ||
-    leaf.credential.credentialType !== defaultCredentialTypes.basic
-  )
-    return undefined
-  const binding = parseMLSCredentialIdentity(leaf.credential.identity).controller
+function leafBindingIssuedAt(leaf: LeafFacts): number | undefined {
+  if (leaf.identity == null) return undefined
+  const binding = parseMLSCredentialIdentity(leaf.identity).controller
   return binding == null ? undefined : bindingIssuedAt(binding)
 }
 
-export function assertNewerBinding(leaf: LeafNode, replaced: LeafNode): void {
+export function assertNewerBinding(leaf: LeafFacts, replaced: LeafFacts): void {
   const next = leafBindingIssuedAt(leaf)
   const previous = leafBindingIssuedAt(replaced)
   if (next == null || previous == null || next <= previous)
     throw new LeafBindingError('renewal-order')
 }
 
-function leafIndicesOf(tree: ClientState['ratchetTree'], did: string): Array<number> {
+function leafIndicesOf(tree: OwnedTree, did: string): Array<number> {
   const indices: Array<number> = []
-  for (const [position, node] of tree.entries()) {
-    if (node?.nodeType === nodeTypes.leaf && leafDID(node.leaf) === did) indices.push(position / 2)
+  for (const position of Array.from({ length: tree.leaves.length * 2 }, (_, index) => index)) {
+    const leaf = leafAt(tree, position / 2)
+    if (leaf != null && leafDID(leafFacts(leaf)) === did) indices.push(position / 2)
   }
   return indices
 }
 
-export function staleLeafIndex(
-  tree: ClientState['ratchetTree'],
-  leaf: LeafNode,
-): number | undefined {
+export function staleLeafIndex(tree: OwnedTree, leaf: LeafFacts): number | undefined {
   const did = leafDID(leaf)
   if (did == null) return undefined
   const indices = leafIndicesOf(tree, did)
@@ -85,33 +68,26 @@ export function staleLeafIndex(
 }
 
 export type StaleLeafReplacementParams = {
-  before: ClientState['ratchetTree']
+  before: OwnedTree
   target: number
-  proposals: Array<ProposalWithSender>
+  proposals: Array<ProposalFacts>
   committer: number
   denied: Array<ReadonlySet<string>>
 }
 
-export function stalePairedAdd(params: StaleLeafReplacementParams): LeafNode | undefined {
+export function stalePairedAdd(params: StaleLeafReplacementParams): LeafFacts | undefined {
   const { before, target, proposals, committer, denied } = params
   if (target === committer) return undefined
-  const node = before[target * 2]
-  if (node?.nodeType !== nodeTypes.leaf) return undefined
-  const did = leafDID(node.leaf)
+  const leaf = leafAt(before, target)
+  if (leaf == null) return undefined
+  const did = leafDID(leafFacts(leaf))
   if (did == null || leafIndicesOf(before, did).length !== 1) return undefined
   if (denied.some((set) => [...set].some((held) => normalizeDID(held) === did))) return undefined
   const removes = proposals.filter(
-    ({ proposal }) =>
-      isDefaultProposal(proposal) &&
-      proposal.proposalType === defaultProposalTypes.remove &&
-      proposal.remove.removed === target,
+    (proposal) => proposal.kind === 'remove' && proposal.removed === target,
   )
-  const adds = proposals.flatMap(({ proposal }) =>
-    isDefaultProposal(proposal) &&
-    proposal.proposalType === defaultProposalTypes.add &&
-    leafDID(proposal.add.keyPackage.leafNode) === did
-      ? [proposal.add.keyPackage.leafNode]
-      : [],
+  const adds = proposals.flatMap((proposal) =>
+    proposal.kind === 'add' && leafDID(proposal.leaf) === did ? [proposal.leaf] : [],
   )
   return removes.length === 1 && adds.length === 1 ? adds[0] : undefined
 }

@@ -6,8 +6,10 @@ import {
   ledgerEntryDigest,
   processWelcome,
 } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory, type RealGroup, type RealMember } from '@kumiai/mls-rpc-testing'
 
-import { createRealGroup, type RealGroup, type RealMember } from './real-group.js'
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 export type EncryptorGroup = {
   group: RealGroup
@@ -43,7 +45,6 @@ export async function readmit(group: RealGroup, member: RealMember): Promise<Uin
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries: member.slot.resolve },
   })
   member.handle = joined

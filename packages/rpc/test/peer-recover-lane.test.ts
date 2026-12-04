@@ -1,4 +1,5 @@
 import type { HubFetchTopicParams, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
+import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { classifyCommit } from '../src/classify.js'
@@ -13,7 +14,6 @@ import { decodeRecoveryReply, encodeRecoveryReply, encodeRecoveryRequest } from 
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit, publishedCommitDigest } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import {
   createMemoryGroupMLS,
@@ -23,7 +23,6 @@ import {
   memoryLedgerHead,
 } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
-import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 
 const flush = (ms = 40) => new Promise((r) => setTimeout(r, ms))
 
@@ -109,10 +108,10 @@ describe('a heal re-enacts by ledger membership', { concurrent: false }, () => {
       members,
       recovery,
     })
-    await drainUntil(
-      () => alice.mls.epoch() === 5 && alice.mls.ledgerIDs().length === 3,
-      'Alice ledger catch-up',
-    )
+    await drainUntil({
+      done: () => alice.mls.epoch() === 5 && alice.mls.ledgerIDs().length === 3,
+      description: 'Alice ledger catch-up',
+    })
     await alice.peer.resync()
 
     expect(alice.mls.epoch()).toBe(bob.mls.epoch())
@@ -218,10 +217,10 @@ describe('a hub that forked the log', { concurrent: false }, () => {
 
     const carol = makeMLSPeer(hub, 'carol', rs, { epoch: 1, members, recovery })
     const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
-    await drainUntil(
-      () => carol.mls.epoch() === 2 && bob.mls.epoch() === 2,
-      'each branch applies its commit',
-    )
+    await drainUntil({
+      done: () => carol.mls.epoch() === 2 && bob.mls.epoch() === 2,
+      description: 'each branch applies its commit',
+    })
 
     expect(carol.mls.fold().get('role:carol')).toBe('admin')
     expect(bob.mls.fold().get('role:bob')).toBe('admin')
@@ -230,13 +229,13 @@ describe('a hub that forked the log', { concurrent: false }, () => {
 
     hub.revealTo('bob', winnerSeq)
     await wakeLane(hub, rs)
-    await drainUntil(
-      () =>
+    await drainUntil({
+      done: () =>
         bob.mls.epoch() === carol.mls.epoch() &&
         carol.mls.leaves().filter((did) => did === 'bob').length === 1 &&
         bob.mls.fold().get('role:carol') === 'admin',
-      'bob rejoins the winning branch',
-    )
+      description: 'bob rejoins the winning branch',
+    })
 
     expect(recoveryRequests(hub, rs)).toHaveLength(1)
     expect(bob.mls.epoch()).toBe(carol.mls.epoch())
@@ -246,10 +245,11 @@ describe('a hub that forked the log', { concurrent: false }, () => {
     const { reenact = [] } = await bob.peer.replay()
     expect(reenact).toEqual([loser])
     await reenactFrom(bob, reenact)
-    await drainUntil(
-      () => carol.mls.ledgerIDs().length === 2 && carol.mls.fold().get('role:bob') === 'admin',
-      'carol applies the re-enacted entry',
-    )
+    await drainUntil({
+      done: () =>
+        carol.mls.ledgerIDs().length === 2 && carol.mls.fold().get('role:bob') === 'admin',
+      description: 'carol applies the re-enacted entry',
+    })
 
     expect(bob.mls.fold().get('role:bob')).toBe('admin')
     expect(bob.mls.fold().get('role:carol')).toBe('admin')
@@ -401,12 +401,12 @@ describe('the lane is never re-entered', { concurrent: false }, () => {
     await expect(
       alice.peer.commit({ build: buildLedgerCommit(alice, ['circle:x=Alice']) }),
     ).rejects.toThrow(RecoveryRequiredError)
-    await drainUntil(
-      () =>
+    await drainUntil({
+      done: () =>
         alice.mls.epoch() === bob.mls.epoch() &&
         bob.mls.leaves().filter((did) => did === 'alice').length === 1,
-      'alice heals behind the unwound commit',
-    )
+      description: 'alice heals behind the unwound commit',
+    })
 
     expect(alice.mls.epoch()).toBe(bob.mls.epoch())
     expect(bob.mls.leaves().filter((did) => did === 'alice')).toHaveLength(1)
@@ -449,13 +449,13 @@ describe("a crash in recover()'s own acceptance window", { concurrent: false }, 
         if (event.phase === 'failed') died = true
       },
     })
-    await drainUntil(
-      () =>
+    await drainUntil({
+      done: () =>
         died &&
         rejoins(hub, rs).length >= 2 &&
         bob.mls.leaves().filter((did) => did === 'alice').length === 1,
-      'the orphaned rejoin lands for the group',
-    )
+      description: 'the orphaned rejoin lands for the group',
+    })
 
     expect(rejoins(hub, rs).length).toBeGreaterThanOrEqual(2)
     expect(bob.mls.leaves().filter((did) => did === 'alice')).toHaveLength(1)
@@ -468,12 +468,12 @@ describe("a crash in recover()'s own acceptance window", { concurrent: false }, 
       members,
       recovery,
     })
-    await drainUntil(
-      () =>
+    await drainUntil({
+      done: () =>
         alice.mls.epoch() === bob.mls.epoch() &&
         bob.mls.leaves().filter((did) => did === 'alice').length === 1,
-      'the restarted peer re-recovers',
-    )
+      description: 'the restarted peer re-recovers',
+    })
 
     expect(alice.mls.epoch()).toBe(bob.mls.epoch())
     expect(bob.mls.leaves().filter((did) => did === 'alice')).toHaveLength(1)

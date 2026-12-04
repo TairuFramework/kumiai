@@ -4,19 +4,22 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  decodeKeyPackage,
-  encodeKeyPackage,
   type Invite,
+  keyPackageBytes,
   keyPackageRef,
   ledgerEntryDigest,
+  processWelcome,
+  readKeyPackageInfo,
   welcomeKeyPackageRefs,
 } from '@kumiai/mls'
+import { fromB64, toB64 } from '@sozai/codec'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { processWelcomeFromSources } from '../src/join.js'
 import { createKeyPackagePool } from '../src/pool.js'
 import { createMemoryKeyPackagePoolStore } from '../src/pool-store.js'
 import { createLastResortProvisioner } from '../src/provisioner.js'
+import { toBundles } from '../src/records.js'
 import { createMemoryLastResortStore } from '../src/store.js'
 import { createTestHub, type TestHub } from './fixtures/hub.js'
 
@@ -37,12 +40,11 @@ function escapeRegExp(value: string): string {
 type InviteAndCommit = {
   welcome: Uint8Array
   invite: Invite
-  ratchetTree: unknown
 }
 
 async function inviteWith(recipientDID: string, keyPackage: string): Promise<InviteAndCommit> {
   const inviter = randomIdentity()
-  const publicPackage = decodeKeyPackage(keyPackage)
+  const publicPackage = keyPackageBytes(fromB64(keyPackage))
   if (publicPackage == null) throw new Error('test setup: fetched key package did not decode')
 
   const tokens = new Map<string, string>()
@@ -71,19 +73,18 @@ async function inviteWith(recipientDID: string, keyPackage: string): Promise<Inv
   return {
     welcome: added.welcomeMessage,
     invite,
-    ratchetTree: added.newGroup.state.ratchetTree,
   }
 }
 
 async function inviteFromPool(): Promise<InviteAndCommit & { usedRef: string }> {
   const [keyPackage] = await hub.hubStore.fetchKeyPackages({ ownerDID: hub.identity.id, count: 1 })
   if (keyPackage == null) throw new Error('test setup: the pool has nothing to fetch')
-  const publicPackage = decodeKeyPackage(keyPackage)
+  const publicPackage = keyPackageBytes(fromB64(keyPackage))
   if (publicPackage == null) throw new Error('test setup: fetched key package did not decode')
   const usedRef = await keyPackageRef({ keyPackage: publicPackage })
 
-  const { welcome, invite, ratchetTree } = await inviteWith(hub.identity.id, keyPackage)
-  return { welcome, invite, ratchetTree, usedRef }
+  const { welcome, invite } = await inviteWith(hub.identity.id, keyPackage)
+  return { welcome, invite, usedRef }
 }
 
 async function inviteFromLastResortSlot(): Promise<InviteAndCommit> {
@@ -95,7 +96,7 @@ async function inviteFromLastResortSlot(): Promise<InviteAndCommit> {
 async function inviteAStranger(): Promise<InviteAndCommit> {
   const stranger = randomIdentity()
   const bundle = await createKeyPackageBundle({ now: Date.now, identity: stranger })
-  return await inviteWith(stranger.id, encodeKeyPackage(bundle.publicPackage))
+  return await inviteWith(stranger.id, toB64(bundle.publicPackage))
 }
 
 describe('processWelcomeFromSources', () => {
@@ -110,13 +111,12 @@ describe('processWelcomeFromSources', () => {
       lowWater: 2,
     })
     await pool.ensureStocked().value
-    const { welcome, invite, ratchetTree, usedRef } = await inviteFromPool()
+    const { welcome, invite, usedRef } = await inviteFromPool()
 
     const result = await processWelcomeFromSources({
       identity: hub.identity,
       invite,
       welcome,
-      ratchetTree,
       sources: [pool],
     })
 
@@ -134,13 +134,12 @@ describe('processWelcomeFromSources', () => {
       store,
     })
     const { ref } = await provisioner.ensureProvisioned().value
-    const { welcome, invite, ratchetTree } = await inviteFromLastResortSlot()
+    const { welcome, invite } = await inviteFromLastResortSlot()
 
     await processWelcomeFromSources({
       identity: hub.identity,
       invite,
       welcome,
-      ratchetTree,
       sources: [provisioner],
     })
 
@@ -157,7 +156,7 @@ describe('processWelcomeFromSources', () => {
       lowWater: 1,
     })
     await pool.ensureStocked().value
-    const { welcome, invite, ratchetTree } = await inviteAStranger()
+    const { welcome, invite } = await inviteAStranger()
 
     const [sought] = welcomeKeyPackageRefs(welcome)
     if (sought == null) throw new Error('test setup: the Welcome names no refs')
@@ -167,7 +166,6 @@ describe('processWelcomeFromSources', () => {
         identity: hub.identity,
         invite,
         welcome,
-        ratchetTree,
         sources: [pool],
       }),
     ).rejects.toThrow(new RegExp(`no retained key package matches.*${escapeRegExp(sought)}`))
@@ -190,13 +188,12 @@ describe('processWelcomeFromSources', () => {
       lowWater: 1,
     })
     await pool.ensureStocked().value
-    const { welcome, invite, ratchetTree } = await inviteFromPool()
+    const { welcome, invite } = await inviteFromPool()
 
     const result = await processWelcomeFromSources({
       identity: hub.identity,
       invite,
       welcome,
-      ratchetTree,
       sources: [pool],
     })
 
@@ -221,13 +218,12 @@ describe('processWelcomeFromSources', () => {
       lowWater: 1,
     })
     await pool.ensureStocked().value
-    const { welcome, invite, ratchetTree } = await inviteFromPool()
+    const { welcome, invite } = await inviteFromPool()
 
     const result = await processWelcomeFromSources({
       identity: hub.identity,
       invite,
       welcome,
-      ratchetTree,
       sources: [pool],
     })
 
@@ -257,13 +253,12 @@ describe('processWelcomeFromSources', () => {
     const { ref } = await provisioner.ensureProvisioned().value
     const poolRefsBefore = (await poolStore.list(hub.identity.id)).map((entry) => entry.ref)
 
-    const { welcome, invite, ratchetTree } = await inviteFromLastResortSlot()
+    const { welcome, invite } = await inviteFromLastResortSlot()
 
     const result = await processWelcomeFromSources({
       identity: hub.identity,
       invite,
       welcome,
-      ratchetTree,
       sources: [pool, provisioner],
     })
 
@@ -303,13 +298,12 @@ describe('processWelcomeFromSources', () => {
       store: lastResortStore,
     })
     const { ref } = await provisioner.ensureProvisioned().value
-    const { welcome, invite, ratchetTree } = await inviteFromLastResortSlot()
+    const { welcome, invite } = await inviteFromLastResortSlot()
 
     const result = await processWelcomeFromSources({
       identity: hub.identity,
       invite,
       welcome,
-      ratchetTree,
       sources: [pool, provisioner],
     })
 
@@ -339,16 +333,42 @@ describe('processWelcomeFromSources', () => {
       target: 1,
       lowWater: 1,
     })
-    const { welcome, invite, ratchetTree } = await inviteAStranger()
+    const { welcome, invite } = await inviteAStranger()
 
     await expect(
       processWelcomeFromSources({
         identity: hub.identity,
         invite,
         welcome,
-        ratchetTree,
         sources: [pool],
       }),
     ).rejects.toThrow(/source\(s\) could not be read.*did not decode/)
   })
+})
+
+test('a bundle survives the hub record round trip', async () => {
+  const bundle = await createKeyPackageBundle({ identity: hub.identity, now: Date.now })
+  const ref = await keyPackageRef({ keyPackage: bundle.publicPackage })
+  const [loaded] = toBundles(
+    [
+      {
+        kind: 'ordinary' as const,
+        ref,
+        keyPackage: toB64(bundle.publicPackage),
+        privatePackage: toB64(bundle.privatePackage),
+        notAfter: Number(readKeyPackageInfo(bundle.publicPackage).notAfter),
+      },
+    ],
+    hub.identity.id,
+    'ordinary',
+  )
+  if (loaded == null) throw new Error('Missing stored bundle')
+  const { welcome, invite } = await inviteWith(hub.identity.id, toB64(loaded.publicPackage))
+  const { group } = await processWelcome({
+    identity: hub.identity,
+    welcome,
+    invite,
+    keyPackageBundle: loaded,
+  })
+  expect(group.findMemberLeafIndex(hub.identity.id)).not.toBeNull()
 })

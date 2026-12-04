@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mintTrustedGrant, readCapability } from '../src/capability.js'
 import { asControllerLog } from '../src/controller-log.js'
 import type { ControllerBinding } from '../src/credential.js'
+import { type NativeState as EngineState, nativeState } from '../src/engine/native-state.js'
 import { LeafBindingError, RevokeProofError } from '../src/errors.js'
 import { commitLedgerEntries, commitWithEntries } from '../src/group-commit.js'
 import { CommitRejectedError, deriveGroup, type GroupHandle } from '../src/group-handle.js'
@@ -22,6 +23,7 @@ import { verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { DEVICE_ENTRY_TYPE, type DeviceValue } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
+import { engineState } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -119,7 +121,7 @@ async function ownAgents(options: SetupOptions = {}) {
   if (options.unevidenced) {
     const added = await rawAdd(withBystander.author, child, withoutHolderEvidence(childBinding))
     return {
-      publisher: await deriveGroup(withBystander.author, added.result.newState),
+      publisher: await deriveGroup(withBystander.author, added.result.newState as EngineState),
       childHandle: undefined,
       bystanderHandle: withBystander.joined,
       identity,
@@ -236,7 +238,7 @@ describe('revocation cascade', () => {
     const child = setup.childHandle
     if (child == null) throw new Error('Missing child handle')
     await child.processMessage({ message: built.result.commitMessage })
-    expect(child.state.groupActiveState.kind).toBe('active')
+    expect(engineState(child).groupActiveState.kind).toBe('active')
     expect(child.epoch).toBe(built.result.newGroup.epoch)
     expect(child.registry.devices.get(setup.issuer.id)?.status).toBe('revoked')
     expect(child.findMemberLeafIndex(setup.issuer.id)).toBeUndefined()
@@ -251,7 +253,7 @@ describe('revocation cascade', () => {
     expect(joined.group.findMemberLeafIndex(setup.child.id)).toBeDefined()
     expect(joined.group.registry.devices.get(setup.issuer.id)?.status).toBe('revoked')
     const childLeaf = leafAt(
-      joined.group.state.ratchetTree,
+      engineState(joined.group).ratchetTree,
       joined.group.findMemberLeafIndex(setup.child.id) ?? -1,
     )
     if (childLeaf == null || !('identity' in childLeaf.credential))
@@ -284,7 +286,7 @@ describe('revocation cascade', () => {
       proposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: issuerIndex } }],
       tokens: [token],
     })
-    const forgedGroup = await deriveGroup(setup.publisher, forged.newState)
+    const forgedGroup = await deriveGroup(setup.publisher, forged.newState as EngineState)
     await forgedGroup.applyLedgerEntries([token])
     expect(forgedGroup.registry.devices.get(setup.issuer.id)?.status).toBe('revoked')
     expect(forgedGroup.findMemberLeafIndex(setup.child.id)).toBeDefined()
@@ -481,14 +483,17 @@ describe('groups whose anchor names no controller', () => {
     })
     const registered = await commitWithEntries({
       group: withChild.author,
-      extraProposals: [],
+      proposals: [],
       enacted: [register],
       requireAdmin: false,
     })
-    const publisher = await deriveGroup(withChild.author, registered.newState)
+    const publisher = await deriveGroup(
+      withChild.author,
+      nativeState(nativeState(registered.state)),
+    )
     await publisher.applyLedgerEntries([register])
     await publishLedger(tokens, publisher)
-    await withChild.joined.processMessage({ message: encode(mlsMessageEncoder, registered.commit) })
+    await withChild.joined.processMessage({ message: registered.commit })
 
     const joiner = agent(81)
     const entries = [
@@ -518,7 +523,7 @@ describe('groups whose anchor names no controller', () => {
       proposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: issuerIndex } }],
       tokens: entries,
     })
-    const after = await deriveGroup(publisher, revoked.newState)
+    const after = await deriveGroup(publisher, revoked.newState as EngineState)
     await after.applyLedgerEntries(entries)
     const childAfter = await lowLevelApply(
       withChild.joined,

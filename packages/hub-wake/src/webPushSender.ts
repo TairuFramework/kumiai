@@ -18,7 +18,7 @@ export type WebPushSenderParams = {
   allowEndpoint?: (url: URL) => boolean
 }
 
-function isHttpsEndpoint(url: URL): boolean {
+function isHTTPSEndpoint(url: URL): boolean {
   return url.protocol === 'https:'
 }
 
@@ -43,7 +43,7 @@ export function createWebPushSender(params: WebPushSenderParams): WakeSender {
   const { fetch: fetchImpl } = params.runtime ?? createRuntime()
   const ttl = params.ttl ?? 86_400
   const jwtLifetime = params.jwtLifetime ?? 43_200
-  const allowEndpoint = params.allowEndpoint ?? isHttpsEndpoint
+  const allowEndpoint = params.allowEndpoint ?? isHTTPSEndpoint
 
   return {
     async send({ registration, body }: WakeSendParams): Promise<WakeVerdict> {

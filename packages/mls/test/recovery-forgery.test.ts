@@ -13,7 +13,6 @@ import {
   createGroupInfoWithExternalPubAndRatchetTree,
   defaultProposalTypes,
   encode,
-  type GroupContextExtension,
   generateKeyPackageWithKey,
   type KeyPackage,
   type MlsContext,
@@ -31,15 +30,16 @@ import {
   GROUP_ANCHOR_EXTENSION_TYPE,
   readGroupAnchorExtension,
 } from '../src/anchor.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import { toEngineExtensions } from '../src/engine/extensions.js'
 import {
   commitInvite,
   createGroup,
   createInvite,
   createKeyPackageBundle,
   exportGroupInfo,
-  GroupHandle,
+  type GroupHandle,
   joinGroupExternal,
-  makeMLSCredential,
   processWelcome,
   removeMember,
 } from '../src/group.js'
@@ -53,7 +53,13 @@ import {
   SealedGroupInfoError,
   sealGroupInfo,
 } from '../src/recovery.js'
-import type { Invite } from '../src/types.js'
+import type { GroupExtension, Invite } from '../src/types.js'
+import {
+  constructFromEngine,
+  engineContext,
+  engineKeyPackage,
+  engineState,
+} from './fixtures/engine.js'
 
 const utf8 = new TextEncoder()
 
@@ -106,7 +112,6 @@ async function inviteMember(
     invite,
     welcome: commit.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: commit.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
   })
   return { admin: commit.newGroup, group }
@@ -153,7 +158,7 @@ function recoveryAAD(groupID: string, requesterDID: string, requestID: string): 
 async function forgeGroupState(opts: {
   creator: OwnIdentity
   groupID: string
-  anchorExtension: GroupContextExtension
+  anchorExtension: GroupExtension
   context: MlsContext
   splice: KeyPackage
 }): Promise<ClientState> {
@@ -169,7 +174,7 @@ async function forgeGroupState(opts: {
     groupId: utf8.encode(opts.groupID),
     keyPackage: creatorPackage.publicPackage,
     privateKeyPackage: creatorPackage.privatePackage,
-    extensions,
+    extensions: toEngineExtensions(extensions),
   })
   const added = await createCommit({
     context: opts.context,
@@ -204,7 +209,7 @@ async function sealForgedReply(opts: {
   plaintext.set(token, 4)
   plaintext.set(opts.groupInfo, 4 + token.length)
 
-  const { hpke } = opts.requesterGroup.context.cipherSuite
+  const { hpke } = engineContext(opts.requesterGroup).cipherSuite
   const info = utf8.encode('kumiai/mls/recovery/v1')
   const aad = recoveryAAD(opts.groupID, opts.requesterDID, opts.requestID)
   const { ct, enc } = await hpke.seal(
@@ -226,7 +231,7 @@ async function exportForged(
   groupID: string,
   context: MlsContext,
 ): Promise<Uint8Array> {
-  const handle = await GroupHandle.create({
+  const handle = await constructFromEngine({
     state,
     credential: { id: creator.id, groupID },
     context,
@@ -251,10 +256,15 @@ describe('a forged GroupInfo reply is refused', () => {
       creator: mallory,
       groupID: bobGroup.groupID,
       anchorExtension: buildCurrentGroupAnchorExtension({ creatorDID: mallory.id }),
-      context: carolGroup.context,
-      splice: bobBundle.publicPackage,
+      context: engineContext(carolGroup),
+      splice: engineKeyPackage(bobBundle.publicPackage),
     })
-    const forgedGroupInfo = await exportForged(state, mallory, bobGroup.groupID, carolGroup.context)
+    const forgedGroupInfo = await exportForged(
+      state,
+      mallory,
+      bobGroup.groupID,
+      engineContext(carolGroup),
+    )
     const sealed = await sealForgedReply({
       requesterGroup: bobGroup,
       signer: mallory,
@@ -288,10 +298,15 @@ describe('a forged GroupInfo reply is refused', () => {
       creator: carol,
       groupID: bobGroup.groupID,
       anchorExtension: buildCurrentGroupAnchorExtension({ creatorDID: carol.id }),
-      context: carolGroup.context,
-      splice: bobBundle.publicPackage,
+      context: engineContext(carolGroup),
+      splice: engineKeyPackage(bobBundle.publicPackage),
     })
-    const forgedGroupInfo = await exportForged(state, carol, bobGroup.groupID, carolGroup.context)
+    const forgedGroupInfo = await exportForged(
+      state,
+      carol,
+      bobGroup.groupID,
+      engineContext(carolGroup),
+    )
     const sealed = await sealForgedReply({
       requesterGroup: bobGroup,
       signer: carol,
@@ -330,19 +345,25 @@ describe('a forged GroupInfo reply is refused', () => {
 
     const realAnchor = readGroupAnchorExtension(bobGroup)
     expect(realAnchor).not.toBeNull()
-    const anchorCopy = makeCustomExtension({
-      extensionType: GROUP_ANCHOR_EXTENSION_TYPE,
-      extensionData: (realAnchor as GroupContextExtension).extensionData as Uint8Array,
-    })
+    if (realAnchor == null) throw new Error('Missing anchor')
+    const anchorCopy: GroupExtension = {
+      type: GROUP_ANCHOR_EXTENSION_TYPE,
+      data: new Uint8Array(realAnchor.data),
+    }
     const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
     const state = await forgeGroupState({
       creator: carol,
       groupID: bobGroup.groupID,
       anchorExtension: anchorCopy,
-      context: carolGroup.context,
-      splice: bobBundle.publicPackage,
+      context: engineContext(carolGroup),
+      splice: engineKeyPackage(bobBundle.publicPackage),
     })
-    const forgedGroupInfo = await exportForged(state, carol, bobGroup.groupID, carolGroup.context)
+    const forgedGroupInfo = await exportForged(
+      state,
+      carol,
+      bobGroup.groupID,
+      engineContext(carolGroup),
+    )
     const sealed = await sealForgedReply({
       requesterGroup: bobGroup,
       signer: carol,
@@ -561,9 +582,9 @@ describe('a recovery GroupInfo must be canonically encoded', () => {
       }),
     )
     const info = await createGroupInfoWithExternalPubAndRatchetTree(
-      carolGroup.state,
+      engineState(carolGroup),
       extensions,
-      carolGroup.context.cipherSuite,
+      engineContext(carolGroup).cipherSuite,
     )
     const groupInfo = encode(mlsMessageEncoder, {
       version: protocolVersions.mls10,

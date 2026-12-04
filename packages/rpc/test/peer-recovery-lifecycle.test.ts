@@ -1,3 +1,4 @@
+import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test, vi } from 'vitest'
 
 import { RecoveryRequiredError } from '../src/commit.js'
@@ -7,10 +8,8 @@ import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
-import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 
 const members = ['alice', 'bob', 'carol']
 const secret = (byte: number) => new Uint8Array(32).fill(byte)
@@ -122,7 +121,7 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     await vi.advanceTimersByTimeAsync(900)
     expect(count('started')).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(100)
-    await drainUntil(() => count('started').length === 2, 'first retry')
+    await drainUntil({ done: () => count('started').length === 2, description: 'first retry' })
     expect(events.at(-1)).toMatchObject({ phase: 'started', trigger: 'automatic' })
 
     await stepUntil(() => count('failed').length === 2, 'second failure')
@@ -134,7 +133,10 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     await vi.advanceTimersByTimeAsync(1900)
     expect(count('started')).toHaveLength(2)
     await vi.advanceTimersByTimeAsync(100)
-    await drainUntil(() => count('succeeded').length === 1, 'retried recovery success')
+    await drainUntil({
+      done: () => count('succeeded').length === 1,
+      description: 'retried recovery success',
+    })
     expect(eventsOf(events)).toEqual([
       'started',
       'failed',
@@ -170,7 +172,10 @@ describe('recovery lifecycle', { concurrent: false }, () => {
         strands.push(o)
       },
     })
-    await drainUntil(() => eventsOf(events).includes('succeeded'), 'recovery success event')
+    await drainUntil({
+      done: () => eventsOf(events).includes('succeeded'),
+      description: 'recovery success event',
+    })
     expect(eventsOf(events)).toEqual(['started', 'succeeded'])
     expect(events[0]).toMatchObject({ trigger: 'automatic', groupID: commitTopic(rs) })
     expect(strands).toHaveLength(1)
@@ -180,7 +185,7 @@ describe('recovery lifecycle', { concurrent: false }, () => {
       recoverySecret: rs,
       epoch: bob.mls.epoch() + 1,
     })
-    await drainUntil(() => strands.length === 2, 'two recovery strands')
+    await drainUntil({ done: () => strands.length === 2, description: 'two recovery strands' })
     expect(strands).toHaveLength(2)
     expect(strands[1]?.position).toBe(next.sequenceID)
     await bob.peer.dispose()
@@ -494,7 +499,7 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     })
     const opened = vi.spyOn(bob.mls, 'openSealedLedger')
     const recovery = bob.peer.recover()
-    await drainUntil(() => opened.mock.calls.length > 0, 'ledger open call')
+    await drainUntil({ done: () => opened.mock.calls.length > 0, description: 'ledger open call' })
     await vi.advanceTimersByTimeAsync(100)
     expect(await recovery).toEqual({ advanced: false, reenact: [] })
     expect(eventsOf(events)).toEqual(['started', 'failed'])
@@ -543,10 +548,11 @@ describe('recovery lifecycle', { concurrent: false }, () => {
         events.push(e)
       },
     })
-    await drainUntil(
-      () => hub.published.some((m) => m.topicID === rendezvousTopic(rs) && m.senderDID === 'bob'),
-      'Bob rendezvous publication',
-    )
+    await drainUntil({
+      done: () =>
+        hub.published.some((m) => m.topicID === rendezvousTopic(rs) && m.senderDID === 'bob'),
+      description: 'Bob rendezvous publication',
+    })
     const recovery = bob.peer.recover()
     releaseReply()
     const result = await recovery

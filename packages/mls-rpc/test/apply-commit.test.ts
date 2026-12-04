@@ -4,20 +4,22 @@ import {
   ledgerEntryDigest,
   MissingLedgerEntriesError,
   removeMember,
-  restoreGroup,
   signLedgerEntry,
 } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import {
+  buildRealCommit,
+  createRealGroupFactory,
+  type RealGroup,
+  type RealMember,
+} from '@kumiai/mls-rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { applyCommit } from '../src/apply-commit.js'
 import { createGroupMLS } from '../src/mls.js'
-import {
-  buildRealCommit,
-  createRealGroup,
-  type RealGroup,
-  type RealMember,
-} from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 function member(group: RealGroup, index = 0): RealMember {
   const found = group.members[index]
@@ -216,15 +218,10 @@ test.each(['ledger', 'roster'])(
 test('a host callback throwing after durable acceptance still reports the advance', async () => {
   const group = await createRealGroup(1, 'apply-commit-callback')
   const self = member(group)
-  self.handle = await restoreGroup({
-    state: self.handle.state,
-    credential: self.handle.credential,
-    ledgerEntries: self.handle.ledgerTokens,
-    options: {
-      resolveLedgerEntries: self.slot.resolve,
-      onLedgerEntries: () => {
-        throw new Error('host callback failed')
-      },
+  self.handle = self.handle.clone({
+    resolveLedgerEntries: self.slot.resolve,
+    onLedgerEntries: () => {
+      throw new Error('host callback failed')
     },
   })
   const commit = await noteCommit(group, ['x'])
@@ -244,27 +241,16 @@ function throwingAfter(
   apply: (
     target: GroupHandle,
     bytes: Uint8Array,
-    options: { persist?: (h: GroupHandle) => Promise<void> },
+    options: { persist?: (h: GroupHandle) => Promise<void> | void },
+    process: GroupHandle['processMessage'],
   ) => Promise<void>,
 ): GroupHandle {
-  return new Proxy(handle, {
-    get(target, key) {
-      if (key === 'processMessage') {
-        return async ({
-          message: bytes,
-          ...options
-        }: {
-          message: Uint8Array
-          persist?: (h: GroupHandle) => Promise<void>
-        }) => {
-          await apply(target, bytes, options)
-          throw new Error('host callback failed')
-        }
-      }
-      const value = Reflect.get(target, key, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
+  const original = handle.processMessage.bind(handle)
+  vi.spyOn(handle, 'processMessage').mockImplementation(async ({ message, ...options }) => {
+    await apply(handle, message, options, original)
+    throw new Error('host callback failed')
   })
+  return handle
 }
 
 test('a self-removal a host callback threw after is still applied, with or without persist', async () => {
@@ -273,8 +259,8 @@ test('a self-removal a host callback threw after is still applied, with or witho
     const self = member(group)
     const commit = await buildRealCommit(group, { removes: 0 })
     const persist = vi.fn(async () => {})
-    const handle = throwingAfter(self.handle, async (target, bytes, options) => {
-      await target.processMessage({ message: bytes, ...options })
+    const handle = throwingAfter(self.handle, async (_target, bytes, options, process) => {
+      await process({ message: bytes, ...options })
     })
 
     const result = await applyCommit({

@@ -1,6 +1,7 @@
 import { RequestError, RequestTimeoutError } from '@enkaku/client'
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { decodeFrame, encodeFrame } from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test, vi } from 'vitest'
 
 import {
@@ -14,7 +15,6 @@ import { decodeDirectedPayload } from '../src/directed-tag.js'
 import type { HubMux } from '../src/hub-mux.js'
 import { createGroupPeer } from '../src/peer.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 30))
 

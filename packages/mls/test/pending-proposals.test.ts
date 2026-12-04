@@ -11,8 +11,14 @@ import {
 import { expect, expectTypeOf, test } from 'vitest'
 
 import { toPendingProposals } from '../src/engine/proposals.js'
-import { createGroup, createKeyPackageBundle, restoreGroup } from '../src/group.js'
+import { createGroup, createKeyPackageBundle } from '../src/group.js'
 import type { GroupExtension, PendingProposal, ProposalSender } from '../src/index.js'
+import {
+  engineContext,
+  engineKeyPackage,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 
 async function soloGroup(groupID: string) {
   const { group } = await createGroup({ now: Date.now, identity: randomIdentity(), groupID })
@@ -22,11 +28,11 @@ async function soloGroup(groupID: string) {
 async function withProposal(proposal: Proposal) {
   const group = await soloGroup('pending-proposals')
   const { newState } = await createProposal({
-    context: group.context,
-    state: group.state,
+    context: engineContext(group),
+    state: engineState(group),
     proposal,
   })
-  return restoreGroup({
+  return restoreFromState({
     state: newState,
     credential: group.credential,
     ledgerEntries: group.ledgerTokens,
@@ -128,7 +134,7 @@ test('extension data is a copy', async () => {
     proposalType: 7,
     groupContextExtensions: { extensions: [customExtension()] },
   })
-  const original = structuredClone(handle.state.unappliedProposals)
+  const original = structuredClone(engineState(handle).unappliedProposals)
   const pending = handle.pendingProposals()
   const first = pending[0]
   expect(first?.kind).toBe('groupContextExtensions')
@@ -140,7 +146,7 @@ test('extension data is a copy', async () => {
   first.extensions.push({ type: 1, data: new Uint8Array() })
   first.sender.kind = 'nonMember'
   pending.pop()
-  expect(handle.state.unappliedProposals).toEqual(original)
+  expect(engineState(handle).unappliedProposals).toEqual(original)
   expect(handle.pendingProposals()).toEqual([
     {
       kind: 'groupContextExtensions',
@@ -150,24 +156,39 @@ test('extension data is a copy', async () => {
   ])
 })
 
-test('a group context extensions proposal with structured data is reported as other', () => {
-  const entry: ProposalWithSender = {
-    proposal: {
-      proposalType: 7,
-      groupContextExtensions: {
-        extensions: [
-          customExtension(),
-          {
-            extensionType: 3,
-            extensionData: { extensionTypes: [0xf1ff], proposalTypes: [3], credentialTypes: [1] },
-          },
-        ],
-      },
+test.each([
+  {
+    name: 'a required_capabilities',
+    extension: {
+      extensionType: 3 as const,
+      extensionData: { extensionTypes: [0xf1ff], proposalTypes: [3], credentialTypes: [1] },
     },
+    data: new Uint8Array([2, 0xf1, 0xff, 2, 0, 3, 2, 0, 1]),
+  },
+  {
+    name: 'an external_senders',
+    extension: {
+      extensionType: 5 as const,
+      extensionData: [
+        {
+          signaturePublicKey: new Uint8Array([9]),
+          credential: { credentialType: 1 as const, identity: new Uint8Array([8]) },
+        },
+      ],
+    },
+    data: new Uint8Array([6, 1, 9, 0, 1, 1, 8]),
+  },
+])('$name proposal projects its encoded bytes', ({ extension, data }) => {
+  const entry: ProposalWithSender = {
+    proposal: { proposalType: 7, groupContextExtensions: { extensions: [extension] } },
     senderLeafIndex: 0,
   }
   expect(toPendingProposals({ ref: entry })).toEqual([
-    { kind: 'other', proposalType: 7, sender: { kind: 'member', leafIndex: 0 } },
+    {
+      kind: 'groupContextExtensions',
+      extensions: [{ type: extension.extensionType, data }],
+      sender: { kind: 'member', leafIndex: 0 },
+    },
   ])
 })
 
@@ -189,14 +210,17 @@ test('add and update proposals are reported as other', async () => {
   const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
   const proposals: UnappliedProposals = {
     add: {
-      proposal: { proposalType: 1, add: { keyPackage: bundle.publicPackage } },
+      proposal: { proposalType: 1, add: { keyPackage: engineKeyPackage(bundle.publicPackage) } },
       senderLeafIndex: 0,
     },
     update: {
       proposal: {
         proposalType: 2,
         update: {
-          leafNode: { ...bundle.publicPackage.leafNode, leafNodeSource: leafNodeSources.update },
+          leafNode: {
+            ...engineKeyPackage(bundle.publicPackage).leafNode,
+            leafNodeSource: leafNodeSources.update,
+          },
         },
       },
       senderLeafIndex: undefined,
@@ -205,5 +229,33 @@ test('add and update proposals are reported as other', async () => {
   expect(toPendingProposals(proposals)).toEqual([
     { kind: 'other', proposalType: 1, sender: { kind: 'member', leafIndex: 0 } },
     { kind: 'other', proposalType: 2, sender: { kind: 'nonMember' } },
+  ])
+})
+
+test('a group context extensions proposal with mixed custom and structured data reports encoded bytes', () => {
+  const entry: ProposalWithSender = {
+    proposal: {
+      proposalType: 7,
+      groupContextExtensions: {
+        extensions: [
+          customExtension(),
+          {
+            extensionType: 3,
+            extensionData: { extensionTypes: [0xf1ff], proposalTypes: [3], credentialTypes: [1] },
+          },
+        ],
+      },
+    },
+    senderLeafIndex: 0,
+  }
+  expect(toPendingProposals({ ref: entry })).toEqual([
+    {
+      kind: 'groupContextExtensions',
+      extensions: [
+        { type: 0xf1ff, data: new Uint8Array([1, 2, 3]) },
+        { type: 3, data: new Uint8Array([2, 0xf1, 0xff, 2, 0, 3, 2, 0, 1]) },
+      ],
+      sender: { kind: 'member', leafIndex: 0 },
+    },
   ])
 })

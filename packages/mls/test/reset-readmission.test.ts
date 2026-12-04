@@ -7,15 +7,16 @@ import {
   type SignedEvent,
 } from '@kokuin/controller'
 import { stringifyToken } from '@kokuin/token'
-import { defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
+import { defaultProposalTypes } from 'ts-mls'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { createDIDAuthenticationService } from '../src/authentication.js'
 import { mintTrustedGrant } from '../src/capability.js'
 import { asControllerLog } from '../src/controller-log.js'
+import { createDIDAuthenticationService } from '../src/engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import { commitInvite, commitWithEntries, createInvite } from '../src/group-commit.js'
-import { makeMLSCredential } from '../src/group-credential.js'
-import { deriveGroup } from '../src/group-handle.js'
 import {
   commitSelfRemovals,
   proposeSelfRemoval,
@@ -35,6 +36,14 @@ import {
 } from '../src/registry.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { revokeChain } from './fixtures/controller-chain.js'
+import {
+  bundleBytes,
+  commitProposals,
+  reconstructGroup as deriveGroup,
+  engineContext,
+  engineState,
+  publicPackageBytes,
+} from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -97,16 +106,19 @@ test('reset keeps reset-only readmission', async () => {
   const added = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
-  const receiver = await deriveGroup(group, structuredClone(group.state))
+  const receiver = await deriveGroup({
+    group,
+    state: structuredClone(engineState(group)) as EngineState,
+  })
   await receiver.processMessage({ message: added.commitMessage })
   const { group: joined } = await processWelcome({
     identity: target,
     invite,
     welcome: added.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: target.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: target.id }),
   })
   for (const member of [added.newGroup, receiver, joined]) {
     expect(member.registry.devices.get(target.id)).toEqual({
@@ -117,11 +129,11 @@ test('reset keeps reset-only readmission', async () => {
   }
   const commit = await commitWithEntries({
     group: joined,
-    extraProposals: [],
+    proposals: [],
     enacted: [],
     requireAdmin: false,
   })
-  await added.newGroup.processMessage({ message: encode(mlsMessageEncoder, commit.commit) })
+  await added.newGroup.processMessage({ message: commit.commit })
   expect(added.newGroup.epoch).toBe(joined.epoch + 1n)
 })
 
@@ -133,10 +145,11 @@ test('resetRemovedDeviceRefusedWithOldGenerationEvidence', async () => {
   )
   await expect(
     commitWithEntries({
+      ratchetTreeExtension: true,
       group,
-      extraProposals: [
+      proposals: commitProposals([
         { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
-      ],
+      ]),
       enacted: [],
       requireAdmin: false,
     }),
@@ -154,15 +167,19 @@ test('authentication validateCredential agrees with checkBinding for reset evide
   ] as const) {
     const bundle = await rawBundle(group, target, binding)
     expect(
-      await acceptsCredential(group.context.authService, {
+      await acceptsCredential(engineContext(group).authService, {
         credential: makeMLSCredential({ identity: target, controller: binding }),
         signaturePublicKey: target.publicKey,
       }),
     ).toBe(accepted)
     if (accepted)
-      await expect(validateEntry(group, bundle.publicPackage.leafNode)).resolves.toBeUndefined()
+      await expect(
+        validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+      ).resolves.toBeUndefined()
     else
-      await expect(validateEntry(group, bundle.publicPackage.leafNode)).rejects.toMatchObject({
+      await expect(
+        validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+      ).rejects.toMatchObject({
         reason: 'denied-id',
       })
   }
@@ -185,10 +202,10 @@ test('subjectRevokedDeviceStillRefused', async () => {
     await timedBinding({ identity: target, iat: 150, exp: 250 }),
   )
   await expect(
-    validateEntry(result.result.newGroup, bundle.publicPackage.leafNode),
+    validateEntry(result.result.newGroup, ownedLeaf(bundle.publicPackage.leafNode)),
   ).rejects.toMatchObject({ reason: 'denied-id' })
   expect(
-    await acceptsCredential(result.result.newGroup.context.authService, {
+    await acceptsCredential(engineContext(result.result.newGroup).authService, {
       credential: bundle.publicPackage.leafNode.credential,
       signaturePublicKey: target.publicKey,
     }),
@@ -216,11 +233,13 @@ test('cascadeRevokedDeviceStillRefused', async () => {
   })
   const binding = await timedBinding({ identity: target, iat: 150, exp: 250 })
   const bundle = await rawBundle(group, target, binding)
-  await expect(validateEntry(group, bundle.publicPackage.leafNode)).rejects.toMatchObject({
+  await expect(
+    validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+  ).rejects.toMatchObject({
     reason: 'denied-id',
   })
   expect(
-    await acceptsCredential(group.context.authService, {
+    await acceptsCredential(engineContext(group).authService, {
       credential: bundle.publicPackage.leafNode.credential,
       signaturePublicKey: target.publicKey,
     }),
@@ -338,29 +357,32 @@ test('chained post-reset holder evidence permits re-entry and authentication agr
   ] as const) {
     const credential = makeMLSCredential({ identity: target, controller: binding })
     expect(
-      await acceptsCredential(group.context.authService, {
+      await acceptsCredential(engineContext(group).authService, {
         credential,
         signaturePublicKey: target.publicKey,
       }),
     ).toBe(accepted)
     const bundle = await rawBundle(group, target, binding)
     if (accepted)
-      await expect(validateEntry(group, bundle.publicPackage.leafNode)).resolves.toBeUndefined()
-    else await expect(validateEntry(group, bundle.publicPackage.leafNode)).rejects.toThrow()
+      await expect(
+        validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+      ).resolves.toBeUndefined()
+    else
+      await expect(validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode))).rejects.toThrow()
   }
   const bundle = await rawBundle(group, target, fresh)
   const { invite } = await createInvite({ group, identity, recipientDID: target.id })
   const added = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const { group: joined } = await processWelcome({
     identity: target,
     invite,
     welcome: added.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: target.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: target.id }),
   })
   expect(joined.registry.devices.get(target.id)?.status).toBe('active')
   expect(group.registry.devices.get(target.id)?.status).toBe('revoked')
@@ -387,7 +409,7 @@ test('resetThenSubjectRevokedStaysTerminal', async () => {
     await timedBinding({ identity: target, iat: 150, exp: 250, prefix: log }),
   )
   await expect(
-    validateEntry(result.result.newGroup, bundle.publicPackage.leafNode),
+    validateEntry(result.result.newGroup, ownedLeaf(bundle.publicPackage.leafNode)),
   ).rejects.toMatchObject({ reason: 'denied-id' })
   const plain = await registryApply(
     {
@@ -440,14 +462,14 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
     const observerAdd = await commitInvite({
       now: Date.now,
       group,
-      keyPackage: observerBundle.publicPackage,
+      keyPackage: publicPackageBytes(observerBundle.publicPackage),
       invite: observerInvite,
     })
     const { group: receiver } = await processWelcome({
       identity: observer,
       invite: observerInvite,
       welcome: observerAdd.welcomeMessage,
-      keyPackageBundle: { ...observerBundle, ownerDID: observer.id },
+      keyPackageBundle: bundleBytes({ ...observerBundle, ownerDID: observer.id }),
     })
     const binding = await timedBinding({ identity: target, iat: 150, exp: 200, prefix: log })
     const bundle = await rawBundle(observerAdd.newGroup, target, binding)
@@ -459,7 +481,7 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
     const added = await commitInvite({
       now: Date.now,
       group: observerAdd.newGroup,
-      keyPackage: bundle.publicPackage,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
       invite,
     })
     await receiver.processMessage({ message: added.commitMessage })
@@ -467,7 +489,7 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
       identity: target,
       invite,
       welcome: added.welcomeMessage,
-      keyPackageBundle: { ...bundle, ownerDID: target.id },
+      keyPackageBundle: bundleBytes({ ...bundle, ownerDID: target.id }),
     })
     let author = added.newGroup
     if (removal === 'ordinary Remove') {
@@ -482,7 +504,7 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
       author = renewal.newGroup
     }
     if (removal === 'self-removal') {
-      const proposal = await proposeSelfRemoval(joined)
+      const proposal = await proposeSelfRemoval(joined, { persist: () => {} })
       await author.processMessage({ message: proposal.frame })
       await receiver.processMessage({ message: proposal.frame })
     }
@@ -494,7 +516,10 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
     for (const held of removed.newGroup.ledger) tokens.set(held.entryID, held.token)
     await receiver.processMessage({ message: removed.commitMessage })
     author = removed.newGroup
-    const reconstructed = await deriveGroup(author, structuredClone(author.state))
+    const reconstructed = await deriveGroup({
+      group: author,
+      state: structuredClone(engineState(author)) as EngineState,
+    })
     const later = agent(71)
     const laterBinding = await timedBinding({
       identity: later,
@@ -511,14 +536,14 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
     const laterAdd = await commitInvite({
       now: Date.now,
       group: author,
-      keyPackage: laterBundle.publicPackage,
+      keyPackage: publicPackageBytes(laterBundle.publicPackage),
       invite: laterInvite,
     })
     const { group: laterJoiner } = await processWelcome({
       identity: later,
       invite: laterInvite,
       welcome: laterAdd.welcomeMessage,
-      keyPackageBundle: { ...laterBundle, ownerDID: later.id },
+      keyPackageBundle: bundleBytes({ ...laterBundle, ownerDID: later.id }),
     })
     const expected = author.registry.devices.get(target.id)
     expect(expected).toMatchObject({ status: 'revoked', reason: 'reset' })
@@ -527,7 +552,7 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
       expect(denySetOf(member.registry)).toEqual(denySetOf(author.registry))
       expect(authority({ registry: member.registry, issuer: target.id })).toBe(target.id)
       expect(
-        await acceptsCredential(member.context.authService, {
+        await acceptsCredential(engineContext(member).authService, {
           credential: makeMLSCredential({ identity: target }),
           signaturePublicKey: target.publicKey,
         }),
@@ -548,10 +573,11 @@ test('ordinary Add refuses expired post-reset evidence', async () => {
   const bundle = await rawBundle(renewed.newGroup, target, binding)
   await expect(
     commitWithEntries({
+      ratchetTreeExtension: true,
       group: renewed.newGroup,
-      extraProposals: [
+      proposals: commitProposals([
         { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
-      ],
+      ]),
       enacted: [],
       requireAdmin: false,
     }),
@@ -587,13 +613,15 @@ test('authentication refuses reset readmission under a different genuine control
     await createDIDAuthenticationService().validateCredential(credential, target.publicKey),
   ).toBe(true)
   expect(
-    await acceptsCredential(group.context.authService, {
+    await acceptsCredential(engineContext(group).authService, {
       credential,
       signaturePublicKey: target.publicKey,
     }),
   ).toBe(false)
   const bundle = await rawBundle(group, target, binding)
-  await expect(validateEntry(group, bundle.publicPackage.leafNode)).rejects.toMatchObject({
+  await expect(
+    validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+  ).rejects.toMatchObject({
     reason: 'controller-mismatch',
   })
 })

@@ -14,18 +14,21 @@ import { fromUTF } from '@sozai/codec'
 import type { AuthenticationService } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
+import { mintLeafCapability, mintTrustedGrant, readCapability } from '../src/capability.js'
+import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
 import {
   createDIDAuthenticationService,
   verifyLeafCredential,
   verifyManagementCapability,
-} from '../src/authentication.js'
-import { mintLeafCapability, mintTrustedGrant, readCapability } from '../src/capability.js'
-import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
+} from '../src/engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import { createMLSContext } from '../src/engine/group-context.js'
+import { nativeContext } from '../src/engine/native-state.js'
 import { LeafBindingError } from '../src/errors.js'
 import { commitInvite, createInvite } from '../src/group-commit.js'
-import { createMlsContext, resolveMlsContext } from '../src/group-context.js'
-import { createGroup, restoreGroup } from '../src/group-create.js'
-import { createKeyPackageBundle, makeMLSCredential } from '../src/group-credential.js'
+import { resolveMLSContext } from '../src/group-context.js'
+import { createGroup } from '../src/group-create.js'
+import { createKeyPackageBundle } from '../src/group-credential.js'
 import { publishControllerLog, revokeWithProof } from '../src/group-lifecycle.js'
 import { processWelcome } from '../src/group-welcome.js'
 import { signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
@@ -42,6 +45,7 @@ import { DEVICE_ENTRY_TYPE, registrySeed } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { rotateChain } from './fixtures/controller-chain.js'
+import { engineState, restoreFromState } from './fixtures/engine.js'
 import {
   agent,
   bindingFor,
@@ -180,8 +184,8 @@ describe('ledger entry verification', () => {
       })
       const token = await signLedgerEntry({ identity, entry: entry(group.groupID) })
       const { provider, state } = flakyProvider()
-      const restored = await restoreGroup({
-        state: structuredClone(group.state),
+      const restored = await restoreFromState({
+        state: structuredClone(engineState(group)),
         credential,
         options: { crypto: provider },
       })
@@ -206,8 +210,8 @@ describe('ledger entry verification', () => {
     expect(exported).toEqual([token])
 
     const restore = async (crypto?: CryptoProvider) =>
-      await restoreGroup({
-        state: structuredClone(group.state),
+      await restoreFromState({
+        state: structuredClone(engineState(group)),
         credential,
         options: { crypto },
       })
@@ -249,14 +253,24 @@ describe('leaf authentication', () => {
   test('verifyLeafCredential judges a direct capability with the given provider', async () => {
     const binding = await bindingFor(leaf)
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
-    await expect(verifyLeafCredential(credential, leaf.publicKey)).resolves.toBeUndefined()
     await expect(
-      verifyLeafCredential(credential, leaf.publicKey, {
-        crypto: refusingToken(binding.capability as string),
+      verifyLeafCredential({ credential, signaturePublicKey: leaf.publicKey }),
+    ).resolves.toBeUndefined()
+    await expect(
+      verifyLeafCredential({
+        credential,
+        signaturePublicKey: leaf.publicKey,
+        deps: {
+          crypto: refusingToken(binding.capability as string),
+        },
       }),
     ).rejects.toHaveProperty('reason', 'signature-invalid')
     await expect(
-      verifyLeafCredential(credential, leaf.publicKey, { crypto: refusing() }),
+      verifyLeafCredential({
+        credential,
+        signaturePublicKey: leaf.publicKey,
+        deps: { crypto: refusing() },
+      }),
     ).rejects.toHaveProperty('reason', 'controller-mismatch')
   })
 
@@ -267,10 +281,16 @@ describe('leaf authentication', () => {
       parent: await trustedGrant(issuer),
     })
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
-    await expect(verifyLeafCredential(credential, leaf.publicKey)).resolves.toBeUndefined()
     await expect(
-      verifyLeafCredential(credential, leaf.publicKey, {
-        crypto: refusingToken(binding.capability as string),
+      verifyLeafCredential({ credential, signaturePublicKey: leaf.publicKey }),
+    ).resolves.toBeUndefined()
+    await expect(
+      verifyLeafCredential({
+        credential,
+        signaturePublicKey: leaf.publicKey,
+        deps: {
+          crypto: refusingToken(binding.capability as string),
+        },
       }),
     ).rejects.toHaveProperty('reason', 'signature-invalid')
   })
@@ -281,12 +301,20 @@ describe('leaf authentication', () => {
     const binding = await bindingFor(leaf, [inception], { identity: issuer, parent })
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
     await expect(
-      verifyLeafCredential(credential, leaf.publicKey, { crypto: refusingToken(parent) }),
+      verifyLeafCredential({
+        credential,
+        signaturePublicKey: leaf.publicKey,
+        deps: { crypto: refusingToken(parent) },
+      }),
     ).rejects.toHaveProperty('reason', 'signature-invalid')
     await expect(
-      verifyLeafCredential(credential, leaf.publicKey, {
-        crypto: refusingToken(parent),
-        judging: () => ({ stage: 'structural', mode: 'rejudge' }),
+      verifyLeafCredential({
+        credential,
+        signaturePublicKey: leaf.publicKey,
+        deps: {
+          crypto: refusingToken(parent),
+          judging: () => ({ stage: 'structural', mode: 'rejudge' }),
+        },
       }),
     ).rejects.toHaveProperty('reason', 'signature-invalid')
   })
@@ -298,19 +326,23 @@ describe('leaf authentication', () => {
     expect(await validate(createDIDAuthenticationService())).toBe(true)
     expect(await validate(createDIDAuthenticationService({ crypto: refusing() }))).toBe(false)
 
-    const { cipherSuite, authService } = await resolveMlsContext()
+    const { cipherSuite, authService } = nativeContext(nativeContext(await resolveMLSContext()))
     expect(await validate(authService)).toBe(true)
     expect(
-      await validate(createMlsContext(cipherSuite, undefined, undefined, {}).authService),
+      await validate(
+        nativeContext(nativeContext(createMLSContext({ cipherSuite, options: {} }))).authService,
+      ),
     ).toBe(true)
     expect(
       await validate(
-        createMlsContext(cipherSuite, undefined, undefined, { crypto: refusing() }).authService,
+        nativeContext(
+          nativeContext(createMLSContext({ cipherSuite, options: { crypto: refusing() } })),
+        ).authService,
       ),
     ).toBe(false)
-    expect(await validate((await resolveMlsContext({ crypto: refusing() })).authService)).toBe(
-      false,
-    )
+    expect(
+      await validate(nativeContext(await resolveMLSContext({ crypto: refusing() })).authService),
+    ).toBe(false)
   })
 
   test('createKeyPackageBundle refuses its own leaf under a refusing provider', async () => {

@@ -1,4 +1,11 @@
-import { decodeClientState, encodeClientState, restoreGroup } from '@kumiai/mls'
+import { restoreGroupState, serializeGroupState } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import {
+  buildRealCommit,
+  buildRealExternalCommit,
+  createRealGroupFactory,
+  sealRealRecoveryVerdict,
+} from '@kumiai/mls-rpc-testing'
 import {
   type GroupCrypto,
   type GroupMLS,
@@ -12,18 +19,13 @@ import {
   testGroupMLSConformance,
   testPendingGroupCryptoConformance,
 } from '@kumiai/rpc-conformance'
-import { nodeTypes } from 'ts-mls'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
-import {
-  buildRealCommit,
-  buildRealExternalCommit,
-  createRealBoundRecovery,
-  createRealGroup,
-  sealRealRecoveryVerdict,
-} from './fixtures/real-group.js'
+import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 const _cryptoIsAPort = (crypto: GroupCrypto): ConformanceCryptoMember['crypto'] => crypto
 const _mlsIsAPort = (mls: GroupMLS): ConformanceMLSMember['mls'] => mls
@@ -86,7 +88,7 @@ testPendingGroupCryptoConformance({
     const originalHandle = member.handle
     let persistCalls = 0
     const store = {
-      state: encodeClientState(member.handle.state),
+      state: serializeGroupState(member.handle).mlsState,
       records: new Map<string, PendingAppFrame>(),
       fail: false,
     }
@@ -112,13 +114,9 @@ testPendingGroupCryptoConformance({
       pending,
     })
     const restore = async () => {
-      const state = decodeClientState(store.state)
-      if (state == null) throw new Error('invalid saved state')
-      const handle = await restoreGroup({
-        state,
-        credential: member.handle.credential,
-        ledgerEntries: member.handle.ledgerTokens,
-        options: { resolveLedgerEntries: member.slot.resolve },
+      const handle = await restoreGroupState({
+        serialized: { ...serializeGroupState(member.handle), mlsState: store.state },
+        resolveLedgerEntries: member.slot.resolve,
       })
       return createGroupCrypto({
         access: simpleHandleAccess({ handle: () => handle, adopt: () => {} }),
@@ -141,28 +139,18 @@ testPendingGroupCryptoConformance({
         store.fail = yes
       },
       saveHandle: async () => {
-        store.state = encodeClientState(member.handle.state)
+        store.state = serializeGroupState(member.handle).mlsState
       },
       liveContextOwned: () => member.handle === originalHandle,
-      liveState: () => encodeClientState(member.handle.state),
+      liveState: () => serializeGroupState(member.handle).mlsState,
       persistCalls: () => persistCalls,
       unnamedSender: () => {
-        const leafIndex = member.handle
-          .listMembers()
-          .find((entry) => entry.id === group.committer.identity.id)?.leafIndex
-        if (leafIndex == null) throw new Error('missing sender leaf')
-        const node = member.handle.state.ratchetTree[leafIndex * 2]
-        if (
-          node == null ||
-          node.nodeType !== nodeTypes.leaf ||
-          !('identity' in node.leaf.credential)
-        )
-          throw new Error('missing credential')
-        const credential = node.leaf.credential
-        const original = credential.identity
-        credential.identity = new TextEncoder().encode('not-json-garbage')
+        const original = member.handle.decryptStaged
+        member.handle.decryptStaged = async () => {
+          throw new Error('unnamed sender')
+        }
         return () => {
-          credential.identity = original
+          member.handle.decryptStaged = original
         }
       },
       advance: async () => {
@@ -175,7 +163,8 @@ testPendingGroupCryptoConformance({
 
 testGroupMLSConformance({
   label: 'createGroupMLS over a real GroupHandle',
-  createBoundRecovery: (binding) => createRealBoundRecovery(undefined, {}, binding),
+  createBoundAdmission: (binding) => createRealBoundAdmission(undefined, binding),
+  createBoundRecovery: (binding) => createRealBoundRecovery({ options: {}, bindingKind: binding }),
   createGroup: async ({ size, id }) => {
     const group = await createRealGroup(size, `mls-conformance-${id}`)
     let hintOffset = 0
@@ -184,7 +173,7 @@ testGroupMLSConformance({
       sealVerdictPayload: async ({ member: index, request, verdict }) => {
         const member = group.members[index]
         if (member == null) throw new Error('missing member')
-        return await sealRealRecoveryVerdict(member, request, verdict)
+        return await sealRealRecoveryVerdict({ member, request, verdict })
       },
       setEpochHintOffset: (offset) => {
         hintOffset = offset

@@ -1,9 +1,12 @@
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { buildRealCommit, createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { expect, test } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
-import { buildRealCommit, createRealGroup } from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 test('operation results carry the epoch used by the handle', async () => {
   const group = await createRealGroup(1, 'epoch-results')

@@ -1,10 +1,10 @@
 import type { HubFetchTopicParams, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { type JournalEntry, JournalEpochError, type LostCommit } from '../src/commit.js'
 import { commitTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal, type MemoryCommitJournal } from './fixtures/journal.js'
 import { memoryEntryID } from './fixtures/memory-group-mls.js'
 import {

@@ -179,6 +179,6 @@ Kept so neither gets re-filed.
   or `hub-server/src`. The hub is topic-based, so there is no persisted group roster to accumulate
   ghosts in.
 - **`next/2026-07-27-ciphersuite-per-call-construction.md`** — measured rather than assumed, and the
-  measurement closed it. `resolveMlsContext` costs ~6µs; one `createKeyPackageBundle` costs 40ms, so
+  measurement closed it. `resolveMLSContext` costs ~6µs; one `createKeyPackageBundle` costs 40ms, so
   ciphersuite construction is 0.06% of a `mint()`. The doc's premise that two async constructors made
   it non-trivial was wrong — both resolve immediately against already-loaded modules.

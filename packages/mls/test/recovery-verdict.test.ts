@@ -4,13 +4,14 @@ import { nodeTypes } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { asControllerLog } from '../src/controller-log.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { RecoveryKnowledgeError } from '../src/errors.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
+import { engineState } from './fixtures/engine.js'
 
 afterEach(() => vi.restoreAllMocks())
 
 import { createGroup } from '../src/group.js'
-import { makeMLSCredential } from '../src/group-credential.js'
 import { createRecoveryRequest, openSealedGroupInfo, sealGroupInfo } from '../src/recovery.js'
 import {
   confirmationKey,
@@ -91,7 +92,7 @@ test('member-rooted signer judged on the candidate registry', async () => {
   const member = f.members[0]
   if (member == null) throw new Error('Missing member')
   const { group } = await pipelineGroup()
-  const own = group.state.ratchetTree[0]
+  const own = engineState(group).ratchetTree[0]
   if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing leaf')
   own.leaf.credential = makeMLSCredential({
     identity: member.identity,
@@ -361,4 +362,40 @@ test('recovery eligibility uses attestedTreeTime over the known registry', async
   attestations.set(encodeKey({ publicKey: b.identity.publicKey, alg: 'EdDSA' }), 1100)
   expect(await recoverySignerEligible(params)).toBe(false)
   expect(await recoverySignerEligible({ ...params, registry: known })).toBe(true)
+})
+
+test('retained revocation knowledge rejects a signer without changing its tree or binding', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(150_000)
+  const { agent, timedBinding, lowLevelWelcome } = await import('./fixtures/lifecycle-pipeline.js')
+  const { group } = await pipelineGroup()
+  const bob = agent(61)
+  const { author } = await lowLevelWelcome(
+    group,
+    bob,
+    await timedBinding({ identity: bob, iat: 100, exp: 200 }),
+  )
+  const controller = author.anchor.controller
+  if (controller == null) throw new Error('Missing controller')
+  const tree = structuredClone(engineState(author).ratchetTree)
+  const binding = author.bindingOfDID(bob.id)
+  expect(binding).toBeDefined()
+  const known = {
+    ...author.registry,
+    devices: new Map(author.registry.devices).set(bob.id, {
+      controller,
+      status: 'revoked' as const,
+      proofRef: { chainIndex: 1 },
+    }),
+  }
+  expect(known.controllers).toBe(author.registry.controllers)
+  await expect(
+    assertRetainsKnownEffects({ controller, known, candidate: author.registry }),
+  ).rejects.toThrow(new RecoveryKnowledgeError('revocation'))
+  const params = { now: Date.now, group: author, signer: bob.id }
+  expect(await recoverySignerEligible({ ...params, registry: author.registry })).toBe(true)
+  expect(await recoverySignerEligible({ ...params, registry: known })).toBe(false)
+  expect(await recoverySignerEligible({ ...params, registry: author.registry })).toBe(true)
+  expect(engineState(author).ratchetTree).toEqual(tree)
+  expect(author.bindingOfDID(bob.id)).toEqual(binding)
+  expect(author.registry.devices.get(bob.id)?.status).not.toBe('revoked')
 })

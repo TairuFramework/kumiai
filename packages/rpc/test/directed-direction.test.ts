@@ -1,6 +1,7 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { HubFrameMessageBody } from '@kumiai/hub-tunnel'
 import * as hubTunnel from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -11,7 +12,6 @@ import {
   type OpenedInbound,
 } from '../src/directed.js'
 import { createHubMux } from '../src/hub-mux.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 const calls = [
   { typ: 'request', rid: 'request-1', prc: 'ping', prm: { n: 1 } },

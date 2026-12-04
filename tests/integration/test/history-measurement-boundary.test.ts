@@ -3,7 +3,6 @@ import { expect, test } from 'vitest'
 
 test('history measurement uses static package imports throughout its orchestration', async () => {
   const paths = [
-    '../../../packages/mls/test/fixtures/history-probe.ts',
     './history-frame-size.test.ts',
     './fixtures/history-probe.ts',
     './fixtures/controller-chain.ts',

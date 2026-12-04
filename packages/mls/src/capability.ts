@@ -11,8 +11,8 @@ import { equalBytes } from '@sozai/bytes'
 import { b64uToJSON } from '@sozai/json'
 import type { Now } from '@sozai/runtime'
 
+import { MLS_LEAF_KEY_ALGORITHM } from './engine/suites.js'
 import { LeafBindingError } from './errors.js'
-import { MLS_LEAF_KEY_ALGORITHM } from './suites.js'
 
 export const MLS_LEAF_ACT = 'authenticate'
 export const MLS_LEAF_RES = 'kumiai/mls-leaf'

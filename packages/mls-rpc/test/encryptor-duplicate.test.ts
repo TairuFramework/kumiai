@@ -4,7 +4,12 @@ import {
   ExpiredFrameError,
   encodeFrame,
 } from '@kumiai/hub-tunnel'
-import { isGenerationExpired, KUMIAI_KEY_RETENTION_CONFIG, readMessageEpoch } from '@kumiai/mls'
+import {
+  isGenerationExpired,
+  KUMIAI_KEY_RETENTION_CONFIG,
+  readMessageEpoch,
+  serializeGroupState,
+} from '@kumiai/mls'
 import { expect, test } from 'vitest'
 
 import { MLSEncryptor } from '../src/index.js'
@@ -42,12 +47,12 @@ test('a frame redelivered to another reader of the group is reported as a duplic
   expect(decodeFrame(await first.decrypt(ciphertext))).toMatchObject({
     sessionID: 'first-session',
   })
-  const state = group.receiverHandle.state
+  const state = serializeGroupState(group.receiverHandle)
   const receives = group.receiverRegistry.receives.length
 
   await expect(group.receiving().decrypt(ciphertext)).rejects.toBeInstanceOf(DuplicateFrameError)
   await expect(first.decrypt(ciphertext)).rejects.toBeInstanceOf(DuplicateFrameError)
-  expect(group.receiverHandle.state).toBe(state)
+  expect(serializeGroupState(group.receiverHandle)).toEqual(state)
   expect(group.receiverRegistry.receives.slice(receives)).toEqual([0, 0])
   expect(group.receiverRegistry.failures).toEqual([])
 
@@ -88,7 +93,7 @@ test('a backlog opens after a newer frame of the same sender', async () => {
 test('a frame older than the retained keys is reported as expired, not a decrypt failure', async () => {
   const group = await pairedGroup('expired')
   const backlog: Array<Uint8Array> = []
-  for (let i = 0; i <= KUMIAI_KEY_RETENTION_CONFIG.retainKeysForGenerations; i++) {
+  for (let i = 0; i <= KUMIAI_KEY_RETENTION_CONFIG.retainGenerations; i++) {
     backlog.push(await group.seal(`backlog-${i}`))
   }
   const reader = group.receiving()

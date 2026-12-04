@@ -10,10 +10,10 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
-import { MLS_DEVICES_ACT, MLS_DEVICES_RES } from '../src/authentication.js'
 import { readCapability } from '../src/capability.js'
 import { asControllerLog } from '../src/controller-log.js'
 import { parseMLSCredentialIdentity } from '../src/credential.js'
+import { MLS_DEVICES_ACT, MLS_DEVICES_RES } from '../src/engine/authentication.js'
 import { RevokeProofError, type RevokeProofReason } from '../src/errors.js'
 import { commitLedgerEntries, commitWithEntries } from '../src/group-commit.js'
 import {
@@ -290,7 +290,7 @@ describe('attack: history hidden in advisory or clock entries', async () => {
         },
       })
       await expect(
-        commitWithEntries({ group, extraProposals: [], enacted: [token], requireAdmin: false }),
+        commitWithEntries({ group, proposals: [], enacted: [token], requireAdmin: false }),
       ).rejects.toThrow()
       expect(group.ledgerTokens).toEqual([seed.token])
       expect(group.ledger).toEqual([seed])
@@ -483,7 +483,7 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
       })
       const rejection = await commitWithEntries({
         group,
-        extraProposals: [],
+        proposals: [],
         enacted: [token],
         requireAdmin: false,
       }).catch((error: unknown) => error)
@@ -599,7 +599,7 @@ describe('attack: reserved lifecycle entries', () => {
       await expect(
         commitWithEntries({
           group: members.group,
-          extraProposals: [],
+          proposals: [],
           enacted: [token],
           requireAdmin: false,
         }),

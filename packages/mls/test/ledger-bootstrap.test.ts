@@ -12,11 +12,11 @@ import {
   type GroupHandle,
   joinGroupExternal,
   processWelcome,
-  restoreGroup,
 } from '../src/group.js'
 import { computeHead, genesisHead, LedgerIncompleteError, readLedgerHead } from '../src/head.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { engineState, restoreFromState } from './fixtures/engine.js'
 
 type Fixture = {
   publish: (invite: Invite) => void
@@ -71,7 +71,6 @@ async function inviteMember(
     invite,
     welcome: commit.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: commit.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
   })
   return { admin: commit.newGroup, group }
@@ -181,8 +180,8 @@ describe('bootstrapping a ledger from an untrusted responder', () => {
       expect(verified?.issuer).toBe(normalizeDID(alice.id))
     }
 
-    const folded = await restoreGroup({
-      state: carolRejoined.state,
+    const folded = await restoreFromState({
+      state: engineState(carolRejoined),
       credential: carolRejoined.credential,
       ledgerEntries: doctored,
     })
@@ -215,8 +214,8 @@ describe('bootstrapping a ledger from an untrusted responder', () => {
       expect(await verifyLedgerEntry({ token })).not.toBeNull()
     }
 
-    const folded = await restoreGroup({
-      state: carolRejoined.state,
+    const folded = await restoreFromState({
+      state: engineState(carolRejoined),
       credential: carolRejoined.credential,
       ledgerEntries: reordered,
     })
@@ -279,8 +278,8 @@ describe('bootstrapLedger surfaces what it brought in', () => {
     const surfaced: Array<string> = []
     const carolRejoined = await rejoin(fixture, carol, withCarol.group, aliceGroup)
 
-    const healed = await restoreGroup({
-      state: carolRejoined.state,
+    const healed = await restoreFromState({
+      state: engineState(carolRejoined),
       credential: carolRejoined.credential,
       ledgerEntries: [],
       options: {
@@ -294,7 +293,7 @@ describe('bootstrapLedger surfaces what it brought in', () => {
     const honestLedger = await aliceGroup.getLedger()
     const controlEvents = vi.spyOn(healed, 'emitControlEvents')
     const before = {
-      state: healed.state,
+      state: engineState(healed),
       ledger: healed.ledger,
       roster: healed.roster,
       registry: healed.registry,
@@ -308,7 +307,7 @@ describe('bootstrapLedger surfaces what it brought in', () => {
         },
       }),
     ).rejects.toThrow('disk failed')
-    expect(healed.state).toBe(before.state)
+    expect(engineState(healed)).toBe(before.state)
     expect(healed.ledger).toBe(before.ledger)
     expect(healed.roster).toBe(before.roster)
     expect(healed.registry).toBe(before.registry)

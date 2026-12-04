@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs'
 import { createIdentity, type OwnIdentity } from '@kokuin/token'
-import { type Credential, defaultCredentialTypes } from 'ts-mls'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -83,14 +82,11 @@ describe('makeMLSCredential', () => {
       didMethod: 'key',
     })
     const credential = makeMLSCredential({ identity })
-    expect(credential.credentialType).toBe(defaultCredentialTypes.basic)
-    const parsed = parseMLSCredentialIdentity((credential as { identity: Uint8Array }).identity)
+    const parsed = parseMLSCredentialIdentity(credential)
     expect(parsed.id).toBe(identity.id)
     expect(parsed.longForm).toBeUndefined()
 
-    const raw = JSON.parse(
-      new TextDecoder().decode((credential as { identity: Uint8Array }).identity),
-    )
+    const raw = JSON.parse(new TextDecoder().decode(credential))
     expect(raw.v).toBe(1)
   })
 
@@ -100,8 +96,7 @@ describe('makeMLSCredential', () => {
       didMethod: 'peer:4',
     })
     const credential = makeMLSCredential({ identity })
-    expect(credential.credentialType).toBe(defaultCredentialTypes.basic)
-    const parsed = parseMLSCredentialIdentity((credential as { identity: Uint8Array }).identity)
+    const parsed = parseMLSCredentialIdentity(credential)
     expect(parsed.id).toBe(identity.id)
     expect(parsed.longForm).toBe(identity.longForm)
   })
@@ -129,12 +124,8 @@ const _typeCheck: MemberCredential = {
 }
 void _typeCheck
 
-function basicCredential(identity: Uint8Array): Credential {
-  return { credentialType: defaultCredentialTypes.basic, identity }
-}
-
-function credentialFor(id: string): Credential {
-  return basicCredential(new TextEncoder().encode(JSON.stringify({ id })))
+function credentialFor(id: string): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({ id }))
 }
 
 describe('didFromCredential', () => {
@@ -148,45 +139,42 @@ describe('didFromCredential', () => {
 
   it('reads an identity tagged v: 1', () => {
     const bytes = new TextEncoder().encode(JSON.stringify({ v: 1, id: 'did:key:z6MkABC' }))
-    expect(didFromCredential(basicCredential(bytes))).toBe('did:key:z6MkABC')
+    expect(didFromCredential(bytes)).toBe('did:key:z6MkABC')
   })
 
-  it('returns null for an x509 credential, which names no DID', () => {
-    const x509: Credential = { credentialType: defaultCredentialTypes.x509, certificates: [] }
-    expect(didFromCredential(x509)).toBeNull()
-  })
-
-  it('returns null for a custom credential type', () => {
-    const custom: Credential = { credentialType: 0xbeef, data: new Uint8Array([1, 2, 3]) }
-    expect(didFromCredential(custom)).toBeNull()
-  })
-
-  it('returns null instead of throwing on non-JSON identity bytes', () => {
+  it('throws on non-JSON identity bytes', () => {
     const bytes = new TextEncoder().encode('not json at all')
-    expect(() => didFromCredential(basicCredential(bytes))).not.toThrow()
-    expect(didFromCredential(basicCredential(bytes))).toBeNull()
+    expect(() => didFromCredential(bytes)).toThrow()
   })
 
-  it('returns null instead of throwing on JSON with no id', () => {
+  it('throws on JSON with no id', () => {
     const bytes = new TextEncoder().encode(JSON.stringify({ longForm: 'did:peer:4zABC:eyJ' }))
-    expect(() => didFromCredential(basicCredential(bytes))).not.toThrow()
-    expect(didFromCredential(basicCredential(bytes))).toBeNull()
+    expect(() => didFromCredential(bytes)).toThrow()
   })
 
-  it('returns null instead of throwing on an unsupported identity version', () => {
+  it('throws on an unsupported identity version', () => {
     const bytes = new TextEncoder().encode(JSON.stringify({ v: 2, id: 'did:key:z6MkABC' }))
-    expect(() => didFromCredential(basicCredential(bytes))).not.toThrow()
-    expect(didFromCredential(basicCredential(bytes))).toBeNull()
+    expect(() => didFromCredential(bytes)).toThrow()
   })
 
-  it('returns null for an object version when coercion would throw', () => {
+  it('throws for an object version when coercion would throw', () => {
     const bytes = new TextEncoder().encode(
       '{"id":"did:key:zDevice","v":{"toString":null,"valueOf":null}}',
     )
-    expect(didFromCredential(basicCredential(bytes))).toBeNull()
+    expect(() => didFromCredential(bytes)).toThrow()
   })
 
   it('returns an arbitrary id string unchanged rather than rejecting it', () => {
     expect(didFromCredential(credentialFor('banana'))).toBe('banana')
   })
+})
+
+it('makeMLSCredential returns identity bytes and didFromCredential reads them', async () => {
+  const identity = await createIdentity({
+    keys: [{ purpose: 'sig', alg: 'EdDSA' }],
+    didMethod: 'key',
+  })
+  const bytes = makeMLSCredential({ identity })
+  expect(bytes).toBeInstanceOf(Uint8Array)
+  expect(didFromCredential(bytes)).toBe(identity.id)
 })

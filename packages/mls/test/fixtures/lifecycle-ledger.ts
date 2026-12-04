@@ -12,14 +12,27 @@ import { createCommit, defaultProposalTypes, encode, joinGroup, mlsMessageEncode
 import { mintLeafCapability, mintTrustedGrant } from '../../src/capability.js'
 import { asControllerLog } from '../../src/controller-log.js'
 import type { ControllerBinding } from '../../src/credential.js'
+import { toEngineExtensions } from '../../src/engine/extensions.js'
+import {
+  type NativeState as EngineState,
+  nativeContext,
+  nativeState,
+} from '../../src/engine/native-state.js'
 import { encodeControlEnvelope } from '../../src/envelope.js'
 import { commitWithEntries } from '../../src/group-commit.js'
-import { resolveMlsContext } from '../../src/group-context.js'
+import { resolveMLSContext } from '../../src/group-context.js'
 import { createGroup } from '../../src/group-create.js'
 import { createKeyPackageBundle } from '../../src/group-credential.js'
-import { deriveGroup, GroupHandle } from '../../src/group-handle.js'
+import { deriveGroup, type GroupHandle } from '../../src/group-handle.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../../src/head.js'
 import { ledgerEntryDigest } from '../../src/ledger.js'
+import {
+  constructFromEngine,
+  engineContext,
+  engineKeyPackage,
+  enginePrivatePackage,
+  engineState,
+} from './engine.js'
 
 export const controllerSeed = new Uint8Array(32).fill(31)
 export const inception = await createInception({ seed: controllerSeed, profile: 0 })
@@ -110,22 +123,25 @@ export async function addMember(
 ) {
   const bundle = await createKeyPackageBundle({ now: Date.now, identity, controller: binding })
   const result = await createCommit({
-    context: group.context,
-    state: group.state,
+    context: engineContext(group),
+    state: engineState(group),
     ratchetTreeExtension: true,
     extraProposals: [
-      { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
+      {
+        proposalType: defaultProposalTypes.add,
+        add: { keyPackage: engineKeyPackage(bundle.publicPackage) },
+      },
     ],
   })
   if (result.welcome == null) throw new Error('Missing Welcome')
-  const context = await resolveMlsContext()
+  const context = nativeContext(nativeContext(await resolveMLSContext()))
   const joinedState = await joinGroup({
     context,
     welcome: result.welcome.welcome,
-    keyPackage: bundle.publicPackage,
-    privateKeys: bundle.privatePackage,
+    keyPackage: engineKeyPackage(bundle.publicPackage),
+    privateKeys: enginePrivatePackage(bundle.privatePackage),
   })
-  const joined = await GroupHandle.create({
+  const joined = await constructFromEngine({
     state: joinedState,
     context,
     credential: { id: identity.id, groupID: group.groupID },
@@ -133,19 +149,19 @@ export async function addMember(
     resolveLedgerEntries: group.resolveLedgerEntries,
   })
   await joined.bootstrapLedger({ tokens: group.ledgerTokens })
-  return { group: await deriveGroup(group, result.newState), joined }
+  return { group: await deriveGroup(group, result.newState as EngineState), joined }
 }
 
 export async function enact(group: GroupHandle, tokens: Array<string>) {
   const result = await commitWithEntries({
     group,
-    extraProposals: [],
+    proposals: [],
     enacted: tokens,
     requireAdmin: false,
   })
-  const derived = await deriveGroup(group, result.newState)
+  const derived = await deriveGroup(group, nativeState(nativeState(result.state)))
   await derived.applyLedgerEntries(result.enacted)
-  return { group: derived, message: encode(mlsMessageEncoder, result.commit) }
+  return { group: derived, message: result.commit }
 }
 
 export function publish(tokens: Map<string, string>, entries: Array<string>) {
@@ -158,15 +174,15 @@ export async function rawEnact(group: GroupHandle, tokens: Array<string>) {
   const entries = tokens.map(ledgerEntryDigest)
   const extension = buildLedgerHeadExtension(extendHead({ head: head.head, entryIDs: entries }))
   const result = await createCommit({
-    context: group.context,
-    state: group.state,
+    context: engineContext(group),
+    state: engineState(group),
     authenticatedData: encodeControlEnvelope({ v: 1, entries }),
     extraProposals: [
       {
         proposalType: defaultProposalTypes.group_context_extensions,
         groupContextExtensions: {
-          extensions: group.state.groupContext.extensions.map((held) =>
-            held.extensionType === extension.extensionType ? extension : held,
+          extensions: toEngineExtensions(
+            group.extensions().map((held) => (held.type === extension.type ? extension : held)),
           ),
         },
       },

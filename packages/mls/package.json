@@ -52,6 +52,7 @@
   },
   "devDependencies": {
     "@kokuin/crypto-napi": "catalog:",
+    "@kumiai/mls-testing": "workspace:^",
     "yaml": "catalog:"
   },
   "publishConfig": {

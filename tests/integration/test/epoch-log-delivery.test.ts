@@ -36,9 +36,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-const lifecycle = (await import(
-  new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-)) as {
+const lifecycle = (await import('./fixtures/lifecycle.js')) as {
   inception: ControllerBinding['prefix'][number]
   timedBinding(params: {
     identity: OwnIdentity
@@ -101,7 +99,6 @@ async function setup(
     invite: material.invite,
     welcome: added.welcomeMessage,
     bundle: material.bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     entrySlot: bobSlot,
   })
   const received: Array<unknown> = []

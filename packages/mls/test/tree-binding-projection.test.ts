@@ -1,9 +1,13 @@
 import { nodeTypes } from 'ts-mls'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { restoreGroup } from '../src/group-create.js'
-import { makeMLSCredential } from '../src/group-credential.js'
-import { deriveGroup } from '../src/group-handle.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
+import {
+  reconstructGroup as deriveGroup,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 import {
   agent,
   lowLevelWelcome,
@@ -24,7 +28,7 @@ test.each([true, false])(
       target,
       await timedBinding({ identity: target, iat: 100, exp: 200 }),
     )
-    const state = structuredClone(group.state)
+    const state = structuredClone(engineState(group))
     const own = state.ratchetTree[state.privatePath.leafIndex * 2]
     if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing own leaf')
     own.leaf.credential = makeMLSCredential({ identity: setup.identity })
@@ -35,9 +39,9 @@ test.each([true, false])(
       throw new Error('Missing basic credential')
     }
     node.leaf.credential.identity = new TextEncoder().encode('not-json-garbage')
-    const constructed = await deriveGroup(group, structuredClone(state))
+    const constructed = await deriveGroup({ group, state: structuredClone(state) as EngineState })
     expect(constructed.registry).toEqual(group.registry)
-    const restored = await restoreGroup({
+    const restored = await restoreFromState({
       state,
       credential: group.credential,
       ledgerEntries: group.ledgerTokens,

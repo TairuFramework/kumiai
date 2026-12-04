@@ -1,7 +1,6 @@
 import { pruneLog } from '@kokuin/controller'
 import { normalizeDID, type OwnIdentity } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
-import { type ClientState, generateKeyPackageWithKey, createGroup as mlsCreateGroup } from 'ts-mls'
 
 import {
   buildCurrentGroupAnchorExtension,
@@ -11,16 +10,12 @@ import {
   type GroupAnchor,
   LEDGER_HEAD_EXTENSION_TYPE,
 } from './anchor.js'
-import { verifyLeafCredential } from './authentication.js'
 import type { MemberCredential } from './credential.js'
+import { prepareEngineCreator } from './engine/create.js'
 import { LeafBindingError } from './errors.js'
-import { buildLeafCapabilities, resolveMlsContext, withJudging } from './group-context.js'
-import {
-  assertBindingAuthorTime,
-  defaultKeyPackageLifetime,
-  makeMLSCredential,
-} from './group-credential.js'
-import { GroupHandle } from './group-handle.js'
+import { resolveMLSContext } from './group-context.js'
+import { assertBindingAuthorTime } from './group-credential.js'
+import { createGroupHandle, type GroupHandle } from './group-handle.js'
 import { buildLedgerHeadExtension, extendHead, genesisHead } from './head.js'
 import { ledgerEntryDigest, signLedgerEntry } from './ledger.js'
 import { DEVICE_ENTRY_TYPE, registryForLog } from './registry.js'
@@ -50,11 +45,9 @@ export async function createGroup({
   })
 
   const extensions = [...(options?.extensions ?? [])]
-  const suppliedAnchorExtension = extensions.find(
-    (ext) => ext.extensionType === GROUP_ANCHOR_EXTENSION_TYPE,
-  )
+  const suppliedAnchorExtension = extensions.find((ext) => ext.type === GROUP_ANCHOR_EXTENSION_TYPE)
   if (suppliedAnchorExtension != null) {
-    const suppliedAnchorData = suppliedAnchorExtension.extensionData
+    const suppliedAnchorData = suppliedAnchorExtension.data
     const suppliedAnchor =
       suppliedAnchorData instanceof Uint8Array ? decodeGroupAnchor(suppliedAnchorData) : null
     if (
@@ -109,10 +102,8 @@ export async function createGroup({
           }),
     )
   }
-  const anchorExtension = extensions.find(
-    (ext) => ext.extensionType === GROUP_ANCHOR_EXTENSION_TYPE,
-  )
-  const anchorData = anchorExtension?.extensionData
+  const anchorExtension = extensions.find((ext) => ext.type === GROUP_ANCHOR_EXTENSION_TYPE)
+  const anchorData = anchorExtension?.data
   const anchor: GroupAnchor | null =
     anchorData instanceof Uint8Array ? decodeGroupAnchor(anchorData) : null
   if (anchor == null) throw new Error('group anchor extension present but could not be decoded')
@@ -157,49 +148,25 @@ export async function createGroup({
       }),
     )
   }
-  const context = await resolveMlsContext(options, anchor)
-  const mlsCredential = makeMLSCredential({ identity, controller: options?.controller })
-  if (options?.controller != null) {
-    await verifyLeafCredential(mlsCredential, identity.publicKey, {
-      crypto: options.crypto,
-      yield: options.yield,
-      judging: () => ({ registry, stage: 'full', mode: 'admit', yield: options.yield }),
-      leafLifetime: () => anchor.leafLifetime ?? 86_400,
-      trustedGrantLifetime: () => anchor.trustedGrantLifetime ?? 2_592_000,
-    })
-  }
+  const context = await resolveMLSContext(options, anchor)
+  const createEngineGroup = await prepareEngineCreator({ identity, options, anchor, registry })
   const head = buildLedgerHeadExtension(
     extendHead({ head: genesisHead(groupID), entryIDs: tokens.map(ledgerEntryDigest) }),
   )
-  const headIndex = extensions.findIndex((ext) => ext.extensionType === LEDGER_HEAD_EXTENSION_TYPE)
+  const headIndex = extensions.findIndex((ext) => ext.type === LEDGER_HEAD_EXTENSION_TYPE)
   if (tokens.length > 0 && headIndex >= 0) extensions[headIndex] = head
   else if (headIndex < 0) extensions.push(head)
-  const state = await withJudging(
+  const { state } = await createEngineGroup({
+    groupID,
     context,
-    { registry, stage: 'full', mode: 'admit', yield: options.yield },
-    async (judgedContext) => {
-      const keyPackage = await generateKeyPackageWithKey({
-        lifetime: defaultKeyPackageLifetime(),
-        credential: mlsCredential,
-        signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
-        cipherSuite: judgedContext.cipherSuite,
-        capabilities: buildLeafCapabilities(extensions, options?.capabilities),
-      })
-      return mlsCreateGroup({
-        context: judgedContext,
-        groupId: new TextEncoder().encode(groupID),
-        keyPackage: keyPackage.publicPackage,
-        privateKeyPackage: keyPackage.privatePackage,
-        extensions,
-      })
-    },
-  )
+    extensions,
+  })
 
   const credential: MemberCredential = {
     id: identity.id,
     groupID,
   }
-  const group = await GroupHandle.create({
+  const group = await createGroupHandle({
     crypto: options?.crypto,
     yield: options.yield,
     state,
@@ -212,26 +179,4 @@ export async function createGroup({
 
   await group.applyLedgerEntries(tokens, options)
   return { group, credential }
-}
-
-export type RestoreGroupParams = YieldOptions & {
-  state: ClientState
-  credential: MemberCredential
-  ledgerEntries?: Array<string>
-  options?: GroupOptions
-}
-
-export async function restoreGroup(params: RestoreGroupParams): Promise<GroupHandle> {
-  const group = await GroupHandle.create({
-    crypto: params.options?.crypto,
-    yield: params.yield,
-    state: params.state,
-    credential: params.credential,
-    context: await resolveMlsContext(params.options),
-    commitPolicy: params.options?.commitPolicy,
-    resolveLedgerEntries: params.options?.resolveLedgerEntries,
-    onLedgerEntries: params.options?.onLedgerEntries,
-  })
-  await group.applyLedgerEntries(params.ledgerEntries ?? [], params)
-  return group
 }

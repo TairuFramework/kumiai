@@ -2,18 +2,18 @@ import type { OwnIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
   commitInvite,
+  confirmationTag,
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  decodeClientState,
-  encodeClientState,
   exportGroupInfo,
   type GroupHandle,
   joinGroupExternal,
   processWelcome,
   renewLeaf,
-  restoreGroup,
+  restoreGroupState,
   revokeWithProof,
+  serializeGroupState,
   verifyLedgerEntry,
 } from '@kumiai/mls'
 import {
@@ -23,7 +23,23 @@ import {
   type HandleAccess,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
-import { createGroupPeer, type GroupMLS, type RecoveryEvent } from '@kumiai/rpc'
+import { boundAuthor, independentPeer } from '@kumiai/mls-rpc-testing'
+import {
+  createGroupPeer,
+  decodeCommitFrame,
+  decodeHandshakeFrame,
+  decodeRecoveryConfirmRequest,
+  decodeRecoveryRequest,
+  encodeHandshakeFrame,
+  encodeRecoveryReply,
+  encodeRecoveryVerdict,
+  type GroupMLS,
+  HANDSHAKE_KIND,
+  type RecoveryEvent,
+} from '@kumiai/rpc'
+import { controlRecoveryClock } from '@kumiai/rpc-testing'
+import { concatBytes } from '@sozai/bytes'
+import { mlsExporter } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import {
@@ -36,21 +52,23 @@ import {
 } from './app-lane-e2e.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { drainUntil } from './fixtures/drain.js'
+import { sealStockVerdict } from './fixtures/recovery-wire.js'
 import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
-const fixture = (await import(
-  new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-)) as {
+const fixture = (await import('./fixtures/lifecycle.js')) as {
   inception: ControllerBinding['prefix'][number]
   agent: (byte: number) => OwnIdentity
   controllerID: string
   resetPrefix: () => Promise<ControllerBinding['prefix']>
-  oversizedBinding: (identity: OwnIdentity, iat: number, exp: number) => Promise<ControllerBinding>
+  oversizedBinding: (params: {
+    identity: OwnIdentity
+    iat: number
+    exp: number
+  }) => Promise<ControllerBinding>
   timedBinding: (params: {
     identity: OwnIdentity
     iat: number
     exp: number
-
     parent?: string
     issuer?: OwnIdentity
     prefix?: ControllerBinding['prefix']
@@ -127,6 +145,10 @@ async function setup(
   return {
     alice,
     bob,
+    bundle,
+    installBob: (next: GroupHandle) => {
+      bobGroup = next
+    },
     cached,
     mls,
     responder,
@@ -169,18 +191,37 @@ function recoveryPeer(params: {
 }
 
 test('peer recovery and restore retain authenticated revocations, reset history and time floors without ledger replies', async () => {
-  const { controlRecoveryClock } = await import(
-    new URL('../../../packages/rpc/test/fixtures/recovery-clock.ts', import.meta.url).href
-  )
   controlRecoveryClock()
   let fresh: ControllerBinding
   const s = await setup(async () => fresh)
-  const pipeline = await import(
-    new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
+  const source = await boundAuthor({
+    lifetime: {
+      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+    },
+    identity: s.alice,
+    binding: await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200 }),
+    log: { chain: [fixture.inception], events: [] },
+    groupID: 'lifecycle-recovery',
+  })
+  const added = await source.add(s.bundle.publicPackage)
+  if (added.welcome == null) throw new Error('Missing Welcome')
+  s.installBob(
+    (
+      await processWelcome({
+        identity: s.bob,
+        invite: {
+          groupID: 'lifecycle-recovery',
+          inviterID: s.alice.id,
+          recipientDID: s.bob.id,
+          ledgerEntries: source.tokens,
+        },
+        welcome: added.welcome,
+        keyPackageBundle: s.bundle,
+      })
+    ).group,
   )
-  const ledger = await import(
-    new URL('../../../packages/mls/test/fixtures/lifecycle-ledger.ts', import.meta.url).href
-  )
+  const ledger = await import('./fixtures/lifecycle.js')
   const revoked = fixture.agent(81)
   const rev = await revokeChain({
     seed: ledger.controllerSeed,
@@ -196,6 +237,10 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   })
   if (revoke.status !== 'built') throw new Error('Expected revoke')
   s.installAlice(revoke.result.newGroup)
+  await source.commit({
+    proposals: [],
+    entries: revoke.result.newGroup.ledgerTokens.slice(source.tokens.length),
+  })
   const prefix = await fixture.resetPrefix()
   const replacement = await joinGroupExternal({
     now: Date.now,
@@ -207,6 +252,16 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     ledgerEntries: s.aliceGroup().ledgerTokens,
   })
   await s.aliceGroup().processMessage({ message: replacement.commitMessage })
+  const rejoiningBob = await independentPeer({
+    identity: s.bob,
+    controller: await fixture.timedBinding({ identity: s.bob, iat: 100, exp: 200, prefix }),
+    lifetime: {
+      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+    },
+  })
+  await source.peer.process(await rejoiningBob.external(await source.groupInfo(), true))
+  await source.renew(await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200, prefix }))
   s.installAlice(
     (
       await renewLeaf({
@@ -223,6 +278,10 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   })
   if (reset.status !== 'built') throw new Error('Expected reset')
   s.installAlice(reset.result.newGroup)
+  await source.commit({
+    proposals: [],
+    entries: reset.result.newGroup.ledgerTokens.slice(source.tokens.length),
+  })
   vi.spyOn(Date, 'now').mockReturnValue(180_000)
   s.installAlice(
     (
@@ -233,6 +292,7 @@ test('peer recovery and restore retain authenticated revocations, reset history 
       })
     ).newGroup,
   )
+  await source.renew(await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280, prefix }))
   const trusted = fixture.agent(65)
   const parent = await fixture.timedBinding({ identity: trusted, iat: 100, exp: 300, prefix })
   s.installAlice(
@@ -251,8 +311,19 @@ test('peer recovery and restore retain authenticated revocations, reset history 
       })
     ).newGroup,
   )
+  await source.renew(
+    await fixture.timedBinding({
+      identity: s.alice,
+      iat: 180,
+      exp: 280,
+      prefix,
+      issuer: trusted,
+      parent: parent.capability,
+    }),
+    s.aliceGroup().ledgerTokens.slice(source.tokens.length),
+  )
   fresh = await fixture.timedBinding({ identity: s.bob, iat: 180, exp: 280, prefix })
-  const expected = s.aliceGroup().ledgerTokens
+  const expected = [...source.tokens]
   expect(await Promise.all(expected.map((token) => verifyLedgerEntry({ token })))).toMatchObject([
     { entry: { value: { op: 'seed' } } },
     { entry: { value: { op: 'revoke' } } },
@@ -261,31 +332,89 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   ])
   expect(expected).toHaveLength(4)
   const hub = createWireHub()
-  const alice = recoveryPeer({
-    hub,
-    identity: s.alice,
-    access: simpleHandleAccess({ handle: s.aliceGroup, adopt: s.installAlice }),
-    mls: s.responder,
+  const alice = hub.connect(s.alice)
+  const bobConnection = hub.connect(s.bob)
+  const connect = hub.connect.bind(hub)
+  vi.spyOn(hub, 'connect').mockImplementation((identity) =>
+    identity.id === s.bob.id ? bobConnection : connect(identity),
+  )
+  const sealLedger = vi.fn(() => {
+    throw new Error('Ledger replies withheld')
   })
+  const publish = bobConnection.publish.bind(bobConnection)
+  bobConnection.publish = async (value) => {
+    const frame = decodeHandshakeFrame(value.payload)
+    const published = await publish(value)
+    if (frame.kind === HANDSHAKE_KIND.recoveryRequest) {
+      const request = decodeRecoveryRequest(frame.payload)
+      await alice.publish({
+        senderDID: s.alice.id,
+        topicID: value.topicID,
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryReply,
+          payload: encodeRecoveryReply({
+            requestID: request.requestID,
+            groupInfo: await source.sealGroupInfo(request.request),
+          }),
+        }),
+      })
+    } else if (frame.kind === HANDSHAKE_KIND.commit) {
+      await source.peer.process(decodeCommitFrame(frame.payload).commit)
+    } else if (frame.kind === HANDSHAKE_KIND.recoveryConfirmRequest) {
+      const request = decodeRecoveryConfirmRequest(frame.payload)
+      const text = new TextEncoder()
+      const context = concatBytes(
+        ['lifecycle-recovery', request.position, request.commitDigest].map((value) => {
+          const bytes = text.encode(value)
+          const header = new Uint8Array(4)
+          new DataView(header.buffer).setUint32(0, bytes.length)
+          return concatBytes([header, bytes])
+        }),
+      )
+      const key = await mlsExporter(
+        source.peer.state.keySchedule.exporterSecret,
+        'kumiai.rejoin-confirm',
+        context,
+        32,
+        source.peer.context.cipherSuite,
+      )
+      const sealed = await sealStockVerdict({
+        identity: s.alice,
+        request: request.request,
+        verdict: {
+          groupID: 'lifecycle-recovery',
+          requestID: request.requestID,
+          position: request.position,
+          commitDigest: request.commitDigest,
+          verdict: 'confirmed',
+          epoch: Number(source.peer.state.groupContext.epoch),
+          tag: confirmationTag({ key, requestID: request.requestID }),
+        },
+      })
+      await alice.publish({
+        senderDID: s.alice.id,
+        topicID: value.topicID,
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryVerdict,
+          payload: encodeRecoveryVerdict({ requestID: request.requestID, sealed }),
+        }),
+      })
+    } else if (frame.kind === HANDSHAKE_KIND.ledgerRequest) sealLedger()
+    return published
+  }
   const bob = recoveryPeer({ hub, identity: s.bob, access: s.access, mls: s.mls })
-  const sealLedger = vi
-    .spyOn(s.responder, 'sealLedger')
-    .mockRejectedValue(new Error('Ledger replies withheld'))
   let recovery: Promise<unknown> | undefined
   try {
-    await Promise.all([alice.resync(), bob.resync()])
+    await bob.resync()
     recovery = bob.recover()
-    await drainUntil(() => s.bobGroup().epoch === s.aliceGroup().epoch, 'recovered handle')
+    await drainUntil(
+      () => s.bobGroup().epoch === source.peer.state.groupContext.epoch,
+      'recovered handle',
+    )
     const adopted = s.bobGroup()
     expect(adopted.ledgerTokens).toEqual(expected)
     expect(await adopted.isLedgerComplete()).toBe(true)
-    const state = decodeClientState(encodeClientState(adopted.state))
-    if (state == null) throw new Error('Missing restored state')
-    const restored = await restoreGroup({
-      state,
-      credential: adopted.credential,
-      ledgerEntries: adopted.ledgerTokens,
-    })
+    const restored = await restoreGroupState({ serialized: serializeGroupState(adopted) })
     for (const handle of [adopted, restored]) {
       expect(handle.registry.controllers.get(fixture.controllerID)).toMatchObject({
         genFloor: 1,
@@ -301,34 +430,50 @@ test('peer recovery and restore retain authenticated revocations, reset history 
           await fixture.timedBinding({ identity: fixture.agent(82), iat: 180, exp: 280 }),
         ],
       ] as const) {
-        const hostile = await pipeline.rawAdd(s.aliceGroup(), identity, binding)
+        const target = await independentPeer({
+          identity,
+          controller: binding,
+          lifetime: {
+            notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+            notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+          },
+        })
+        const hostile = await source.add(target.bundle.publicPackage, false)
         await expect(handle.processMessage({ message: hostile.message })).rejects.toMatchObject({
           name: 'CommitRejectedError',
         })
       }
     }
-    const preResetUpdate = await pipeline.lowLevelExternal({
-      group: s.aliceGroup(),
+    const staleAlice = await independentPeer({
       identity: s.alice,
-      binding: await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280 }),
+      controller: await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280 }),
+      lifetime: {
+        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+      },
     })
+    const preResetUpdate = await staleAlice.external(await source.groupInfo(), true)
     for (const handle of [adopted, restored]) {
       await expect(handle.processMessage({ message: preResetUpdate })).rejects.toMatchObject({
         name: 'CommitRejectedError',
       })
     }
     const admitted = fixture.agent(83)
-    const valid = await pipeline.rawAdd(
-      s.aliceGroup(),
-      admitted,
-      await fixture.timedBinding({ identity: admitted, iat: 180, exp: 280, prefix }),
-    )
+    const target = await independentPeer({
+      identity: admitted,
+      controller: await fixture.timedBinding({ identity: admitted, iat: 180, exp: 280, prefix }),
+      lifetime: {
+        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+      },
+    })
+    const valid = await source.add(target.bundle.publicPackage, false)
     for (const handle of [adopted, restored])
       await handle.processMessage({ message: valid.message })
     expect(await recovery).toMatchObject({ advanced: true })
     expect(sealLedger).not.toHaveBeenCalled()
   } finally {
-    await Promise.all([alice.dispose(), bob.dispose()])
+    await Promise.all([alice.disconnect(), bob.dispose()])
     await recovery?.catch(() => {})
     await hub.dispose()
   }

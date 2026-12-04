@@ -1,9 +1,9 @@
 import { BroadcastClient } from '@kumiai/broadcast'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
 import { publishCommit } from './fixtures/commits.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 50))

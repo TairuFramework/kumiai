@@ -2,7 +2,6 @@ import { normalizeDID, type OwnIdentity } from '@kokuin/token'
 import {
   assertRecoveryBinding,
   assertRetainsKnownEffects,
-  type ClientState,
   type ControllerBinding,
   confirmationKey,
   confirmationTag,
@@ -14,6 +13,7 @@ import {
   parseMLSCredentialIdentity,
   RevokeProofError,
   recoverySignerEligible,
+  type TreeView,
 } from '@kumiai/mls'
 import type {
   OpenedRecoveryVerdict,
@@ -35,7 +35,7 @@ export type RecoveryReply = { groupInfo: Uint8Array; ledger: Array<string>; sign
 export type VerdictJudgeParams = {
   now: Now
   group: GroupHandle
-  sourceTree: ClientState['ratchetTree']
+  sourceTree: TreeView
   known: DeviceRegistry
   requestID: string
 }
@@ -44,7 +44,7 @@ type BoundRecoveryCommit = { position: string; commitDigest: string; tag?: strin
 
 export type RecoveryCandidate = PendingRecovery & {
   group: GroupHandle
-  sourceTree: ClientState['ratchetTree']
+  sourceTree: TreeView
   groupInfo: Uint8Array
   knownRegistry: DeviceRegistry
   replyLedger: Array<string>
@@ -246,15 +246,9 @@ export function createVerdictJudge(params: VerdictJudgeParams) {
           ? 'authoritative'
           : 'advisory'
       if (verdict.verdict === 'confirmed') return 'authoritative'
-      for (const node of sourceTree) {
-        if (node == null || !('leaf' in node)) continue
-        const credential = node.leaf.credential
-        if (!('identity' in credential)) continue
+      for (const leaf of sourceTree.leaves()) {
         try {
-          if (
-            normalizeDID(parseMLSCredentialIdentity(credential.identity).id) ===
-            normalizeDID(signer)
-          )
+          if (normalizeDID(parseMLSCredentialIdentity(leaf.identity).id) === normalizeDID(signer))
             return 'authoritative'
         } catch {}
       }

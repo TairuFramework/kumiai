@@ -1,8 +1,8 @@
 import type { HubPublishParams } from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import { commitTopic } from '../src/topic.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { buildLedgerCommit, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 
 function gate() {

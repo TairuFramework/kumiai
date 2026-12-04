@@ -16,12 +16,12 @@ import {
   createInvite,
   createKeyPackageBundle,
   processWelcome,
-  restoreGroup,
 } from '../src/group.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { MissingLedgerEntriesError } from '../src/policy.js'
 import { DEVICE_ENTRY_TYPE } from '../src/registry.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { engineContext, engineState, restoreFromState } from './fixtures/engine.js'
 import { belowGateWelcome, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
 
 test('restored handle takes its own admission from the replayed ledger', async () => {
@@ -37,8 +37,8 @@ test('restored handle takes its own admission from the replayed ledger', async (
       member: { add: member.add, g: epoch.head.gen },
       iat: 100,
     })
-    const params = { state: joined.state, credential: joined.credential }
-    const unknown = await restoreGroup(params)
+    const params = { state: engineState(joined), credential: joined.credential }
+    const unknown = await restoreFromState(params)
     expect(unknown.sendAdmission()).toMatchObject({ admissible: true })
     const floor = await signLedgerEntry({
       identity,
@@ -50,7 +50,7 @@ test('restored handle takes its own admission from the replayed ledger', async (
       },
     })
     const ledgerEntries = [...joined.ledgerTokens, floor]
-    const restored = await restoreGroup({ ...params, ledgerEntries })
+    const restored = await restoreFromState({ ...params, ledgerEntries })
     expect(restored.sendAdmission()).toMatchObject({ admissible: false, reason: 'lapsed' })
     await expect(restored.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toMatchObject({
       reason: 'lapsed',
@@ -98,7 +98,6 @@ describe('received commit persistence boundary', () => {
       invite: bobInvite.invite,
       welcome: addedBob.welcomeMessage,
       keyPackageBundle: bobBundle,
-      ratchetTree: addedBob.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries, onLedgerEntries: notified },
     })
     const note = await signLedgerEntry({
@@ -114,7 +113,7 @@ describe('received commit persistence boundary', () => {
     const addedNote = await commitLedgerEntries({ group: addedBob.newGroup, tokens: [note] })
     const controlEvents = vi.spyOn(receiver, 'emitControlEvents')
     const before = {
-      state: receiver.state,
+      state: engineState(receiver),
       ledger: receiver.ledger,
       roster: receiver.roster,
       registry: receiver.registry,
@@ -127,7 +126,7 @@ describe('received commit persistence boundary', () => {
       receiver.processMessage({ message: addedNote.commitMessage, persist: failed }),
     ).rejects.toThrow('disk failed')
     expect(failed).toHaveBeenCalledOnce()
-    expect(receiver.state).toBe(before.state)
+    expect(engineState(receiver)).toBe(before.state)
     expect(receiver.ledger).toBe(before.ledger)
     expect(receiver.roster).toBe(before.roster)
     expect(receiver.registry).toBe(before.registry)
@@ -181,22 +180,21 @@ describe('received commit persistence boundary', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
     })
     const made = await createCommit({
-      context: added.newGroup.context,
-      state: added.newGroup.state,
+      context: engineContext(added.newGroup),
+      state: engineState(added.newGroup),
       wireAsPublicMessage: true,
     })
     expect(made.commit.wireformat).toBe(wireformats.mls_public_message)
     const message = encode(mlsMessageEncoder, made.commit)
-    const before = receiver.state
+    const before = engineState(receiver)
     const persist = vi.fn(async () => {
       throw new Error('disk failed')
     })
     await expect(receiver.processMessage({ message, persist })).rejects.toThrow('disk failed')
     expect(persist).toHaveBeenCalledOnce()
-    expect(receiver.state).toBe(before)
+    expect(engineState(receiver)).toBe(before)
     const saved = vi.fn()
     await receiver.processMessage({ message, persist: saved })
     expect(saved).toHaveBeenCalledOnce()
@@ -229,30 +227,29 @@ describe('received commit persistence boundary', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
     })
     const receiver = added.newGroup
     const proposal = await createProposal({
-      context: proposer.context,
-      state: proposer.state,
+      context: engineContext(proposer),
+      state: engineState(proposer),
       proposal: {
         proposalType: defaultProposalTypes.remove,
-        remove: { removed: proposer.state.privatePath.leafIndex },
+        remove: { removed: proposer.ownLeafIndex },
       },
     })
     const message = encode(mlsMessageEncoder, proposal.message)
-    const before = receiver.state
+    const before = engineState(receiver)
     const persist = vi.fn(async () => {
       throw new Error('disk failed')
     })
     await expect(receiver.processMessage({ message, persist })).rejects.toThrow('disk failed')
     expect(persist).toHaveBeenCalledOnce()
-    expect(receiver.state).toBe(before)
-    expect(Object.keys(receiver.state.unappliedProposals)).toHaveLength(0)
+    expect(engineState(receiver)).toBe(before)
+    expect(receiver.pendingProposals()).toHaveLength(0)
     const saved = vi.fn()
     await receiver.processMessage({ message, persist: saved })
     expect(saved).toHaveBeenCalledOnce()
-    expect(Object.keys(receiver.state.unappliedProposals)).toHaveLength(1)
+    expect(receiver.pendingProposals()).toHaveLength(1)
   })
 
   test('failed persist does not retain a newly resolved entry body', async () => {
@@ -289,7 +286,6 @@ describe('received commit persistence boundary', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries },
     })
     const note = await signLedgerEntry({

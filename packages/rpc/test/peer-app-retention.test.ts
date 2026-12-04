@@ -1,4 +1,5 @@
 import { BROADCAST_VERSION } from '@kumiai/broadcast'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { toUTF } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
@@ -6,7 +7,6 @@ import { createGroupPeer } from '../src/peer.js'
 import { defineGroupProtocol } from '../src/protocol.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 30))
 

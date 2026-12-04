@@ -6,7 +6,6 @@ import {
   decode,
   defaultProposalTypes,
   encode,
-  type GroupContextExtension,
   joinGroupExternal as mlsJoinGroupExternal,
   mlsMessageDecoder,
   mlsMessageEncoder,
@@ -22,8 +21,8 @@ import {
   readGroupAnchor,
   readGroupAnchorExtension,
 } from '../src/anchor.js'
-import { encodeClientState } from '../src/codec.js'
 import { parseMLSCredentialIdentity } from '../src/credential.js'
+import { toEngineExtensions } from '../src/engine/extensions.js'
 import { encodeControlEnvelope } from '../src/envelope.js'
 import { StandaloneProposalRefusedError } from '../src/errors.js'
 import {
@@ -40,7 +39,6 @@ import {
   processWelcome,
   readMessageEpoch,
   removeMember,
-  restoreGroup,
 } from '../src/group.js'
 import {
   buildLedgerHeadExtension,
@@ -49,12 +47,22 @@ import {
   LedgerIncompleteError,
   readLedgerHead,
 } from '../src/head.js'
+import type { KeyPackageBytes } from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry, type VerifiedLedgerEntry } from '../src/ledger.js'
 import { MissingLedgerEntriesError } from '../src/policy.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
-import type { GroupOptions, Invite } from '../src/types.js'
+import type { GroupExtension, GroupOptions, Invite } from '../src/types.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
+import {
+  encodeEngine,
+  engineCheckpoint,
+  engineContext,
+  engineKeyPackage,
+  enginePrivatePackage,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 
 const consumedCapture = vi.hoisted(() => ({
@@ -145,7 +153,6 @@ describe('GroupHandle lifecycle', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: updatedAliceGroup.state.ratchetTree,
     })
 
     expect(bobGroup.epoch).toBe(1n)
@@ -180,7 +187,6 @@ describe('GroupHandle lifecycle', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: updatedAliceGroup.state.ratchetTree,
     })
 
     const message = await updatedAliceGroup.encrypt({
@@ -221,7 +227,6 @@ describe('GroupHandle lifecycle', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: groupWithBob.state.ratchetTree,
     })
 
     const { newGroup: groupAfterRemoval } = await removeMember({
@@ -265,7 +270,6 @@ describe('GroupHandle lifecycle', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: device2KeyBundle,
-      ratchetTree: updatedGroup.state.ratchetTree,
     })
 
     const message = await updatedGroup.encrypt({ plaintext: new TextEncoder().encode('sync data') })
@@ -302,7 +306,6 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: groupWithBob.state.ratchetTree,
     })
 
     const { invite: charlieInvite } = await createInvite({
@@ -323,7 +326,6 @@ describe('GroupHandle lifecycle', () => {
       invite: charlieInvite,
       welcome: charlieWelcome,
       keyPackageBundle: charlieKP,
-      ratchetTree: groupWith3.state.ratchetTree,
     })
 
     expect(groupWith3.memberCount).toBe(3)
@@ -364,7 +366,6 @@ describe('GroupHandle lifecycle', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: epoch1Group.state.ratchetTree,
     })
 
     const msg1 = await epoch1Group.encrypt({ plaintext: new TextEncoder().encode('epoch-1-msg') })
@@ -432,7 +433,6 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
       welcome: addBob.welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: addBob.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
     expect(bobGroup.epoch).toBe(1n)
@@ -487,7 +487,6 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
       welcome: addBob.welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: addBob.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
@@ -542,7 +541,7 @@ describe('GroupHandle lifecycle', () => {
       permission: 'member',
     })
     const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
-    const { welcomeMessage, newGroup } = await commitInvite({
+    const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKP.publicPackage,
@@ -571,7 +570,6 @@ describe('GroupHandle lifecycle', () => {
         invite: forgedInvite,
         welcome: welcomeMessage,
         keyPackageBundle: bobKP,
-        ratchetTree: newGroup.state.ratchetTree,
       }),
     ).rejects.toThrow(LedgerIncompleteError)
   })
@@ -641,7 +639,6 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
       welcome: addBob.welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: addBob.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
@@ -763,12 +760,8 @@ describe('ratchet tree extension', () => {
   })
 })
 
-function nullifyTree(tree: ReadonlyArray<unknown>): Array<unknown> {
-  return tree.map((entry) => (entry === undefined ? null : entry))
-}
-
-describe('JSON serialization null safety', () => {
-  test('processWelcome joins and exchanges messages with nullified 2-member tree', async () => {
+describe('Welcome with embedded tree blanks', () => {
+  test('processWelcome joins and exchanges messages with an embedded 2-member tree', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
@@ -796,7 +789,6 @@ describe('JSON serialization null safety', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: nullifyTree(updatedAlice.state.ratchetTree),
     })
 
     expect(bobGroup.memberCount).toBe(2)
@@ -806,7 +798,7 @@ describe('JSON serialization null safety', () => {
     expect(new TextDecoder().decode(decrypted as Uint8Array)).toBe('hello bob')
   })
 
-  test('processWelcome joins 3-member group with nullified tree', async () => {
+  test('processWelcome joins 3-member group with embedded tree blanks', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const charlie = randomIdentity()
@@ -835,7 +827,6 @@ describe('JSON serialization null safety', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: groupWithBob.state.ratchetTree,
     })
 
     const { invite: charlieInvite } = await createInvite({
@@ -852,15 +843,13 @@ describe('JSON serialization null safety', () => {
       invite: charlieInvite,
     })
 
-    const nullified = nullifyTree(groupWith3.state.ratchetTree)
-    expect(nullified.some((entry) => entry === null)).toBe(true)
+    expect(engineState(groupWith3).ratchetTree.some((entry) => entry === undefined)).toBe(true)
 
     const { group: charlieGroup } = await processWelcome({
       identity: charlie,
       invite: charlieInvite,
       welcome: charlieWelcome,
       keyPackageBundle: charlieKP,
-      ratchetTree: nullified,
     })
 
     expect(charlieGroup.memberCount).toBe(3)
@@ -870,7 +859,7 @@ describe('JSON serialization null safety', () => {
     expect(new TextDecoder().decode(decrypted as Uint8Array)).toBe('to charlie')
   })
 
-  test('processWelcome joins after member removal with nullified tree', async () => {
+  test('processWelcome joins after member removal with embedded tree blanks', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const charlie = randomIdentity()
@@ -900,7 +889,6 @@ describe('JSON serialization null safety', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: g2.state.ratchetTree,
     })
 
     const { invite: charlieInvite } = await createInvite({
@@ -934,15 +922,13 @@ describe('JSON serialization null safety', () => {
       invite: daveInvite,
     })
 
-    const nullified = nullifyTree(g5.state.ratchetTree)
-    expect(nullified.some((entry) => entry === null)).toBe(true)
+    expect(engineState(g5).ratchetTree.some((entry) => entry === undefined)).toBe(true)
 
     const { group: daveGroup } = await processWelcome({
       identity: dave,
       invite: daveInvite,
       welcome: daveWelcome,
       keyPackageBundle: daveKP,
-      ratchetTree: nullified,
     })
 
     expect(daveGroup.memberCount).toBe(3)
@@ -952,7 +938,7 @@ describe('JSON serialization null safety', () => {
     expect(new TextDecoder().decode(decrypted as Uint8Array)).toBe('welcome dave')
   })
 
-  test('findMemberLeafIndex works with nullified tree entries', async () => {
+  test('findMemberLeafIndex works after joining from an embedded tree', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
@@ -968,7 +954,7 @@ describe('JSON serialization null safety', () => {
       permission: 'member',
     })
     const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
-    const { welcomeMessage, newGroup: updatedAlice } = await commitInvite({
+    const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKP.publicPackage,
@@ -980,7 +966,6 @@ describe('JSON serialization null safety', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: nullifyTree(updatedAlice.state.ratchetTree),
     })
 
     expect(bobGroup.findMemberLeafIndex(bob.id)).toBe(1)
@@ -1070,7 +1055,6 @@ describe('GroupHandle.listMembers', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceWithBob.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
@@ -1134,7 +1118,7 @@ describe('GroupHandle.listMembers', () => {
 
     expect(groupWithBob.listMembers()).toHaveLength(2)
 
-    const tree = groupWithBob.state.ratchetTree
+    const tree = engineState(groupWithBob).ratchetTree
     const leaf = tree.find((node) => node != null && node.nodeType === nodeTypes.leaf) as NodeLeaf
     const credential = leaf.leaf.credential
     if (!('identity' in credential)) throw new Error('expected a basic credential')
@@ -1293,7 +1277,7 @@ describe('GroupHandle control state', () => {
     expect(readLedgerHead(group)).not.toBeNull()
     expect(readGroupAnchor(group)).not.toBeNull()
 
-    const extensions = creatorLeafExtensions(group.state)
+    const extensions = creatorLeafExtensions(engineState(group))
     expect(extensions).toContain(GROUP_ANCHOR_EXTENSION_TYPE)
     expect(extensions).toContain(LEDGER_HEAD_EXTENSION_TYPE)
   })
@@ -1404,16 +1388,16 @@ describe('GroupHandle control state', () => {
     })
 
     const stripped = {
-      ...group.state,
+      ...engineState(group),
       groupContext: {
-        ...group.state.groupContext,
-        extensions: group.state.groupContext.extensions.filter(
+        ...engineState(group).groupContext,
+        extensions: engineState(group).groupContext.extensions.filter(
           (ext) => ext.extensionType !== GROUP_ANCHOR_EXTENSION_TYPE,
         ),
       },
     }
 
-    await expect(restoreGroup({ state: stripped, credential })).rejects.toThrow(/anchor/)
+    await expect(restoreFromState({ state: stripped, credential })).rejects.toThrow(/anchor/)
   })
 
   test('restoreGroup rehydrates the roster from persisted ledger entries', async () => {
@@ -1436,8 +1420,8 @@ describe('GroupHandle control state', () => {
     })
     await group.applyLedgerEntries([token])
 
-    const restored = await restoreGroup({
-      state: group.state,
+    const restored = await restoreFromState({
+      state: engineState(group),
       credential,
       ledgerEntries: [token],
     })
@@ -1475,19 +1459,18 @@ async function twoMemberGroup(opts?: { aliceOptions?: GroupOptions; bobOptions?:
     invite,
     welcome: welcomeMessage,
     keyPackageBundle: bobKP,
-    ratchetTree: aliceGroup.state.ratchetTree,
     options: opts?.bobOptions,
   })
   return { alice, bob, aliceGroup, bobGroup, groupID }
 }
 
 async function pathCommitBytes(
-  group: { context: unknown; state: unknown },
+  group: GroupHandle,
   authenticatedData?: Uint8Array,
 ): Promise<Uint8Array> {
   const result = await createCommit({
-    context: group.context as Parameters<typeof createCommit>[0]['context'],
-    state: group.state as Parameters<typeof createCommit>[0]['state'],
+    context: engineContext(group) as Parameters<typeof createCommit>[0]['context'],
+    state: engineState(group) as Parameters<typeof createCommit>[0]['state'],
     extraProposals: [],
     ...(authenticatedData != null && { authenticatedData }),
   })
@@ -1500,15 +1483,14 @@ async function entryCommitBytes(group: GroupHandle, tokens: Array<string>): Prom
   if (current == null) throw new Error('expected the group to carry a ledger head')
   const head = buildLedgerHeadExtension(extendHead({ head: current.head, entryIDs }))
   const result = await createCommit({
-    context: group.context,
-    state: group.state,
+    context: engineContext(group),
+    state: engineState(group),
     extraProposals: [
       {
         proposalType: defaultProposalTypes.group_context_extensions,
         groupContextExtensions: {
-          extensions: group.state.groupContext.extensions.map(
-            (ext: GroupContextExtension): GroupContextExtension =>
-              ext.extensionType === LEDGER_HEAD_EXTENSION_TYPE ? head : ext,
+          extensions: toEngineExtensions(
+            group.extensions().map((ext) => (ext.type === LEDGER_HEAD_EXTENSION_TYPE ? head : ext)),
           ),
         },
       },
@@ -1519,17 +1501,17 @@ async function entryCommitBytes(group: GroupHandle, tokens: Array<string>): Prom
 }
 
 async function addCommitBytes(
-  group: { context: unknown; state: unknown },
-  keyPackage: unknown,
+  group: GroupHandle,
+  keyPackage: KeyPackageBytes,
   authenticatedData?: Uint8Array,
 ): Promise<Uint8Array> {
   const result = await createCommit({
-    context: group.context as Parameters<typeof createCommit>[0]['context'],
-    state: group.state as Parameters<typeof createCommit>[0]['state'],
+    context: engineContext(group) as Parameters<typeof createCommit>[0]['context'],
+    state: engineState(group) as Parameters<typeof createCommit>[0]['state'],
     extraProposals: [
       {
         proposalType: defaultProposalTypes.add,
-        add: { keyPackage: keyPackage as never },
+        add: { keyPackage: engineKeyPackage(keyPackage) },
       },
     ] as Parameters<typeof createCommit>[0]['extraProposals'],
     ...(authenticatedData != null && { authenticatedData }),
@@ -1538,17 +1520,17 @@ async function addCommitBytes(
 }
 
 async function gceCommitBytes(
-  group: { context: unknown; state: unknown },
-  extensions: Array<GroupContextExtension>,
+  group: GroupHandle,
+  extensions: Array<GroupExtension>,
   authenticatedData?: Uint8Array,
 ): Promise<Uint8Array> {
   const result = await createCommit({
-    context: group.context as Parameters<typeof createCommit>[0]['context'],
-    state: group.state as Parameters<typeof createCommit>[0]['state'],
+    context: engineContext(group) as Parameters<typeof createCommit>[0]['context'],
+    state: engineState(group) as Parameters<typeof createCommit>[0]['state'],
     extraProposals: [
       {
         proposalType: defaultProposalTypes.group_context_extensions,
-        groupContextExtensions: { extensions },
+        groupContextExtensions: { extensions: toEngineExtensions(extensions) },
       },
     ] as Parameters<typeof createCommit>[0]['extraProposals'],
     ...(authenticatedData != null && { authenticatedData }),
@@ -1804,7 +1786,7 @@ describe('encrypt/decrypt AAD', () => {
     async (method) => {
       const { aliceGroup, bobGroup } = await twoMemberGroup()
       const message = await aliceGroup.encrypt({ plaintext: new Uint8Array([1]) })
-      const before = encodeClientState(bobGroup.state)
+      const before = encodeEngine(engineCheckpoint(bobGroup))
       const persist = vi.fn()
       consumedCapture.mismatch = true
       try {
@@ -1813,7 +1795,7 @@ describe('encrypt/decrypt AAD', () => {
             ? bobGroup.decrypt({ message })
             : bobGroup.decryptStaged({ message, opts: {}, persist }),
         ).rejects.toMatchObject({ name: 'DecryptSenderMismatchError' })
-        expect(encodeClientState(bobGroup.state)).toEqual(before)
+        expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(before)
         expect(persist).not.toHaveBeenCalled()
       } finally {
         consumedCapture.mismatch = false
@@ -2171,7 +2153,7 @@ describe('an invite seeds the roster', () => {
       permission: 'member',
     })
     const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
-    const { welcomeMessage, newGroup } = await commitInvite({
+    const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKP.publicPackage,
@@ -2191,7 +2173,6 @@ describe('an invite seeds the roster', () => {
         invite: carolInvite,
         welcome: welcomeMessage,
         keyPackageBundle: bobKP,
-        ratchetTree: newGroup.state.ratchetTree,
       }),
     ).rejects.toThrow(/invite recipient is not this identity/)
   })
@@ -2244,7 +2225,6 @@ describe('an invite carries the group ledger', () => {
       invite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: addCarol.newGroup.state.ratchetTree,
     })
 
     expect(carolGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
@@ -2292,7 +2272,6 @@ describe('an invite carries the group ledger', () => {
       invite: carolInvite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: addCarol.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
     await bobGroup.processMessage({ message: addCarol.commitMessage })
@@ -2357,7 +2336,6 @@ describe('an invite carries the group ledger', () => {
       invite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: addCarol.newGroup.state.ratchetTree,
     })
     await bobGroup.processMessage({ message: addCarol.commitMessage })
 
@@ -2408,8 +2386,8 @@ describe('an invite carries the group ledger', () => {
       invite,
     })
 
-    const restored = await restoreGroup({
-      state: newGroup.state,
+    const restored = await restoreFromState({
+      state: engineState(newGroup),
       credential: newGroup.credential,
       ledgerEntries: newGroup.ledgerTokens,
     })
@@ -2500,7 +2478,7 @@ describe('an invite carries the group ledger', () => {
     expect(invite.ledgerEntries.slice(0, 2)).toEqual([promoteBob, demoteBob])
 
     const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
-    const { welcomeMessage, newGroup } = await commitInvite({
+    const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceRotated,
       keyPackage: carolKP.publicPackage,
@@ -2511,7 +2489,6 @@ describe('an invite carries the group ledger', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: newGroup.state.ratchetTree,
     })
 
     expect(carolGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
@@ -2567,7 +2544,6 @@ describe('an invite carries the group ledger', () => {
       invite: bobInvite,
       welcome: addBob.welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: addBob.newGroup.state.ratchetTree,
       options,
     })
 
@@ -2635,7 +2611,6 @@ async function threeMemberGroup() {
     invite,
     welcome: addCarol.welcomeMessage,
     keyPackageBundle: carolKP,
-    ratchetTree: addCarol.newGroup.state.ratchetTree,
     options,
   })
   await bobGroup.processMessage({ message: addCarol.commitMessage })
@@ -2691,7 +2666,6 @@ describe("a non-creator admin's invite authority follows the roster", () => {
       invite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: addCarol.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
@@ -2814,7 +2788,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
       invite,
       welcome: addDave.welcomeMessage,
       keyPackageBundle: daveKP,
-      ratchetTree: addDave.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
     await bobGroup.processMessage({ message: addDave.commitMessage })
@@ -2897,7 +2870,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
         invite: truncated,
         welcome: addDave.welcomeMessage,
         keyPackageBundle: daveKP,
-        ratchetTree: addDave.newGroup.state.ratchetTree,
       }),
     ).rejects.toThrow(LedgerIncompleteError)
   })
@@ -2947,7 +2919,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
         invite: reordered,
         welcome: addDave.welcomeMessage,
         keyPackageBundle: daveKP,
-        ratchetTree: addDave.newGroup.state.ratchetTree,
       }),
     ).rejects.toThrow(LedgerIncompleteError)
   })
@@ -3271,8 +3242,8 @@ describe('the ledger is an ordered log, not a set of claims', () => {
     const groupID = 'repeat-roundtrip'
     const { bob, credential, group } = await demotedThroughRepeat(groupID)
 
-    const restored = await restoreGroup({
-      state: group.state,
+    const restored = await restoreFromState({
+      state: engineState(group),
       credential,
       ledgerEntries: group.ledgerTokens,
     })
@@ -3309,7 +3280,6 @@ describe('the ledger is an ordered log, not a set of claims', () => {
       invite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: addCarol.newGroup.state.ratchetTree,
     })
 
     expect(carolGroup.ledgerTokens).toEqual(addCarol.newGroup.ledgerTokens)
@@ -3335,10 +3305,10 @@ describe('GroupHandle external-join commit enforcement', () => {
     const { groupInfo } = await exportGroupInfo({ group: aliceGroup })
     const malloryKP = await createKeyPackageBundle({ now: Date.now, identity: mallory })
     const { commit } = await mlsJoinGroupExternal({
-      context: aliceGroup.context,
+      context: engineContext(aliceGroup),
       groupInfo: decodeGroupInfo(groupInfo),
-      keyPackage: malloryKP.publicPackage,
-      privateKeys: malloryKP.privatePackage,
+      keyPackage: engineKeyPackage(malloryKP.publicPackage),
+      privateKeys: enginePrivatePackage(malloryKP.privatePackage),
       resync: false,
     })
     const commitBytes = encode(mlsMessageEncoder, commit)
@@ -3381,7 +3351,6 @@ describe('GroupHandle external-join commit enforcement', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
 
     const { invite: carolInvite } = await createInvite({
@@ -3491,10 +3460,10 @@ describe('a handle serializes its state mutations', () => {
 
 type AddProposal = Parameters<typeof createProposal>[0]['proposal']
 
-function addProposal(keyPackage: unknown): AddProposal {
+function addProposal(keyPackage: KeyPackageBytes): AddProposal {
   return {
     proposalType: defaultProposalTypes.add,
-    add: { keyPackage },
+    add: { keyPackage: engineKeyPackage(keyPackage) },
   } as AddProposal
 }
 
@@ -3504,8 +3473,8 @@ describe('standalone proposal admission', () => {
     const dave = randomIdentity()
     const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
     const bobAdd = await createProposal({
-      context: bobGroup.context,
-      state: bobGroup.state,
+      context: engineContext(bobGroup),
+      state: engineState(bobGroup),
       proposal: addProposal(daveKP.publicPackage),
     })
     const bobAddBytes = encode(mlsMessageEncoder, bobAdd.message)
@@ -3513,17 +3482,17 @@ describe('standalone proposal admission', () => {
     await expect(aliceGroup.processMessage({ message: bobAddBytes })).rejects.toThrow(
       StandaloneProposalRefusedError,
     )
-    expect(Object.keys(aliceGroup.state.unappliedProposals)).toHaveLength(0)
+    expect(aliceGroup.pendingProposals()).toHaveLength(0)
   })
 
   it("rejects a non-admin member's standalone group_context_extensions on receipt", async () => {
     const { bobGroup, aliceGroup } = await threeMemberGroup()
     const gce = await createProposal({
-      context: bobGroup.context,
-      state: bobGroup.state,
+      context: engineContext(bobGroup),
+      state: engineState(bobGroup),
       proposal: {
         proposalType: defaultProposalTypes.group_context_extensions,
-        groupContextExtensions: { extensions: bobGroup.state.groupContext.extensions },
+        groupContextExtensions: { extensions: engineState(bobGroup).groupContext.extensions },
       } as AddProposal,
     })
     const gceBytes = encode(mlsMessageEncoder, gce.message)
@@ -3531,16 +3500,19 @@ describe('standalone proposal admission', () => {
     await expect(aliceGroup.processMessage({ message: gceBytes })).rejects.toThrow(
       CommitRejectedError,
     )
-    expect(Object.keys(aliceGroup.state.unappliedProposals)).toHaveLength(0)
+    expect(aliceGroup.pendingProposals()).toHaveLength(0)
   })
 
   it("refuses a member's standalone update proposal", async () => {
     const { bobGroup, aliceGroup } = await threeMemberGroup()
-    const update = await createUpdateProposal({ context: bobGroup.context, state: bobGroup.state })
+    const update = await createUpdateProposal({
+      context: engineContext(bobGroup),
+      state: engineState(bobGroup),
+    })
     await expect(
       aliceGroup.processMessage({ message: encode(mlsMessageEncoder, update.message) }),
     ).rejects.toThrow(StandaloneProposalRefusedError)
-    expect(Object.keys(aliceGroup.state.unappliedProposals)).toHaveLength(0)
+    expect(aliceGroup.pendingProposals()).toHaveLength(0)
   })
 })
 
@@ -3551,11 +3523,11 @@ describe('the committer refuses pending Add proposals', () => {
       const daveKP = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
       const group = sender === 'admin' ? aliceGroup : bobGroup
       const pending = await createProposal({
-        context: group.context,
-        state: group.state,
+        context: engineContext(group),
+        state: engineState(group),
         proposal: addProposal(daveKP.publicPackage),
       })
-      Object.assign(aliceGroup.state.unappliedProposals, pending.newState.unappliedProposals)
+      Object.assign(engineState(aliceGroup).unappliedProposals, pending.newState.unappliedProposals)
       const bobLeaf = aliceGroup.findMemberLeafIndex(bob.id)
       if (bobLeaf == null) throw new Error('expected bob to be a member')
       await expect(removeMember({ group: aliceGroup, leafIndex: bobLeaf })).rejects.toThrow(
@@ -3653,8 +3625,8 @@ test('lifecycle authentication uses anchored lifetimes after creation and restor
     controller,
     controllerLog: { chain: controller.prefix, events: [] },
   })
-  const restored = await restoreGroup({
-    state: created.group.state,
+  const restored = await restoreFromState({
+    state: engineState(created.group),
     credential: created.credential,
   })
   const atLeafLimit = await buildBoundLeaf({
@@ -3672,7 +3644,7 @@ test('lifecycle authentication uses anchored lifetimes after creation and restor
     child: { iat: timestamp, nbf: timestamp, exp: timestamp + 3600 },
   })
   for (const group of [created.group, restored]) {
-    const service = group.context.authService
+    const service = engineContext(group).authService
     await expect(
       acceptsCredential(service, {
         credential: { credentialType: 1, identity: atLeafLimit.identity },

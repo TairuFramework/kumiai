@@ -1,9 +1,16 @@
-import { commitLedgerEntries, ledgerEntryDigest, restoreGroup, signLedgerEntry } from '@kumiai/mls'
+import { commitLedgerEntries, ledgerEntryDigest, signLedgerEntry } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import {
+  buildRealCommit,
+  buildRealExternalCommit,
+  createRealGroupFactory,
+} from '@kumiai/mls-rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupMLS } from '../src/mls.js'
-import { buildRealCommit, buildRealExternalCommit, createRealGroup } from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 test('a refused commit does not save unchanged state', async () => {
   const group = await createRealGroup(1, 'rpc-refused-save')
@@ -61,15 +68,10 @@ test('processCommit reports an advance when a post-persist host callback throws'
   const group = await createRealGroup(1, 'rpc-callback-advance')
   const member = group.members[0]
   if (member == null) throw new Error('missing member')
-  member.handle = await restoreGroup({
-    state: member.handle.state,
-    credential: member.handle.credential,
-    ledgerEntries: member.handle.ledgerTokens,
-    options: {
-      resolveLedgerEntries: member.slot.resolve,
-      onLedgerEntries: () => {
-        throw new Error('host callback failed')
-      },
+  member.handle = member.handle.clone({
+    resolveLedgerEntries: member.slot.resolve,
+    onLedgerEntries: () => {
+      throw new Error('host callback failed')
     },
   })
   const persist = vi.fn()

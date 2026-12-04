@@ -3,14 +3,18 @@ import {
   commitLedgerEntries,
   ledgerEntryDigest,
   MissingLedgerEntriesError,
-  restoreGroup,
+  restoreGroupState,
+  serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import type * as SozaiAsync from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { applyCommit } from '../src/apply-commit.js'
-import { createRealGroup } from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 const timers = vi.hoisted(() =>
   vi.fn((callback: () => void) => {
@@ -48,13 +52,12 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       senderDID: f.committer.identity.id,
       ...policy,
     }
-    const handle = await restoreGroup({
-      state: structuredClone(self.handle.state),
-      credential: self.handle.credential,
-      ledgerEntries: self.handle.ledgerTokens,
-      options: { crypto: { ...nobleCrypto }, resolveLedgerEntries: self.slot.resolve },
+    const handle = await restoreGroupState({
+      serialized: serializeGroupState(self.handle),
+      crypto: { ...nobleCrypto },
+      resolveLedgerEntries: self.slot.resolve,
     })
-    const before = structuredClone(handle.state)
+    const before = serializeGroupState(handle)
     timers.mockClear()
     await expect(
       applyCommit({
@@ -63,7 +66,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
         resolveLedgerEntries: async () => ['invalid'],
       }),
     ).rejects.toBeInstanceOf(MissingLedgerEntriesError)
-    expect(handle.state).toEqual(before)
+    expect(serializeGroupState(handle)).toEqual(before)
     expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
     timers.mockClear()
     const result = await applyCommit({

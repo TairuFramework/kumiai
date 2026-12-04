@@ -1,28 +1,25 @@
 import type { ControllerLog } from '@kokuin/controller'
 import { normalizeDID, type SigningIdentity } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
-import {
-  type ClientState,
-  createCommit,
-  type DefaultProposal,
-  defaultCredentialTypes,
-  defaultProposalTypes,
-  encode,
-  type GroupContextExtension,
-  isDefaultCredential,
-  isDefaultProposal,
-  type KeyPackage,
-  type LeafIndex,
-  mlsMessageEncoder,
-  nodeTypes,
-  type ProposalWithSender,
-  type UnappliedProposals,
-} from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
-import { batchAuthService } from './authentication.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
+import { credentialContext } from './engine/authentication.js'
+import {
+  commitFacts,
+  commitPreview,
+  createEngineCommit,
+  type EngineProposal,
+  addProposal as engineAddProposal,
+  isAddProposal,
+  removeProposal,
+} from './engine/commit.js'
+import { toIncomingChange } from './engine/incoming.js'
+import type { KeyPackageBytes } from './engine/key-package-codec.js'
+import { assertStateHasNoPendingLeafProposals } from './engine/pending-proposals.js'
+import type { EngineState } from './engine/state.js'
+import { packageLeaf, stateLeafTree, stateWithPending } from './engine/state-access.js'
 import { encodeControlEnvelope } from './envelope.js'
 import { foldEnvelope } from './envelope-fold.js'
 import type { FoldInput } from './fold.js'
@@ -32,6 +29,8 @@ import {
   buildCommitPolicyContext,
   CommitRejectedError,
   deriveGroup,
+  engineContextFor,
+  engineStateFor,
   type GroupHandle,
   mutexFor,
 } from './group-handle.js'
@@ -49,11 +48,10 @@ import {
   rejectionReason,
   validateEntry,
 } from './lifecycle.js'
-import { assertNoPendingLeafProposals } from './pending-proposals.js'
 import { authority, controllerOf, DEVICE_ENTRY_TYPE, type DeviceValue } from './registry.js'
 import { type GroupPermission, ROLE_ENTRY_TYPE } from './roster.js'
 import { staleLeafIndex } from './stale-leaf.js'
-import type { Invite, YieldOptions } from './types.js'
+import type { GroupExtension, Invite, YieldOptions } from './types.js'
 
 export type InviteRecipientMismatchErrorParams = {
   groupID: string
@@ -177,61 +175,38 @@ export async function createInvite(params: CreateInviteParams): Promise<CreateIn
   return { invite }
 }
 
-function extensionsWithHead(
-  group: GroupHandle,
-  entryIDs: Array<string>,
-): Array<GroupContextExtension> {
+function extensionsWithHead(group: GroupHandle, entryIDs: Array<string>): Array<GroupExtension> {
   const current = readLedgerHead(group)
   if (current == null) {
     throw new Error('group has no ledger head extension; it cannot enact ledger entries')
   }
   const next = buildLedgerHeadExtension(extendHead({ head: current.head, entryIDs }))
-  return group.state.groupContext.extensions.map((ext) =>
-    ext.extensionType === LEDGER_HEAD_EXTENSION_TYPE ? next : ext,
-  )
+  return group.extensions().map((ext) => (ext.type === LEDGER_HEAD_EXTENSION_TYPE ? next : ext))
 }
 
-export function proposedTree(
-  state: ClientState,
-  proposals: Array<ProposalWithSender>,
-): ClientState['ratchetTree'] {
-  const tree = state.ratchetTree.slice()
-  for (const { proposal, senderLeafIndex } of proposals) {
-    if (!isDefaultProposal(proposal)) continue
-    switch (proposal.proposalType) {
-      case defaultProposalTypes.add:
-        tree.push({ nodeType: nodeTypes.leaf, leaf: proposal.add.keyPackage.leafNode })
-        break
-      case defaultProposalTypes.update:
-        if (senderLeafIndex != null)
-          tree[senderLeafIndex * 2] = { nodeType: nodeTypes.leaf, leaf: proposal.update.leafNode }
-        break
-      case defaultProposalTypes.remove:
-        tree[proposal.remove.removed * 2] = undefined
-        break
-    }
-  }
-  return tree
-}
+export { proposedTree } from './engine/incoming.js'
 
 export type CommitWithEntriesParams = YieldOptions & {
   group: GroupHandle
-  extraProposals: Array<DefaultProposal>
-  pendingProposals?: UnappliedProposals
+  proposals: Array<EngineProposal>
+  pendingState?: EngineState
   enacted: Array<string>
   ratchetTreeExtension?: boolean
   requireAdmin?: boolean
-  commitState?: ClientState
+  commitState?: EngineState
   now?: Now
 }
 
 export async function commitWithEntries(
   params: CommitWithEntriesParams,
-): Promise<Awaited<ReturnType<typeof createCommit>> & { enacted: Array<string> }> {
-  const { group, extraProposals } = params
-  assertNoPendingLeafProposals(group.state.unappliedProposals)
-  assertNoPendingLeafProposals(params.commitState?.unappliedProposals ?? {})
-  assertNoPendingLeafProposals(params.pendingProposals ?? {})
+): Promise<Awaited<ReturnType<typeof createEngineCommit>> & { enacted: Array<string> }> {
+  const { group, proposals: extraProposals } = params
+  if (extraProposals.some(isAddProposal) && !params.ratchetTreeExtension) {
+    throw new Error('commitWithEntries: ratchet-tree extension is required for an Add')
+  }
+  assertStateHasNoPendingLeafProposals(engineStateFor(group))
+  assertStateHasNoPendingLeafProposals(params.commitState)
+  assertStateHasNoPendingLeafProposals(params.pendingState)
   const enacted = [...params.enacted]
   if (group.anchor.controller != null && group.findMemberLeafIndex(group.credential.id) == null) {
     throw new Error('the committer must hold a leaf')
@@ -277,18 +252,15 @@ export async function commitWithEntries(
     throw new Error(`cannot enact ledger entry ${fold.entryID}: ${fold.reason}`)
   }
 
-  const sourceState = params.commitState ?? group.state
-  const tree = proposedTree(sourceState, [
-    ...Object.values(params.pendingProposals ?? {}),
-    ...extraProposals.map((proposal) => ({
-      proposal,
-      senderLeafIndex: sourceState.privatePath.leafIndex,
-    })),
-  ])
+  const sourceState = params.commitState ?? engineStateFor(group)
+  const candidateTree = commitPreview(
+    stateWithPending(sourceState, params.pendingState),
+    extraProposals,
+  )
   const clocks = await preservationClock({
     yield: params.yield,
     group,
-    candidateTree: tree,
+    candidateTree,
     candidateRegistry: fold.registry,
   })
   for (const clock of clocks) {
@@ -343,18 +315,13 @@ export async function commitWithEntries(
     entryIDs,
     enactedDeviceEntries,
   })
-  const commitState = {
-    ...(params.commitState ?? group.state),
-    unappliedProposals: params.pendingProposals ?? {},
-  }
+  const commitState = stateWithPending(
+    params.commitState ?? engineStateFor(group),
+    params.pendingState,
+  )
 
   const proposals = [...extraProposals]
-  if (entryIDs.length > 0) {
-    proposals.push({
-      proposalType: defaultProposalTypes.group_context_extensions,
-      groupContextExtensions: { extensions: extensionsWithHead(group, entryIDs) },
-    })
-  }
+  const extensions = entryIDs.length > 0 ? extensionsWithHead(group, entryIDs) : undefined
 
   const gate = await prepareLifecycleGate({
     yield: params.yield,
@@ -363,39 +330,30 @@ export async function commitWithEntries(
     candidateRegistry: fold.registry,
     context: gateContext,
   })
-  const incoming = {
-    kind: 'commit' as const,
-    senderLeafIndex: group.state.privatePath.leafIndex as LeafIndex,
-    proposals: [
-      ...Object.values(commitState.unappliedProposals),
-      ...proposals.map((proposal) => ({
-        proposal,
-        senderLeafIndex: group.state.privatePath.leafIndex as LeafIndex,
-      })),
-    ],
-  }
+  const incoming = commitFacts({ state: commitState, proposals, extensions })
   try {
     await gate.check(incoming)
   } catch (cause) {
-    if (params.pendingProposals == null) throw cause
+    if (params.pendingState == null) throw cause
     const error = new CommitRejectedError({
-      proposals: incoming.proposals,
-      senderLeafIndex: incoming.senderLeafIndex,
+      proposals: (() => {
+        const change = toIncomingChange(incoming)
+        return change.kind === 'commit' ? change.proposals : []
+      })(),
+      senderLeafIndex: group.ownLeafIndex,
       reason: rejectionReason(cause),
     })
     error.cause = cause
     throw error
   }
   for (const proposal of proposals) {
-    if (proposal.proposalType === defaultProposalTypes.add) {
-      const leaf = proposal.add.keyPackage.leafNode
-      if (
-        isDefaultCredential(leaf.credential) &&
-        leaf.credential.credentialType === defaultCredentialTypes.basic
-      ) {
+    if (isAddProposal(proposal)) {
+      const leaf = packageLeaf(proposal.keyPackage)
+      const identity = leaf.identity
+      if (identity != null) {
         if (params.now == null) throw new Error('commitWithEntries: an Add needs a clock')
         assertBindingAuthorTime({
-          controller: parseMLSCredentialIdentity(leaf.credential.identity).controller,
+          controller: parseMLSCredentialIdentity(identity).controller,
           nowSeconds: Math.floor(params.now() / 1000),
         })
       }
@@ -408,43 +366,40 @@ export async function commitWithEntries(
     }
   }
   const candidateRegistry = fold.registry
-  const result = await withJudging(
-    group.context,
-    {
+  const result = await withJudging({
+    context: engineContextFor(group),
+    judging: {
       registry: group.anchor.controller == null ? undefined : candidateRegistry,
       stage: 'full',
       mode: 'admit',
       yield: params.yield,
     },
-    (context) =>
-      createCommit({
-        context: {
-          ...context,
-          authService: batchAuthService(async (item) => {
-            const retained =
-              item.oldCredential != null && isUnchangedCredential(item.oldCredential, item)
-            return withJudging(
-              group.context,
-              {
-                registry: group.anchor.controller == null ? undefined : candidateRegistry,
-                stage: 'full',
-                mode: retained ? 'retain' : 'admit',
-                yield: params.yield,
-              },
-              async (judgedContext) =>
-                (await judgedContext.authService.validateCredentialBatch([[item]])).kind === 'ok',
-            )
-          }),
-        },
-        state: commitState,
-        extraProposals: proposals,
-        ...(ratchetTreeExtension && { ratchetTreeExtension: true }),
-        ...(entryIDs.length > 0 && {
-          authenticatedData: encodeControlEnvelope({ v: 1, entries: entryIDs }),
+    fn: (context) =>
+      createEngineCommit({
+        context: credentialContext(context, async (item) => {
+          const retained = item.previous != null && isUnchangedCredential(item.previous, item.leaf)
+          return withJudging({
+            context: engineContextFor(group),
+            judging: {
+              registry: group.anchor.controller == null ? undefined : candidateRegistry,
+              stage: 'full',
+              mode: retained ? 'retain' : 'admit',
+              yield: params.yield,
+            },
+            fn: item.validate,
+          })
         }),
+        state: commitState,
+        proposals,
+        extensions,
+        ratchetTreeExtension,
+        authenticatedData:
+          entryIDs.length > 0
+            ? encodeControlEnvelope({ v: 1, entries: entryIDs })
+            : new Uint8Array(),
       }),
-  )
-  await gate.postApply(result.newState)
+  })
+  await gate.postApply(result.state)
   return { ...result, enacted }
 }
 
@@ -481,13 +436,13 @@ export async function commitLedgerEntries({
     const result = await commitWithEntries({
       yield: options.yield,
       group,
-      extraProposals: [],
+      proposals: [],
       enacted: tokens,
     })
-    const newGroup = await deriveGroup(group, result.newState, options)
+    const newGroup = await deriveGroup(group, result.state, options)
     await newGroup.applyLedgerEntries(result.enacted, options)
     return {
-      commitMessage: encode(mlsMessageEncoder, result.commit),
+      commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
     }
@@ -505,17 +460,18 @@ export type CommitInviteResult = {
 export type CommitInviteParams = YieldOptions & {
   now: Now
   group: GroupHandle
-  keyPackage: KeyPackage
+  keyPackage: KeyPackageBytes
   invite: Invite
 }
 
 export async function commitInvite({
   now,
   group,
-  keyPackage,
+  keyPackage: keyPackageInput,
   invite,
   ...options
 }: CommitInviteParams): Promise<CommitInviteResult> {
+  const keyPackage = packageLeaf(keyPackageInput)
   return mutexFor(group).run(async () => {
     if (invite.groupID !== group.groupID) {
       throw new Error(`commitInvite: invite is for group ${invite.groupID}, not ${group.groupID}`)
@@ -550,16 +506,13 @@ export async function commitInvite({
       }
     }
 
-    const credential = keyPackage.leafNode.credential
-    if (
-      !isDefaultCredential(credential) ||
-      credential.credentialType !== defaultCredentialTypes.basic
-    ) {
+    const identity = keyPackage.identity
+    if (identity == null) {
       throw new Error(
         'commitInvite: the key package carries a non-basic credential, which names no DID to bind',
       )
     }
-    const recipientID = parseMLSCredentialIdentity(credential.identity).id
+    const recipientID = parseMLSCredentialIdentity(identity).id
     if (recipientID === '') throw new Error('commitInvite: the recipient credential names no DID')
     const actualDID = normalizeDID(recipientID)
     if (actualDID !== expectedDID) {
@@ -570,37 +523,28 @@ export async function commitInvite({
       })
     }
 
-    const addProposal: DefaultProposal = {
-      proposalType: defaultProposalTypes.add,
-      add: { keyPackage },
-    }
+    const addProposal = engineAddProposal(keyPackageInput)
     const stale =
       group.anchor.controller == null
         ? undefined
-        : staleLeafIndex(group.state.ratchetTree, keyPackage.leafNode)
+        : staleLeafIndex(stateLeafTree(engineStateFor(group)), keyPackage)
     const result = await commitWithEntries({
       yield: options.yield,
       now,
       group,
-      extraProposals:
-        stale == null
-          ? [addProposal]
-          : [
-              { proposalType: defaultProposalTypes.remove, remove: { removed: stale } },
-              addProposal,
-            ],
+      proposals: stale == null ? [addProposal] : [removeProposal(stale), addProposal],
       enacted,
       ratchetTreeExtension: true,
     })
 
-    const newGroup = await deriveGroup(group, result.newState, options)
+    const newGroup = await deriveGroup(group, result.state, options)
 
     if (result.welcome == null) {
       throw new Error('commitInvite: expected a Welcome message for the add proposal')
     }
     await newGroup.applyLedgerEntries(result.enacted, options)
-    const commitMessage = encode(mlsMessageEncoder, result.commit)
-    const welcomeMessage = encode(mlsMessageEncoder, result.welcome)
+    const commitMessage = result.commit
+    const welcomeMessage = result.welcome
     invite.ledgerEntries = newGroup.ledgerTokens
     return {
       invite,

@@ -5,10 +5,10 @@ import {
   isControllerLog,
 } from '@kokuin/controller'
 import type { CryptoOptions } from '@kokuin/token'
-import { type ClientState, defaultCredentialTypes, isDefaultCredential, nodeTypes } from 'ts-mls'
 
 import { foldControllerLog } from './controller-log.js'
 import { parseMLSCredentialIdentity } from './credential.js'
+import type { TreeView } from './engine/tree.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { DEVICE_ENTRY_TYPE } from './registry.js'
 import type { YieldOptions } from './types.js'
@@ -64,21 +64,14 @@ export function proofSize(value: unknown): number {
 }
 
 export type HistorySizeParams = {
-  tree: ClientState['ratchetTree']
+  tree: TreeView
   entries: ReadonlyArray<VerifiedLedgerEntry>
 }
 
 export function historySize({ tree, entries }: HistorySizeParams): number {
   let size = 0
-  for (const node of tree) {
-    if (node == null || node.nodeType !== nodeTypes.leaf) continue
-    const credential = node.leaf.credential
-    if (
-      !isDefaultCredential(credential) ||
-      credential.credentialType !== defaultCredentialTypes.basic
-    )
-      continue
-    const binding = parseMLSCredentialIdentity(credential.identity).controller
+  for (const leaf of tree.leaves()) {
+    const binding = parseMLSCredentialIdentity(leaf.identity).controller
     if (binding != null) size += controllerLogSize(binding.prefix)
   }
   for (const { entry } of entries) {

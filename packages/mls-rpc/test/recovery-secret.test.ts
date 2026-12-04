@@ -1,11 +1,14 @@
 import type { GroupHandle } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { commitTopic, rendezvousTopic } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { guardedReplace } from '../src/index.js'
 import { createGroupMLS, deriveRecoverySecret } from '../src/mls.js'
-import { createRealGroup } from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 async function port(name: string, recoverySecret?: (handle: GroupHandle) => Promise<Uint8Array>) {
   const group = await createRealGroup(1, name)

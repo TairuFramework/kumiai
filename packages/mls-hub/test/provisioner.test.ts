@@ -1,10 +1,6 @@
 import type { UploadLastResortKeyPackageParams } from '@kumiai/hub-client'
-import {
-  createLastResortKeyPackageBundle,
-  decodeKeyPackage,
-  LAST_RESORT_LIFETIME_DAYS,
-  nobleCryptoProvider,
-} from '@kumiai/mls'
+import { LAST_RESORT_LIFETIME_DAYS } from '@kumiai/mls'
+import { fromB64 } from '@sozai/codec'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { HubRefusedError, HubRetryableError } from '../src/errors.js'
@@ -588,47 +584,27 @@ describe('rotation and retention', () => {
   })
 })
 
-const NON_DEFAULT_CIPHERSUITE = 'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519'
-const NON_DEFAULT_CIPHERSUITE_ID = 3
-
-function probeProvider(calls: Array<number>) {
-  return {
-    getCiphersuiteImpl: async (id: number) => {
-      calls.push(id)
-      return await nobleCryptoProvider.getCiphersuiteImpl(id)
-    },
-  }
-}
-
 describe('the options passthrough', () => {
-  test('mints and refs under the configured ciphersuite rather than the default', async () => {
-    const mintCalls: Array<number> = []
-    await createLastResortKeyPackageBundle({
-      now: Date.now,
-      identity: hub.identity,
-      ciphersuiteName: NON_DEFAULT_CIPHERSUITE,
-      cryptoProvider: probeProvider(mintCalls),
-    })
-    expect(mintCalls.length).toBeGreaterThan(0)
-
-    const calls: Array<number> = []
+  test.each([
+    { ciphersuiteName: undefined, codepoint: 0x0001 },
+    { ciphersuiteName: 'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519', codepoint: 0x0003 },
+  ])('provisioner passes the ciphersuite through', async ({ ciphersuiteName, codepoint }) => {
     const store = createMemoryLastResortStore()
     const provisioner = createLastResortProvisioner({
       now: Date.now,
       identity: hub.identity,
       client: hub.client,
       store,
-      options: { ciphersuiteName: NON_DEFAULT_CIPHERSUITE, cryptoProvider: probeProvider(calls) },
+      options: { ciphersuiteName },
     })
-
     const result = await provisioner.ensureProvisioned().value
     const record = (await store.list(hub.identity.id))[0]
     expect(record).toBeDefined()
-    if (record == null) return
-
-    expect(decodeKeyPackage(record.keyPackage)?.cipherSuite).toBe(NON_DEFAULT_CIPHERSUITE_ID)
-
-    expect(calls).toEqual([...mintCalls, NON_DEFAULT_CIPHERSUITE_ID])
+    if (record == null) throw new Error('missing stored key package')
+    const bytes = fromB64(record.keyPackage)
+    expect(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(2)).toBe(
+      codepoint,
+    )
     expect(record.ref).toBe(result.ref)
   })
 })

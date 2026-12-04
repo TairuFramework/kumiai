@@ -1,7 +1,6 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { OwnIdentity } from '@kokuin/token'
 import * as mls from '@kumiai/mls'
 import {
   type ControllerBinding,
@@ -9,13 +8,12 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  decodeClientState,
-  encodeClientState,
   type GroupHandle,
   processWelcome,
-  restoreGroup,
+  restoreGroupState,
+  type SerializedGroupState,
+  serializeGroupState,
 } from '@kumiai/mls'
-import { nodeTypes } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
@@ -26,19 +24,8 @@ import {
   type RecoveryBindingRequest,
   type RecoveryCandidate,
 } from '../src/recovery.js'
-import { createRealBoundRecovery } from './fixtures/real-group.js'
-
-const fixture = (await import(
-  new URL('../../mls/test/fixtures/lifecycle-ledger.ts', import.meta.url).href
-)) as {
-  agent: (byte: number) => OwnIdentity
-  bindingFor: (
-    identity: OwnIdentity,
-    prefix?: ControllerBinding['prefix'],
-    issuer?: { identity: OwnIdentity; parent: string },
-  ) => Promise<ControllerBinding>
-  trustedGrant: (identity: OwnIdentity) => Promise<string>
-}
+import { createRealBoundRecovery } from './fixtures/bound-group.js'
+import * as fixture from './fixtures/controller.js'
 
 async function chainedRecovery() {
   const alice = fixture.agent(41)
@@ -57,7 +44,7 @@ async function chainedRecovery() {
   }
   const parent = await fixture.trustedGrant(alice)
   const binding = {
-    ...(await fixture.bindingFor(bob, undefined, { identity: alice, parent })),
+    ...(await fixture.bindingFor({ identity: bob, issuer: { identity: alice, parent } })),
     holderGrant,
   }
   let source = (
@@ -65,7 +52,7 @@ async function chainedRecovery() {
       now: Date.now,
       identity: alice,
       groupID: 'recovery-holder-evidence',
-      controller: await fixture.bindingFor(alice),
+      controller: await fixture.bindingFor({ identity: alice }),
       controllerLog: { chain: binding.prefix, events: [] },
       leafLifetime: 604_800,
       trustedGrantLifetime: 31_536_000,
@@ -92,7 +79,7 @@ async function chainedRecovery() {
   const nextBundle = await createKeyPackageBundle({
     now: Date.now,
     identity: newcomer,
-    controller: await fixture.bindingFor(newcomer),
+    controller: await fixture.bindingFor({ identity: newcomer }),
   })
   const nextInvite = await createInvite({
     group: source,
@@ -146,8 +133,8 @@ async function chainedRecovery() {
 test('the real recovery fixture delivers an input invite with its preservation clock', async () => {
   const date = vi.spyOn(Date, 'now').mockReturnValue(150_000)
   try {
-    const f = await createRealBoundRecovery(
-      async (member) => {
+    const f = await createRealBoundRecovery({
+      makeAccess: async (member) => {
         expect(member.handle.ledger.map(({ verified }) => verified.entry.value)).toEqual([
           expect.objectContaining({ op: 'seed' }),
           { op: 'clock', time: 140 },
@@ -159,8 +146,8 @@ test('the real recovery fixture delivers an input invite with its preservation c
           },
         })
       },
-      { replaceStaleLeaf: true },
-    )
+      options: { replaceStaleLeaf: true },
+    })
     expect(await f.requester.exportRecoverySecret()).toEqual(
       await f.responder.exportRecoverySecret(),
     )
@@ -250,18 +237,17 @@ test('recoveryAfterRestartKeepsEvidence', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'recovery-holder-evidence-'))
   try {
     const original = fixture.member()
-    await writeFile(join(directory, 'state'), encodeClientState(original.state))
+    await writeFile(join(directory, 'state'), serializeGroupState(original).mlsState)
     await writeFile(
       join(directory, 'metadata.json'),
-      JSON.stringify({ credential: original.credential, ledgerEntries: original.ledgerTokens }),
+      JSON.stringify({ ...serializeGroupState(original), mlsState: undefined }),
     )
-    const state = decodeClientState(await readFile(join(directory, 'state')))
-    if (state == null) throw new Error('Invalid persisted MLS state')
-    const metadata = JSON.parse(await readFile(join(directory, 'metadata.json'), 'utf8')) as {
-      credential: GroupHandle['credential']
-      ledgerEntries: Array<string>
-    }
-    const restored = await restoreGroup({ state, ...metadata })
+    const metadata = JSON.parse(
+      await readFile(join(directory, 'metadata.json'), 'utf8'),
+    ) as SerializedGroupState
+    const restored = await restoreGroupState({
+      serialized: { ...metadata, mlsState: await readFile(join(directory, 'state')) },
+    })
     expect(restored.bindingOfDID(fixture.bob.id)?.holderGrant).toBe(fixture.binding.holderGrant)
     fixture.reload(restored)
     const requester = fixture.requester()
@@ -274,7 +260,7 @@ test('recoveryAfterRestartKeepsEvidence', async () => {
 
 test('recovery binding state carries a membership binding', async () => {
   const identity = fixture.agent(41)
-  const capability = await fixture.bindingFor(identity)
+  const capability = await fixture.bindingFor({ identity })
   const { group } = await createGroup({
     now: Date.now,
     identity,
@@ -288,19 +274,18 @@ test('recovery binding state carries a membership binding', async () => {
     member: { add: 'member-add', g: 0 },
     iat: 100,
   }
-  const own = group.state.ratchetTree[0]
-  if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing leaf')
-  own.leaf.credential = {
-    credentialType: 1,
-    identity: new TextEncoder().encode(JSON.stringify({ id: identity.id, controller: binding })),
-  }
+  const originalBinding = group.bindingOfDID.bind(group)
+  group.bindingOfDID = (did) =>
+    did === identity.id
+      ? { ...binding, controller: binding.id, leafKey: identity.publicKey }
+      : originalBinding(did)
   let offered = binding
   const host = vi.fn(async (_request: RecoveryBindingRequest) => offered)
   const validation = vi.spyOn(mls, 'assertRecoveryBinding').mockResolvedValue()
   const join = vi.spyOn(mls, 'joinGroupExternal').mockResolvedValue({
     group,
     commitMessage: new Uint8Array(),
-    sourceTree: group.state.ratchetTree,
+    sourceTree: group.members(),
     sourceRegistry: group.registry,
   })
   try {

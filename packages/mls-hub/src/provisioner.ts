@@ -3,13 +3,13 @@ import type { HubClient } from '@kumiai/hub-client'
 import { keyPackageDigest } from '@kumiai/hub-protocol'
 import {
   createLastResortKeyPackageBundle,
-  encodeKeyPackage,
-  encodePrivateKeyPackage,
   type GroupOptions,
   type KeyPackageBundle,
   keyPackageRef,
   LAST_RESORT_LIFETIME_DAYS,
+  readKeyPackageInfo,
 } from '@kumiai/mls'
+import { toB64 } from '@sozai/codec'
 import { AsyncResult, Result } from '@sozai/result'
 import type { Now } from '@sozai/runtime'
 
@@ -96,9 +96,9 @@ export function createLastResortProvisioner(
     const record: LastResortRecord = {
       kind: 'last-resort',
       ref: await keyPackageRef({ keyPackage: bundle.publicPackage, ...options }),
-      keyPackage: encodeKeyPackage(bundle.publicPackage),
-      privatePackage: encodePrivateKeyPackage(bundle.privatePackage),
-      notAfter: Number(bundle.publicPackage.leafNode.lifetime.notAfter),
+      keyPackage: toB64(bundle.publicPackage),
+      privatePackage: toB64(bundle.privatePackage),
+      notAfter: Number(readKeyPackageInfo(bundle.publicPackage).notAfter),
       uploadedAt: null,
     }
     await store.put({ ownerDID, record })

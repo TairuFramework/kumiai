@@ -2,22 +2,29 @@ import { Buffer } from 'node:buffer'
 import { randomIdentity } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
 import {
+  type ClientState,
   clientStateDecoder,
   clientStateEncoder,
   createProposal,
   defaultProposalTypes,
   encode,
 } from 'ts-mls'
-import { describe, expect, test, vi } from 'vitest'
+import { describe, expect, test } from 'vitest'
 
-import {
-  type ClientState,
-  decodeClientState,
-  encodeClientState,
-  sanitizeRatchetTree,
-} from '../src/codec.js'
+import { encodeEnvelope, sanitizeRatchetTree } from '../src/engine/codec.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { createGroup } from '../src/group.js'
-import { ClientStateReservationError } from '../src/index.js'
+import {
+  ClientStateReservationError,
+  UnsupportedEngineError,
+  UnsupportedStateVersionError,
+} from '../src/index.js'
+import {
+  decodeEngine as decodeEnvelope,
+  engineCheckpoint,
+  engineContext,
+  engineState,
+} from './fixtures/engine.js'
 
 describe('sanitizeRatchetTree', () => {
   test('converts null entries to undefined', () => {
@@ -51,10 +58,12 @@ describe('sanitizeRatchetTree', () => {
 
 function frame(state: ClientState): Uint8Array {
   const body = encode(clientStateEncoder, state)
-  const out = new Uint8Array(6 + body.length)
-  out[0] = 3
-  new DataView(out.buffer).setUint32(2, body.length)
-  out.set(body, 6)
+  const out = new Uint8Array(10 + body.length)
+  out[0] = 4
+  new DataView(out.buffer).setUint16(1, 1)
+  new DataView(out.buffer).setUint16(3, 1)
+  new DataView(out.buffer).setUint32(6, body.length)
+  out.set(body, 10)
   return out
 }
 
@@ -71,8 +80,8 @@ function proposals(state: ClientState): ClientState {
   }
 }
 
-describe('encodeClientState / decodeClientState', () => {
-  test('v3 round trip preserves state without a reservation', async () => {
+describe('encodeEnvelope / decodeEnvelope', () => {
+  test('encodes the v4 layout', async () => {
     const alice = randomIdentity()
     const { group } = await createGroup({
       now: Date.now,
@@ -80,53 +89,65 @@ describe('encodeClientState / decodeClientState', () => {
       groupID: 'codec-round-trip',
     })
 
-    const encoded = encodeClientState(group.state)
-    const decoded = decodeClientState(encoded)
+    const encoded = encodeEnvelope(engineCheckpoint(group))
+    const decoded = decodeEnvelope(encoded)
 
     expect(decoded).toBeDefined()
-    expect(encoded[0]).toBe(3)
-    expect(encoded[1]).toBe(0)
-    expect(encoded).toEqual(frame(group.state))
-    expect(decoded?.handshakeReservation).toBeUndefined()
-    expect(decoded?.groupContext.groupId).toEqual(group.state.groupContext.groupId)
+    expect(encoded[0]).toBe(4)
+    expect(encoded[5]).toBe(0)
+    const view = new DataView(encoded.buffer)
+    expect(view.getUint16(1)).toBe(1)
+    expect(view.getUint16(3)).toBe(1)
+    expect(view.getUint32(6)).toBe(encoded.length - 10)
+    expect(encoded).toEqual(frame(engineState(group)))
+    expect(decoded?.reservation).toBeNull()
+    expect(decoded?.state.groupContext.groupId).toEqual(engineState(group).groupContext.groupId)
   })
 
   test.each([false, true])(
-    'v3 round trip preserves reservation evidence (consumed: %s)',
+    'v4 round trip preserves reservation evidence (consumed: %s)',
     async (consumed) => {
       const { group } = await createGroup({
         now: Date.now,
         identity: randomIdentity(),
         groupID: 'codec-reservation-round-trip',
       })
-      const reservation = { epoch: 0x100000001n, generation: 257, consumed }
-      const encoded = encodeClientState({ ...group.state, handshakeReservation: reservation })
+      await group.reserveHandshakeGeneration(() => {})
+      const reservation = { epoch: group.epoch, generation: 1, consumed }
+      const encoded = encodeEnvelope({
+        state: { ...engineState(group) } as EngineState,
+        reservation: reservation,
+      })
 
-      expect(encoded[0]).toBe(3)
-      expect(encoded[1]).toBe(1)
+      expect(encoded[0]).toBe(4)
+      expect(encoded[5]).toBe(1)
       const view = new DataView(encoded.buffer)
-      expect(view.getBigUint64(2)).toBe(reservation.epoch)
-      expect(view.getUint32(10)).toBe(reservation.generation)
-      expect(encoded[14]).toBe(Number(consumed))
-      const decoded = decodeClientState(encoded)
-      expect(decoded?.handshakeReservation).toEqual(reservation)
-      expect(decoded?.groupContext.groupId).toEqual(group.state.groupContext.groupId)
+      expect(view.getBigUint64(6)).toBe(reservation.epoch)
+      expect(view.getUint32(14)).toBe(reservation.generation)
+      expect(encoded[18]).toBe(Number(consumed))
+      const decoded = decodeEnvelope(encoded)
+      expect(decoded?.reservation).toEqual(reservation)
+      expect(decoded?.state.groupContext.groupId).toEqual(engineState(group).groupContext.groupId)
     },
   )
 
-  test.each([1, 4])('refuses a v%s blob before decoding its body', async (version) => {
+  test.each([1, 3])('refuses a v%s blob before decoding its body', async (version) => {
     const { group } = await createGroup({
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'codec-unsupported',
     })
-    const body = encode(clientStateEncoder, group.state)
+    const body = encode(clientStateEncoder, engineState(group))
     const encoded = new Uint8Array((version === 1 ? 1 : 14) + body.length)
     encoded[0] = version
     encoded.set(body, version === 1 ? 1 : 14)
 
-    expect(() => decodeClientState(encoded)).toThrow(
-      `decodeClientState: unsupported client-state version ${version}`,
+    expect(() => decodeEnvelope(encoded)).toThrow(
+      expect.objectContaining({
+        name: 'UnsupportedStateVersionError',
+        version,
+        code: 'UNSUPPORTED_STATE_VERSION',
+      }),
     )
   })
 
@@ -140,9 +161,9 @@ describe('encodeClientState / decodeClientState', () => {
       })
 
       expect(() => {
-        encodeClientState({
-          ...group.state,
-          handshakeReservation: { epoch: epoch as bigint, generation: 0, consumed: false },
+        encodeEnvelope({
+          state: { ...engineState(group) } as EngineState,
+          reservation: { epoch: epoch as bigint, generation: 0, consumed: false },
         })
       }).toThrowError(ClientStateReservationError)
     },
@@ -158,27 +179,31 @@ describe('encodeClientState / decodeClientState', () => {
       })
 
       expect(() => {
-        encodeClientState({
-          ...group.state,
-          handshakeReservation: { epoch: 0n, generation: generation as number, consumed: false },
+        encodeEnvelope({
+          state: { ...engineState(group) } as EngineState,
+          reservation: { epoch: 0n, generation: generation as number, consumed: false },
         })
       }).toThrowError(ClientStateReservationError)
     },
   )
 
-  test.each([
-    { epoch: 0n, generation: 0, consumed: false },
-    { epoch: (1n << 64n) - 1n, generation: 2 ** 32 - 1, consumed: true },
-  ])('preserves reservation boundaries $epoch / $generation', async (reservation) => {
-    const { group } = await createGroup({
-      now: Date.now,
-      identity: randomIdentity(),
-      groupID: 'codec-reservation-boundaries',
-    })
-    const encoded = encodeClientState({ ...group.state, handshakeReservation: reservation })
+  test.each([{ epoch: 0n, generation: 0, consumed: false }])(
+    'preserves reservation boundaries $epoch / $generation',
+    async (reservation) => {
+      const { group } = await createGroup({
+        now: Date.now,
+        identity: randomIdentity(),
+        groupID: 'codec-reservation-boundaries',
+      })
+      await group.reserveHandshakeGeneration(() => {})
+      const encoded = encodeEnvelope({
+        state: { ...engineState(group) } as EngineState,
+        reservation: reservation,
+      })
 
-    expect(decodeClientState(encoded)?.handshakeReservation).toEqual(reservation)
-  })
+      expect(decodeEnvelope(encoded)?.reservation).toEqual(reservation)
+    },
+  )
 
   test('preserves exact leaf-zero senders without a side table', async () => {
     const { group } = await createGroup({
@@ -186,10 +211,10 @@ describe('encodeClientState / decodeClientState', () => {
       identity: randomIdentity(),
       groupID: 'codec-proposals',
     })
-    const state = proposals(group.state)
-    const encoded = encodeClientState(state)
+    const state = proposals(engineState(group))
+    const encoded = encodeEnvelope({ state: state as EngineState, reservation: null })
     expect(encoded).toEqual(frame(state))
-    expect(decodeClientState(encoded)?.unappliedProposals).toEqual(state.unappliedProposals)
+    expect(decodeEnvelope(encoded)?.state.unappliedProposals).toEqual(state.unappliedProposals)
   })
 
   test('a leaf-0 pending self-remove round-trips', async () => {
@@ -198,18 +223,19 @@ describe('encodeClientState / decodeClientState', () => {
       identity: randomIdentity(),
       groupID: 'codec-leaf-zero',
     })
-    expect(group.state.privatePath.leafIndex).toBe(0)
+    expect(engineState(group).privatePath.leafIndex).toBe(0)
     const { newState } = await createProposal({
-      context: group.context,
-      state: group.state,
+      context: engineContext(group),
+      state: engineState(group),
       proposal: { proposalType: defaultProposalTypes.remove, remove: { removed: 0 } },
     })
     const pending = Object.values(newState.unappliedProposals)
     expect(pending).toHaveLength(1)
     expect(pending[0]?.senderLeafIndex).toBe(0)
-    expect(decodeClientState(encodeClientState(newState))?.unappliedProposals).toEqual(
-      newState.unappliedProposals,
-    )
+    expect(
+      decodeEnvelope(encodeEnvelope({ state: newState as EngineState, reservation: null }))?.state
+        .unappliedProposals,
+    ).toEqual(newState.unappliedProposals)
   })
 
   test.each([false, true])(
@@ -220,14 +246,14 @@ describe('encodeClientState / decodeClientState', () => {
         identity: randomIdentity(),
         groupID: 'codec-no-alias',
       })
-      const bytes = encodeClientState(group.state)
+      const bytes = encodeEnvelope(engineCheckpoint(group))
       const encoded = buffer ? Buffer.concat([Buffer.alloc(7), bytes]).subarray(7) : bytes
       const copy = new Uint8Array(encoded)
-      const decoded = decodeClientState(encoded)
+      const decoded = decodeEnvelope(encoded)
       if (decoded == null) throw new Error('decode failed')
 
-      decoded.keySchedule.exporterSecret.fill(0)
-      decoded.keySchedule.senderDataSecret.fill(0)
+      decoded.state.keySchedule.exporterSecret.fill(0)
+      decoded.state.keySchedule.senderDataSecret.fill(0)
 
       expect(new Uint8Array(encoded)).toEqual(copy)
     },
@@ -239,9 +265,9 @@ describe('encodeClientState / decodeClientState', () => {
       identity: randomIdentity(),
       groupID: 'codec-flags',
     })
-    const encoded = frame(group.state)
-    encoded[1] = flags
-    expect(decodeClientState(encoded)).toBeUndefined()
+    const encoded = frame(engineState(group))
+    encoded[5] = flags
+    expect(decodeEnvelope(encoded)).toBeUndefined()
   })
 
   test.each([2, 255])('bad consumed byte %s returns undefined', async (consumed) => {
@@ -250,12 +276,12 @@ describe('encodeClientState / decodeClientState', () => {
       identity: randomIdentity(),
       groupID: 'codec-consumed',
     })
-    const encoded = encodeClientState({
-      ...group.state,
-      handshakeReservation: { epoch: 0n, generation: 1, consumed: false },
+    const encoded = encodeEnvelope({
+      state: { ...engineState(group) } as EngineState,
+      reservation: { epoch: 0n, generation: 0, consumed: false },
     })
-    encoded[14] = consumed
-    expect(decodeClientState(encoded)).toBeUndefined()
+    encoded[18] = consumed
+    expect(decodeEnvelope(encoded)).toBeUndefined()
   })
 
   test.each([false, true])(
@@ -266,12 +292,12 @@ describe('encodeClientState / decodeClientState', () => {
         identity: randomIdentity(),
         groupID: 'codec-truncated',
       })
-      const encoded = encodeClientState({
-        ...proposals(group.state),
-        handshakeReservation: reserved ? { epoch: 1n, generation: 2, consumed: true } : undefined,
+      const encoded = encodeEnvelope({
+        state: { ...proposals(engineState(group)) } as EngineState,
+        reservation: reserved ? { epoch: 0n, generation: 0, consumed: true } : null,
       })
       for (let length = 1; length < encoded.length; length++) {
-        expect(decodeClientState(encoded.subarray(0, length)), `prefix ${length}`).toBeUndefined()
+        expect(decodeEnvelope(encoded.subarray(0, length)), `prefix ${length}`).toBeUndefined()
       }
     },
   )
@@ -282,13 +308,13 @@ describe('encodeClientState / decodeClientState', () => {
       identity: randomIdentity(),
       groupID: 'codec-trailing',
     })
-    const encoded = frame(group.state)
-    expect(decodeClientState(new Uint8Array([...encoded, 0]))).toBeUndefined()
+    const encoded = frame(engineState(group))
+    expect(decodeEnvelope(new Uint8Array([...encoded, 0]))).toBeUndefined()
     const view = new DataView(encoded.buffer)
-    const bodyLength = view.getUint32(2)
-    const inside = new Uint8Array([...encoded.subarray(0, 6 + bodyLength), 0, 0, 0, 0, 0])
-    new DataView(inside.buffer).setUint32(2, bodyLength + 1)
-    expect(decodeClientState(inside)).toBeUndefined()
+    const bodyLength = view.getUint32(6)
+    const inside = new Uint8Array([...encoded.subarray(0, 10 + bodyLength), 0, 0, 0, 0, 0])
+    new DataView(inside.buffer).setUint32(6, bodyLength + 1)
+    expect(decodeEnvelope(inside)).toBeUndefined()
   })
 
   test('rejects a non-canonical optional tag in the body', async () => {
@@ -297,14 +323,14 @@ describe('encodeClientState / decodeClientState', () => {
       identity: randomIdentity(),
       groupID: 'codec-optional-tag',
     })
-    const encoded = frame({ ...group.state, treeHashCache: [undefined] })
-    const bodyLength = new DataView(encoded.buffer).getUint32(2)
-    expect(decodeClientState(encoded)?.treeHashCache).toEqual([undefined])
-    expect(encoded[6 + bodyLength - 1]).toBe(0)
+    const encoded = frame({ ...engineState(group), treeHashCache: [undefined] })
+    const bodyLength = new DataView(encoded.buffer).getUint32(6)
+    expect(decodeEnvelope(encoded)?.state.treeHashCache).toEqual([undefined])
+    expect(encoded[10 + bodyLength - 1]).toBe(0)
 
-    encoded[6 + bodyLength - 1] = 2
+    encoded[10 + bodyLength - 1] = 2
 
-    expect(decodeClientState(encoded)).toBeUndefined()
+    expect(decodeEnvelope(encoded)).toBeUndefined()
   })
 
   test('rejects an inner vector truncated before an absent sender tag', async () => {
@@ -314,7 +340,7 @@ describe('encodeClientState / decodeClientState', () => {
       groupID: 'codec-inner-truncation',
     })
     const state = {
-      ...group.state,
+      ...engineState(group),
       unappliedProposals: {
         'eg==': {
           proposal: { proposalType: 3 as const, remove: { removed: 0 } },
@@ -333,10 +359,10 @@ describe('encodeClientState / decodeClientState', () => {
       ...encoded.subarray(start + 10),
     ])
     truncated[start] = 8
-    const bodyLength = new DataView(encoded.buffer).getUint32(2) - 1
-    new DataView(truncated.buffer).setUint32(2, bodyLength)
-    expect(clientStateDecoder(truncated.subarray(6), 0)).toBeUndefined()
-    expect(decodeClientState(truncated)).toBeUndefined()
+    const bodyLength = new DataView(encoded.buffer).getUint32(6) - 1
+    new DataView(truncated.buffer).setUint32(6, bodyLength)
+    expect(clientStateDecoder(truncated.subarray(10), 0)).toBeUndefined()
+    expect(decodeEnvelope(truncated)).toBeUndefined()
   })
 
   test('rejects duplicate record entries accepted by the upstream decoder', async () => {
@@ -350,7 +376,7 @@ describe('encodeClientState / decodeClientState', () => {
       senderLeafIndex: 0,
     }
     const encoded = frame({
-      ...group.state,
+      ...engineState(group),
       unappliedProposals: { 'eg==': proposal, 'eQ==': proposal },
     })
     const entry = [1, 0x79, 0, 3, 0, 0, 0, 0, 1, 0, 0, 0, 0]
@@ -359,11 +385,11 @@ describe('encodeClientState / decodeClientState', () => {
     )
     expect(start).toBeGreaterThan(6)
     encoded[start + 1] = 0x7a
-    const upstream = clientStateDecoder(encoded.subarray(6), 0)
+    const upstream = clientStateDecoder(encoded.subarray(10), 0)
     expect(upstream).toBeDefined()
-    expect(upstream?.[1]).toBe(encoded.length - 6)
+    expect(upstream?.[1]).toBe(encoded.length - 10)
     expect(Object.keys(upstream?.[0].unappliedProposals ?? {})).toEqual(['eg=='])
-    expect(decodeClientState(encoded)).toBeUndefined()
+    expect(decodeEnvelope(encoded)).toBeUndefined()
   })
 
   test('an oversized body length returns undefined', async () => {
@@ -372,52 +398,18 @@ describe('encodeClientState / decodeClientState', () => {
       identity: randomIdentity(),
       groupID: 'codec-lengths',
     })
-    const encoded = frame(group.state)
-    new DataView(encoded.buffer).setUint32(2, 0xffffffff)
-    expect(decodeClientState(encoded)).toBeUndefined()
+    const encoded = frame(engineState(group))
+    new DataView(encoded.buffer).setUint32(6, 0xffffffff)
+    expect(decodeEnvelope(encoded)).toBeUndefined()
   })
 
-  test('rejects a body declared above 64 MB before copying it', () => {
-    const declaredLength = 64_000_001
-    const encoded = new Uint8Array(6)
-    encoded[0] = 3
-    new DataView(encoded.buffer).setUint32(2, declaredLength)
-    Object.defineProperty(encoded, 'length', { value: declaredLength + 6 })
-    const readBody = vi.spyOn(encoded, 'subarray')
-
-    expect(decodeClientState(encoded)).toBeUndefined()
-    expect(readBody).not.toHaveBeenCalled()
-  })
-
-  test('a version 2 row is refused', () => {
-    const context = [0, 1, 0, 1, 0, ...new Uint8Array(8), 0, 0, 0]
-    const retained = [0, 0, 0, 0, 32, ...new Uint8Array(32).fill(0x5a)]
-    const application = [0, 0, 0, 0, 1, retained.length, ...retained]
-    const leaf = [...new Uint8Array(10), ...application]
-    const tree = [0, 0, 0, 1, 0, leaf.length, ...leaf]
-    const historical = [...new Uint8Array(8), 0, ...tree, 0, 0, ...context]
-    const body = new Uint8Array([
-      ...context,
-      0,
-      ...new Uint8Array(8),
-      ...tree,
-      ...new Uint8Array(8),
-      0x40,
-      historical.length,
-      ...historical,
-      ...new TextEncoder().encode('\u0006active'),
-      0,
-    ])
-    const encoded = new Uint8Array(10 + body.length)
-    encoded[0] = 2
-    new DataView(encoded.buffer).setUint32(2, body.length)
-    encoded.set(body, 6)
-    const readBody = vi.spyOn(encoded, 'subarray')
-
-    expect(() => decodeClientState(encoded)).toThrow(
-      'decodeClientState: unsupported client-state version 2',
+  test('refuses a v3 row as an unsupported version', () => {
+    expect(() => decodeEnvelope(new Uint8Array([3, 0, 0, 0, 0, 0]))).toThrow(
+      UnsupportedStateVersionError,
     )
-    expect(readBody).not.toHaveBeenCalled()
+    expect(() => decodeEnvelope(new Uint8Array([3]))).toThrow(
+      expect.objectContaining({ version: 3 }),
+    )
   })
 
   test('an unknown version byte is refused', async () => {
@@ -428,18 +420,126 @@ describe('encodeClientState / decodeClientState', () => {
       groupID: 'codec-unknown-version',
     })
 
-    const encoded = encodeClientState(group.state)
-    expect(encoded[0]).toBe(3)
+    const encoded = encodeEnvelope(engineCheckpoint(group))
+    expect(encoded[0]).toBe(4)
 
     const tampered = encoded.slice()
-    tampered[0] = 4
+    tampered[0] = 9
 
-    expect(() => decodeClientState(tampered)).toThrow(
-      'decodeClientState: unsupported client-state version 4',
-    )
+    expect(() => decodeEnvelope(tampered)).toThrow(expect.objectContaining({ version: 9 }))
   })
 
   test('an empty buffer is a truncated read, not a version from the future', () => {
-    expect(decodeClientState(new Uint8Array())).toBeUndefined()
+    expect(decodeEnvelope(new Uint8Array())).toBeUndefined()
   })
+})
+
+test('refuses an unknown engine', async () => {
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'engine',
+  })
+  for (const [offset, value, field] of [
+    [1, 2, 'engineID'],
+    [3, 9, 'engineFormat'],
+  ] as const) {
+    const bytes = encodeEnvelope(engineCheckpoint(group))
+    new DataView(bytes.buffer).setUint16(offset, value)
+    expect(() => decodeEnvelope(bytes)).toThrow(UnsupportedEngineError)
+    expect(() => decodeEnvelope(bytes)).toThrow(
+      expect.objectContaining({ [field]: value, code: 'UNSUPPORTED_ENGINE' }),
+    )
+  }
+})
+
+test('returns undefined for malformed rows', async () => {
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'malformed',
+  })
+  const bytes = encodeEnvelope(engineCheckpoint(group))
+  new DataView(bytes.buffer).setUint32(6, 0)
+  expect(decodeEnvelope(bytes)).toBeUndefined()
+})
+
+test('returns undefined for a body exceeding 64,000,000 bytes', async () => {
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'oversized',
+  })
+  const state = { ...engineState(group), confirmationTag: new Uint8Array(16_384) }
+  const overhead = frame(state).length - 10 - state.confirmationTag.length
+  state.confirmationTag = new Uint8Array(64_000_001 - overhead)
+  const bytes = frame(state)
+  expect(new DataView(bytes.buffer).getUint32(6)).toBe(64_000_001)
+  expect(bytes.length - 10).toBe(64_000_001)
+  expect(decodeEnvelope(bytes) === undefined).toBe(true)
+})
+
+test.each([
+  { field: 'epoch', name: 'returns undefined for a reservation from another epoch' },
+  {
+    field: 'generation',
+    name: 'returns undefined for a reservation ahead of the own handshake ratchet',
+  },
+] as const)('$name', async ({ field }) => {
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'reservation-decode',
+  })
+  await group.reserveHandshakeGeneration(() => {})
+  const bytes = encodeEnvelope(engineCheckpoint(group))
+  const view = new DataView(bytes.buffer)
+  if (field === 'epoch') view.setBigUint64(6, group.epoch + 1n)
+  else view.setUint32(14, 2)
+  expect(decodeEnvelope(bytes)).toBeUndefined()
+})
+
+test.each([
+  { kind: 'future-epoch', name: 'the encoder refuses a future-epoch reservation' },
+  {
+    kind: 'generation',
+    name: 'the encoder refuses a reservation ahead of the own handshake ratchet',
+  },
+])('$name', async ({ kind }) => {
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'reservation-encode',
+  })
+  const handshakeReservation = {
+    epoch: kind === 'future-epoch' ? group.epoch + 1n : group.epoch,
+    generation: kind === 'future-epoch' ? 0 : 1,
+    consumed: false,
+  }
+  expect(() =>
+    encodeEnvelope({
+      state: { ...engineState(group) } as EngineState,
+      reservation: handshakeReservation,
+    }),
+  ).toThrow(ClientStateReservationError)
+})
+
+test('the encoder drops an earlier-epoch reservation', async () => {
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'reservation-stale',
+  })
+  const state = {
+    ...engineState(group),
+    groupContext: { ...engineState(group).groupContext, epoch: 1n },
+  }
+  expect(
+    decodeEnvelope(
+      encodeEnvelope({
+        state: state as EngineState,
+        reservation: { epoch: 0n, generation: 0, consumed: false },
+      }),
+    )?.reservation,
+  ).toBeNull()
 })

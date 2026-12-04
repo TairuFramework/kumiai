@@ -2,6 +2,7 @@ import { createFullIdentity, type OwnIdentity, randomIdentity } from '@kokuin/to
 import { defaultCredentialTypes, generateKeyPackageWithKey } from 'ts-mls'
 
 import { controlCapabilities } from '../../src/anchor.js'
+import { nativeContext } from '../../src/engine/native-state.js'
 import {
   commitInvite,
   createGroup,
@@ -9,12 +10,13 @@ import {
   type GroupHandle,
   processWelcome,
 } from '../../src/group.js'
-import { resolveMlsContext } from '../../src/group-context.js'
+import { resolveMLSContext } from '../../src/group-context.js'
 import { defaultKeyPackageLifetime } from '../../src/group-credential.js'
 import { addDevice } from '../../src/group-device.js'
 import { ledgerEntryDigest } from '../../src/ledger.js'
 import type { GroupOptions, KeyPackageBundle } from '../../src/types.js'
 import { type BoundLeaf, buildBoundLeaf } from './bound-leaf.js'
+import { bundleBytes } from './engine.js'
 import { buildManagementCapability } from './management-capability.js'
 
 const GROUP = 'device-write-group'
@@ -33,15 +35,15 @@ export async function buildBoundKeyPackageBundle(
   leaf: BoundLeaf,
   deviceSeed: Uint8Array,
 ): Promise<KeyPackageBundle> {
-  const context = await resolveMlsContext()
+  const context = nativeContext(nativeContext(await resolveMLSContext()))
   const keyPackage = await generateKeyPackageWithKey({
     lifetime: defaultKeyPackageLifetime(),
     credential: { credentialType: defaultCredentialTypes.basic, identity: leaf.identity },
     signatureKeyPair: { signKey: deviceSeed, publicKey: leaf.deviceKey },
-    cipherSuite: context.cipherSuite,
+    cipherSuite: nativeContext(context).cipherSuite,
     capabilities: controlCapabilities(),
   })
-  return { ...keyPackage, ownerDID: leaf.deviceID }
+  return bundleBytes({ ...keyPackage, ownerDID: leaf.deviceID })
 }
 
 export async function joinBoundDevice(): Promise<{
@@ -91,7 +93,6 @@ export async function joinBoundDevice(): Promise<{
     invite,
     welcome: welcomeMessage,
     keyPackageBundle,
-    ratchetTree: updatedCreatorGroup.state.ratchetTree,
     options: { resolveLedgerEntries: mapResolver(tokens) },
   })
   updatedCreatorGroup.confirmAdopted()
@@ -145,7 +146,6 @@ export async function twoDeviceProfileGroup(): Promise<{
     now: Date.now,
     group: deviceGroup,
     identity: deviceIdentity,
-
     keyPackage: targetKeyPackageBundle.publicPackage,
     device: targetIdentity.id,
     controller: controllerID,

@@ -64,7 +64,6 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries },
   })
   return { alice, bob, aliceGroup: added.newGroup, bobGroup, publish, resolveLedgerEntries }
@@ -96,7 +95,6 @@ async function addMember(params: {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries: params.resolveLedgerEntries },
   })
   return { adminGroup: added.newGroup, joinedGroup }
@@ -245,16 +243,10 @@ describe('createGroupCrypto', () => {
 
   test('unwrap refuses an opened frame with no authenticated sender', async () => {
     const { bobGroup } = await twoMemberGroup('ports-unwrap-no-sender')
-    const senderlessHandle = new Proxy(bobGroup, {
-      get(target, prop) {
-        if (prop === 'decrypt') {
-          return async (): Promise<{ payload: Uint8Array }> => ({
-            payload: utf8.encode('no sender'),
-          })
-        }
-        if (prop === 'sendAdmission') return target.sendAdmission.bind(target)
-        return Reflect.get(target, prop, target)
-      },
+    const senderlessHandle = bobGroup
+    vi.spyOn(senderlessHandle, 'decrypt').mockResolvedValue({
+      payload: utf8.encode('no sender'),
+      aad: new Uint8Array(),
     })
     const crypto = createGroupCrypto({
       access: simpleHandleAccess({ handle: () => senderlessHandle, adopt: () => {} }),

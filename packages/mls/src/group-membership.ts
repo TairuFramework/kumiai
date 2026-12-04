@@ -1,5 +1,4 @@
-import { type DefaultProposal, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
-
+import { removeProposal } from './engine/commit.js'
 import { commitWithEntries } from './group-commit.js'
 import { deriveGroup, type GroupHandle, mutexFor } from './group-handle.js'
 import type { YieldOptions } from './types.js'
@@ -23,24 +22,21 @@ export async function removeMember({
   ...options
 }: RemoveMemberParams): Promise<RemoveMemberResult> {
   return mutexFor(group).run(async () => {
-    const removeProposal: DefaultProposal = {
-      proposalType: defaultProposalTypes.remove,
-      remove: { removed: leafIndex },
-    }
+    const proposal = removeProposal(leafIndex)
 
     const enacted = ledgerEntries ?? []
     const result = await commitWithEntries({
       yield: options.yield,
       group,
-      extraProposals: [removeProposal],
+      proposals: [proposal],
       enacted,
     })
 
-    const newGroup = await deriveGroup(group, result.newState, options)
+    const newGroup = await deriveGroup(group, result.state, options)
     await newGroup.applyLedgerEntries(result.enacted, options)
 
     return {
-      commitMessage: encode(mlsMessageEncoder, result.commit),
+      commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
     }

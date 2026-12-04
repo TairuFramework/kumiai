@@ -1,9 +1,6 @@
 import { randomIdentity } from '@kokuin/token'
-import {
-  createLastResortKeyPackageBundle,
-  encodeKeyPackage,
-  encodePrivateKeyPackage,
-} from '@kumiai/mls'
+import { createLastResortKeyPackageBundle } from '@kumiai/mls'
+import { toB64 } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
 import { createKeyPackagePool } from '../src/pool.js'
@@ -49,8 +46,8 @@ describe('a foreign record is refused at the store boundary', () => {
     return {
       kind,
       ref,
-      keyPackage: encodeKeyPackage(bundle.publicPackage),
-      privatePackage: encodePrivateKeyPackage(bundle.privatePackage),
+      keyPackage: toB64(bundle.publicPackage),
+      privatePackage: toB64(bundle.privatePackage),
       notAfter: Math.floor(Date.now() / 1000) + 86_400,
       uploadedAt: null,
     } as never

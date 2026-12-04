@@ -47,7 +47,7 @@ The `nobleCryptoProvider` export differs **only in its hash**, which uses noble.
 `default/makeHpke`, and nothing imports `noble/makeAead` at v2.0.0.
 
 kumiai's own provider (`packages/mls/src/crypto.ts`) is all-noble and accepts **only suites 1 and 3**. It is the
-default for every kumiai context: `resolveMlsContext` (`mls/src/group-context.ts:154`) passes
+default for every kumiai context: `resolveMLSContext` (`mls/src/group-context.ts:154`) passes
 `createNobleCryptoProvider(...)` unless the caller overrides it. The Node group numbers below use ts-mls's default
 provider, whose WebCrypto Ed25519 and X25519 are 5–10x faster than noble. **Ratios against suite 1 therefore
 overstate the relative PQ cost kumiai would see.** Section 5 gives ratios against noble.

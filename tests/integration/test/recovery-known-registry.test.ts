@@ -14,9 +14,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { revokeChain } from './fixtures/controller-chain.js'
 
-const fixture = (await import(
-  new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-)) as {
+const fixture = (await import('./fixtures/lifecycle.js')) as {
   inception: ControllerBinding['prefix'][number]
   agent: (byte: number) => OwnIdentity
   controllerID: string
@@ -30,7 +28,6 @@ const fixture = (await import(
     identity: OwnIdentity
     iat: number
     exp: number
-
     parent?: string
     issuer?: OwnIdentity
   }) => Promise<ControllerBinding>
@@ -145,9 +142,7 @@ test('the adapter refuses a reply whose ledger omits an own-ledger revocation', 
   expect(malloryGroup.findMemberLeafIndex(mallory.id)).toBeDefined()
   s.install(added.newGroup)
   await s.responderGroup.processMessage({ message: added.commitMessage })
-  const { controllerSeed, inception } = await import(
-    new URL('../../../packages/mls/test/fixtures/lifecycle-ledger.ts', import.meta.url).href
-  )
+  const { controllerSeed, inception } = await import('./fixtures/lifecycle.js')
   const rev = await revokeChain({
     seed: controllerSeed,
     profile: 0,

@@ -12,6 +12,7 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 
 const INFO = new TextEncoder().encode('sealed-reply')
 
@@ -42,7 +43,7 @@ async function sealToLeafKey(
   publicKey: Uint8Array,
   plaintext: Uint8Array,
 ): Promise<Sealed> {
-  const { hpke } = group.context.cipherSuite
+  const { hpke } = engineContext(group).cipherSuite
   return await hpke.seal(await hpke.importPublicKey(publicKey), plaintext, INFO)
 }
 
@@ -51,7 +52,7 @@ async function openWithLeafKey(
   privateKey: Uint8Array,
   sealed: Sealed,
 ): Promise<Uint8Array> {
-  const { hpke } = group.context.cipherSuite
+  const { hpke } = engineContext(group).cipherSuite
   return await hpke.open(await hpke.importPrivateKey(privateKey), sealed.enc, sealed.ct, INFO)
 }
 
@@ -94,7 +95,6 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: addBob.welcomeMessage,
     keyPackageBundle: bobBundle,
-    ratchetTree: addBob.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries },
   })
 
@@ -105,8 +105,8 @@ describe('leaf HPKE key rotation on commit', () => {
   test('a commit rotates its author leaf HPKE key, stranding the pre-commit private key', async () => {
     const { alice, aliceGroup, bobGroup, publish } = await twoMemberGroup('rotation-committer')
 
-    const preCommitPublicKey = leafPublicKey(aliceGroup.state, 0)
-    const preCommitPrivateKey = ownLeafPrivateKey(aliceGroup.state)
+    const preCommitPublicKey = leafPublicKey(engineState(aliceGroup), 0)
+    const preCommitPrivateKey = ownLeafPrivateKey(engineState(aliceGroup))
 
     const carol = randomIdentity()
     const { invite } = await createInvite({
@@ -126,7 +126,7 @@ describe('leaf HPKE key rotation on commit', () => {
 
     await bobGroup.processMessage({ message: commit.commitMessage })
     expect(bobGroup.epoch).toBe(2n)
-    const postCommitPublicKey = leafPublicKey(bobGroup.state, 0)
+    const postCommitPublicKey = leafPublicKey(engineState(bobGroup), 0)
 
     expect(postCommitPublicKey).not.toEqual(preCommitPublicKey)
 
@@ -134,7 +134,7 @@ describe('leaf HPKE key rotation on commit', () => {
     const sealed = await sealToLeafKey(bobGroup, postCommitPublicKey, plaintext)
     await expect(openWithLeafKey(aliceGroup, preCommitPrivateKey, sealed)).rejects.toThrow()
 
-    const postCommitPrivateKey = ownLeafPrivateKey(commit.newGroup.state)
+    const postCommitPrivateKey = ownLeafPrivateKey(engineState(commit.newGroup))
     expect(postCommitPrivateKey).not.toEqual(preCommitPrivateKey)
     await expect(openWithLeafKey(aliceGroup, postCommitPrivateKey, sealed)).resolves.toEqual(
       plaintext,
@@ -144,14 +144,14 @@ describe('leaf HPKE key rotation on commit', () => {
       'No overlap between provided private keys and update path',
     )
     expect(aliceGroup.epoch).toBe(1n)
-    expect(ownLeafPrivateKey(aliceGroup.state)).toEqual(preCommitPrivateKey)
+    expect(ownLeafPrivateKey(engineState(aliceGroup))).toEqual(preCommitPrivateKey)
   })
 
   test('someone else commit leaves a non-committing member leaf HPKE key intact', async () => {
     const { alice, aliceGroup, bobGroup, publish } = await twoMemberGroup('rotation-bystander')
 
-    const bobPreCommitPublicKey = leafPublicKey(bobGroup.state, 1)
-    const bobPreCommitPrivateKey = ownLeafPrivateKey(bobGroup.state)
+    const bobPreCommitPublicKey = leafPublicKey(engineState(bobGroup), 1)
+    const bobPreCommitPrivateKey = ownLeafPrivateKey(engineState(bobGroup))
 
     const carol = randomIdentity()
     const { invite } = await createInvite({
@@ -170,7 +170,7 @@ describe('leaf HPKE key rotation on commit', () => {
     })
     await bobGroup.processMessage({ message: commit.commitMessage })
 
-    const bobPostCommitPublicKey = leafPublicKey(commit.newGroup.state, 1)
+    const bobPostCommitPublicKey = leafPublicKey(engineState(commit.newGroup), 1)
     expect(bobPostCommitPublicKey).toEqual(bobPreCommitPublicKey)
 
     const plaintext = new TextEncoder().encode('sealed to a bystander leaf')

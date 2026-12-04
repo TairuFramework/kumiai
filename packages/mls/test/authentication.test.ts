@@ -3,10 +3,12 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { defaultCredentialTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
-import { batchAuthService, createDIDAuthenticationService } from '../src/authentication.js'
+import { validateMemberCredential } from '../src/credential.js'
+import { batchAuthService, createDIDAuthenticationService } from '../src/engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { LeafBindingError } from '../src/errors.js'
-import { makeMLSCredential } from '../src/group.js'
 import { acceptsCredential } from './fixtures/authentication.js'
+import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 
 describe('createDIDAuthenticationService', () => {
   const authService = createDIDAuthenticationService()
@@ -284,4 +286,58 @@ test('credential fixture rejects binding failures and rethrows unexpected errors
     throw failure
   })
   await expect(acceptsCredential(unavailable, item)).rejects.toBe(failure)
+})
+
+test('validateMemberCredential matches the engine authentication service', async () => {
+  const identity = randomIdentity()
+  const other = randomIdentity()
+  const credential = makeMLSCredential({ identity })
+  if (!('identity' in credential)) throw new Error('Expected basic credential')
+  for (const params of [
+    { signaturePublicKey: identity.publicKey },
+    { signaturePublicKey: other.publicKey },
+    { signaturePublicKey: identity.publicKey, deviceDenySet: () => new Set([identity.id]) },
+  ]) {
+    expect(await validateMemberCredential({ identity: credential.identity, ...params })).toBe(
+      await createDIDAuthenticationService(params).validateCredential(
+        credential,
+        params.signaturePublicKey,
+      ),
+    )
+  }
+  const fixture = await leafCapabilityFixture()
+  const bound = fixture.credential()
+  if (!('identity' in bound)) throw new Error('Expected basic credential')
+  const params = { leafLifetime: () => 1 }
+  expect(
+    await validateMemberCredential({
+      identity: bound.identity,
+      signaturePublicKey: fixture.device.publicKey,
+      ...params,
+    }),
+  ).toBe(false)
+  expect(
+    await createDIDAuthenticationService(params).validateCredential(
+      bound,
+      fixture.device.publicKey,
+    ),
+  ).toBe(false)
+})
+
+test('a LeafBindingError yields false', async () => {
+  const identity = randomIdentity()
+  const other = randomIdentity()
+  const credential = makeMLSCredential({ identity })
+  if (!('identity' in credential)) throw new Error('Expected basic credential')
+  await expect(
+    createDIDAuthenticationService().validateCredentialBatch([
+      [{ credential, signaturePublicKey: other.publicKey }],
+    ]),
+  ).rejects.toBeInstanceOf(LeafBindingError)
+  expect(
+    await validateMemberCredential({
+      identity: credential.identity,
+      signaturePublicKey: other.publicKey,
+    }),
+  ).toBe(false)
 })

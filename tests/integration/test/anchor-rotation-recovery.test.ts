@@ -81,7 +81,6 @@ async function setup({
     invite: bobInvite.invite,
     welcome: added.welcomeMessage,
     bundle: bobInvite.bundle,
-    ratchetTree: group.state.ratchetTree,
     entrySlot: bobSlot,
   })
   const carolInvite = await mintInvite({

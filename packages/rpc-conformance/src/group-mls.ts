@@ -54,11 +54,17 @@ export type ConformanceBoundRecovery = {
   buildManagementCommit: (
     op: 'log' | 'deny' | 'deny-alias' | 'remove',
   ) => Promise<ConformanceCommit & { entries: Array<string> }>
+  denialAliases: { long: string; short: string }
+  buildRecoveryCommit: () => Promise<ConformanceCommit>
+}
+export type ConformanceBoundAdmission = Pick<
+  ConformanceBoundRecovery,
+  'requester' | 'denialAliases' | 'buildManagementCommit'
+> & {
+  responder: Pick<ConformanceGroupMLS, 'sealGroupInfo'>
   buildAdmission: (
     authority: 'effective' | 'removed' | 'unavailable' | 'foreign',
   ) => Promise<ConformanceCommit>
-  denialAliases: { long: string; short: string }
-  buildRecoveryCommit: () => Promise<ConformanceCommit>
 }
 export type ConformancePendingRecovery = {
   epoch: number
@@ -185,6 +191,9 @@ export type GroupMLSConformanceParamsCreateGroupParams = {
 export type GroupMLSConformanceParams = {
   label: string
   createGroup: (params: GroupMLSConformanceParamsCreateGroupParams) => Promise<ConformanceMLSGroup>
+  createBoundAdmission: (
+    binding?: 'root' | 'mbr' | 'membership',
+  ) => Promise<ConformanceBoundAdmission>
   createBoundRecovery: (
     binding?: 'root' | 'mbr' | 'membership',
   ) => Promise<ConformanceBoundRecovery>
@@ -681,9 +690,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       test.each(['log', 'deny'] as const)(
         'a management %s entry advances the authenticated ledger',
         async (op) => {
-          const { requester, responder, buildManagementCommit, buildAdmission } =
-            await params.createBoundRecovery()
+          const { requester, buildManagementCommit, buildAdmission } =
+            await params.createBoundAdmission()
           const before = await requester.readEpoch()
+          const previousLedger = await requester.getLedger()
           const built = await buildManagementCommit(op)
           expect(built.entries.length).toBeGreaterThan(0)
           expect(
@@ -693,23 +703,36 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             epochBefore: before,
             epochAfter: before + 1,
           })
-          expect(await requester.getLedger()).toEqual(await responder.getLedger())
+          expect(await requester.getLedger()).toEqual([...previousLedger, ...built.entries])
           expect(await requester.getLedger()).toEqual(expect.arrayContaining(built.entries))
+          const roster = await requester.rosterEntries()
+          const ledger = await requester.getLedger()
           const admission = await buildAdmission(op === 'log' ? 'unavailable' : 'effective')
           expect(
             await requester.processCommit({ commit: admission.commit, context: admission.context }),
           ).toMatchObject(
             op === 'log' ? { advanced: true } : { advanced: false, refusal: 'invalid' },
           )
+          if (op === 'deny') {
+            expect(await requester.readEpoch()).toBe(before + 1)
+            expect(await requester.rosterEntries()).toEqual(roster)
+            expect(await requester.getLedger()).toEqual(ledger)
+          }
         },
       )
 
       test('recovery refuses a stale reply that drops a known denial', async () => {
         const { requester, responder, buildManagementCommit, buildAdmission } =
-          await params.createBoundRecovery()
+          await params.createBoundAdmission()
         expect(await requester.prepareRecovery()).toBe('ready')
         const request = await requester.createRecoveryRequest({ requestID: 'retain-denial' })
         const staleReply = await responder.sealGroupInfo(request)
+        const fresh = await requester.applyRecovery({
+          sealed: staleReply,
+          requestID: 'retain-denial',
+        })
+        expect(fresh).not.toBeNull()
+        expect(fresh).not.toHaveProperty('renewalRequired')
         const denial = await buildManagementCommit('deny')
         expect(
           await requester.processCommit({ commit: denial.commit, context: denial.context }),
@@ -742,7 +765,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       })
 
       test("another member's incarnation is refused on membership admission", async () => {
-        const { requester, buildAdmission } = await params.createBoundRecovery('membership')
+        const { requester, buildAdmission } = await params.createBoundAdmission('membership')
         const epoch = await requester.readEpoch()
         const roster = await requester.rosterEntries()
         const ledger = await requester.getLedger()
@@ -760,7 +783,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
 
       test('a long-form denial refuses short-form admission', async () => {
         const { requester, denialAliases, buildManagementCommit, buildAdmission } =
-          await params.createBoundRecovery()
+          await params.createBoundAdmission()
         expect(denialAliases.long).toMatch(/^did:peer:4/)
         expect(denialAliases.long.startsWith(`${denialAliases.short}:`)).toBe(true)
         const denial = await buildManagementCommit('deny-alias')
@@ -831,7 +854,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         'a %s member root is refused on admission',
         async (authority) => {
           const { requester, buildManagementCommit, buildAdmission } =
-            await params.createBoundRecovery()
+            await params.createBoundAdmission()
           if (authority === 'removed') {
             const removal = await buildManagementCommit('remove')
             expect(

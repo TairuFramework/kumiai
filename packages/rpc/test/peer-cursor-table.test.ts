@@ -1,13 +1,12 @@
+import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { RecoveryRequiredError } from '../src/commit.js'
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { encodeMemoryCommit, memoryEntryID } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
-import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 
 const flush = (ms = 30) => new Promise((r) => setTimeout(r, ms))
 
@@ -335,10 +334,10 @@ describe('a peer the group left behind', { concurrent: false }, () => {
     await carol.peer.resync()
 
     const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery: fastRecovery })
-    await drainUntil(
-      () => bob.mls.epoch() === 4 && carol.mls.epoch() === 4,
-      'bob heals and the group advances to epoch 4',
-    )
+    await drainUntil({
+      done: () => bob.mls.epoch() === 4 && carol.mls.epoch() === 4,
+      description: 'bob heals and the group advances to epoch 4',
+    })
 
     expect(bob.mls.epoch()).toBe(4)
     expect(carol.mls.epoch()).toBe(4)

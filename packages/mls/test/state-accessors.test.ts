@@ -10,9 +10,9 @@ import {
   createKeyPackageBundle,
   processWelcome,
   removeMember,
-  restoreGroup,
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import { engineContext, engineState, restoreFromState } from './fixtures/engine.js'
 import { pipelineGroup } from './fixtures/lifecycle-pipeline.js'
 import { groupAtFloor } from './fixtures/lifecycle-scenario.js'
 
@@ -53,7 +53,6 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries },
   })
   return { aliceGroup: added.newGroup, bobGroup }
@@ -63,23 +62,27 @@ test("own leaf index is the member's leaf", async () => {
   const { aliceGroup: alice, bobGroup: bob } = await twoMemberGroup('accessor-leaves')
   expect(alice.ownLeafIndex).toBe(0)
   expect(bob.ownLeafIndex).toBe(1)
-  expect(alice.ownLeafIndex).toBe(alice.state.privatePath.leafIndex)
-  expect(bob.ownLeafIndex).toBe(bob.state.privatePath.leafIndex)
+  expect(alice.ownLeafIndex).toBe(engineState(alice).privatePath.leafIndex)
+  expect(bob.ownLeafIndex).toBe(engineState(bob).privatePath.leafIndex)
 })
 
 test('sender generation counts application frames sent', async () => {
   const { aliceGroup: alice, bobGroup: bob } = await twoMemberGroup('accessor-sender')
   expect(bob.senderGeneration()).toBe(0)
   expect(bob.senderGeneration()).toBe(
-    bob.state.secretTree.leafNodes[2]?.application.generation ?? 0,
+    engineState(bob).secretTree.leafNodes[2]?.application.generation ?? 0,
   )
   await alice.encrypt({ plaintext: utf8.encode('m0') })
   await alice.encrypt({ plaintext: utf8.encode('m1') })
   expect(alice.senderGeneration()).toBe(2)
-  expect(alice.senderGeneration()).toBe(alice.state.secretTree.leafNodes[0]?.application.generation)
+  expect(alice.senderGeneration()).toBe(
+    engineState(alice).secretTree.leafNodes[0]?.application.generation,
+  )
   await bob.encrypt({ plaintext: utf8.encode('reply') })
   expect(bob.senderGeneration()).toBe(1)
-  expect(bob.senderGeneration()).toBe(bob.state.secretTree.leafNodes[2]?.application.generation)
+  expect(bob.senderGeneration()).toBe(
+    engineState(bob).secretTree.leafNodes[2]?.application.generation,
+  )
 })
 
 test('receive generations are keyed by node index', async () => {
@@ -104,7 +107,7 @@ test('receive generations are keyed by node index', async () => {
   )
   for (const group of [alice, bob]) {
     for (const [node, generation] of group.receiveGenerations()) {
-      expect(generation).toBe(group.state.secretTree.leafNodes[node]?.application.generation)
+      expect(generation).toBe(engineState(group).secretTree.leafNodes[node]?.application.generation)
     }
   }
 })
@@ -117,9 +120,9 @@ test('a skipped frame leaves its generation unused', async () => {
   expect(bob.receiveUnusedGenerations()).toEqual(new Map([[0, new Set([0])]]))
   expect(bob.receiveUnusedGenerations().get(0)).toEqual(
     new Set(
-      Object.keys(bob.state.secretTree.leafNodes[0]?.application.unusedGenerations ?? {}).map(
-        Number,
-      ),
+      Object.keys(
+        engineState(bob).secretTree.leafNodes[0]?.application.unusedGenerations ?? {},
+      ).map(Number),
     ),
   )
   await bob.encrypt({ plaintext: utf8.encode('b0') })
@@ -133,16 +136,16 @@ test('a skipped frame leaves its generation unused', async () => {
   )
   expect(alice.receiveUnusedGenerations().get(2)).toEqual(
     new Set(
-      Object.keys(alice.state.secretTree.leafNodes[2]?.application.unusedGenerations ?? {}).map(
-        Number,
-      ),
+      Object.keys(
+        engineState(alice).secretTree.leafNodes[2]?.application.unusedGenerations ?? {},
+      ).map(Number),
     ),
   )
 })
 
 test('a member that never sent has no own receive entry', async () => {
   const { bobGroup: bob } = await twoMemberGroup('accessor-fresh')
-  expect(bob.state.secretTree.leafNodes[2]).toBeUndefined()
+  expect(engineState(bob).secretTree.leafNodes[2]).toBeUndefined()
   expect(bob.receiveGenerations().has(2)).toBe(false)
   expect(bob.receiveUnusedGenerations().has(2)).toBe(false)
   expect(bob.senderGeneration()).toBe(0)
@@ -163,33 +166,33 @@ test('returned maps are copies', async () => {
   unused.set(99, new Set([99]))
   expect(bob.receiveGenerations()).toEqual(new Map([[0, 2]]))
   expect(bob.receiveUnusedGenerations()).toEqual(new Map([[0, new Set([0])]]))
-  expect(bob.state.secretTree.leafNodes[0]?.application.generation).toBe(2)
+  expect(engineState(bob).secretTree.leafNodes[0]?.application.generation).toBe(2)
   expect(
-    Object.keys(bob.state.secretTree.leafNodes[0]?.application.unusedGenerations ?? {}),
+    Object.keys(engineState(bob).secretTree.leafNodes[0]?.application.unusedGenerations ?? {}),
   ).toEqual(['0'])
 })
 
 test('a pending proposal blocks sender advance', async () => {
   const { bobGroup: bob } = await twoMemberGroup('accessor-pending')
   const { newState } = await createProposal({
-    context: bob.context,
-    state: bob.state,
+    context: engineContext(bob),
+    state: engineState(bob),
     proposal: { proposalType: defaultProposalTypes.remove, remove: { removed: 0 } },
   })
-  const proposed = await restoreGroup({
+  const proposed = await restoreFromState({
     state: newState,
     credential: bob.credential,
     ledgerEntries: bob.ledgerTokens,
   })
-  expect(proposed.state.groupActiveState.kind).toBe('active')
-  expect(Object.keys(proposed.state.unappliedProposals)).toHaveLength(1)
+  expect(engineState(proposed).groupActiveState.kind).toBe('active')
+  expect(Object.keys(engineState(proposed).unappliedProposals)).toHaveLength(1)
   expect(proposed.canAdvanceSender).toBe(false)
 })
 
 test('an active member can advance its sender', async () => {
   const { aliceGroup: alice } = await twoMemberGroup('accessor-active')
-  expect(alice.state.groupActiveState.kind).toBe('active')
-  expect(Object.keys(alice.state.unappliedProposals)).toHaveLength(0)
+  expect(engineState(alice).groupActiveState.kind).toBe('active')
+  expect(Object.keys(engineState(alice).unappliedProposals)).toHaveLength(0)
   expect(alice.canAdvanceSender).toBe(true)
 })
 
@@ -197,8 +200,8 @@ test('a removed member cannot advance its sender', async () => {
   const { aliceGroup: alice, bobGroup: bob } = await twoMemberGroup('accessor-removed')
   const removed = await removeMember({ group: alice, leafIndex: 1 })
   await bob.processMessage({ message: removed.commitMessage })
-  expect(bob.state.groupActiveState.kind).toBe('removedFromGroup')
-  expect(Object.keys(bob.state.unappliedProposals)).toHaveLength(0)
+  expect(engineState(bob).groupActiveState.kind).toBe('removedFromGroup')
+  expect(Object.keys(engineState(bob).unappliedProposals)).toHaveLength(0)
   expect(bob.canAdvanceSender).toBe(false)
 })
 

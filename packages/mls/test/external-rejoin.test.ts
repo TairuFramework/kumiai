@@ -4,7 +4,6 @@ import {
   decode,
   defaultExtensionTypes,
   encode,
-  makeCustomExtension,
   mlsMessageDecoder,
   mlsMessageEncoder,
   nodeTypes,
@@ -33,6 +32,7 @@ import type { GroupOptions, Invite } from '../src/types.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 import { controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -197,7 +197,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
     expect(bobGroup.epoch).toBe(1n)
 
@@ -244,7 +243,7 @@ describe('joinGroupExternal — stale device recovery', () => {
     if (decodedRejoin?.wireformat !== wireformats.mls_public_message) {
       throw new Error('failed to decode rejoin commit')
     }
-    await aliceAdvanced.processMessage({ message: decodedRejoin })
+    await aliceAdvanced.processMessage({ message: encode(mlsMessageEncoder, decodedRejoin) })
     expect(aliceAdvanced.epoch).toBe(bobRejoined.epoch)
 
     const msgAB = await aliceAdvanced.encrypt({
@@ -259,7 +258,7 @@ describe('joinGroupExternal — stale device recovery', () => {
 
     const bobLeafIndex = aliceAdvanced.findMemberLeafIndex(bob.id)
     expect(bobLeafIndex).toBeDefined()
-    const bobLeafCount = aliceAdvanced.state.ratchetTree.filter((node) => {
+    const bobLeafCount = engineState(aliceAdvanced).ratchetTree.filter((node) => {
       if (node == null || node.nodeType !== nodeTypes.leaf) return false
       if (!('identity' in node.leaf.credential)) return false
       const text = new TextDecoder().decode(node.leaf.credential.identity)
@@ -279,10 +278,10 @@ describe('joinGroupExternal — stale device recovery', () => {
     const carol = randomIdentity()
 
     const customExtensionType = 0xf200
-    const customExtension = makeCustomExtension({
-      extensionType: customExtensionType,
-      extensionData: new TextEncoder().encode('genesis-anchor'),
-    })
+    const customExtension = {
+      type: customExtensionType,
+      data: new TextEncoder().encode('genesis-anchor'),
+    }
     const base = controlCapabilities()
     const extensionAwareCapabilities = {
       ...base,
@@ -317,7 +316,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
     expect(bobGroup.epoch).toBe(1n)
 
@@ -360,7 +358,7 @@ describe('joinGroupExternal — stale device recovery', () => {
     if (decodedRejoin?.wireformat !== wireformats.mls_public_message) {
       throw new Error('failed to decode rejoin commit')
     }
-    await aliceAdvanced.processMessage({ message: decodedRejoin })
+    await aliceAdvanced.processMessage({ message: encode(mlsMessageEncoder, decodedRejoin) })
     const message = await aliceAdvanced.encrypt({
       plaintext: new TextEncoder().encode('back with ext'),
     })
@@ -394,7 +392,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
 
@@ -436,7 +433,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
     expect(bobCred.id).toBe(bob.id)
 
@@ -493,7 +489,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
@@ -560,7 +555,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceA.state.ratchetTree,
       options: memberOptions,
     })
 
@@ -588,7 +582,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite: carolInvite,
       welcome: carolWelcome,
       keyPackageBundle: carolKP,
-      ratchetTree: aliceB.state.ratchetTree,
       options: memberOptions,
     })
     expect(aliceB.epoch).toBe(2n)
@@ -635,8 +628,8 @@ describe('joinGroupExternal — stale device recovery', () => {
     if (decodedRejoin?.wireformat !== wireformats.mls_public_message) {
       throw new Error('failed to decode rejoin commit')
     }
-    await aliceD.processMessage({ message: decodedRejoin })
-    await carolGroup.processMessage({ message: decodedRejoin })
+    await aliceD.processMessage({ message: encode(mlsMessageEncoder, decodedRejoin) })
+    await carolGroup.processMessage({ message: encode(mlsMessageEncoder, decodedRejoin) })
     expect(aliceD.epoch).toBe(bobRejoined.epoch)
     expect(carolGroup.epoch).toBe(bobRejoined.epoch)
 
@@ -738,11 +731,11 @@ test('an external join authentication context follows the returned handle ledger
       },
     })
     await result.group.applyLedgerEntries([token])
-    const own = result.group.state.ratchetTree[result.group.state.privatePath.leafIndex * 2]
+    const own = engineState(result.group).ratchetTree[result.group.ownLeafIndex * 2]
     if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing own leaf')
     expect(result.group.currentDenySet().has(bob.id)).toBe(true)
     await expect(
-      acceptsCredential(result.group.context.authService, {
+      acceptsCredential(engineContext(result.group).authService, {
         credential: own.leaf.credential,
         signaturePublicKey: own.leaf.signaturePublicKey,
       }),

@@ -1,4 +1,5 @@
 import { setImmediate } from 'node:timers/promises'
+import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test, vi } from 'vitest'
 
 import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
@@ -9,10 +10,8 @@ import {
 } from '../src/recovery.js'
 import { APP_TOPIC_LABEL, commitTopic, protocolTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit, publishedCommitDigest } from './fixtures/commits.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { makeMLSPeer } from './fixtures/peer.js'
-import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 
 const flush = (ms = 30) => new Promise((r) => setTimeout(r, ms))
 
@@ -111,9 +110,12 @@ describe('recovery rendezvous', { concurrent: false }, () => {
     })
     try {
       const recovery = bob.peer.recover()
-      await drainUntil(() => seal.mock.calls.length === 1, 'first recovery seal')
+      await drainUntil({
+        done: () => seal.mock.calls.length === 1,
+        description: 'first recovery seal',
+      })
       await vi.advanceTimersByTimeAsync(60)
-      await drainUntil(() => dropped, 'recovery request drop')
+      await drainUntil({ done: () => dropped, description: 'recovery request drop' })
       await vi.advanceTimersByTimeAsync(60)
       expect((await recovery).advanced).toBe(true)
       expect(dropped).toBe(true)
@@ -163,8 +165,8 @@ describe('recovery rendezvous', { concurrent: false }, () => {
           payload: encodeRecoveryConfirmRequest({ ...original, requestID, request }),
         }),
       })
-      await drainUntil(
-        () =>
+      await drainUntil({
+        done: () =>
           hub.published.some((message) => {
             const frame = decodeHandshakeFrame(message.payload)
             return (
@@ -172,8 +174,8 @@ describe('recovery rendezvous', { concurrent: false }, () => {
               decodeRecoveryVerdict(frame.payload).requestID === requestID
             )
           }),
-        'confirmation verdict publication',
-      )
+        description: 'confirmation verdict publication',
+      })
       const response = hub.published.find((message) => {
         const frame = decodeHandshakeFrame(message.payload)
         return (
@@ -261,7 +263,10 @@ describe('recovery rendezvous', { concurrent: false }, () => {
     const recovery = bob.peer.recover()
     void recovery.catch(() => {})
     try {
-      await drainUntil(() => sealing.mock.calls.length > 0, 'recovery seal call')
+      await drainUntil({
+        done: () => sealing.mock.calls.length > 0,
+        description: 'recovery seal call',
+      })
       const committing = bob.peer.commit({ build })
       void committing.catch(() => {})
       await setImmediate()

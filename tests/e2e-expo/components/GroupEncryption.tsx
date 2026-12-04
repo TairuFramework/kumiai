@@ -4,15 +4,12 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  nobleCryptoProvider,
   processWelcome,
 } from '@kumiai/mls'
 import { useState } from 'react'
 import { Button, Text } from 'react-native'
 
 async function createGroupMessage(): Promise<string> {
-  const options = { cryptoProvider: nobleCryptoProvider }
-
   const alice = randomIdentity()
   const bob = randomIdentity()
 
@@ -20,7 +17,6 @@ async function createGroupMessage(): Promise<string> {
     now: Date.now,
     identity: alice,
     groupID: 'e2e-test',
-    ...options,
   })
 
   const { invite } = await createInvite({
@@ -30,7 +26,7 @@ async function createGroupMessage(): Promise<string> {
     permission: 'member',
   })
 
-  const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob, ...options })
+  const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
 
   const { welcomeMessage, newGroup } = await commitInvite({
     now: Date.now,
@@ -44,8 +40,6 @@ async function createGroupMessage(): Promise<string> {
     invite,
     welcome: welcomeMessage,
     keyPackageBundle: bobKP,
-    ratchetTree: newGroup.state.ratchetTree,
-    options,
   })
 
   const msg = new TextEncoder().encode('hello from expo')

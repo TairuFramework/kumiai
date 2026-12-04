@@ -11,6 +11,7 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 
 async function threeMemberGroup(groupID: string) {
   const alice = randomIdentity()
@@ -51,7 +52,6 @@ async function threeMemberGroup(groupID: string) {
     invite: bobInvite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bobBundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries },
   })
   const { invite: carolInvite } = await createInvite({
@@ -77,12 +77,12 @@ test('the judging pass leaves the receiver state unchanged and burns no generati
   if (message?.wireformat !== wireformats.mls_private_message) {
     throw new Error('Expected a private commit')
   }
-  const before = structuredClone(bobGroup.state)
+  const before = structuredClone(engineState(bobGroup))
 
   let judged = 0
   await processMessage({
-    context: bobGroup.context,
-    state: bobGroup.state,
+    context: engineContext(bobGroup),
+    state: engineState(bobGroup),
     message,
     callback: () => {
       judged++
@@ -91,7 +91,7 @@ test('the judging pass leaves the receiver state unchanged and burns no generati
   })
 
   expect(judged).toBe(1)
-  expect(bobGroup.state).toEqual(before)
+  expect(engineState(bobGroup)).toEqual(before)
 
   await bobGroup.processMessage({ message: commit })
   expect(bobGroup.epoch).toBe(aliceGroup.epoch)

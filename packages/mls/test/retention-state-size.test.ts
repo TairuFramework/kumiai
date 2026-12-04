@@ -2,7 +2,7 @@ import { randomIdentity } from '@kokuin/token'
 import { createCommit, encode, mlsMessageEncoder } from 'ts-mls'
 import { expect, test } from 'vitest'
 
-import { encodeClientState } from '../src/codec.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import {
   commitInvite,
   createGroup,
@@ -12,8 +12,14 @@ import {
   processWelcome,
 } from '../src/group.js'
 import { KUMIAI_KEY_RETENTION_CONFIG } from '../src/group-context.js'
-import { deriveGroup } from '../src/group-handle.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import {
+  reconstructGroup as deriveGroup,
+  encodeEngine,
+  engineCheckpoint,
+  engineContext,
+  engineState,
+} from './fixtures/engine.js'
 
 async function group(size: number): Promise<Array<GroupHandle>> {
   const admin = randomIdentity()
@@ -49,7 +55,6 @@ async function group(size: number): Promise<Array<GroupHandle>> {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries },
     })
     adminGroup = added.newGroup
@@ -62,7 +67,7 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
   const [first, receiver, other] = (await group(3)) as [GroupHandle, GroupHandle, GroupHandle]
   let admin = first
   const peers = 2
-  const frames = KUMIAI_KEY_RETENTION_CONFIG.retainKeysForGenerations * 2 + peers
+  const frames = KUMIAI_KEY_RETENTION_CONFIG.retainGenerations * 2 + peers
   for (let epoch = 0; epoch < 5; epoch++) {
     for (const sender of [admin, other]) {
       for (let i = 0; i < frames; i++) {
@@ -71,13 +76,13 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
       }
     }
     if (epoch === 4) break
-    const built = await createCommit({ context: admin.context, state: admin.state })
+    const built = await createCommit({ context: engineContext(admin), state: engineState(admin) })
     const frame = encode(mlsMessageEncoder, built.commit)
     await receiver.processMessage({ message: frame })
     await other.processMessage({ message: frame })
-    admin = await deriveGroup(admin, built.newState)
+    admin = await deriveGroup({ group: admin, state: built.newState as EngineState })
     admin.confirmAdopted()
   }
-  const bytes = encodeClientState(receiver.state).length
+  const bytes = encodeEngine(engineCheckpoint(receiver)).length
   expect(bytes).toBeLessThan(48 * 1024)
 }, 120_000)

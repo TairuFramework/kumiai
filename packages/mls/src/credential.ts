@@ -1,7 +1,8 @@
 import type { SignedEvent } from '@kokuin/controller'
+import type { CryptoProvider as KokuinCryptoProvider } from '@kokuin/crypto'
 import { normalizeDID } from '@kokuin/token'
-import { type Credential, defaultCredentialTypes, isDefaultCredential } from 'ts-mls'
 
+import { createDIDAuthenticationService } from './engine/authentication.js'
 import type { ControllerBeacon } from './registry.js'
 
 export type MemberCredential = {
@@ -118,17 +119,27 @@ export function parseMLSCredentialIdentity(identity: Uint8Array): MLSCredentialI
   return result
 }
 
-export function didFromCredential(credential: Credential): string | null {
-  if (
-    !isDefaultCredential(credential) ||
-    credential.credentialType !== defaultCredentialTypes.basic
-  ) {
-    return null
-  }
-  try {
-    const id = parseMLSCredentialIdentity(credential.identity).id
-    return id === '' ? null : normalizeDID(id)
-  } catch {
-    return null
-  }
+export function didFromCredential(identity: Uint8Array): string {
+  return normalizeDID(parseMLSCredentialIdentity(identity).id)
+}
+
+export type ValidateMemberCredentialParams = {
+  identity: Uint8Array
+  signaturePublicKey: Uint8Array
+  crypto?: KokuinCryptoProvider
+  yield?: boolean
+  deviceDenySet?: () => ReadonlySet<string>
+  leafLifetime?: () => number | undefined
+  trustedGrantLifetime?: () => number | undefined
+}
+
+export function validateMemberCredential({
+  identity,
+  signaturePublicKey,
+  ...deps
+}: ValidateMemberCredentialParams): Promise<boolean> {
+  return createDIDAuthenticationService(deps).validateCredential(
+    { credentialType: 1, identity },
+    signaturePublicKey,
+  )
 }

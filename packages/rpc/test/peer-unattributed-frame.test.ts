@@ -1,10 +1,10 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import type { GroupCrypto } from '../src/crypto.js'
 import { createGroupPeer } from '../src/peer.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 30))
 

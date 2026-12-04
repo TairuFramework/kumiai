@@ -54,7 +54,6 @@ describe('a Welcome delivered a second time', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: groupWithBob.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
     expect(bobGroup.epoch).toBe(1n)
@@ -83,7 +82,6 @@ describe('a Welcome delivered a second time', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: groupWithBob.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
@@ -131,7 +129,7 @@ describe('a Welcome delivered a second time', () => {
     })
     publishInvite(tokens, invite)
     const bobKeyBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
-    const { welcomeMessage, newGroup: groupWithBob } = await commitInvite({
+    const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKeyBundle.publicPackage,
@@ -143,7 +141,6 @@ describe('a Welcome delivered a second time', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: groupWithBob.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     }
     const first = await processWelcome(join)
@@ -188,7 +185,6 @@ describe('the safe join path', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: groupWithBob.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     }
 
@@ -248,7 +244,7 @@ describe('the safe join path', () => {
     })
     publishInvite(tokens, invite)
     const bobKeyBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
-    const { welcomeMessage, newGroup: groupWithBob } = await commitInvite({
+    const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKeyBundle.publicPackage,
@@ -260,7 +256,6 @@ describe('the safe join path', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: groupWithBob.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
       joined: ['some-other-group', 'a-third-group'],
     })

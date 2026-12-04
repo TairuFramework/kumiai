@@ -14,8 +14,7 @@ import type {
   HubReceiveSubscription,
   LogHub,
 } from '@kumiai/hub-tunnel'
-
-import { DEFAULT_MAX_DEPTH, DEFAULT_MAX_RETENTION, type FakeHubOptions } from './fake-hub.js'
+import { DEFAULT_MAX_DEPTH, DEFAULT_MAX_RETENTION, type FakeHubOptions } from '@kumiai/rpc-testing'
 
 type Sink = {
   push: (message: StoredMessage) => void
@@ -38,7 +37,6 @@ export class DurableFakeHub implements LogHub {
   #publishRecords = new Map<string, string>()
   #logClass = new Set<string>()
   published: Array<StoredMessage> = []
-
   #maxRetention: number
   #maxDepth: number
 

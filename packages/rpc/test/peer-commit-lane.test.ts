@@ -1,4 +1,5 @@
 import type { MailboxHub } from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
@@ -6,7 +7,6 @@ import { createGroupPeer } from '../src/peer.js'
 import { APP_TOPIC_LABEL, commitTopic, protocolTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { buildLedgerCommit, chat, makeMLSPeer, type Protocols } from './fixtures/peer.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 30))

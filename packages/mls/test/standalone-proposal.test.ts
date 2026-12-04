@@ -1,5 +1,6 @@
 import { randomIdentity } from '@kokuin/token'
 import {
+  clientStateEncoder,
   createProposal,
   createUpdateProposal,
   defaultProposalTypes,
@@ -10,20 +11,27 @@ import {
 } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import {
   commitInvite,
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  decodeClientState,
-  encodeClientState,
-  GroupHandle,
+  type GroupHandle,
   processWelcome,
   proposeSelfRemoval,
-  restoreGroup,
   StandaloneProposalRefusedError,
 } from '../src/index.js'
+import {
+  constructFromEngine,
+  decodeEngine,
+  encodeEngine,
+  engineContext,
+  engineKeyPackage,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 
 const refused = { name: 'StandaloneProposalRefusedError', code: 'STANDALONE_PROPOSAL_REFUSED' }
 
@@ -49,7 +57,6 @@ async function pair() {
     invite,
     welcome: result.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: result.newGroup.state.ratchetTree,
   })
   return { author: result.newGroup, joined }
 }
@@ -57,16 +64,19 @@ async function pair() {
 async function proposal(group: GroupHandle, kind: 'add' | 'update', wireAsPublicMessage = false) {
   if (kind === 'update')
     return await createUpdateProposal({
-      context: group.context,
-      state: group.state,
+      context: engineContext(group),
+      state: engineState(group),
       wireAsPublicMessage,
     })
   const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
   return await createProposal({
-    context: group.context,
-    state: group.state,
+    context: engineContext(group),
+    state: engineState(group),
     wireAsPublicMessage,
-    proposal: { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
+    proposal: {
+      proposalType: defaultProposalTypes.add,
+      add: { keyPackage: engineKeyPackage(bundle.publicPackage) },
+    },
   })
 }
 
@@ -75,7 +85,7 @@ for (const wireAsPublicMessage of [true, false]) {
     test(`a received standalone ${kind} is refused before an accept-all policy runs (${wireAsPublicMessage ? 'public' : 'private'})`, async () => {
       const { author, joined } = await pair()
       const pending = await proposal(joined, kind, wireAsPublicMessage)
-      const snapshot = structuredClone(author.state)
+      const snapshot = structuredClone(engineState(author))
       const policy = vi.fn(() => 'accept' as const)
       const persist = vi.fn()
       await expect(
@@ -87,19 +97,17 @@ for (const wireAsPublicMessage of [true, false]) {
       ).rejects.toMatchObject(refused)
       expect(policy).not.toHaveBeenCalled()
       expect(persist).not.toHaveBeenCalled()
-      expect(author.state).toEqual(snapshot)
-      expect(Object.values(author.state.unappliedProposals)).toEqual([])
+      expect(engineState(author)).toEqual(snapshot)
+      expect(author.pendingProposals()).toEqual([])
     })
   }
 }
 
 test('a standalone self-Remove is still accepted', async () => {
   const { author, joined } = await pair()
-  const removal = await proposeSelfRemoval(joined)
+  const removal = await proposeSelfRemoval(joined, { persist: () => {} })
   await expect(author.processMessage({ message: removal.frame })).resolves.toBeNull()
-  expect(Object.values(author.state.unappliedProposals)).toEqual(
-    Object.values(joined.state.unappliedProposals),
-  )
+  expect(author.pendingProposals()).toEqual(joined.pendingProposals())
 })
 
 for (const kind of ['add', 'update'] as const) {
@@ -107,9 +115,9 @@ for (const kind of ['add', 'update'] as const) {
     const { joined } = await pair()
     const pending = await proposal(joined, kind)
     await expect(
-      GroupHandle.create({
+      constructFromEngine({
         state: pending.newState,
-        context: joined.context,
+        context: engineContext(joined),
         credential: joined.credential,
       }),
     ).rejects.toThrow(StandaloneProposalRefusedError)
@@ -118,9 +126,17 @@ for (const kind of ['add', 'update'] as const) {
   test(`decoding or restoring a state that holds a pending ${kind} is refused`, async () => {
     const { joined } = await pair()
     const pending = await proposal(joined, kind)
-    expect(decodeClientState(encodeClientState(pending.newState))).toBeUndefined()
+    expect(() => encodeEngine({ state: pending.newState, reservation: null })).toThrow(
+      StandaloneProposalRefusedError,
+    )
+    const payload = encode(clientStateEncoder, pending.newState)
+    const bytes = new Uint8Array(10 + payload.length)
+    bytes.set([4, 0, 1, 0, 1, 0])
+    new DataView(bytes.buffer).setUint32(6, payload.length)
+    bytes.set(payload, 10)
+    expect(decodeEngine(bytes)?.state).toBeUndefined()
     await expect(
-      restoreGroup({ state: pending.newState, credential: joined.credential }),
+      restoreFromState({ state: pending.newState, credential: joined.credential }),
     ).rejects.toMatchObject(refused)
   })
 
@@ -131,8 +147,8 @@ for (const kind of ['add', 'update'] as const) {
       commitWithEntries({
         group: author,
         enacted: [],
-        extraProposals: [],
-        pendingProposals: pending.newState.unappliedProposals,
+        proposals: [],
+        pendingState: pending.newState as EngineState,
       }),
     ).rejects.toMatchObject(refused)
   })
@@ -141,25 +157,25 @@ for (const kind of ['add', 'update'] as const) {
     const { author, joined } = await pair()
     const pending = await proposal(joined, kind, true)
     const received = await rawProcess({
-      context: author.context,
-      state: author.state,
+      context: engineContext(author),
+      state: engineState(author),
       message: pending.message,
       callback: () => 'accept',
     })
-    Object.assign(author.state.unappliedProposals, received.newState.unappliedProposals)
+    Object.assign(engineState(author).unappliedProposals, received.newState.unappliedProposals)
     const commit = await rawCommit({
-      context: author.context,
-      state: author.state,
+      context: engineContext(author),
+      state: engineState(author),
       extraProposals: [],
     })
-    Object.assign(joined.state, pending.newState)
-    const snapshot = structuredClone(joined.state)
+    Object.assign(engineState(joined), pending.newState)
+    const snapshot = structuredClone(engineState(joined))
     await expect(
       joined.processMessage({
         message: encode(mlsMessageEncoder, commit.commit),
         commitPolicy: () => 'accept',
       }),
     ).rejects.toMatchObject(refused)
-    expect(joined.state).toEqual(snapshot)
+    expect(engineState(joined)).toEqual(snapshot)
   })
 }

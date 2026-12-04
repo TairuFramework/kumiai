@@ -48,6 +48,8 @@
   "devDependencies": {
     "@kumiai/hub-conformance": "workspace:^",
     "@kumiai/hub-protocol": "workspace:^",
+    "@kumiai/mls-rpc-testing": "workspace:^",
+    "@kumiai/mls-testing": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
     "@sozai/bytes": "catalog:",
     "ts-mls": "catalog:",

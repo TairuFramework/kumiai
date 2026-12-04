@@ -1,16 +1,14 @@
 import { normalizeDID, type SigningIdentity } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
-import {
-  type DefaultProposal,
-  defaultCredentialTypes,
-  defaultProposalTypes,
-  encode,
-  isDefaultCredential,
-  type KeyPackage,
-  mlsMessageEncoder,
-} from 'ts-mls'
 
 import { parseMLSCredentialIdentity } from './credential.js'
+import {
+  type EngineProposal,
+  addProposal as engineAddProposal,
+  removeProposal,
+} from './engine/commit.js'
+import { devicePackageIdentity } from './engine/device.js'
+import type { KeyPackageBytes } from './engine/key-package-codec.js'
 import { commitWithEntries } from './group-commit.js'
 import { deriveGroup, type GroupHandle, mutexFor } from './group-handle.js'
 import { signLedgerEntry } from './ledger.js'
@@ -57,14 +55,14 @@ export async function registerDevice({
     const result = await commitWithEntries({
       yield: params.yield,
       group,
-      extraProposals: [],
+      proposals: [],
       enacted: [token],
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup(group, result.newState, params)
+    const newGroup = await deriveGroup(group, result.state, params)
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
-      commitMessage: encode(mlsMessageEncoder, result.commit),
+      commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
     }
@@ -96,14 +94,14 @@ export async function labelDevice({
     const result = await commitWithEntries({
       yield: params.yield,
       group,
-      extraProposals: [],
+      proposals: [],
       enacted: [token],
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup(group, result.newState, params)
+    const newGroup = await deriveGroup(group, result.state, params)
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
-      commitMessage: encode(mlsMessageEncoder, result.commit),
+      commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
     }
@@ -112,7 +110,7 @@ export async function labelDevice({
 
 export type AddDeviceParams = GroupSigner & {
   now: Now
-  keyPackage: KeyPackage
+  keyPackage: KeyPackageBytes
   device: string
   controller: string
   capability: string
@@ -125,16 +123,13 @@ export async function addDevice({
   ...params
 }: AddDeviceParams): Promise<DeviceWriteResult & { welcomeMessage: Uint8Array }> {
   return mutexFor(group).run(async () => {
-    const credential = params.keyPackage.leafNode.credential
-    if (
-      !isDefaultCredential(credential) ||
-      credential.credentialType !== defaultCredentialTypes.basic
-    ) {
+    const credential = devicePackageIdentity(params.keyPackage)
+    if (credential == null) {
       throw new Error(
         'addDevice: the key package carries a non-basic credential, which names no device DID',
       )
     }
-    const presentedDID = normalizeDID(parseMLSCredentialIdentity(credential.identity).id)
+    const presentedDID = normalizeDID(parseMLSCredentialIdentity(credential).id)
     if (presentedDID !== normalizeDID(params.device)) {
       throw new Error(
         `addDevice: the key package presents ${presentedDID}, not the device ${normalizeDID(params.device)}`,
@@ -151,15 +146,12 @@ export async function addDevice({
         value: { op: 'add', controller: params.controller, capability: params.capability },
       },
     })
-    const addProposal: DefaultProposal = {
-      proposalType: defaultProposalTypes.add,
-      add: { keyPackage: params.keyPackage },
-    }
+    const addProposal = engineAddProposal(params.keyPackage)
     const result = await commitWithEntries({
       yield: params.yield,
       group,
       now,
-      extraProposals: [addProposal],
+      proposals: [addProposal],
       enacted: [token],
       ratchetTreeExtension: true,
       requireAdmin: false,
@@ -167,11 +159,11 @@ export async function addDevice({
     if (result.welcome == null) {
       throw new Error('addDevice: expected a Welcome message for the add proposal')
     }
-    const newGroup = await deriveGroup(group, result.newState, params)
+    const newGroup = await deriveGroup(group, result.state, params)
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
-      commitMessage: encode(mlsMessageEncoder, result.commit),
-      welcomeMessage: encode(mlsMessageEncoder, result.welcome),
+      commitMessage: result.commit,
+      welcomeMessage: result.welcome,
       newGroup,
       epoch: newGroup.epoch,
     }
@@ -200,21 +192,19 @@ export async function revokeDevice({
       },
     })
     const leafIndex = group.findMemberLeafIndex(params.device)
-    const proposals: Array<DefaultProposal> =
-      leafIndex === undefined
-        ? []
-        : [{ proposalType: defaultProposalTypes.remove, remove: { removed: leafIndex } }]
+    const proposals: Array<EngineProposal> =
+      leafIndex === undefined ? [] : [removeProposal(leafIndex)]
     const result = await commitWithEntries({
       yield: params.yield,
       group,
-      extraProposals: proposals,
+      proposals: proposals,
       enacted: [token],
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup(group, result.newState, params)
+    const newGroup = await deriveGroup(group, result.state, params)
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
-      commitMessage: encode(mlsMessageEncoder, result.commit),
+      commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
     }
@@ -246,14 +236,14 @@ export async function announceControllerBeacon({
     const result = await commitWithEntries({
       yield: params.yield,
       group,
-      extraProposals: [],
+      proposals: [],
       enacted: [token],
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup(group, result.newState, params)
+    const newGroup = await deriveGroup(group, result.state, params)
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
-      commitMessage: encode(mlsMessageEncoder, result.commit),
+      commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
     }

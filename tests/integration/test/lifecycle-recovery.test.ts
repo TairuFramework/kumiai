@@ -1,6 +1,5 @@
 import type { OwnIdentity } from '@kokuin/token'
 import {
-  type ClientState,
   type ControllerBinding,
   commitInvite,
   commitLedgerEntries,
@@ -9,13 +8,14 @@ import {
   createKeyPackageBundle,
   type DeviceRegistry,
   exportGroupInfo,
-  GroupHandle,
+  type GroupHandle,
   joinGroupExternal,
   parseMLSCredentialIdentity,
   processWelcome,
   renewLeaf,
   revokeWithProof,
   signLedgerEntry,
+  type TreeView,
   verifyLedgerEntry,
 } from '@kumiai/mls'
 import {
@@ -45,21 +45,23 @@ import {
   createMemoryCommitJournal,
   type Protocols,
 } from './app-lane-e2e.js'
+import { attestPublicGroupInfo } from './fixtures/recovery-wire.js'
 import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
-const fixture = (await import(
-  new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-)) as {
+const fixture = (await import('./fixtures/lifecycle.js')) as {
   inception: ControllerBinding['prefix'][number]
   agent: (byte: number) => OwnIdentity
   controllerID: string
   resetPrefix: () => Promise<ControllerBinding['prefix']>
-  oversizedBinding: (identity: OwnIdentity, iat: number, exp: number) => Promise<ControllerBinding>
+  oversizedBinding: (params: {
+    identity: OwnIdentity
+    iat: number
+    exp: number
+  }) => Promise<ControllerBinding>
   timedBinding: (params: {
     identity: OwnIdentity
     iat: number
     exp: number
-
     parent?: string
     issuer?: OwnIdentity
     prefix?: ControllerBinding['prefix']
@@ -263,17 +265,16 @@ test('recovery replaces an expired cached binding with one host call', async () 
   const pending = await buildRecovery(s)
   if (pending == null || 'renewalRequired' in pending) throw new Error('Expected pending recovery')
   const retained = pending as typeof pending & {
-    sourceTree: ClientState['ratchetTree']
+    sourceTree: TreeView
     group: GroupHandle
     groupInfo: Uint8Array
     knownRegistry: DeviceRegistry
     replyLedger: Array<string>
     signer: string
   }
-  const source = retained.sourceTree[2]
-  if (source == null || !('leaf' in source) || !('identity' in source.leaf.credential))
-    throw new Error('Missing source leaf')
-  expect(parseMLSCredentialIdentity(source.leaf.credential.identity).controller?.capability).toBe(
+  const source = retained.sourceTree.leaf(1)
+  if (source == null) throw new Error('Missing source leaf')
+  expect(parseMLSCredentialIdentity(source.identity).controller?.capability).toBe(
     s.cached.capability,
   )
   expect(retained.groupInfo).toBeInstanceOf(Uint8Array)
@@ -313,7 +314,8 @@ test.each(['absent', 'null', 'expired', 'foreign', 'lower-time', 'horizon'] as c
     if (kind === 'foreign') replacement = { ...s.cached, id: 'did:kokuin:foreign' }
     if (kind === 'lower-time')
       replacement = await fixture.timedBinding({ identity: s.bob, iat: 90, exp: 350 })
-    if (kind === 'horizon') replacement = await fixture.oversizedBinding(s.bob, 250, 350)
+    if (kind === 'horizon')
+      replacement = await fixture.oversizedBinding({ identity: s.bob, iat: 250, exp: 350 })
     const requests = vi.spyOn(s.mls, 'createRecoveryRequest')
     expect(await s.mls.prepareRecovery()).toBe('renewal-required')
     expect(requests).toHaveBeenCalledTimes(0)
@@ -639,9 +641,7 @@ test('a delegated replacement that lowers tree time requires renewal before requ
   const s = await setup(host, { bobIat: 180, clock: 190 })
   const trusted = fixture.agent(65)
   const parent = await fixture.timedBinding({ identity: trusted, iat: 90, exp: 400 })
-  const pipeline = (await import(
-    new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-  )) as {
+  const pipeline = (await import('./fixtures/lifecycle.js')) as {
     timedBinding: (params: {
       identity: OwnIdentity
       iat: number
@@ -850,22 +850,11 @@ async function ineligibleReply(s: Setup, kind: 'leafless' | 'revoked' | 'issuer'
       status: 'revoked',
     })
   }
-  const handle = await GroupHandle.create({
-    state: s.aliceGroup().state,
-    context: s.aliceGroup().context,
-    credential: { id: identity.id, groupID: s.aliceGroup().groupID },
-  })
-  await handle.bootstrapLedger({ tokens: s.aliceGroup().ledgerTokens })
-  return createGroupMLS({
-    identity,
-    entrySlot: createLedgerEntrySlot(),
-    access: simpleHandleAccess({
-      handle: () => handle,
-      adopt: () => {
-        throw new Error('Unexpected adoption')
-      },
-    }),
-  })
+  const group = s.aliceGroup()
+  return {
+    ...s.responder,
+    sealGroupInfo: (request: Uint8Array) => attestPublicGroupInfo({ group, identity, request }),
+  }
 }
 
 test.each(['leafless', 'revoked', 'issuer'] as const)(

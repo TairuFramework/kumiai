@@ -127,7 +127,6 @@ async function inviteAndJoin(params: {
     invite,
     welcome: welcomeMessage,
     keyPackageBundle,
-    ratchetTree: newGroup.state.ratchetTree,
     options: params.recipientOptions,
   })
   return { newGroup, recipientGroup, commitMessage }
@@ -281,7 +280,6 @@ describe('a promotion travels with the commit that relies on it', () => {
       invite: carolInvite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: addCarol.newGroup.state.ratchetTree,
     })
 
     expect(carolGroup.roster.roles.get(normalizeDID(alice.id))).toBe('admin')

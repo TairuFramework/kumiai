@@ -1,33 +1,15 @@
-import type { Credential, GenerationSecret, SecretTree } from 'ts-mls'
-import { defaultCredentialTypes } from 'ts-mls'
+import type { GenerationSecret, SecretTree } from 'ts-mls'
 import { expect, test } from 'vitest'
 
-import { didFromCredential, mergeReceiveSecretTree } from '../src/index.js'
+import { didFromCredential } from '../src/index.js'
 
-test('didFromCredentialReadsBasicCredential', () => {
-  const credential: Credential = {
-    credentialType: defaultCredentialTypes.basic,
-    identity: new TextEncoder().encode(JSON.stringify({ id: 'did:key:z6MkABC' })),
-  }
-  expect(didFromCredential(credential)).toBe('did:key:z6MkABC')
+test('didFromCredential reads identity bytes', () => {
+  const identity = new TextEncoder().encode(JSON.stringify({ id: 'did:key:z6MkABC' }))
+  expect(didFromCredential(identity)).toBe('did:key:z6MkABC')
 })
 
-test('didFromCredentialNullForOtherTypes', () => {
-  const credentials: Array<Credential> = [
-    { credentialType: defaultCredentialTypes.x509, certificates: [] },
-    { credentialType: 0xbeef, data: new Uint8Array([1, 2, 3]) },
-  ]
-  for (const credential of credentials) {
-    expect(didFromCredential(credential)).toBeNull()
-  }
-})
-
-test('didFromCredentialNullForEmptyId', () => {
-  const credential: Credential = {
-    credentialType: defaultCredentialTypes.basic,
-    identity: new TextEncoder().encode(JSON.stringify({ id: '' })),
-  }
-  expect(didFromCredential(credential)).toBeNull()
+test('didFromCredential rejects malformed identity bytes', () => {
+  expect(() => didFromCredential(new Uint8Array())).toThrow()
 })
 
 function ratchet(generation: number, unused: Array<number>): GenerationSecret {
@@ -103,3 +85,5 @@ test('mergeReceiveSecretTreeKeepsUnexpandedSiblingBranches', () => {
   expect(merged.intermediateNodes).toEqual({ 2: new Uint8Array([2]), 5: new Uint8Array([5]) })
   expect(merged.leafNodes[0]).toEqual(source.leafNodes[0])
 })
+
+import { mergeReceiveSecretTree } from '../src/engine/secret-tree.js'

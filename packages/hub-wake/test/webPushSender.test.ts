@@ -33,7 +33,7 @@ function recordingFetch(status: number) {
   return { calls, fetchImpl }
 }
 
-function decodeJwt(authorization: string): {
+function decodeJWT(authorization: string): {
   header: Record<string, unknown>
   claims: Record<string, unknown>
   signature: Uint8Array
@@ -102,7 +102,7 @@ describe('createWebPushSender', () => {
     const headers = new Headers(call?.init.headers)
     const authorization = headers.get('authorization')
     if (authorization == null) throw new Error('expected an authorization header')
-    const { claims } = decodeJwt(authorization)
+    const { claims } = decodeJWT(authorization)
     expect(claims.aud).toBe('https://push.example.com')
     expect(claims.sub).toBe(vapid.subject)
   })
@@ -119,7 +119,7 @@ describe('createWebPushSender', () => {
     const headers = new Headers(call?.init.headers)
     const authorization = headers.get('authorization')
     if (authorization == null) throw new Error('expected an authorization header')
-    const { header, claims } = decodeJwt(authorization)
+    const { header, claims } = decodeJWT(authorization)
     expect(header.alg).toBe('ES256')
     expect(header.typ).toBe('JWT')
     const exp = claims.exp as number
@@ -143,7 +143,7 @@ describe('createWebPushSender', () => {
     const headers = new Headers(call?.init.headers)
     const authorization = headers.get('authorization')
     if (authorization == null) throw new Error('expected an authorization header')
-    const { claims } = decodeJwt(authorization)
+    const { claims } = decodeJWT(authorization)
     const exp = claims.exp as number
     expect(exp).toBeGreaterThan(before)
     expect(exp).toBeLessThanOrEqual(now + 300)
@@ -174,7 +174,7 @@ describe('createWebPushSender', () => {
     const headers = new Headers(call?.init.headers)
     const authorization = headers.get('authorization')
     if (authorization == null) throw new Error('expected an authorization header')
-    const { signature, signingInput, transmittedKey } = decodeJwt(authorization)
+    const { signature, signingInput, transmittedKey } = decodeJWT(authorization)
     expect(Array.from(transmittedKey)).toEqual(Array.from(vapid.publicKey))
     const digest = sha256(new TextEncoder().encode(signingInput))
     expect(p256.verify(signature, digest, transmittedKey, { prehash: false })).toBe(true)

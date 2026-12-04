@@ -1,7 +1,7 @@
 import { randomIdentity, stringifyToken } from '@kokuin/token'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { decodeClientState, encodeClientState } from '../src/codec.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -9,18 +9,24 @@ import {
   createInvite,
   createKeyPackageBundle,
   processWelcome,
-  restoreGroup,
 } from '../src/group.js'
-import { deriveGroup } from '../src/group-handle.js'
 import * as ledger from '../src/ledger.js'
+import {
+  decodeEngine,
+  reconstructGroup as deriveGroup,
+  encodeEngine,
+  engineCheckpoint,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 
 async function fixture(groupID = 'ledger-memo') {
   const identity = randomIdentity()
   const { group } = await createGroup({ now: Date.now, identity, groupID })
   const restore = (tokens: Array<string>) => {
-    const state = decodeClientState(encodeClientState(group.state))
-    if (state == null) throw new Error('invalid stored state')
-    return restoreGroup({ state, credential: group.credential, ledgerEntries: tokens })
+    const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(group)))
+    if (checkpoint == null) throw new Error('invalid stored state')
+    return restoreFromState({ ...checkpoint, credential: group.credential, ledgerEntries: tokens })
   }
   const sign = (value: string) =>
     ledger.signLedgerEntry({
@@ -47,7 +53,7 @@ describe('verified ledger replay', () => {
     verify.mockClear()
 
     const reopened = await restore(tokens)
-    const clone = await deriveGroup(first, group.state)
+    const clone = await deriveGroup({ group: first, state: engineState(group) as EngineState })
     const cloned = await restore(clone.ledgerTokens)
     expect(reopened.ledgerTokens).toEqual(tokens)
     expect(cloned.ledgerTokens).toEqual(tokens)
@@ -205,7 +211,6 @@ describe('verified ledger replay', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
       options: {
         resolveLedgerEntries: async (ids) =>
           ids.map((id) => {
@@ -225,10 +230,10 @@ describe('verified ledger replay', () => {
 
     const second = await commitLedgerEntries({ group: first.newGroup, tokens: [token] })
     await receiver.processMessage({ message: second.commitMessage })
-    const state = decodeClientState(encodeClientState(receiver.state))
-    if (state == null) throw new Error('invalid stored state')
-    const restored = await restoreGroup({
-      state,
+    const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(receiver)))
+    if (checkpoint == null) throw new Error('invalid stored state')
+    const restored = await restoreFromState({
+      ...checkpoint,
       credential: receiver.credential,
       ledgerEntries: receiver.ledgerTokens,
     })

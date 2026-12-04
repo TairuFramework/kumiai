@@ -1,28 +1,30 @@
-import { decodeClientState, encodeClientState } from '@kumiai/mls'
+import { serializeGroupState } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import {
+  buildRealCommit,
+  buildRealExternalCommit,
+  createRealGroupFactory,
+  sealRealRecoveryVerdict,
+} from '@kumiai/mls-rpc-testing'
 import { isAppFrameStorageError, type PendingAppFrame } from '@kumiai/rpc'
 import {
   testGroupCryptoConformance,
   testGroupMLSConformance,
   testPendingGroupCryptoConformance,
 } from '@kumiai/rpc-conformance'
-import { nodeTypes } from 'ts-mls'
 
 import type { HandleAccess } from '../src/access.js'
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
-import {
-  buildRealCommit,
-  buildRealExternalCommit,
-  createRealBoundRecovery,
-  createRealGroup,
-  sealRealRecoveryVerdict,
-} from './fixtures/real-group.js'
+import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
 import {
   createTransactionalAccess,
   createTransactionalStore,
   type TransactionalAccess,
 } from './fixtures/transactional-access.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 function hinted(access: HandleAccess, offset: () => number): HandleAccess {
   return { ...access, epoch: () => access.epoch() + offset() }
@@ -85,10 +87,31 @@ testPendingGroupCryptoConformance({
       },
     })
     const host = await createTransactionalAccess(member, store)
-    const receiver = createGroupCrypto({ access: host.access, pending: counted(host) })
+    let unnamed = false
+    const receiver = createGroupCrypto({
+      access: {
+        ...host.access,
+        open: (params) =>
+          host.access.open({
+            ...params,
+            fn: (handle, persist) => {
+              if (unnamed)
+                handle.decryptStaged = async () => {
+                  throw new Error('unnamed sender')
+                }
+              return params.fn(handle, persist)
+            },
+          }),
+      },
+      pending: counted(host),
+    })
     const saveLive = async () => {
       const live = host.live()
-      await store.save(store.snapshot().revision, encodeClientState(live.state), live.ledgerTokens)
+      await store.save({
+        expected: store.snapshot().revision,
+        state: serializeGroupState(live).mlsState,
+        ledger: live.ledgerTokens,
+      })
     }
     return {
       senderDID: group.committer.identity.id,
@@ -113,37 +136,16 @@ testPendingGroupCryptoConformance({
           : undefined
       },
       saveHandle: saveLive,
-      liveContextOwned: () => {
-        const stored = decodeClientState(store.snapshot().state)
-        return (
-          stored != null &&
-          encodeClientState(stored).every(
-            (byte, index) => byte === encodeClientState(host.live().state)[index],
-          )
-        )
-      },
-      liveState: () => encodeClientState(host.live().state),
+      liveContextOwned: () =>
+        store
+          .snapshot()
+          .state.every((byte, index) => byte === serializeGroupState(host.live()).mlsState[index]),
+      liveState: () => serializeGroupState(host.live()).mlsState,
       persistCalls: () => persistCalls,
       unnamedSender: () => {
-        const live = host.live()
-        const leafIndex = live
-          .listMembers()
-          .find((entry) => entry.id === group.committer.identity.id)?.leafIndex
-        if (leafIndex == null) throw new Error('missing sender leaf')
-        const node = live.state.ratchetTree[leafIndex * 2]
-        if (
-          node == null ||
-          node.nodeType !== nodeTypes.leaf ||
-          !('identity' in node.leaf.credential)
-        )
-          throw new Error('missing credential')
-        const credential = node.leaf.credential
-        const original = credential.identity
-        credential.identity = new TextEncoder().encode('not-json-garbage')
-        void saveLive()
+        unnamed = true
         return () => {
-          credential.identity = original
-          void saveLive()
+          unnamed = false
         }
       },
       advance: async () => {
@@ -157,18 +159,23 @@ testPendingGroupCryptoConformance({
 })
 
 testGroupMLSConformance({
+  createBoundAdmission: (binding) =>
+    createRealBoundAdmission(async (member) => {
+      const host = await createTransactionalAccess(member, createTransactionalStore(member.handle))
+      return host.access
+    }, binding),
   createBoundRecovery: (binding) =>
-    createRealBoundRecovery(
-      async (member) => {
+    createRealBoundRecovery({
+      makeAccess: async (member) => {
         const host = await createTransactionalAccess(
           member,
           createTransactionalStore(member.handle),
         )
         return host.access
       },
-      {},
-      binding,
-    ),
+      options: {},
+      bindingKind: binding,
+    }),
   label: 'createGroupMLS over a transactional HandleAccess',
   createGroup: async ({ size, id }) => {
     const group = await createRealGroup(size, `tx-mls-conformance-${id}`)
@@ -183,7 +190,7 @@ testGroupMLSConformance({
       sealVerdictPayload: async ({ member: index, request, verdict }) => {
         const member = group.members[index]
         if (member == null) throw new Error('missing member')
-        return await sealRealRecoveryVerdict(member, request, verdict)
+        return await sealRealRecoveryVerdict({ member, request, verdict })
       },
       setEpochHintOffset: (offset) => {
         hintOffset = offset

@@ -1,13 +1,12 @@
 import { setImmediate } from 'node:timers/promises'
+import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test, vi } from 'vitest'
 
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent } from '../src/peer.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { makeMLSPeer } from './fixtures/peer.js'
-import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 
 const recovery = { timeoutMs: 60, getDelayMs: () => 5, deadlineMs: 250 }
 const members = ['alice', 'bob', 'carol']
@@ -61,7 +60,10 @@ async function strandOnce(rs: Uint8Array, fault: 'throws' | 'dropped') {
       events.push(event)
     },
   })
-  await drainUntil(() => events.some((event) => event.phase === 'started'), 'first heal start')
+  await drainUntil({
+    done: () => events.some((event) => event.phase === 'started'),
+    description: 'first heal start',
+  })
   while (!events.some((event) => event.phase === 'failed')) {
     await vi.advanceTimersByTimeAsync(5)
     await setImmediate()

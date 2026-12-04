@@ -1,5 +1,4 @@
 import { createIdentity, randomIdentity } from '@kokuin/token'
-import { makeCustomExtension } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -100,10 +99,10 @@ describe('group anchor', () => {
 
   test('createGroup fails closed when the anchor extension is present but undecodable', async () => {
     const alice = randomIdentity()
-    const corrupt = makeCustomExtension({
-      extensionType: GROUP_ANCHOR_EXTENSION_TYPE,
-      extensionData: new Uint8Array([0xff, 0xff, 0xff]),
-    })
+    const corrupt = {
+      type: GROUP_ANCHOR_EXTENSION_TYPE,
+      data: new Uint8Array([0xff, 0xff, 0xff]),
+    }
     await expect(
       createGroup({
         now: Date.now,
@@ -259,15 +258,15 @@ describe('group anchor', () => {
 
     const extension = readGroupAnchorExtension(group)
     expect(extension).not.toBeNull()
-    expect(extension?.extensionType).toBe(GROUP_ANCHOR_EXTENSION_TYPE)
-    const verbatim = extension?.extensionData
+    expect(extension?.type).toBe(GROUP_ANCHOR_EXTENSION_TYPE)
+    const verbatim = extension?.data
     if (!(verbatim instanceof Uint8Array)) throw new Error('expected raw extension bytes')
 
     const decoded = readGroupAnchor(group)
     if (decoded == null) throw new Error('expected a decodable anchor')
     const reEncoded = encodeGroupAnchor(decoded)
 
-    expect(verbatim).toEqual(readGroupAnchorExtension(group)?.extensionData)
+    expect(verbatim).toEqual(readGroupAnchorExtension(group)?.data)
     expect(reEncoded).toBeInstanceOf(Uint8Array)
   })
 })
@@ -337,7 +336,7 @@ test('a binding enriches an app-bearing supplied anchor with explicit lifecycle 
     leafLifetime: 86_400,
     trustedGrantLifetime: 2_592_000,
   })
-  expect(decodeGroupAnchor(supplied.extensionData as Uint8Array)?.controller).toBeUndefined()
+  expect(decodeGroupAnchor(supplied.data as Uint8Array)?.controller).toBeUndefined()
 })
 
 test('enrichment preserves a supplied version and app while materialising missing lifetimes', async () => {
@@ -360,7 +359,7 @@ test('enrichment preserves a supplied version and app while materialising missin
       }),
     ],
   })
-  const bytes = readGroupAnchorExtension(group)?.extensionData
+  const bytes = readGroupAnchorExtension(group)?.data
   if (!(bytes instanceof Uint8Array)) throw new Error('expected anchor bytes')
   expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual({
     creatorDID: identity.id,
@@ -447,9 +446,7 @@ test('a supplied standard anchor keeps its exact bytes without a binding', async
     now: Date.now,
     identity,
     groupID: 'supplied-standard-bytes',
-    extensions: [
-      makeCustomExtension({ extensionType: GROUP_ANCHOR_EXTENSION_TYPE, extensionData: bytes }),
-    ],
+    extensions: [{ type: GROUP_ANCHOR_EXTENSION_TYPE, data: bytes }],
   })
-  expect(readGroupAnchorExtension(group)?.extensionData).toEqual(bytes)
+  expect(readGroupAnchorExtension(group)?.data).toEqual(bytes)
 })

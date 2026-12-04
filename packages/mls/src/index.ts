@@ -1,13 +1,4 @@
 export type { EventsSource } from '@sozai/event'
-export type {
-  Capabilities,
-  GroupContextExtension,
-  IncomingMessageCallback,
-  KeyPackage,
-  Proposal,
-  ProposalWithSender,
-} from 'ts-mls'
-export { defaultCapabilities, defaultProposalTypes, makeCustomExtension } from 'ts-mls'
 
 export type { BuildCurrentGroupAnchorExtensionParams } from './anchor.js'
 export {
@@ -22,29 +13,12 @@ export {
   readGroupAnchor,
   readGroupAnchorExtension,
 } from './anchor.js'
-export type { DIDAuthenticationDependenciesMayKeepDeniedIssuerParams } from './authentication.js'
-export {
-  createDIDAuthenticationService,
-  type DIDAuthenticationDependencies,
-  type JudgingContext,
-  MLS_DEVICES_ACT,
-  MLS_DEVICES_RES,
-  MLS_LEAF_ACT,
-  MLS_LEAF_RES,
-  verifyManagementCapability,
-} from './authentication.js'
 export {
   type MintLeafCapabilityParams,
   type MintTrustedGrantParams,
   mintLeafCapability,
   mintTrustedGrant,
 } from './capability.js'
-export {
-  type ClientState,
-  decodeClientState,
-  encodeClientState,
-  sanitizeRatchetTree,
-} from './codec.js'
 export type { EffectDeltaParams, IngestControllerLogParams } from './controller-ingest.js'
 export { effectDelta, type FoldOk, ingestControllerLog } from './controller-ingest.js'
 export type { MemberDropIndicesParams } from './controller-log.js'
@@ -56,15 +30,47 @@ export {
   type MemberCredential,
   type MLSCredentialIdentity,
   parseMLSCredentialIdentity,
+  type ValidateMemberCredentialParams,
+  validateMemberCredential,
 } from './credential.js'
-export {
-  createNobleCryptoProvider,
-  type NobleCryptoProviderOptions,
-  nobleCryptoProvider,
-} from './crypto.js'
 export type { LeafBinding } from './device-proof.js'
 export type { PrefixRelationParams } from './embedded-resolver.js'
 export { createRegistryControllerResolver, prefixRelation } from './embedded-resolver.js'
+export {
+  type JudgingContext,
+  MLS_DEVICES_ACT,
+  MLS_DEVICES_RES,
+  MLS_LEAF_ACT,
+  MLS_LEAF_RES,
+  verifyManagementCapability,
+} from './engine/authentication.js'
+export type {
+  KeyPackageBytes,
+  KeyPackageInfo,
+  KeyPackageRefParams,
+  PrivateKeyPackageBytes,
+} from './engine/key-package-codec.js'
+export {
+  keyPackageBytes,
+  keyPackageRef,
+  privateKeyPackageBytes,
+  readKeyPackageInfo,
+} from './engine/key-package-codec.js'
+export {
+  CIPHERSUITES,
+  type CiphersuiteDescriptor,
+  DHKEM_X25519_HKDF_SHA256,
+  ED25519_SCHEME,
+  type KEMDecapParams,
+  type KEMDescriptor,
+  type KEMEncapParams,
+  type KEMEncapResult,
+  type KEMKeyPair,
+  MLS_LEAF_KEY_ALGORITHM,
+  type SignatureSchemeDescriptor,
+} from './engine/suites.js'
+export type { TreeLeaf, TreeView } from './engine/tree.js'
+export { welcomeKeyPackageRefs } from './engine/welcome-refs.js'
 export {
   CONTROL_ENVELOPE_VERSION,
   type ControlEnvelope,
@@ -95,6 +101,9 @@ export {
   RevokeProofError,
   type RevokeProofReason,
   StandaloneProposalRefusedError,
+  UnsupportedCredentialError,
+  UnsupportedEngineError,
+  UnsupportedStateVersionError,
 } from './errors.js'
 export type {
   FoldLedgerParams,
@@ -133,7 +142,6 @@ export {
   exportGroupInfo,
   GroupHandle,
   type GroupHandleEvents,
-  type GroupHandleParams,
   type HeldLedgerEntry,
   type InspectGroupInfoResult,
   InviteRecipientMismatchError,
@@ -154,13 +162,11 @@ export {
   processWelcome,
   processWelcomeOnce,
   type RemoveMemberResult,
-  type RestoreGroupParams,
   readCommitEntryIDs,
   readMessageAAD,
   readMessageEpoch,
   registerDevice,
   removeMember,
-  restoreGroup,
   revokeDevice,
   type SendAdmission,
 } from './group.js'
@@ -266,14 +272,6 @@ export {
   SETTLE_PROMPT_EPOCH_EVENTS,
   settleAdvisory,
 } from './history.js'
-export type { KeyPackageRefParams } from './key-package-codec.js'
-export {
-  decodeKeyPackage,
-  decodePrivateKeyPackage,
-  encodeKeyPackage,
-  encodePrivateKeyPackage,
-  keyPackageRef,
-} from './key-package-codec.js'
 export type { SignLedgerEntryParams, VerifyLedgerEntryParams } from './ledger.js'
 export {
   type LedgerEntry,
@@ -411,29 +409,17 @@ export {
   roleReducer,
   selectRoleEntries,
 } from './roster.js'
-export type { MergeReceiveSecretTreeParams } from './secret-tree.js'
-export { mergeReceiveSecretTree } from './secret-tree.js'
 export { bindingIssuedAt, DuplicateMemberLeafError } from './stale-leaf.js'
-export {
-  CIPHERSUITES,
-  type CiphersuiteDescriptor,
-  DHKEM_X25519_HKDF_SHA256,
-  ED25519_SCHEME,
-  type KemDecapParams,
-  type KemDescriptor,
-  type KemEncapParams,
-  type KemEncapResult,
-  type KemKeyPair,
-  MLS_LEAF_KEY_ALGORITHM,
-  type SignatureSchemeDescriptor,
-} from './suites.js'
 export type {
+  CommitPolicy,
   GroupExtension,
   GroupOptions,
+  IncomingChange,
+  IncomingProposal,
   Invite,
   KeyPackageBundle,
+  LeafCapabilities,
   PendingProposal,
   ProposalSender,
   YieldOptions,
 } from './types.js'
-export { welcomeKeyPackageRefs } from './welcome-refs.js'

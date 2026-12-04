@@ -1,7 +1,7 @@
 import { randomIdentity } from '@kokuin/token'
 import { expect, test, vi } from 'vitest'
 
-import * as codec from '../src/codec.js'
+import * as codec from '../src/engine/codec.js'
 import { GroupStateMismatchError } from '../src/errors.js'
 import {
   commitInvite,
@@ -12,6 +12,7 @@ import {
 } from '../src/group.js'
 import { readGroupStateSummary, serializeGroupState } from '../src/group-state.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import { encodeEngine, engineCheckpoint, engineState } from './fixtures/engine.js'
 
 async function twoMemberGroup(groupID: string) {
   const alice = randomIdentity()
@@ -48,7 +49,6 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries },
   })
   return { aliceGroup: added.newGroup, bobGroup }
@@ -59,13 +59,13 @@ test('the summary matches the handle it was serialized from', async () => {
   const summary = readGroupStateSummary(serializeGroupState(bob))
   expect(summary.epoch).toBe(bob.epoch)
   expect(summary.treeHash).toEqual(bob.treeHash)
-  expect(summary.groupID).toEqual(bob.state.groupContext.groupId)
+  expect(summary.groupID).toEqual(engineState(bob).groupContext.groupId)
 })
 
 test('undecodable state is refused', async () => {
   const { bobGroup: bob } = await twoMemberGroup('summary-undecodable')
   const serialized = serializeGroupState(bob)
-  expect(() => readGroupStateSummary({ ...serialized, mlsState: new Uint8Array([3, 9]) })).toThrow(
+  expect(() => readGroupStateSummary({ ...serialized, mlsState: new Uint8Array([4, 9]) })).toThrow(
     'Could not decode ClientState',
   )
 })
@@ -101,9 +101,12 @@ test('an unsafe epoch is refused even when it matches the encoded epoch', async 
   const serialized = {
     ...serializeGroupState(bob),
     epoch,
-    mlsState: codec.encodeClientState({
-      ...bob.state,
-      groupContext: { ...bob.state.groupContext, epoch: BigInt(epoch) },
+    mlsState: encodeEngine({
+      ...engineCheckpoint(bob),
+      state: {
+        ...engineState(bob),
+        groupContext: { ...engineState(bob).groupContext, epoch: BigInt(epoch) },
+      },
     }),
   }
   expect(() => readGroupStateSummary(serialized)).toThrow(
@@ -118,20 +121,21 @@ test('summary bytes are copies', async () => {
   const { bobGroup: bob } = await twoMemberGroup('summary-copies')
   const serialized = serializeGroupState(bob)
   const bytes = serialized.mlsState.slice()
-  const groupID = bob.state.groupContext.groupId.slice()
+  const groupID = engineState(bob).groupContext.groupId.slice()
   const treeHash = bob.treeHash.slice()
-  const decoder = vi.spyOn(codec, 'decodeClientState').mockReturnValueOnce(bob.state)
+
+  const decoder = vi.spyOn(codec, 'decodeEnvelope').mockReturnValueOnce(engineCheckpoint(bob))
   let summary: ReturnType<typeof readGroupStateSummary>
   try {
     summary = readGroupStateSummary(serialized)
   } finally {
     decoder.mockRestore()
   }
-  expect(summary.groupID).not.toBe(bob.state.groupContext.groupId)
-  expect(summary.treeHash).not.toBe(bob.state.groupContext.treeHash)
+  expect(summary.groupID).not.toBe(engineState(bob).groupContext.groupId)
+  expect(summary.treeHash).not.toBe(engineState(bob).groupContext.treeHash)
   summary.groupID.fill(0)
   summary.treeHash.fill(0)
-  expect(bob.state.groupContext.groupId).toEqual(groupID)
+  expect(engineState(bob).groupContext.groupId).toEqual(groupID)
   expect(bob.treeHash).toEqual(treeHash)
   expect(serialized.mlsState).toEqual(bytes)
   expect(readGroupStateSummary(serialized)).toEqual({ groupID, treeHash, epoch: bob.epoch })

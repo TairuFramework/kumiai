@@ -1,9 +1,9 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { fromUTF, toUTF } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
 import { createHubMux } from '../src/hub-mux.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 10))
 

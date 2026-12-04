@@ -18,17 +18,15 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { toB64U } from '@sozai/codec'
 import { beforeAll, describe, expect, test, vi } from 'vitest'
 
-import { verifyLeafCredential } from '../src/authentication.js'
 import { readCapability } from '../src/capability.js'
 import * as controllerLogModule from '../src/controller-log.js'
 import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
+import { verifyLeafCredential } from '../src/engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { foldEnvelope } from '../src/envelope-fold.js'
 import { LeafBindingError, RevokeProofError } from '../src/errors.js'
-import { restoreGroup } from '../src/group-create.js'
-import { makeMLSCredential } from '../src/group-credential.js'
-import { deriveGroup } from '../src/group-handle.js'
-import type { VerifiedLedgerEntry } from '../src/ledger.js'
-import { signLedgerEntry } from '../src/ledger.js'
+import { signLedgerEntry, type VerifiedLedgerEntry } from '../src/ledger.js'
 import { authenticateLifecycleProof, verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { effectOf } from '../src/member-root.js'
 import * as registryModule from '../src/registry.js'
@@ -41,6 +39,11 @@ import {
   snapshotForChain,
 } from './fixtures/controller-chain.js'
 import { buildEpoch, saturatedLog } from './fixtures/controller-epoch.js'
+import {
+  reconstructGroup as deriveGroup,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 import {
   addMember,
   agent,
@@ -62,7 +65,7 @@ async function addUnevidenced(
   binding: Parameters<typeof withoutHolderEvidence>[0],
 ) {
   const added = await rawAdd(group, identity, withoutHolderEvidence(binding))
-  return { group: await deriveGroup(group, added.result.newState) }
+  return { group: await deriveGroup({ group, state: added.result.newState as EngineState }) }
 }
 
 const target = agent(61).id
@@ -479,12 +482,17 @@ describe('recorded log replay', () => {
           await members.joined.processMessage({ message: live.message })
           expect(members.joined.registry).toEqual(live.group.registry)
         } else if (path === 'derivation') {
-          expect((await deriveGroup(live.group, live.group.state)).registry).toEqual(
-            live.group.registry,
-          )
+          expect(
+            (
+              await deriveGroup({
+                group: live.group,
+                state: engineState(live.group) as EngineState,
+              })
+            ).registry,
+          ).toEqual(live.group.registry)
         } else if (path === 'restore') {
-          const restored = await restoreGroup({
-            state: live.group.state,
+          const restored = await restoreFromState({
+            state: engineState(live.group),
             credential: live.group.credential,
             ledgerEntries: live.group.ledgerTokens,
           })
@@ -613,7 +621,7 @@ describe('live effect derivation', () => {
     expect(effects.removeLeafIndices).toEqual([0])
     expect(effects.genFloor).toBe(1)
     const token = await signLedgerEntry({ identity, entry: verified.entry })
-    const replay = await deriveGroup(group, group.state)
+    const replay = await deriveGroup({ group, state: engineState(group) as EngineState })
     await replay.applyLedgerEntries([token])
     expect(replay.registry.controllers.get(controllerID)).toMatchObject({
       recordedLog: { chain: [inception, reset], events: [] },
@@ -641,8 +649,8 @@ describe('live effect derivation', () => {
         }),
       ),
     ).rejects.toMatchObject({ reason: 'generation-floor' })
-    const restored = await restoreGroup({
-      state: replay.state,
+    const restored = await restoreFromState({
+      state: engineState(replay),
       credential: replay.credential,
       ledgerEntries: replay.ledgerTokens,
     })
@@ -695,7 +703,9 @@ describe('proof boundary cases', () => {
     expect(group.registry).toEqual(registry)
     expect(group.roster).toEqual(roster)
     await expect(group.applyLedgerEntries([])).resolves.toEqual([])
-    expect((await deriveGroup(group, group.state)).registry).toEqual(registry)
+    expect(
+      (await deriveGroup({ group, state: engineState(group) as EngineState })).registry,
+    ).toEqual(registry)
     const honest = await enact(group, [clock])
     expect(honest.group.registry.controllers.get(controllerID)?.timeFloor).toBe(100)
   })
@@ -705,16 +715,16 @@ describe('proof boundary cases', () => {
     async (crit) => {
       const identity = agent(41)
       const binding = await bindingFor(identity)
-      const verifying = verifyLeafCredential(
-        makeMLSCredential({
+      const verifying = verifyLeafCredential({
+        credential: makeMLSCredential({
           identity,
           controller: {
             ...binding,
             prefix: [inception, { ...chainRevoke(crit), sigs: [] }],
           },
         }),
-        identity.publicKey,
-      )
+        signaturePublicKey: identity.publicKey,
+      })
       await expect(verifying).rejects.toBeInstanceOf(LeafBindingError)
       await expect(verifying).rejects.toMatchObject({ reason: 'controller-mismatch' })
     },
@@ -744,13 +754,13 @@ describe('proof boundary cases', () => {
         ),
       ),
     ]
-    const verifying = verifyLeafCredential(
-      makeMLSCredential({
+    const verifying = verifyLeafCredential({
+      credential: makeMLSCredential({
         identity,
         controller: { ...binding, prefix: [inception, { event, sigs }] },
       }),
-      identity.publicKey,
-    )
+      signaturePublicKey: identity.publicKey,
+    })
     await expect(verifying).rejects.toBeInstanceOf(LeafBindingError)
     await expect(verifying).rejects.toMatchObject({ reason: 'controller-mismatch' })
   })
@@ -856,16 +866,16 @@ describe('proof boundary cases', () => {
       chain: [inception],
     })
     await expect(
-      verifyLeafCredential(
-        makeMLSCredential({
+      verifyLeafCredential({
+        credential: makeMLSCredential({
           identity,
           controller: {
             ...binding,
             prefix: [inception, rotation],
           },
         }),
-        identity.publicKey,
-      ),
+        signaturePublicKey: identity.publicKey,
+      }),
     ).resolves.toBeUndefined()
     expect(group.registry.devices.size).toBe(0)
   })
@@ -911,7 +921,10 @@ describe('proof boundary cases', () => {
         revoked: effects.revoked,
       }).entry,
     })
-    const replay = await deriveGroup(withChild.group, withChild.group.state)
+    const replay = await deriveGroup({
+      group: withChild.group,
+      state: engineState(withChild.group) as EngineState,
+    })
     await replay.applyLedgerEntries([token])
     expect(revocationOf({ group: replay, did: child.id })).toEqual({
       controller: controllerID,
@@ -944,15 +957,18 @@ describe('proof boundary cases', () => {
       entry: proofEntry(identity.id, controllerID, { op: 'clock', time }).entry,
     })
     const live = await enact(resetGroup.group, [clock])
-    const restored = await restoreGroup({
-      state: live.group.state,
+    const restored = await restoreFromState({
+      state: engineState(live.group),
       credential: live.group.credential,
       ledgerEntries: live.group.ledgerTokens,
     })
     const newcomer = agent(81)
     const welcome = await addMember(live.group, newcomer, await bindingFor(newcomer, prefix))
     expect(restored.registry).toEqual(live.group.registry)
-    expect((await deriveGroup(live.group, live.group.state)).registry).toEqual(live.group.registry)
+    expect(
+      (await deriveGroup({ group: live.group, state: engineState(live.group) as EngineState }))
+        .registry,
+    ).toEqual(live.group.registry)
     expect(welcome.joined.registry).toEqual(live.group.registry)
     expect(welcome.joined.registry.controllers.get(controllerID)).toMatchObject({
       genFloor: 1,
@@ -1488,7 +1504,10 @@ test('a denial after reset gives its current-generation cascade the denial refer
     removeLeafIndices: [1, 2],
   })
   const token = await signLedgerEntry({ identity, entry: entry.entry })
-  const replay = await deriveGroup(added.group, added.group.state)
+  const replay = await deriveGroup({
+    group: added.group,
+    state: engineState(added.group) as EngineState,
+  })
   await replay.applyLedgerEntries([token])
   expect(replay.registry.devices.get(child.id)?.proofRef).toEqual({ chainIndex: 2 })
   const revocation = revocationOf({ group: replay, did: child.id })

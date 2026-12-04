@@ -1,5 +1,6 @@
 import { decodeFrame, encodeEventFrame } from '@kumiai/broadcast'
 import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
+import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { AppOutboxCleared } from '../src/log-delivery.js'
@@ -7,7 +8,6 @@ import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
 import { commitTopic, protocolTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import {
   buildLedgerCommit,
@@ -16,7 +16,6 @@ import {
   makeMLSPeer,
   type TestPeer,
 } from './fixtures/peer.js'
-import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 import { deferred } from './fixtures/single-connection-host.js'
 
 describe('recovery ordering', { concurrent: false }, () => {
@@ -334,7 +333,7 @@ describe('recovery ordering', { concurrent: false }, () => {
         return publish(params)
       })
       await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'rejoined' } })
-      await drainUntil(() => received.length === 1, 'delivered log message')
+      await drainUntil({ done: () => received.length === 1, description: 'delivered log message' })
       expect(received).toEqual([{ text: 'rejoined' }])
       expect(notices[0]).toMatchObject({
         kind: 'retention-gap',
@@ -801,10 +800,13 @@ describe('recovery ordering', { concurrent: false }, () => {
       recovery: { timeoutMs: 20, deadlineMs: 100, getDelayMs: () => 0 },
       handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
     })
-    await drainUntil(() => true, 'responder start')
+    await drainUntil({ done: () => true, description: 'responder start' })
     expect(received).toEqual([])
     await vi.advanceTimersByTimeAsync(1000)
-    await drainUntil(() => received.length === 1, 'delivery after the recovery retry')
+    await drainUntil({
+      done: () => received.length === 1,
+      description: 'delivery after the recovery retry',
+    })
     expect(received).toEqual([{ text: 'retry' }])
     expect(events.some((event) => event.phase === 'succeeded')).toBe(true)
   })
@@ -1125,10 +1127,10 @@ describe('recovery ordering', { concurrent: false }, () => {
     expect(await store.list()).toHaveLength(1)
     publishSpy.mockRestore()
     const replacement = member(hub, 'bob', { restartOf: bob, appOutbox: store })
-    await drainUntil(
-      async () => (await replacement.appOutbox.list()).length === 0,
-      'restart delivery',
-    )
+    await drainUntil({
+      done: async () => (await replacement.appOutbox.list()).length === 0,
+      description: 'restart delivery',
+    })
     expect(received).toEqual([{ text: 'at-risk restart' }])
     const current = replacement.anchorStore.stored()
     if (current == null) throw new Error('Missing replacement anchor')

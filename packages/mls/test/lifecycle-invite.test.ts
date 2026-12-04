@@ -6,6 +6,10 @@ import { defaultProposalTypes, encode, mlsMessageEncoder, nodeTypes } from 'ts-m
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { ControllerBinding } from '../src/credential.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import { incomingFacts } from '../src/engine/incoming.js'
+import { type NativeState as EngineState, nativeState } from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import {
   commitInvite,
   createInvite,
@@ -16,7 +20,6 @@ import {
   processWelcome,
 } from '../src/group.js'
 import { commitWithEntries } from '../src/group-commit.js'
-import { makeMLSCredential } from '../src/group-credential.js'
 import { addDevice } from '../src/group-device.js'
 import { buildCommitPolicyContext, deriveGroup } from '../src/group-handle.js'
 import { HISTORY_HORIZON, historySize } from '../src/history.js'
@@ -37,6 +40,14 @@ import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { buildBoundKeyPackageBundle, joinBoundDevice } from './fixtures/device-harness.js'
+import {
+  bundleBytes,
+  commitProposals,
+  engineState,
+  publicPackageBytes,
+  treeSnapshot,
+  welcomeBytes,
+} from './fixtures/engine.js'
 import { controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -81,14 +92,14 @@ test('membership and Welcome require a recipient and no role token', async () =>
   const result = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const { group: joined } = await processWelcome({
     identity: bob,
     invite,
     welcome: result.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: bob.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: bob.id }),
   })
   expect(joined.listMembers()).toHaveLength(2)
   expect(joined.listMembers().every((member) => member.controller === controllerID)).toBe(true)
@@ -104,7 +115,12 @@ test('the recipient binds both commit and Welcome, independent of ledger entries
   const other = agent(62)
   const wrong = { ...invite, recipientDID: other.id }
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: bundle.publicPackage, invite: wrong }),
+    commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
+      invite: wrong,
+    }),
   ).rejects.toMatchObject({
     name: 'InviteRecipientMismatchError',
     expectedDID: other.id,
@@ -113,7 +129,7 @@ test('the recipient binds both commit and Welcome, independent of ledger entries
   const result = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   await expect(
@@ -121,7 +137,7 @@ test('the recipient binds both commit and Welcome, independent of ledger entries
       identity: bob,
       invite: wrong,
       welcome: result.welcomeMessage,
-      keyPackageBundle: { ...bundle, ownerDID: bob.id },
+      keyPackageBundle: bundleBytes({ ...bundle, ownerDID: bob.id }),
     }),
   ).rejects.toThrow(/recipient/)
 })
@@ -160,20 +176,20 @@ test('consumer entries ride Add atomically and a concurrent consent loses the ep
   const first = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const second = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const consumer = await processWelcome({
     identity: bob,
     invite,
     welcome: first.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: bob.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: bob.id }),
   })
   expect(consumer.group.ledgerTokens).toEqual([...group.ledgerTokens, token])
   await receiver.processMessage({ message: first.commitMessage })
@@ -211,7 +227,7 @@ test('an inviter and consumer issuer need a pre-commit leaf', async () => {
     commitInvite({
       now: Date.now,
       group,
-      keyPackage: bundle.publicPackage,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
       invite: {
         ...invite,
         ledgerEntries: [...group.ledgerTokens, token],
@@ -227,7 +243,12 @@ test('Add refuses floating and malformed bindings and expired author capability'
   const { group, bob, invite } = await admission()
   const floating = await rawAdd(group, bob)
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: floating.bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(floating.bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toMatchObject({
     reason: 'floating-refused',
   })
@@ -236,7 +257,12 @@ test('Add refuses floating and malformed bindings and expired author capability'
     id: 'did:key:wrong',
   })
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: malformed.bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(malformed.bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toThrow()
   const expired = await rawAdd(
     group,
@@ -244,7 +270,12 @@ test('Add refuses floating and malformed bindings and expired author capability'
     await timedBinding({ identity: bob, iat: 100, exp: 150 }),
   )
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: expired.bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(expired.bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toThrow(/authoring time/)
 })
 
@@ -252,7 +283,12 @@ test('Add of a leaf lapsed at tree time rejects as lapsed before the author-time
   const { group, bob, invite } = await admission()
   const lapsed = await rawAdd(group, bob, await timedBinding({ identity: bob, iat: 90, exp: 99 }))
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: lapsed.bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(lapsed.bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toMatchObject({ name: 'LeafLapsedError', reason: 'lapsed' })
 })
 
@@ -264,9 +300,9 @@ test('Welcome admits a live leaf while preserving a lapsed existing leaf', async
     identity: bob,
     invite,
     welcome: encode(mlsMessageEncoder, added.result.welcome),
-    keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
+    keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
   })
-  const old = joined.state.ratchetTree[0]
+  const old = engineState(joined).ratchetTree[0]
   expect(old?.nodeType).toBe(nodeTypes.leaf)
   expect(joined.listMembers()).toHaveLength(2)
 })
@@ -279,8 +315,8 @@ test.each([99, 100])('Welcome refuses admitted expiry %s at tree time 100', asyn
     processWelcome({
       identity: bob,
       invite,
-      welcome: added.result.welcome.welcome,
-      keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
+      welcome: welcomeBytes(added.result.welcome.welcome),
+      keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
     }),
   ).rejects.toMatchObject({ reason: 'lapsed' })
 })
@@ -311,8 +347,8 @@ test.each([
       const welcome = processWelcome({
         identity: bob,
         invite,
-        welcome: added.result.welcome.welcome,
-        keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
+        welcome: welcomeBytes(added.result.welcome.welcome),
+        keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
       })
       if (accepted) await expect(welcome).resolves.toBeDefined()
       else await expect(welcome).rejects.toMatchObject({ reason: 'lifetime-cap' })
@@ -365,8 +401,8 @@ test.each([
     const welcome = processWelcome({
       identity: bob,
       invite,
-      welcome: added.result.welcome.welcome,
-      keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
+      welcome: welcomeBytes(added.result.welcome.welcome),
+      keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
     })
     if (accepted) await expect(welcome).resolves.toBeDefined()
     else await expect(welcome).rejects.toMatchObject({ reason: 'lifetime-cap' })
@@ -394,7 +430,7 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
   async (kind) => {
     authorClock()
     const { group, identity } = await pipelineGroup()
-    const own = group.state.ratchetTree[0]
+    const own = engineState(group).ratchetTree[0]
     if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing creator')
     const binding = await timedBinding({ identity, iat: 100, exp: 200 })
     own.leaf.credential = makeMLSCredential({
@@ -404,7 +440,7 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
           ? undefined
           : { ...binding, id: kind === 'foreign' ? 'did:kokuin:foreign' : 'did:key:wrong' },
     })
-    const invalid = await deriveGroup(group, (await rawCommit({ group })).newState)
+    const invalid = await deriveGroup(group, (await rawCommit({ group })).newState as EngineState)
     const bob = agent(61)
     const added = await rawAdd(
       invalid,
@@ -422,8 +458,8 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
       processWelcome({
         identity: bob,
         invite,
-        welcome: added.result.welcome.welcome,
-        keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
+        welcome: welcomeBytes(added.result.welcome.welcome),
+        keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
       }),
     ).rejects.toThrow()
     const { groupInfo } = await exportGroupInfo({ group: invalid })
@@ -453,8 +489,8 @@ test("Welcome refuses a recipient using another member's joining key package", a
     processWelcome({
       identity: bob,
       invite,
-      welcome: added.result.welcome.welcome,
-      keyPackageBundle: { ...added.bundle, ownerDID: other.id },
+      welcome: welcomeBytes(added.result.welcome.welcome),
+      keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: other.id }),
     }),
   ).rejects.toThrow(/recipient/)
 })
@@ -473,7 +509,7 @@ test.each([
     managerDID: setup.deviceID,
     managerKey: setup.deviceIdentity.publicKey,
   })
-  const previous = setup.deviceGroup.state
+  const previous = engineState(setup.deviceGroup)
   await expect(
     addDevice({
       now: Date.now,
@@ -485,7 +521,7 @@ test.each([
       capability,
     }),
   ).rejects.toThrow(/authoring time/)
-  expect(setup.deviceGroup.state).toBe(previous)
+  expect(engineState(setup.deviceGroup)).toBe(previous)
 })
 
 async function oversizedJoinGroup() {
@@ -515,15 +551,13 @@ async function oversizedJoinGroup() {
     )
     group = fixture.author
   }
-  expect(historySize({ tree: group.state.ratchetTree, entries: [] })).toBeGreaterThan(
-    HISTORY_HORIZON,
-  )
+  expect(historySize({ tree: group.members(), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
   return { group, identity: setup.identity, target: agent(82) }
 }
 
 test('external replacement may shrink history while remaining above the horizon', async () => {
   const { group, target } = await oversizedJoinGroup()
-  const sizeBefore = historySize({ tree: group.state.ratchetTree, entries: [] })
+  const sizeBefore = historySize({ tree: group.members(), entries: [] })
   const { groupInfo } = await exportGroupInfo({ group })
   const result = await joinGroupExternal({
     now: Date.now,
@@ -533,18 +567,20 @@ test('external replacement may shrink history while remaining above the horizon'
     resync: true,
     controller: await timedBinding({ identity: target, iat: 150, exp: 300 }),
   })
-  const sizeAfter = historySize({ tree: result.group.state.ratchetTree, entries: [] })
+  const sizeAfter = historySize({ tree: result.group.members(), entries: [] })
   expect(sizeAfter).toBeGreaterThan(HISTORY_HORIZON)
   expect(sizeAfter).toBeLessThan(sizeBefore)
   await group.processMessage({ message: result.commitMessage })
   expect(group.epoch).toBe(result.group.epoch)
-  expect(group.state.groupContext.treeHash).toEqual(result.group.state.groupContext.treeHash)
-  expect(historySize({ tree: group.state.ratchetTree, entries: [] })).toBe(sizeAfter)
+  expect(engineState(group).groupContext.treeHash).toEqual(
+    engineState(result.group).groupContext.treeHash,
+  )
+  expect(historySize({ tree: group.members(), entries: [] })).toBe(sizeAfter)
 })
 
 test('Welcome may join a shrinking Remove and Add above the horizon', async () => {
   const { group, identity, target } = await oversizedJoinGroup()
-  const sizeBefore = historySize({ tree: group.state.ratchetTree, entries: [] })
+  const sizeBefore = historySize({ tree: group.members(), entries: [] })
   const bob = agent(61)
   const { invite } = await createInvite({ group, identity, recipientDID: bob.id })
   const added = await rawAdd(group, bob, await timedBinding({ identity: bob, iat: 102, exp: 300 }))
@@ -553,26 +589,34 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
   const result = await commitWithEntries({
     now: Date.now,
     group,
-    extraProposals: [
+    proposals: commitProposals([
       { proposalType: defaultProposalTypes.remove, remove: { removed } },
       { proposalType: defaultProposalTypes.add, add: { keyPackage: added.bundle.publicPackage } },
-    ],
+    ]),
     enacted: [],
     ratchetTreeExtension: true,
   })
   if (result.welcome == null) throw new Error('Missing Welcome')
-  const sizeAfter = historySize({ tree: result.newState.ratchetTree, entries: [] })
+  expect(result.commit).toBeInstanceOf(Uint8Array)
+  expect(result.welcome).toBeInstanceOf(Uint8Array)
+  expect(Object.keys(result).sort()).toEqual(['commit', 'enacted', 'state', 'welcome'])
+  const sizeAfter = historySize({
+    tree: treeSnapshot(nativeState(nativeState(result.state)).ratchetTree),
+    entries: [],
+  })
   expect(sizeAfter).toBeGreaterThan(HISTORY_HORIZON)
   expect(sizeAfter).toBeLessThan(sizeBefore)
   const { group: joined } = await processWelcome({
     identity: bob,
     invite,
-    welcome: encode(mlsMessageEncoder, result.welcome),
-    keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
+    welcome: result.welcome,
+    keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
   })
-  expect(joined.state.groupContext.treeHash).toEqual(result.newState.groupContext.treeHash)
-  expect(joined.epoch).toBe(result.newState.groupContext.epoch)
-  expect(historySize({ tree: joined.state.ratchetTree, entries: [] })).toBe(sizeAfter)
+  expect(engineState(joined).groupContext.treeHash).toEqual(
+    nativeState(nativeState(result.state)).groupContext.treeHash,
+  )
+  expect(joined.epoch).toBe(nativeState(nativeState(result.state)).groupContext.epoch)
+  expect(historySize({ tree: joined.members(), entries: [] })).toBe(sizeAfter)
   expect(joined.findMemberLeafIndex(target.id)).toBeUndefined()
   expect(joined.findMemberLeafIndex(bob.id)).toBeDefined()
 })
@@ -584,24 +628,25 @@ test('the commit gate still refuses growing history above the horizon', async ()
     agent(61),
     await timedBinding({ identity: agent(61), iat: 102, exp: 300 }),
   )
-  expect(historySize({ tree: added.result.newState.ratchetTree, entries: [] })).toBeGreaterThan(
-    historySize({ tree: group.state.ratchetTree, entries: [] }),
-  )
-  const previous = group.state
+  expect(
+    historySize({ tree: treeSnapshot(added.result.newState.ratchetTree), entries: [] }),
+  ).toBeGreaterThan(historySize({ tree: group.members(), entries: [] }))
+  const previous = engineState(group)
   await expect(group.processMessage({ message: added.message })).rejects.toMatchObject({
     reason: 'binding',
   })
-  expect(group.state).toBe(previous)
+  expect(engineState(group)).toBe(previous)
   await expect(
     commitWithEntries({
+      ratchetTreeExtension: true,
       group,
-      extraProposals: [
+      proposals: commitProposals([
         { proposalType: defaultProposalTypes.add, add: { keyPackage: added.bundle.publicPackage } },
-      ],
+      ]),
       enacted: [],
     }),
   ).rejects.toMatchObject({ reason: 'history-horizon' })
-  expect(group.state).toBe(previous)
+  expect(engineState(group)).toBe(previous)
 })
 
 async function membershipLeaf(lease = 1000) {
@@ -617,7 +662,7 @@ async function membershipLeaf(lease = 1000) {
     iat: 9_000_000,
   }
   const leaf = (await rawBundle(group, member.identity, binding)).publicPackage.leafNode
-  group.state.ratchetTree.push(undefined, { nodeType: nodeTypes.leaf, leaf })
+  engineState(group).ratchetTree.push(undefined, { nodeType: nodeTypes.leaf, leaf })
   freezeRegistry(group.registry)
   const floor = (timeFloor: number) =>
     registryScenario({
@@ -646,7 +691,7 @@ test('judging the same projection again does not re-verify its controller log', 
   const live = structuredClone(f.group.registry)
   const judge = async () => {
     await attestedTreeTime({
-      tree: f.group.state.ratchetTree,
+      tree: f.group.members(),
       registry,
       controllerID: f.did,
       crypto,
@@ -689,11 +734,15 @@ test('membership leaf lapses at its lease end by tree time', async () => {
     await leafExpiry({ binding: f.binding, registry: f.group.registry, controller: f.did }),
   ).toBe(1000)
   const registry = f.floor(1000)
-  expect(await isLapsed(f.group, f.leaf, registry)).toBe(false)
+  expect(await isLapsed(f.group, ownedLeaf(f.leaf), registry)).toBe(false)
   await expect(
-    validateEntry(f.group, f.leaf, undefined, { registry, stage: 'full', mode: 'admit' }),
+    validateEntry(f.group, ownedLeaf(f.leaf), undefined, {
+      registry,
+      stage: 'full',
+      mode: 'admit',
+    }),
   ).rejects.toMatchObject({ reason: 'lapsed' })
-  expect(await isLapsed(f.group, f.leaf, f.floor(1001))).toBe(true)
+  expect(await isLapsed(f.group, ownedLeaf(f.leaf), f.floor(1001))).toBe(true)
   expect(f.group.registry.controllers.get(f.did)?.timeFloor).toBe(0)
 })
 
@@ -720,18 +769,26 @@ test('renewal reaches a membership leaf through a log entry', async () => {
   ])
   const registry = f.floor(1500)
   expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBe(2000)
-  expect(await isLapsed(f.group, f.leaf, registry)).toBe(false)
+  expect(await isLapsed(f.group, ownedLeaf(f.leaf), registry)).toBe(false)
   await expect(
-    validateEntry(f.group, f.leaf, undefined, { registry, stage: 'full', mode: 'admit' }),
+    validateEntry(f.group, ownedLeaf(f.leaf), undefined, {
+      registry,
+      stage: 'full',
+      mode: 'admit',
+    }),
   ).resolves.toBeUndefined()
 })
 
 test('phone member keeps its leaf 30 days on a 90-day lease', async () => {
   const f = await membershipLeaf(7_776_000)
   const registry = f.floor(2_592_000)
-  expect(await isLapsed(f.group, f.leaf, registry)).toBe(false)
+  expect(await isLapsed(f.group, ownedLeaf(f.leaf), registry)).toBe(false)
   await expect(
-    validateEntry(f.group, f.leaf, undefined, { registry, stage: 'full', mode: 'admit' }),
+    validateEntry(f.group, ownedLeaf(f.leaf), undefined, {
+      registry,
+      stage: 'full',
+      mode: 'admit',
+    }),
   ).resolves.toBeUndefined()
 })
 
@@ -755,9 +812,13 @@ test('an unavailable membership lease keeps existing leaves and refuses admissio
   const f = await membershipLeaf()
   const registry = { ...structuredClone(f.group.registry), controllers: new Map() }
   expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBeUndefined()
-  expect(await isLapsed(f.group, f.leaf, registry)).toBe(false)
+  expect(await isLapsed(f.group, ownedLeaf(f.leaf), registry)).toBe(false)
   await expect(
-    validateEntry(f.group, f.leaf, undefined, { registry, stage: 'full', mode: 'admit' }),
+    validateEntry(f.group, ownedLeaf(f.leaf), undefined, {
+      registry,
+      stage: 'full',
+      mode: 'admit',
+    }),
   ).rejects.toMatchObject({
     reason: 'member-unavailable',
   })
@@ -830,8 +891,8 @@ async function stagedWelcome(membership = false, carriesAdd = true) {
     params: {
       identity: joiner,
       invite: { ...invite, ledgerEntries: [...invite.ledgerEntries, ...entries] },
-      welcome: result.welcome.welcome,
-      keyPackageBundle: { ...bundle, ownerDID: joiner.id },
+      welcome: welcomeBytes(result.welcome.welcome),
+      keyPackageBundle: bundleBytes({ ...bundle, ownerDID: joiner.id }),
     },
   }
 }
@@ -864,12 +925,16 @@ test.each([
     const current = group.registry.controllers.get(f.did)
     const judging = registry.controllers.get(f.did)
     if (current == null || judging == null) throw new Error('Missing projection')
-    const leaf = leafAt(group.state.ratchetTree, group.state.privatePath.leafIndex)
+    const leaf = leafAt(engineState(group).ratchetTree, group.ownLeafIndex)
     if (leaf == null) throw new Error('Missing joiner')
     expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBe(1000)
     const validate = async () => {
       if (path === 'entry')
-        return validateEntry(group, leaf, undefined, { registry, stage: 'full', mode: 'admit' })
+        return validateEntry(group, ownedLeaf(leaf), undefined, {
+          registry,
+          stage: 'full',
+          mode: 'admit',
+        })
       if (path === 'Welcome')
         return validateWelcomeTree(group, { registry, stage: 'full', mode: 'rejudge' })
       const bundle = await rawBundle(group, f.member.identity, f.binding)
@@ -884,16 +949,18 @@ test.each([
           enactedDeviceEntries: [],
         }),
       })
-      await gate.check({
-        kind: 'proposal',
-        proposal: {
-          senderLeafIndex: undefined,
+      await gate.check(
+        incomingFacts(engineState(group) as EngineState, {
+          kind: 'proposal',
           proposal: {
-            proposalType: defaultProposalTypes.add,
-            add: { keyPackage: bundle.publicPackage },
+            senderLeafIndex: undefined,
+            proposal: {
+              proposalType: defaultProposalTypes.add,
+              add: { keyPackage: bundle.publicPackage },
+            },
           },
-        },
-      })
+        }),
+      )
     }
     const result = validate()
     if (lapsed)

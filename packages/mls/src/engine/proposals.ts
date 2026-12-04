@@ -1,6 +1,7 @@
 import { isDefaultProposal, type UnappliedProposals } from 'ts-mls'
 
-import type { GroupExtension, PendingProposal, ProposalSender } from '../types.js'
+import type { PendingProposal, ProposalSender } from '../types.js'
+import { fromEngineExtensionList } from './extensions.js'
 
 export function toPendingProposals(proposals: UnappliedProposals): Array<PendingProposal> {
   return Object.values(proposals).map(({ proposal, senderLeafIndex }): PendingProposal => {
@@ -14,12 +15,11 @@ export function toPendingProposals(proposals: UnappliedProposals): Array<Pending
       case 3:
         return { kind: 'remove', removed: proposal.remove.removed, sender }
       case 7: {
-        const extensions: Array<GroupExtension> = []
-        for (const { extensionType, extensionData } of proposal.groupContextExtensions.extensions) {
-          if (!(extensionData instanceof Uint8Array)) return other
-          extensions.push({ type: extensionType, data: new Uint8Array(extensionData) })
+        return {
+          kind: 'groupContextExtensions',
+          extensions: fromEngineExtensionList(proposal.groupContextExtensions.extensions),
+          sender,
         }
-        return { kind: 'groupContextExtensions', extensions, sender }
       }
       case 4:
         return { kind: 'psk', sender }

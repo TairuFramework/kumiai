@@ -87,7 +87,6 @@ describe('inspectGroupInfo', () => {
       invite: bobInvite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
