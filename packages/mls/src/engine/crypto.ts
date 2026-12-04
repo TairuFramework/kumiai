@@ -200,7 +200,7 @@ function extractAndExpand(
   suiteID: Uint8Array,
   nSecret: number,
 ): Uint8Array {
-  const prk = labeledExtract(hash, new Uint8Array(0), 'shared_secret', dh, suiteID)
+  const prk = labeledExtract(hash, new Uint8Array(0), 'eae_prk', dh, suiteID)
   return labeledExpand(hash, prk, 'shared_secret', kemContext, nSecret, suiteID)
 }
 
