@@ -1,20 +1,18 @@
-# Engine boundary -- Slices 2 and 3 (next)
+# Engine boundary - Slices 2 and 3 (next)
 
 Slice 1 (section 2 below, plus the reservation merge) shipped on 3 December 2026. See
 `docs/agents/plans/completed/2026-12-03-engine-boundary-slice-1.complete.md`. The design below is
 the full approved design, kept whole so Slice 2 and Slice 3 plan from it. Section 2 is built.
 
-Carried Slice 2 items from the Slice 1 reviews:
+Carried Slice 2 item from the Slice 1 reviews:
 
-- `packages/mls/src/group-state.ts` holds a sixth private `bytesEqual`. Fold the copies into one
-  engine helper. `@sozai` has no byte-equality helper today.
 - A group context extensions proposal with structured data (`required_capabilities`,
   `external_senders`) reports as `other` from `pendingProposals()`. Map it once the engine encodes
   those extensions.
 
 
-Status: revised after two Codex design reviews, 2 December 2026. Branch `feat/engine-boundary`, stacked
-on `feat/ts-mls-2.0.0` (PR #113, `03995bb7`).
+Status: revised after two Codex design reviews, 2 December 2026. Slice 1 merged on top
+of the ts-mls 2.0.0 switch (PR #113).
 
 Evidence: `docs/reference/research/2026-12-02-engine-boundary-reach-inventory.md` (the reach inventory,
 cited below as "inventory §N"). Background: `docs/reference/research/2026-12-02-rust-mls-engines.md`.
