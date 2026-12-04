@@ -13,6 +13,10 @@ import {
   effectOf,
   epochEventCount,
   type FoldOk,
+  type GroupExtension,
+  GroupStateMismatchError,
+  type GroupStateMismatchField,
+  type GroupStateSummary,
   ingestControllerLog,
   type JudgingContext,
   type LeafRef,
@@ -20,9 +24,12 @@ import {
   type MemberRootStatus,
   memberDropIndices,
   memberRootStatus,
+  type PendingProposal,
+  type ProposalSender,
   prefixRelation,
   proofSize,
   type RemovalEvidence,
+  readGroupStateSummary,
   recordedLogOf,
   registryForLog,
   removalEvidence,
@@ -143,4 +150,20 @@ test('judging context is available through the package entry point', () => {
   expect(createDIDAuthenticationService(dependencies).validateCredential).toEqual(
     expect.any(Function),
   )
+})
+
+test('group state and proposal helpers are available through the package entry point', () => {
+  const field: GroupStateMismatchField = 'serializedEpoch'
+  expect(new GroupStateMismatchError(field).field).toBe(field)
+  const sender: ProposalSender = { kind: 'member', leafIndex: 0 }
+  const extension: GroupExtension = { type: 1, data: new Uint8Array([1]) }
+  const proposal: PendingProposal = {
+    kind: 'groupContextExtensions',
+    extensions: [extension],
+    sender,
+  }
+  expect(proposal.extensions).toEqual([extension])
+  const reader: (serialized: Parameters<typeof readGroupStateSummary>[0]) => GroupStateSummary =
+    readGroupStateSummary
+  expect(reader).toEqual(expect.any(Function))
 })

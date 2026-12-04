@@ -1,7 +1,10 @@
 import type { CryptoProvider } from '@kokuin/crypto'
+import { equalBytes } from '@sozai/bytes'
 
 import { type ClientState, decodeClientState, encodeClientState } from './codec.js'
 import type { MemberCredential } from './credential.js'
+import { mergeReservations, ownHandshakeGeneration } from './engine/reservation.js'
+import { GroupStateMismatchError } from './errors.js'
 import { restoreGroup } from './group-create.js'
 import type { GroupHandle } from './group-handle.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
@@ -14,6 +17,27 @@ export type SerializedGroupState = {
   epoch: number
   /** Ledger tokens, JSON-encoded. */
   ledgerEntries: string
+}
+
+export type GroupStateSummary = {
+  groupID: Uint8Array
+  epoch: bigint
+  treeHash: Uint8Array
+}
+
+export function readGroupStateSummary(serialized: SerializedGroupState): GroupStateSummary {
+  const state = decodeState(serialized.mlsState)
+  if (
+    !Number.isSafeInteger(serialized.epoch) ||
+    BigInt(serialized.epoch) !== state.groupContext.epoch
+  ) {
+    throw new GroupStateMismatchError('serializedEpoch')
+  }
+  return {
+    groupID: state.groupContext.groupId.slice(),
+    epoch: state.groupContext.epoch,
+    treeHash: state.groupContext.treeHash.slice(),
+  }
 }
 
 export type DeserializedGroupState = {
@@ -52,18 +76,39 @@ export function serializeGroupState(group: GroupHandle): SerializedGroupState {
 }
 
 /**
- * Fold a volatile state's receive ratchets into a durable one. Only the secret tree changes; the
- * credential and ledger pass through as the durable side stored them.
+ * Fold same-member receive ratchets and reservation evidence into a durable state.
+ * The credential and ledger pass through as the durable side stored them.
+ * Throws GroupStateMismatchError for different groups, epochs, tree hashes or members,
+ * or a reservation ahead of its own ratchet. A consumed reservation never reverts.
  */
 export function mergeReceiveState(
   durable: SerializedGroupState,
   volatile: Uint8Array,
 ): SerializedGroupState {
   const state = decodeState(durable.mlsState)
-  state.secretTree = mergeReceiveSecretTree({
-    target: state.secretTree,
-    source: decodeState(volatile).secretTree,
+  const source = decodeState(volatile)
+  if (!equalBytes(state.groupContext.groupId, source.groupContext.groupId)) {
+    throw new GroupStateMismatchError('groupID')
+  }
+  if (state.groupContext.epoch !== source.groupContext.epoch) {
+    throw new GroupStateMismatchError('epoch')
+  }
+  if (!equalBytes(state.groupContext.treeHash, source.groupContext.treeHash)) {
+    throw new GroupStateMismatchError('treeHash')
+  }
+  if (state.privatePath.leafIndex !== source.privatePath.leafIndex) {
+    throw new GroupStateMismatchError('leafIndex')
+  }
+  const secretTree = mergeReceiveSecretTree({ target: state.secretTree, source: source.secretTree })
+  const reservation = mergeReservations({
+    epoch: state.groupContext.epoch,
+    durable: state,
+    volatile: source,
+    mergedGeneration: ownHandshakeGeneration({ ...state, secretTree }),
   })
+  state.secretTree = secretTree
+  if (reservation === undefined) delete state.handshakeReservation
+  else state.handshakeReservation = reservation
   return {
     ...durable,
     mlsState: encodeClientState(state),

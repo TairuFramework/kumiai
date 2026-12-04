@@ -131,6 +131,32 @@ export class ClientStateReservationError extends Error {
   }
 }
 
+export type GroupStateMismatchField =
+  | 'groupID'
+  | 'epoch'
+  | 'treeHash'
+  | 'leafIndex'
+  | 'reservation'
+  | 'serializedEpoch'
+
+export class GroupStateMismatchError extends Error {
+  #field: GroupStateMismatchField
+
+  constructor(field: GroupStateMismatchField) {
+    super(`Group state mismatch: ${field}`)
+    this.name = 'GroupStateMismatchError'
+    this.#field = field
+  }
+
+  get field(): GroupStateMismatchField {
+    return this.#field
+  }
+
+  get code(): 'GROUP_STATE_MISMATCH' {
+    return 'GROUP_STATE_MISMATCH'
+  }
+}
+
 export class StandaloneProposalRefusedError extends Error {
   constructor() {
     super('Standalone Add and Update proposals are refused')
