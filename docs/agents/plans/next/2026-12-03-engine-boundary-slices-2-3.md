@@ -39,7 +39,9 @@ kumiai-owned accessors instead of spreading `ClientState` reads into `@kumiai/ml
 ## Goals
 
 1. Only one internal module of `@kumiai/mls` imports `ts-mls` in `src/`. A lint rule enforces it.
-2. No exported declaration of any `@kumiai/*` package names a ts-mls type. A build-time check enforces it.
+2. No exported declaration of any `@kumiai/*` package names a ts-mls type.
+   Review enforces it, with a grep of the emitted `lib/**/*.d.ts`
+   (the user declined a build-time check on 4 December 2026).
 3. `@kumiai/mls-rpc` (and so B4c) reads group state only through `GroupHandle` accessors and validated
    state functions.
 4. The persisted `mlsState` bytes are a kumiai-owned envelope: engine id, engine format, a kumiai
@@ -258,8 +260,9 @@ the private part is engine-private bytes inside a kumiai envelope (`u8 version`,
 become engine-internal. `makeMLSCredential` returns identity bytes and `didFromCredential` takes them.
 `KUMIAI_KEY_RETENTION_CONFIG` becomes `{ retainGenerations, retainEpochs, maxForwardSteps }`.
 
-**Enforcement.** A check over each package's emitted `lib/**/*.d.ts` fails on any `ts-mls` import or
-`import("ts-mls")`, including today's leak in `mls-rpc/lib/recovery.d.ts`. It cannot detect a copied
+**Enforcement.** Review, with a manual grep of each package's emitted `lib/**/*.d.ts` for any `ts-mls`
+import or `import("ts-mls")`, including today's leak in `mls-rpc/lib/recovery.d.ts`. No build-time check:
+the user declined it on 4 December 2026. A grep cannot detect a copied
 interface shape, so the anti-goal on copied shapes is a review item, not a check. Where the check runs
 is a tooling change for user approval in the plan.
 
@@ -388,7 +391,7 @@ The review lists every affected test site (answer 2); the plan turns that list i
    public signature changes, so it is additive for Kubun. B4c ports the registry and commit adoption
    onto §2.
 2. **Engine module, public API, envelope and Welcome-only tree.** §1 (moving every other ts-mls call into
-   the engine module, clone by codec round trip, the lint rule), §3, §4 (v4), §5, §7, the `.d.ts` check.
+   the engine module, clone by codec round trip, the lint rule), §3, §4 (v4), §5, §7.
    Breaking. Kubun adopts it in one coordinated upgrade through the Yosura session.
 
 The user moved §1 from Slice 1 to Slice 2 on 3 December 2026. In Slice 1 the lint rule would need an
@@ -408,5 +411,6 @@ rewrite the same files again. In Slice 2 each file changes once and the rule lan
 - Crypto: remove `cryptoProvider` from the public API (§3).
 - Band: Slice 2 ships in 0.14 if 0.14 is still unpublished when it merges, otherwise 0.15. The plan
   checks publication status at merge.
-- Tooling: the lint rule (§1) and the `.d.ts` check (§3) still need approval when the plan reaches them.
+- Tooling (4 December 2026): the Biome lint rule (§1) is approved. The `.d.ts` check (§3) is declined;
+  a review grep replaces it.
 - Slice split (3 December 2026): §1 moves to Slice 2 (see Slices).
