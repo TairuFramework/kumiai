@@ -1,10 +1,10 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@noble/hashes/utils.js'
 import { equalBytes } from '@sozai/bytes'
-import { type GroupContextExtension, makeCustomExtension } from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
 import type { GroupHandle } from './group.js'
+import type { GroupExtension } from './types.js'
 
 /** Binary version tag for the encoded ledger-head extension. */
 export const LEDGER_HEAD_VERSION = 1
@@ -132,17 +132,15 @@ export function decodeLedgerHead(bytes: Uint8Array): LedgerHead | null {
 }
 
 /** Build the ledger-head GroupContext extension for a head digest. */
-export function buildLedgerHeadExtension(head: Uint8Array): GroupContextExtension {
-  return makeCustomExtension({
-    extensionType: LEDGER_HEAD_EXTENSION_TYPE,
-    extensionData: encodeLedgerHead(head),
-  })
+export function buildLedgerHeadExtension(head: Uint8Array): GroupExtension {
+  return {
+    type: LEDGER_HEAD_EXTENSION_TYPE,
+    data: encodeLedgerHead(head),
+  }
 }
 
-function findHeadExtension(handle: GroupHandle): GroupContextExtension | undefined {
-  return handle.state.groupContext.extensions.find(
-    (ext) => ext.extensionType === LEDGER_HEAD_EXTENSION_TYPE,
-  )
+function findHeadExtension(handle: GroupHandle): GroupExtension | undefined {
+  return handle.extensions().find((ext) => ext.type === LEDGER_HEAD_EXTENSION_TYPE)
 }
 
 /**
@@ -151,7 +149,7 @@ function findHeadExtension(handle: GroupHandle): GroupContextExtension | undefin
  * proposal must copy and the commit policy byte-compares. Mirrors
  * {@link readGroupAnchorExtension}.
  */
-export function readLedgerHeadExtension(handle: GroupHandle): GroupContextExtension | null {
+export function readLedgerHeadExtension(handle: GroupHandle): GroupExtension | null {
   return findHeadExtension(handle) ?? null
 }
 
@@ -167,7 +165,7 @@ export function readLedgerHead(handle: GroupHandle): LedgerHead | null {
   if (extension == null) {
     return null
   }
-  const data = extension.extensionData
+  const data = extension.data
   const head = data instanceof Uint8Array ? decodeLedgerHead(data) : null
   if (head == null) {
     throw new Error('ledger head extension present but could not be decoded')

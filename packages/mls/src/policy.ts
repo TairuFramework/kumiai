@@ -1,11 +1,6 @@
 import { normalizeDID } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
-import type {
-  GroupContextExtension,
-  IncomingMessageAction,
-  Proposal,
-  ProposalWithSender,
-} from 'ts-mls'
+import type { IncomingMessageAction, Proposal, ProposalWithSender } from 'ts-mls'
 import { defaultProposalTypes, isDefaultProposal } from 'ts-mls'
 
 import {
@@ -17,6 +12,7 @@ import {
 import { didFromCredential } from './credential.js'
 import type { DeviceOp } from './registry.js'
 import type { RosterState } from './roster.js'
+import type { GroupExtension } from './types.js'
 
 /**
  * Everything the receiving-side gate needs, resolved by the caller. Pure: no group handle, no
@@ -40,7 +36,7 @@ export type CommitPolicyContext = {
   controllerOf: (did: string) => string | undefined
   /** The pre-commit GroupContext extension list. A group_context_extensions commit may change
    *  nothing in it but the ledger_head entry. */
-  currentExtensions: Array<GroupContextExtension>
+  currentExtensions: Array<GroupExtension>
   /** The head extension bytes this commit must install: the current head extended by the
    *  commit's envelope entry ids, in order. Equals the current head when the commit enacts
    *  nothing, so a commit that moves the head without enacting anything is rejected too. */
@@ -114,14 +110,15 @@ export function evaluateGroupContextExtensions(
   extensions: Array<{ extensionType: number; extensionData: unknown }>,
   context: CommitPolicyContext,
 ): IncomingMessageAction {
-  const expected = context.currentExtensions.map((ext) =>
-    ext.extensionType === LEDGER_HEAD_EXTENSION_TYPE
+  const expected = context.currentExtensions.map(({ type, data }) => {
+    const ext = { extensionType: type, extensionData: data }
+    return ext.extensionType === LEDGER_HEAD_EXTENSION_TYPE
       ? {
           extensionType: LEDGER_HEAD_EXTENSION_TYPE,
           extensionData: context.expectedHeadExtensionData,
         }
-      : ext,
-  )
+      : ext
+  })
   // The only freedom beyond the head move: one added RESERVED_EXTENSION_TYPE entry with empty
   // data, and only if not already installed — an install, not a second copy. Strip it, if
   // present, before the positional compare below; every other difference falls through and is

@@ -11,6 +11,7 @@ import { describe, expect, test } from 'vitest'
 import { LEDGER_HEAD_EXTENSION_TYPE } from '../src/anchor.js'
 import { asControllerLog } from '../src/controller-log.js'
 import type { MLSCredentialIdentity } from '../src/credential.js'
+import { toEngineExtensions } from '../src/engine/extensions.js'
 import { encodeControlEnvelope } from '../src/envelope.js'
 import { CommitRejectedError } from '../src/group.js'
 import { deviceDenyHolderFor } from '../src/group-context.js'
@@ -432,8 +433,10 @@ describe('receive-path acceptance (the symmetric device carve-out)', () => {
     const nextHead = buildLedgerHeadExtension(
       extendHead({ head: currentHead.head, entryIDs: [entryID] }),
     )
-    const extensions = engineState(g.managerGroup).groupContext.extensions.map((ext) =>
-      ext.extensionType === LEDGER_HEAD_EXTENSION_TYPE ? nextHead : ext,
+    const extensions = toEngineExtensions(
+      g.managerGroup
+        .extensions()
+        .map((ext) => (ext.type === LEDGER_HEAD_EXTENSION_TYPE ? nextHead : ext)),
     )
 
     const crafted = await createCommit({

@@ -122,7 +122,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     if (exactHorizon && distribution === 'tree') {
       const prior = prefix.at(-2)
       if (prior == null) throw new Error('Missing rotation prior')
-      const gap = (393216 - 2 * historyBytes(prefix)) / 2
+      const gap = (393216 - 3 * historyBytes(prefix)) / 3
       prefix[count - 1] = await createRotate({
         seed: seed,
         profile: 0,
@@ -145,7 +145,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       identity: bob,
       controller: await binding(bob, prefix),
     })
-    const tokens: Array<string> = []
+    const tokens: Array<string> = [...group.ledgerTokens]
     let proof: Array<SignedEvent> = []
     if (distribution === 'proof') {
       const rotations = log.slice(0, count)
@@ -164,7 +164,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       if (exactHorizon) {
         const priorRotate = rotations.at(-2)
         if (priorRotate == null) throw new Error('Missing proof rotation prior')
-        const sealSize = 393216 - 2 * historyBytes(prefix) - historyBytes(proof) - 7
+        const sealSize = 393216 - 3 * historyBytes(prefix) - historyBytes(proof.slice(1)) - 7
         let matched = false
         for (let offset = -2; offset <= 2; offset++) {
           const rotation = await createRotate({
@@ -186,7 +186,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
               subject: target.id,
             }),
           ]
-          if (2 * historyBytes(prefix) + historyBytes(proof) === 393216) {
+          if (3 * historyBytes(prefix) + historyBytes(proof.slice(1)) === 393216) {
             matched = true
             break
           }
@@ -205,7 +205,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
               removed: [],
               op: 'revoke',
               subject: target.id,
-              proof: { chain: proof, events: [] },
+              proof: { chain: proof.slice(1), events: [] },
               revoked: [{ did: target.id }],
             },
           },
@@ -350,7 +350,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
         },
       ])
     }
-    const history = 2 * historyBytes(prefix) + historyBytes(proof)
+    const history = 3 * historyBytes(prefix) + historyBytes(proof.slice(1))
     const measured = {
       history,
       frames: Object.fromEntries(
@@ -359,8 +359,8 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
           { rawBytes: bytes.length, base64Chars: Buffer.from(bytes).toString('base64').length },
         ]),
       ),
-      proofBytes: historyBytes(proof),
-      proofTokenBytes: distribution === 'proof' ? (tokens[0]?.length ?? 0) : 0,
+      proofBytes: historyBytes(proof.slice(1)),
+      proofTokenBytes: distribution === 'proof' ? (tokens[1]?.length ?? 0) : 0,
       consumer,
       count,
       distribution,
@@ -375,8 +375,8 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       let near = 1
       while (
         (distribution === 'tree'
-          ? 2 * (sums[near + 1] ?? 0)
-          : 2 * jsonBytes(inception).length + (sums[near + 1] ?? 0) + 337) <= 393216
+          ? 3 * (sums[near + 1] ?? 0)
+          : 3 * jsonBytes(inception).length + (sums[near + 1] ?? 0) + 337) <= 393216
       )
         near++
       const horizon = await measure({ count: near, distribution, consumer, exactHorizon: true })

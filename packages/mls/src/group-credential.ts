@@ -15,6 +15,7 @@ import { controlCapabilities } from './anchor.js'
 import { verifyLeafCredential } from './authentication.js'
 import { readCapability } from './capability.js'
 import type { ControllerBinding, MLSCredentialIdentity } from './credential.js'
+import { toEngineCapabilities } from './engine/extensions.js'
 import { LeafBindingError } from './errors.js'
 import { resolveMlsContext } from './group-context.js'
 import { memberRootsOf } from './member-root.js'
@@ -110,7 +111,7 @@ async function buildBundle(
     credential,
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
     cipherSuite,
-    capabilities: options?.capabilities ?? controlCapabilities(),
+    capabilities: toEngineCapabilities(options?.capabilities ?? controlCapabilities()),
     // Omitted entirely for the ordinary path, so ts-mls applies its own defaults.
     ...(overrides.extensions != null ? { extensions: overrides.extensions } : {}),
     ...(overrides.lifetime != null ? { lifetime: overrides.lifetime } : {}),

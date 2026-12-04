@@ -1,13 +1,11 @@
 export type { EventsSource } from '@sozai/event'
 export type {
-  Capabilities,
-  GroupContextExtension,
   IncomingMessageCallback,
   KeyPackage,
   Proposal,
   ProposalWithSender,
 } from 'ts-mls'
-export { defaultCapabilities, defaultProposalTypes, makeCustomExtension } from 'ts-mls'
+export { defaultProposalTypes } from 'ts-mls'
 
 export type { BuildCurrentGroupAnchorExtensionParams } from './anchor.js'
 export {
@@ -416,6 +414,7 @@ export type {
   GroupOptions,
   Invite,
   KeyPackageBundle,
+  LeafCapabilities,
   PendingProposal,
   ProposalSender,
   YieldOptions,

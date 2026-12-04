@@ -23,6 +23,7 @@ import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
 import { batchAuthService } from './authentication.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
+import { toEngineExtensions } from './engine/extensions.js'
 import { encodeControlEnvelope } from './envelope.js'
 import { foldEnvelope } from './envelope-fold.js'
 import type { FoldInput } from './fold.js'
@@ -198,8 +199,8 @@ function extensionsWithHead(
     throw new Error('group has no ledger head extension; it cannot enact ledger entries')
   }
   const next = buildLedgerHeadExtension(extendHead({ head: current.head, entryIDs }))
-  return group.state.groupContext.extensions.map((ext) =>
-    ext.extensionType === LEDGER_HEAD_EXTENSION_TYPE ? next : ext,
+  return toEngineExtensions(
+    group.extensions().map((ext) => (ext.type === LEDGER_HEAD_EXTENSION_TYPE ? next : ext)),
   )
 }
 

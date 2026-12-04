@@ -6,16 +6,14 @@ import {
 } from '@kokuin/controller'
 import { createFullIdentity, createIdentity } from '@kokuin/token'
 import {
-  buildLedgerHeadExtension,
-  computeHead,
-  encodeControlEnvelope,
-  GroupHandle,
+  commitInvite,
+  commitLedgerEntries,
+  type GroupHandle,
   type KeyPackageBundle,
-  ledgerEntryDigest,
+  verifyLedgerEntry,
 } from '@kumiai/mls'
 import { deriveEntryKey, sealEntries } from '@kumiai/mls-rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { createCommit, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 
 import { snapshotForChain } from './controller-chain.js'
 
@@ -61,42 +59,32 @@ export async function buildCommit({
   bundle: KeyPackageBundle
   tokens: Array<string>
 }) {
-  const groupID = group.groupID
-  const ids = tokens.map(ledgerEntryDigest)
-  const head = buildLedgerHeadExtension(computeHead({ groupID, entryIDs: ids }))
-  const result = await createCommit({
-    context: group.context,
-    state: group.state,
-    ratchetTreeExtension: true,
-    authenticatedData: encodeControlEnvelope({ v: 1, entries: ids }),
-    extraProposals: [
-      { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
-      {
-        proposalType: defaultProposalTypes.group_context_extensions,
-        groupContextExtensions: {
-          extensions: group.state.groupContext.extensions.map((ext) =>
-            ext.extensionType === head.extensionType ? head : ext,
-          ),
-        },
-      },
-    ],
+  const proofs: Array<string> = []
+  for (const token of tokens) {
+    const verified = await verifyLedgerEntry({ token })
+    const value = verified?.entry.value
+    if (
+      verified?.entry.type === 'kumiai.device' &&
+      value != null &&
+      typeof value === 'object' &&
+      'op' in value &&
+      value.op === 'revoke'
+    )
+      proofs.push(token)
+  }
+  if (proofs.length > 0) group = (await commitLedgerEntries({ group, tokens: proofs })).newGroup
+  const result = await commitInvite({
+    now: Date.now,
+    group,
+    keyPackage: bundle.publicPackage,
+    invite: {
+      groupID: group.groupID,
+      recipientDID: bundle.ownerDID,
+      inviterID: group.credential.id,
+      ledgerEntries: tokens,
+    },
   })
-  if (result.welcome == null) throw new Error('Missing Welcome')
-  const commit = encode(mlsMessageEncoder, result.commit)
-  const welcome = encode(mlsMessageEncoder, result.welcome)
-
-  const derived = await GroupHandle.create({
-    state: result.newState,
-    credential: group.credential,
-    context: group.context,
-    crypto: group.crypto,
-    ledger: group.ledger,
-    commitPolicy: group.commitPolicy,
-    resolveLedgerEntries: group.resolveLedgerEntries,
-    onLedgerEntries: group.onLedgerEntries,
-  })
-  await derived.bootstrapLedger({ tokens })
-  return { commit, welcome, derived }
+  return { commit: result.commitMessage, welcome: result.welcomeMessage, derived: result.newGroup }
 }
 
 /** Build a real ledger attachment without exposing its exporter key. */

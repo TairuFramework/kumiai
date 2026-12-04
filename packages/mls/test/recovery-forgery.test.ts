@@ -13,7 +13,6 @@ import {
   createGroupInfoWithExternalPubAndRatchetTree,
   defaultProposalTypes,
   encode,
-  type GroupContextExtension,
   generateKeyPackageWithKey,
   type KeyPackage,
   type MlsContext,
@@ -31,6 +30,7 @@ import {
   GROUP_ANCHOR_EXTENSION_TYPE,
   readGroupAnchorExtension,
 } from '../src/anchor.js'
+import { toEngineExtensions } from '../src/engine/extensions.js'
 import {
   commitInvite,
   createGroup,
@@ -53,7 +53,7 @@ import {
   SealedGroupInfoError,
   sealGroupInfo,
 } from '../src/recovery.js'
-import type { Invite } from '../src/types.js'
+import type { GroupExtension, Invite } from '../src/types.js'
 import { constructFromEngine, engineContext, engineState } from './fixtures/engine.js'
 
 // ---------------------------------------------------------------------------
@@ -183,7 +183,7 @@ function recoveryAAD(groupID: string, requesterDID: string, requestID: string): 
 async function forgeGroupState(opts: {
   creator: OwnIdentity
   groupID: string
-  anchorExtension: GroupContextExtension
+  anchorExtension: GroupExtension
   context: MlsContext
   splice: KeyPackage
 }): Promise<ClientState> {
@@ -199,7 +199,7 @@ async function forgeGroupState(opts: {
     groupId: utf8.encode(opts.groupID),
     keyPackage: creatorPackage.publicPackage,
     privateKeyPackage: creatorPackage.privatePackage,
-    extensions,
+    extensions: toEngineExtensions(extensions),
   })
   // A plain Add — no control envelope, no group-context-extensions proposal — so the
   // ledger head stays at genesis. A key_package-source leaf binds neither group id nor
@@ -391,10 +391,11 @@ describe('a forged GroupInfo reply is refused', () => {
     // fabricates a group with it, splices bob's leaf, and signs the attestation as herself.
     const realAnchor = readGroupAnchorExtension(bobGroup)
     expect(realAnchor).not.toBeNull()
-    const anchorCopy = makeCustomExtension({
-      extensionType: GROUP_ANCHOR_EXTENSION_TYPE,
-      extensionData: (realAnchor as GroupContextExtension).extensionData as Uint8Array,
-    })
+    if (realAnchor == null) throw new Error('Missing anchor')
+    const anchorCopy: GroupExtension = {
+      type: GROUP_ANCHOR_EXTENSION_TYPE,
+      data: new Uint8Array(realAnchor.data),
+    }
     const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
     const state = await forgeGroupState({
       creator: carol,

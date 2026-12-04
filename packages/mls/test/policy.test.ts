@@ -1,6 +1,6 @@
 import { normalizeDID } from '@kokuin/token'
-import type { Credential, GroupContextExtension, Proposal, ProposalWithSender } from 'ts-mls'
-import { defaultCredentialTypes, defaultProposalTypes, makeCustomExtension } from 'ts-mls'
+import type { Credential, Proposal, ProposalWithSender } from 'ts-mls'
+import { defaultCredentialTypes, defaultProposalTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -8,12 +8,14 @@ import {
   LEDGER_HEAD_EXTENSION_TYPE,
   RESERVED_EXTENSION_TYPE,
 } from '../src/anchor.js'
+import { toEngineExtensions } from '../src/engine/extensions.js'
 import {
   type CommitPolicyContext,
   defaultCommitPolicy,
   MissingLedgerEntriesError,
 } from '../src/policy.js'
 import type { GroupPermission, RosterState } from '../src/roster.js'
+import type { GroupExtension } from '../src/types.js'
 
 const ADMIN_DID = 'did:key:zAdmin'
 const MEMBER_DID = 'did:key:zMember'
@@ -93,10 +95,10 @@ function removeProposal(removed: number): Proposal {
   return { proposalType: defaultProposalTypes.remove, remove: { removed } }
 }
 
-function gceProposal(extensions: Array<GroupContextExtension>): Proposal {
+function gceProposal(extensions: Array<GroupExtension>): Proposal {
   return {
     proposalType: defaultProposalTypes.group_context_extensions,
-    groupContextExtensions: { extensions },
+    groupContextExtensions: { extensions: toEngineExtensions(extensions) },
   }
 }
 
@@ -104,12 +106,12 @@ function customProposal(proposalType: number): Proposal {
   return { proposalType, proposalData: new Uint8Array([0]) }
 }
 
-function anchorExtension(bytes: Uint8Array): GroupContextExtension {
-  return makeCustomExtension({ extensionType: GROUP_ANCHOR_EXTENSION_TYPE, extensionData: bytes })
+function anchorExtension(bytes: Uint8Array): GroupExtension {
+  return { type: GROUP_ANCHOR_EXTENSION_TYPE, data: bytes }
 }
 
-function headExtension(bytes: Uint8Array): GroupContextExtension {
-  return makeCustomExtension({ extensionType: LEDGER_HEAD_EXTENSION_TYPE, extensionData: bytes })
+function headExtension(bytes: Uint8Array): GroupExtension {
+  return { type: LEDGER_HEAD_EXTENSION_TYPE, data: bytes }
 }
 
 /** A non-head, non-anchor GroupContext extension type — stands in for something like
@@ -117,16 +119,16 @@ function headExtension(bytes: Uint8Array): GroupContextExtension {
 const EXTRA_EXTENSION_TYPE = 0xf200
 const EXTRA_BYTES = new Uint8Array([0x09, 0x08, 0x07])
 
-function extraExtension(bytes: Uint8Array): GroupContextExtension {
-  return makeCustomExtension({ extensionType: EXTRA_EXTENSION_TYPE, extensionData: bytes })
+function extraExtension(bytes: Uint8Array): GroupExtension {
+  return { type: EXTRA_EXTENSION_TYPE, data: bytes }
 }
 
-function reservedExtension(bytes: Uint8Array): GroupContextExtension {
-  return makeCustomExtension({ extensionType: RESERVED_EXTENSION_TYPE, extensionData: bytes })
+function reservedExtension(bytes: Uint8Array): GroupExtension {
+  return { type: RESERVED_EXTENSION_TYPE, data: bytes }
 }
 
 /** The list a legitimate head update installs: the unchanged anchor and the head. */
-function controlExtensions(head: Uint8Array): Array<GroupContextExtension> {
+function controlExtensions(head: Uint8Array): Array<GroupExtension> {
   return [anchorExtension(ANCHOR_BYTES.slice()), headExtension(head)]
 }
 
@@ -927,7 +929,7 @@ test('lifecycle extension policy pins caller bytes and refuses reserved installa
   )
   const currentExtensions = [anchor, headExtension(HEAD_BYTES), extraExtension(EXTRA_BYTES)]
   const ctx = context({ currentExtensions })
-  const evaluate = (extensions: Array<GroupContextExtension>) =>
+  const evaluate = (extensions: Array<GroupExtension>) =>
     defaultCommitPolicy({
       incoming: commit(ADMIN_LEAF, [withSender(gceProposal(extensions), undefined)]),
       context: ctx,

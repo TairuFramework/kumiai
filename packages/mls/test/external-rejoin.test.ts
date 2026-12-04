@@ -4,7 +4,6 @@ import {
   decode,
   defaultExtensionTypes,
   encode,
-  makeCustomExtension,
   mlsMessageDecoder,
   mlsMessageEncoder,
   nodeTypes,
@@ -297,10 +296,10 @@ describe('joinGroupExternal — stale device recovery', () => {
     // must advertise its type or ts-mls rejects the leaf. Chosen clear of the
     // control extension types (0xf100/0xf101), which createGroup also injects.
     const customExtensionType = 0xf200
-    const customExtension = makeCustomExtension({
-      extensionType: customExtensionType,
-      extensionData: new TextEncoder().encode('genesis-anchor'),
-    })
+    const customExtension = {
+      type: customExtensionType,
+      data: new TextEncoder().encode('genesis-anchor'),
+    }
     const base = controlCapabilities()
     const extensionAwareCapabilities = {
       ...base,

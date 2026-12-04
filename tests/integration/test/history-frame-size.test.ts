@@ -48,7 +48,7 @@ test('horizon history and a 64 KiB consumer entry fit the real hub with the fina
         },
       }),
     ).toBe(true)
-    expect(seen).toEqual([85, 85])
+    expect(seen).toEqual([85, 83])
     const stored = await connection.fetchTopic({ subscriberDID: identity.id, topicID, limit: 10 })
     expect(stored.messages).toHaveLength(6)
   } finally {

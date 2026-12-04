@@ -1,12 +1,9 @@
 import type { CryptoOptions } from '@kokuin/token'
 import {
-  type Capabilities,
   type ClientConfig,
-  defaultCapabilities,
   defaultKeyPackageEqualityConfig,
   defaultLifetimeConfig,
   defaultPaddingConfig,
-  type GroupContextExtension,
   type KeyRetentionConfig,
   type MlsContext,
 } from 'ts-mls'
@@ -14,8 +11,9 @@ import {
 import type { GroupAnchor } from './anchor.js'
 import { createDIDAuthenticationService, type JudgingContext } from './authentication.js'
 import { createEngineContext } from './engine/context.js'
+import { defaultLeafCapabilities } from './engine/extensions.js'
 import { denySetOf } from './registry.js'
-import type { GroupOptions, YieldOptions } from './types.js'
+import type { GroupExtension, GroupOptions, LeafCapabilities, YieldOptions } from './types.js'
 
 const EMPTY_DENY: ReadonlySet<string> = new Set()
 
@@ -181,12 +179,12 @@ export function createMlsContext(
  * every extension in the GroupContext"). An explicit `override` wins verbatim.
  */
 export function buildLeafCapabilities(
-  extensions: ReadonlyArray<GroupContextExtension>,
-  override?: Capabilities,
-): Capabilities {
+  extensions: ReadonlyArray<GroupExtension>,
+  override?: LeafCapabilities,
+): LeafCapabilities {
   if (override != null) return override
-  const base = defaultCapabilities()
-  const types = new Set<number>([...base.extensions, ...extensions.map((e) => e.extensionType)])
+  const base = defaultLeafCapabilities()
+  const types = new Set<number>([...base.extensions, ...extensions.map((e) => e.type)])
   return { ...base, extensions: [...types] }
 }
 

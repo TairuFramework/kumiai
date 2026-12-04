@@ -151,24 +151,39 @@ test('extension data is a copy', async () => {
   ])
 })
 
-test('a group context extensions proposal with structured data is reported as other', () => {
-  const entry: ProposalWithSender = {
-    proposal: {
-      proposalType: 7,
-      groupContextExtensions: {
-        extensions: [
-          customExtension(),
-          {
-            extensionType: 3,
-            extensionData: { extensionTypes: [0xf1ff], proposalTypes: [3], credentialTypes: [1] },
-          },
-        ],
-      },
+test.each([
+  {
+    name: 'a required_capabilities',
+    extension: {
+      extensionType: 3 as const,
+      extensionData: { extensionTypes: [0xf1ff], proposalTypes: [3], credentialTypes: [1] },
     },
+    data: new Uint8Array([2, 0xf1, 0xff, 2, 0, 3, 2, 0, 1]),
+  },
+  {
+    name: 'an external_senders',
+    extension: {
+      extensionType: 5 as const,
+      extensionData: [
+        {
+          signaturePublicKey: new Uint8Array([9]),
+          credential: { credentialType: 1 as const, identity: new Uint8Array([8]) },
+        },
+      ],
+    },
+    data: new Uint8Array([6, 1, 9, 0, 1, 1, 8]),
+  },
+])('$name proposal projects its encoded bytes', ({ extension, data }) => {
+  const entry: ProposalWithSender = {
+    proposal: { proposalType: 7, groupContextExtensions: { extensions: [extension] } },
     senderLeafIndex: 0,
   }
   expect(toPendingProposals({ ref: entry })).toEqual([
-    { kind: 'other', proposalType: 7, sender: { kind: 'member', leafIndex: 0 } },
+    {
+      kind: 'groupContextExtensions',
+      extensions: [{ type: extension.extensionType, data }],
+      sender: { kind: 'member', leafIndex: 0 },
+    },
   ])
 })
 

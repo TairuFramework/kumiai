@@ -12,6 +12,7 @@ import { createCommit, defaultProposalTypes, encode, joinGroup, mlsMessageEncode
 import { mintLeafCapability, mintTrustedGrant } from '../../src/capability.js'
 import { asControllerLog } from '../../src/controller-log.js'
 import type { ControllerBinding } from '../../src/credential.js'
+import { toEngineExtensions } from '../../src/engine/extensions.js'
 import { encodeControlEnvelope } from '../../src/envelope.js'
 import { commitWithEntries } from '../../src/group-commit.js'
 import { resolveMlsContext } from '../../src/group-context.js'
@@ -170,8 +171,8 @@ export async function rawEnact(group: GroupHandle, tokens: Array<string>) {
       {
         proposalType: defaultProposalTypes.group_context_extensions,
         groupContextExtensions: {
-          extensions: engineState(group).groupContext.extensions.map((held) =>
-            held.extensionType === extension.extensionType ? extension : held,
+          extensions: toEngineExtensions(
+            group.extensions().map((held) => (held.type === extension.type ? extension : held)),
           ),
         },
       },

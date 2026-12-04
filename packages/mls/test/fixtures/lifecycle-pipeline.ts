@@ -32,6 +32,7 @@ import {
 
 import { asControllerLog, foldControllerLog } from '../../src/controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from '../../src/credential.js'
+import { toEngineExtensions } from '../../src/engine/extensions.js'
 import { encodeControlEnvelope } from '../../src/envelope.js'
 import { resolveMlsContext } from '../../src/group-context.js'
 import { createGroup } from '../../src/group-create.js'
@@ -257,8 +258,8 @@ export async function rawCommit(params: RawCommitParams) {
     extraProposals.push({
       proposalType: defaultProposalTypes.group_context_extensions,
       groupContextExtensions: {
-        extensions: engineState(group).groupContext.extensions.map((held) =>
-          held.extensionType === extension.extensionType ? extension : held,
+        extensions: toEngineExtensions(
+          group.extensions().map((held) => (held.type === extension.type ? extension : held)),
         ),
       },
     })

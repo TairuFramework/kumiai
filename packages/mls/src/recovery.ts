@@ -749,7 +749,7 @@ function assertGroupInfoBoundToGroup(groupInfo: Uint8Array, group: GroupHandle):
     })
   }
   const ownAnchor = readGroupAnchorExtension(group)
-  const ownData = ownAnchor?.extensionData instanceof Uint8Array ? ownAnchor.extensionData : null
+  const ownData = ownAnchor?.data instanceof Uint8Array ? ownAnchor.data : null
   if (
     ownData == null ||
     binding.anchorExtensionData == null ||

@@ -13,6 +13,7 @@ import {
 } from './anchor.js'
 import { verifyLeafCredential } from './authentication.js'
 import type { MemberCredential } from './credential.js'
+import { toEngineCapabilities, toEngineExtensions } from './engine/extensions.js'
 import { LeafBindingError } from './errors.js'
 import { buildLeafCapabilities, resolveMlsContext, withJudging } from './group-context.js'
 import {
@@ -54,11 +55,9 @@ export async function createGroup({
   // A binding enriches a supplied anchor before genesis; standard anchor bytes stay untouched.
   // Existing lifecycle fields must agree with the authored policy before the tree is validated.
   const extensions = [...(options?.extensions ?? [])]
-  const suppliedAnchorExtension = extensions.find(
-    (ext) => ext.extensionType === GROUP_ANCHOR_EXTENSION_TYPE,
-  )
+  const suppliedAnchorExtension = extensions.find((ext) => ext.type === GROUP_ANCHOR_EXTENSION_TYPE)
   if (suppliedAnchorExtension != null) {
-    const suppliedAnchorData = suppliedAnchorExtension.extensionData
+    const suppliedAnchorData = suppliedAnchorExtension.data
     const suppliedAnchor =
       suppliedAnchorData instanceof Uint8Array ? decodeGroupAnchor(suppliedAnchorData) : null
     if (
@@ -114,10 +113,8 @@ export async function createGroup({
           }),
     )
   }
-  const anchorExtension = extensions.find(
-    (ext) => ext.extensionType === GROUP_ANCHOR_EXTENSION_TYPE,
-  )
-  const anchorData = anchorExtension?.extensionData
+  const anchorExtension = extensions.find((ext) => ext.type === GROUP_ANCHOR_EXTENSION_TYPE)
+  const anchorData = anchorExtension?.data
   const anchor: GroupAnchor | null =
     anchorData instanceof Uint8Array ? decodeGroupAnchor(anchorData) : null
   if (anchor == null) throw new Error('group anchor extension present but could not be decoded')
@@ -176,7 +173,7 @@ export async function createGroup({
   const head = buildLedgerHeadExtension(
     extendHead({ head: genesisHead(groupID), entryIDs: tokens.map(ledgerEntryDigest) }),
   )
-  const headIndex = extensions.findIndex((ext) => ext.extensionType === LEDGER_HEAD_EXTENSION_TYPE)
+  const headIndex = extensions.findIndex((ext) => ext.type === LEDGER_HEAD_EXTENSION_TYPE)
   if (tokens.length > 0 && headIndex >= 0) extensions[headIndex] = head
   else if (headIndex < 0) extensions.push(head)
   const state = await withJudging(
@@ -188,14 +185,16 @@ export async function createGroup({
         credential: mlsCredential,
         signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
         cipherSuite: judgedContext.cipherSuite,
-        capabilities: buildLeafCapabilities(extensions, options?.capabilities),
+        capabilities: toEngineCapabilities(
+          buildLeafCapabilities(extensions, options?.capabilities),
+        ),
       })
       return mlsCreateGroup({
         context: judgedContext,
         groupId: new TextEncoder().encode(groupID),
         keyPackage: keyPackage.publicPackage,
         privateKeyPackage: keyPackage.privatePackage,
-        extensions,
+        extensions: toEngineExtensions(extensions),
       })
     },
   )

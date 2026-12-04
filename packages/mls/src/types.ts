@@ -1,12 +1,6 @@
 import type { ControllerLog } from '@kokuin/controller'
 import type { CryptoProvider as KokuinCryptoProvider } from '@kokuin/crypto'
-import type {
-  Capabilities,
-  GroupContextExtension,
-  IncomingMessageCallback,
-  KeyPackage,
-  PrivateKeyPackage,
-} from 'ts-mls'
+import type { IncomingMessageCallback, KeyPackage, PrivateKeyPackage } from 'ts-mls'
 
 import type { ControllerBinding } from './credential.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
@@ -27,13 +21,13 @@ export type GroupOptions = {
   /** Ciphersuite name. Defaults to MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519. */
   ciphersuiteName?: string
   /** Group extensions. */
-  extensions?: Array<GroupContextExtension>
+  extensions?: Array<GroupExtension>
   /**
-   * Raw ts-mls leaf-node capabilities. At createGroup, overrides the
+   * Leaf capability codepoints. At createGroup, overrides the
    * auto-derived capabilities; at createKeyPackageBundle, sets the invitee
-   * leaf's capabilities (default: defaultCapabilities()).
+   * leaf's capabilities (default: controlCapabilities()).
    */
-  capabilities?: Capabilities
+  capabilities?: LeafCapabilities
   /**
    * Default commit policy for the resulting GroupHandle. Invoked during
    * processMessage for each incoming commit or standalone proposal; return
@@ -81,6 +75,14 @@ export type KeyPackageBundle = {
   privatePackage: PrivateKeyPackage
   /** The DID of the key package owner */
   ownerDID: string
+}
+
+export type LeafCapabilities = {
+  versions: Array<number>
+  ciphersuites: Array<number>
+  extensions: Array<number>
+  proposals: Array<number>
+  credentials: Array<number>
 }
 
 export type GroupExtension = { type: number; data: Uint8Array }

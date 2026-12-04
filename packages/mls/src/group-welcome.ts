@@ -29,6 +29,7 @@ import {
   type MemberCredential,
   parseMLSCredentialIdentity,
 } from './credential.js'
+import { fromEngineExtensionList, toEngineCapabilities } from './engine/extensions.js'
 import { LeafBindingError } from './errors.js'
 import { buildLeafCapabilities, resolveMlsContext } from './group-context.js'
 import {
@@ -350,7 +351,12 @@ export async function joinGroupExternal(
     credential: makeMLSCredential({ identity, controller }),
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
     cipherSuite: context.cipherSuite,
-    capabilities: buildLeafCapabilities(groupInfo.groupContext.extensions, options?.capabilities),
+    capabilities: toEngineCapabilities(
+      buildLeafCapabilities(
+        fromEngineExtensionList(groupInfo.groupContext.extensions),
+        options?.capabilities,
+      ),
+    ),
   })
 
   const { commit, newState } = await mlsJoinGroupExternal({

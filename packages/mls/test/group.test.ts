@@ -6,7 +6,6 @@ import {
   decode,
   defaultProposalTypes,
   encode,
-  type GroupContextExtension,
   joinGroupExternal as mlsJoinGroupExternal,
   mlsMessageDecoder,
   mlsMessageEncoder,
@@ -23,6 +22,7 @@ import {
   readGroupAnchorExtension,
 } from '../src/anchor.js'
 import { parseMLSCredentialIdentity } from '../src/credential.js'
+import { toEngineExtensions } from '../src/engine/extensions.js'
 import { encodeControlEnvelope } from '../src/envelope.js'
 import { StandaloneProposalRefusedError } from '../src/errors.js'
 import {
@@ -50,7 +50,7 @@ import {
 import { ledgerEntryDigest, signLedgerEntry, type VerifiedLedgerEntry } from '../src/ledger.js'
 import { MissingLedgerEntriesError } from '../src/policy.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
-import type { GroupOptions, Invite } from '../src/types.js'
+import type { GroupExtension, GroupOptions, Invite } from '../src/types.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import {
@@ -1559,9 +1559,8 @@ async function entryCommitBytes(group: GroupHandle, tokens: Array<string>): Prom
       {
         proposalType: defaultProposalTypes.group_context_extensions,
         groupContextExtensions: {
-          extensions: engineState(group).groupContext.extensions.map(
-            (ext: GroupContextExtension): GroupContextExtension =>
-              ext.extensionType === LEDGER_HEAD_EXTENSION_TYPE ? head : ext,
+          extensions: toEngineExtensions(
+            group.extensions().map((ext) => (ext.type === LEDGER_HEAD_EXTENSION_TYPE ? head : ext)),
           ),
         },
       },
@@ -1594,7 +1593,7 @@ async function addCommitBytes(
 /** A commit carrying a group_context_extensions proposal, optionally with an envelope. */
 async function gceCommitBytes(
   group: GroupHandle,
-  extensions: Array<GroupContextExtension>,
+  extensions: Array<GroupExtension>,
   authenticatedData?: Uint8Array,
 ): Promise<Uint8Array> {
   const result = await createCommit({
@@ -1603,7 +1602,7 @@ async function gceCommitBytes(
     extraProposals: [
       {
         proposalType: defaultProposalTypes.group_context_extensions,
-        groupContextExtensions: { extensions },
+        groupContextExtensions: { extensions: toEngineExtensions(extensions) },
       },
     ] as Parameters<typeof createCommit>[0]['extraProposals'],
     ...(authenticatedData != null && { authenticatedData }),

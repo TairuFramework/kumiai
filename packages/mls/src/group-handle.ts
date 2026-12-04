@@ -49,6 +49,7 @@ import {
   parseMLSCredentialIdentity,
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
+import { fromEngineExtensions } from './engine/extensions.js'
 import { toPendingProposals } from './engine/proposals.js'
 import {
   canAdvanceSender,
@@ -126,7 +127,7 @@ import {
 import type { RosterState } from './roster.js'
 import { advanceSendingRatchet } from './secret-tree.js'
 import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
-import type { PendingProposal, YieldOptions } from './types.js'
+import type { GroupExtension, PendingProposal, YieldOptions } from './types.js'
 
 /** One serializer per live handle, so its state-mutating operations run one at a
  *  time in issue order. Keyed weakly: the entry is collected with the handle, and
@@ -696,7 +697,7 @@ export class GroupHandle {
    */
   static async create(params: GroupHandleParams): Promise<GroupHandle> {
     assertNoPendingLeafProposals(params.state.unappliedProposals)
-    const anchor = readGroupAnchor(params)
+    const anchor = readGroupAnchor({ extensions: () => fromEngineExtensions(params.state) })
     if (anchor == null) {
       throw new Error('group has no anchor extension; cannot seed a control roster')
     }
@@ -853,6 +854,11 @@ export class GroupHandle {
 
   get treeHash(): Uint8Array {
     return this.#state.groupContext.treeHash
+  }
+
+  /** Group context extensions with copied data. */
+  extensions(): Array<GroupExtension> {
+    return fromEngineExtensions(this.#state)
   }
 
   /** Unapplied proposals as kumiai types, in a fresh array. */
@@ -2534,9 +2540,7 @@ export function buildCommitPolicyContext(
   for (const member of handle.listMembers()) leafToDID.set(member.leafIndex, member.id)
   const headExt = readLedgerHeadExtension(handle)
   const currentHead =
-    headExt != null && headExt.extensionData instanceof Uint8Array
-      ? decodeLedgerHead(headExt.extensionData)
-      : null
+    headExt != null && headExt.data instanceof Uint8Array ? decodeLedgerHead(headExt.data) : null
   const expectedHeadExtensionData =
     currentHead == null
       ? new Uint8Array()
@@ -2554,7 +2558,7 @@ export function buildCommitPolicyContext(
       const record = handle.registry.devices.get(normalizeDID(did))
       return record != null && record.status === 'active' ? record.controller : undefined
     },
-    currentExtensions: handle.state.groupContext.extensions,
+    currentExtensions: handle.extensions(),
     expectedHeadExtensionData,
     commitEnactsEntries: args.entryIDs.length > 0,
     enactedDeviceEntries: args.enactedDeviceEntries,
