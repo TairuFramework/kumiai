@@ -4,17 +4,17 @@ import { stringifyToken } from '@kokuin/token'
 import { defaultCredentialTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import {
-  type DIDAuthenticationDependencies,
-  type JudgingContext,
-  verifyLeafCredential,
-} from '../src/authentication.js'
 import { mintLeafCapability, mintTrustedGrant, readCapability } from '../src/capability.js'
 import { asControllerLog } from '../src/controller-log.js'
 import type { ControllerBinding } from '../src/credential.js'
 import { createRegistryControllerResolver } from '../src/embedded-resolver.js'
+import {
+  type DIDAuthenticationDependencies,
+  type JudgingContext,
+  verifyLeafCredential,
+} from '../src/engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { LeafBindingError } from '../src/errors.js'
-import { makeMLSCredential } from '../src/group-credential.js'
 import {
   CommitRejectedError,
   commitInvite,

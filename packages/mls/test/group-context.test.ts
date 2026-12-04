@@ -57,7 +57,7 @@ describe('isGenerationExpired', () => {
   test('matches the error a frame older than the retention window raises', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('generation-expired')
     const oldest = await aliceGroup.encrypt({ plaintext: utf8.encode('oldest') })
-    for (let i = 0; i < KUMIAI_KEY_RETENTION_CONFIG.retainKeysForGenerations; i++) {
+    for (let i = 0; i < KUMIAI_KEY_RETENTION_CONFIG.retainGenerations; i++) {
       await aliceGroup.encrypt({ plaintext: utf8.encode(`frame ${i}`) })
     }
     await bobGroup.decrypt({
@@ -78,4 +78,23 @@ describe('isGenerationExpired', () => {
     expect(isGenerationExpired('Desired gen in the past')).toBe(false)
     expect(isGenerationExpired(undefined)).toBe(false)
   })
+})
+
+test('retention config uses kumiai names', () => {
+  expect(KUMIAI_KEY_RETENTION_CONFIG).toEqual({
+    retainGenerations: 256,
+    retainEpochs: 1,
+    maxForwardSteps: 512,
+  })
+})
+
+test('a group decrypts a frame 512 generations ahead but not 513', async () => {
+  for (const gap of [512, 513]) {
+    const { aliceGroup, bobGroup } = await twoMemberGroup(`forward-boundary-${gap}`)
+    for (let i = 0; i < gap; i++) await aliceGroup.encrypt({ plaintext: utf8.encode('skipped') })
+    const message = await aliceGroup.encrypt({ plaintext: utf8.encode('boundary') })
+    if (gap === 512)
+      expect((await bobGroup.decrypt({ message })).payload).toEqual(utf8.encode('boundary'))
+    else await expect(bobGroup.decrypt({ message })).rejects.toThrow()
+  }
 })

@@ -6,6 +6,7 @@ import { defaultProposalTypes, encode, mlsMessageEncoder, nodeTypes } from 'ts-m
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { ControllerBinding } from '../src/credential.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { incomingFacts } from '../src/engine/incoming.js'
 import {
   commitInvite,
@@ -17,7 +18,6 @@ import {
   processWelcome,
 } from '../src/group.js'
 import { commitWithEntries } from '../src/group-commit.js'
-import { makeMLSCredential } from '../src/group-credential.js'
 import { addDevice } from '../src/group-device.js'
 import { buildCommitPolicyContext, deriveGroup } from '../src/group-handle.js'
 import { HISTORY_HORIZON, historySize } from '../src/history.js'

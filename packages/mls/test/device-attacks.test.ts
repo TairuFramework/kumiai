@@ -10,10 +10,10 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
-import { MLS_DEVICES_ACT, MLS_DEVICES_RES } from '../src/authentication.js'
 import { readCapability } from '../src/capability.js'
 import { asControllerLog } from '../src/controller-log.js'
 import { parseMLSCredentialIdentity } from '../src/credential.js'
+import { MLS_DEVICES_ACT, MLS_DEVICES_RES } from '../src/engine/authentication.js'
 import { RevokeProofError, type RevokeProofReason } from '../src/errors.js'
 import { commitLedgerEntries, commitWithEntries } from '../src/group-commit.js'
 import {

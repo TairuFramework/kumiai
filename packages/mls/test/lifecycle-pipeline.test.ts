@@ -21,11 +21,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { GROUP_ANCHOR_EXTENSION_TYPE } from '../src/anchor.js'
 import { asControllerLog, foldControllerLog } from '../src/controller-log.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { incomingFacts } from '../src/engine/incoming.js'
 import { foldEnvelope } from '../src/envelope-fold.js'
 import { StandaloneProposalRefusedError } from '../src/errors.js'
 import { commitWithEntries } from '../src/group-commit.js'
-import { makeMLSCredential } from '../src/group-credential.js'
 import { addDevice } from '../src/group-device.js'
 import {
   buildCommitPolicyContext,

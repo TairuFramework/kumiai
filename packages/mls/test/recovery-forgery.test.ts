@@ -30,6 +30,7 @@ import {
   GROUP_ANCHOR_EXTENSION_TYPE,
   readGroupAnchorExtension,
 } from '../src/anchor.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { toEngineExtensions } from '../src/engine/extensions.js'
 import {
   commitInvite,
@@ -39,7 +40,6 @@ import {
   exportGroupInfo,
   type GroupHandle,
   joinGroupExternal,
-  makeMLSCredential,
   processWelcome,
   removeMember,
 } from '../src/group.js'

@@ -3,12 +3,12 @@ import { nodeTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
 import { parseMLSCredentialIdentity } from '../src/credential.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { createGroup } from '../src/group-create.js'
 import {
   assertBindingAuthorTime,
   createKeyPackageBundle,
   createLastResortKeyPackageBundle,
-  makeMLSCredential,
 } from '../src/group-credential.js'
 import { deriveGroup } from '../src/group-handle.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'

@@ -36,17 +36,22 @@ import {
   MLS_LEAF_ACT,
   MLS_LEAF_RES,
   readCapability,
-} from './capability.js'
-import { foldChain } from './controller-log.js'
-import { type MLSCredentialIdentity, parseMLSCredentialIdentity } from './credential.js'
-import { createRegistryControllerResolver, prefixRelation } from './embedded-resolver.js'
-import { LeafBindingError } from './errors.js'
-import { epochEventCount, MAX_EPOCH_EVENTS_FOR_LEAVES } from './history.js'
-import { effectiveAuthorityOf, memberRootStatus, memberRootsOf } from './member-root.js'
-import { type DeviceRegistry, denySetOf, mayReadmitResetDevice, recordedLogOf } from './registry.js'
-import type { YieldOptions } from './types.js'
+} from '../capability.js'
+import { foldChain } from '../controller-log.js'
+import { type MLSCredentialIdentity, parseMLSCredentialIdentity } from '../credential.js'
+import { createRegistryControllerResolver, prefixRelation } from '../embedded-resolver.js'
+import { LeafBindingError } from '../errors.js'
+import { epochEventCount, MAX_EPOCH_EVENTS_FOR_LEAVES } from '../history.js'
+import { effectiveAuthorityOf, memberRootStatus, memberRootsOf } from '../member-root.js'
+import {
+  type DeviceRegistry,
+  denySetOf,
+  mayReadmitResetDevice,
+  recordedLogOf,
+} from '../registry.js'
+import type { YieldOptions } from '../types.js'
 
-export { MLS_LEAF_ACT, MLS_LEAF_RES } from './capability.js'
+export { MLS_LEAF_ACT, MLS_LEAF_RES } from '../capability.js'
 
 /** The action a management capability must grant to mutate a profile's device registry. */
 export const MLS_DEVICES_ACT = 'manage'

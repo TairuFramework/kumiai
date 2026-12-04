@@ -32,11 +32,12 @@ import {
 
 import { asControllerLog, foldControllerLog } from '../../src/controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from '../../src/credential.js'
+import { makeEngineCredential as makeMLSCredential } from '../../src/engine/credential.js'
 import { toEngineExtensions } from '../../src/engine/extensions.js'
 import { encodeControlEnvelope } from '../../src/envelope.js'
 import { resolveMlsContext } from '../../src/group-context.js'
 import { createGroup } from '../../src/group-create.js'
-import { defaultKeyPackageLifetime, makeMLSCredential } from '../../src/group-credential.js'
+import { defaultKeyPackageLifetime } from '../../src/group-credential.js'
 import { deriveGroup, type GroupHandle } from '../../src/group-handle.js'
 import { processWelcome } from '../../src/group-welcome.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../../src/head.js'

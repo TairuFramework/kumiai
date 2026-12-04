@@ -3,7 +3,6 @@ import { type ControllerLog, isControllerLog, LOG_TOO_LARGE, mergeLogs } from '@
 import { type CryptoOptions, normalizeDID, verifyToken } from '@kokuin/token'
 import { nodeTypes } from 'ts-mls'
 
-import { hasHolderEvidence } from './authentication.js'
 import {
   assertCapabilityLifetime,
   assertControllerGrant,
@@ -20,6 +19,7 @@ import {
 import { foldChain, foldControllerLog } from './controller-log.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { createRegistryControllerResolver } from './embedded-resolver.js'
+import { hasHolderEvidence } from './engine/authentication.js'
 import { type LeafCredentialFacts, leafFacts } from './engine/incoming.js'
 import { treeView } from './engine/tree.js'
 import { LeafBindingError, LeafLapsedError, RevokeProofError } from './errors.js'

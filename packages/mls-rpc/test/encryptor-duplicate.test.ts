@@ -94,7 +94,7 @@ test('a backlog opens after a newer frame of the same sender', async () => {
 test('a frame older than the retained keys is reported as expired, not a decrypt failure', async () => {
   const group = await pairedGroup('expired')
   const backlog: Array<Uint8Array> = []
-  for (let i = 0; i <= KUMIAI_KEY_RETENTION_CONFIG.retainKeysForGenerations; i++) {
+  for (let i = 0; i <= KUMIAI_KEY_RETENTION_CONFIG.retainGenerations; i++) {
     backlog.push(await group.seal(`backlog-${i}`))
   }
   const reader = group.receiving()

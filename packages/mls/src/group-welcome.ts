@@ -21,23 +21,20 @@ import {
 } from 'ts-mls'
 
 import { decodeGroupAnchor, GROUP_ANCHOR_EXTENSION_TYPE } from './anchor.js'
-import { batchAuthService, verifyLeafCredential } from './authentication.js'
 import {
   type ControllerBinding,
   type MemberCredential,
   parseMLSCredentialIdentity,
 } from './credential.js'
+import { batchAuthService, verifyLeafCredential } from './engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from './engine/credential.js'
 import { fromEngineExtensionList, toEngineCapabilities } from './engine/extensions.js'
 import { incomingFacts } from './engine/incoming.js'
 import { decodePrivatePackage, decodePublicPackage } from './engine/key-package-codec.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { LeafBindingError } from './errors.js'
 import { buildLeafCapabilities, resolveMlsContext } from './group-context.js'
-import {
-  assertBindingAuthorTime,
-  defaultKeyPackageLifetime,
-  makeMLSCredential,
-} from './group-credential.js'
+import { assertBindingAuthorTime, defaultKeyPackageLifetime } from './group-credential.js'
 import { buildCommitPolicyContext, GroupHandle } from './group-handle.js'
 import { assertHeadMatches, computeHead, readLedgerHead } from './head.js'
 import { ledgerEntryDigest, verifyLedgerEntry } from './ledger.js'

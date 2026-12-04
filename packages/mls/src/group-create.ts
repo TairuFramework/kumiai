@@ -11,16 +11,13 @@ import {
   type GroupAnchor,
   LEDGER_HEAD_EXTENSION_TYPE,
 } from './anchor.js'
-import { verifyLeafCredential } from './authentication.js'
 import type { MemberCredential } from './credential.js'
+import { verifyLeafCredential } from './engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from './engine/credential.js'
 import { toEngineCapabilities, toEngineExtensions } from './engine/extensions.js'
 import { LeafBindingError } from './errors.js'
 import { buildLeafCapabilities, resolveMlsContext, withJudging } from './group-context.js'
-import {
-  assertBindingAuthorTime,
-  defaultKeyPackageLifetime,
-  makeMLSCredential,
-} from './group-credential.js'
+import { assertBindingAuthorTime, defaultKeyPackageLifetime } from './group-credential.js'
 import { GroupHandle } from './group-handle.js'
 import { buildLedgerHeadExtension, extendHead, genesisHead } from './head.js'
 import { ledgerEntryDigest, signLedgerEntry } from './ledger.js'

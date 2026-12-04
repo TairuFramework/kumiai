@@ -11,7 +11,6 @@ import {
 } from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
-import { checkHolderEvidence, type JudgingContext, verifyLeafCredential } from './authentication.js'
 import {
   assertCapabilityLifetime,
   capabilityKey,
@@ -23,6 +22,12 @@ import { foldChain } from './controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
 import { prefixRelation } from './embedded-resolver.js'
 import {
+  checkHolderEvidence,
+  type JudgingContext,
+  verifyLeafCredential,
+} from './engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from './engine/credential.js'
+import {
   type EngineLeaf,
   type IncomingFacts,
   type LeafCredentialFacts,
@@ -31,7 +36,7 @@ import {
 } from './engine/incoming.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { LeafBindingError, LeafLapsedError, RevokeProofError } from './errors.js'
-import { assertBindingAuthorTime, makeMLSCredential } from './group-credential.js'
+import { assertBindingAuthorTime } from './group-credential.js'
 import { type GroupHandle, registryAt } from './group-handle.js'
 import { decodeLedgerHead } from './head.js'
 import { HISTORY_HORIZON, historySize } from './history.js'

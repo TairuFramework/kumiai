@@ -10,11 +10,11 @@ import { stringifyToken } from '@kokuin/token'
 import { defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { createDIDAuthenticationService } from '../src/authentication.js'
 import { mintTrustedGrant } from '../src/capability.js'
 import { asControllerLog } from '../src/controller-log.js'
+import { createDIDAuthenticationService } from '../src/engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { commitInvite, commitWithEntries, createInvite } from '../src/group-commit.js'
-import { makeMLSCredential } from '../src/group-credential.js'
 import { deriveGroup } from '../src/group-handle.js'
 import {
   commitSelfRemovals,

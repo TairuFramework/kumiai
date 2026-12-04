@@ -39,15 +39,15 @@ import {
 } from 'ts-mls'
 
 import { type GroupAnchor, readGroupAnchor } from './anchor.js'
-import { batchAuthService, verifyLeafCredential } from './authentication.js'
 import { type ClientState, decodeClientState, encodeClientState } from './codec.js'
 import {
-  didFromCredential,
   type GroupMember,
   type MemberCredential,
   parseMLSCredentialIdentity,
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
+import { batchAuthService, verifyLeafCredential } from './engine/authentication.js'
+import { didFromCredential } from './engine/credential.js'
 import { fromEngineExtensions } from './engine/extensions.js'
 import { incomingFacts, toIncomingChange } from './engine/incoming.js'
 import { assertNoPendingLeafProposals } from './engine/pending-proposals.js'

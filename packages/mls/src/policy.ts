@@ -7,7 +7,7 @@ import {
   LEDGER_HEAD_EXTENSION_TYPE,
   RESERVED_EXTENSION_TYPE,
 } from './anchor.js'
-import { didFromCredential } from './credential.js'
+import { didFromCredential } from './engine/credential.js'
 import type { DeviceOp } from './registry.js'
 import type { RosterState } from './roster.js'
 import type { GroupExtension, IncomingChange, IncomingProposal } from './types.js'

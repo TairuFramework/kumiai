@@ -4,12 +4,11 @@ import {
   defaultKeyPackageEqualityConfig,
   defaultLifetimeConfig,
   defaultPaddingConfig,
-  type KeyRetentionConfig,
   type MlsContext,
 } from 'ts-mls'
 
 import type { GroupAnchor } from './anchor.js'
-import { createDIDAuthenticationService, type JudgingContext } from './authentication.js'
+import { createDIDAuthenticationService, type JudgingContext } from './engine/authentication.js'
 import { createEngineContext } from './engine/context.js'
 import { defaultLeafCapabilities } from './engine/extensions.js'
 import { denySetOf } from './registry.js'
@@ -28,7 +27,7 @@ const EMPTY_DENY: ReadonlySet<string> = new Set()
  * backlog frame whose skipped key was not retained can then never be opened: ts-mls throws
  * `Desired gen in the past`.
  *
- * - `retainKeysForGenerations: 256` — a sender that restores a persisted state advances
+ * - `retainGenerations: 256` — a sender that restores a persisted state advances
  *   past a lease of up to 64 generations it may have spent, which leaves that many skipped
  *   keys no frame will ever claim; the remaining 192 generations cover a cross-lane backlog.
  *   The window counts generations, not frames: in a group of three or more, a sender's
@@ -36,19 +35,23 @@ const EMPTY_DENY: ReadonlySet<string> = new Set()
  *   both fill the window and shorten the backlog it covers (one frame in `members - 1` is
  *   this receiver's). Each retained entry holds a suite-dependent key and nonce
  *   (16 and 12 bytes here), about 34 bytes encoded.
- * - `retainKeysForEpochs: 1` — the current epoch's tree and one past epoch's. A backlog
+ * - `retainEpochs: 1` — the current epoch's tree and one past epoch's. A backlog
  *   sealed before the last commit is rare, and in a group of three or more every retained
  *   tree holds a full window per sender at steady state. Measured persisted receiver state
  *   in the three-member steady-state test is 38,619 bytes. That state is persisted on
  *   each receive advance, and ts-mls re-sorts a full window on every ratchet step.
- * - `maximumForwardRatchetSteps: 512` — at least the retention, so the single newer frame
+ * - `maxForwardSteps: 512` — at least the retention, so the single newer frame
  *   that jumps past a full backlog still opens rather than being refused as too far ahead.
  *   A step is one KDF expansion, so the bound on a forged generation stays cheap.
  */
-export const KUMIAI_KEY_RETENTION_CONFIG: Readonly<KeyRetentionConfig> = Object.freeze({
-  retainKeysForGenerations: 256,
-  retainKeysForEpochs: 1,
-  maximumForwardRatchetSteps: 512,
+export const KUMIAI_KEY_RETENTION_CONFIG: Readonly<{
+  retainGenerations: number
+  retainEpochs: number
+  maxForwardSteps: number
+}> = Object.freeze({
+  retainGenerations: 256,
+  retainEpochs: 1,
+  maxForwardSteps: 512,
 })
 
 /**
@@ -67,7 +70,11 @@ export function isGenerationExpired(error: unknown): boolean {
 /** A context's client config, with kumiai's key retention when none is given. */
 export function kumiaiClientConfig(): ClientConfig {
   return {
-    keyRetentionConfig: { ...KUMIAI_KEY_RETENTION_CONFIG },
+    keyRetentionConfig: {
+      retainKeysForGenerations: KUMIAI_KEY_RETENTION_CONFIG.retainGenerations,
+      retainKeysForEpochs: KUMIAI_KEY_RETENTION_CONFIG.retainEpochs,
+      maximumForwardRatchetSteps: KUMIAI_KEY_RETENTION_CONFIG.maxForwardSteps,
+    },
     lifetimeConfig: { ...defaultLifetimeConfig },
     paddingConfig: structuredClone(defaultPaddingConfig),
     keyPackageEqualityConfig: defaultKeyPackageEqualityConfig,

@@ -4,6 +4,7 @@ import { nodeTypes } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { asControllerLog } from '../src/controller-log.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { RecoveryKnowledgeError } from '../src/errors.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
 import { engineState } from './fixtures/engine.js'
@@ -11,7 +12,6 @@ import { engineState } from './fixtures/engine.js'
 afterEach(() => vi.restoreAllMocks())
 
 import { createGroup } from '../src/group.js'
-import { makeMLSCredential } from '../src/group-credential.js'
 import { createRecoveryRequest, openSealedGroupInfo, sealGroupInfo } from '../src/recovery.js'
 import {
   confirmationKey,

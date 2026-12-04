@@ -13,17 +13,6 @@ export {
   readGroupAnchor,
   readGroupAnchorExtension,
 } from './anchor.js'
-export type { DIDAuthenticationDependenciesMayKeepDeniedIssuerParams } from './authentication.js'
-export {
-  createDIDAuthenticationService,
-  type DIDAuthenticationDependencies,
-  type JudgingContext,
-  MLS_DEVICES_ACT,
-  MLS_DEVICES_RES,
-  MLS_LEAF_ACT,
-  MLS_LEAF_RES,
-  verifyManagementCapability,
-} from './authentication.js'
 export {
   type MintLeafCapabilityParams,
   type MintTrustedGrantParams,
@@ -47,10 +36,20 @@ export {
   type MemberCredential,
   type MLSCredentialIdentity,
   parseMLSCredentialIdentity,
+  type ValidateMemberCredentialParams,
+  validateMemberCredential,
 } from './credential.js'
 export type { LeafBinding } from './device-proof.js'
 export type { PrefixRelationParams } from './embedded-resolver.js'
 export { createRegistryControllerResolver, prefixRelation } from './embedded-resolver.js'
+export {
+  type JudgingContext,
+  MLS_DEVICES_ACT,
+  MLS_DEVICES_RES,
+  MLS_LEAF_ACT,
+  MLS_LEAF_RES,
+  verifyManagementCapability,
+} from './engine/authentication.js'
 export type {
   KeyPackageBytes,
   KeyPackageInfo,

@@ -1,7 +1,7 @@
 import { nodeTypes } from 'ts-mls'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { makeMLSCredential } from '../src/group-credential.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { deriveGroup } from '../src/group-handle.js'
 import { engineState, restoreFromState } from './fixtures/engine.js'
 import {

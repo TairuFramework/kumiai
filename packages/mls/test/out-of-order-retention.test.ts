@@ -93,7 +93,7 @@ describe('out-of-order receive within an epoch', () => {
 
   test('a backlog the size of the retention window opens after a newer frame', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('out-of-order-window')
-    const size = KUMIAI_KEY_RETENTION_CONFIG.retainKeysForGenerations
+    const size = KUMIAI_KEY_RETENTION_CONFIG.retainGenerations
     const backlog = await sealMany(aliceGroup, size)
     const newest = await aliceGroup.encrypt({ plaintext: utf8.encode('newest') })
 
@@ -109,7 +109,7 @@ describe('out-of-order receive within an epoch', () => {
 
   test('a frame older than the retention window is refused as in the past', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('out-of-order-expired')
-    const size = KUMIAI_KEY_RETENTION_CONFIG.retainKeysForGenerations
+    const size = KUMIAI_KEY_RETENTION_CONFIG.retainGenerations
     const backlog = await sealMany(aliceGroup, size + 1)
     const newest = await aliceGroup.encrypt({ plaintext: utf8.encode('newest') })
 
@@ -169,8 +169,10 @@ describe('out-of-order receive within an epoch', () => {
       ledger: bobGroup.ledger,
     })
     // The same retention before and after a commit, which rebuilds the context.
-    expect(engineContext(handle).clientConfig?.keyRetentionConfig).toEqual(
-      KUMIAI_KEY_RETENTION_CONFIG,
-    )
+    expect(engineContext(handle).clientConfig?.keyRetentionConfig).toEqual({
+      retainKeysForGenerations: KUMIAI_KEY_RETENTION_CONFIG.retainGenerations,
+      retainKeysForEpochs: KUMIAI_KEY_RETENTION_CONFIG.retainEpochs,
+      maximumForwardRatchetSteps: KUMIAI_KEY_RETENTION_CONFIG.maxForwardSteps,
+    })
   })
 })

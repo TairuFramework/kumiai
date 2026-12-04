@@ -64,7 +64,7 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
   const [first, receiver, other] = (await group(3)) as [GroupHandle, GroupHandle, GroupHandle]
   let admin = first
   const peers = 2
-  const frames = KUMIAI_KEY_RETENTION_CONFIG.retainKeysForGenerations * 2 + peers
+  const frames = KUMIAI_KEY_RETENTION_CONFIG.retainGenerations * 2 + peers
   for (let epoch = 0; epoch < 5; epoch++) {
     for (const sender of [admin, other]) {
       for (let i = 0; i < frames; i++) {

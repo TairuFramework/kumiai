@@ -3,8 +3,8 @@ import { createControllerIdentity } from '@kokuin/controller'
 import { createSigningIdentity } from '@kokuin/token'
 import { describe, expect, test, vi } from 'vitest'
 
-import { verifyManagementCapability } from '../src/authentication.js'
 import { asControllerLog } from '../src/controller-log.js'
+import { verifyManagementCapability } from '../src/engine/authentication.js'
 import { buildManagementCapability } from './fixtures/management-capability.js'
 
 const manager = createSigningIdentity({ privateKey: new Uint8Array(32).fill(51) })

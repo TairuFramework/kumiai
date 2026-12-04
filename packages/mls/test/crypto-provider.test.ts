@@ -14,18 +14,19 @@ import { fromUTF } from '@sozai/codec'
 import type { AuthenticationService } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
+import { mintLeafCapability, mintTrustedGrant, readCapability } from '../src/capability.js'
+import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
 import {
   createDIDAuthenticationService,
   verifyLeafCredential,
   verifyManagementCapability,
-} from '../src/authentication.js'
-import { mintLeafCapability, mintTrustedGrant, readCapability } from '../src/capability.js'
-import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
+} from '../src/engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { LeafBindingError } from '../src/errors.js'
 import { commitInvite, createInvite } from '../src/group-commit.js'
 import { createMlsContext, resolveMlsContext } from '../src/group-context.js'
 import { createGroup } from '../src/group-create.js'
-import { createKeyPackageBundle, makeMLSCredential } from '../src/group-credential.js'
+import { createKeyPackageBundle } from '../src/group-credential.js'
 import { publishControllerLog, revokeWithProof } from '../src/group-lifecycle.js'
 import { processWelcome } from '../src/group-welcome.js'
 import { signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'

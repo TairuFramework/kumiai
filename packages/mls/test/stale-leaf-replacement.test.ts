@@ -12,6 +12,7 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { ControllerBinding } from '../src/credential.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { leafFacts } from '../src/engine/incoming.js'
 import {
   commitInvite,
@@ -21,7 +22,7 @@ import {
   processWelcome,
 } from '../src/group.js'
 import { commitWithEntries } from '../src/group-commit.js'
-import { defaultKeyPackageLifetime, makeMLSCredential } from '../src/group-credential.js'
+import { defaultKeyPackageLifetime } from '../src/group-credential.js'
 import { deriveGroup, type GroupHandle } from '../src/group-handle.js'
 import { bindingIssuedAt } from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'

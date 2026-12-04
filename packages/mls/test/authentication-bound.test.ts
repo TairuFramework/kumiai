@@ -16,15 +16,15 @@ import type { Credential } from 'ts-mls'
 import { defaultCredentialTypes, nodeTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
+import type { ControllerBinding } from '../src/credential.js'
 import {
   createDIDAuthenticationService,
   type JudgingContext,
   verifyLeafCredential,
-} from '../src/authentication.js'
-import type { ControllerBinding } from '../src/credential.js'
+} from '../src/engine/authentication.js'
+import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { LeafBindingError } from '../src/errors.js'
 import { deviceDenyHolderFor } from '../src/group-context.js'
-import { makeMLSCredential } from '../src/group-credential.js'
 import { rejectionReason, validateEntry } from '../src/lifecycle.js'
 import {
   cascadeOf,
@@ -784,7 +784,7 @@ test('standard group refuses a member-rooted leaf and an mbr manage capability',
   await expect(validateEntry(group, bundle.publicPackage.leafNode)).rejects.toMatchObject({
     reason: 'controller-mismatch',
   })
-  const { verifyManagementCapability } = await import('../src/authentication.js')
+  const { verifyManagementCapability } = await import('../src/engine/authentication.js')
   const capability = stringifyToken(
     await f.member.identity.signToken({
       payload: { ...f.payload, act: 'manage', res: 'kumiai/devices' },
