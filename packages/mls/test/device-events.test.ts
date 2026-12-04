@@ -1,6 +1,6 @@
 import { createReset } from '@kokuin/controller'
 import { normalizeDID } from '@kokuin/token'
-import { defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
+import { defaultProposalTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
 import { asControllerLog } from '../src/controller-log.js'
@@ -26,7 +26,7 @@ import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { beaconOf } from '../src/registry.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { publishTokens, twoDeviceProfileGroup } from './fixtures/device-harness.js'
-import { engineState, restoreFromState } from './fixtures/engine.js'
+import { commitProposals, engineState, restoreFromState } from './fixtures/engine.js'
 import {
   agent,
   bindingFor,
@@ -402,7 +402,9 @@ describe('device events', () => {
     if (removed == null) throw new Error('missing target leaf')
     const combined = await commitWithEntries({
       group: g.creatorGroup,
-      extraProposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed } }],
+      proposals: commitProposals([
+        { proposalType: defaultProposalTypes.remove, remove: { removed } },
+      ]),
       enacted: [revokeToken, note],
     })
     g.tokens.set(ledgerEntryDigest(revokeToken), revokeToken)
@@ -410,7 +412,7 @@ describe('device events', () => {
     const before = receiver.epoch
     await expect(
       receiver.processMessage({
-        message: encode(mlsMessageEncoder, combined.commit),
+        message: combined.commit,
         persist: async () => {},
       }),
     ).rejects.toThrow('host callback failed')

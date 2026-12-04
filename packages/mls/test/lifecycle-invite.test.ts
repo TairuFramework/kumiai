@@ -40,6 +40,7 @@ import { buildEpoch } from './fixtures/controller-epoch.js'
 import { buildBoundKeyPackageBundle, joinBoundDevice } from './fixtures/device-harness.js'
 import {
   bundleBytes,
+  commitProposals,
   engineState,
   publicPackageBytes,
   treeSnapshot,
@@ -586,25 +587,28 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
   const result = await commitWithEntries({
     now: Date.now,
     group,
-    extraProposals: [
+    proposals: commitProposals([
       { proposalType: defaultProposalTypes.remove, remove: { removed } },
       { proposalType: defaultProposalTypes.add, add: { keyPackage: added.bundle.publicPackage } },
-    ],
+    ]),
     enacted: [],
     ratchetTreeExtension: true,
   })
   if (result.welcome == null) throw new Error('Missing Welcome')
-  const sizeAfter = historySize({ tree: treeSnapshot(result.newState.ratchetTree), entries: [] })
+  expect(result.commit).toBeInstanceOf(Uint8Array)
+  expect(result.welcome).toBeInstanceOf(Uint8Array)
+  expect(Object.keys(result).sort()).toEqual(['commit', 'enacted', 'state', 'welcome'])
+  const sizeAfter = historySize({ tree: treeSnapshot(result.state.ratchetTree), entries: [] })
   expect(sizeAfter).toBeGreaterThan(HISTORY_HORIZON)
   expect(sizeAfter).toBeLessThan(sizeBefore)
   const { group: joined } = await processWelcome({
     identity: bob,
     invite,
-    welcome: encode(mlsMessageEncoder, result.welcome),
+    welcome: result.welcome,
     keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
   })
-  expect(engineState(joined).groupContext.treeHash).toEqual(result.newState.groupContext.treeHash)
-  expect(joined.epoch).toBe(result.newState.groupContext.epoch)
+  expect(engineState(joined).groupContext.treeHash).toEqual(result.state.groupContext.treeHash)
+  expect(joined.epoch).toBe(result.state.groupContext.epoch)
   expect(historySize({ tree: joined.members(), entries: [] })).toBe(sizeAfter)
   expect(joined.findMemberLeafIndex(target.id)).toBeUndefined()
   expect(joined.findMemberLeafIndex(bob.id)).toBeDefined()
@@ -629,9 +633,9 @@ test('the commit gate still refuses growing history above the horizon', async ()
     commitWithEntries({
       ratchetTreeExtension: true,
       group,
-      extraProposals: [
+      proposals: commitProposals([
         { proposalType: defaultProposalTypes.add, add: { keyPackage: added.bundle.publicPackage } },
-      ],
+      ]),
       enacted: [],
     }),
   ).rejects.toMatchObject({ reason: 'history-horizon' })

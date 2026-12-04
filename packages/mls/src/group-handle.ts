@@ -18,7 +18,7 @@ import {
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
 import { batchAuthService, verifyLeafCredential } from './engine/authentication.js'
-import { fromEngineExtensions } from './engine/extensions.js'
+import { fromEngineExtensionList, fromEngineExtensions } from './engine/extensions.js'
 import { type IncomingFacts, toIncomingChange } from './engine/incoming.js'
 import { assertNoPendingLeafProposals } from './engine/pending-proposals.js'
 import { toPendingProposals } from './engine/proposals.js'
@@ -1933,7 +1933,9 @@ export class GroupHandle {
           yield: opts.yield,
           tree: historical?.ratchetTree ?? this.#state.ratchetTree,
           leafIndex: index,
-          extensions: (historical?.groupContext ?? this.#state.groupContext).extensions,
+          extensions: fromEngineExtensionList(
+            (historical?.groupContext ?? this.#state.groupContext).extensions,
+          ),
         })
       }
       let result: ProcessedFrame

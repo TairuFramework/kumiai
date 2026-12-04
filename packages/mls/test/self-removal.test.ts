@@ -281,12 +281,12 @@ test('an unrelated commit excludes pending self-removal', async () => {
   expect(author.pendingProposals()).toHaveLength(1)
   const result = await commitWithEntries({
     group: author,
-    extraProposals: [],
+    proposals: [],
     enacted: [],
     requireAdmin: false,
   })
-  await joined.processMessage({ message: encode(mlsMessageEncoder, result.commit) })
+  await joined.processMessage({ message: result.commit })
   expect(engineState(joined).groupActiveState.kind).toBe('active')
   expect(joined.findMemberLeafIndex(peer.id)).toBeDefined()
-  expect(Object.values(result.newState.unappliedProposals)).toHaveLength(0)
+  expect(Object.values(result.state.unappliedProposals)).toHaveLength(0)
 })

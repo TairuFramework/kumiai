@@ -146,8 +146,8 @@ for (const kind of ['add', 'update'] as const) {
       commitWithEntries({
         group: author,
         enacted: [],
-        extraProposals: [],
-        pendingProposals: pending.newState.unappliedProposals,
+        proposals: [],
+        pendingState: pending.newState,
       }),
     ).rejects.toMatchObject(refused)
   })

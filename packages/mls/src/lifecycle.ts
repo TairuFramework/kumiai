@@ -20,7 +20,6 @@ import {
   type JudgingContext,
   verifyLeafCredential,
 } from './engine/authentication.js'
-import type { EngineGroupExtension as GroupContextExtension } from './engine/commit.js'
 import { makeEngineCredential as makeMLSCredential } from './engine/credential.js'
 import {
   type EngineLeaf,
@@ -56,7 +55,7 @@ import {
   registryApply,
 } from './registry.js'
 import { assertNewerBinding, bindingIssuedAt, stalePairedAdd } from './stale-leaf.js'
-import type { YieldOptions } from './types.js'
+import type { GroupExtension, YieldOptions } from './types.js'
 
 export { leafAt } from './engine/lifecycle.js'
 
@@ -897,7 +896,7 @@ export type AssertSenderNotLapsedParams = YieldOptions & {
   group: GroupHandle
   tree: ClientState['ratchetTree']
   leafIndex: number | null | undefined
-  extensions: Array<GroupContextExtension>
+  extensions: Array<GroupExtension>
 }
 
 /** Historical messages use the tree and registry authenticated in their own epoch. */
@@ -907,9 +906,7 @@ export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams)
   if (controller == null || leafIndex == null) return
   const leaf = leafAt(tree, leafIndex)
   if (leaf == null) return
-  const data = extensions.find(
-    (extension) => extension.extensionType === LEDGER_HEAD_EXTENSION_TYPE,
-  )?.extensionData
+  const data = extensions.find((extension) => extension.type === LEDGER_HEAD_EXTENSION_TYPE)?.data
   const expected = data instanceof Uint8Array ? decodeLedgerHead(data) : null
   if (expected == null) throw new Error('Missing epoch ledger head')
   const registry = await registryAt({ group, head: expected.head, yield: params.yield })

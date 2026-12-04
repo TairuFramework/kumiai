@@ -334,7 +334,7 @@ describe('attack: history hidden in advisory or clock entries', async () => {
         },
       })
       await expect(
-        commitWithEntries({ group, extraProposals: [], enacted: [token], requireAdmin: false }),
+        commitWithEntries({ group, proposals: [], enacted: [token], requireAdmin: false }),
       ).rejects.toThrow()
       expect(group.ledgerTokens).toEqual([seed.token])
       expect(group.ledger).toEqual([seed])
@@ -527,7 +527,7 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
       })
       const rejection = await commitWithEntries({
         group,
-        extraProposals: [],
+        proposals: [],
         enacted: [token],
         requireAdmin: false,
       }).catch((error: unknown) => error)
@@ -643,7 +643,7 @@ describe('attack: reserved lifecycle entries', () => {
       await expect(
         commitWithEntries({
           group: members.group,
-          extraProposals: [],
+          proposals: [],
           enacted: [token],
           requireAdmin: false,
         }),

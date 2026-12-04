@@ -28,7 +28,13 @@ import { bindingIssuedAt } from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { leafAt, validateEntry } from '../src/lifecycle.js'
 import { assertNewerBinding } from '../src/stale-leaf.js'
-import { bundleBytes, engineContext, engineState, publicPackageBytes } from './fixtures/engine.js'
+import {
+  bundleBytes,
+  commitProposals,
+  engineContext,
+  engineState,
+  publicPackageBytes,
+} from './fixtures/engine.js'
 import { controllerID, controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -262,8 +268,8 @@ test("a replacement brings a fresh admission; the re-added member's own path onl
     keyPackageBundle: bundleBytes({ ...bundle, ownerDID: bob.id }),
   })
   const replaced = admissionsOf(carolGroup)
-  const path = await commitWithEntries({ group: bobGroup, extraProposals: [], enacted: [] })
-  await carolGroup.processMessage({ message: encode(mlsMessageEncoder, path.commit) })
+  const path = await commitWithEntries({ group: bobGroup, proposals: [], enacted: [] })
+  await carolGroup.processMessage({ message: path.commit })
   expect(carolGroup.epoch).toBe(result.newGroup.epoch + 1n)
   expect(admissionsOf(carolGroup).filter((admission) => !replaced.includes(admission))).toEqual([])
   expect(leavesOf(carolGroup, bob.id)[0]?.admission).toBeUndefined()
@@ -282,7 +288,7 @@ test('a Remove paired with an Add of a different DID stays unauthorised', async 
     commitWithEntries({
       ratchetTreeExtension: true,
       group: author,
-      extraProposals: proposals,
+      proposals: commitProposals(proposals),
       enacted: [],
     }),
   ).rejects.toThrow('Unauthorised Remove')
@@ -462,7 +468,7 @@ test('two leaves for the admitted DID are refused as ambiguous', async () => {
     commitWithEntries({
       ratchetTreeExtension: true,
       group: duplicated,
-      extraProposals: replacement(staleIndex, bundle.publicPackage),
+      proposals: commitProposals(replacement(staleIndex, bundle.publicPackage)),
       enacted: [],
     }),
   ).rejects.toThrow('Unauthorised Remove')

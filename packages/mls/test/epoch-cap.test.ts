@@ -7,7 +7,6 @@ import {
   snapshotOf,
 } from '@kokuin/controller'
 import { type OwnIdentity, stringifyToken } from '@kokuin/token'
-import { encode, mlsMessageEncoder } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { asControllerLog, foldControllerLog } from '../src/controller-log.js'
@@ -312,9 +311,11 @@ test('unchanged member-rooted committer still commits at 33 events', async () =>
   if (grown == null) throw new Error('Missing log commit')
   f.publish(grown.newGroup.ledgerTokens)
   await joined.processMessage({ message: grown.commitMessage })
-  const result = await commitWithEntries({ group: grown.newGroup, extraProposals: [], enacted: [] })
+  const result = await commitWithEntries({ group: grown.newGroup, proposals: [], enacted: [] })
+  expect(result.commit).toBeInstanceOf(Uint8Array)
+  expect(Object.keys(result).sort()).toEqual(['commit', 'enacted', 'state'])
   f.publish(result.enacted)
-  await joined.processMessage({ message: encode(mlsMessageEncoder, result.commit) })
+  await joined.processMessage({ message: result.commit })
   expect(joined.epoch).toBe(grown.newGroup.epoch + 1n)
   expect(joined.findMemberLeafIndex(f.identity.id)).toBeDefined()
 })

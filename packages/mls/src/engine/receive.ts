@@ -34,6 +34,7 @@ import type {
 import { assertSenderNotLapsed, leafAt } from '../lifecycle.js'
 import type { YieldOptions } from '../types.js'
 import { didFromCredential } from './credential.js'
+import { fromEngineExtensionList } from './extensions.js'
 import { type IncomingFacts, incomingFacts } from './incoming.js'
 import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
 
@@ -280,7 +281,9 @@ export async function decrypt(
     group,
     tree: epochTree,
     leafIndex,
-    extensions: (historical?.groupContext ?? state.groupContext).extensions,
+    extensions: fromEngineExtensionList(
+      (historical?.groupContext ?? state.groupContext).extensions,
+    ),
   })
   const result = await mlsProcessMessage({
     context,
@@ -325,7 +328,9 @@ export async function decryptStaged(
     group,
     tree: epochTree,
     leafIndex,
-    extensions: (historical?.groupContext ?? state.groupContext).extensions,
+    extensions: fromEngineExtensionList(
+      (historical?.groupContext ?? state.groupContext).extensions,
+    ),
   })
   const result = await mlsProcessMessage({
     context,

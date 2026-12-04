@@ -497,14 +497,14 @@ describe('groups whose anchor names no controller', () => {
     })
     const registered = await commitWithEntries({
       group: withChild.author,
-      extraProposals: [],
+      proposals: [],
       enacted: [register],
       requireAdmin: false,
     })
-    const publisher = await deriveGroup(withChild.author, registered.newState)
+    const publisher = await deriveGroup(withChild.author, registered.state)
     await publisher.applyLedgerEntries([register])
     await publishLedger(tokens, publisher)
-    await withChild.joined.processMessage({ message: encode(mlsMessageEncoder, registered.commit) })
+    await withChild.joined.processMessage({ message: registered.commit })
 
     // The device revocation, applied below the gate: an honest member refuses to keep the child.
     const joiner = agent(81)

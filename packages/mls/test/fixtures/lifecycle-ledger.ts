@@ -153,13 +153,13 @@ export async function addMember(
 export async function enact(group: GroupHandle, tokens: Array<string>) {
   const result = await commitWithEntries({
     group,
-    extraProposals: [],
+    proposals: [],
     enacted: tokens,
     requireAdmin: false,
   })
-  const derived = await deriveGroup(group, result.newState)
+  const derived = await deriveGroup(group, result.state)
   await derived.applyLedgerEntries(result.enacted)
-  return { group: derived, message: encode(mlsMessageEncoder, result.commit) }
+  return { group: derived, message: result.commit }
 }
 
 export function publish(tokens: Map<string, string>, entries: Array<string>) {

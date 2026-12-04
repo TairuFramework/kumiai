@@ -18,8 +18,7 @@ import { effectDelta, ingestControllerLog } from './controller-ingest.js'
 import { closureOf, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
 import {
-  type EngineProposal as DefaultProposal,
-  encodeEngineMessage,
+  type EngineProposal,
   pendingSelfRemovals,
   removeProposal,
   restoreRenewalHistory,
@@ -191,21 +190,21 @@ export async function commitSelfRemovals(
   options?: YieldOptions,
 ): Promise<CommitResult | null> {
   return mutexFor(group).run(async () => {
-    const pendingProposals = pendingSelfRemovals(group.state)
-    if (Object.keys(pendingProposals).length === 0) return null
+    const pendingState = pendingSelfRemovals(group.state)
+    if (Object.keys(pendingState.unappliedProposals).length === 0) return null
     const tokens: Array<string> = []
     const result = await commitWithEntries({
       yield: options?.yield,
       group,
-      extraProposals: [],
-      pendingProposals,
+      proposals: [],
+      pendingState,
       enacted: tokens,
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup(group, result.newState, options)
+    const newGroup = await deriveGroup(group, result.state, options)
     await newGroup.applyLedgerEntries(result.enacted, options)
     return {
-      commitMessage: encodeEngineMessage(result.commit),
+      commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
     }
@@ -312,7 +311,7 @@ export async function attestTreeTime({
 
 type BuildResultParams = YieldOptions & {
   group: GroupHandle
-  proposals: Array<DefaultProposal>
+  proposals: Array<EngineProposal>
   tokens: Array<string>
   /** Replacement state for a renewal, whose own leaf differs from the live tree. */
   commitState?: ClientState
@@ -323,17 +322,17 @@ async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult
   const result = await commitWithEntries({
     yield: params.yield,
     group,
-    extraProposals: proposals,
+    proposals: proposals,
     enacted: tokens,
     requireAdmin: false,
     commitState,
   })
   // MLS captured the replacement tree as historical data when building a renewal.
-  restoreRenewalHistory(result.newState, group.state, commitState)
-  const newGroup = await deriveGroup(group, result.newState, params)
+  restoreRenewalHistory(result.state, group.state, commitState)
+  const newGroup = await deriveGroup(group, result.state, params)
   await newGroup.applyLedgerEntries(result.enacted, params)
   return {
-    commitMessage: encodeEngineMessage(result.commit),
+    commitMessage: result.commit,
     newGroup,
     epoch: newGroup.epoch,
   }
@@ -438,7 +437,7 @@ export async function removeLapsedLeaves(
 ): Promise<RemoveLapsedLeavesResult> {
   return mutexFor(group).run(async () => {
     const removed: Array<string> = []
-    const proposals: Array<DefaultProposal> = []
+    const proposals: Array<EngineProposal> = []
     for (const member of group.listMembers()) {
       const leaf = leafAt(group.state.ratchetTree, member.leafIndex)
       if (leaf == null || !(await isLapsed(group, leaf, group.registry, options))) continue
@@ -663,7 +662,7 @@ export async function revokeWithProof({
       if (derived.removeLeafIndices.includes(group.state.privatePath.leafIndex))
         return { status: 'self-affected', subject: group.credential.id }
       await verifyLifecycleProof(group, verified, group.registry, params)
-      const proposals: Array<DefaultProposal> = derived.removeLeafIndices.map(removeProposal)
+      const proposals: Array<EngineProposal> = derived.removeLeafIndices.map(removeProposal)
       const tokens = [
         await signLedgerEntry({
           yield: params.yield,

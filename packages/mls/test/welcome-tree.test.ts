@@ -17,7 +17,7 @@ import {
   joinBoundDevice,
   publishTokens,
 } from './fixtures/device-harness.js'
-import { engineContext, engineKeyPackage, engineState } from './fixtures/engine.js'
+import { commitProposals, engineContext, engineKeyPackage, engineState } from './fixtures/engine.js'
 import { buildManagementCapability } from './fixtures/management-capability.js'
 
 async function inviteFixture() {
@@ -110,12 +110,12 @@ test('refuses an Add commit without the ratchet-tree extension', async () => {
     commitWithEntries({
       now: Date.now,
       group,
-      extraProposals: [
+      proposals: commitProposals([
         {
           proposalType: defaultProposalTypes.add,
           add: { keyPackage: engineKeyPackage(keyPackageBundle.publicPackage) },
         },
-      ],
+      ]),
       enacted: [],
       ratchetTreeExtension: false,
     }),

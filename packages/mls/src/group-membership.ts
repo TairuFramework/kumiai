@@ -1,4 +1,4 @@
-import { encodeEngineMessage, removeProposal } from './engine/commit.js'
+import { removeProposal } from './engine/commit.js'
 import { commitWithEntries } from './group-commit.js'
 import { deriveGroup, type GroupHandle, mutexFor } from './group-handle.js'
 import type { YieldOptions } from './types.js'
@@ -46,15 +46,15 @@ export async function removeMember({
     const result = await commitWithEntries({
       yield: options.yield,
       group,
-      extraProposals: [proposal],
+      proposals: [proposal],
       enacted,
     })
 
-    const newGroup = await deriveGroup(group, result.newState, options)
+    const newGroup = await deriveGroup(group, result.state, options)
     await newGroup.applyLedgerEntries(result.enacted, options)
 
     return {
-      commitMessage: encodeEngineMessage(result.commit),
+      commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
     }

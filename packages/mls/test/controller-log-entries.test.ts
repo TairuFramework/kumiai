@@ -475,7 +475,7 @@ test('two log entries in one commit are refused', async () => {
   const f = await fixture()
   const token = await logToken(f, { chain: [], events: [] })
   await expect(
-    commitWithEntries({ group: f.group, extraProposals: [], enacted: [token, token] }),
+    commitWithEntries({ group: f.group, proposals: [], enacted: [token, token] }),
   ).rejects.toMatchObject({ reason: 'effects-mismatch' })
 })
 
@@ -507,7 +507,7 @@ test('log entry beside a proof is refused', async () => {
   await expect(
     commitWithEntries({
       group: f.group,
-      extraProposals: [],
+      proposals: [],
       enacted: [await logToken(f, { chain: [], events: [] }), proof],
     }),
   ).rejects.toMatchObject({ reason: 'effects-mismatch' })
@@ -623,7 +623,7 @@ test('live lifecycle gate refuses a seed after ledger position zero', async () =
   await expect(
     commitWithEntries({
       group: f.group,
-      extraProposals: [],
+      proposals: [],
       enacted: [await logToken(f, f.log, 'seed')],
     }),
   ).rejects.toMatchObject({ reason: 'detached' })
@@ -760,25 +760,25 @@ test.each(['author', 'receiver'] as const)(
       (group.registry.controllers as Map<string, unknown>).clear()
     const result = await commitWithEntries({
       group: member,
-      extraProposals: [],
+      proposals: [],
       enacted: [],
       requireAdmin: false,
     })
     if (side === 'receiver') {
-      await receiver.processMessage({ message: encode(mlsMessageEncoder, result.commit) })
-      expect(receiver.epoch).toBe(result.newState.groupContext.epoch)
+      await receiver.processMessage({ message: result.commit })
+      expect(receiver.epoch).toBe(result.state.groupContext.epoch)
       expect(engineState(receiver).groupContext.treeHash).toEqual(
-        result.newState.groupContext.treeHash,
+        result.state.groupContext.treeHash,
       )
       const index = receiver.findMemberLeafIndex(f.member.identity.id)
       expect(index).toBe(member.ownLeafIndex)
       if (index == null) throw new Error('Missing retained member')
       expect(leafAt(engineState(receiver).ratchetTree, index)?.credential).toEqual(
-        leafAt(result.newState.ratchetTree, index)?.credential,
+        leafAt(result.state.ratchetTree, index)?.credential,
       )
       expect(receiver.bindingOfDID(f.member.identity.id)?.member).toEqual(binding.member)
     }
-    expect(result.newState.groupContext.epoch).toBe(member.epoch + 1n)
+    expect(result.state.groupContext.epoch).toBe(member.epoch + 1n)
   },
 )
 

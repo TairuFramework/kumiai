@@ -41,7 +41,7 @@ import {
   snapshotForChain,
 } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
-import { bundleBytes, engineState, publicPackageBytes } from './fixtures/engine.js'
+import { bundleBytes, commitProposals, engineState, publicPackageBytes } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -597,7 +597,7 @@ test('exact-size Add and external replacement growth reject on author and receiv
     commitWithEntries({
       ratchetTreeExtension: true,
       group: near,
-      extraProposals: [...proposals],
+      proposals: commitProposals([...proposals]),
       enacted: [],
       requireAdmin: false,
     }),

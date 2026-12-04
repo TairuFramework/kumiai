@@ -53,7 +53,13 @@ import {
 import { denyEffects, revokeChain, snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { joinBoundDevice } from './fixtures/device-harness.js'
-import { engineContext, engineState, publicPackageBytes, treeSnapshot } from './fixtures/engine.js'
+import {
+  commitProposals,
+  engineContext,
+  engineState,
+  publicPackageBytes,
+  treeSnapshot,
+} from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -176,13 +182,13 @@ test.each(['author', 'receiver'] as const)(
     }
     const preserved = await commitWithEntries({
       group: author,
-      extraProposals: [],
+      proposals: [],
       enacted: [token],
       requireAdmin: false,
     })
-    expect(preserved.newState.groupContext.epoch).toBe(author.epoch + 1n)
+    expect(preserved.state.groupContext.epoch).toBe(author.epoch + 1n)
     if (side === 'receiver') {
-      await joined.processMessage({ message: encode(mlsMessageEncoder, preserved.commit) })
+      await joined.processMessage({ message: preserved.commit })
       expect(joined.ledgerTokens).toContain(token)
     }
   },
@@ -351,12 +357,12 @@ describe('mandatory entry gates', () => {
       commitWithEntries({
         ratchetTreeExtension: true,
         group,
-        extraProposals: [
+        proposals: commitProposals([
           {
             proposalType: defaultProposalTypes.add,
             add: { keyPackage: added.bundle.publicPackage },
           },
-        ],
+        ]),
         enacted: [],
         requireAdmin: false,
       }),
@@ -555,18 +561,20 @@ describe('path, clock and lapse gates', () => {
     await expect(
       commitWithEntries({
         group: setup.author,
-        extraProposals: [],
+        proposals: [],
         enacted: [token],
         requireAdmin: false,
       }),
     ).rejects.toMatchObject({ reason: 'removes-mismatch' })
     const result = await commitWithEntries({
       group: setup.author,
-      extraProposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: 1 } }],
+      proposals: commitProposals([
+        { proposalType: defaultProposalTypes.remove, remove: { removed: 1 } },
+      ]),
       enacted: [token],
       requireAdmin: false,
     })
-    expect(result.newState.ratchetTree[2]).toBeUndefined()
+    expect(result.state.ratchetTree[2]).toBeUndefined()
   })
 
   test('a proof cannot absorb an Add and two clocks cannot share a commit', async () => {
@@ -602,9 +610,9 @@ describe('path, clock and lapse gates', () => {
       commitWithEntries({
         ratchetTreeExtension: true,
         group,
-        extraProposals: [
+        proposals: commitProposals([
           { proposalType: defaultProposalTypes.add, add: { keyPackage: add.bundle.publicPackage } },
-        ],
+        ]),
         enacted: [token],
         requireAdmin: false,
       }),
@@ -623,7 +631,7 @@ describe('path, clock and lapse gates', () => {
       ),
     )
     await expect(
-      commitWithEntries({ group, extraProposals: [], enacted: clocks, requireAdmin: false }),
+      commitWithEntries({ group, proposals: [], enacted: clocks, requireAdmin: false }),
     ).rejects.toMatchObject({ reason: 'effects-mismatch' })
   })
 })
@@ -873,13 +881,15 @@ describe('consensus history and composition', () => {
     expect(engineState(removed)).toBe(previous)
     const shrink = await commitWithEntries({
       group: oversized,
-      extraProposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: target } }],
+      proposals: commitProposals([
+        { proposalType: defaultProposalTypes.remove, remove: { removed: target } },
+      ]),
       enacted: [],
       requireAdmin: false,
     })
-    expect(
-      historySize({ tree: treeSnapshot(shrink.newState.ratchetTree), entries: [] }),
-    ).toBeLessThan(historySize({ tree: oversized.members(), entries: [] }))
+    expect(historySize({ tree: treeSnapshot(shrink.state.ratchetTree), entries: [] })).toBeLessThan(
+      historySize({ tree: oversized.members(), entries: [] }),
+    )
     expect(malformed.commit).toBeDefined()
   }, 30000)
 
@@ -956,11 +966,11 @@ describe('consensus history and composition', () => {
     })
     const result = await commitWithEntries({
       group: author,
-      extraProposals: [],
+      proposals: [],
       enacted: [token],
       requireAdmin: false,
     })
-    const installed = await deriveGroup(author, result.newState)
+    const installed = await deriveGroup(author, result.state)
     await installed.applyLedgerEntries([token])
     const message = await lowLevelExternal({
       group: installed,
@@ -1038,8 +1048,8 @@ test('bound members can author consumer entries without a registry-derived admin
       value: 'note',
     },
   })
-  const result = await commitWithEntries({ group, extraProposals: [], enacted: [token] })
-  expect(result.newState.groupContext.epoch).toBe(group.epoch + 1n)
+  const result = await commitWithEntries({ group, proposals: [], enacted: [token] })
+  expect(result.state.groupContext.epoch).toBe(group.epoch + 1n)
 })
 
 test.each(['psk', 'reinit'] as const)('mandatory composition refuses %s', async (kind) => {
@@ -1195,7 +1205,7 @@ test('management capability expiry is judged against its controller tree time', 
   await expect(
     commitWithEntries({
       group: deviceGroup,
-      extraProposals: [],
+      proposals: [],
       enacted: [token],
       requireAdmin: false,
     }),
@@ -1317,7 +1327,7 @@ test('two revoke proofs cannot share a commit', async () => {
     }),
   ])
   await expect(
-    commitWithEntries({ group, extraProposals: [], enacted: tokens, requireAdmin: false }),
+    commitWithEntries({ group, proposals: [], enacted: tokens, requireAdmin: false }),
   ).rejects.toMatchObject({ reason: 'effects-mismatch' })
 })
 

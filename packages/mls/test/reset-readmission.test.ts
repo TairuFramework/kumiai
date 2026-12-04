@@ -7,7 +7,7 @@ import {
   type SignedEvent,
 } from '@kokuin/controller'
 import { stringifyToken } from '@kokuin/token'
-import { defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
+import { defaultProposalTypes } from 'ts-mls'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { mintTrustedGrant } from '../src/capability.js'
@@ -35,7 +35,13 @@ import {
 } from '../src/registry.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { revokeChain } from './fixtures/controller-chain.js'
-import { bundleBytes, engineContext, engineState, publicPackageBytes } from './fixtures/engine.js'
+import {
+  bundleBytes,
+  commitProposals,
+  engineContext,
+  engineState,
+  publicPackageBytes,
+} from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -118,11 +124,11 @@ test('reset keeps reset-only readmission', async () => {
   }
   const commit = await commitWithEntries({
     group: joined,
-    extraProposals: [],
+    proposals: [],
     enacted: [],
     requireAdmin: false,
   })
-  await added.newGroup.processMessage({ message: encode(mlsMessageEncoder, commit.commit) })
+  await added.newGroup.processMessage({ message: commit.commit })
   expect(added.newGroup.epoch).toBe(joined.epoch + 1n)
 })
 
@@ -136,9 +142,9 @@ test('resetRemovedDeviceRefusedWithOldGenerationEvidence', async () => {
     commitWithEntries({
       ratchetTreeExtension: true,
       group,
-      extraProposals: [
+      proposals: commitProposals([
         { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
-      ],
+      ]),
       enacted: [],
       requireAdmin: false,
     }),
@@ -553,9 +559,9 @@ test('ordinary Add refuses expired post-reset evidence', async () => {
     commitWithEntries({
       ratchetTreeExtension: true,
       group: renewed.newGroup,
-      extraProposals: [
+      proposals: commitProposals([
         { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
-      ],
+      ]),
       enacted: [],
       requireAdmin: false,
     }),
