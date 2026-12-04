@@ -13,7 +13,7 @@ import { controlCapabilities } from '../anchor.js'
 import { readCapability } from '../capability.js'
 import type { ControllerBinding } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
-import { resolveMlsContext } from '../group-context.js'
+import { resolveMLSContext } from '../group-context.js'
 import { memberRootsOf } from '../member-root.js'
 import { registryForLog } from '../registry.js'
 import type { GroupOptions, KeyPackageBundle } from '../types.js'
@@ -74,7 +74,7 @@ async function buildBundle(
       judging: () => ({ registry, stage: 'full', mode: 'admit' }),
     })
   }
-  const { cipherSuite } = nativeContext(await resolveMlsContext(options))
+  const { cipherSuite } = nativeContext(await resolveMLSContext(options))
   const result = await generateKeyPackageWithKey({
     credential,
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },

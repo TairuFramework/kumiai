@@ -20,7 +20,7 @@ import {
 } from '../../src/engine/native-state.js'
 import { encodeControlEnvelope } from '../../src/envelope.js'
 import { commitWithEntries } from '../../src/group-commit.js'
-import { resolveMlsContext } from '../../src/group-context.js'
+import { resolveMLSContext } from '../../src/group-context.js'
 import { createGroup } from '../../src/group-create.js'
 import { createKeyPackageBundle } from '../../src/group-credential.js'
 import { deriveGroup, type GroupHandle } from '../../src/group-handle.js'
@@ -134,7 +134,7 @@ export async function addMember(
     ],
   })
   if (result.welcome == null) throw new Error('Missing Welcome')
-  const context = nativeContext(nativeContext(await resolveMlsContext()))
+  const context = nativeContext(nativeContext(await resolveMLSContext()))
   const joinedState = await joinGroup({
     context,
     welcome: result.welcome.welcome,

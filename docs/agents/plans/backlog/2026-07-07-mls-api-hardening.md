@@ -44,7 +44,7 @@ findings naming either are void rather than outstanding.
   `as CiphersuiteName` at `group.ts:64`. Fix: type as `CiphersuiteName`.
 - `packages/mls/src/crypto.ts:487` — HPKE object returned via `as Hpke`, suppressing
   structural checks against future ts-mls changes. Fix: `satisfies`/annotation.
-- `packages/mls/src/group.ts:63,192` — `resolveMlsContext` vs the package's `MLS` casing;
+- `packages/mls/src/group.ts:63,192` — `resolveMLSContext` vs the package's `MLS` casing;
   the `state` getter exposes the full mutable `ClientState` (private keys) as the only
   persistence hook. Fix: rename; consider explicit `exportState()`.
 - `packages/mls/src/crypto.ts:25-33` / `authentication.ts:13-21` — `constantTimeEqual`

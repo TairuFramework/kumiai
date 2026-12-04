@@ -84,7 +84,7 @@ frames are not echoed back to it, as the live fan-out would not.
 >   frames in generation order is unaffected; one reading them out of order can lose keys more
 >   than 256 generations behind the highest it has already consumed.
 
-> None of this is tunable from `@kumiai/mls` today: `resolveMlsContext` always applies
+> None of this is tunable from `@kumiai/mls` today: `resolveMLSContext` always applies
 > `KUMIAI_KEY_RETENTION_CONFIG`, and `GroupOptions` exposes no knob. Widening the window would be a
 > code change here, not a caller option — and would trade a hard bound for a tunable one while
 > keeping stale key material alive longer, which is the wrong direction.

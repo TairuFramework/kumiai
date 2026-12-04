@@ -1,11 +1,11 @@
-import type * as HkdfModule from '@noble/hashes/hkdf.js'
+import type * as HKDFModule from '@noble/hashes/hkdf.js'
 import { expand } from '@noble/hashes/hkdf.js'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createNobleCryptoProvider } from '../src/engine/crypto.js'
 
 vi.mock('@noble/hashes/hkdf.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof HkdfModule>()
+  const actual = await importOriginal<typeof HKDFModule>()
   return { ...actual, expand: vi.fn(actual.expand) }
 })
 

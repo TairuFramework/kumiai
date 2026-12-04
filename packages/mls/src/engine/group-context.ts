@@ -110,7 +110,7 @@ function authenticationFor(holder: DeviceDenyHolder): NativeContext['authService
   })
 }
 
-export async function resolveMlsContext(
+export async function resolveMLSContext(
   options?: GroupOptions,
   anchor?: GroupAnchor,
 ): Promise<EngineContext> {
@@ -124,7 +124,7 @@ export async function resolveMlsContext(
   return nativeContext(context)
 }
 
-export function createMlsContext(
+export function createMLSContext(
   cipherSuite: NativeContext['cipherSuite'],
   anchor?: GroupAnchor,
   clientConfig?: ClientConfig,
@@ -182,7 +182,7 @@ export function cloneEngineContext(
             ),
           },
         } as NativeContext)
-      : createMlsContext(nativeContext(source).cipherSuite, anchor, undefined, {
+      : createMLSContext(nativeContext(source).cipherSuite, anchor, undefined, {
           crypto: options?.crypto,
         })
   const config = nativeContext(source).clientConfig
@@ -197,7 +197,7 @@ export function deriveEngineContext(
   anchor: GroupAnchor,
   options?: CryptoOptions,
 ): EngineContext {
-  return createMlsContext(
+  return createMLSContext(
     nativeContext(source).cipherSuite,
     anchor,
     nativeContext(source).clientConfig,

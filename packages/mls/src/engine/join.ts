@@ -22,7 +22,7 @@ import {
 import { decodeGroupAnchor, GROUP_ANCHOR_EXTENSION_TYPE } from '../anchor.js'
 import { parseMLSCredentialIdentity } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
-import { buildLeafCapabilities, resolveMlsContext } from '../group-context.js'
+import { buildLeafCapabilities, resolveMLSContext } from '../group-context.js'
 import { defaultKeyPackageLifetime } from '../group-credential.js'
 import type { JoinGroupExternalParams } from '../group-welcome.js'
 import { type PrepareLifecycleGateParams, prepareLifecycleGate } from '../lifecycle.js'
@@ -124,7 +124,7 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
       ? decodeGroupAnchor(anchorExtension.extensionData)
       : null
   if (anchor == null) throw new Error('joinGroupExternal: the group has no valid anchor')
-  const context = await resolveMlsContext(options, anchor)
+  const context = await resolveMLSContext(options, anchor)
   const originalCredentials: Array<{ credential: Credential; signaturePublicKey: Uint8Array }> = []
   const joinContext = {
     ...nativeContext(context),

@@ -15,7 +15,7 @@ import {
   UnsupportedEngineError,
   UnsupportedStateVersionError,
 } from '../errors.js'
-import { resolveMlsContext } from '../group-context.js'
+import { resolveMLSContext } from '../group-context.js'
 import type { GroupOptions } from '../types.js'
 import { ENGINE_FORMAT_TS_MLS_2, ENGINE_ID_TS_MLS } from './codec.js'
 import { nativeContext } from './native-state.js'
@@ -118,6 +118,6 @@ export async function keyPackageRef({
   keyPackage,
   ...options
 }: KeyPackageRefParams): Promise<string> {
-  const { cipherSuite } = nativeContext(await resolveMlsContext(options))
+  const { cipherSuite } = nativeContext(await resolveMLSContext(options))
   return toB64(await makeKeyPackageRef(decodePublicPackage(keyPackage), cipherSuite.hash))
 }

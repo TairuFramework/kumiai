@@ -5,7 +5,7 @@ import type { ControllerBinding, MemberCredential } from './credential.js'
 import { joinEngineExternal, joinEngineWelcome } from './engine/join.js'
 import type { TreeView } from './engine/tree.js'
 import { LeafBindingError } from './errors.js'
-import { resolveMlsContext } from './group-context.js'
+import { resolveMLSContext } from './group-context.js'
 import { assertBindingAuthorTime } from './group-credential.js'
 import {
   buildCommitPolicyContext,
@@ -35,7 +35,7 @@ export type ProcessWelcomeParams = YieldOptions & {
 
 export async function processWelcome(params: ProcessWelcomeParams): Promise<ProcessWelcomeResult> {
   const { identity, invite, welcome, keyPackageBundle, options } = params
-  const context = await resolveMlsContext(options)
+  const context = await resolveMLSContext(options)
 
   if (normalizeDID(invite.recipientDID) !== normalizeDID(identity.id)) {
     throw new Error('processWelcome: the invite recipient is not this identity')
@@ -180,7 +180,7 @@ export async function joinGroupExternal(
     yield: params.yield,
     state: sourceState,
     credential,
-    context: await resolveMlsContext(options, anchor),
+    context: await resolveMLSContext(options, anchor),
   })
   if (ledgerEntries != null) {
     await before.bootstrapLedger({ tokens: ledgerEntries, yield: params.yield })

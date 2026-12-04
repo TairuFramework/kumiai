@@ -4,6 +4,6 @@ export {
   deviceDenyHolderFor,
   isGenerationExpired,
   KUMIAI_KEY_RETENTION_CONFIG,
-  resolveMlsContext,
+  resolveMLSContext,
   withJudging,
 } from './engine/group-context.js'

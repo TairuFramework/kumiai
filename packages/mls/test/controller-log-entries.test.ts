@@ -28,7 +28,7 @@ import {
 } from '../src/engine/native-state.js'
 import { ownedLeaf } from '../src/engine/state-access.js'
 import { commitWithEntries } from '../src/group-commit.js'
-import { deviceDenyHolderFor, resolveMlsContext, withJudging } from '../src/group-context.js'
+import { deviceDenyHolderFor, resolveMLSContext, withJudging } from '../src/group-context.js'
 import { createGroup } from '../src/group-create.js'
 import { computeHead, extendHead, genesisHead, readLedgerHead } from '../src/head.js'
 import * as api from '../src/index.js'
@@ -713,7 +713,7 @@ test.each(['author', 'receiver'] as const)(
       ],
     })
     if (added.welcome == null) throw new Error('Missing Welcome')
-    const context = nativeContext(nativeContext(await resolveMlsContext()))
+    const context = nativeContext(nativeContext(await resolveMLSContext()))
     const welcome = added.welcome.welcome
     const state = await withJudging(
       nativeContext(context),
@@ -747,7 +747,7 @@ test.each(['author', 'receiver'] as const)(
     })
     if (peerCommit.welcome == null) throw new Error('Missing peer Welcome')
     const peerWelcome = peerCommit.welcome.welcome
-    const peerContext = nativeContext(nativeContext(await resolveMlsContext()))
+    const peerContext = nativeContext(nativeContext(await resolveMLSContext()))
     const peerState = await withJudging(
       nativeContext(peerContext),
       { registry: firstAuthor.registry, stage: 'full', mode: 'admit' },

@@ -7,7 +7,7 @@ import { mergeReceiveEngineState } from './engine/persistence.js'
 import type { EngineCheckpoint } from './engine/state.js'
 import { stateCiphersuiteName, stateSummary } from './engine/state-access.js'
 import { GroupStateMismatchError } from './errors.js'
-import { resolveMlsContext } from './group-context.js'
+import { resolveMLSContext } from './group-context.js'
 import { createGroupHandle, type GroupHandle } from './group-handle.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 
@@ -91,7 +91,7 @@ export async function restoreGroupState(params: RestoreGroupStateParams): Promis
   const group = await createGroupHandle({
     yield: params.yield,
     ...checkpoint,
-    context: await resolveMlsContext({
+    context: await resolveMLSContext({
       crypto: params.crypto,
       ciphersuiteName: stateCiphersuiteName(checkpoint.state),
     }),

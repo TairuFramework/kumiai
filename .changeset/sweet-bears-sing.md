@@ -26,3 +26,5 @@ Internal test infrastructure: add private unpublished @kumiai/mls-testing, @kumi
 RPC conformance hosts must provide createBoundAdmission separately from createBoundRecovery. ConformanceBoundAdmission owns buildAdmission; ConformanceBoundRecovery no longer includes it, preserving independent admission authors and real recovery receivers.
 
 Self-removal proposal authoring requires a persist callback. It durably reserves and consumes its handshake generation before returning the frame.
+
+Rename the ciphersuite descriptor types to the stack abbreviation casing: KemDescriptor, KemKeyPair, KemEncapParams, KemEncapResult and KemDecapParams become KEMDescriptor, KEMKeyPair, KEMEncapParams, KEMEncapResult and KEMDecapParams.

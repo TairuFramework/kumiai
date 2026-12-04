@@ -36,7 +36,7 @@ import { makeEngineCredential as makeMLSCredential } from '../../src/engine/cred
 import { toEngineExtensions } from '../../src/engine/extensions.js'
 import { type NativeState as EngineState, nativeContext } from '../../src/engine/native-state.js'
 import { encodeControlEnvelope } from '../../src/envelope.js'
-import { resolveMlsContext } from '../../src/group-context.js'
+import { resolveMLSContext } from '../../src/group-context.js'
 import { createGroup } from '../../src/group-create.js'
 import { defaultKeyPackageLifetime } from '../../src/group-credential.js'
 import { deriveGroup, type GroupHandle } from '../../src/group-handle.js'
@@ -301,7 +301,7 @@ export async function lowLevelWelcome(
 ) {
   const added = await rawAdd(group, identity, binding)
   if (added.result.welcome == null) throw new Error('Missing Welcome')
-  const context = nativeContext(nativeContext(await resolveMlsContext()))
+  const context = nativeContext(nativeContext(await resolveMLSContext()))
   const state = await joinGroup({
     context,
     welcome: added.result.welcome.welcome,
@@ -330,7 +330,7 @@ export async function belowGateWelcome(
 ) {
   const added = await rawAdd(group, identity, binding)
   if (added.result.welcome == null) throw new Error('Missing Welcome')
-  const context = nativeContext(nativeContext(await resolveMlsContext()))
+  const context = nativeContext(nativeContext(await resolveMLSContext()))
   const state = await joinGroup({
     context: { ...nativeContext(context), authService: unsafeTestingAuthenticationService },
     welcome: added.result.welcome.welcome,
@@ -366,7 +366,7 @@ export type LowLevelExternalParams = {
 
 export async function lowLevelExternal(params: LowLevelExternalParams) {
   const { group, identity, binding, resync = true } = params
-  const context = nativeContext(nativeContext(await resolveMlsContext()))
+  const context = nativeContext(nativeContext(await resolveMLSContext()))
   const bundle = await rawBundle(group, identity, binding)
   const groupInfo = await createGroupInfoWithExternalPubAndRatchetTree(
     engineState(group),

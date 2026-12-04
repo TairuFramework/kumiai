@@ -24,7 +24,7 @@ import {
 import type { HandshakeReservation } from '../../src/engine/state.js'
 import { type TreeView, treeView } from '../../src/engine/tree.js'
 import type { GroupHandle } from '../../src/group.js'
-import { resolveMlsContext } from '../../src/group-context.js'
+import { resolveMLSContext } from '../../src/group-context.js'
 import { createGroupHandle, emitterOf, type GroupHandleParams } from '../../src/group-handle.js'
 import type { GroupOptions, KeyPackageBundle, YieldOptions } from '../../src/types.js'
 
@@ -57,7 +57,7 @@ export async function restoreFromState(
     state: params.state as EngineState,
     reservation: params.reservation,
     credential: params.credential,
-    context: nativeContext(nativeContext(await resolveMlsContext(params.options))),
+    context: nativeContext(nativeContext(await resolveMLSContext(params.options))),
   })
   await group.applyLedgerEntries(params.ledgerEntries ?? [], params)
   return group

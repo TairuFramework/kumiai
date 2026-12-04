@@ -22,11 +22,11 @@ import {
   verifyManagementCapability,
 } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
-import { createMlsContext } from '../src/engine/group-context.js'
+import { createMLSContext } from '../src/engine/group-context.js'
 import { nativeContext } from '../src/engine/native-state.js'
 import { LeafBindingError } from '../src/errors.js'
 import { commitInvite, createInvite } from '../src/group-commit.js'
-import { resolveMlsContext } from '../src/group-context.js'
+import { resolveMLSContext } from '../src/group-context.js'
 import { createGroup } from '../src/group-create.js'
 import { createKeyPackageBundle } from '../src/group-credential.js'
 import { publishControllerLog, revokeWithProof } from '../src/group-lifecycle.js'
@@ -302,11 +302,11 @@ describe('leaf authentication', () => {
     expect(await validate(createDIDAuthenticationService())).toBe(true)
     expect(await validate(createDIDAuthenticationService({ crypto: refusing() }))).toBe(false)
 
-    const { cipherSuite, authService } = nativeContext(nativeContext(await resolveMlsContext()))
+    const { cipherSuite, authService } = nativeContext(nativeContext(await resolveMLSContext()))
     expect(await validate(authService)).toBe(true)
     expect(
       await validate(
-        nativeContext(nativeContext(createMlsContext(cipherSuite, undefined, undefined, {})))
+        nativeContext(nativeContext(createMLSContext(cipherSuite, undefined, undefined, {})))
           .authService,
       ),
     ).toBe(true)
@@ -314,13 +314,13 @@ describe('leaf authentication', () => {
       await validate(
         nativeContext(
           nativeContext(
-            createMlsContext(cipherSuite, undefined, undefined, { crypto: refusing() }),
+            createMLSContext(cipherSuite, undefined, undefined, { crypto: refusing() }),
           ),
         ).authService,
       ),
     ).toBe(false)
     expect(
-      await validate(nativeContext(await resolveMlsContext({ crypto: refusing() })).authService),
+      await validate(nativeContext(await resolveMLSContext({ crypto: refusing() })).authService),
     ).toBe(false)
   })
 

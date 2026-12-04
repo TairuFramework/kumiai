@@ -5,22 +5,22 @@ import { concatBytes } from '@sozai/bytes'
 
 import { i2osp, labeledExpand, labeledExtract } from './hpke-primitives.js'
 
-export type KemKeyPair = { privateKey: Uint8Array; publicKey: Uint8Array }
-export type KemEncapParams = {
+export type KEMKeyPair = { privateKey: Uint8Array; publicKey: Uint8Array }
+export type KEMEncapParams = {
   recipientPublicKey: Uint8Array
   randomBytes: (n: number) => Uint8Array
 }
-export type KemEncapResult = { sharedSecret: Uint8Array; enc: Uint8Array }
-export type KemDecapParams = { enc: Uint8Array; recipientPrivateKey: Uint8Array }
-export type KemDescriptor = {
+export type KEMEncapResult = { sharedSecret: Uint8Array; enc: Uint8Array }
+export type KEMDecapParams = { enc: Uint8Array; recipientPrivateKey: Uint8Array }
+export type KEMDescriptor = {
   name: string
   id: number
   publicKeyLength: number
   encLength: number
   secretLength: number
-  encap(params: KemEncapParams): KemEncapResult
-  decap(params: KemDecapParams): Uint8Array
-  deriveKeyPair(ikm: Uint8Array): KemKeyPair
+  encap(params: KEMEncapParams): KEMEncapResult
+  decap(params: KEMDecapParams): Uint8Array
+  deriveKeyPair(ikm: Uint8Array): KEMKeyPair
 }
 export type SignatureSchemeDescriptor = {
   name: string
@@ -32,7 +32,7 @@ export type CiphersuiteDescriptor = {
   hash: string
   kdf: string
   aead: string
-  kem: KemDescriptor
+  kem: KEMDescriptor
   signature: SignatureSchemeDescriptor
 }
 
@@ -59,7 +59,7 @@ function extractAndExpand({
 
 type CreateDHKEMX25519Params = { id: number }
 
-export function createDHKEMX25519({ id }: CreateDHKEMX25519Params): KemDescriptor {
+export function createDHKEMX25519({ id }: CreateDHKEMX25519Params): KEMDescriptor {
   const secretLength = 32
   const suiteID = kemSuiteID(id)
   return {
@@ -107,7 +107,7 @@ export function createDHKEMX25519({ id }: CreateDHKEMX25519Params): KemDescripto
   }
 }
 
-export const DHKEM_X25519_HKDF_SHA256: KemDescriptor = createDHKEMX25519({ id: 0x0020 })
+export const DHKEM_X25519_HKDF_SHA256: KEMDescriptor = createDHKEMX25519({ id: 0x0020 })
 
 export const ED25519_SCHEME: SignatureSchemeDescriptor = {
   name: 'Ed25519',

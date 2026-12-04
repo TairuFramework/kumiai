@@ -10,7 +10,7 @@ import {
   type GroupHandle,
   processWelcome,
 } from '../../src/group.js'
-import { resolveMlsContext } from '../../src/group-context.js'
+import { resolveMLSContext } from '../../src/group-context.js'
 import { defaultKeyPackageLifetime } from '../../src/group-credential.js'
 import { addDevice } from '../../src/group-device.js'
 import { ledgerEntryDigest } from '../../src/ledger.js'
@@ -35,7 +35,7 @@ export async function buildBoundKeyPackageBundle(
   leaf: BoundLeaf,
   deviceSeed: Uint8Array,
 ): Promise<KeyPackageBundle> {
-  const context = nativeContext(nativeContext(await resolveMlsContext()))
+  const context = nativeContext(nativeContext(await resolveMLSContext()))
   const keyPackage = await generateKeyPackageWithKey({
     lifetime: defaultKeyPackageLifetime(),
     credential: { credentialType: defaultCredentialTypes.basic, identity: leaf.identity },

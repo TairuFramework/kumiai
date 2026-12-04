@@ -13,7 +13,7 @@ import {
 import type { MemberCredential } from './credential.js'
 import { prepareEngineCreator } from './engine/create.js'
 import { LeafBindingError } from './errors.js'
-import { resolveMlsContext } from './group-context.js'
+import { resolveMLSContext } from './group-context.js'
 import { assertBindingAuthorTime } from './group-credential.js'
 import { createGroupHandle, type GroupHandle } from './group-handle.js'
 import { buildLedgerHeadExtension, extendHead, genesisHead } from './head.js'
@@ -148,7 +148,7 @@ export async function createGroup({
       }),
     )
   }
-  const context = await resolveMlsContext(options, anchor)
+  const context = await resolveMLSContext(options, anchor)
   const createEngineGroup = await prepareEngineCreator(identity, options, anchor, registry)
   const head = buildLedgerHeadExtension(
     extendHead({ head: genesisHead(groupID), entryIDs: tokens.map(ledgerEntryDigest) }),
