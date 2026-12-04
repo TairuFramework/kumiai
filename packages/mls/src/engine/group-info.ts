@@ -60,7 +60,6 @@ export function readCommitEntryIDs(bytes: Uint8Array): Array<string> {
 
 export type InspectGroupInfoResult = {
   epoch: bigint
-
   treeHash: Uint8Array
 }
 
@@ -80,7 +79,6 @@ export function inspectGroupInfo(groupInfoBytes: Uint8Array): InspectGroupInfoRe
 
 export type GroupInfoBinding = {
   groupID: string
-
   anchorExtensionData: Uint8Array | null
 }
 

@@ -30,7 +30,6 @@ export const DEFAULT_MAX_DEPTH = 1000
 
 export type FakeHubOptions = {
   maxRetention?: number
-
   maxDepth?: number
 }
 
@@ -41,21 +40,13 @@ export class FakeHub implements LogHub {
   #logs = new Map<string, Array<StoredMessage>>()
   #heads = new Map<string, string>()
   #removedThrough = new Map<string, string>()
-
   #logClass = new Set<string>()
-
   #publishRecords = new Map<string, string>()
-
   #retention = new Map<string, number | undefined>()
-
   #senderLie: ((message: StoredMessage, readerDID: string) => string) | undefined
-
   #acceptsAnyHead = false
-
   #hidden = new Map<string, Set<string>>()
-
   #belowCursor = new Map<string, Set<string>>()
-
   published: Array<StoredMessage> = []
 
   lieAboutSender(fn: (message: StoredMessage, readerDID: string) => string): void {
@@ -91,13 +82,9 @@ export class FakeHub implements LogHub {
   }
 
   #maxRetention: number
-
   #maxDepth: number
-
   #transientFailures = new Map<string, number>()
-
   #permanentRefusals = new Map<string, Error>()
-
   #subscribeAttempts = new Map<string, number>()
 
   constructor(options: FakeHubOptions = {}) {
@@ -168,7 +155,6 @@ export class FakeHub implements LogHub {
       senderDID: params.senderDID,
       topicID: params.topicID,
       payload: params.payload,
-
       ...(params.retain === 'log' ? { logPosition: sequenceID } : {}),
     }
     this.published.push(message)

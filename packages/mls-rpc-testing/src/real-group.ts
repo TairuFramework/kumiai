@@ -30,9 +30,7 @@ export type RealGroup = {
   commits: Array<Uint8Array>
   committer: RealMember
   members: Array<RealMember>
-
   bodies: Map<string, string>
-
   resolveLedgerEntries: (ids: Array<string>) => Promise<Array<string>>
 }
 

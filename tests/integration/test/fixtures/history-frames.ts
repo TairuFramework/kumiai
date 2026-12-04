@@ -114,7 +114,6 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     count: number
     distribution: 'tree' | 'proof'
     consumer: boolean
-
     exactHorizon?: boolean
   }
   const cache = new Map<string, Measurement>()

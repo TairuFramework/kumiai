@@ -123,7 +123,6 @@ export type DIDAuthenticationDependencies = CryptoOptions &
     judging?: () => JudgingContext
     leafLifetime?: () => number | undefined
     trustedGrantLifetime?: () => number | undefined
-
     mayKeepDeniedIssuer?: (
       params: DIDAuthenticationDependenciesMayKeepDeniedIssuerParams,
     ) => boolean
@@ -146,9 +145,7 @@ type VerifyPinnedCapabilityParams = CryptoOptions &
     denySet?: ReadonlySet<string>
     leafLifetime?: number
     trustedGrantLifetime?: number
-
     directOnly?: boolean
-
     trustedGrant?: boolean
   }
 
@@ -207,7 +204,6 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
       atTime: payload.iat,
       methods: [resolver],
       maxDepth: 1,
-
       maxMemberGrantLifetime: MAX_TRUSTED_GRANT_LIFETIME,
     })
   }

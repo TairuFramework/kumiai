@@ -80,7 +80,6 @@ async function buildBundle(
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
     cipherSuite,
     capabilities: toEngineCapabilities(options?.capabilities ?? controlCapabilities()),
-
     ...(overrides.extensions != null ? { extensions: overrides.extensions } : {}),
     ...(overrides.lifetime != null ? { lifetime: overrides.lifetime } : {}),
   })

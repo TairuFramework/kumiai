@@ -37,7 +37,6 @@ export class DurableFakeHub implements LogHub {
   #publishRecords = new Map<string, string>()
   #logClass = new Set<string>()
   published: Array<StoredMessage> = []
-
   #maxRetention: number
   #maxDepth: number
 

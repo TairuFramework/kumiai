@@ -28,7 +28,6 @@ const fixture = (await import('./fixtures/lifecycle.js')) as {
     identity: OwnIdentity
     iat: number
     exp: number
-
     parent?: string
     issuer?: OwnIdentity
   }) => Promise<ControllerBinding>

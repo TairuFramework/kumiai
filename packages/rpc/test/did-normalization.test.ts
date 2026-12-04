@@ -79,7 +79,6 @@ describe('DID normalization at rpc ingress', () => {
     const carolCrypto = createFakeCrypto({ epoch: 1, localDID: 'carol' })
     const carolSealed = await carolCrypto.wrap({
       bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'from carol' } }),
-
       aad: encodeAppAAD({ topicID: chatTopicID, intent: 'log' }),
     })
     await hub.publish({

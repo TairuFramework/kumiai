@@ -330,7 +330,6 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
       const publicKey = x25519.getPublicKey(privateKey)
       return { privateKey: wrapPrivateKey(privateKey), publicKey: wrapPublicKey(publicKey) }
     },
-
     keyLength: aeadKeySize,
     nonceLength: aeadNonceSize,
   } as Hpke
@@ -338,11 +337,8 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
 
 export type NobleCryptoProviderOptions = {
   ciphersuites?: ReadonlyArray<CiphersuiteDescriptor>
-
   randomBytes?: (n: number) => Uint8Array
-
   runtime?: Runtime
-
   crypto?: KokuinCryptoProvider
 }
 

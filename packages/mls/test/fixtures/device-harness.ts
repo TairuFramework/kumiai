@@ -146,7 +146,6 @@ export async function twoDeviceProfileGroup(): Promise<{
     now: Date.now,
     group: deviceGroup,
     identity: deviceIdentity,
-
     keyPackage: targetKeyPackageBundle.publicPackage,
     device: targetIdentity.id,
     controller: controllerID,

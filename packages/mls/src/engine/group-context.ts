@@ -174,7 +174,6 @@ export function cloneEngineContext(
     deviceDenyHolderFor(nativeContext(source)) == null
       ? ({
           ...nativeContext(source),
-
           authService: {
             batchSize: nativeContext(source).authService.batchSize,
             validateCredentialBatch: nativeContext(source).authService.validateCredentialBatch.bind(

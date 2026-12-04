@@ -253,7 +253,6 @@ describe('deny seam', () => {
       now: Date.now,
       group: deviceGroup,
       identity: deviceIdentity,
-
       keyPackage: targetBundle.publicPackage,
       device: targetLeaf.deviceID,
       controller: controllerID,
