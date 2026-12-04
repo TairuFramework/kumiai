@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { GROUP_ANCHOR_EXTENSION_TYPE } from '../src/anchor.js'
 import { asControllerLog, foldControllerLog } from '../src/controller-log.js'
+import { incomingFacts } from '../src/engine/incoming.js'
 import { foldEnvelope } from '../src/envelope-fold.js'
 import { StandaloneProposalRefusedError } from '../src/errors.js'
 import { commitWithEntries } from '../src/group-commit.js'
@@ -152,19 +153,21 @@ test.each(['author', 'receiver'] as const)(
         candidateRegistry: fold.registry,
         context,
       })
-      await gate.check({
-        kind: 'commit',
-        senderLeafIndex: author.ownLeafIndex as LeafIndex,
-        proposals: [
-          {
-            senderLeafIndex: author.ownLeafIndex as LeafIndex,
-            proposal: {
-              proposalType: defaultProposalTypes.group_context_extensions,
-              groupContextExtensions: { extensions: result.newState.groupContext.extensions },
+      await gate.check(
+        incomingFacts(engineState(group), {
+          kind: 'commit',
+          senderLeafIndex: author.ownLeafIndex as LeafIndex,
+          proposals: [
+            {
+              senderLeafIndex: author.ownLeafIndex as LeafIndex,
+              proposal: {
+                proposalType: defaultProposalTypes.group_context_extensions,
+                groupContextExtensions: { extensions: result.newState.groupContext.extensions },
+              },
             },
-          },
-        ],
-      })
+          ],
+        }),
+      )
       await expect(gate.postApply(result.newState)).rejects.toMatchObject({
         reason: 'identity-change',
       })
@@ -911,7 +914,13 @@ describe('consensus history and composition', () => {
       context: policyContext(large),
     })
     await expect(
-      gate.check({ kind: 'commit', senderLeafIndex: 0 as LeafIndex, proposals: [] }),
+      gate.check(
+        incomingFacts(engineState(large), {
+          kind: 'commit',
+          senderLeafIndex: 0 as LeafIndex,
+          proposals: [],
+        }),
+      ),
     ).resolves.not.toThrow()
   })
 
@@ -1064,11 +1073,13 @@ test.each(['psk', 'reinit'] as const)('mandatory composition refuses %s', async 
         }
   await expect(
     async () =>
-      await gate.check({
-        kind: 'commit',
-        senderLeafIndex: 0 as LeafIndex,
-        proposals: [{ proposal, senderLeafIndex: 0 as LeafIndex }],
-      }),
+      await gate.check(
+        incomingFacts(engineState(group), {
+          kind: 'commit',
+          senderLeafIndex: 0 as LeafIndex,
+          proposals: [{ proposal, senderLeafIndex: 0 as LeafIndex }],
+        }),
+      ),
   ).rejects.toThrow(/Unsupported lifecycle proposal/)
 })
 
@@ -1191,7 +1202,7 @@ test('management capability expiry is judged against its controller tree time', 
   ).rejects.toThrow()
 })
 
-test('proposal-level mandatory refusal precedes the caller policy', async () => {
+test('the gates decide before the caller policy', async () => {
   const { group } = await pipelineGroup()
   const added = await rawAdd(group, agent(61))
   const caller = vi.fn(() => 'accept' as const)

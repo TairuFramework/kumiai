@@ -7,7 +7,7 @@ import {
   UnsupportedEngineError,
   UnsupportedStateVersionError,
 } from '../errors.js'
-import { assertNoPendingLeafProposals } from '../pending-proposals.js'
+import { assertNoPendingLeafProposals } from './pending-proposals.js'
 import { ownHandshakeGeneration } from './reservation.js'
 
 export const ENGINE_ID_TS_MLS = 1

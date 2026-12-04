@@ -23,7 +23,9 @@ import { batchAuthService } from './authentication.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
 import { toEngineExtensions } from './engine/extensions.js'
+import { incomingFacts, toIncomingChange } from './engine/incoming.js'
 import { decodePublicPackage, type KeyPackageBytes } from './engine/key-package-codec.js'
+import { assertNoPendingLeafProposals } from './engine/pending-proposals.js'
 import { treeView } from './engine/tree.js'
 import { encodeControlEnvelope } from './envelope.js'
 import { foldEnvelope } from './envelope-fold.js'
@@ -51,7 +53,6 @@ import {
   rejectionReason,
   validateEntry,
 } from './lifecycle.js'
-import { assertNoPendingLeafProposals } from './pending-proposals.js'
 import { authority, controllerOf, DEVICE_ENTRY_TYPE, type DeviceValue } from './registry.js'
 import { type GroupPermission, ROLE_ENTRY_TYPE } from './roster.js'
 import { staleLeafIndex } from './stale-leaf.js'
@@ -435,11 +436,14 @@ export async function commitWithEntries(
     ],
   }
   try {
-    await gate.check(incoming)
+    await gate.check(incomingFacts(commitState, incoming))
   } catch (cause) {
     if (params.pendingProposals == null) throw cause
     const error = new CommitRejectedError({
-      proposals: incoming.proposals,
+      proposals: (() => {
+        const change = toIncomingChange(incomingFacts(commitState, incoming))
+        return change.kind === 'commit' ? change.proposals : []
+      })(),
       senderLeafIndex: incoming.senderLeafIndex,
       reason: rejectionReason(cause),
     })

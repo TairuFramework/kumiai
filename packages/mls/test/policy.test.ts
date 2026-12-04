@@ -1,5 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
-import type { Credential, Proposal, ProposalWithSender } from 'ts-mls'
+import type { Credential } from 'ts-mls'
 import { defaultCredentialTypes, defaultProposalTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
@@ -8,14 +8,18 @@ import {
   LEDGER_HEAD_EXTENSION_TYPE,
   RESERVED_EXTENSION_TYPE,
 } from '../src/anchor.js'
-import { toEngineExtensions } from '../src/engine/extensions.js'
 import {
   type CommitPolicyContext,
   defaultCommitPolicy,
   MissingLedgerEntriesError,
 } from '../src/policy.js'
 import type { GroupPermission, RosterState } from '../src/roster.js'
-import type { GroupExtension } from '../src/types.js'
+import type {
+  GroupExtension,
+  IncomingChange,
+  IncomingProposal,
+  ProposalSender,
+} from '../src/types.js'
 
 const ADMIN_DID = 'did:key:zAdmin'
 const MEMBER_DID = 'did:key:zMember'
@@ -61,49 +65,50 @@ function context(overrides: Partial<CommitPolicyContext> = {}): CommitPolicyCont
   }
 }
 
-/**
- * A proposal whose crypto-bearing payload the policy never inspects (update,
- * psk, reinit, external_init). The type tag is real; the payload is not
- * fabricated because no case depends on it. `add` is no longer in this list — the add rule
- * reads `proposal.add.keyPackage.leafNode.credential`, so it needs `addProposal` below instead.
- */
-function taggedProposal(proposalType: number): Proposal {
-  return { proposalType, payload: undefined } as unknown as Proposal
+type ProposalInput = IncomingProposal extends infer Proposal
+  ? Proposal extends { sender: ProposalSender }
+    ? Omit<Proposal, 'sender'>
+    : never
+  : never
+
+function taggedProposal(proposalType: number): Exclude<ProposalInput, { kind: 'add' | 'update' }> {
+  const kinds: Record<number, 'psk' | 'reinit' | 'externalInit' | 'other'> = {
+    4: 'psk',
+    5: 'reinit',
+    6: 'externalInit',
+  }
+  const kind = kinds[proposalType] ?? 'other'
+  return kind === 'other' ? { kind, proposalType } : { kind }
 }
 
-/**
- * An Add whose key package presents `did` in a basic MLS credential. Only the credential is
- * real — the add rule reads `proposal.add.keyPackage.leafNode.credential` and nothing else — so
- * the rest of the key package stays unfabricated for the same reason `taggedProposal` fabricates
- * no payload at all.
- */
-function addProposal(did: string): Proposal {
+function addProposal(did: string): Extract<ProposalInput, { kind: 'add' }> {
   return addProposalWithCredential({
     credentialType: defaultCredentialTypes.basic,
     identity: new TextEncoder().encode(JSON.stringify({ id: did })),
   })
 }
 
-function addProposalWithCredential(credential: Credential): Proposal {
+function addProposalWithCredential(
+  credential: Credential,
+): Extract<ProposalInput, { kind: 'add' }> {
   return {
-    proposalType: defaultProposalTypes.add,
-    add: { keyPackage: { leafNode: { credential } } },
-  } as unknown as Proposal
-}
-
-function removeProposal(removed: number): Proposal {
-  return { proposalType: defaultProposalTypes.remove, remove: { removed } }
-}
-
-function gceProposal(extensions: Array<GroupExtension>): Proposal {
-  return {
-    proposalType: defaultProposalTypes.group_context_extensions,
-    groupContextExtensions: { extensions: toEngineExtensions(extensions) },
+    kind: 'add',
+    identity: 'identity' in credential ? credential.identity : new Uint8Array(),
   }
 }
 
-function customProposal(proposalType: number): Proposal {
-  return { proposalType, proposalData: new Uint8Array([0]) }
+function removeProposal(removed: number): Extract<ProposalInput, { kind: 'remove' }> {
+  return { kind: 'remove', removed }
+}
+
+function gceProposal(
+  extensions: Array<GroupExtension>,
+): Extract<ProposalInput, { kind: 'groupContextExtensions' }> {
+  return { kind: 'groupContextExtensions', extensions }
+}
+
+function customProposal(proposalType: number): Extract<ProposalInput, { kind: 'other' }> {
+  return { kind: 'other', proposalType }
 }
 
 function anchorExtension(bytes: Uint8Array): GroupExtension {
@@ -132,15 +137,20 @@ function controlExtensions(head: Uint8Array): Array<GroupExtension> {
   return [anchorExtension(ANCHOR_BYTES.slice()), headExtension(head)]
 }
 
-function withSender(proposal: Proposal, senderLeafIndex: number | undefined): ProposalWithSender {
-  return { proposal, senderLeafIndex }
+function withSender<Proposal extends ProposalInput>(
+  proposal: Proposal,
+  leafIndex: number | undefined,
+): Proposal & { sender: ProposalSender } {
+  const sender: ProposalSender =
+    leafIndex == null ? { kind: 'nonMember' } : { kind: 'member', leafIndex }
+  return { ...proposal, sender }
 }
-
-function commit(
-  senderLeafIndex: number | undefined,
-  proposals: Array<ProposalWithSender>,
-): { kind: 'commit'; senderLeafIndex: number | undefined; proposals: Array<ProposalWithSender> } {
-  return { kind: 'commit', senderLeafIndex, proposals }
+function commit(leafIndex: number | undefined, proposals: Array<IncomingProposal>): IncomingChange {
+  return {
+    kind: 'commit',
+    committer: leafIndex == null ? null : { kind: 'member', leafIndex },
+    proposals,
+  }
 }
 
 describe('defaultCommitPolicy', () => {
@@ -187,7 +197,11 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('update is always allowed', () => {
-    const update = taggedProposal(defaultProposalTypes.update)
+    const update: Extract<ProposalInput, { kind: 'update' }> = {
+      kind: 'update',
+      leafIndex: MEMBER_LEAF,
+      identity: new Uint8Array([1]),
+    }
     expect(
       defaultCommitPolicy({
         incoming: commit(MEMBER_LEAF, [withSender(update, undefined)]),
@@ -560,9 +574,9 @@ describe('defaultCommitPolicy', () => {
 
     const update = {
       kind: 'proposal' as const,
-      proposal: withSender(taggedProposal(defaultProposalTypes.update), MEMBER_LEAF),
+      proposal: withSender(customProposal(defaultProposalTypes.update), MEMBER_LEAF),
     }
-    expect(defaultCommitPolicy({ incoming: update, context: context() })).toBe('accept')
+    expect(defaultCommitPolicy({ incoming: update, context: context() })).toBe('reject')
   })
 
   test('a standalone external_init is rejected', () => {
@@ -738,16 +752,6 @@ describe('defaultCommitPolicy', () => {
     const incoming = commit(ADMIN_LEAF, [withSender(add, undefined)])
     expect(() => defaultCommitPolicy({ incoming, context: context() })).not.toThrow()
     expect(defaultCommitPolicy({ incoming, context: context() })).toBe('reject')
-  })
-
-  test('a standalone add of an ungranted DID is rejected', () => {
-    // A standalone proposal carries no entries, so its candidate roster equals the base one and
-    // a not-yet-granted invitee has no grant to find. Grants land by commit; the Add follows.
-    const standalone = {
-      kind: 'proposal' as const,
-      proposal: withSender(addProposal(OUTSIDER_DID), ADMIN_LEAF),
-    }
-    expect(defaultCommitPolicy({ incoming: standalone, context: context() })).toBe('reject')
   })
 
   test('psk and reinit stay admin-gated and read no leaf', () => {

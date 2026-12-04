@@ -66,13 +66,14 @@ test('selfRemovalCommittedByAnotherMemberKeepsSender', async () => {
   })
   expect(recorded).toMatchObject({
     kind: 'commit',
-    senderLeafIndex: author.ownLeafIndex,
+    committer: { kind: 'member', leafIndex: author.ownLeafIndex },
     proposals: [
       {
-        proposal: { proposalType: defaultProposalTypes.remove, remove: { removed: target } },
-        senderLeafIndex: target,
+        kind: 'remove',
+        removed: target,
+        sender: { kind: 'member', leafIndex: target },
       },
-      { proposal: { proposalType: defaultProposalTypes.group_context_extensions } },
+      { kind: 'groupContextExtensions' },
     ],
   })
   expect(engineState(joined).groupActiveState.kind).toBe('removedFromGroup')
@@ -113,11 +114,12 @@ test('leaversCommitEachOthersSelfRemoval', async () => {
   ).resolves.toBeNull()
   expect(recorded).toMatchObject({
     kind: 'commit',
-    senderLeafIndex: authorLeaf,
+    committer: { kind: 'member', leafIndex: authorLeaf },
     proposals: [
       {
-        proposal: { proposalType: defaultProposalTypes.remove, remove: { removed: joinedLeaf } },
-        senderLeafIndex: joinedLeaf,
+        kind: 'remove',
+        removed: joinedLeaf,
+        sender: { kind: 'member', leafIndex: joinedLeaf },
       },
     ],
   })
@@ -170,7 +172,7 @@ test('forgedSelfRemovalRefused', async () => {
     name: 'CommitRejectedError',
     reason: 'invalid',
     senderLeafIndex: sender,
-    proposals: [{ proposal, senderLeafIndex: sender }],
+    proposals: [{ kind: 'remove', removed: target, sender: { kind: 'member', leafIndex: sender } }],
   })
   expect(engineState(author)).toEqual(snapshot)
   await expect(
@@ -265,13 +267,7 @@ test('twoSelfRemovalsOneCommit', async () => {
         if (entry.kind !== 'remove' || entry.sender.kind !== 'member') {
           throw new Error('Expected member removal')
         }
-        return {
-          proposal: {
-            proposalType: defaultProposalTypes.remove,
-            remove: { removed: entry.removed },
-          },
-          senderLeafIndex: entry.sender.leafIndex,
-        }
+        return entry
       }),
     })
     expect(engineState(leaver).groupActiveState.kind).toBe('removedFromGroup')

@@ -1,11 +1,5 @@
 import { randomIdentity } from '@kokuin/token'
-import {
-  createCommit,
-  defaultProposalTypes,
-  encode,
-  type IncomingMessageCallback,
-  mlsMessageEncoder,
-} from 'ts-mls'
+import { createCommit, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
 import { controlCapabilities } from '../src/anchor.js'
@@ -20,7 +14,7 @@ import {
   removeMember,
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
-import type { Invite } from '../src/types.js'
+import type { CommitPolicy, Invite } from '../src/types.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 /**
@@ -150,13 +144,12 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
 
 // Reject any commit that carries a group_context_extensions proposal touching
 // the anchor type — kubun's immutability policy, expressed as a raw callback.
-const rejectAnchorMutation: IncomingMessageCallback = (incoming) => {
+const rejectAnchorMutation: CommitPolicy = (incoming) => {
   if (incoming.kind === 'commit') {
-    for (const { proposal } of incoming.proposals) {
+    for (const proposal of incoming.proposals) {
       if (
-        proposal.proposalType === defaultProposalTypes.group_context_extensions &&
-        'groupContextExtensions' in proposal &&
-        proposal.groupContextExtensions.extensions.some((e) => e.extensionType === ANCHOR_TYPE)
+        proposal.kind === 'groupContextExtensions' &&
+        proposal.extensions.some((e) => e.type === ANCHOR_TYPE)
       ) {
         return 'reject'
       }
@@ -286,8 +279,8 @@ describe('Gap 2 — commit policy hook', () => {
     const bob = randomIdentity()
     const carol = randomIdentity()
     // Bob's handle default accepts everything; the per-call policy rejects all.
-    const acceptAll: IncomingMessageCallback = () => 'accept'
-    const rejectAll: IncomingMessageCallback = () => 'reject'
+    const acceptAll: CommitPolicy = () => 'accept'
+    const rejectAll: CommitPolicy = () => 'reject'
 
     const ledger = inviteLedger()
     const { group: aliceGroup } = await createGroup({

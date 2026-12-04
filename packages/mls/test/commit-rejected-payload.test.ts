@@ -1,13 +1,17 @@
 import { randomIdentity } from '@kokuin/token'
 import {
+  contentTypes,
   createCommit,
+  createProposal,
+  createUpdateProposal,
   defaultProposalTypes,
   encode,
-  type IncomingMessageCallback,
   mlsMessageEncoder,
+  wireformats,
 } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
+import { incomingFacts, toIncomingChange } from '../src/engine/incoming.js'
 import type { GroupHandle } from '../src/group.js'
 import {
   CommitRejectedError,
@@ -17,7 +21,8 @@ import {
   createKeyPackageBundle,
   processWelcome,
 } from '../src/group.js'
-import type { KeyPackageBytes } from '../src/index.js'
+import { serializeGroupState } from '../src/group-state.js'
+import type { CommitPolicy, IncomingChange, KeyPackageBytes } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 import { engineContext, engineKeyPackage, engineState } from './fixtures/engine.js'
@@ -32,10 +37,7 @@ import { engineContext, engineKeyPackage, engineState } from './fixtures/engine.
  * returned so a caller can fold a LATER invite's ledger entries into the same resolver both
  * handles already share, without duplicating the resolver/tokens setup.
  */
-async function twoMemberGroup(
-  groupID: string,
-  bobOptions?: { commitPolicy?: IncomingMessageCallback },
-) {
+async function twoMemberGroup(groupID: string, bobOptions?: { commitPolicy?: CommitPolicy }) {
   const alice = randomIdentity()
   const bob = randomIdentity()
   const tokens = new Map<string, string>()
@@ -120,15 +122,13 @@ describe('CommitRejectedError carries the rejected commit', () => {
       expect(error).toBeInstanceOf(CommitRejectedError)
       const rejected = error as CommitRejectedError
       expect(rejected.proposals).toHaveLength(1)
-      // `ProposalWithSender.proposal.proposalType` is a numeric literal (`typeof
-      // defaultProposalTypes.add`), not the string 'add' — ts-mls has no string form.
-      expect(rejected.proposals[0]?.proposal.proposalType).toBe(defaultProposalTypes.add)
+      expect(rejected.proposals[0]?.kind).toBe('add')
       // Bob is the second leaf: alice created the group, bob was added to it.
       expect(rejected.senderLeafIndex).toBe(1)
     }
   })
 
-  test('a caller commit policy rejecting captures the same payload', async () => {
+  test('a rejected commit reports kumiai proposals and leaves state unchanged', async () => {
     // A policy that refuses every incoming commit. `GroupOptions.commitPolicy` REPLACES the
     // anchored `defaultCommitPolicy` for the handle it's set on — it does not compose with it
     // (see the doc on `commitPolicy` in `../src/types.js`) — so this exercises the
@@ -142,7 +142,7 @@ describe('CommitRejectedError carries the rejected commit', () => {
 
     const carol = randomIdentity()
     const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
-    // A REAL invite, not `addCommitBytes`'s bare raw commit (that's Task 1's shape, for a
+    // A REAL invite, not `addCommitBytes`'s bare raw commit (that's the shape, for a
     // commit `defaultCommitPolicy` also rejects — admin-valid but unrostered). Carol's role
     // grant rides this commit and folds into `candidateRoster`, so `defaultCommitPolicy`
     // would ACCEPT it. Only bob's caller policy stands against it, isolating that branch:
@@ -162,19 +162,159 @@ describe('CommitRejectedError carries the rejected commit', () => {
       invite: carolInvite,
     })
 
-    expect.assertions(4)
+    const epoch = bobGroup.epoch
+    const bytes = serializeGroupState(bobGroup)
+    expect.assertions(6)
     try {
       await bobGroup.processMessage({ message: addedCarol.commitMessage })
     } catch (error) {
       expect(error).toBeInstanceOf(CommitRejectedError)
       const rejected = error as CommitRejectedError
-      // Unlike Task 1's bare `addCommitBytes` commit, `commitInvite` also rides a
+      // Unlike the bare `addCommitBytes` commit, `commitInvite` also rides a
       // `group_context_extensions` proposal moving the ledger head — the Add proposal
       // (index 0; `commitWithEntries` appends the head-move proposal after it) plus that one.
       expect(rejected.proposals).toHaveLength(2)
-      expect(rejected.proposals[0]?.proposal.proposalType).toBe(defaultProposalTypes.add)
+      expect(rejected.proposals[0]?.kind).toBe('add')
       // Alice is the first leaf: she created the group.
       expect(rejected.senderLeafIndex).toBe(0)
+      expect(bobGroup.epoch).toBe(epoch)
+      expect(serializeGroupState(bobGroup)).toEqual(bytes)
     }
+  })
+})
+
+test('policy receives a kumiai IncomingChange', async () => {
+  let seen: IncomingChange | undefined
+  const setup = await twoMemberGroup('incoming-change')
+  const { bobGroup, alice, publish } = setup
+  const third = randomIdentity()
+  const thirdBundle = await createKeyPackageBundle({ now: Date.now, identity: third })
+  const { invite } = await createInvite({
+    group: setup.aliceGroup,
+    identity: alice,
+    recipientDID: third.id,
+    permission: 'member',
+  })
+  publish(invite)
+  const added = await commitInvite({
+    now: Date.now,
+    group: setup.aliceGroup,
+    keyPackage: thirdBundle.publicPackage,
+    invite,
+  })
+  await bobGroup.processMessage({ message: added.commitMessage })
+  const aliceGroup = added.newGroup
+  const carol = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
+  const credential = engineKeyPackage(carol.publicPackage).leafNode.credential
+  if (!('identity' in credential)) throw new Error('Missing identity')
+  const result = await createCommit({
+    context: engineContext(aliceGroup),
+    state: engineState(aliceGroup),
+    extraProposals: [
+      {
+        proposalType: defaultProposalTypes.add,
+        add: { keyPackage: engineKeyPackage(carol.publicPackage) },
+      },
+      { proposalType: defaultProposalTypes.remove, remove: { removed: 2 } },
+    ],
+  })
+  await expect(
+    bobGroup.processMessage({
+      message: encode(mlsMessageEncoder, result.commit),
+      commitPolicy: (change) => {
+        seen = change
+        return 'reject'
+      },
+    }),
+  ).rejects.toBeInstanceOf(CommitRejectedError)
+  expect(seen).toEqual({
+    kind: 'commit',
+    committer: { kind: 'member', leafIndex: 0 },
+    proposals: [
+      { kind: 'add', identity: credential.identity, sender: { kind: 'member', leafIndex: 0 } },
+      { kind: 'remove', removed: 2, sender: { kind: 'member', leafIndex: 0 } },
+    ],
+  })
+})
+
+test('an inline Update projects its leaf and identity', async () => {
+  const { aliceGroup } = await twoMemberGroup('incoming-update')
+  const update = await createUpdateProposal({
+    context: engineContext(aliceGroup),
+    state: engineState(aliceGroup),
+    wireAsPublicMessage: true,
+  })
+  if (
+    update.message.wireformat !== wireformats.mls_public_message ||
+    update.message.publicMessage.content.contentType !== contentTypes.proposal
+  )
+    throw new Error('Missing proposal')
+  const proposal = update.message.publicMessage.content.proposal
+  const facts = incomingFacts(engineState(aliceGroup), {
+    kind: 'commit',
+    senderLeafIndex: 1,
+    proposals: [{ proposal, senderLeafIndex: 0 }],
+  })
+  const old = engineState(aliceGroup).ratchetTree[0]
+  if (old?.nodeType !== 1 || !('identity' in old.leaf.credential))
+    throw new Error('Missing identity')
+  expect(toIncomingChange(facts)).toEqual({
+    kind: 'commit',
+    committer: { kind: 'member', leafIndex: 1 },
+    proposals: [
+      {
+        kind: 'update',
+        leafIndex: 0,
+        identity: old.leaf.credential.identity,
+        sender: { kind: 'member', leafIndex: 0 },
+      },
+    ],
+  })
+  if (facts.kind !== 'commit' || facts.proposals[0]?.kind !== 'update')
+    throw new Error('Missing update')
+  expect(facts.proposals[0].predecessor).toEqual(old.leaf)
+  expect(facts.candidate.leaf(0)?.identity).toEqual(old.leaf.credential.identity)
+})
+
+test('a standalone proposal projects as kind proposal', async () => {
+  const { aliceGroup, bobGroup } = await twoMemberGroup('incoming-proposal')
+  const result = await createProposal({
+    context: engineContext(aliceGroup),
+    state: engineState(aliceGroup),
+    proposal: { proposalType: defaultProposalTypes.remove, remove: { removed: 0 } },
+  })
+  let seen: IncomingChange | undefined
+  await bobGroup.processMessage({
+    message: encode(mlsMessageEncoder, result.message),
+    commitPolicy: (change) => {
+      seen = change
+      return 'accept'
+    },
+  })
+  expect(seen).toEqual({
+    kind: 'proposal',
+    proposal: { kind: 'remove', removed: 0, sender: { kind: 'member', leafIndex: 0 } },
+  })
+})
+
+test('a commit without a sender reports a null committer', async () => {
+  const { aliceGroup } = await twoMemberGroup('incoming-external')
+  const facts = incomingFacts(engineState(aliceGroup), {
+    kind: 'commit',
+    senderLeafIndex: undefined,
+    proposals: [
+      {
+        proposal: {
+          proposalType: defaultProposalTypes.external_init,
+          externalInit: { kemOutput: new Uint8Array([1]) },
+        },
+        senderLeafIndex: undefined,
+      },
+    ],
+  })
+  expect(toIncomingChange(facts)).toEqual({
+    kind: 'commit',
+    committer: null,
+    proposals: [{ kind: 'externalInit', sender: { kind: 'nonMember' } }],
   })
 })

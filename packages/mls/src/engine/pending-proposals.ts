@@ -1,6 +1,6 @@
 import { defaultProposalTypes, isDefaultProposal, type UnappliedProposals } from 'ts-mls'
 
-import { StandaloneProposalRefusedError } from './errors.js'
+import { StandaloneProposalRefusedError } from '../errors.js'
 
 export function assertNoPendingLeafProposals(proposals: UnappliedProposals): void {
   for (const { proposal } of Object.values(proposals)) {

@@ -6,6 +6,7 @@ import { defaultProposalTypes, encode, mlsMessageEncoder, nodeTypes } from 'ts-m
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { ControllerBinding } from '../src/credential.js'
+import { incomingFacts } from '../src/engine/incoming.js'
 import {
   commitInvite,
   createInvite,
@@ -917,16 +918,18 @@ test.each([
           enactedDeviceEntries: [],
         }),
       })
-      await gate.check({
-        kind: 'proposal',
-        proposal: {
-          senderLeafIndex: undefined,
+      await gate.check(
+        incomingFacts(engineState(group), {
+          kind: 'proposal',
           proposal: {
-            proposalType: defaultProposalTypes.add,
-            add: { keyPackage: bundle.publicPackage },
+            senderLeafIndex: undefined,
+            proposal: {
+              proposalType: defaultProposalTypes.add,
+              add: { keyPackage: bundle.publicPackage },
+            },
           },
-        },
-      })
+        }),
+      )
     }
     const result = validate()
     if (lapsed)

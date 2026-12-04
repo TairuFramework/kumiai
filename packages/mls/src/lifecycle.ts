@@ -5,15 +5,10 @@ import type { Now } from '@sozai/runtime'
 import {
   type ClientState,
   defaultCredentialTypes,
-  defaultProposalTypes,
   type GroupContextExtension,
-  type IncomingMessageCallback,
   isDefaultCredential,
-  isDefaultProposal,
   type LeafNode,
   nodeTypes,
-  type ProposalWithSender,
-  type RatchetTree,
 } from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
@@ -28,6 +23,7 @@ import {
 import { foldChain } from './controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
 import { prefixRelation } from './embedded-resolver.js'
+import type { IncomingFacts, ProposalFacts } from './engine/incoming.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { LeafBindingError, LeafLapsedError, RevokeProofError } from './errors.js'
 import { assertBindingAuthorTime, makeMLSCredential } from './group-credential.js'
@@ -549,8 +545,6 @@ export async function validateWelcomeTree(
     )
 }
 
-export type IncomingMessage = Parameters<IncomingMessageCallback>[0]
-
 export type PrepareLifecycleGateParams = YieldOptions & {
   group: GroupHandle
   entries: Array<VerifiedLedgerEntry>
@@ -560,7 +554,7 @@ export type PrepareLifecycleGateParams = YieldOptions & {
 }
 
 export type LifecycleGate = {
-  check: (incoming: IncomingMessage) => Promise<void>
+  check: (incoming: IncomingFacts) => Promise<void>
   postApply: (state: ClientState) => Promise<void>
 }
 
@@ -648,21 +642,21 @@ export async function prepareLifecycleGate(
   })
   if (externalLeaf != null)
     await validateEntry(group, externalLeaf, undefined, judging(undefined, externalLeaf))
-  let incomingCommit: Extract<IncomingMessage, { kind: 'commit' }> | undefined
+  let incomingCommit: Extract<IncomingFacts, { kind: 'commit' }> | undefined
 
-  function checkSize(tree: ClientState['ratchetTree']): void {
+  function checkSize(tree: TreeView): void {
     if (controller == null) return
     const size = historySize({
-      tree: treeView({ ...group.state, ratchetTree: tree }),
+      tree,
       entries: afterLedger,
     })
     if (size > HISTORY_HORIZON && size > beforeSize) throw new LeafBindingError('history-horizon')
   }
-  async function checkTime(tree: RatchetTree): Promise<void> {
+  async function checkTime(tree: TreeView): Promise<void> {
     if (controller == null) return
     if (
       (await attestedTreeTime({
-        tree: treeView({ ...group.state, ratchetTree: tree }),
+        tree,
         registry: candidateRegistry,
         controllerID: controller,
         ...options,
@@ -670,7 +664,7 @@ export async function prepareLifecycleGate(
     )
       throw new RevokeProofError('time-regression')
   }
-  function checkRegistryAdds(proposals: Array<ProposalWithSender>): void {
+  function checkRegistryAdds(proposals: Array<ProposalFacts>): void {
     for (const { entry } of entries) {
       if (entry.type !== DEVICE_ENTRY_TYPE) continue
       const value = entry.value as DeviceValue
@@ -682,10 +676,9 @@ export async function prepareLifecycleGate(
       const current = group.bindingOfDID(subject)
       if (current != null && current.controller !== normalizeDID(value.controller as string))
         throw new LeafBindingError('controller-mismatch')
-      for (const { proposal } of proposals) {
-        if (!isDefaultProposal(proposal) || proposal.proposalType !== defaultProposalTypes.add)
-          continue
-        const parsed = identity(proposal.add.keyPackage.leafNode)
+      for (const proposal of proposals) {
+        if (proposal.kind !== 'add') continue
+        const parsed = identity(proposal.leaf)
         if (
           normalizeDID(parsed.id) === subject &&
           (parsed.controller == null ||
@@ -695,17 +688,16 @@ export async function prepareLifecycleGate(
       }
     }
   }
-  const check = async (incoming: IncomingMessage): Promise<void> => {
+  const check = async (incoming: IncomingFacts): Promise<void> => {
     const proposals = incoming.kind === 'commit' ? incoming.proposals : [incoming.proposal]
     if (incoming.kind === 'commit') incomingCommit = incoming
+    const committerIndex =
+      incoming.kind === 'commit' && incoming.committer?.kind === 'member'
+        ? incoming.committer.leafIndex
+        : undefined
     checkRegistryAdds(proposals)
-    const external = proposals.some(
-      ({ proposal }) => proposal.proposalType === defaultProposalTypes.external_init,
-    )
-    const removes = proposals.filter(
-      ({ proposal }) =>
-        isDefaultProposal(proposal) && proposal.proposalType === defaultProposalTypes.remove,
-    )
+    const external = proposals.some((proposal) => proposal.kind === 'externalInit')
+    const removes = proposals.filter((proposal) => proposal.kind === 'remove')
     if (external) {
       if (
         incoming.kind !== 'commit' ||
@@ -714,28 +706,19 @@ export async function prepareLifecycleGate(
         removes.length !== 1
       )
         throw new Error('Invalid external replacement')
-      const remove = removes[0]?.proposal
-      if (
-        remove == null ||
-        !isDefaultProposal(remove) ||
-        remove.proposalType !== defaultProposalTypes.remove
-      )
-        throw new Error('Missing replacement target')
-      const old = leafAt(before, remove.remove.removed)
+      const remove = removes[0]
+      if (remove == null || remove.kind !== 'remove') throw new Error('Missing replacement target')
+      const old = leafAt(before, remove.removed)
       if (old == null) throw new LeafBindingError('identity-change')
-      await checkEntry(group, externalLeaf, old, judging(remove.remove.removed, externalLeaf))
+      await checkEntry(group, externalLeaf, old, judging(remove.removed, externalLeaf))
       const tree = before.slice()
-      tree[remove.remove.removed * 2] = { nodeType: nodeTypes.leaf, leaf: externalLeaf }
-      await checkTime(tree)
-      checkSize(tree)
+      tree[remove.removed * 2] = { nodeType: nodeTypes.leaf, leaf: externalLeaf }
+      await checkTime(treeView({ ...group.state, ratchetTree: tree }))
+      checkSize(treeView({ ...group.state, ratchetTree: tree }))
       return
     }
     if (controller != null && proofs.length > 0) {
-      const actual = removes.map(({ proposal }) =>
-        isDefaultProposal(proposal) && proposal.proposalType === defaultProposalTypes.remove
-          ? proposal.remove.removed
-          : -1,
-      )
+      const actual = removes.map((proposal) => (proposal.kind === 'remove' ? proposal.removed : -1))
       if (
         actual.length !== expectedRemoves.size ||
         new Set(actual).size !== expectedRemoves.size ||
@@ -744,35 +727,31 @@ export async function prepareLifecycleGate(
         throw new RevokeProofError('removes-mismatch')
       if (
         incoming.kind !== 'commit' ||
-        incoming.senderLeafIndex == null ||
-        expectedRemoves.has(incoming.senderLeafIndex)
+        committerIndex == null ||
+        expectedRemoves.has(committerIndex)
       )
         throw new RevokeProofError('effects-mismatch')
     }
     const tree = before.slice()
-    for (const { proposal, senderLeafIndex: proposalSender } of proposals) {
-      if (!isDefaultProposal(proposal)) {
+    for (const proposal of proposals) {
+      const proposalSender =
+        proposal.sender.kind === 'member' ? proposal.sender.leafIndex : undefined
+      if (proposal.kind === 'other') {
         if (controller != null) throw new Error('Unsupported lifecycle proposal')
         continue
       }
-      const sender =
-        proposalSender ?? (incoming.kind === 'commit' ? incoming.senderLeafIndex : undefined)
+      const sender = proposalSender ?? (incoming.kind === 'commit' ? committerIndex : undefined)
       if (
         controller != null &&
         proofs.length > 0 &&
-        proposal.proposalType !== defaultProposalTypes.remove &&
-        proposal.proposalType !== defaultProposalTypes.group_context_extensions
+        proposal.kind !== 'remove' &&
+        proposal.kind !== 'groupContextExtensions'
       )
         throw new RevokeProofError('effects-mismatch')
-      switch (proposal.proposalType) {
-        case defaultProposalTypes.add: {
-          await checkEntry(
-            group,
-            proposal.add.keyPackage.leafNode,
-            undefined,
-            judging(undefined, proposal.add.keyPackage.leafNode),
-          )
-          const parsed = identity(proposal.add.keyPackage.leafNode)
+      switch (proposal.kind) {
+        case 'add': {
+          await checkEntry(group, proposal.leaf, undefined, judging(undefined, proposal.leaf))
+          const parsed = identity(proposal.leaf)
           const record = candidateRegistry.devices.get(normalizeDID(parsed.id))
           if (
             record != null &&
@@ -780,28 +759,22 @@ export async function prepareLifecycleGate(
           )
             throw new LeafBindingError('controller-mismatch')
           if (tree.length % 2 === 1) tree.push(undefined)
-          tree.push({ nodeType: nodeTypes.leaf, leaf: proposal.add.keyPackage.leafNode })
+          tree.push({ nodeType: nodeTypes.leaf, leaf: proposal.leaf })
           break
         }
-        case defaultProposalTypes.update: {
-          const old = sender == null ? undefined : leafAt(before, sender)
+        case 'update': {
+          const old = proposal.predecessor
           if (old == null || sender == null) throw new LeafBindingError('identity-change')
-          await checkEntry(
-            group,
-            proposal.update.leafNode,
-            old,
-            judging(sender, proposal.update.leafNode),
-          )
-          tree[sender * 2] = { nodeType: nodeTypes.leaf, leaf: proposal.update.leafNode }
+          await checkEntry(group, proposal.leaf, old, judging(sender, proposal.leaf))
+          tree[sender * 2] = { nodeType: nodeTypes.leaf, leaf: proposal.leaf }
           break
         }
-        case defaultProposalTypes.remove: {
-          const target = proposal.remove.removed
+        case 'remove': {
+          const target = proposal.removed
           const old = leafAt(before, target)
           // A self-removal proposal is honoured only when another member commits it.
           const selfRemoval =
-            proposalSender === target &&
-            (incoming.kind === 'proposal' || incoming.senderLeafIndex !== target)
+            proposalSender === target && (incoming.kind === 'proposal' || committerIndex !== target)
           const authorised = proofs.length > 0 || lapsed.has(target) || selfRemoval
           // Admitting a fresh key package may replace its DID's one stale leaf in the same commit.
           const replacement =
@@ -809,13 +782,13 @@ export async function prepareLifecycleGate(
             authorised ||
             old == null ||
             incoming.kind !== 'commit' ||
-            incoming.senderLeafIndex == null
+            committerIndex == null
               ? undefined
               : stalePairedAdd({
                   before,
                   target,
                   proposals,
-                  committer: incoming.senderLeafIndex,
+                  committer: committerIndex,
                   denied: [denySetOf(group.registry), denySetOf(candidateRegistry)],
                 })
           if (replacement != null && old != null) {
@@ -827,11 +800,8 @@ export async function prepareLifecycleGate(
           tree[target * 2] = undefined
           break
         }
-        case defaultProposalTypes.group_context_extensions:
-          if (
-            evaluateGroupContextExtensions(proposal.groupContextExtensions.extensions, context) ===
-            'reject'
-          )
+        case 'groupContextExtensions':
+          if (evaluateGroupContextExtensions(proposal.extensions, context) === 'reject')
             throw new Error('Invalid extensions')
           break
         default:
@@ -841,38 +811,34 @@ export async function prepareLifecycleGate(
     if (
       incoming.kind === 'commit' &&
       context.commitEnactsEntries &&
-      !proposals.some(
-        ({ proposal }) => proposal.proposalType === defaultProposalTypes.group_context_extensions,
-      )
+      !proposals.some((proposal) => proposal.kind === 'groupContextExtensions')
     )
       throw new Error('Missing head move')
-    if (controller != null && incoming.kind === 'commit' && incoming.senderLeafIndex != null) {
-      const sender = leafAt(before, incoming.senderLeafIndex)
+    if (controller != null && incoming.kind === 'commit' && committerIndex != null) {
+      const sender = leafAt(before, committerIndex)
       // A lapsed sender may only commit clock entries and the head move they need.
       const changesMoreThanHead = proposals.some(
-        ({ proposal }) => proposal.proposalType !== defaultProposalTypes.group_context_extensions,
+        (proposal) => proposal.kind !== 'groupContextExtensions',
       )
       const enactsNonClock = entries.some(
         (verified) => verified.entry.type !== DEVICE_ENTRY_TYPE || opOf(verified) !== 'clock',
       )
-      if (
-        sender != null &&
-        lapsed.has(incoming.senderLeafIndex) &&
-        (changesMoreThanHead || enactsNonClock)
-      )
+      if (sender != null && lapsed.has(committerIndex) && (changesMoreThanHead || enactsNonClock))
         throw new LeafLapsedError('lapsed')
     }
-    if (incoming.kind === 'commit') await checkTime(tree)
-    checkSize(tree)
+    if (incoming.kind === 'commit') await checkTime(incoming.candidate)
+    checkSize(incoming.candidate)
     await checkSurvivors(group, tree, candidateRegistry, { kind: 'commit', before }, params)
   }
   const postApply = async (state: ClientState): Promise<void> => {
     if (incomingCommit == null || state.groupActiveState.kind === 'removedFromGroup') return
-    const external = incomingCommit.senderLeafIndex == null
-    const senderIndex = incomingCommit.senderLeafIndex
-    const hasRemoves = incomingCommit.proposals.some(
-      ({ proposal }) => proposal.proposalType === defaultProposalTypes.remove,
-    )
+    const external =
+      (incomingCommit.committer?.kind === 'member'
+        ? incomingCommit.committer.leafIndex
+        : undefined) == null
+    const senderIndex =
+      incomingCommit.committer?.kind === 'member' ? incomingCommit.committer.leafIndex : undefined
+    const hasRemoves = incomingCommit.proposals.some((proposal) => proposal.kind === 'remove')
     if (!external && senderIndex != null) {
       const next = leafAt(state.ratchetTree, senderIndex)
       const old = leafAt(before, senderIndex)
@@ -905,8 +871,8 @@ export async function prepareLifecycleGate(
       )
         throw new LeafLapsedError('lapsed')
     }
-    await checkTime(state.ratchetTree)
-    checkSize(state.ratchetTree)
+    await checkTime(treeView(state))
+    checkSize(treeView(state))
     await checkSurvivors(
       group,
       state.ratchetTree,

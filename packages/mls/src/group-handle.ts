@@ -32,7 +32,6 @@ import {
   processMessage as mlsProcessMessage,
   nodeTypes,
   type ProcessMessageResult,
-  type ProposalWithSender,
   type SecretTree,
   senderTypes,
   UsageError,
@@ -50,6 +49,8 @@ import {
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
 import { fromEngineExtensions } from './engine/extensions.js'
+import { incomingFacts, toIncomingChange } from './engine/incoming.js'
+import { assertNoPendingLeafProposals } from './engine/pending-proposals.js'
 import { toPendingProposals } from './engine/proposals.js'
 import {
   canAdvanceSender,
@@ -96,7 +97,6 @@ import { ledgerEntryDigest, type VerifiedLedgerEntry, verifyLedgerEntry } from '
 import {
   assertSenderNotLapsed,
   type CommitRejectionReason,
-  type IncomingMessage,
   isLapsed,
   isUnchangedCredential,
   type LifecycleGate,
@@ -105,7 +105,6 @@ import {
   rejectionReason,
 } from './lifecycle.js'
 import type { ProofRef } from './member-root.js'
-import { assertNoPendingLeafProposals } from './pending-proposals.js'
 import {
   type CommitPolicyContext,
   defaultCommitPolicy,
@@ -128,7 +127,15 @@ import {
 import type { RosterState } from './roster.js'
 import { advanceSendingRatchet } from './secret-tree.js'
 import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
-import type { GroupExtension, PendingProposal, YieldOptions } from './types.js'
+import type {
+  CommitPolicy,
+  GroupExtension,
+  IncomingProposal,
+  PendingProposal,
+  YieldOptions,
+} from './types.js'
+
+type IncomingMessage = Parameters<IncomingMessageCallback>[0]
 
 /** One serializer per live handle, so its state-mutating operations run one at a
  *  time in issue order. Keyed weakly: the entry is collected with the handle, and
@@ -292,7 +299,7 @@ function checkCanSendApplicationMessages(state: ClientState): void {
 }
 
 export type CommitRejectedErrorParams = {
-  proposals: Array<ProposalWithSender>
+  proposals: Array<IncomingProposal>
   senderLeafIndex?: number
   reason?: CommitRejectionReason
 }
@@ -300,7 +307,7 @@ export type CommitRejectedErrorParams = {
 /** Thrown by GroupHandle.processMessage when the commit policy rejects an incoming
  *  commit. The handle is left at its pre-commit epoch. */
 export class CommitRejectedError extends Error {
-  #proposals: Array<ProposalWithSender>
+  #proposals: Array<IncomingProposal>
   #senderLeafIndex?: number
   #reason: CommitRejectionReason
 
@@ -316,7 +323,7 @@ export class CommitRejectedError extends Error {
     return this.#reason
   }
 
-  get proposals(): Array<ProposalWithSender> {
+  get proposals(): Array<IncomingProposal> {
     return this.#proposals
   }
 
@@ -325,7 +332,7 @@ export class CommitRejectedError extends Error {
   }
 }
 
-type RejectedCommit = { proposals: Array<ProposalWithSender>; senderLeafIndex?: number }
+type RejectedCommit = { proposals: Array<IncomingProposal>; senderLeafIndex?: number }
 
 /** What the commit pipeline learned about a rejection, for the error it throws. */
 type CommitCapture = {
@@ -352,6 +359,7 @@ type CommitPipeline = {
 function wrapCommitPolicy(
   callback: IncomingMessageCallback | undefined,
   capture: { rejected?: RejectedCommit },
+  state: ClientState,
 ): IncomingMessageCallback | undefined {
   if (callback == null) return undefined
   return (incoming) => {
@@ -359,7 +367,11 @@ function wrapCommitPolicy(
     if (incoming.kind === 'commit') {
       const senderLeafIndex =
         incoming.senderLeafIndex == null ? undefined : Number(incoming.senderLeafIndex)
-      capture.rejected = { proposals: incoming.proposals, senderLeafIndex }
+      const projected = toIncomingChange(incomingFacts(state, incoming))
+      capture.rejected = {
+        proposals: projected.kind === 'commit' ? projected.proposals : [],
+        senderLeafIndex,
+      }
     }
     return action
   }
@@ -617,7 +629,7 @@ export type GroupHandleParams = CryptoOptions &
      *  roster it folds does not revert to the anchor alone. */
     ledger?: ReadonlyArray<LedgerLogEntry>
     /** Default commit policy applied by processMessage. */
-    commitPolicy?: IncomingMessageCallback
+    commitPolicy?: CommitPolicy
     /** Fetch control-ledger entry bodies the local ledger lacks (commit pre-pass). */
     resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
     /** Surface an accepted commit's notarized non-`kumiai.role` entries to the consumer. */
@@ -665,7 +677,7 @@ export type GroupHandleDecryptStagedParams = {
 
 export type GroupHandleProcessMessageParams = YieldOptions & {
   message: Uint8Array | MlsFramedMessage
-  commitPolicy?: IncomingMessageCallback
+  commitPolicy?: CommitPolicy
   persist?: (handle: GroupHandle) => Promise<void> | void
 }
 
@@ -675,7 +687,7 @@ export class GroupHandle {
   #credential: MemberCredential
   #context: MlsContext
   #crypto: CryptoProvider | undefined
-  #commitPolicy?: IncomingMessageCallback
+  #commitPolicy?: CommitPolicy
   #resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
   #onLedgerEntries?: (entries: Array<VerifiedLedgerEntry>) => void
   #anchor: GroupAnchor
@@ -915,7 +927,7 @@ export class GroupHandle {
 
   /** The commit policy enforced by processMessage, if any. Carried onto
    *  handles derived from this one (commitInvite/removeMember). */
-  get commitPolicy(): IncomingMessageCallback | undefined {
+  get commitPolicy(): CommitPolicy | undefined {
     return this.#commitPolicy
   }
 
@@ -1494,7 +1506,9 @@ export class GroupHandle {
           enactedDeviceEntries: [],
         }),
       })
-      await gate.check({ kind: 'proposal', proposal: { proposal, senderLeafIndex } })
+      await gate.check(
+        incomingFacts(this.#state, { kind: 'proposal', proposal: { proposal, senderLeafIndex } }),
+      )
       const result = await createProposal({ context: this.#context, state: this.#state, proposal })
       this.#state = result.newState
       zeroAll(result.consumed)
@@ -1857,7 +1871,7 @@ export class GroupHandle {
   /** Resolve ledger inputs before MLS, then run mandatory gates before caller role policy. */
   async #prepareCommitPipeline(
     decoded: unknown,
-    opts?: YieldOptions & { commitPolicy?: IncomingMessageCallback },
+    opts?: YieldOptions & { commitPolicy?: CommitPolicy },
   ): Promise<CommitPipeline> {
     const callerPolicy = opts?.commitPolicy ?? this.#commitPolicy
     const capture: CommitCapture = {}
@@ -2033,7 +2047,7 @@ export class GroupHandle {
       judged = incoming
       if (precomputedReject) return
       try {
-        await gate?.check(incoming)
+        await gate?.check(incomingFacts(this.#state, incoming))
       } catch (error) {
         gateRejection = { error }
       }
@@ -2058,8 +2072,11 @@ export class GroupHandle {
         if (error instanceof LeafBindingError) capture.bindingError = error
         return 'reject'
       }
-      if (callerPolicy != null) return callerPolicy(incoming)
-      return this.#anchor.controller == null ? defaultCommitPolicy({ incoming, context }) : 'accept'
+      const projected = toIncomingChange(incomingFacts(this.#state, incoming))
+      if (callerPolicy != null) return callerPolicy(projected, context)
+      return this.#anchor.controller == null
+        ? defaultCommitPolicy({ incoming: projected, context })
+        : 'accept'
     }
 
     const applyOnAccept = async (notify = true): Promise<() => void> => {
@@ -2108,7 +2125,7 @@ export class GroupHandle {
 
     return {
       candidateRegistry,
-      callback: wrapCommitPolicy(combined, capture),
+      callback: wrapCommitPolicy(combined, capture, this.#state),
       prejudge,
       capture,
       applyOnAccept,

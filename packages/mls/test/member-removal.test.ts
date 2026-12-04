@@ -25,6 +25,7 @@ import { verifyLeafCredential } from '../src/authentication.js'
 import { readCapability } from '../src/capability.js'
 import { foldControllerLog, memberTombstoneIndices } from '../src/controller-log.js'
 import type { ControllerBinding } from '../src/credential.js'
+import { incomingFacts } from '../src/engine/incoming.js'
 import { LeafBindingError, RevokeProofError } from '../src/errors.js'
 import { commitLedgerEntries } from '../src/group.js'
 import { buildCommitPolicyContext } from '../src/group-handle.js'
@@ -678,11 +679,13 @@ test.each(['direct', 'membership'] as const)(
       }),
     })
     const check = async () =>
-      await gate.check({
-        kind: 'commit',
-        senderLeafIndex: f.group.ownLeafIndex as LeafIndex,
-        proposals: [],
-      })
+      await gate.check(
+        incomingFacts(engineState(f.group), {
+          kind: 'commit',
+          senderLeafIndex: f.group.ownLeafIndex as LeafIndex,
+          proposals: [],
+        }),
+      )
     await expect(check()).rejects.toThrow(LeafBindingError)
     await expect(check()).rejects.toThrow(expect.objectContaining({ reason: 'member-removed' }))
   },

@@ -2,16 +2,14 @@ import { normalizeDID } from '@kokuin/token'
 import {
   type ClientState,
   defaultCredentialTypes,
-  defaultProposalTypes,
   isDefaultCredential,
-  isDefaultProposal,
   type LeafNode,
   nodeTypes,
-  type ProposalWithSender,
 } from 'ts-mls'
 
 import { readCapability } from './capability.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
+import type { ProposalFacts } from './engine/incoming.js'
 import { LeafBindingError } from './errors.js'
 
 /** More than one leaf of a lifecycle group names the DID an admission would replace. */
@@ -99,7 +97,7 @@ export type StaleLeafReplacementParams = {
   /** The leaf a Remove targets. */
   target: number
   /** Every proposal the commit carries. */
-  proposals: Array<ProposalWithSender>
+  proposals: Array<ProposalFacts>
   /** The committer's leaf. */
   committer: number
   /** The deny sets the replaced DID must be absent from. */
@@ -120,17 +118,10 @@ export function stalePairedAdd(params: StaleLeafReplacementParams): LeafNode | u
   if (did == null || leafIndicesOf(before, did).length !== 1) return undefined
   if (denied.some((set) => [...set].some((held) => normalizeDID(held) === did))) return undefined
   const removes = proposals.filter(
-    ({ proposal }) =>
-      isDefaultProposal(proposal) &&
-      proposal.proposalType === defaultProposalTypes.remove &&
-      proposal.remove.removed === target,
+    (proposal) => proposal.kind === 'remove' && proposal.removed === target,
   )
-  const adds = proposals.flatMap(({ proposal }) =>
-    isDefaultProposal(proposal) &&
-    proposal.proposalType === defaultProposalTypes.add &&
-    leafDID(proposal.add.keyPackage.leafNode) === did
-      ? [proposal.add.keyPackage.leafNode]
-      : [],
+  const adds = proposals.flatMap((proposal) =>
+    proposal.kind === 'add' && leafDID(proposal.leaf) === did ? [proposal.leaf] : [],
   )
   return removes.length === 1 && adds.length === 1 ? adds[0] : undefined
 }

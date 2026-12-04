@@ -28,6 +28,7 @@ import {
   parseMLSCredentialIdentity,
 } from './credential.js'
 import { fromEngineExtensionList, toEngineCapabilities } from './engine/extensions.js'
+import { incomingFacts } from './engine/incoming.js'
 import { decodePrivatePackage, decodePublicPackage } from './engine/key-package-codec.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { LeafBindingError } from './errors.js'
@@ -440,7 +441,9 @@ export async function joinGroupExternal(
     }),
     externalLeaf: own.leaf,
   })
-  await gate.check({ kind: 'commit', senderLeafIndex: undefined, proposals })
+  await gate.check(
+    incomingFacts(before.state, { kind: 'commit', senderLeafIndex: undefined, proposals }),
+  )
   await gate.postApply(newState)
   await validateWelcomeTree(group, {
     registry: group.registry,

@@ -1,10 +1,4 @@
 export type { EventsSource } from '@sozai/event'
-export type {
-  IncomingMessageCallback,
-  Proposal,
-  ProposalWithSender,
-} from 'ts-mls'
-export { defaultProposalTypes } from 'ts-mls'
 
 export type { BuildCurrentGroupAnchorExtensionParams } from './anchor.js'
 export {
@@ -415,8 +409,11 @@ export type { MergeReceiveSecretTreeParams } from './secret-tree.js'
 export { mergeReceiveSecretTree } from './secret-tree.js'
 export { bindingIssuedAt, DuplicateMemberLeafError } from './stale-leaf.js'
 export type {
+  CommitPolicy,
   GroupExtension,
   GroupOptions,
+  IncomingChange,
+  IncomingProposal,
   Invite,
   KeyPackageBundle,
   LeafCapabilities,

@@ -1,10 +1,10 @@
 import type { ControllerLog } from '@kokuin/controller'
 import type { CryptoProvider as KokuinCryptoProvider } from '@kokuin/crypto'
-import type { IncomingMessageCallback } from 'ts-mls'
 
 import type { ControllerBinding } from './credential.js'
 import type { KeyPackageBytes, PrivateKeyPackageBytes } from './engine/key-package-codec.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
+import type { CommitPolicyContext } from './policy.js'
 
 export type { YieldOptions } from '@kokuin/token'
 
@@ -39,7 +39,7 @@ export type GroupOptions = {
    * A caller policy cannot admit a change rejected by those gates. To extend the default
    * role rules, call defaultCommitPolicy from the callback.
    */
-  commitPolicy?: IncomingMessageCallback
+  commitPolicy?: CommitPolicy
   /**
    * Fetch control-ledger entry bodies the local ledger lacks. Invoked in the
    * commit pre-pass with the content ids an incoming commit's envelope names but
@@ -94,3 +94,15 @@ export type PendingProposal =
   | { kind: 'groupContextExtensions'; extensions: Array<GroupExtension>; sender: ProposalSender }
   | { kind: 'psk' | 'reinit' | 'externalInit'; sender: ProposalSender }
   | { kind: 'other'; proposalType: number; sender: ProposalSender }
+
+export type IncomingProposal =
+  | { kind: 'add'; identity: Uint8Array; sender: ProposalSender }
+  | { kind: 'update'; leafIndex: number; identity: Uint8Array; sender: ProposalSender }
+  | PendingProposal
+export type IncomingChange =
+  | { kind: 'commit'; committer: ProposalSender | null; proposals: Array<IncomingProposal> }
+  | { kind: 'proposal'; proposal: PendingProposal }
+export type CommitPolicy = (
+  change: IncomingChange,
+  context: CommitPolicyContext,
+) => 'accept' | 'reject'
