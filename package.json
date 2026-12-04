@@ -5,6 +5,7 @@
   "author": "Paul Le Cam",
   "type": "module",
   "scripts": {
+    "check:comments": "kigu-check-comments check",
     "build": "pnpm run build:types && pnpm run build:js",
     "build:js": "turbo run build:js",
     "build:types": "turbo run build:types",
@@ -17,7 +18,7 @@
     "test:types": "turbo run test:types"
   },
   "devDependencies": {
-    "@kigu/dev": "^0.3.5"
+    "@kigu/dev": "^0.3.6"
   },
   "packageManager": "pnpm@12.26.0"
 }
