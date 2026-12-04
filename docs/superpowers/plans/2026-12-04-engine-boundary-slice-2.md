@@ -215,10 +215,19 @@ engine-state seams in `packages/mls/test`, so Task 16 changes that one file.
 - Produces, in `test/fixtures/engine.ts` (test-only; ts-mls types are allowed in `packages/mls/test`):
   - `engineState(handle: GroupHandle): ClientState`, which reads `handle.state` for now
   - `engineContext(handle: GroupHandle): MlsContext`, which reads `handle.context` for now
-  - `restoreFromEngine(params: RestoreGroupParams): Promise<GroupHandle>`. It takes the full
-    construction params (credential, ledger tokens, options, state) and calls `restoreGroup` for now.
-  - `encodeEngine(state: ClientState): Uint8Array` and `decodeEngine(bytes: Uint8Array): ClientState | undefined`,
-    which call `engine/codec.ts`
+  - `type TestCheckpoint = { state: ClientState; reservation: HandshakeReservation | null }`. Until
+    Task 16 the fixture reads and writes the reservation on the state object. Callers never touch
+    `handshakeReservation` directly.
+  - `restoreFromState(params: RestoreGroupParams & { reservation?: HandshakeReservation | null }): Promise<GroupHandle>`,
+    for today's `restoreGroup(` callers. It calls `restoreGroup` for now.
+  - `constructFromEngine(params: GroupHandleParams & { reservation?: HandshakeReservation | null }): Promise<GroupHandle>`,
+    for today's `GroupHandle.create(` callers, which pass `context`, `ledger` and policy fields
+    (`out-of-order-retention.test.ts:155-160`, `recovery-forgery.test.ts:268-272`,
+    `fixtures/lifecycle-ledger.ts:131-137`). It calls `GroupHandle.create` for now, keeping the supplied
+    context.
+  - `encodeEngine(checkpoint: TestCheckpoint): Uint8Array` and
+    `decodeEngine(bytes: Uint8Array): TestCheckpoint | undefined`, which call `engine/codec.ts`
+  - `engineCheckpoint(handle: GroupHandle): TestCheckpoint`
 
 - [ ] **Step 1:** Rewrite each `handle.state` read as `engineState(handle)`, and each `handle.context`
   read as `engineContext(handle)`.
@@ -226,8 +235,12 @@ engine-state seams in `packages/mls/test`, so Task 16 changes that one file.
     `ownLeafIndex`, `senderGeneration()`, `pendingProposals()`.
   - Use a Node codemod or `perl -pi`, never `sed -i`. Check that `git diff --stat` lists the expected
     files.
-- [ ] **Step 2:** Rewrite the R sites (`restoreGroup(`, `GroupHandle.create(`) to `restoreFromEngine`.
-  Rewrite the D sites to `encodeEngine` and `decodeEngine`. Skip `codec.test.ts`, which Task 2 owns.
+- [ ] **Step 2:** Rewrite the R sites: `restoreGroup(` to `restoreFromState`, and `GroupHandle.create(`
+  to `constructFromEngine`. Rewrite the D sites to `encodeEngine` and `decodeEngine` with checkpoints,
+  for example `encodeEngine(engineCheckpoint(handle))` (`ledger-memo.test.ts:21`), and pass a decoded
+  checkpoint's `reservation` on to restore (`decrypt-staged.test.ts:66-68`). Rewrite any direct
+  `handshakeReservation` read or write to the checkpoint's `reservation`. Skip `codec.test.ts`, which
+  Task 2 owns.
 - [ ] **Step 3:** Rewrite the K sites:
   - `mergeReceiveSecretTree` (`kubun-helpers.test.ts`, `out-of-order-retention.test.ts`,
     `retention-state-size.test.ts`, `group-context.test.ts`): import it from `../src/secret-tree.js`.
@@ -257,14 +270,14 @@ engine-state seams in `packages/mls/test`, so Task 16 changes that one file.
   - The defaults match `GroupOptions` today. Set `authService` to what `group-context.ts` builds.
   - `engineProvider` is the fault-injection parameter for `packages/mls/test` only. `GroupOptions`
     never carries it.
-- Consumes: `restoreFromEngine` (Task 3). It takes the context through `RestoreGroupParams`, as today.
+- Consumes: `constructFromEngine` (Task 3), which keeps a supplied `context`.
 
 - [ ] **Step 1: Write the regression guard** `provisioner passes the ciphersuite through` in mls-hub.
   It replaces the probe-provider test. Decode the stored base64 key package to bytes, read `u16` at
   byte offset 2, and expect `0x0001` for the default suite and the configured suite's codepoint
   otherwise. Expected: passes today, and must still pass after Step 3.
 - [ ] **Step 2:** Move the fault-injection tests in `advance-sender-generation.test.ts` to
-  `createEngineContext({ ..., engineProvider })`. Restore the handle with `restoreFromEngine`, passing
+  `createEngineContext({ ..., engineProvider })`. Build the handle with `constructFromEngine`, passing
   the built context.
 - [ ] **Step 3:** Delete the `cryptoProvider` option and the noble exports.
 - [ ] **Step 4: Run the gate.** Expected: green. Then `grep -rn cryptoProvider packages/*/src` returns
@@ -280,8 +293,12 @@ engine-state seams in `packages/mls/test`, so Task 16 changes that one file.
   `group-welcome.ts`, `group-commit.ts` (`group.state.groupContext.extensions` at `:201`), `index.ts`
   (remove the re-exports `Capabilities`, `GroupContextExtension`, `defaultCapabilities`,
   `makeCustomExtension`)
-- Test: `anchor.test.ts`, `head.test.ts`, `groupcontext-extension.test.ts`, `policy.test.ts`, plus
-  every consumer the gate flags
+- Modify: `engine/proposals.ts:18`. Structured `required_capabilities` and `external_senders` extension
+  data projects to `GroupExtension` bytes through the engine's own extension encoder, not to `other`
+  (the item spec line 7 carries into Slice 2).
+- Test: `anchor.test.ts`, `head.test.ts`, `groupcontext-extension.test.ts`, `policy.test.ts`,
+  `pending-proposals.test.ts:153-171` (replace the `other` fallback expectation), plus every consumer
+  the gate flags
 
 **Interfaces:**
 - Produces (exported):
@@ -307,6 +324,10 @@ engine-state seams in `packages/mls/test`, so Task 16 changes that one file.
     byte-equal from `group.extensions()`.
   - `buildLedgerHeadExtension returns a GroupExtension`: `typeof ext.type === 'number'` and
     `ext.data instanceof Uint8Array`.
+  - `a required_capabilities proposal projects its encoded bytes` and
+    `an external_senders proposal projects its encoded bytes`: each pending proposal is a
+    group-context-extensions projection whose `data` is byte-equal to the engine's wire encoding of
+    that extension.
 - [ ] **Step 2: Implement.** Migrate the tests: Kubun-facing tests use `{ type, data }`, not ts-mls
   `makeCustomExtension`.
 - [ ] **Step 3: Run the gate.** Expected: green.
@@ -535,11 +556,17 @@ export function readKeyPackageInfo(keyPackage: KeyPackageBytes): KeyPackageInfo
 - Produces, in `engine/send.ts`, over the ts-mls types (Task 16 swaps them to the brands):
   - `encryptApplication(params: { state: ClientState; context: MlsContext; plaintext: Uint8Array; authenticatedData: Uint8Array }): Promise<{ state: ClientState; message: Uint8Array }>`
   - `advanceSenderGeneration(params: { state: ClientState; context: MlsContext; to: number }): Promise<ClientState>`
-  - `reserveHandshake(state: ClientState): { state: ClientState; reservation: HandshakeReservation }`
-  - `consumeHandshake(state: ClientState): ClientState`
+  - `reserveHandshake(params: { state: ClientState; context: MlsContext }): Promise<ReservationTransition>`.
+    It keeps today's work (`group-handle.ts:1645,1660-1679`): it reads the context retention settings, and it
+    awaits `createProposal` for an underived leaf or `advanceSendingRatchet`.
+  - `type ReservationTransition = { prior: ClientState; next: ClientState; reservation: HandshakeReservation; onPersisted(): void; onPersistFailed(): void }`.
+    `onPersistFailed` wipes the fresh secrets of `next`; `onPersisted` wipes the consumed secrets of
+    `prior`. This keeps the cleanup at `group-handle.ts:1686-1693`.
+  - `consumeHandshake(params: { state: ClientState; context: MlsContext }): Promise<ClientState>`
   - `checkCanSendApplicationMessages(state: ClientState): void`
   - `exportSecret(params: { state: ClientState; context: MlsContext; label: string; exporterContext: Uint8Array; length: number }): Promise<Uint8Array>`
-  - `zeroFreshSecrets(state: ClientState): void`
+  - `zeroFreshSecrets(prior: ClientState, next: ClientState): void`, the helper at `:256-275`, moved
+    with its prior-and-next distinction
 - `GroupHandle` keeps its persistence and rollback logic. The engine functions are pure state
   transitions. The persist-failure semantics stay in `GroupHandle`: a reservation is rolled back when
   its persist fails (`group-handle.ts:1681,1689`), and consumed evidence stays in memory when its
@@ -642,6 +669,8 @@ export function readKeyPackageInfo(keyPackage: KeyPackageBytes): KeyPackageInfo
   - `group-state.ts`: remove `DeserializedGroupState.state`.
   - Move `src/codec.ts` and `src/secret-tree.ts` into `engine/`, or delete them where nothing needs
     them.
+  - `group.ts`: it re-exports `restoreGroup` and `RestoreGroupParams` at `:13`. Remove them there,
+    and `GroupHandleParams` if it re-exports it.
   - `index.ts`: remove `ClientState`, `encodeClientState`, `decodeClientState`, `sanitizeRatchetTree`,
     `mergeReceiveSecretTree`, `MergeReceiveSecretTreeParams`, `restoreGroup`, `RestoreGroupParams`,
     `GroupHandleParams`.
@@ -651,8 +680,13 @@ export function readKeyPackageInfo(keyPackage: KeyPackageBytes): KeyPackageInfo
   - `engineState` and `engineContext` read through an owner seam in `engine/handle-internals.ts`
     (`handleInternals(handle): { checkpoint(): EngineCheckpoint; context(): EngineContext }`, a
     module-scoped `WeakMap` filled by the constructor). The fixture casts to the ts-mls types.
-  - `restoreFromEngine` calls `createGroupHandle`.
-  - `encodeEngine` and `decodeEngine` take and return the checkpoint.
+  - `restoreFromState` and `constructFromEngine` call `createGroupHandle`, passing `reservation`
+    through.
+  - `encodeEngine`, `decodeEngine` and `engineCheckpoint` keep their Task 3 signatures. Only their
+    bodies change: the reservation now lives in the checkpoint, not on the state object. So their
+    callers do not change.
+- Test: `codec.test.ts` calls `encodeEnvelope` and `decodeEnvelope` directly. Migrate it to the
+  checkpoint signatures in this task.
 - Test: fix the five pre-decoded `processMessage` calls (`external-rejoin.test.ts:260,389,682,683`,
   `lifecycle-pipeline.test.ts:496`) by encoding the frame first.
 
@@ -663,7 +697,8 @@ export function readKeyPackageInfo(keyPackage: KeyPackageBytes): KeyPackageInfo
   `EngineCheckpoint.reservation` explicitly:
   - restore (`decodeEnvelope`), serialize and clone (`encodeEnvelope`);
   - merge (`mergeReceiveState` reads both checkpoints and writes the merged reservation);
-  - reserve and consume (Task 12 functions take and return the reservation);
+  - reserve and consume (the Task 12 functions take and return the reservation, and keep the
+    `onPersisted` and `onPersistFailed` cleanup);
   - epoch transition (a commit drops a reservation from an earlier epoch, as today).
 
 - [ ] **Step 1: Write the failing tests:**
@@ -676,7 +711,7 @@ export function readKeyPackageInfo(keyPackage: KeyPackageBytes): KeyPackageInfo
     `a consume whose persist fails keeps the consumed evidence`. Extend the existing failure-injection
     cases if they already cover these.
 - [ ] **Step 2: Implement** the removals and the reservation move.
-- [ ] **Step 3:** Run the Task 2 clone, merge and codec tests unchanged. Expected: green.
+- [ ] **Step 3:** Run the Task 2 clone and merge tests unchanged. Expected: green.
 - [ ] **Step 4: Run the gate.** Expected: green.
 - [ ] **Step 5: Commit** with the message `feat(mls)!: engine state leaves the public API`.
 
