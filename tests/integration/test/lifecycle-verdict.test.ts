@@ -216,7 +216,7 @@ test('pending verdicts bind the epoch, position, digest and tag, and adoption is
   expect(await s.mls.readEpoch()).toBe(pending.epoch)
 })
 
-test('candidate registries retain revocations and stale refusals are advisory', async () => {
+test('candidate registries retain revocations and removed signers produce advisory verdicts', async () => {
   const s = await setup()
   const requestID = 'stale'
   const makeCandidate = async (mls: typeof s.mls, responder: typeof s.responder) => {
