@@ -16,6 +16,10 @@
   intents:
     - kokuin-0-7
     - params-object
+"@kumiai/broadcast@0.13.1":
+  dir: packages/broadcast
+  intents:
+    - sozai-split-republish
 "@kumiai/broadcast@0.5.0":
   dir: packages/broadcast
   intents:
@@ -67,6 +71,10 @@
   intents:
     - hub-client-bounded-http
     - hub-client-reconnecting-port
+"@kumiai/hub-client@0.13.3":
+  dir: packages/hub-client
+  intents:
+    - sozai-package-split
 "@kumiai/hub-client@0.5.0":
   dir: packages/hub-client
   intents:
@@ -198,6 +206,10 @@
   dir: packages/hub-protocol
   intents:
     - hub-client-bounded-http
+"@kumiai/hub-protocol@0.13.4":
+  dir: packages/hub-protocol
+  intents:
+    - sozai-split-republish
 "@kumiai/hub-protocol@0.5.0":
   dir: packages/hub-protocol
   intents:
@@ -282,6 +294,10 @@
   intents:
     - hub-client-bounded-http
     - hub-server-reaping-fixture
+"@kumiai/hub-server@0.13.6":
+  dir: packages/hub-server
+  intents:
+    - sozai-package-split
 "@kumiai/hub-server@0.5.0":
   dir: packages/hub-server
   intents:
@@ -388,6 +404,10 @@
   intents:
     - shared-host-receive
     - shared-receive-detached-traffic
+"@kumiai/hub-tunnel@0.13.4":
+  dir: packages/hub-tunnel
+  intents:
+    - sozai-package-split
 "@kumiai/hub-tunnel@0.5.0":
   dir: packages/hub-tunnel
   intents:
@@ -421,6 +441,10 @@
   dir: packages/hub-wake
   intents:
     - management-tier-0-12
+"@kumiai/hub-wake@0.13.1":
+  dir: packages/hub-wake
+  intents:
+    - sozai-split-republish
 "@kumiai/hub-wake@0.6.0":
   dir: packages/hub-wake
   intents:
@@ -462,6 +486,10 @@
   dir: packages/mls-hub
   intents:
     - mls-required-now-clock
+"@kumiai/mls-hub@0.13.3":
+  dir: packages/mls-hub
+  intents:
+    - sozai-package-split
 "@kumiai/mls-hub@0.5.0":
   dir: packages/mls-hub
   intents:
@@ -529,6 +557,10 @@
   intents:
     - group-state-store-port
     - mls-rpc-mls-encryptor
+"@kumiai/mls-rpc@0.13.5":
+  dir: packages/mls-rpc
+  intents:
+    - sozai-package-split
 "@kumiai/mls-rpc@0.5.0":
   dir: packages/mls-rpc
   intents:
@@ -631,6 +663,10 @@
     - mls-group-state-codec
     - mls-recovery-attester-signer
     - mls-rpc-mls-encryptor
+"@kumiai/mls@0.13.7":
+  dir: packages/mls
+  intents:
+    - sozai-package-split
 "@kumiai/mls@0.5.0":
   dir: packages/mls
   intents:
@@ -770,6 +806,10 @@
   intents:
     - rpc-receive-close-harness
     - rpc-retry-thrown-recovery
+"@kumiai/rpc@0.13.4":
+  dir: packages/rpc
+  intents:
+    - sozai-package-split
 "@kumiai/rpc@0.5.0":
   dir: packages/rpc
   intents:

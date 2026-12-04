@@ -1,5 +1,6 @@
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { equalBytes } from '@sozai/bytes'
 import { fromUTF, toUTF } from '@sozai/codec'
 
 import {
@@ -37,13 +38,6 @@ export type FakeCrypto = GroupCrypto & {
 
 /** The base secret every fake member shares, so members at the same epoch export the same bytes. */
 export const FAKE_BASE_SECRET = new Uint8Array(32).fill(0xab)
-
-/** Constant-length comparison; no `Buffer`/timing-safe import exists at this layer. */
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
-}
 
 /** Bytes of the per-sender generation counter, inside the sealed region. */
 const GENERATION_BYTES = 4
@@ -331,7 +325,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     // not consume the legitimate reader's ratchet key as a side effect of being rejected.
     const body = framed.subarray(0, framed.length - TAG_BYTES)
     const tag = framed.subarray(framed.length - TAG_BYTES)
-    if (!bytesEqual(tag, frameTag(sealedAt, body, key, secret))) {
+    if (!equalBytes(tag, frameTag(sealedAt, body, key, secret))) {
       throw new Error('cannot open: frame authentication tag does not match')
     }
     const senderDID = toUTF(framed.subarray(headerEnd, headerEnd + didLen))
@@ -340,7 +334,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     // Pre-spent: a wrong-topic frame is rejected before the generation is consumed, mirroring the
     // real handle's pre-open compare — an attacker replaying a frame under the wrong AAD must not
     // be able to burn the legitimate reader's ratchet key as a side effect.
-    if (opts?.expectedAAD != null && !bytesEqual(aad, opts.expectedAAD)) {
+    if (opts?.expectedAAD != null && !equalBytes(aad, opts.expectedAAD)) {
       throw new Error('cannot open: frame authenticated data does not match expected AAD')
     }
     // The ratchet key, spent. A real handle deletes the message key as it opens, so the second
@@ -438,10 +432,8 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     const key = entryKey(epoch)
     const ciphertext = sealed.subarray(ENTRY_TAG_BYTES)
     const expected = entryTag(ciphertext, key)
-    for (let i = 0; i < ENTRY_TAG_BYTES; i++) {
-      if (sealed[i] !== expected[i]) {
-        throw new Error(`cannot open entry blob: wrong epoch or tampered (at epoch ${epoch})`)
-      }
+    if (!equalBytes(sealed.subarray(0, ENTRY_TAG_BYTES), expected)) {
+      throw new Error(`cannot open entry blob: wrong epoch or tampered (at epoch ${epoch})`)
     }
     return entryStream(ciphertext, key)
   }

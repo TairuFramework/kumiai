@@ -6,6 +6,7 @@ import {
   normalizeDID,
 } from '@kokuin/token'
 import { createMutex, type Mutex, maybeYield } from '@sozai/async'
+import { equalBytes } from '@sozai/bytes'
 import { toB64 } from '@sozai/codec'
 import { EventEmitter, type EventsSource } from '@sozai/event'
 import {
@@ -286,13 +287,6 @@ function checkCanSendApplicationMessages(state: ClientState): void {
   if (state.groupActiveState.kind === 'removedFromGroup') {
     throw new UsageError('Cannot send messages after being removed from group')
   }
-}
-
-/** AAD is not secret, so a length/byte compare is enough — no constant-time need. */
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
 }
 
 export type CommitRejectedErrorParams = {
@@ -1760,7 +1754,7 @@ export class GroupHandle {
       if (pm == null) throw new Error('decrypt: not a PrivateMessage application frame')
       // Pre-open: reject a wrong-topic frame from its CLEARTEXT authenticatedData before
       // mlsProcessMessage consumes a ratchet generation. Same lane as the sender-leaf read below.
-      if (opts?.expectedAAD != null && !bytesEqual(pm.authenticatedData, opts.expectedAAD)) {
+      if (opts?.expectedAAD != null && !equalBytes(pm.authenticatedData, opts.expectedAAD)) {
         throw new Error('decrypt: frame authenticated data does not match expected AAD')
       }
       // Read the sender BEFORE opening: the sender-data secret is epoch-level and this
@@ -1811,7 +1805,7 @@ export class GroupHandle {
     return mutexFor(this).run(async () => {
       const pm = readPrivateFrame(decoded, contentTypes.application)
       if (pm == null) throw new Error('decryptStaged: not a PrivateMessage application frame')
-      if (opts.expectedAAD != null && !bytesEqual(pm.authenticatedData, opts.expectedAAD)) {
+      if (opts.expectedAAD != null && !equalBytes(pm.authenticatedData, opts.expectedAAD)) {
         throw new Error('decryptStaged: frame authenticated data does not match expected AAD')
       }
       const historical = this.#state.historicalReceiverData.get(pm.epoch)

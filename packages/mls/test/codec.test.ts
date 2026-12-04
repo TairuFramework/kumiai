@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { randomIdentity } from '@kokuin/token'
+import { equalBytes } from '@sozai/bytes'
 import {
   clientStateDecoder,
   clientStateEncoder,
@@ -325,9 +326,9 @@ describe('encodeClientState / decodeClientState', () => {
     }
     const encoded = frame(state)
     // Nine-byte vector: one-byte ref "z", remove proposal, then absent sender tag.
-    const vector = [9, 1, 0x7a, 0, 3, 0, 0, 0, 0, 0]
+    const vector = new Uint8Array([9, 1, 0x7a, 0, 3, 0, 0, 0, 0, 0])
     const start = encoded.findIndex((_, index) => {
-      return vector.every((byte, inner) => encoded[index + inner] === byte)
+      return equalBytes(encoded.subarray(index, index + vector.length), vector)
     })
     expect(start).toBeGreaterThan(6)
     const truncated = new Uint8Array([

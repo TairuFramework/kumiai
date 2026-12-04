@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { decodeMultibase, encodeMultibase, normalizeDID, stringifyToken } from '@kokuin/token'
 import { exportGroupInfo, SEALED_GROUP_INFO_VERSION } from '@kumiai/mls'
+import { concatBytes } from '@sozai/bytes'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
@@ -14,16 +15,6 @@ function frameField(value: string): Uint8Array {
   const out = new Uint8Array(4 + bytes.length)
   new DataView(out.buffer).setUint32(0, bytes.length, false)
   out.set(bytes, 4)
-  return out
-}
-
-function concat(parts: Array<Uint8Array>): Uint8Array {
-  const out = new Uint8Array(parts.reduce((total, part) => total + part.length, 0))
-  let offset = 0
-  for (const part of parts) {
-    out.set(part, offset)
-    offset += part.length
-  }
   return out
 }
 
@@ -56,8 +47,8 @@ async function sealAttestedReply(opts: {
   )
   const attestationLength = new Uint8Array(4)
   new DataView(attestationLength.buffer).setUint32(0, attestation.length, false)
-  const plaintext = concat([attestationLength, attestation, opts.groupInfo])
-  const aad = concat([
+  const plaintext = concatBytes([attestationLength, attestation, opts.groupInfo])
+  const aad = concatBytes([
     utf8.encode('kumiai/mls/recovery-aad/v1'),
     frameField(payload.groupID),
     frameField(normalizeDID(opts.requesterDID)),
@@ -70,7 +61,7 @@ async function sealAttestedReply(opts: {
     utf8.encode('kumiai/mls/recovery/v1'),
     aad,
   )
-  return concat([new Uint8Array([SEALED_GROUP_INFO_VERSION]), enc, ct])
+  return concatBytes([new Uint8Array([SEALED_GROUP_INFO_VERSION]), enc, ct])
 }
 
 test('applyRecovery refuses a reply whose attester did not sign the GroupInfo', async () => {

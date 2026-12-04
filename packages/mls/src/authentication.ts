@@ -22,6 +22,7 @@ import {
   type ResolvedMember,
   verifyToken,
 } from '@kokuin/token'
+import { constantTimeEqual } from '@sozai/bytes'
 import { fromB64U, fromUTF } from '@sozai/codec'
 import type { AuthenticationService, Credential, CredentialBatchItem } from 'ts-mls'
 import { defaultCredentialTypes } from 'ts-mls'
@@ -53,16 +54,6 @@ export const MLS_DEVICES_ACT = 'manage'
 export const MLS_DEVICES_RES = 'kumiai/devices'
 
 const EMPTY_DENY: ReadonlySet<string> = new Set()
-
-function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false
-  let diff = 0
-  for (let i = 0; i < a.length; i++) {
-    // biome-ignore lint/style/noNonNullAssertion: index is within bounds
-    diff |= a[i]! ^ b[i]!
-  }
-  return diff === 0
-}
 
 /**
  * Whether `signaturePublicKey` is the key the parsed identity's DID authenticates with — the

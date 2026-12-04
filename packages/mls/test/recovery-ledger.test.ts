@@ -1,5 +1,5 @@
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
-import { concatBytes } from '@noble/hashes/utils.js'
+import { concatBytes } from '@sozai/bytes'
 import type { ClientState } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -130,13 +130,7 @@ function ledgerAAD(groupID: string, requesterDID: string, requestID: string): Ui
     framed.set(bytes, 4)
     parts.push(framed)
   }
-  const out = new Uint8Array(parts.reduce((total, part) => total + part.length, 0))
-  let offset = 0
-  for (const part of parts) {
-    out.set(part, offset)
-    offset += part.length
-  }
-  return out
+  return concatBytes(parts)
 }
 
 /** Frame a ledger token list exactly as recovery.ts does — `[count(4)][ (len(4)|token)... ]`,
@@ -689,10 +683,10 @@ test('a lifecycle reply authenticates the complete ordered ledger', async () => 
     const { hpke } = group.context.cipherSuite
     const aad = ledgerAAD(group.groupID, identity.id, 'authenticated-ledger')
     const domain = new TextEncoder().encode('kumiai/mls/recovery-ledger-aad/v1')
-    const infoAAD = concatBytes(
+    const infoAAD = concatBytes([
       new TextEncoder().encode('kumiai/mls/recovery-aad/v1'),
       aad.slice(domain.length),
-    )
+    ])
     const info = new TextEncoder().encode('kumiai/mls/recovery/v1')
     const plaintext = await hpke.open(
       await hpke.importPrivateKey(ephemeralPrivateKey),
@@ -714,7 +708,7 @@ test('a lifecycle reply authenticates the complete ordered ledger', async () => 
       info,
       infoAAD,
     )
-    const reply = concatBytes(new Uint8Array([1]), forged.enc, forged.ct)
+    const reply = concatBytes([new Uint8Array([1]), forged.enc, forged.ct])
     await expect(
       openRecoveryGroupInfo({
         group,
@@ -751,10 +745,10 @@ test('a lifecycle reply with a valid ledger is refused when the attester did not
     const { hpke } = group.context.cipherSuite
     const utf8 = new TextEncoder()
     const aad = ledgerAAD(group.groupID, identity.id, requestID)
-    const infoAAD = concatBytes(
+    const infoAAD = concatBytes([
       utf8.encode('kumiai/mls/recovery-aad/v1'),
       aad.slice(utf8.encode('kumiai/mls/recovery-ledger-aad/v1').length),
-    )
+    ])
     const info = utf8.encode('kumiai/mls/recovery/v1')
     const plaintext = await hpke.open(
       await hpke.importPrivateKey(ephemeralPrivateKey),
@@ -802,7 +796,7 @@ test('a lifecycle reply with a valid ledger is refused when the attester did not
       info,
       infoAAD,
     )
-    const reply = concatBytes(new Uint8Array([1]), forged.enc, forged.ct)
+    const reply = concatBytes([new Uint8Array([1]), forged.enc, forged.ct])
     await expect(
       openRecoveryGroupInfo({ group, sealed: reply, requestID, ephemeralPrivateKey }),
     ).rejects.toMatchObject({

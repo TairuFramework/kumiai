@@ -1,4 +1,5 @@
 import type { CryptoProvider } from '@kokuin/crypto'
+import { equalBytes } from '@sozai/bytes'
 
 import { type ClientState, decodeClientState, encodeClientState } from './codec.js'
 import type { MemberCredential } from './credential.js'
@@ -86,13 +87,13 @@ export function mergeReceiveState(
 ): SerializedGroupState {
   const state = decodeState(durable.mlsState)
   const source = decodeState(volatile)
-  if (!bytesEqual(state.groupContext.groupId, source.groupContext.groupId)) {
+  if (!equalBytes(state.groupContext.groupId, source.groupContext.groupId)) {
     throw new GroupStateMismatchError('groupID')
   }
   if (state.groupContext.epoch !== source.groupContext.epoch) {
     throw new GroupStateMismatchError('epoch')
   }
-  if (!bytesEqual(state.groupContext.treeHash, source.groupContext.treeHash)) {
+  if (!equalBytes(state.groupContext.treeHash, source.groupContext.treeHash)) {
     throw new GroupStateMismatchError('treeHash')
   }
   if (state.privatePath.leafIndex !== source.privatePath.leafIndex) {
@@ -152,10 +153,4 @@ function parseLedgerEntries(value: unknown): Array<string> {
   if (!Array.isArray(value) || value.some((token) => typeof token !== 'string'))
     throw new Error('Could not decode persisted control-ledger tokens')
   return value as Array<string>
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
 }

@@ -18,22 +18,13 @@ import { expand as hkdfExpand, extract as hkdfExtract } from '@noble/hashes/hkdf
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256, sha384, sha512 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@noble/hashes/utils.js'
+import { constantTimeEqual } from '@sozai/bytes'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 import type { CiphersuiteImpl, CryptoProvider, Hash, Hpke, Kdf, Rng, Signature } from 'ts-mls'
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false
-  let diff = 0
-  for (let i = 0; i < a.length; i++) {
-    // biome-ignore lint/style/noNonNullAssertion: index is within bounds
-    diff |= a[i]! ^ b[i]!
-  }
-  return diff === 0
-}
 
 function i2osp(value: number, w: number): Uint8Array {
   const result = new Uint8Array(w)

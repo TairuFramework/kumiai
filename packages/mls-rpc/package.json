@@ -1,6 +1,6 @@
 {
   "name": "@kumiai/mls-rpc",
-  "version": "0.13.4",
+  "version": "0.13.5",
   "description": "The @kumiai/rpc consumer ports (GroupCrypto, GroupMLS) implemented over @kumiai/mls",
   "keywords": [
     "mls",
@@ -49,6 +49,7 @@
     "@kumiai/hub-conformance": "workspace:^",
     "@kumiai/hub-protocol": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
+    "@sozai/bytes": "catalog:",
     "ts-mls": "catalog:",
     "vitest": "catalog:"
   },

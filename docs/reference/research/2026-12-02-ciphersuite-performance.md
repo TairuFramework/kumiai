@@ -1,6 +1,6 @@
 # ts-mls 2.0.0 ciphersuite performance probe (for PQ adoption in kumiai)
 
-> Research snapshot, 2026-12-02. `/private/tmp/...` paths name throwaway working copies (library clones, benchmark install) that no longer exist. The benchmark scripts and result tables are kept in `ciphersuite-bench/`.
+> Research snapshot, 2026-12-02. `/private/tmp/...` paths name throwaway working copies (library clones, benchmark install) that no longer exist. The benchmark scripts were throwaway and are not kept. Full result tables are in `2026-12-02-ciphersuite-performance-tables.md`.
 
 
 Date 2026-12-02. Node v26.14.0, Apple M2 Max (12 cores), macOS. Shared machine: load average 8–14 during runs.
@@ -122,7 +122,7 @@ Method:
 - **Repeated runs:** these reuse immutable states. I checked that a second run from the same state gives the same epoch.
 
 Full tables for all 25 suites at N=2 and N=10, and the priority set at N=50 and N=100:
-`ciphersuite-bench/results/tables-A.md` and `ciphersuite-bench/results/tables-BC.md`.
+`2026-12-02-ciphersuite-performance-tables.md`.
 
 ### N=10 (all suites measured; key ones shown). Times in ms; bracketed values are the ratio to suite 1.
 
@@ -159,8 +159,8 @@ At N=100, a pair of ratios is (vs opening suite 1 / vs closing suite 1). The clo
 16 ms join, 1.1 ms process Add, 11.1 ms path create, and 2.3 ms path process.
 
 N=50 ran first for the 12-suite priority set (run B). The remaining 13 suites (2, 4, 5, 6, 7, 0xf008, 0xf00a, 0xf00c,
-0xf00e, 0xf010, 0xf012, 0xf016, 0xf018) were added in run D: `/private/tmp/claude-501/cs-perf/results/runD.json`, with
-tables in `ciphersuite-bench/results/tables-D.md`. N=100 covers only 1, 0xf00b, 0xf013 and 0xf015.
+0xf00e, 0xf010, 0xf012, 0xf016, 0xf018) were added in run D, with
+tables in `2026-12-02-ciphersuite-performance-tables.md`. N=100 covers only 1, 0xf00b, 0xf013 and 0xf015.
 
 **Run D caveat:** its opening suite 1 was noisy (join 18.9 ms against 8.4 ms closing), so run D ratios are understated
 by up to 2x. Compare absolute times instead. The ChaCha twins match their AES counterparts from run B within noise:
@@ -348,17 +348,9 @@ Before committing to anything, measure on a device: Hermes release build, iOS, w
    If PQ authentication becomes necessary, ML-DSA-44 (0xf015/0xf016) is the only variant with workable sizes. It
    would need hub limit changes and a device-level measurement.
 
-## Appendix: scripts and raw data (all in /private/tmp/claude-501/cs-perf/)
+## Appendix: method notes
 
-- `ciphersuite-bench/bench.mjs`: group benchmarks (sections 1–4). Args: `--suites --ns --steady --out --provider --smoke`.
-- `ciphersuite-bench/micro.mjs`: primitive microbenchmarks. Run it a second time under `node --jitless`.
-- `ciphersuite-bench/summarize.mjs`: turns the JSON into markdown tables.
-- Raw JSON:
-  - `/private/tmp/claude-501/cs-perf/results/runA.json`: all 25 suites at N=2 and N=10.
-  - `/private/tmp/claude-501/cs-perf/results/runB.json`: N=50.
-  - `/private/tmp/claude-501/cs-perf/results/runC.json`: N=100.
-  - `/private/tmp/claude-501/cs-perf/results/micro.json` and `/private/tmp/claude-501/cs-perf/results/micro-jitless.json`: microbenchmarks.
-  - Smoke run: `/private/tmp/claude-501/cs-perf/results/smoke.json`.
-- Full tables: `ciphersuite-bench/results/tables-A.md`, `ciphersuite-bench/results/tables-BC.md`.
-- Raw JSON for run D (N=50, remaining 13 suites): `/private/tmp/claude-501/cs-perf/results/runD.json`.
+- Group benchmarks covered sections 1–4, with suites, group sizes and provider as parameters.
+- Primitive microbenchmarks ran twice, once normally and once under `node --jitless`.
+- Full tables: `2026-12-02-ciphersuite-performance-tables.md`.
 - Total benchmark wall time: about 12 minutes.
