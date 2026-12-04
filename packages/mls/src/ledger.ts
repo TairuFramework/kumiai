@@ -22,29 +22,15 @@ export function ledgerEntryDigestCacheSize(): number {
   return LEDGER_ENTRY_DIGEST_CACHE.size
 }
 
-/**
- * A control-ledger claim. The payload of a signed ledger token: `type` selects
- * the reducer, `groupID` binds the claim to a single group, `subject` is the
- * entity the claim is about, and `value` carries the claim data. The
- * authenticated author is never part of this shape — it comes from the verified
- * token's `iss`.
- */
 export type LedgerEntry<TValue = unknown> = {
   type: string
   groupID: string
   subject: string
   value: TValue
-  /**
-   * Consumer-supplied total-order key, signed with the rest of the claim.
-   * `@kumiai/mls` never reads it — kumiai orders by the epoch chain. Kubun sets
-   * it to its HLC. Optional.
-   */
   ord?: string
 }
 
-/** A ledger entry whose token signature has been cryptographically verified. */
 export type VerifiedLedgerEntry<TValue = unknown> = {
-  /** Authenticated author DID (the verified token issuer), normalized. */
   issuer: string
   entry: LedgerEntry<TValue>
 }
@@ -54,12 +40,6 @@ export type SignLedgerEntryParams = YieldOptions & {
   entry: LedgerEntry
 }
 
-/**
- * Sign a ledger entry. The signer fills `iss` with its DID, so the signature
- * covers every claim field — including `groupID` and `ord` — and binds the
- * author. `ord` is signed only when present, so a claim without it never signs
- * an `ord: undefined` key. Returns the stringified token.
- */
 export async function signLedgerEntry({
   identity,
   entry,
@@ -83,8 +63,6 @@ class ProviderFailure extends Error {}
 
 const OBSERVED_PROVIDERS = new WeakMap<CryptoProvider, CryptoProvider>()
 
-// `verifyToken` throws for a bad token and a failed provider alike, so mark the second. Stable per
-// provider: Kokuin keys its verifier memo and call coalescing on this object.
 function observedProvider(crypto: CryptoProvider): CryptoProvider {
   let observed = OBSERVED_PROVIDERS.get(crypto)
   if (observed == null) {
@@ -115,17 +93,6 @@ export type VerifyLedgerEntryParams = {
 } & CryptoOptions &
   YieldOptions
 
-/**
- * Verify a signed ledger token and extract its claim. Returns `null` when the
- * token is unparseable, unsigned (`alg: 'none'` — `verifyToken`
- * returns those without checking a signature, so an attacker could forge an
- * arbitrary `iss`; `isVerifiedToken` rejects them), or structurally malformed.
- * A missing or non-string `groupID` is malformed, as is a missing or non-string
- * `type` or `subject`, or an `ord` present but not a string. The claim fields
- * come from the verified payload only; the issuer is the normalized verified
- * `iss`. A provider failure rejects with the provider's error: it says nothing
- * about the token, and a caller reading it as invalid would drop an authentic entry.
- */
 export async function verifyLedgerEntry<TValue = unknown>({
   token,
   ...options
@@ -159,10 +126,6 @@ export async function verifyLedgerEntry<TValue = unknown>({
   }
 }
 
-/**
- * Content-addressed digest of a signed ledger token, used as the append-only
- * store's dedup key. Multibase-encoded SHA-256 multihash over the token bytes.
- */
 export function ledgerEntryDigest(signedToken: string): string {
   const cached = LEDGER_ENTRY_DIGEST_CACHE.get(signedToken)
   if (cached != null) {

@@ -2,9 +2,6 @@ import { describe, expect, test } from 'vitest'
 
 import { hubProtocol } from '../src/protocol.js'
 
-// Every topicID is `toB64U(32 bytes)` from the group's epoch secret (see @kumiai/broadcast's
-// deriveTopicID): exactly 43 unpadded base64url characters. The pattern pins that shape so no
-// schema-legal value can overflow the fixed-size wake-hint seal record.
 const TOPIC_ID_PATTERN = '^[A-Za-z0-9_-]{43}$'
 
 describe('hubProtocol', () => {
@@ -29,8 +26,6 @@ describe('hubProtocol', () => {
     const fetchTopic = hubProtocol['hub/v1/topic/fetch']
     expect(fetchTopic.type).toBe('request')
     expect(fetchTopic.param.required).toEqual(['topicID'])
-    // A subscriberDID on the wire would let any member read any topic's log by naming someone
-    // else. The server takes it from the verified issuer of the signed message instead.
     expect(fetchTopic.param.properties).not.toHaveProperty('subscriberDID')
     expect(fetchTopic.param.additionalProperties).toBe(false)
     expect(fetchTopic.result.required).toEqual(['messages', 'head', 'oldest', 'gap'])
@@ -39,7 +34,6 @@ describe('hubProtocol', () => {
   test('hub/v1/publish carries the retention class, the CAS head and the idempotency key', () => {
     const publish = hubProtocol['hub/v1/publish']
     expect(publish.param.properties.retain.enum).toEqual(['log', 'mailbox'])
-    // The empty-topic sentinel has to survive the wire as null, distinct from an absent field.
     expect(publish.param.properties.expectedHead.type).toEqual(['string', 'null'])
     expect(publish.param.properties).toHaveProperty('publishID')
     expect(publish.param.required).toEqual(['topicID', 'payload'])
@@ -79,7 +73,6 @@ describe('hubProtocol', () => {
 })
 
 describe('topicID pattern', () => {
-  // base64url of 32 zero bytes: 43 'A' characters. A real, legal topicID.
   const legal = 'A'.repeat(43)
 
   const sites: Array<[string, { pattern?: string }]> = [
@@ -99,13 +92,10 @@ describe('topicID pattern', () => {
   })
 
   test('the pattern accepts a real 43-char base64url topicID and rejects overflow shapes', () => {
-    // Drive the regex from the schema itself, not the literal above, so this fails if the shipped
-    // pattern ever drifts from what a topicID can actually be.
     const shipped = hubProtocol['hub/v1/publish'].param.properties.topicID.pattern
     expect(shipped).toBeDefined()
     const re = new RegExp(shipped as string)
     expect(re.test(legal)).toBe(true)
-    // Human-readable and escape-heavy values that are minLength/maxLength-legal but not minted.
     expect(re.test('topic-a')).toBe(false)
     expect(re.test('topic:conformance')).toBe(false)
     expect(re.test('x'.repeat(256))).toBe(false)

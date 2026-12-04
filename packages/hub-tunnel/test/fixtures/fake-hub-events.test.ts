@@ -13,7 +13,7 @@ describe('FakeHub events', () => {
     hub.simulateConnected()
     hub.simulateDisconnected()
     off()
-    hub.simulateConnected() // after off(): not observed
+    hub.simulateConnected()
     expect(seen).toEqual(['reconnecting', 'connected', 'disconnected'])
   })
 })

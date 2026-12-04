@@ -33,10 +33,8 @@ import {
 } from './roster.js'
 import type { YieldOptions } from './types.js'
 
-/** The reserved control type carrying a device-registry mutation. One branch, one namespace slot. */
 export const DEVICE_ENTRY_TYPE = 'kumiai.device'
 
-/** The device lifecycle operations plus the advisory controller-log beacon. */
 export type DeviceOp =
   | 'register'
   | 'add'
@@ -48,11 +46,6 @@ export type DeviceOp =
   | 'log'
   | 'seed'
 
-/**
- * A `kumiai.device` entry's `value`. `controller` names the profile a register/add binds to;
- * `label` renames; `capability` carries the management-capability proof a manage op is verified
- * against IN THE ACCEPTANCE PIPELINE — the pure fold never reads it (recorded-once trust).
- */
 export type DeviceValue = {
   op: DeviceOp
   controller?: string
@@ -65,9 +58,7 @@ export type DeviceValue = {
   revoked?: Array<RevokedEffect>
   time?: number
   attest?: true
-  /** Beacon only: the length of the controller's FULL log at announcement time. */
   logLength?: number
-  /** Beacon only: the head digest of the controller's FULL log at announcement time. */
   headDigest?: string
 }
 
@@ -80,7 +71,6 @@ export type Revocation = {
   cascadedFrom?: string
 }
 
-/** A folded device binding or revocation. Reset-only removal permits fresh admission. */
 export type DeviceRecord = {
   controller: string
   status: 'active' | 'revoked'
@@ -110,15 +100,8 @@ export function controllerProjection(): ControllerProjection {
   }
 }
 
-/** An advisory pointer to a controller's FULL log head. Never a validation input. */
 export type ControllerBeacon = { logLength: number; headDigest: string }
 
-/**
- * The group-folded device registry: `device DID -> record`, keyed by normalized DID. A pure
- * function of the accepted `kumiai.device` entries, folded beside {@link RosterState}. Two views
- * derive from `devices` and are never stored: {@link controllerOf} and {@link denySetOf}.
- * `controllers` records authenticated logs and floors, with an independent advisory beacon.
- */
 export type DeviceRegistry = {
   devices: ReadonlyMap<string, DeviceRecord>
   controllers: ReadonlyMap<string, ControllerProjection>
@@ -128,7 +111,6 @@ export function registrySeed(): DeviceRegistry {
   return { devices: new Map(), controllers: new Map() }
 }
 
-/** Structural guard: a value carrying a known `op` (and, for register/add, a string controller). */
 export function isDeviceValue(value: unknown): value is DeviceValue {
   if (value == null || typeof value !== 'object') return false
   const v = value as Record<string, unknown>
@@ -262,11 +244,6 @@ export function isLifecycleDeviceValue(value: DeviceValue): boolean {
   )
 }
 
-/**
- * The registry fold step. Pure, order-dependent, authorization-free — a device entry's authority
- * is the acceptance pipeline's job (a self-register leaf attestation, or a management capability),
- * never the fold's. Lifecycle effects replay recorded DIDs without consulting a later tree.
- */
 export async function registryApply(
   verified: VerifiedLedgerEntry<DeviceValue>,
   state: DeviceRegistry,
@@ -294,7 +271,6 @@ export async function registryApply(
           previous.recordedLog == null
             ? undefined
             : await foldControllerLog(controller, previous.recordedLog, options)
-        // Only an effective incarnation attests; the head also holds removed and denied ones.
         const member = folded?.ok
           ? [...folded.head.members.values()].find(
               (member) =>
@@ -392,11 +368,9 @@ export async function registryApply(
   switch (value.op) {
     case 'register':
     case 'add': {
-      // Acceptance checks fresh evidence before reactivating a reset-only binding.
       if (existing?.status === 'revoked' && !isResetOnly(existing)) {
         return { devices, controllers }
       }
-      // `controller` is structurally guaranteed present for register/add by isDeviceValue.
       const controller = normalizeDID(value.controller as string)
       devices.set(subject, {
         controller,
@@ -429,8 +403,6 @@ export async function registryApply(
       return { devices, controllers }
     }
     case 'beacon': {
-      // Advisory, self-scoped: `subject` is the CONTROLLER DID. Last-write-wins; never touches
-      // `devices` or the deny set, never gates validation. Guarded present by isDeviceValue.
       const previous = controllers.get(subject) ?? controllerProjection()
       controllers.set(subject, {
         ...previous,
@@ -441,12 +413,10 @@ export async function registryApply(
   }
 }
 
-/** Only reset removal without a cascade permits a later admission. */
 export function isResetOnly(record: DeviceRecord): boolean {
   return record.status === 'revoked' && record.reason === 'reset' && record.cascadedFrom == null
 }
 
-/** Structural admission exception. Callers still authenticate the capability and holder grant. */
 export async function mayReadmitResetDevice(
   registry: DeviceRegistry,
   parsed: MLSCredentialIdentity,
@@ -473,7 +443,6 @@ export type ControllerOfParams = {
   deviceDID: string
 }
 
-/** The profile a device is bound to in the folded registry, or undefined — the authority input. */
 export function controllerOf({ registry, deviceDID }: ControllerOfParams): string | undefined {
   return registry.devices.get(normalizeDID(deviceDID))?.controller
 }
@@ -483,7 +452,6 @@ export type BeaconOfParams = {
   controllerDID: string
 }
 
-/** The advisory beacon a controller last announced, or undefined. Never a validation input. */
 export function beaconOf({
   registry,
   controllerDID,
@@ -646,10 +614,6 @@ async function seedEffects(
   return { ...projection, removedMembers }
 }
 
-/**
- * The deny set Slice 1's seam consumes: the device DIDs at `status: 'revoked'` NOW. Matched, never
- * enumerated by consumers (`has`), holding device DIDs only, per the kokuin deny-set rule.
- */
 export function denySetOf(registry: DeviceRegistry): ReadonlySet<string> {
   const denied = new Set<string>()
   for (const [did, record] of registry.devices) {
@@ -663,14 +627,6 @@ export type AuthorityParams = {
   issuer: string
 }
 
-/**
- * The universal rule: an ACTIVE binding resolves the issuer to its controller; anything else
- * resolves to the issuer itself. A revoked binding confers no authority until accepted re-entry.
- * Floating leaves and entries enacted while revoked cannot resolve to the former controller.
- * (Note the split:
- * {@link controllerOf} is the RAW lookup, deliberately status-blind, since the deviceRevoked event
- * emission and the revoke/label gate read the surviving binding of a just-revoked device.)
- */
 export function authority({ registry, issuer }: AuthorityParams): string {
   const norm = normalizeDID(issuer)
   const record = registry.devices.get(norm)
@@ -685,19 +641,6 @@ export type FoldControlParams = {
 } & CryptoOptions &
   YieldOptions
 
-/**
- * Fold the whole control ledger into BOTH projections in one ordered pass, so a role entry's
- * authority resolves against the registry-so-far (device entries strictly earlier), never a
- * later binding. This is the determinism-preserving replacement for driving two independent
- * per-type folds: {@link foldLedger}'s own doc warns that a reducer whose authority reads another
- * entry type cannot be driven by a per-type applier — the roster reducer now reads the registry,
- * so both advance together here.
- *
- * A `kumiai.device` entry updates the registry (trusted — proofs are the pipeline's gate). A
- * `kumiai.role` entry is authorized by `roster.roles.get(authority(registry, issuer)) === 'admin'`
- * and must not empty the admin set. Every other type, a groupID mismatch, or a malformed value is
- * dropped (never thrown), routed through `onDrop` exactly as {@link foldRoster}.
- */
 export async function foldControl({
   entries,
   anchor,
@@ -774,7 +717,6 @@ export type RevocationOfParams = {
   did: string
 }
 
-/** A ledger revocation, independent of the controller's current log deny set. */
 export function revocationOf({ group, did }: RevocationOfParams): Revocation | null {
   const record = group.registry.devices.get(normalizeDID(did))
   if (record?.status !== 'revoked' || record.proofRef === undefined) return null

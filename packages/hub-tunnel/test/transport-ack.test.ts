@@ -19,8 +19,6 @@ describe('the tunnel acks what it has handled', () => {
   test('an accepted frame and a dropped frame are both acked', async () => {
     const fakeHub = new FakeHub()
     const acked: Array<string> = []
-    // Delegating explicitly, not spreading: `FakeHub` is a class, and `{...instance}` copies own
-    // enumerable properties only — every prototype method would be lost.
     const ackingHub: MailboxHub = {
       publish: (params) => fakeHub.publish(params),
       subscribe: ({ subscriberDID, topicID, ...options }) =>
@@ -59,8 +57,6 @@ describe('the tunnel acks what it has handled', () => {
     })
     await flush()
 
-    // Undecodable bytes on the same topic: dropped, but handled. Leaving them unacked redelivers
-    // the same garbage on every reconnect until it ages out.
     await fakeHub.publish({
       senderDID: 'did:key:bob',
       topicID: 'topic:in',
@@ -76,8 +72,6 @@ describe('the tunnel acks what it has handled', () => {
   test('the encrypting wrapper forwards ack through to the inner hub', async () => {
     const fakeHub = new FakeHub()
     const acked: Array<string> = []
-    // Same delegation pattern as above, recording ack calls made against the INNER (unencrypted)
-    // hub — the only place that proves the wrapper forwards `ack` rather than swallowing it.
     const ackingHub: MailboxHub = {
       publish: (params) => fakeHub.publish(params),
       subscribe: ({ subscriberDID, topicID, ...options }) =>
@@ -150,8 +144,6 @@ describe('the tunnel acks what it has handled', () => {
       localDID: 'did:key:erin',
       sendTopicID: 'topic:out-overflow',
       receiveTopicID: 'topic:in-overflow',
-      // One slot: the first frame fills it, so the second is the one the pump finds no room
-      // for — its ack must not fire even though it was already popped off the subscription.
       inboxCapacity: 1,
     })
     await flush()
@@ -187,9 +179,6 @@ describe('the tunnel acks what it has handled', () => {
 
   test('an ack that throws synchronously does not kill the read pump', async () => {
     const fakeHub = new FakeHub()
-    // No delegation to a real ack at all: every call throws synchronously, exercising the
-    // guard `Promise.resolve(subscription.ack?.(...))` alone cannot provide, since the throw
-    // happens before `Promise.resolve` is ever reached.
     const throwingHub: MailboxHub = {
       publish: (params) => fakeHub.publish(params),
       subscribe: ({ subscriberDID, topicID, ...options }) =>
@@ -246,8 +235,6 @@ describe('the tunnel acks what it has handled', () => {
       payload: encodeFrame(secondFrame),
     })
 
-    // The first frame's ack throwing synchronously must not stop the pump from reaching the
-    // second: both are delivered despite every ack call failing.
     const first = await transport.read()
     expect((first.value as HubFrameMessageBody).payload.msg).toBe('first')
     const second = await transport.read()
@@ -259,9 +246,6 @@ describe('the tunnel acks what it has handled', () => {
   test('a session-end frame is acked exactly once', async () => {
     const fakeHub = new FakeHub()
     const acked: Array<string> = []
-    // Models hub-mux's mailbox facade: `return` abandons the outstanding claim, so an ack
-    // attempted afterwards finds nothing left to honour and is silently lost. A fixture whose
-    // `ack` records unconditionally would pass even if the pump acked after closing.
     let returned = false
     const ackingHub: MailboxHub = {
       publish: (params) => fakeHub.publish(params),
@@ -271,8 +255,6 @@ describe('the tunnel acks what it has handled', () => {
       receive: ({ subscriberDID }): HubReceiveSubscription => {
         const inner = fakeHub.receive({ subscriberDID })
         return {
-          // The pump calls `.return()` on THIS iterator (`subscription[Symbol.asyncIterator]()`),
-          // not on the subscription's own `return` field — the abandon must be modeled here.
           [Symbol.asyncIterator]: () => {
             const iter = inner[Symbol.asyncIterator]()
             return {

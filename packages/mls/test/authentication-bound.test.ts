@@ -41,10 +41,6 @@ import { buildEpoch, saturatedLog, saturatedRegistry } from './fixtures/controll
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 import { agent, pipelineGroup, rawBundle } from './fixtures/lifecycle-pipeline.js'
 
-// Captures every DID the embedded resolver's loadLog is ever called with, across the whole file —
-// the zero-sidecar test below resets it and asserts the only DID ever loaded is the embedded
-// controller. `...actual` keeps every other export (createControllerIdentity, createInception, ...,
-// used by the fixture) untouched; only `createControllerResolver`'s `loadLog` is wrapped.
 const resolverCalls = vi.hoisted(() => ({ dids: [] as Array<string> }))
 vi.mock('@kokuin/controller', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@kokuin/controller')>()
@@ -169,12 +165,10 @@ describe('validateCredential — bound did:kokuin leaf', () => {
     const leaf = await buildBoundLeaf({
       mutate: (id, b) => ({
         ...id,
-        // Chain revokes fail closed, including malformed unsigned ones.
         controller: {
           ...b,
           prefix: [
             ...b.prefix,
-            // Malformed on purpose — a SignedEvent the fold refuses, not a well-typed one.
             { event: { v: 1, t: 'rev', crit: true }, sigs: [] } as unknown as SignedEvent,
           ],
         },
@@ -184,11 +178,6 @@ describe('validateCredential — bound did:kokuin leaf', () => {
   })
 
   test('validation never queries a DID other than the embedded controller (zero-sidecar)', async () => {
-    // Distinguishes "embedded-only" from "would-be-external": a spy wraps createControllerResolver's
-    // loadLog at the exact seam createRegistryControllerResolver uses, recording every DID it is ever
-    // invoked with. If validation reached outside the embedded prefix for anything — a second
-    // resolve, a cache warm, a rotated-issuer lookup — it would show up here. It doesn't: the log is
-    // proof the boundary holds, not an inference from the absence of a network in this test run.
     resolverCalls.dids.length = 0
     const leaf = await buildBoundLeaf()
     expect(await validate(leaf.identity, leaf.deviceKey)).toBe(true)
@@ -1143,7 +1132,6 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
     const alternateKey = identity.keys[1]
     if (pinned == null || alternate == null || alternateKey == null)
       throw new Error('Missing authentication keys')
-    // Kokuin pins the first method for a fragment; leaf key matching also sees its duplicate.
     const { shortForm, longForm } = encodePeer4({
       ...identity.doc,
       verificationMethod: [pinned, { ...alternate, id: pinned.id }],

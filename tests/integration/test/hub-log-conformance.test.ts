@@ -163,7 +163,6 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
       }
     },
     redeliver: (subscriberDID) => {
-      // The suite creates its next receive before reconnecting. Open that lane on first read.
       for (const [subscription, did] of active) {
         if (did !== subscriberDID) continue
         subscription.return?.()
@@ -211,7 +210,6 @@ test('shared wire claims preserve abandoned mail across lane reopening', async (
   await second.ack?.(acknowledged.sequenceID)
   await first.ack?.(abandoned.sequenceID)
   second.return?.()
-  // A late ack by the survivor cannot turn an abandoned fan-out into durable success.
   await first.ack?.(lateAcknowledged.sequenceID)
   hub.redeliver(subscriberDID)
   const reopened = hub.receive({ subscriberDID, topicID })

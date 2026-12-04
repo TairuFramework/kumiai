@@ -60,7 +60,6 @@ describe('createMemoryStore pub/sub', () => {
     expect(typeof id).toBe('string')
     expect((await store.fetch({ recipientDID: BOB })).messages).toHaveLength(0)
 
-    // The mailbox class is delivery-derived, so a subscriber who arrives later gets nothing.
     await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
     const log = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
     expect(log.messages).toHaveLength(0)
@@ -76,11 +75,8 @@ describe('createMemoryStore pub/sub', () => {
       retain: 'log',
     })
 
-    // Nobody was subscribed, so there is no delivery...
     expect((await store.fetch({ recipientDID: BOB })).messages).toHaveLength(0)
 
-    // ...but a log frame's retention is not a function of delivery, and a subscriber who
-    // arrives later can pull it.
     await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
     const log = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
     expect(log.messages.map((m) => m.sequenceID)).toEqual([id])
@@ -101,7 +97,6 @@ describe('createMemoryStore pub/sub', () => {
     expect(bobMessage?.senderDID).toBe(ALICE)
     expect(bobMessage?.payload).toEqual(new Uint8Array([1, 2]))
 
-    // Sender is excluded from its own publish.
     const alice = await store.fetch({ recipientDID: ALICE })
     expect(alice.messages).toHaveLength(0)
   })
@@ -110,7 +105,7 @@ describe('createMemoryStore pub/sub', () => {
     const store = createMemoryStore()
     expect(await store.getSubscribers({ topicID: TOPIC })).toEqual([])
     await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
-    await store.subscribe({ subscriberDID: BOB, topicID: TOPIC }) // idempotent
+    await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
     expect(await store.getSubscribers({ topicID: TOPIC })).toEqual([BOB])
     await store.unsubscribe({ subscriberDID: BOB, topicID: TOPIC })
     expect(await store.getSubscribers({ topicID: TOPIC })).toEqual([])
@@ -124,7 +119,6 @@ describe('createMemoryStore pub/sub', () => {
 
     await store.unsubscribe({ subscriberDID: BOB, topicID: TOPIC })
     expect((await store.fetch({ recipientDID: BOB })).messages).toHaveLength(0)
-    // Carol still has hers.
     expect((await store.fetch({ recipientDID: CAROL })).messages).toHaveLength(1)
   })
 
@@ -140,12 +134,9 @@ describe('createMemoryStore pub/sub', () => {
     })
     await store.unsubscribe({ subscriberDID: BOB, topicID: TOPIC })
 
-    // Re-subscribe: neither frame is pending any more.
     await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
     expect((await store.fetch({ recipientDID: BOB })).messages).toHaveLength(0)
 
-    // The mailbox frame's only reader is gone, so it is gone. Trim is the only deleter of a log
-    // frame, and unsubscribe is not trim.
     const log = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
     expect(log.messages.map((m) => m.sequenceID)).toEqual([logged])
     expect(log.head).toBe(logged)
@@ -188,8 +179,6 @@ describe('createMemoryStore pub/sub', () => {
       payload: new Uint8Array([1]),
       retain: 'log',
     })
-    // A member floods the log topic with mailbox frames, well past the depth bound. They are the
-    // publisher's to choose, but they must not be theirs to evict the log with.
     for (let i = 0; i < 5; i++) {
       await store.publish({ senderDID: ALICE, topicID: TOPIC, payload: new Uint8Array([i]) })
     }
@@ -216,14 +205,11 @@ describe('createMemoryStore pub/sub', () => {
     })
 
     await store.ack({ recipientDID: BOB, sequenceIDs: [mailbox, logged] })
-    // One recipient's ack does not touch another's deliveries.
     expect((await store.fetch({ recipientDID: CAROL })).messages).toHaveLength(2)
 
     await store.ack({ recipientDID: CAROL, sequenceIDs: [mailbox, logged] })
     expect((await store.fetch({ recipientDID: CAROL })).messages).toHaveLength(0)
 
-    // Everyone has read both. The mailbox frame's readers were all known at publish time, so it
-    // is done. The log frame's may not be, so no ack can free it.
     const log = await store.fetchTopic({ subscriberDID: CAROL, topicID: TOPIC })
     expect(log.messages.map((m) => m.sequenceID)).toEqual([logged])
     expect(log.head).toBe(logged)
@@ -245,8 +231,6 @@ describe('createMemoryStore pub/sub', () => {
       retain: 'log',
     })
 
-    // Exclusive bound: everything strictly below `last` goes, `last` stays. The trimmed entry's
-    // pending delivery goes with it.
     await store.trim({ topicID: TOPIC, before: last })
     const log = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
     expect(log.messages.map((m) => m.sequenceID)).toEqual([last])
@@ -256,7 +240,6 @@ describe('createMemoryStore pub/sub', () => {
       last,
     ])
 
-    // Trimming the whole log empties it without resetting head.
     await store.trim({ topicID: TOPIC, before: 'zzz' })
     const emptied = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
     expect(emptied.messages).toHaveLength(0)
@@ -280,8 +263,6 @@ describe('createMemoryStore pub/sub', () => {
       retain: 'log',
     })
 
-    // Trim past both. The log frame goes; the mailbox frame is delivery-derived, not a log entry,
-    // and trim never touches it — so its pending delivery is still there.
     await store.trim({ topicID: TOPIC, before: 'zzz' })
     expect((await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).messages).toHaveLength(
       0,
@@ -318,7 +299,6 @@ describe('createMemoryStore pub/sub', () => {
       NotSubscribedError,
     )
 
-    // `after` is exclusive, `limit` applies after the cursor.
     const page = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC, after: first })
     expect(page.messages.map((m) => m.payload[0])).toEqual([2, 3])
     const limited = await store.fetchTopic({
@@ -370,13 +350,8 @@ describe('createMemoryStore pub/sub', () => {
     })
     expect(id1 < id2 && id2 < id3).toBe(true)
 
-    // The cursor names id2, but id2's delivery is acked away between two pages of a drain — the
-    // exact race trim or a concurrent ack creates when it removes the cursored frame.
     await store.ack({ recipientDID: BOB, sequenceIDs: [id2] })
 
-    // `after` is exclusive and forward-only, so the next page is what comes after id2: id3 alone.
-    // A store that falls back to index 0 when the cursor entry is gone re-serves id1 — a frame
-    // the reader is already past — and can loop a drain that never makes progress.
     const page = await store.fetch({ recipientDID: BOB, after: id2 })
     expect(page.messages.map((m) => m.payload[0])).toEqual([3])
   })
@@ -423,9 +398,6 @@ describe('createMemoryStore pub/sub', () => {
   })
 
   test('the default maximum retention is finite: a subscribe far above it is refused', async () => {
-    // No retention options at all. The default ceiling must still be finite: an infinite one
-    // leaves the RetentionExceededError path dead on the default hub, and any member could pin a
-    // topic's frames indefinitely with a single enormous request.
     const store = createMemoryStore()
     await expect(
       store.subscribe({ subscriberDID: BOB, topicID: TOPIC, retention: 2 ** 31 }),
@@ -444,12 +416,10 @@ describe('createMemoryStore pub/sub', () => {
       retain: 'log',
     })
 
-    // The most aggressive sweep the hub can run frees nothing: Carol asked for an hour.
     expect(await store.purge({ olderThan: 0 })).toEqual([])
     const log = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
     expect(log.messages.map((m) => m.sequenceID)).toEqual([id])
 
-    // With Carol gone, so is the request that was keeping the frame.
     await store.unsubscribe({ subscriberDID: CAROL, topicID: TOPIC })
     expect(await store.purge({ olderThan: 0 })).toEqual([id])
   })
@@ -487,8 +457,6 @@ describe('createMemoryStore pub/sub', () => {
       }),
     ).rejects.toThrow(HeadMismatchError)
 
-    // The loser leaves the sequence exactly as it found it: the next accepted publish takes the
-    // sequenceID the loser would have had. A store that mints before it compares burns one here.
     const { sequenceID: next } = await store.publish({
       senderDID: ALICE,
       topicID: TOPIC,
@@ -515,8 +483,6 @@ describe('createMemoryStore pub/sub', () => {
     })
     await store.publish({ senderDID: ALICE, topicID: TOPIC, payload: new Uint8Array([2]) })
 
-    // The interleaved mailbox frame did not move the head, so a conditional publish against the
-    // last log frame still wins.
     const { sequenceID: next } = await store.publish({
       senderDID: ALICE,
       topicID: TOPIC,
@@ -541,15 +507,11 @@ describe('createMemoryStore pub/sub', () => {
     })
     expect(first).toBe('000000000001')
 
-    // The age bound removes the frame. It cannot reach the dedup record.
     expect(await store.purge({ olderThan: 0 })).toEqual([first])
     expect((await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).messages).toHaveLength(
       0,
     )
 
-    // The replay carries the head the caller journalled, which the frame's own acceptance made
-    // stale. It still gets its original sequenceID back — naming a frame that no longer exists,
-    // which is the answer to "did my publish land?".
     const { sequenceID: replayed } = await store.publish({
       senderDID: ALICE,
       topicID: TOPIC,
@@ -560,7 +522,6 @@ describe('createMemoryStore pub/sub', () => {
     })
     expect(replayed).toBe(first)
 
-    // Nothing was appended and no sequenceID was burned: the next publish takes the next ID.
     const { sequenceID: next } = await store.publish({
       senderDID: ALICE,
       topicID: TOPIC,
@@ -605,7 +566,6 @@ describe('createMemoryStore pub/sub', () => {
     await store.storeKeyPackage({ ownerDID: 'did:key:a', keyPackage: 'kp-live', notAfter: future })
 
     expect(await store.fetchKeyPackages({ ownerDID: 'did:key:a', count: 1 })).toEqual(['kp-live'])
-    // The dead entry is gone, not lingering to charge the cap.
     await store.storeKeyPackage({ ownerDID: 'did:key:a', keyPackage: 'kp-new', notAfter: future })
     await store.storeKeyPackage({ ownerDID: 'did:key:a', keyPackage: 'kp-newer', notAfter: future })
     expect(await store.countKeyPackages({ ownerDID: 'did:key:a' })).toBe(2)
@@ -616,7 +576,6 @@ describe('createMemoryStore pub/sub', () => {
     await store.storeLastResortKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-lr' })
     await store.storeKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-0' })
     await store.storeKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-1' })
-    // The slot neither consumed cap headroom nor gained any from it.
     await expect(store.storeKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-2' })).rejects.toThrow()
     expect(await store.fetchLastResortKeyPackage({ ownerDID: ALICE })).toBe('kp-lr')
   })

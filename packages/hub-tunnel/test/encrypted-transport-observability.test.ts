@@ -76,14 +76,10 @@ describe('hub-tunnel observability events', () => {
     } finally {
       try {
         await aTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await bTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(aDID)
       hub.disconnect(bDID)
     }
@@ -142,14 +138,10 @@ describe('hub-tunnel observability events', () => {
     } finally {
       try {
         await aTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await bTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(aDID)
       hub.disconnect(bDID)
     }
@@ -185,7 +177,6 @@ describe('hub-tunnel observability events', () => {
     })
 
     try {
-      // Publish a frame to a wrong topic that bDID is subscribed to (but not receiveTopicID)
       const intruderFrame: HubFrame = {
         v: 1,
         sessionID,
@@ -211,14 +202,10 @@ describe('hub-tunnel observability events', () => {
     } finally {
       try {
         await aTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await bTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(aDID)
       hub.disconnect(bDID)
     }
@@ -278,14 +265,10 @@ describe('hub-tunnel observability events', () => {
     } finally {
       try {
         await aTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await bTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(aDID)
       hub.disconnect(bDID)
     }
@@ -334,14 +317,10 @@ describe('hub-tunnel observability events', () => {
     } finally {
       try {
         await aTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await bTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(aDID)
       hub.disconnect(bDID)
     }

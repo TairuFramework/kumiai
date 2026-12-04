@@ -17,7 +17,6 @@ test('dispose releases seal waiters while drained still waits for an accepted ho
   const createEpochRuntime = epochRuntime.createEpochRuntime
   const observed = epochRuntime
   expectTypeOf(observed.createEpochRuntime).toEqualTypeOf<typeof createEpochRuntime>()
-  // Observe the real seal loop entering its barrier, without changing the barrier's lifetime.
   const observe: typeof createEpochRuntime = (params) => {
     return createEpochRuntime({
       ...params,
@@ -62,7 +61,6 @@ test('dispose releases seal waiters while drained still waits for an accepted ho
     const draining = alice.peer.drained().then(() => {
       drained = true
     })
-    // Pass teardown's microtasks while the host callback remains explicitly gated.
     await new Promise<void>((resolve) => setImmediate(resolve))
     expect(drained).toBe(false)
     accepted.release()
@@ -117,7 +115,6 @@ test('dispose waits for a transport write already inside host crypto', async () 
     })
     await new Promise<void>((resolve) => setImmediate(resolve))
     expect(disposed).toBe(false)
-    // The late rotation failure must not replace the disposal refusal for the suspended seal.
     accepted.release()
     await committing
     sealed.release()

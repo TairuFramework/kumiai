@@ -36,8 +36,6 @@ describe('createEncryptedHubTunnelTransport cross-group isolation', () => {
         events.push(event)
       },
     })
-    // WHY: same group, same session, same topic — the ONLY thing that differs is the key, so
-    // nothing but the cipher's authentication can reject this frame.
     const foreignTransport = createEncryptedHubTunnelTransport<Msg, Msg>({
       hub,
       sessionID,
@@ -77,9 +75,7 @@ describe('createEncryptedHubTunnelTransport cross-group isolation', () => {
       for (const transport of [receiverTransport, foreignTransport, ourTransport]) {
         try {
           await transport.dispose()
-        } catch {
-          // ignore
-        }
+        } catch {}
       }
       hub.disconnect(receiverDID)
       hub.disconnect(foreignDID)
@@ -112,8 +108,6 @@ describe('createEncryptedHubTunnelTransport cross-group isolation', () => {
         events.push(event)
       },
     })
-    // WHY: same key and same session — this frame decrypts and parses cleanly. Only the envelope's
-    // groupID says it is not ours, which is exactly the misroute the cipher cannot see.
     const otherGroupTransport = createEncryptedHubTunnelTransport<Msg, Msg>({
       hub,
       sessionID,
@@ -149,9 +143,7 @@ describe('createEncryptedHubTunnelTransport cross-group isolation', () => {
       for (const transport of [receiverTransport, otherGroupTransport, ourTransport]) {
         try {
           await transport.dispose()
-        } catch {
-          // ignore
-        }
+        } catch {}
       }
       hub.disconnect(receiverDID)
       hub.disconnect(otherDID)

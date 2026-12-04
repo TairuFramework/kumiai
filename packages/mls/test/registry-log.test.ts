@@ -198,7 +198,6 @@ test('attest clock is refused when the issuer has no effective incarnation', asy
   await expect(verifyLifecycleProof(group, clock)).rejects.toMatchObject({
     reason: 'effects-mismatch',
   })
-  // The fold refuses it too, not only the admission gate.
   await expect(
     async () => await registry.registryApply(clock, group.registry, f.did),
   ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))

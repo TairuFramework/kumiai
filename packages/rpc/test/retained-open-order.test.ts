@@ -60,7 +60,6 @@ describe('retained pushes precede later group opens', () => {
     const openFailures: Array<unknown> = []
     vi.spyOn(crypto, 'unwrap').mockImplementation(async ({ bytes, ...opts }) => {
       const name = bytes === a ? 'A' : bytes === b ? 'B' : 'other'
-      // Model an evicted skipped key: opening B first makes A permanently unavailable.
       if (name === 'A' && opened.includes('B')) {
         const error = new Error('Desired gen in the past')
         openFailures.push(error)
@@ -124,7 +123,6 @@ describe('retained pushes precede later group opens', () => {
         payload: b,
         retain: 'mailbox',
       })
-      // Let the mux deliver B and all queued open microtasks while the fetch remains held.
       await new Promise((resolve) => setTimeout(resolve, 0))
       releaseFetch.resolve()
       await vi.waitFor(() => expect(seen.toSorted()).toEqual(['A', 'B']))
@@ -132,7 +130,6 @@ describe('retained pushes precede later group opens', () => {
       expect(opened).toEqual(['A', 'B'])
       await vi.waitFor(() => expect(records.size).toBe(0))
       await vi.waitFor(() => expect(hub.ackedCount('bob')).toBe(2))
-      // Both pushed copies and their pulls share one durable open and one handler call.
       expect(persisted).toHaveLength(1)
       expect(seen.toSorted()).toEqual(['A', 'B'])
       expect(opened).toEqual(['A', 'B'])

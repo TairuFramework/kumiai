@@ -13,7 +13,6 @@ type Msg = { header: Record<string, unknown>; payload: { typ: string; msg: strin
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-// Hub sequence IDs as the hub mints them: one zero-padded counter across publishes and deliveries.
 function harness() {
   const acked: Array<string> = []
   const events: Array<ObservabilityEvent> = []
@@ -61,7 +60,6 @@ function harness() {
     hub: inner,
     encryptor: {
       encrypt: async (bytes: Uint8Array) => bytes,
-      // Like a ratchet that moved past the frame's generation and dropped its key.
       decrypt: async (bytes: Uint8Array) => {
         if (new TextDecoder().decode(bytes).includes('old')) {
           throw new ExpiredFrameError('frame key no longer retained')
@@ -107,7 +105,6 @@ function harness() {
 test('an expired frame sequenced before the session is acked and dropped as expired, and the session goes on', async () => {
   const h = harness()
   await flush()
-  // A backlog frame from before this session sent or received anything.
   const expired = h.deliver('old', 0)
   h.deliver('m-0', 1)
 

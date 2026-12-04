@@ -26,9 +26,7 @@ export type KumiaiHub = {
 export const KUMIAI_HUB: PluginName<'kumiai:hub', KumiaiHub> = pluginName<KumiaiHub>()('kumiai:hub')
 
 export type HubPluginParams = Omit<CreateHubParams, 'transport' | 'store' | 'verifyToken'> & {
-  /** Hub constructor used by the HTTP plugin. */
   hubFactory?: typeof createHub
-  /** HTTP transport path. Defaults to /hub. */
   path?: string
   store?: HubStoreOptions
   transport?: ServerTransportOptions
@@ -55,7 +53,6 @@ export function hubPlugin(params: HubPluginParams): AnyHTTPPlugin {
         : (access.grants?.patterns ?? (access.grants == null ? undefined : ['hub/*']))
   if (gated != null) {
     if (gated.length === 0) throw new Error('access.grants must not be empty')
-    // Reject overlaps at the factory, before allocating database or transport resources.
     buildAccessRules({ accessRules: hubParams.accessRules, gated, allow: () => false })
   }
   const dependsOn: Array<AnyPluginName> = [HOZON_DB]

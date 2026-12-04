@@ -364,7 +364,6 @@ describe('GroupHandle.clone', () => {
     const time = vi.mocked(tokenModule.assertTimeClaimsValid).mockClear()
     const verify = vi.spyOn(ledgerModule, 'verifyLedgerEntry')
     const digest = vi.spyOn(ledgerModule, 'ledgerEntryDigest')
-    // Await also catches an accidental asynchronous serialize/restore implementation.
     const clone = await receiver.clone()
     expect(clone.ledgerTokens).toEqual(receiver.ledgerTokens)
     expect(decode).not.toHaveBeenCalled()
@@ -375,7 +374,6 @@ describe('GroupHandle.clone', () => {
 
   test('retains verification provenance independently of exposed claims', async () => {
     const { receiver, alice } = await fixture()
-    // Evict the content cache so only the per-entry provenance can preserve this snapshot.
     const { group: filler } = await createGroup({
       now: Date.now,
       identity: alice,

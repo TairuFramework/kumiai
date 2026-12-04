@@ -56,7 +56,6 @@ import {
 } from './fixtures/lifecycle-ledger.js'
 import { rawAdd, withoutHolderEvidence } from './fixtures/lifecycle-pipeline.js'
 
-/** Add a chained leaf without its holder's evidence, below the acceptance gate. */
 async function addUnevidenced(
   group: Parameters<typeof rawAdd>[0],
   identity: Parameters<typeof rawAdd>[1],
@@ -423,7 +422,6 @@ describe('recorded log replay', () => {
     const firstLog = [inception, await revoke([inception], otherTarget)]
     let log: Array<SignedEvent>
 
-    // Signing the fixture is independent of the replay behaviour under test.
     beforeAll(async () => {
       log = [...firstLog]
       for (let index = 0; index < 50; index++) {
@@ -615,7 +613,6 @@ describe('live effect derivation', () => {
     expect(effects.removeLeafIndices).toEqual([0])
     expect(effects.genFloor).toBe(1)
     const token = await signLedgerEntry({ identity, entry: verified.entry })
-    // Replay intentionally uses a later tree; acceptance used the pre-commit tree above.
     const replay = await deriveGroup(group, group.state)
     await replay.applyLedgerEntries([token])
     expect(replay.registry.controllers.get(controllerID)).toMatchObject({

@@ -17,7 +17,6 @@ import { afterEach, describe, expect, test } from 'vitest'
 
 import { createHubLike } from '../src/hub-like.js'
 
-// The limits the hub is built with, and the ones the suite is told about.
 const MAX_RETENTION = 3600
 const MAX_DEPTH = 11
 
@@ -45,12 +44,6 @@ type HubTransports = DirectTransports<
 
 type DeviceHub = LogHub & MailboxHub & { dispose: () => Promise<void> }
 
-/**
- * The real-hub adapter as the suite's single hub. Each suite member gets its own adapter and
- * identity; names alias real DIDs and are mapped back on delivery (an unknown DID passes
- * through, so a dropped `senderDID` still fails). Calls are chained: the suite fires a
- * subscribe unawaited and then publishes, and the publish must not reach the relay first.
- */
 function hubLikeOverRelay(limits: HubLimits): ConformanceLogHub {
   const hubIdentity = randomIdentity()
   const serverTransports: HubTransports = new DirectTransports()
@@ -58,7 +51,6 @@ function hubLikeOverRelay(limits: HubLimits): ConformanceLogHub {
     transport: serverTransports.server,
     store: storeFor(limits),
     identity: hubIdentity,
-    // No scheduled purge: nothing here ages out, and the interval outlives the test.
     purge: false,
   })
 
@@ -67,14 +59,12 @@ function hubLikeOverRelay(limits: HubLimits): ConformanceLogHub {
   const devices = new Map<string, DeviceHub>()
   const transports: Array<HubTransports> = []
 
-  // The relay pins `topicID` to 43 base64url chars, so readable suite topics are aliases too:
-  // each mints a stable wire id, mapped back on delivery and fetch.
   const wireTopics = new Map<string, string>()
   const readableTopics = new Map<string, string>()
   const toWireTopic = (readable: string): string => {
     let wire = wireTopics.get(readable)
     if (wire == null) {
-      wire = createHash('sha256').update(readable).digest('base64url') // 32 bytes -> 43 chars
+      wire = createHash('sha256').update(readable).digest('base64url')
       wireTopics.set(readable, wire)
       readableTopics.set(wire, readable)
     }
@@ -82,8 +72,6 @@ function hubLikeOverRelay(limits: HubLimits): ConformanceLogHub {
   }
   const fromWireTopic = (wire: string): string => readableTopics.get(wire) ?? wire
 
-  // The suite's members are known only by the DIDs it passes in, so an alias is bound
-  // to a fresh identity the first time it is seen.
   const identityFor = (alias: string): OwnIdentity => {
     let identity = identities.get(alias)
     if (identity == null) {
@@ -185,8 +173,6 @@ function hubLikeOverRelay(limits: HubLimits): ConformanceLogHub {
     receive: ({ subscriberDID }) => receive(subscriberDID),
     publish: (params: ConformancePublishParams) =>
       chain(() =>
-        // Spread, not flattened: an absent `expectedHead` is an unconditional publish
-        // and a null one is the empty-topic sentinel.
         deviceFor(params.senderDID).publish({
           senderDID: identityFor(params.senderDID).id,
           topicID: toWireTopic(params.topicID),
@@ -216,8 +202,6 @@ testLogHubConformance({
   label: 'hub-like over a relay',
 })
 
-// Only a pushed frame carries a position on the wire; a fetched frame must name its own,
-// or a reader falls back to the delivery-queue sequence.
 describe('hub-like over a relay', () => {
   test('a fetched log frame names the position it was served at', async () => {
     const hub = hubLikeOverRelay({ maxRetention: MAX_RETENTION, maxDepth: MAX_DEPTH })

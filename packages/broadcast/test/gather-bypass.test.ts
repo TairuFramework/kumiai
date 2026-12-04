@@ -13,7 +13,6 @@ function responder(bus: ReturnType<typeof createMemoryBus>, from: string) {
     transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     from,
     requestHandlers: {
-      // Suppressible: a plain `request` storm-collapses; a `gather` must NOT.
       census: suppressible({ handler: () => ({ from }), jitterMs: 5, suppressTtlMs: 1000 }),
     },
     getJitterMs: (max) => max,

@@ -26,8 +26,6 @@ const beta = {
   ping: { type: 'request', param: { type: 'object' }, result: { type: 'object' } },
 } as const satisfies ProtocolDefinition
 
-// Caller A serves both; recipient B serves only alpha, so a call on beta.to(B) is tagged for a
-// protocol B does not serve — the case the responder exists to make legible.
 type CallerProtocols = { alpha: typeof alpha; beta: typeof beta }
 type RecipientProtocols = { alpha: typeof alpha }
 
@@ -73,8 +71,6 @@ describe('unrouted directed tag is NACKed, not silently dropped', () => {
     }
     const elapsed = Date.now() - started
 
-    // A NACK — not the timeout — drove the rejection: it must land far below the default, and the
-    // error must be the INVALID_MESSAGE reply the recipient hand-built, not a RequestTimeoutError.
     expect(elapsed).toBeLessThan(2_000)
     expect(DEFAULT_DIRECTED_REQUEST_TIMEOUT_MS).toBe(30_000)
     expect(rejected).toBeInstanceOf(RequestError)
@@ -100,7 +96,6 @@ describe('unrouted directed tag is NACKed, not silently dropped', () => {
   })
 })
 
-// A minimal OpenedInbound carrying an inner hub-tunnel frame of the given payload type.
 function openedFrame(protocol: string, senderDID: string, typ: string, rid: string): OpenedInbound {
   const payload = encodeFrame({
     v: 1,
@@ -129,17 +124,13 @@ describe('the responder answers only what it should', () => {
       sealReply: async (did, tagged) => ({ topicID: `inbox:${did}`, payload: tagged }),
     })
 
-    // Reply-typed frames on an unregistered tag: each carries an rid, none is a request to answer.
     for (const typ of ['error', 'result', 'receive']) {
       deliver?.(openedFrame('beta', 'caller', typ, 'rid-1'))
     }
-    // A registered tag is never the responder's business, whatever its type.
     deliver?.(openedFrame('alpha', 'caller', 'request', 'rid-2'))
     await flush()
     expect(publish).not.toHaveBeenCalled()
 
-    // A request-like frame on the unregistered tag IS answered — proving the silence above is
-    // discrimination, not a dead responder.
     deliver?.(openedFrame('beta', 'caller', 'request', 'rid-3'))
     await flush()
     expect(publish).toHaveBeenCalledTimes(1)
@@ -148,7 +139,6 @@ describe('the responder answers only what it should', () => {
   })
 
   test('serialised NACKs publish in enqueue order even when the seal reorders, so neither is stale-dropped', async () => {
-    // Decode each published NACK's outgoing seq from its sealed-and-tagged payload.
     const publishedSeqs: Array<number> = []
     const publish = vi.fn(async ({ payload }: { payload: Uint8Array }) => {
       publishedSeqs.push(decodeFrame(decodeDirectedPayload(payload).frame).seq)
@@ -161,10 +151,6 @@ describe('the responder answers only what it should', () => {
       return () => {}
     }
 
-    // A seal whose FIRST call is parked until released, resolving AFTER the second would. The old
-    // fire-and-forget path launched each seal+publish independently, so the second NACK would
-    // publish first, advance the caller tunnel's expectedSeq past seq 0, and drop it as stale. The
-    // serialised tail must instead hold the second behind the first and publish seq 0 then seq 1.
     let firstSeen = false
     let releaseFirst: (() => void) | undefined
     const sealReply = async (did: string, tagged: Uint8Array) => {
@@ -185,16 +171,13 @@ describe('the responder answers only what it should', () => {
       sealReply,
     })
 
-    // Two unrouted requests on the SAME caller tunnel, back to back.
     deliver?.(openedFrame('beta', 'caller', 'request', 'rid-0'))
     deliver?.(openedFrame('beta', 'caller', 'request', 'rid-1'))
     await flush()
-    // Serialised: the second seal cannot start while the first is parked, so nothing has published.
     expect(publishedSeqs).toEqual([])
 
     releaseFirst?.()
     await flush()
-    // Both NACKs land, and in enqueue order: seq 0 before seq 1, so neither is a stale drop.
     expect(publishedSeqs).toEqual([0, 1])
 
     responder.dispose()
@@ -205,8 +188,6 @@ describe('the default request timeout is the unary backstop', () => {
   test('a unary request the recipient never answers rejects on the caller-supplied timeout', async () => {
     const hub = new FakeHub()
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'a' })
-    // A directed client aimed at a member with no acceptor at all: nothing NACKs, nothing answers,
-    // so only the timeout can end the call. The shared path here opens nothing (no matching topic).
     const inbound: InboundPath = () => () => {}
     const { client, dispose } = createDirectedClient<typeof alpha>({
       mux: { mailbox: hub } as unknown as HubMux,
@@ -229,10 +210,8 @@ describe('the default request timeout is the unary backstop', () => {
       rejected = error
     }
     const elapsed = Date.now() - started
-    // Honoured the override: well under the 30s default, and not instant.
     expect(elapsed).toBeGreaterThanOrEqual(100)
     expect(elapsed).toBeLessThan(2_000)
-    // Pin the rejection to the timeout, not merely "something rejected".
     expect(rejected).toBeInstanceOf(RequestTimeoutError)
     expect((rejected as RequestTimeoutError).name).toBe('RequestTimeoutError')
 

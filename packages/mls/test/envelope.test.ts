@@ -8,7 +8,6 @@ import {
   encodeControlEnvelope,
 } from '../src/envelope.js'
 
-/** Read the envelope out of a decode result, failing the test on a rejection. */
 function expectAccepted(result: DecodeResult): ControlEnvelope {
   expect(result.ok).toBe(true)
   if (!result.ok) {
@@ -24,11 +23,9 @@ describe('control envelope', () => {
       entries: ['a', 'b'],
       app: { recoverySecret: 'x' },
     }
-    // The bytes ride in a commit's authenticatedData.
     const authenticatedData = encodeControlEnvelope(envelope)
     expect(authenticatedData).toBeInstanceOf(Uint8Array)
 
-    // The commit policy asks "valid, and if so what entries" without a try/catch.
     const result = decodeControlEnvelope(authenticatedData)
     const decoded = expectAccepted(result)
     expect(decoded).toEqual(envelope)

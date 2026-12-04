@@ -2,7 +2,6 @@ import { expect, test } from 'vitest'
 
 import { FrameEpochError, isAppFrameStorageError, isFrameAhead } from '../src/crypto.js'
 
-// Another installed copy of this package throws errors of its own classes.
 class ForeignFrameEpochError extends Error {
   #frameEpoch: number
   #handleEpoch: number

@@ -21,7 +21,6 @@ import { deferred } from './fixtures/single-connection-host.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 30))
 
-/** Fast enough to finish inside a test, long enough to be a real schedule rather than a no-op. */
 const FAST_RETRIES = [1, 1, 1]
 
 describe('a subscribe the hub refuses', () => {
@@ -85,19 +84,13 @@ describe('a subscribe the hub refuses', () => {
     mux.retainTopic('topic:refused', { retention: 101 })
     await flush()
 
-    // The peer is NOT a subscriber of it — the hub said no.
     expect(hub.subscriberCount('topic:refused')).toBe(0)
 
-    // Surface 1, the notice: the only thing that can reach a host that merely READS a topic.
     expect(failures).toHaveLength(1)
     expect(failures[0]?.topicID).toBe('topic:refused')
     expect(failures[0]?.permanent).toBe(true)
     expect(failures[0]?.error).toBeInstanceOf(RetentionExceededError)
 
-    // Surface 2, the enforcement, which needs no host wiring at all: every operation on the topic
-    // fails with the REASON. Before the fix a fetch died of NotSubscribedError — the mux's own
-    // unreported failure reported as the caller's mistake — and a publish carried on regardless,
-    // so a peer that could receive nothing looked entirely healthy from the outside.
     await expect(mux.fetchTopic({ topicID: 'topic:refused' })).rejects.toThrow(
       RetentionExceededError,
     )
@@ -120,9 +113,6 @@ describe('a subscribe the hub refuses', () => {
       hub,
       localDID: 'bob',
       subscribeRetryDelaysMs: FAST_RETRIES,
-      // Silenced on purpose: this case is about the refcount/attempt behaviour, not the notice,
-      // and an explicit handler is how a caller says the condition is handled. Left off, the
-      // mux warns to the console — which is the point of the default and not wanted here.
       onSubscribeFailed: () => {},
     })
 
@@ -131,16 +121,12 @@ describe('a subscribe the hub refuses', () => {
     expect(hub.subscribeAttempts('topic:again')).toBe(1)
     expect(hub.subscriberCount('topic:again')).toBe(0)
 
-    // The old gate was the refcount, which a refused subscribe had already bumped, so this second
-    // retain was a no-op forever. The topic is not held, so it is asked for again — and with THIS
-    // caller's options, which may be the ones that fit.
     mux.retainTopic('topic:again', { retention: 50 })
     await flush()
     expect(hub.subscribeAttempts('topic:again')).toBe(2)
     expect(hub.subscriberCount('topic:again')).toBe(1)
     expect(hub.requestedRetention('topic:again')).toBe(50)
 
-    // And the latch is cleared with it: the topic works again.
     await expect(mux.fetchTopic({ topicID: 'topic:again' })).resolves.toMatchObject({
       messages: [],
     })
@@ -158,14 +144,12 @@ describe('a subscribe the hub refuses', () => {
       subscribeRetryDelaysMs: FAST_RETRIES,
     })
 
-    // A hub that is unreachable, not one that has answered: two attempts fail, the third lands.
     hub.failSubscribeOnce('topic:flaky', 2)
     mux.retainTopic('topic:flaky', { retention: 60 })
     await flush()
 
     expect(hub.subscribeAttempts('topic:flaky')).toBe(3)
     expect(hub.subscriberCount('topic:flaky')).toBe(1)
-    // A blip that healed is not a host's problem, and reporting it would train hosts to ignore it.
     expect(failures).toEqual([])
     await expect(mux.fetchTopic({ topicID: 'topic:flaky' })).resolves.toMatchObject({
       messages: [],
@@ -180,17 +164,12 @@ describe('a subscribe the hub refuses', () => {
       hub,
       localDID: 'bob',
       subscribeRetryDelaysMs: FAST_RETRIES,
-      // Silenced on purpose: this case is about the refcount/attempt behaviour, not the notice,
-      // and an explicit handler is how a caller says the condition is handled. Left off, the
-      // mux warns to the console — which is the point of the default and not wanted here.
       onSubscribeFailed: () => {},
     })
 
     mux.retainTopic('topic:settled', { retention: 101 })
     await flush()
 
-    // The retry schedule has three entries and none of them is used: the hub has answered, and
-    // the answer will not change for the asking.
     expect(hub.subscribeAttempts('topic:settled')).toBe(1)
 
     await mux.dispose()
@@ -202,9 +181,6 @@ describe('a subscribe the hub refuses', () => {
       hub,
       localDID: 'bob',
       subscribeRetryDelaysMs: FAST_RETRIES,
-      // Silenced on purpose: this case is about the refcount/attempt behaviour, not the notice,
-      // and an explicit handler is how a caller says the condition is handled. Left off, the
-      // mux warns to the console — which is the point of the default and not wanted here.
       onSubscribeFailed: () => {},
     })
 
@@ -212,10 +188,6 @@ describe('a subscribe the hub refuses', () => {
     await flush()
     expect(hub.subscribeAttempts('topic:downgrade')).toBe(1)
 
-    // A listener registering on the same topic carries no window — a caller with no opinion about
-    // retention. Re-asking on its behalf would subscribe at the hub's DEFAULT and clear the latch,
-    // leaving the peer subscribed for far less than it asked for and told nothing: precisely the
-    // silent downgrade `RetentionExceededError` exists to refuse to perform. So it does not.
     mux.onInbound('topic:downgrade', () => {})
     await flush()
     expect(hub.subscribeAttempts('topic:downgrade')).toBe(1)
@@ -224,7 +196,6 @@ describe('a subscribe the hub refuses', () => {
       RetentionExceededError,
     )
 
-    // Re-asking for the SAME window is equally pointless — the hub already answered it.
     mux.retainTopic('topic:downgrade', { retention: 101 })
     await flush()
     expect(hub.subscribeAttempts('topic:downgrade')).toBe(1)
@@ -246,10 +217,8 @@ describe('a subscribe the hub refuses', () => {
     mux.retainTopic('topic:dead', { retention: 60 })
     await flush()
 
-    // The schedule is exhausted and then it stops: one first attempt plus two retries.
     expect(hub.subscribeAttempts('topic:dead')).toBe(3)
     expect(failures).toHaveLength(1)
-    // Reported as NOT permanent — the hub never answered, the retries ran out.
     expect(failures[0]?.permanent).toBe(false)
     await expect(mux.fetchTopic({ topicID: 'topic:dead' })).rejects.toThrow(/injected transport/)
 
@@ -257,9 +226,6 @@ describe('a subscribe the hub refuses', () => {
   })
 
   test('disposing releases a retry backoff rather than leaving its timer to run', async () => {
-    // The timer is the whole observable. `dispose` does not await the retry, so neither how long
-    // it takes nor how many attempts follow can see this: a backoff left running holds the process
-    // open with nothing to report, and only the timer count says so.
     vi.useFakeTimers()
     try {
       const hub = new FakeHub()
@@ -275,8 +241,6 @@ describe('a subscribe the hub refuses', () => {
       await mux.dispose()
       expect(vi.getTimerCount()).toBe(0)
 
-      // Ended, not merely dropped: the retry woke into a disposed mux and stopped there, rather
-      // than staying suspended on a promise that can never settle.
       await vi.advanceTimersByTimeAsync(60_000)
       expect(hub.subscribeAttempts('topic:slow')).toBe(1)
     } finally {
@@ -299,7 +263,6 @@ describe('a subscribe the hub refuses', () => {
     await flush()
 
     expect(hub.subscriberCount('topic:authz')).toBe(0)
-    // Exactly one attempt: a permanent refusal is not re-driven through the retry schedule.
     expect(hub.subscribeAttempts('topic:authz')).toBe(1)
     expect(failures).toHaveLength(1)
     expect(failures[0]?.permanent).toBe(true)
@@ -316,9 +279,6 @@ describe('a subscribe the hub refuses', () => {
       subscribeRetryDelaysMs: FAST_RETRIES,
     })
 
-    // Simulate a hub reached over the tunnel whose error is NOT `instanceof` our
-    // AuthorizationDeniedError (two bundled hub-protocol copies): only the name carries. If the
-    // name branch of isPermanentSubscribeFailure were removed, this would latch transient and retry.
     const nameOnly = new Error('policy says no')
     nameOnly.name = 'AuthorizationDeniedError'
     hub.refuseSubscribeWith('topic:authz2', nameOnly)
@@ -341,15 +301,11 @@ describe('rearming a latched refusal', () => {
       onSubscribeFailed: () => {},
     })
 
-    // `refuseSubscribeWith` is one-shot: the first subscribe throws authz, the next succeeds — the
-    // exact shape of "not yet a member, then admitted".
     hub.refuseSubscribeWith('topic:authz', new AuthorizationDeniedError('not yet a member'))
     mux.retainTopic('topic:authz', { retention: 50 })
     await flush()
     expect(hub.subscribeAttempts('topic:authz')).toBe(1)
     expect(hub.subscriberCount('topic:authz')).toBe(0)
-    // Latched: a plain retain for the same window does not re-ask (the pre-fix behaviour that poisons
-    // a freshly-paired peer's own sync engine).
     mux.retainTopic('topic:authz', { retention: 50 })
     await flush()
     expect(hub.subscribeAttempts('topic:authz')).toBe(1)
@@ -357,8 +313,6 @@ describe('rearming a latched refusal', () => {
       AuthorizationDeniedError,
     )
 
-    // The host learns the peer is now authorized and rearms: re-asked exactly once, with the SAME
-    // options the hub refused, and now held.
     mux.rearmTopic('topic:authz')
     await flush()
     expect(hub.subscribeAttempts('topic:authz')).toBe(2)
@@ -372,8 +326,6 @@ describe('rearming a latched refusal', () => {
   })
 
   test('rearm is single-shot: a topic the hub still refuses re-latches after exactly one more ask, never a loop', async () => {
-    // A retention above the ceiling refuses PERSISTENTLY (not one-shot), so the rearm re-ask is
-    // refused again — proving rearm asks once and stops rather than spinning.
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({
       hub,
@@ -388,7 +340,6 @@ describe('rearming a latched refusal', () => {
 
     mux.rearmTopic('topic:still')
     await flush()
-    // Exactly one additional attempt, then re-latched — no retry storm against the settled answer.
     expect(hub.subscribeAttempts('topic:still')).toBe(2)
     await expect(mux.fetchTopic({ topicID: 'topic:still' })).rejects.toThrow(RetentionExceededError)
 
@@ -399,7 +350,6 @@ describe('rearming a latched refusal', () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
 
-    // Held: rearm must not disturb a working subscription (no second attempt).
     mux.retainTopic('topic:held', { retention: 50 })
     await flush()
     expect(hub.subscribeAttempts('topic:held')).toBe(1)
@@ -407,7 +357,6 @@ describe('rearming a latched refusal', () => {
     await flush()
     expect(hub.subscribeAttempts('topic:held')).toBe(1)
 
-    // Unknown: nothing to rearm, nothing happens.
     mux.rearmTopic('topic:never-seen')
     await flush()
     expect(hub.subscribeAttempts('topic:never-seen')).toBe(0)
@@ -437,7 +386,6 @@ describe('rearming a latched refusal', () => {
 
     mux.rearmRefusedTopics()
     await flush()
-    // Both refused topics re-asked and now held; the already-held one was not asked again.
     expect(hub.subscriberCount('topic:a')).toBe(1)
     expect(hub.subscriberCount('topic:b')).toBe(1)
     expect(hub.subscribeAttempts('topic:ok')).toBe(okAttempts)
@@ -478,9 +426,6 @@ describe('a peer whose app-topic subscribe is refused', () => {
       localDID: 'bob',
       protocols: { room },
       handlers: { room: {} } as never,
-      // Above the operator's cap. A hub refuses this rather than clamping it, and before the fix
-      // the peer went on as though it held the topic: no frame would ever reach it, and nothing
-      // anywhere said so.
       appLogRetentionSeconds: 101,
       onSubscribeFailed: (failure) => failures.push(failure),
     })
@@ -497,8 +442,6 @@ describe('a peer whose app-topic subscribe is refused', () => {
       expect(failure.error).toBeInstanceOf(RetentionExceededError)
     }
 
-    // And a host that wired no callback still cannot mistake this peer for a working one: the
-    // lane it cannot receive on is a lane it cannot transmit on either.
     await expect(
       peer.protocol('room').dispatch('room/typing', { data: { text: 'hi' } }),
     ).rejects.toThrow(RetentionExceededError)
@@ -509,16 +452,10 @@ describe('a peer whose app-topic subscribe is refused', () => {
 
 describe('the retention defaults', () => {
   test('sit strictly below the reference hub ceiling, with room for a host to override upward', async () => {
-    // Documented as "aligned by choice": the two windows coincide so there is no span in which a
-    // member can rebuild its membership but not its messages.
     expect(DEFAULT_APP_LOG_RETENTION_SECONDS).toBe(DEFAULT_COMMIT_LOG_RETENTION_SECONDS)
 
-    // And strictly below the ceiling, not ON it. A default sitting exactly on the ceiling means
-    // the documented per-member override has nowhere to go: every upward move is refused, and the
-    // peer is then not a subscriber of its own topics.
     expect(DEFAULT_COMMIT_LOG_RETENTION_SECONDS).toBeLessThan(DEFAULT_MAX_RETENTION)
 
-    // The default is accepted by a default hub, and so is a modest override above it.
     const hub = new FakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
     mux.retainTopic('topic:default', { retention: DEFAULT_COMMIT_LOG_RETENTION_SECONDS })
@@ -531,23 +468,15 @@ describe('the retention defaults', () => {
 })
 
 describe('the hub doubles refuse what a real hub refuses', () => {
-  // The finding that HID the defect: every double's `subscribe` was infallible, so the mux's
-  // failure path was unreachable from the rpc suite and nothing that ran here could see it
-  // swallowing. `@kumiai/hub-conformance` runs against `createMemoryStore` alone, so the doubles
-  // these suites actually execute against were checked by nothing.
   for (const [name, make] of [
     ['FakeHub', (max: number) => new FakeHub({ maxRetention: max })],
     ['DurableFakeHub', (max: number) => new DurableFakeHub({ maxRetention: max })],
   ] as const) {
     test(`${name} refuses a retention above its ceiling, and never clamps it`, async () => {
       const hub = make(100)
-      // Refused, exactly as `memoryStore.subscribe` refuses it and as the conformance suite
-      // asserts of any conforming store: `requested > max`, so the ceiling itself is allowed.
       expect(() =>
         hub.subscribe({ subscriberDID: 'bob', topicID: 'topic:c', retention: 101 }),
       ).toThrow(RetentionExceededError)
-      // Not clamped, not partially applied: bob is not a subscriber at all, and the hub gates a
-      // topic pull on the caller's own subscription.
       await expect(hub.fetchTopic({ subscriberDID: 'bob', topicID: 'topic:c' })).rejects.toThrow(
         NotSubscribedError,
       )
@@ -558,8 +487,6 @@ describe('the hub doubles refuse what a real hub refuses', () => {
     })
 
     test(`${name} defaults its ceiling to the memory store's, so a default fixture is no laxer than a default hub`, () => {
-      // A double with a laxer ceiling than the store it stands in for silently stops modelling
-      // the one refusal that matters, which is how this went unnoticed the first time.
       expect(DEFAULT_MAX_RETENTION).toBe(2_592_000)
       const hub = name === 'FakeHub' ? new FakeHub() : new DurableFakeHub()
       expect(() =>
@@ -586,10 +513,8 @@ describe('a subscribe failure with no handler wired', () => {
     const warn = console.error
     console.error = (...args: Array<unknown>) => void warnings.push(args[0])
     try {
-      // A retention above the hub's ceiling: refused outright, and permanently.
       const refusing = new FakeHub({ maxRetention: 100 })
 
-      // No handler: the peer is not a subscriber of that topic and nothing else would say so.
       const bare = createHubMux({ hub: refusing, localDID: 'bob' })
       bare.retainTopic('topic:x', { retention: 101 })
       await flush()
@@ -597,7 +522,6 @@ describe('a subscribe failure with no handler wired', () => {
       expect(warnings).toHaveLength(1)
       expect(String(warnings[0])).toContain('refused the subscription')
 
-      // Wired: the host's handler takes over and the fallback stays quiet.
       warnings.length = 0
       const failures: Array<unknown> = []
       const wired = createHubMux({

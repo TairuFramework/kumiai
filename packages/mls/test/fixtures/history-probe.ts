@@ -36,7 +36,6 @@ export async function peer(byte: number) {
 
 export async function buildLog(count: number, target: string, mixed = false) {
   const log: Array<SignedEvent> = [inception]
-  // Carry the generated snapshot to avoid folding every prefix in this large measurement fixture.
   let snapshot = await snapshotForChain(controllerID, log)
   for (let i = 1; i < count; i++) {
     const prior = log.at(-1)

@@ -9,7 +9,6 @@ const flush = (ms = 40) => new Promise((r) => setTimeout(r, ms))
 
 const members = ['alice', 'bob', 'carol']
 
-/** Resolve to the settled value, or to `'HUNG'` if `promise` has not settled by `ms`. */
 async function settleOrHang<T>(promise: Promise<T>, ms: number): Promise<T | 'HUNG'> {
   return await Promise.race([
     promise.then(
@@ -25,8 +24,6 @@ describe('dispose during an in-flight heal', () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x71)
 
-    // A long rendezvous window, so requestGroupInfo is genuinely in flight — awaiting a reply
-    // that never comes — when dispose() fires. Nobody else is on the topic to answer it.
     const bob = makeMLSPeer(hub, 'bob', rs, {
       epoch: 1,
       members,
@@ -34,10 +31,6 @@ describe('dispose during an in-flight heal', () => {
     })
     await flush()
 
-    // A heal that will find no responder, and a second lane operation queued behind it on the
-    // commit mutex. `dispose()` clears the rendezvous TIMEOUT — the only other thing that could
-    // resolve the waiter — so without a drain the waiter is never called: recover() never
-    // settles, commitTail never resolves, and the queued replay() hangs behind it forever.
     const healing = bob.peer.recover()
     const queued = bob.peer.replay()
     await flush(80)
@@ -52,10 +45,6 @@ describe('dispose during an in-flight heal', () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x72)
 
-    // The only responder withholds the last ledger entry: every gathered reply fails the head
-    // check, so the requester never bootstraps and its gather waits out the whole window. This
-    // is the ledger-side analogue of the recovery rendezvous — and the check here is that it
-    // does NOT depend on a timer dispose() clears.
     const bobCrypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
     const bobMLS = createMemoryGroupMLS({
       recoverySecret: rs,
@@ -77,9 +66,6 @@ describe('dispose during an in-flight heal', () => {
     })
     await flush()
 
-    // Alice rejoins against the lying responder: her external commit lands, but her bootstrap
-    // cannot complete, so she is left with an empty ledger against a live head. Her next lane
-    // operation gathers again, and waits.
     const alice = makeMLSPeer(hub, 'alice', rs, {
       epoch: 1,
       members,
@@ -89,9 +75,6 @@ describe('dispose during an in-flight heal', () => {
     await alice.peer.recover()
     expect(await alice.mls.isLedgerComplete()).toBe(false)
 
-    // A lane operation whose ledger gather is in flight, disposed mid-wait. It must still
-    // settle — bounded by the gather's own timeout, which is a local timer dispose() never
-    // touches — rather than hang the way an undrained recovery waiter would.
     const queued = alice.peer.replay()
     await flush(40)
     await alice.peer.dispose()

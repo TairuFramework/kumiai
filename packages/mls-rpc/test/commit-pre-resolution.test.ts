@@ -151,7 +151,6 @@ test('resolver faults and missing bodies retain their error boundary', async () 
       },
     }),
   ).rejects.toBeInstanceOf(MissingLedgerEntriesError)
-  // A body whose digest matches no requested ID is absent, not trusted.
   await expect(
     mls.processCommit({
       commit,

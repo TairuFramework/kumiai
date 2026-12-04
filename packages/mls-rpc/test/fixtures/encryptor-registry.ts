@@ -6,10 +6,6 @@ import type { DecryptFailure, MLSEncryptorRegistry } from '../../src/encryptor.j
 
 type EpochListener = (groupID: string, epoch: number, members?: ReadonlySet<string>) => void
 
-/**
- * One device's groups, held in memory. Every access runs under the group's mutex, and every
- * epoch it publishes comes from a commit applied to the live handle.
- */
 export class EncryptorTestRegistry implements MLSEncryptorRegistry {
   #handles = new Map<string, GroupHandle>()
   #mutexes = new Map<string, Mutex>()
@@ -18,7 +14,6 @@ export class EncryptorTestRegistry implements MLSEncryptorRegistry {
   #failures: Array<DecryptFailure> = []
   #receives: Array<number> = []
 
-  /** Frames accepted by each `withReceiveHandle` call, in call order. */
   get receives(): ReadonlyArray<number> {
     return this.#receives
   }
@@ -27,14 +22,12 @@ export class EncryptorTestRegistry implements MLSEncryptorRegistry {
     return this.#failures
   }
 
-  /** Hold a group's handle. Its first epoch is an observation, not a change. */
   track(handle: GroupHandle): void {
     if (this.#handles.has(handle.groupID)) throw new Error(`already tracking ${handle.groupID}`)
     this.#handles.set(handle.groupID, handle)
     this.#publish(handle)
   }
 
-  /** Apply commits to the live handle under the mutex, then publish the epoch reached. */
   async applyCommits(groupID: string, commits: Array<Uint8Array>): Promise<void> {
     await this.#mutex(groupID).run(async () => {
       const handle = this.#handle(groupID)

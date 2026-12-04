@@ -15,10 +15,6 @@ type Recorder = {
   unsubscribed: Array<[string, string]>
 }
 
-/**
- * FakeHub with the two teardown effects recorded. Wrapping rather than reading FakeHub's
- * internals: the contract is what the transport CALLS, and a recorder states that directly.
- */
 function recordingHub(): Recorder {
   const fake = new FakeHub()
   const published: Array<HubPublishParams> = []
@@ -57,12 +53,6 @@ type ControllableRecorder = {
   returnCallCount: () => number
 }
 
-/**
- * `recordingHub()` plus a receive double whose iterator `return()` is controllable (delayed /
- * rejecting) and whose `next()` can be made to reject once — the two knobs Slice 2's five tests
- * need. `next` and `return` still delegate to a real `FakeHub` iterator by default, so every
- * other transport behavior (message delivery, `result.done` on disconnect) stays real.
- */
 function controllableHub(): ControllableRecorder {
   const fake = new FakeHub()
   const published: Array<HubPublishParams> = []
@@ -109,8 +99,6 @@ function controllableHub(): ControllableRecorder {
               })
             }
             case 'hang': {
-              // Never settles, no timer (unlike 'delay'), so no open handle. Models the real wire
-              // hub during teardown, where return() parks behind the in-flight next().
               return new Promise<never>(() => {})
             }
             case 'reject': {
@@ -118,9 +106,6 @@ function controllableHub(): ControllableRecorder {
               return Promise.reject(error)
             }
             case 'throw': {
-              // Genuinely SYNCHRONOUS — thrown before any Promise is even constructed, unlike
-              // 'reject' above (an async rejection). Exercises the `iterator.return?.()` call-site
-              // guard in `releaseResources()`, which a rejecting promise never reaches.
               const { error } = returnBehavior
               throw error
             }
@@ -168,17 +153,9 @@ const publishSessionEnd = async (
   })
 }
 
-/**
- * The LOCAL teardown path. `transport-ack.test.ts:301` already covers a PEER's session-end
- * reaching `onSessionEnd`; nothing covered this side of it — that tearing down announces
- * itself and releases the subscription.
- */
 describe('createHubTunnelTransport teardown', () => {
   test('dispose publishes a session-end frame and unsubscribes', async () => {
     const { hub, published, unsubscribed } = recordingHub()
-    // A STRING sessionID, so `lockedSessionID` is set at construction: `sendSessionEnd` returns
-    // early on a null session ID, and a transport that has seen no traffic would publish
-    // nothing at all — the test would then assert against a vacuum and pass for the wrong reason.
     const transport = createHubTunnelTransport({
       hub,
       sessionID: 'teardown-dispose',
@@ -224,7 +201,6 @@ describe('createHubTunnelTransport teardown', () => {
     expect(endFrames).toHaveLength(1)
     expect(unsubscribed).toContainEqual(['did:key:local', 'topic:in'])
 
-    // Teardown is once-only (`torndown`), so disposing after an abort must not publish a second.
     await transport.dispose().catch(() => {})
     await flush()
     expect(
@@ -253,14 +229,9 @@ describe('createHubTunnelTransport teardown', () => {
     })
     await flush()
 
-    // `start()` sees the already-aborted signal and tears down synchronously DURING
-    // construction — before the hub-status registration block below it runs. Nothing ever
-    // clears a listener registered after that point, so the guard must skip it entirely.
     expect(onSpy).not.toHaveBeenCalled()
     expect(unsubscribed).toHaveLength(1)
 
-    // Defense in depth: even a later 'reconnecting' emission (were a listener somehow still
-    // registered) triggers no further teardown work.
     fake.simulateReconnecting()
     await flush(60)
     expect(unsubscribed).toHaveLength(1)
@@ -287,9 +258,6 @@ describe('createHubTunnelTransport teardown', () => {
 
       expect(unsubscribed).toContainEqual(['did:key:local', 'topic:in'])
 
-      // The hub-status listener must have been removed by the (now-routed-through)
-      // releaseResources() — a later 'reconnecting' emission arms no reconnect timer, so no
-      // second teardown-triggered publish follows.
       fake.simulateReconnecting()
       await flush(60)
       expect(unsubscribed.length).toBe(1)
@@ -353,11 +321,6 @@ describe('createHubTunnelTransport teardown', () => {
   describe('exception-safety (Slice 2, Finding E)', () => {
     test('unsubscribeEvents() throws synchronously: releaseResources() still completes the rest of cleanup', async () => {
       const { hub, fake, unsubscribed, published } = controllableHub()
-      // `hub.events.on('status', …)` is real (so a later status event still exercises real
-      // arm/clear logic), but the "off" function it hands back to the transport — what
-      // `unsubscribeEvents` becomes — throws SYNCHRONOUSLY when called. This is the sync-throw
-      // half of Finding E; the existing rejecting-`return()` doubles are async and never reach
-      // the `unsubscribeEvents()` try/catch at transport.ts (~lines 285-292).
       const originalOn = fake.events.on.bind(fake.events)
       vi.spyOn(fake.events, 'on').mockImplementation((name, listener, options) => {
         originalOn(name, listener, options)
@@ -380,28 +343,17 @@ describe('createHubTunnelTransport teardown', () => {
       })
       await flush()
 
-      // Dispose must still resolve (Disposer's own contract warns and resolves rather than
-      // rethrowing — see the Finding D test above), and everything AFTER the throwing
-      // `unsubscribeEvents()` call in `releaseResources()` must still have run.
       await transport.dispose().catch(() => {})
       await flush()
 
-      // Abort listener removed (comes right after the guarded call).
       expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function))
-      // hub.unsubscribe scheduled (comes after that).
       expect(unsubscribed).toContainEqual(['did:key:local', 'topic:in'])
-      // sendSessionEnd() — teardown()'s caller-side step after releaseResources() returns —
-      // still ran too.
       const endFrames = published
         .filter((params) => params.topicID === 'topic:out')
         .map((params) => decodeFrame(params.payload) as HubFrame)
         .filter((frame) => frame.kind === 'session-end')
       expect(endFrames).toHaveLength(1)
 
-      // Reconnect timer cleared: a later 'reconnecting' emission (the real listener is still
-      // technically registered, since our throwing "off" never actually unsubscribed it) arms
-      // no new teardown-triggered work — `torndown` guards it, and no leaked timer resurrects
-      // a second teardown pass.
       fake.simulateReconnecting()
       await flush(60)
       expect(unsubscribed.length).toBe(1)
@@ -416,9 +368,6 @@ describe('createHubTunnelTransport teardown', () => {
     test('iterator.return() throws synchronously: releaseResources() still completes the rest of cleanup', async () => {
       const { hub, unsubscribed, published, setReturnBehavior } = controllableHub()
       const returnError = new Error('sync return boom')
-      // A genuinely synchronous throw from `return()` itself — not a rejecting promise (already
-      // covered by the Finding D tests below) — which is what the `iterator.return?.()` call-site
-      // try/catch in `releaseResources()` (~lines 301-312) exists to guard.
       setReturnBehavior({ kind: 'throw', error: returnError })
 
       const transport = createHubTunnelTransport({
@@ -433,14 +382,8 @@ describe('createHubTunnelTransport teardown', () => {
       await transport.dispose().catch(() => {})
       await flush()
 
-      // hub.unsubscribe scheduling precedes the throwing `iterator.return()` call in
-      // `releaseResources()`'s own ordering, so it is unaffected either way — asserted here for
-      // completeness (Finding E's own list of "the rest of cleanup").
       expect(unsubscribed).toContainEqual(['did:key:local', 'topic:in'])
 
-      // What THIS guard actually protects: `releaseResources()` returning normally at all, so
-      // `teardown()`'s next step — `sendSessionEnd()` — still runs. An unguarded synchronous
-      // throw here propagates out of `releaseResources()` and strands that publish.
       const endFrames = published
         .filter((params) => params.topicID === 'topic:out')
         .map((params) => decodeFrame(params.payload) as HubFrame)
@@ -451,10 +394,6 @@ describe('createHubTunnelTransport teardown', () => {
 
   test('session-end: ack is observed before iterator.return() resolves', async () => {
     const { hub, acked, setReturnBehavior, returnCallCount } = controllableHub()
-    // A delayed return() opens a window: if the ack landed only AFTER return() resolved, it
-    // would still be empty at the midpoint check below. Ordering is a spec requirement — the
-    // subscription-close comment at transport.ts (ack before iterator.return()) — not an
-    // artifact of both settling in the same microtask.
     setReturnBehavior({ kind: 'delay', ms: 50 })
 
     const transport = createHubTunnelTransport({
@@ -468,7 +407,6 @@ describe('createHubTunnelTransport teardown', () => {
 
     await publishSessionEnd(hub, 'teardown-ack-order', 'did:key:remote', 'topic:in', 0)
 
-    // Midpoint: well before the 50ms return() delay settles, ack must already have landed.
     await flush(15)
     expect(acked).toHaveLength(1)
     expect(returnCallCount()).toBe(1)
@@ -480,8 +418,6 @@ describe('createHubTunnelTransport teardown', () => {
   describe('drain close is fire-and-forget, never awaited (Slice 2)', () => {
     test('ordinary dispose(): resolves without awaiting the drain close', async () => {
       const { hub, setReturnBehavior, returnCallCount } = controllableHub()
-      // A never-settling return() (the real wire hub's teardown shape). The old awaited close
-      // deadlocked here.
       setReturnBehavior({ kind: 'hang' })
 
       const transport = createHubTunnelTransport({
@@ -493,9 +429,7 @@ describe('createHubTunnelTransport teardown', () => {
       })
       await flush()
 
-      // Would time out (deadlock) if dispose() awaited the parked close.
       await expect(transport.dispose()).resolves.toBeUndefined()
-      // The close was still initiated once (fire-and-forget ≠ never-called).
       expect(returnCallCount()).toBe(1)
     })
 
@@ -512,12 +446,10 @@ describe('createHubTunnelTransport teardown', () => {
       })
       await flush()
 
-      // The remote session-end already tears down (and fires the hung close) once.
       await publishSessionEnd(hub, 'teardown-drain-session-end', 'did:key:remote', 'topic:in')
       await flush(10)
       expect(returnCallCount()).toBe(1)
 
-      // A following dispose() still resolves — it neither awaits the hung close nor re-closes.
       await expect(transport.dispose()).resolves.toBeUndefined()
       expect(returnCallCount()).toBe(1)
     })
@@ -543,13 +475,9 @@ describe('createHubTunnelTransport teardown', () => {
     })
     await flush()
 
-    // The drain close is fire-and-forget on every path — `releaseResources()`'s no-op catch swallows
-    // a rejecting `return()`, and nothing awaits it. So the voluntary path matches the involuntary
-    // one below: no unhandled rejection, and no Disposer warn (which an awaited close would produce).
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       await expect(transport.dispose()).resolves.toBeUndefined()
-      // Give the rejected return() promise a full turn to surface as unhandled if it were unguarded.
       await flush(60)
       expect(caught).toHaveLength(0)
       expect(warnSpy).not.toHaveBeenCalledWith('Disposer dispose callback rejected', returnError)
@@ -581,16 +509,11 @@ describe('createHubTunnelTransport teardown', () => {
 
     try {
       await expect(transport.read()).rejects.toBeInstanceOf(TimeoutInterruption)
-      // Give the rejected return() promise's settlement a full turn to surface as unhandled.
       await flush(60)
       expect(caught).toHaveLength(0)
     } finally {
       process.off('unhandledRejection', onUnhandledRejection)
-      await transport.dispose().catch(() => {
-        // transport.dispose() resolves rather than rejects here (enkaku's Disposer base swallows a
-        // rejecting dispose callback into console.warn), so this catch is belt-and-suspenders — not
-        // what this test is about; only the process-level unhandledRejection matters here.
-      })
+      await transport.dispose().catch(() => {})
     }
   })
 })

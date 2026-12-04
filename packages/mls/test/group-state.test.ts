@@ -124,7 +124,6 @@ describe('group state codec', () => {
     const durable = serializeGroupState(bobGroup)
     await bobGroup.decrypt({ message: frame })
 
-    // A pending proposal makes the volatile side differ outside the secret tree too.
     const { newState: volatile } = await createProposal({
       context: bobGroup.context,
       state: bobGroup.state,

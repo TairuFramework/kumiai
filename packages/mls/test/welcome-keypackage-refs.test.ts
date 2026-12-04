@@ -33,8 +33,6 @@ describe('welcomeKeyPackageRefs', () => {
 
     expect(welcomeKeyPackageRefs(added.welcomeMessage)).toEqual(expected)
 
-    // Same Welcome, decoded — the branch the framed-bytes assertion above never touches, since
-    // commitInvite only ever hands out framed bytes.
     const framed = decode(mlsMessageDecoder, added.welcomeMessage)
     if (framed == null || framed.wireformat !== wireformats.mls_welcome) {
       throw new Error('test setup: expected a framed MLSMessage(Welcome)')

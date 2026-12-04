@@ -75,7 +75,6 @@ describe('hub migrations', () => {
       .insertInto('hub_last_resort_key_packages')
       .values({ owner_did: 'did:test:a', key_package: 'kp-1' })
       .execute()
-    // The primary key is what enforces one slot per owner: a second plain insert fails.
     await expect(
       tables
         .insertInto('hub_last_resort_key_packages')
@@ -86,7 +85,6 @@ describe('hub migrations', () => {
   })
 })
 
-// Apply only the old migrations first, using Hozon's real migration ledger and prefixing.
 describe.each(backends())('subscription migration ($name)', (backend) => {
   afterEach(() => backend.cleanup())
   test('upgrades existing subscriptions without losing deliveries or reusing their generation', async () => {

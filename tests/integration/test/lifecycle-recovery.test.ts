@@ -762,7 +762,6 @@ test('a reply-ledger floor ends peer recovery without publication and holds late
   })
   s.installAlice(ahead.newGroup)
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
-  // The outcome needs Alice's reply, so her seal time must not race the responder window.
   const immediateTimeout = globalThis.setTimeout
   vi.useFakeTimers({
     toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],

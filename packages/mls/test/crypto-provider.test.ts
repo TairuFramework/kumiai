@@ -52,10 +52,8 @@ import {
 } from './fixtures/lifecycle-ledger.js'
 import { buildManagementCapability } from './fixtures/management-capability.js'
 
-// Captured so a provider's own delegation is not counted by the spy on the default provider.
 const nobleVerify = nobleCrypto.verify.bind(nobleCrypto)
 
-/** Delegates to the default; `refuse` decides per signed message. Every instance has its own memo. */
 function providerWith(refuse: (message: Uint8Array) => boolean) {
   const calls = { verify: 0 }
   const verdict = async (item: VerifyItem) => {
@@ -76,13 +74,11 @@ function providerWith(refuse: (message: Uint8Array) => boolean) {
 const counting = () => providerWith(() => false)
 const refusing = () => providerWith(() => true).provider
 
-/** Refuses only the signature over one token, so everything else around it still verifies. */
 function refusingToken(raw: string): CryptoProvider {
   const expected = fromUTF(readCapability(raw).data)
   return providerWith((message) => equalBytes(message, expected)).provider
 }
 
-/** Accepts until flipped; a signature first seen after the flip reaches the refusal. */
 function switchable() {
   const state = { refuse: false }
   return { state, ...providerWith(() => state.refuse) }
@@ -165,7 +161,6 @@ describe('ledger entry verification', () => {
       await expect(
         verifyLedgerEntry({ token: tokens[0] as string, crypto: provider }),
       ).rejects.toBe(failure)
-      // Concurrent misses share one provider call.
       const settled = await Promise.allSettled(
         tokens.map((token) => verifyLedgerEntry({ token, crypto: provider })),
       )
@@ -221,7 +216,6 @@ describe('ledger entry verification', () => {
     expect(await refused.applyLedgerEntries(exported)).toEqual([])
     expect(refused.ledger).toEqual([])
 
-    // The same inputs through a default handle, or the check above proves nothing.
     expect(await (await restore()).applyLedgerEntries(exported)).toHaveLength(1)
   })
 })
@@ -243,7 +237,6 @@ describe('capability check', () => {
     }
     expect(await verifyManagementCapability(params)).toBe(true)
     const crypto = refusingToken(cap.capability)
-    // Only the token is refused: the chain still folds, so the false below is verifyToken's.
     expect((await foldChain(cap.controllerID, cap.prefix, { crypto })).ok).toBe(true)
     expect(await verifyManagementCapability({ ...params, crypto })).toBe(false)
     expect(await verifyManagementCapability({ ...params, crypto: refusing() })).toBe(false)
@@ -275,7 +268,6 @@ describe('leaf authentication', () => {
     })
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
     await expect(verifyLeafCredential(credential, leaf.publicKey)).resolves.toBeUndefined()
-    // The child token's signature is checked by the raw verifier, not verifyToken.
     await expect(
       verifyLeafCredential(credential, leaf.publicKey, {
         crypto: refusingToken(binding.capability as string),
@@ -291,7 +283,6 @@ describe('leaf authentication', () => {
     await expect(
       verifyLeafCredential(credential, leaf.publicKey, { crypto: refusingToken(parent) }),
     ).rejects.toHaveProperty('reason', 'signature-invalid')
-    // The structural stage skips checkCapability, so only the direct parent check can refuse here.
     await expect(
       verifyLeafCredential(credential, leaf.publicKey, {
         crypto: refusingToken(parent),
@@ -484,7 +475,6 @@ describe('recovery', () => {
 })
 
 describe('default provider', () => {
-  /** Rotates over fresh signatures, so a site that dropped the provider misses the default memo. */
   async function rotation(
     seed: Uint8Array,
     did: string,
@@ -562,7 +552,6 @@ describe('default provider', () => {
         controllerLog: asControllerLog([first]),
       })
 
-      // A delegated leaf: raw signature check, parent token, capability walk and holder grant.
       const bundle = await createKeyPackageBundle({
         now: Date.now,
         identity: joiner,
@@ -662,7 +651,6 @@ describe('default provider', () => {
       expect(calls.verify).toBeGreaterThan(0)
       expect(reached()).toBe(0)
 
-      // An unexercised instrument would pass the line above.
       expect((await foldChain(did, [first])).ok).toBe(true)
       expect(reached()).toBeGreaterThan(0)
     } finally {

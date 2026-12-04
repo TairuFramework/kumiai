@@ -23,19 +23,13 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-// Default retention 0, so `purge({ olderThan: 0 })` can empty a topic whose only subscriber holds
-// the default.
 async function storeFor(backend: Backend, options: HubStoreOptions): Promise<HubStore> {
   const db = await backend.open()
   db.register(createHubStoreDefinition({ defaultRetention: 0, ...options }))
   return await getHubStore(db)
 }
 
-// Present the store at the LogHub seam. The store is a pull API and live push belongs to
-// `@kumiai/hub-server`'s handlers, so a delivery poll stands in for `receive`.
 function logHubOver(store: HubStore): ConformanceLogHub {
-  // The suite calls `subscribe` without awaiting it and then publishes. Over the wire each call is
-  // its own awaited request, so chaining reproduces that ordering.
   let tail: Promise<unknown> = Promise.resolve()
   function chain<Result>(operation: () => Promise<Result>): Promise<Result> {
     const next = tail.then(operation, operation)
@@ -71,8 +65,6 @@ function logHubOver(store: HubStore): ConformanceLogHub {
     }
     return {
       [Symbol.asyncIterator]: () => iterator,
-      // Read between polls: a loop suspended in a fetch would only honour a generator's queued
-      // `return` at its next yield, which a subscription asserting silence never reaches.
       return: () => {
         stopped = true
       },
@@ -88,8 +80,6 @@ function logHubOver(store: HubStore): ConformanceLogHub {
       await chain(() => store.unsubscribe({ subscriberDID, topicID }))
     },
     receive,
-    // Passed straight through: an absent `expectedHead` is an unconditional publish and a null one
-    // is the empty-topic sentinel.
     publish: (publishParams) => chain(() => store.publish(publishParams)),
     fetchTopic: (fetchParams) => chain(() => store.fetchTopic(fetchParams)),
   }

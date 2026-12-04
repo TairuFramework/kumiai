@@ -254,11 +254,6 @@ function credentialEqual(
   )
 }
 
-/**
- * Whether a direct capability from the anchor's controller replaces a leaf whose issuer the group
- * recorded revoked. Such a replacement only trades a revoked issuer's credential for the
- * controller's own, so it need not be newer.
- */
 function replacesRevokedIssuer(
   group: GroupHandle,
   binding: ControllerBinding,
@@ -280,7 +275,6 @@ async function checkBinding(
   group: GroupHandle,
   leaf: LeafNode,
   previous?: LeafNode,
-  /** The leaf arrives in a Welcome tree rather than as an entry. */
   welcome = false,
   judging: JudgingContext = { registry: group.registry, stage: 'full', mode: 'admit' },
 ): Promise<void> {
@@ -452,7 +446,6 @@ export function isUnchangedCredential(
   )
 }
 
-/** The same credential and key a tree already holds at that leaf index. */
 export function isUnchangedLeaf(
   tree: ClientState['ratchetTree'],
   index: number,
@@ -462,11 +455,6 @@ export function isUnchangedLeaf(
   return held != null && isUnchangedCredential(held, leaf)
 }
 
-/**
- * Survivors of a commit are judged against the tree before it: an evidenced child keeps a denied
- * issuer only with the credential it already held there. A Welcome joiner has no earlier tree, so
- * it keeps any evidenced child the tree it received holds.
- */
 type SurvivorOrigin = { kind: 'commit'; before: ClientState['ratchetTree'] } | { kind: 'welcome' }
 
 async function checkSurvivors(
@@ -564,7 +552,6 @@ export type LifecycleGate = {
   postApply: (state: ClientState) => Promise<void>
 }
 
-/** The callback judges proposals; survivors check the path before any state is installed. */
 export async function prepareLifecycleGate(
   params: PrepareLifecycleGateParams,
 ): Promise<LifecycleGate> {
@@ -614,7 +601,6 @@ export async function prepareLifecycleGate(
     throw new RevokeProofError('detached')
   const proofs = lifecycleEntries.filter((verified) => ['revoke', 'reset'].includes(opOf(verified)))
   const clocks = lifecycleEntries.filter((verified) => opOf(verified) === 'clock')
-  // A proof commit enacts its proof and at most one clock, nothing else.
   const proofCarriesOtherEntries =
     proofs.length > 0 && entries.length !== proofs.length + clocks.length
   if (
@@ -791,12 +777,10 @@ export async function prepareLifecycleGate(
         case defaultProposalTypes.remove: {
           const target = proposal.remove.removed
           const old = leafAt(before, target)
-          // A self-removal proposal is honoured only when another member commits it.
           const selfRemoval =
             proposalSender === target &&
             (incoming.kind === 'proposal' || incoming.senderLeafIndex !== target)
           const authorised = proofs.length > 0 || lapsed.has(target) || selfRemoval
-          // Admitting a fresh key package may replace its DID's one stale leaf in the same commit.
           const replacement =
             controller == null ||
             authorised ||
@@ -841,7 +825,6 @@ export async function prepareLifecycleGate(
       throw new Error('Missing head move')
     if (controller != null && incoming.kind === 'commit' && incoming.senderLeafIndex != null) {
       const sender = leafAt(before, incoming.senderLeafIndex)
-      // A lapsed sender may only commit clock entries and the head move they need.
       const changesMoreThanHead = proposals.some(
         ({ proposal }) => proposal.proposalType !== defaultProposalTypes.group_context_extensions,
       )
@@ -918,7 +901,6 @@ export type AssertSenderNotLapsedParams = YieldOptions & {
   extensions: Array<GroupContextExtension>
 }
 
-/** Historical messages use the tree and registry authenticated in their own epoch. */
 export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams): Promise<void> {
   const { group, tree, leafIndex, extensions } = params
   const controller = group.anchor.controller
@@ -943,14 +925,13 @@ export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams)
 }
 
 export type AssertRecoveryBindingParams = YieldOptions & {
-  /** Clock for the author-time check of the replacement binding, read once. */
   now: Now
   group: GroupHandle
   identity: OwnIdentity
   controller: ControllerBinding
 }
 
-/** @internal Check a replacement against the complete external admission predicates. */
+/** @internal */
 export async function assertRecoveryBinding(params: AssertRecoveryBindingParams): Promise<void> {
   const { group, identity: ownIdentity, controller } = params
   assertBindingAuthorTime({

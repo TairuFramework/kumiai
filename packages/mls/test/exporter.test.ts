@@ -16,10 +16,6 @@ import type { Invite } from '../src/types.js'
 const LABEL = 'kumiai/app-topic/v1'
 const CONTEXT = new TextEncoder().encode('room')
 
-/**
- * Alice (admin, leaf 0), Bob (member, leaf 1) and Carol (member, leaf 2) at epoch 3,
- * plus the shared entry resolver every receiver folds commits through.
- */
 async function threeMemberGroup(groupID: string) {
   const alice = randomIdentity()
   const bob = randomIdentity()
@@ -73,7 +69,6 @@ async function threeMemberGroup(groupID: string) {
 
   const addBob = await join(created, bob)
   const addCarol = await join(addBob.adminGroup, carol)
-  // Bob has to walk the commit that added Carol to reach the same epoch.
   await addBob.joined.processMessage({ message: addCarol.commit })
 
   return {
@@ -97,9 +92,6 @@ describe('MLS exporter secret', () => {
     expect(await carolGroup.exportSecret({ label: LABEL, context: CONTEXT })).toEqual(fromAlice)
     expect(fromAlice.length).toBe(32)
 
-    // Alice removes Bob (leaf 1). Alice and Carol move to the next epoch; Bob's own handle
-    // stays where it was, since the commit's UpdatePath excludes his leaf. Same label, same
-    // context, different epoch: different bytes.
     const removed = await removeMember({ group: aliceGroup, leafIndex: 1 })
     await carolGroup.processMessage({ message: removed.commitMessage })
     expect(removed.newGroup.epoch).toBe(3n)
@@ -110,7 +102,6 @@ describe('MLS exporter secret', () => {
     expect(await carolGroup.exportSecret({ label: LABEL, context: CONTEXT })).toEqual(atFour)
     expect(atFour).not.toEqual(fromAlice)
 
-    // Bob, removed, keeps epoch 3's secret for life and cannot follow it forward.
     expect(await bobGroup.exportSecret({ label: LABEL, context: CONTEXT })).toEqual(fromAlice)
     expect(await bobGroup.exportSecret({ label: LABEL, context: CONTEXT })).not.toEqual(atFour)
   })

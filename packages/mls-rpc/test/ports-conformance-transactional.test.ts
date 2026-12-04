@@ -24,11 +24,6 @@ import {
   type TransactionalAccess,
 } from './fixtures/transactional-access.js'
 
-/**
- * The same contracts as `ports-conformance.test.ts`, over a host that restores a fresh handle for
- * every mutation and open and publishes only after its conditional write commits.
- */
-
 function hinted(access: HandleAccess, offset: () => number): HandleAccess {
   return { ...access, epoch: () => access.epoch() + offset() }
 }
@@ -118,7 +113,6 @@ testPendingGroupCryptoConformance({
           : undefined
       },
       saveHandle: saveLive,
-      // Every handle this host publishes is the one its stored row holds.
       liveContextOwned: () => {
         const stored = decodeClientState(store.snapshot().state)
         return (
@@ -145,7 +139,6 @@ testPendingGroupCryptoConformance({
           throw new Error('missing credential')
         const credential = node.leaf.credential
         const original = credential.identity
-        // The working handle is restored from the row, so the row carries the damage too.
         credential.identity = new TextEncoder().encode('not-json-garbage')
         void saveLive()
         return () => {

@@ -63,14 +63,10 @@ describe('createBroadcastResponder', () => {
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     })
 
-    // Inject raw non-JSON bytes directly onto the bus, bypassing the transport's
-    // write() guard. This simulates an undecryptable message from another group.
     bus.publish({ topicID: TOPIC, payload: fromUTF('not-valid-json{{{{') })
 
-    // Let the failing decode settle — the stream must NOT die.
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-    // The responder and client transports should still be functional.
     const result = await client.request({ prc: 'ping', prm: {}, timeoutMs: 1000 })
     expect(result).toBe('pong')
 
@@ -80,8 +76,6 @@ describe('createBroadcastResponder', () => {
 
   test('suppressible: a slow responder stays silent once it sees another reply', async () => {
     const bus = createMemoryBus()
-    // Deterministic jitter: peer-1 replies immediately, peer-2 waits long enough
-    // to observe peer-1's reply and suppress itself.
     const fast = createBroadcastResponder({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
       from: 'peer-1',
@@ -110,9 +104,6 @@ describe('createBroadcastResponder', () => {
 
   test('suppressible: a fast erroring responder does not suppress a slower successful one', async () => {
     const bus = createMemoryBus()
-    // peer-1 replies first (jitter 0) but THROWS. peer-2 waits (jitter 50) and succeeds.
-    // With the bug, peer-1's error reply marks the rid replied and peer-2 stays silent,
-    // so the client times out. Fixed: an error reply never suppresses.
     const failing = createBroadcastResponder({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
       from: 'peer-1',
@@ -153,9 +144,6 @@ describe('createBroadcastResponder', () => {
       requestHandlers: { ping: suppressible({ handler: () => 'pong', jitterMs: 0 }) },
       getJitterMs: () => 0,
     })
-    // A raw error `res` frame is injected onto the bus for the exact rid the client is
-    // about to use, before the real request reaches the responder. If the observe-loop
-    // suppressed on it (pre-fix), the responder would silently ignore that request.
     bus.publish({
       topicID: TOPIC,
       payload: encodeFrame({
@@ -215,8 +203,6 @@ describe('createBroadcastResponder', () => {
       events,
     })
 
-    // An app event (typ:'event') whose OWN data legitimately carries kind:'req'. This is app data,
-    // not a control frame, and must reach the event listener — the collision this change fixes.
     bus.publish({
       topicID: TOPIC,
       payload: encodeFrame({
@@ -245,8 +231,6 @@ describe('createBroadcastResponder', () => {
       events,
     })
 
-    // A control frame (typ:'ctrl', kind:'req') whose rid is not a string fails the req guard. It is
-    // control, so it is NEVER forwarded to the events emitter regardless.
     bus.publish({
       topicID: TOPIC,
       payload: encodeFrame({
@@ -274,7 +258,6 @@ describe('createBroadcastResponder', () => {
         slow: ({ context }) => {
           capturedSignal = context?.signal
           release()
-          // Never resolves on its own; the test disposes the responder to abort it.
           return new Promise((resolve) => {
             context?.signal?.addEventListener('abort', () => resolve('aborted'), { once: true })
           })
@@ -307,8 +290,6 @@ describe('createBroadcastResponder', () => {
       requestHandlers: {
         slow: ({ context }) => {
           release()
-          // Resolves ON abort, the exact pattern that resumes `handleRequest` after
-          // `dispose()` has already cleared `suppressTimers`/`inFlight`.
           return new Promise((resolve) => {
             context?.signal?.addEventListener('abort', () => resolve('aborted'), { once: true })
           })
@@ -324,8 +305,6 @@ describe('createBroadcastResponder', () => {
 
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
     await responder.dispose()
-    // Flush the microtask queue so the abort-resumed `handleRequest` continuation (if any)
-    // has run before we inspect what timers it registered.
     await Promise.resolve()
     await Promise.resolve()
     await Promise.resolve()

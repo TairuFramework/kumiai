@@ -19,7 +19,6 @@ export type StartTestRelayParams = {
   identity?: OwnIdentity
   allowedDIDs?: Array<string>
   path?: string
-  /** Without a socket the URL uses a `.invalid` origin; reach the relay through `fetch`. */
   listen?: boolean
 }
 

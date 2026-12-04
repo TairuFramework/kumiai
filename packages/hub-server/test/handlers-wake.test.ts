@@ -21,18 +21,12 @@ type HubTransports = DirectTransports<
   AnyClientMessageOf<HubProtocol>
 >
 
-// `CreateHubParams.wake` requires a `sender`, which nothing here ever calls: the dispatcher's
-// `notify` only fires from the publish fan-out, wired in a later task. This double stands in so
-// the harness can exercise the real `createHub` wake wiring with just a registry.
 const NOOP_WAKE_SENDER: WakeSender = { send: async () => 'delivered' }
 
 type TestHubOptions = Omit<CreateHubParams, 'identity' | 'store' | 'transport' | 'wake'> & {
   wake?: { registry: WakeRegistry }
 }
 
-// Reuse the harness pattern from hub.test.ts: a hub over an in-memory transport with an
-// authenticated client DID, collapsed to a single pre-connected client since every test here
-// only needs one caller.
 async function createTestHub(
   options: TestHubOptions,
 ): Promise<{ client: Client<HubProtocol>; clientDID: string; dispose: () => Promise<void> }> {
@@ -62,16 +56,12 @@ async function createTestHub(
   return { client, clientDID: clientIdentity.id, dispose }
 }
 
-// P-256 keypair for a recipient endpoint, as in test/wake.test.ts. Only the dispatch path cares
-// that a registration is well-formed enough to seal a hint against; nothing here opens it.
 const recipientPrivateKey = p256.utils.randomSecretKey()
 const recipientAuthSecretBytes = crypto.getRandomValues(new Uint8Array(16))
 const recipientPublicKeyB64u = Buffer.from(p256.getPublicKey(recipientPrivateKey, false)).toString(
   'base64url',
 )
 const recipientAuthSecretB64u = Buffer.from(recipientAuthSecretBytes).toString('base64url')
-// Opens what `sealWakeHint` sealed, so a test can assert the hint's actual contents rather than
-// just that something was sent.
 const recipientOpener = { privateKey: recipientPrivateKey, authSecret: recipientAuthSecretBytes }
 
 function createRecordingSender(): {
@@ -88,16 +78,12 @@ function createRecordingSender(): {
   return { sender, sent }
 }
 
-// A schema-valid topicID: 43-char base64url, the shape the hub's enkaku server enforces — it
-// validates params against the protocol, which pins topicID to `^[A-Za-z0-9_-]{43}$`.
 const PAIR_TOPIC = ((): string => {
   const bytes = new Uint8Array(32)
   bytes.set(fromUTF('pair-topic').subarray(0, 32))
   return toB64U(bytes)
 })()
 
-// Tight real-time poll rather than a fixed sleep: resolves the instant the predicate turns true
-// instead of gambling a fixed delay is long enough (and wasting it when the event is instant).
 async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
   const start = Date.now()
   while (!predicate()) {
@@ -108,17 +94,6 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<vo
   }
 }
 
-/**
- * The negative counterpart of `waitUntil`: asserts `read()` STAYS at `value` for `forMs`.
- *
- * A "nothing happened" claim cannot be polled to a conclusion, but it can be polled to a failure.
- * Sleeping the span and asserting once at the end is the worse shape twice over: on a slow runner
- * the span can expire before the thing it was meant to outlast, which is a FALSE PASS, and when a
- * regression does fire it still burns the whole span before reporting. Checking continuously means
- * a break is caught at the instant it happens — but a negative assertion can never conclude early,
- * so every green run pays the full `forMs` regardless of how generous it is. Keep `forMs` a small,
- * deliberate multiple of the window under test, not a "why not" round number.
- */
 async function expectStaysAt(read: () => number, value: number, forMs: number): Promise<void> {
   const deadline = Date.now() + forMs
   while (Date.now() < deadline) {
@@ -140,12 +115,6 @@ type TestPublisher = {
   }) => Promise<{ sequenceID: string }>
 }
 
-/**
- * Two authenticated clients sharing one hub, both subscribed to `topic-a`. The second DID
- * (`offlineDID`) has no live receive channel — and so no entry in the hub's client registry —
- * until `bringOnline()` opens one. That lets one harness exercise both the "no live channel"
- * wake path and its "online, no wake" counterpart.
- */
 async function createTestHubPair(options: TestHubPairOptions): Promise<{
   publisher: TestPublisher
   publisherDID: string
@@ -191,9 +160,6 @@ async function createTestHubPair(options: TestHubPairOptions): Promise<{
   async function bringOnline(): Promise<void> {
     subscriberChannel = subscriberClient.createChannel('hub/v1/receive', { param: {} })
     subscriberChannel.readable.getReader()
-    // Observe the bind (registry.bindReceiveWriter) directly rather than sleeping a fixed guess at
-    // how long it takes: a busy CI runner can make a fixed delay too short (flaky) or needlessly
-    // long (slow) — polling the actual registry state is exact either way.
     await waitUntil(() => hub.registry.isWriterBound(subscriberIdentity.id))
   }
 
@@ -233,9 +199,6 @@ describe('hub/v1/wake/register', () => {
       }),
     ).resolves.toEqual({ registered: true })
 
-    // The full stored object, not a subset: a handler that swapped publicKey/authSecret or
-    // dropped a field would still pass a partial assertion. Everything the sender fed in must
-    // round-trip verbatim, and the DID must be the authenticated caller's, not a wire field.
     expect(await registry.get(clientDID)).toEqual({
       did: clientDID,
       kind: 'webpush',
@@ -305,11 +268,6 @@ describe('hub/v1/wake/register', () => {
     await dispose()
   })
 
-  // The schema asks only for `minLength: 1`, so key material the hub can NEVER use registers
-  // happily and answers `registered: true`. Every subsequent frame for that DID then fails inside
-  // `sealWakeHint` — one error per frame, forever, since a seal failure is not a `gone` verdict and
-  // nothing ever removes the entry. The device believes it is reachable and is never woken: exactly
-  // the outcome `WakeNotSupportedError` exists to prevent, arriving through another door.
   test('refuses a publicKey that is not a 65-byte uncompressed P-256 point', async () => {
     const registry = createMemoryWakeRegistry()
     const { client, clientDID, dispose } = await createTestHub({ wake: { registry } })
@@ -324,7 +282,6 @@ describe('hub/v1/wake/register', () => {
         },
       }),
     ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidPayload })
-    // Refused, not stored-then-refused: nothing may be left behind for the dispatcher to find.
     expect(await registry.get(clientDID)).toBeNull()
     await dispose()
   })
@@ -347,9 +304,6 @@ describe('hub/v1/wake/register', () => {
     await dispose()
   })
 
-  // The case a length check cannot see: 65 bytes, correct 0x04 prefix, not on P-256. It breaks
-  // every seal exactly as a short key does, and just as silently — nothing here is a `gone`
-  // verdict, so the entry lives forever and the device is never woken.
   test('refuses a 65-byte publicKey that is not a point on P-256', async () => {
     const registry = createMemoryWakeRegistry()
     const { client, clientDID, dispose } = await createTestHub({ wake: { registry } })
@@ -392,13 +346,6 @@ describe('hub/v1/wake/register', () => {
     const registry = createMemoryWakeRegistry()
     const { client, dispose } = await createTestHub({ wake: { registry } })
 
-    // The param schema declares no `did` property and sets `additionalProperties: false`, so a
-    // caller trying to name another DID must be rejected outright — not accepted with the extra
-    // field quietly dropped, which would leave an attacker unsure whether their attempt to
-    // redirect someone else's wakes was refused or merely ignored.
-    // `EK08` is enkaku's own schema-validation rejection ("Invalid protocol message"): the
-    // request never reaches the handler at all, because `additionalProperties: false` on the
-    // param schema is the thing actually doing the rejecting.
     await expect(
       client.request('hub/v1/wake/register', {
         param: {
@@ -415,9 +362,6 @@ describe('hub/v1/wake/register', () => {
   })
 })
 
-// A wake registration is the one durable cross-group per-device identifier the design introduces,
-// so it is the procedure a host is most likely to want a say over — and `AuthorizeRequest` is a
-// union hosts close over exhaustively, so a variant added after release is a break for them.
 describe('the authorize hook gates both wake procedures', () => {
   test('a refused wake/register is denied and stores nothing', async () => {
     const registry = createMemoryWakeRegistry()
@@ -445,9 +389,6 @@ describe('the authorize hook gates both wake procedures', () => {
     })
 
     expect(await registry.get(clientDID)).toBeNull()
-    // The hook is handed the authenticated caller and the sender tag, and nothing more: the
-    // endpoint and the key material stay out of it, because the hub never interprets an endpoint
-    // and a hook that saw one would be a second place it gets read.
     expect(seen).toEqual([{ action: 'wake/register', did: clientDID, kind: 'webpush' }])
     await dispose()
   })
@@ -514,7 +455,6 @@ describe('the authorize hook gates both wake procedures', () => {
     await expect(client.request('hub/v1/wake/unregister', { param: {} })).rejects.toMatchObject({
       code: HUB_ERROR_CODES.authorizationDenied,
     })
-    // Still registered: the refusal must happen before the delete, not be reported after it.
     expect(await registry.get(clientDID)).not.toBeNull()
     expect(seen.map((req) => req.action)).toEqual(['wake/register', 'wake/unregister'])
     await dispose()
@@ -544,8 +484,6 @@ describe('the authorize hook gates both wake procedures', () => {
     await dispose()
   })
 
-  // A hook written before these variants existed must not start refusing them. The union's own
-  // doc states that contract; this pins it for the two procedures that just joined.
   test('a hook that only knows the older actions still allows both', async () => {
     const registry = createMemoryWakeRegistry()
     const { client, clientDID, dispose } = await createTestHub({
@@ -596,9 +534,6 @@ describe('hub/v1/wake/unregister', () => {
     await dispose()
   })
 
-  // `register` consumed a token and `unregister` did not, so the pair was asymmetric in exactly
-  // the direction that matters: the uncounted half is the one an abusive caller uses, and here it
-  // is the half that writes to a durable registry. subscribe/unsubscribe already charge both.
   test('consumes the per-DID rate limit, like register and unsubscribe', async () => {
     const registry = createMemoryWakeRegistry()
     const { client, dispose } = await createTestHub({
@@ -643,10 +578,6 @@ describe('wake on publish', () => {
     const { sequenceID } = await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
 
     await vi.waitFor(() => expect(sent).toHaveLength(1))
-    // The hint's contents are what tell a woken device WHAT to fetch — assert them, not just that
-    // something was sent. `did` alone is covered by the registry lookup (a wrong DID finds no
-    // registration), but `topicID`/`sequenceID` are only ever asserted at the dispatcher level in
-    // wake.test.ts, never through this fan-out hook.
     const sentFirst = sent[0]
     if (sentFirst === undefined) throw new Error('expected a sent wake ping')
     expect(openWakeHint({ body: sentFirst.body, opener: recipientOpener })).toEqual({
@@ -658,7 +589,6 @@ describe('wake on publish', () => {
   })
 
   test('does NOT wake a subscriber that is online', async () => {
-    // Same harness, but the second client holds an open hub/v1/receive channel.
     const registry = createMemoryWakeRegistry()
     const { sender, sent } = createRecordingSender()
     const { publisher, offlineDID, bringOnline, dispose } = await createTestHubPair({
@@ -674,8 +604,6 @@ describe('wake on publish', () => {
     await bringOnline()
 
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
-    // Same shape as the cancellation tests: a fixed sleep here could end before the fan-out's
-    // fire-and-forget dispatch even got a turn, and pass without having observed anything.
     await expectStaysAt(() => sent.length, 0, 300)
     await dispose()
   })
@@ -715,17 +643,11 @@ describe('wake on publish', () => {
     })
 
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
-    // Same shape as the cancellation tests: a fixed sleep here could end before the fan-out's
-    // fire-and-forget dispatch even got a turn, and pass without having observed anything.
     await expectStaysAt(() => sent.length, 0, 300)
     await dispose()
   })
 
   test('reconnecting cancels the pending trailing summary', async () => {
-    // A short (but not knife-edge) debounce window so the trailing summary — if not cancelled —
-    // arrives on real timers within the test's own budget. 30ms was too tight: publish #2's full
-    // RPC round trip, plus createChannel, plus the server-side bind, all had to land inside 30ms of
-    // publish #1's notify, which a busy CI runner cannot promise. 300ms leaves that headroom.
     const registry = createMemoryWakeRegistry()
     const { sender, sent } = createRecordingSender()
     const { publisher, offlineDID, bringOnline, dispose } = await createTestHubPair({
@@ -739,25 +661,15 @@ describe('wake on publish', () => {
       authSecret: recipientAuthSecretB64u,
     })
 
-    // Leading edge: the first offline publish wakes immediately and opens the coalescing window.
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
     await vi.waitFor(() => expect(sent).toHaveLength(1))
-    // A second offline publish inside the window arms a trailing summary.
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
 
-    // The device reconnects before the window closes: `online()` must cancel the pending timer.
     await bringOnline()
-    // Held for several windows and checked continuously, so an uncancelled timer trips it the
-    // moment it fires instead of racing a fixed sleep. Its positive control is the next test.
     await expectStaysAt(() => sent.length, 1, 1500)
     await dispose()
   })
 
-  // The positive control for the test above, which without it passes for the wrong reason: with a
-  // `debounceMs` that never reached the dispatcher, the default is 10 s and the trailing ping could
-  // not have fired inside a 600 ms wait whether `online()` cancelled it or not. This is the same
-  // window with no reconnect, so the summary MUST arrive — which is also the only thing pinning
-  // `debounceMs` end to end, through `createHub`'s pass-through and into the dispatcher.
   test('with no reconnect, the trailing summary DOES arrive inside the configured window', async () => {
     const registry = createMemoryWakeRegistry()
     const { sender, sent } = createRecordingSender()
@@ -777,7 +689,6 @@ describe('wake on publish', () => {
     const { sequenceID } = await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
 
     await vi.waitFor(() => expect(sent).toHaveLength(2), { timeout: 2000 })
-    // The summary, not a second leading edge: it names the LATEST frame and counts the window.
     const sentSecond = sent[1]
     if (sentSecond === undefined) throw new Error('expected a second sent wake ping')
     expect(openWakeHint({ body: sentSecond.body, opener: recipientOpener })).toEqual({
@@ -790,12 +701,6 @@ describe('wake on publish', () => {
 })
 
 describe('createHub wake wiring', () => {
-  // The `wake` variant of HubStoreErrorEvent and its STORE_ERROR_CONSEQUENCE text are reachable
-  // ONLY through the `onError` callback createHub hands the dispatcher. The throwing-dispatcher
-  // test above asserts a `{ method: 'wake' }` event too, but that one comes out of the fan-out
-  // loop's own catch — it would still pass with the dispatcher's reporter unwired, and then an
-  // operator with `onStoreError` configured would see every retry verdict and every sender throw
-  // vanish silently.
   test('a retry verdict reaches the host onStoreError hook', async () => {
     const registry = createMemoryWakeRegistry()
     const events: Array<{ method: string; did?: string; error?: unknown }> = []
@@ -818,9 +723,6 @@ describe('createHub wake wiring', () => {
     await dispose()
   })
 
-  // Timers are `unref`'d, so a dispatcher that outlives its hub hangs nothing and shows up in no
-  // other assertion — it just keeps a live coalescing window, and its trailing ping, per disposed
-  // hub. A host that creates and disposes hubs accumulates them.
   test('disposing the server disposes the dispatcher, cancelling its pending window', async () => {
     const registry = createMemoryWakeRegistry()
     const { sender, sent } = createRecordingSender()
@@ -837,32 +739,21 @@ describe('createHub wake wiring', () => {
 
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
     await vi.waitFor(() => expect(sent).toHaveLength(1))
-    // Arms a trailing summary, then tears the hub down before the window closes.
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
     await dispose()
 
-    // Three times the window, checked continuously: the summary must never fire, because dispose
-    // cleared its timer. A surviving timer trips this at the instant it fires rather than at the
-    // end of a sleep, and a slow runner cannot make the span expire early and pass by accident.
     await expectStaysAt(() => sent.length, 1, 1500)
   })
 })
 
 describe('a throwing wake dispatcher', () => {
   test('does not abort delivery to the remaining subscribers', async () => {
-    // Handlers exercised directly (as in handlers.test.ts), not through a hub/transport pair: the
-    // point here is the fan-out loop's own resilience to a misbehaving `dispatcher`, not wire
-    // plumbing. `createWakeDispatcher`'s own `notify` cannot throw, but `dispatcher` is
-    // caller-injectable through `CreateHandlersParams.wake.dispatcher`, so a third-party
-    // implementation can.
     const registry = new HubClientRegistry()
     const store = createMemoryStore()
     const senderDID = 'did:key:sender'
     const onlineDID = 'did:key:online'
     const offlineDID = 'did:key:offline'
 
-    // Subscribed in this order so `getSubscribers` yields the throwing (offline) recipient FIRST:
-    // an unguarded throw during its turn would abort the loop before it ever reaches `onlineDID`.
     await store.subscribe({ subscriberDID: offlineDID, topicID: PAIR_TOPIC })
     await store.subscribe({ subscriberDID: onlineDID, topicID: PAIR_TOPIC })
 
@@ -901,9 +792,7 @@ describe('a throwing wake dispatcher', () => {
 
     expect(result).toMatchObject({ sequenceID: expect.any(String) })
     expect(notifyCalls).toBe(1)
-    // The live subscriber, iterated AFTER the throwing one, still got its frame.
     expect(delivered).toHaveLength(1)
-    // The throw was reported, not swallowed silently.
     expect(storeErrors).toEqual([{ method: 'wake', did: offlineDID, error: expect.any(Error) }])
   })
 })

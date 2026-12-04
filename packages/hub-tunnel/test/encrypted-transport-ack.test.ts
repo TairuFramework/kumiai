@@ -19,16 +19,9 @@ describe('the encrypting wrapper passes the receive scope inward', () => {
         scopes.push(options?.topicID)
         return {
           [Symbol.asyncIterator]: () => ({
-            next: () =>
-              new Promise<IteratorResult<StoredMessage>>(() => {
-                // never resolves: this test is about the members, not the stream
-              }),
+            next: () => new Promise<IteratorResult<StoredMessage>>(() => {}),
           }),
           return: () => {},
-          // Whether the wrapper actually forwards a call through `ack` — rather than merely
-          // preserving its presence — is proven end to end in transport-ack.test.ts (the happy
-          // path) and below (the wrapper's own drop paths). This stream never resolves, so `ack`
-          // could never be invoked here regardless.
           ack: () => {},
         }
       },
@@ -47,8 +40,6 @@ describe('the encrypting wrapper passes the receive scope inward', () => {
       receiveTopicID: 'topic:in',
     })
 
-    // The wrapper re-writes the payload and nothing else. Dropping the scope option here would
-    // silently widen every reader behind an encrypting hub to every topic.
     expect(scopes).toEqual(['topic:in'])
 
     await transport.dispose()
@@ -112,9 +103,6 @@ describe('the encrypting wrapper acks its own drop paths', () => {
     })
     await flush()
 
-    // Consumed off the inner subscription by the wrapper's own decode/decrypt steps, none of
-    // these ever reach the read pump's ack site — the only way any is acked at all is the
-    // wrapper doing it itself.
     push?.({
       sequenceID: 'seq-foreign-group',
       senderDID: 'did:key:bob',

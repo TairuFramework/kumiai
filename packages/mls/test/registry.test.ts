@@ -122,7 +122,6 @@ describe('registryApply', () => {
       },
       r,
     )
-    // A second register of the revoked subject must NOT clear its revoked status or deny-set bit.
     r = await registryApply(
       {
         issuer: normalizeDID(PROFILE),
@@ -137,7 +136,6 @@ describe('registryApply', () => {
     )
     expect(r.devices.get(normalizeDID(DEV_A))?.status).toBe('revoked')
     expect(denySetOf(r).has(normalizeDID(DEV_A))).toBe(true)
-    // An `add` of the revoked subject is likewise a no-op against the revoked status.
     r = await registryApply(
       {
         issuer: normalizeDID(PROFILE),
@@ -230,11 +228,8 @@ describe('authority', () => {
       },
       r,
     )
-    // authority drops to the device's own DID: a revoked binding confers no authority.
     expect(authority({ registry: r, issuer: DEV_A })).toBe(normalizeDID(DEV_A))
-    // but the raw binding is deliberately preserved (deviceRevoked emission + revoke gate read it)…
     expect(controllerOf({ registry: r, deviceDID: DEV_A })).toBe(normalizeDID(PROFILE))
-    // …and the device stays in the deny set.
     expect(denySetOf(r).has(normalizeDID(DEV_A))).toBe(true)
   })
 })
@@ -249,8 +244,6 @@ describe('foldControl', () => {
   })
 
   test('admin-as-controller: a device of an admin profile authors a role entry', async () => {
-    // Creator makes PROFILE an admin; DEV_A registers under PROFILE; DEV_A (a device of the
-    // admin profile) promotes DEV_B's controller. authority(DEV_A) === PROFILE === admin.
     const { roster } = await foldControl({
       entries: [
         roleInput(CREATOR, PROFILE, 'admin', 'e1'),
@@ -279,8 +272,6 @@ describe('foldControl', () => {
   })
 
   test('registry-so-far, not final: a role entry authored BEFORE its issuer registers is dropped', async () => {
-    // Order matters — determinism. The role entry at e1 must NOT resolve authority against a
-    // binding registered later at e2.
     const { roster } = await foldControl({
       entries: [
         roleInput(CREATOR, PROFILE, 'admin', 'a0'),
@@ -294,10 +285,6 @@ describe('foldControl', () => {
   })
 
   test('a role entry that would empty the admin set is dropped; the last admin survives', async () => {
-    // Creator is the only admin. An admin may author role entries, so creator demoting itself
-    // to member passes the authority gate — but adminCount(next) === 0 trips the floor, so the
-    // entry is dropped (never thrown) and creator stays admin. This is the invariant guarding
-    // against a group locking itself out of all membership authority.
     const drops: Array<{ entryID: string }> = []
     const { roster } = await foldControl({
       entries: [roleInput(CREATOR, CREATOR, 'member', 'e1')],
@@ -330,7 +317,7 @@ describe('beacon', () => {
         entry: {
           type: DEVICE_ENTRY_TYPE,
           groupID: GROUP,
-          subject: PROFILE, // subject is the CONTROLLER, not a device
+          subject: PROFILE,
           value: { op: 'beacon', logLength: 7, headDigest: 'zHead1' },
         },
       },
@@ -338,7 +325,6 @@ describe('beacon', () => {
     )
     const expected: ControllerBeacon = { logLength: 7, headDigest: 'zHead1' }
     expect(beaconOf({ registry: r, controllerDID: PROFILE })).toEqual(expected)
-    // A beacon touches only the controllers projection, never devices or the deny set.
     expect(r.devices.size).toBe(0)
     expect(denySetOf(r).size).toBe(0)
   })
@@ -406,7 +392,6 @@ describe('beacon', () => {
       },
       r,
     )
-    // The revoke changed device status but not the controller beacon.
     expect(beaconOf({ registry: r, controllerDID: PROFILE })).toEqual({
       logLength: 2,
       headDigest: 'zH',
@@ -416,9 +401,9 @@ describe('beacon', () => {
 
   test('isDeviceValue accepts a well-formed beacon and rejects a malformed one', () => {
     expect(isDeviceValue({ op: 'beacon', logLength: 1, headDigest: 'z' })).toBe(true)
-    expect(isDeviceValue({ op: 'beacon', logLength: 1 })).toBe(false) // missing headDigest
-    expect(isDeviceValue({ op: 'beacon', headDigest: 'z' })).toBe(false) // missing logLength
-    expect(isDeviceValue({ op: 'beacon', logLength: '1', headDigest: 'z' })).toBe(false) // wrong type
+    expect(isDeviceValue({ op: 'beacon', logLength: 1 })).toBe(false)
+    expect(isDeviceValue({ op: 'beacon', headDigest: 'z' })).toBe(false)
+    expect(isDeviceValue({ op: 'beacon', logLength: '1', headDigest: 'z' })).toBe(false)
   })
 })
 

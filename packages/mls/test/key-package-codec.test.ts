@@ -40,28 +40,17 @@ describe('encodeKeyPackage / decodeKeyPackage', () => {
     expect(encodeKeyPackage(original)).toBe(encodeKeyPackage(original))
   })
 
-  /**
-   * ts-mls's own `decode()` helper is `dec(t, 0)?.[0]` — it discards the consumed length, so
-   * trailing garbage rides along silently and one logical package gains unlimited byte forms.
-   * The codec calls the decoder directly to get that length back and compare it.
-   */
   test('trailing bytes after a valid encoding are rejected', async () => {
     const original = await samplePackage()
     const bytes = new Uint8Array([...fromEncoded(encodeKeyPackage(original)), 0x00])
     expect(decodeKeyPackage(toB64(bytes))).toBeNull()
   })
 
-  /**
-   * Canonicality is a STRING-level property here, not just a byte-level one: the hub stores and
-   * compares the string. `fromB64` trims surrounding whitespace, so without the canonical-form
-   * check the same package has a second, equally-acceptable string form.
-   */
   test('a whitespace-padded encoding is rejected', async () => {
     const original = await samplePackage()
     expect(decodeKeyPackage(`${encodeKeyPackage(original)}\n`)).toBeNull()
   })
 
-  /** `fromB64` THROWS on a bad alphabet rather than returning a sentinel — decode must absorb it. */
   test('non-base64 input returns null rather than throwing', () => {
     expect(decodeKeyPackage('not base64 !!!')).toBeNull()
   })
@@ -77,12 +66,6 @@ describe('encodeKeyPackage / decodeKeyPackage', () => {
   })
 })
 
-/**
- * The claim Task 1's tests cannot make. Structural equality proves the codec agrees with itself;
- * it would pass just as happily for an encoding real MLS refuses. So the DECODED package — never
- * the original — is what gets added to a group here, and the join is carried all the way through
- * `processWelcome` so the invitee actually derives the epoch secrets.
- */
 describe('a decoded key package against real MLS', () => {
   test('joins a group when the round trip is the only source of the package', async () => {
     const alice = randomIdentity()
@@ -118,7 +101,6 @@ describe('a decoded key package against real MLS', () => {
     })
     publish(invite)
 
-    // The decoded package, not `bundle.publicPackage`. That substitution is the whole test.
     const added = await commitInvite({ now: Date.now, group, keyPackage: decoded, invite })
     const { group: joined } = await processWelcome({
       identity: bob,
@@ -147,7 +129,6 @@ describe('encodePrivateKeyPackage / decodePrivateKeyPackage', () => {
     )
   })
 
-  /** Same reasoning as the public codec: ts-mls's `decode()` discards the consumed length. */
   test('trailing bytes after a valid encoding are rejected', async () => {
     const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
     const bytes = new Uint8Array([
@@ -157,7 +138,6 @@ describe('encodePrivateKeyPackage / decodePrivateKeyPackage', () => {
     expect(decodePrivateKeyPackage(toB64(bytes))).toBeNull()
   })
 
-  /** Canonicality is a STRING property: a store compares strings, and `fromB64` trims whitespace. */
   test('a whitespace-padded encoding is rejected', async () => {
     const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
     expect(
@@ -190,7 +170,6 @@ describe('keyPackageRef', () => {
     expect(await keyPackageRef({ keyPackage: other.publicPackage })).not.toBe(ref)
   })
 
-  /** The ref must depend on the package's bytes, not on object identity or insertion order. */
   test('survives a codec round trip', async () => {
     const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
     const decoded = decodeKeyPackage(encodeKeyPackage(bundle.publicPackage))

@@ -10,11 +10,9 @@ import type {
   MailboxHubEvents,
 } from '../../src/transport.js'
 
-/** 30 days in seconds — `createMemoryStore`'s own default ceiling. */
 export const DEFAULT_MAX_RETENTION = 2_592_000
 
 export type FakeHubOptions = {
-  /** Retention ceiling in seconds. Default {@link DEFAULT_MAX_RETENTION}. */
   maxRetention?: number
 }
 
@@ -36,9 +34,7 @@ type DeliveryAction =
 
 export class FakeHub {
   #sequence = 0
-  // subscriberDID → set of live receive streams
   #subscribers = new Map<string, Set<Subscriber>>()
-  // topicID → set of subscriberDIDs
   #topics = new Map<string, Set<string>>()
   #pendingDrops = 0
   #pendingDuplicates = 0
@@ -46,7 +42,6 @@ export class FakeHub {
   #pendingSwap = 0
   #heldForSwap: Array<{ recipient: string; message: FakeHubMessage }> = []
   #events = new EventEmitter<{ status: MailboxHubEvent }>()
-  /** Retention ceiling in seconds. See {@link FakeHub.subscribe}. */
   #maxRetention: number
 
   constructor(options: FakeHubOptions = {}) {
@@ -69,17 +64,6 @@ export class FakeHub {
     this.#events.fire('status', { type: 'disconnected' })
   }
 
-  /**
-   * Refuses a retention above the ceiling, exactly as `createMemoryStore` does
-   * (`hub-server/src/memoryStore.ts`) and as the hub contract states in as many words
-   * (`HubSubscribeOptions.retention`: "refused, never clamped"). An infallible fixture cannot model
-   * a hub saying no, and a subscribe that cannot fail is a subscribe whose failure handling is
-   * never executed — which is how the transport below came to swallow every one of them unnoticed
-   * (`createHubTunnelTransport`, "Best-effort subscribe; rejection is swallowed").
-   *
-   * Throws SYNCHRONOUSLY, which `HubBase.subscribe` allows (`Promise<void> | void`): a caller that
-   * only catches a rejection is as broken as one that catches nothing.
-   */
   subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void {
     if (options?.retention != null && options.retention > this.#maxRetention) {
       throw new RetentionExceededError(
@@ -104,9 +88,6 @@ export class FakeHub {
   }
 
   async publish(params: FakeHubPublishParams): Promise<{ sequenceID: string }> {
-    // WHY: zero-padded to 12 digits like the real store (hub-server memoryStore), so lexicographic
-    // `>` on sequenceIDs orders the same way here as in production. A bare decimal breaks at the
-    // 9→10 boundary ('10' < '9'), which would let a fixture-only bug hide an ordering defect.
     const sequenceID = String(++this.#sequence).padStart(12, '0')
     const message: FakeHubMessage = {
       sequenceID,
@@ -118,9 +99,6 @@ export class FakeHub {
     const recipients = this.#topics.get(params.topicID)
     if (recipients != null) {
       for (const recipient of recipients) {
-        // WHY: the real hub never echoes a publish back to its sender (hub-server handlers.ts
-        // skips `recipientDID === senderDID`). A fixture that echoes lets a transport under test
-        // see its own frames on a topic it both publishes to and subscribes to.
         if (recipient === params.senderDID) continue
         const action = this.#nextAction()
         this.#deliver(recipient, message, action)

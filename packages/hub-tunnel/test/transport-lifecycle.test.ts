@@ -68,9 +68,7 @@ describe('createHubTunnelTransport lifecycle', () => {
     } finally {
       try {
         await transport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
     }
   })
@@ -99,9 +97,7 @@ describe('createHubTunnelTransport lifecycle', () => {
     } finally {
       try {
         await transport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
     }
   })
@@ -129,9 +125,7 @@ describe('createHubTunnelTransport lifecycle', () => {
     } finally {
       try {
         await transport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
     }
   })
@@ -167,9 +161,7 @@ describe('createHubTunnelTransport lifecycle', () => {
     } finally {
       try {
         await transport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
     }
   })

@@ -119,7 +119,6 @@ test('one host connection keeps peers and directed tunnels live across rotation 
     receiveTopicID: requestTopic,
   })
   try {
-    // Await both subscriptions explicitly before the first directed send.
     await Promise.all([
       aliceShared.hub.subscribe({ subscriberDID: aliceID.id, topicID: replyTopic }),
       bobShared.hub.subscribe({ subscriberDID: bobID.id, topicID: requestTopic }),

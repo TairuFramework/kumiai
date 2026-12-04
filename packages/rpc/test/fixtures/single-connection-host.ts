@@ -8,7 +8,6 @@ export function deferred<T>() {
   return { promise, resolve }
 }
 
-/** A one-connection host store. A transaction owns its connection until its callback settles. */
 export function createSingleConnectionHost() {
   let tail: Promise<unknown> = Promise.resolve()
   let active = 0
@@ -39,7 +38,6 @@ export function createSingleConnectionHost() {
       attempts += 1
       const openedVersion = nextOpenVersion++
       await transaction(() => {
-        // One atomic write: the spent-key handle state and its delivery record.
         if (version >= openedVersion) throw new Error('staged state is stale')
         state = stagedState.slice()
         version = openedVersion
@@ -54,7 +52,6 @@ export function createSingleConnectionHost() {
   return {
     transaction,
     pending,
-    // This save was issued before the open but is still in flight when the app frame arrives.
     saveEarlierState: (release: Promise<void>) =>
       transaction(async () => {
         await release
@@ -63,7 +60,6 @@ export function createSingleConnectionHost() {
         version = 1
         writes.push('earlier')
       }),
-    // A callback from an old save may arrive after the open. Reject it at the same epoch.
     saveStaleState: () =>
       transaction(() => {
         if (version >= 1) return false

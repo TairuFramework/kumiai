@@ -90,7 +90,6 @@ describe('durable live app delivery', () => {
     })
     hub.detach('bob')
     const a = await publish('A')
-    // The pushed B lies about its position, claiming A's fetched position.
     hub.transform = (message) => ({ ...message, logPosition: a.sequenceID })
     hub.reattach('bob')
     await publish('B')
@@ -188,7 +187,6 @@ describe('durable live app delivery', () => {
         seen.push(context.data)
       },
     })
-    // The declared ephemeral procedure remains on the live path regardless of pushed metadata.
     const alice = makeMLSPeer(hub, 'alice', new Uint8Array(32).fill(0x91))
     await alice.peer.protocol('chat').dispatch('chat/changed', { data: { text: 'live' } })
     await vi.waitFor(() => expect(seen).toEqual([{ text: 'live' }]))

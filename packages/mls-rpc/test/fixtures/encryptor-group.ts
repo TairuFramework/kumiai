@@ -15,7 +15,6 @@ export type EncryptorGroup = {
   bob: RealMember
 }
 
-/** A real group whose committer is a third party: alice and bob are ordinary members. */
 export async function encryptorGroup(groupID: string): Promise<EncryptorGroup> {
   const group = await createRealGroup(2, groupID)
   const [alice, bob] = group.members
@@ -23,7 +22,6 @@ export async function encryptorGroup(groupID: string): Promise<EncryptorGroup> {
   return { group, alice, bob }
 }
 
-/** Admit a removed member again under its own identity. It holds a fresh handle after. */
 export async function readmit(group: RealGroup, member: RealMember): Promise<Uint8Array> {
   const { invite } = await createInvite({
     group: group.committer.handle,

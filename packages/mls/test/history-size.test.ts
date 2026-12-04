@@ -1,13 +1,9 @@
-import { asControllerLog } from '../src/controller-log.js'
-import { denyEffects } from './fixtures/controller-chain.js'
-// Set KUMIAI_PROBE_REPORT=1 to print measurement tables.
-
 import type { ControllerLog } from '@kokuin/controller'
 import { createReset, createRotate } from '@kokuin/controller'
 import { nodeTypes } from 'ts-mls'
 import { expect, test } from 'vitest'
 
-import { foldChain } from '../src/controller-log.js'
+import { asControllerLog, foldChain } from '../src/controller-log.js'
 import type { FoldDrop } from '../src/fold.js'
 import { createGroup } from '../src/group-create.js'
 import { createKeyPackageBundle } from '../src/group-credential.js'
@@ -16,7 +12,7 @@ import { HISTORY_HORIZON } from '../src/history.js'
 import type { VerifiedLedgerEntry } from '../src/ledger.js'
 import { signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import { foldControl, recordedLogOf } from '../src/registry.js'
-import { revokeChain, snapshotForChain } from './fixtures/controller-chain.js'
+import { denyEffects, revokeChain, snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { buildLog, historyBytes, logMeasurements } from './fixtures/history-probe.js'
 import {

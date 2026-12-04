@@ -157,14 +157,11 @@ describe('external rejoin codec round-trip', () => {
     expect(decoded.version).toBe(protocolVersions.mls10)
     expect(decoded.wireformat).toBe(wireformats.mls_group_info)
 
-    // The whole point of the blob — external_pub + ratchet_tree extensions
-    // must be embedded so the stale device can actually rejoin.
     if (decoded.wireformat !== wireformats.mls_group_info) throw new Error('unreachable')
     const extensionTypesPresent = decoded.groupInfo.extensions.map((ext) => ext.extensionType)
     expect(extensionTypesPresent).toContain(defaultExtensionTypes.external_pub)
     expect(extensionTypesPresent).toContain(defaultExtensionTypes.ratchet_tree)
 
-    // Re-encode and compare — round-trip stability
     const reencoded = encode(mlsMessageEncoder, decoded)
     expect(reencoded.length).toBe(groupInfo.length)
     expect(reencoded).toEqual(groupInfo)
@@ -177,7 +174,6 @@ describe('joinGroupExternal — stale device recovery', () => {
     const bob = randomIdentity()
     const carol = randomIdentity()
 
-    // A creates group, invites B
     const { group: aliceGroup } = await createGroup({
       now: Date.now,
       identity: alice,
@@ -205,9 +201,6 @@ describe('joinGroupExternal — stale device recovery', () => {
     })
     expect(bobGroup.epoch).toBe(1n)
 
-    // A advances: add C, then remove C. B stays offline. Carol never calls
-    // processWelcome here — she is only added to advance epochs — but the Add still
-    // needs the invite that authorizes it.
     const { invite: carolInvite } = await createInvite({
       group: aliceAfterBob,
       identity: alice,
@@ -228,13 +221,11 @@ describe('joinGroupExternal — stale device recovery', () => {
       leafIndex: carolLeaf as number,
     })
     expect(aliceAdvanced.epoch).toBe(3n)
-    expect(bobGroup.epoch).toBe(1n) // B still stale
+    expect(bobGroup.epoch).toBe(1n)
 
-    // A publishes a message B cannot decrypt at its stale epoch
     const staleMsg = await aliceAdvanced.encrypt({ plaintext: new TextEncoder().encode('locked') })
     await expect(bobGroup.processMessage({ message: staleMsg })).rejects.toThrow()
 
-    // A exports GroupInfo; B rejoins externally using its cached credential
     const { groupInfo } = await exportGroupInfo({ group: aliceAdvanced })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
       now: Date.now,
@@ -246,13 +237,9 @@ describe('joinGroupExternal — stale device recovery', () => {
     expect(commitMessage).toBeInstanceOf(Uint8Array)
     expect(bobRejoined.epoch).toBe(aliceAdvanced.epoch + 1n)
 
-    // The external-join commit is a PublicMessage (not Private): readMessageEpoch
-    // must read its sending (pre-commit) epoch from the cleartext header — this
-    // is the mls_public_message branch, the only one no other test exercises.
     expect(readMessageEpoch(commitMessage)).toBe(aliceAdvanced.epoch)
     expect(readMessageEpoch(commitMessage)).toBe(bobRejoined.epoch - 1n)
 
-    // A decodes and processes B's rejoin commit
     const decodedRejoin = decode(mlsMessageDecoder, commitMessage)
     if (decodedRejoin?.wireformat !== wireformats.mls_public_message) {
       throw new Error('failed to decode rejoin commit')
@@ -260,7 +247,6 @@ describe('joinGroupExternal — stale device recovery', () => {
     await aliceAdvanced.processMessage({ message: decodedRejoin })
     expect(aliceAdvanced.epoch).toBe(bobRejoined.epoch)
 
-    // Round-trip messaging resumes
     const msgAB = await aliceAdvanced.encrypt({
       plaintext: new TextEncoder().encode('welcome back'),
     })
@@ -271,7 +257,6 @@ describe('joinGroupExternal — stale device recovery', () => {
     const gotBA = await aliceAdvanced.processMessage({ message: msgBA })
     expect(new TextDecoder().decode(gotBA as Uint8Array)).toBe('thanks')
 
-    // B's DID appears exactly once in the tree post-rejoin (resync removed old leaf)
     const bobLeafIndex = aliceAdvanced.findMemberLeafIndex(bob.id)
     expect(bobLeafIndex).toBeDefined()
     const bobLeafCount = aliceAdvanced.state.ratchetTree.filter((node) => {
@@ -293,9 +278,6 @@ describe('joinGroupExternal — stale device recovery', () => {
     const bob = randomIdentity()
     const carol = randomIdentity()
 
-    // A custom GroupContext extension the group depends on. Every member leaf
-    // must advertise its type or ts-mls rejects the leaf. Chosen clear of the
-    // control extension types (0xf100/0xf101), which createGroup also injects.
     const customExtensionType = 0xf200
     const customExtension = makeCustomExtension({
       extensionType: customExtensionType,
@@ -307,8 +289,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       extensions: [...base.extensions, customExtensionType],
     }
 
-    // Alice creates the group carrying the custom extension. Bob joins via
-    // Welcome with a leaf that advertises it.
     const { group: aliceGroup } = await createGroup({
       now: Date.now,
       identity: alice,
@@ -341,7 +321,6 @@ describe('joinGroupExternal — stale device recovery', () => {
     })
     expect(bobGroup.epoch).toBe(1n)
 
-    // Alice advances the epoch while Bob is offline.
     const { invite: carolInvite } = await createInvite({
       group: aliceAfterBob,
       identity: alice,
@@ -367,10 +346,6 @@ describe('joinGroupExternal — stale device recovery', () => {
     })
     expect(bobGroup.epoch).toBe(1n)
 
-    // Bob rejoins externally WITHOUT passing capabilities. The join must derive
-    // the group's extension set from the GroupInfo so his rejoining leaf
-    // advertises the custom extension; otherwise ts-mls rejects the join with
-    // "client does not support every extension in the GroupContext".
     const { groupInfo } = await exportGroupInfo({ group: aliceAdvanced })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
       now: Date.now,
@@ -381,7 +356,6 @@ describe('joinGroupExternal — stale device recovery', () => {
     })
     expect(bobRejoined.epoch).toBe(aliceAdvanced.epoch + 1n)
 
-    // Alice processes the rejoin commit and round-trip messaging resumes.
     const decodedRejoin = decode(mlsMessageDecoder, commitMessage)
     if (decodedRejoin?.wireformat !== wireformats.mls_public_message) {
       throw new Error('failed to decode rejoin commit')
@@ -466,7 +440,6 @@ describe('joinGroupExternal — stale device recovery', () => {
     })
     expect(bobCred.id).toBe(bob.id)
 
-    // Alice actually evicts Bob: his leaf is gone from the tree, not merely demoted.
     const bobLeaf = aliceAfterBob.findMemberLeafIndex(bob.id)
     expect(bobLeaf).toBeDefined()
     const { newGroup: aliceAfterRemove } = await removeMember({
@@ -474,12 +447,8 @@ describe('joinGroupExternal — stale device recovery', () => {
       leafIndex: bobLeaf as number,
     })
 
-    // GroupInfo exported after the removal — Bob's leaf is not in this tree.
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterRemove })
 
-    // identity.id === credential.id here (Bob presents his own credential), so
-    // the identity/credential guard does NOT fire — this must exercise ts-mls's
-    // own no-prior-leaf rejection, not the precheck.
     await expect(
       joinGroupExternal({
         now: Date.now,
@@ -501,8 +470,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       didMethod: 'peer:4',
     })
 
-    // Two-member peer4 group so the ratchet tree is non-trivial (ts-mls
-    // requires a non-blank last node for rejoin).
     const { group: aliceGroup } = await createGroup({
       now: Date.now,
       identity: alice,
@@ -531,9 +498,6 @@ describe('joinGroupExternal — stale device recovery', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
 
-    // Stale-recovery rejoin: bob comes back with the same sig-key material so
-    // his re-derived peer:4 short form matches the existing leaf; resync
-    // atomically replaces it.
     const bobSigKey = bob.keys.find((k) => k.purpose === 'sig')
     if (bobSigKey == null) throw new Error('bob has no sig key')
     const bobRedux = await createIdentity({
@@ -560,16 +524,12 @@ describe('joinGroupExternal — stale device recovery', () => {
     const bob = randomIdentity()
     const carol = randomIdentity()
 
-    // Group of A, B, C with all online
     const { group: aliceGroup } = await createGroup({
       now: Date.now,
       identity: alice,
       groupID: 'trio-group',
     })
 
-    // A commit's envelope names its ledger entries by content id, not by value, so a
-    // member applying someone else's Add fetches the bodies out of band. Bob is served
-    // from this map, which Alice fills as she mints each invite.
     const tokens = new Map<string, string>()
     const memberOptions: GroupOptions = {
       resolveLedgerEntries: async (ids) =>
@@ -635,7 +595,6 @@ describe('joinGroupExternal — stale device recovery', () => {
     expect(bobGroup.epoch).toBe(2n)
     expect(carolGroup.epoch).toBe(2n)
 
-    // B goes stale: A and C advance by adding + removing D. B skips these commits.
     const dave = randomIdentity()
     const { invite: daveInvite } = await createInvite({
       group: aliceB,
@@ -652,7 +611,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite: daveInvite,
     })
     await carolGroup.processMessage({ message: addDave })
-    // B skips this commit — now stale.
 
     const daveLeaf = aliceC.findMemberLeafIndex(dave.id)
     const { commitMessage: rmDave, newGroup: aliceD } = await removeMember({
@@ -664,7 +622,6 @@ describe('joinGroupExternal — stale device recovery', () => {
     expect(carolGroup.epoch).toBe(4n)
     expect(bobGroup.epoch).toBe(2n)
 
-    // B rejoins externally
     const { groupInfo } = await exportGroupInfo({ group: aliceD })
     const { commitMessage: rejoinCommit, group: bobRejoined } = await joinGroupExternal({
       now: Date.now,
@@ -674,7 +631,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       resync: true,
     })
 
-    // A and C both decode + process B's rejoin commit
     const decodedRejoin = decode(mlsMessageDecoder, rejoinCommit)
     if (decodedRejoin?.wireformat !== wireformats.mls_public_message) {
       throw new Error('failed to decode rejoin commit')
@@ -684,7 +640,6 @@ describe('joinGroupExternal — stale device recovery', () => {
     expect(aliceD.epoch).toBe(bobRejoined.epoch)
     expect(carolGroup.epoch).toBe(bobRejoined.epoch)
 
-    // C encrypts; A and B decrypt
     const message = await carolGroup.encrypt({ plaintext: new TextEncoder().encode('hi all') })
     const aliceGot = await aliceD.processMessage({ message })
     const bobGot = await bobRejoined.processMessage({ message })

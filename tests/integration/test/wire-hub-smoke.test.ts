@@ -7,7 +7,6 @@ import { createWireHub } from './log-hub-over-wire.js'
 const utf8 = new TextEncoder()
 const flush = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** The adapter itself, before anything is built on it. */
 describe('LogHub over the real hub-server wire', () => {
   test('publish, fetchTopic and push delivery all cross the wire', async () => {
     const hub = createWireHub()
@@ -17,8 +16,6 @@ describe('LogHub over the real hub-server wire', () => {
     const bob = hub.connect(bobID)
 
     const received: Array<string> = []
-    // ORDER MATTERS and this is the peer's order: hub-mux opens the receive stream during
-    // construction and subscribes to topics afterwards.
     const subscription = bob.receive({ subscriberDID: bobID.id })
     void (async () => {
       for await (const message of subscription) {
@@ -51,13 +48,6 @@ describe('LogHub over the real hub-server wire', () => {
   })
 })
 
-/**
- * The property every "abandon rather than ack" decision on this branch depends on, proven
- * against the real hub-server rather than against `memoryStore` directly or `DurableFakeHub`.
- * `memoryStore`'s `deliveries` map is keyed by recipient DID, not by subscription instance, so
- * these tests model a reconnect as a fresh `WireConnection` for the same identity — per
- * `WireConnection`'s own contract above — rather than a second subscription on the live one.
- */
 describe('Durable ack over the wire', () => {
   test('a mailbox frame every recipient acks is reclaimed: not redelivered to a fresh receive', async () => {
     const hub = createWireHub()
@@ -81,8 +71,6 @@ describe('Durable ack over the wire', () => {
     await flush()
     firstSub.return?.()
 
-    // The reader dies and a fresh connection for the same DID takes its place — the redelivery
-    // question can only be asked of a receive that never saw the first delivery.
     await bob.disconnect()
     bob = hub.connect(bobID)
 
@@ -117,7 +105,6 @@ describe('Durable ack over the wire', () => {
 
     const first = await firstIterator.next()
     expect(first.done).toBe(false)
-    // No ack — the reader dies having read it but never confirmed it.
     firstSub.return?.()
 
     await bob.disconnect()
@@ -160,7 +147,6 @@ describe('Durable ack over the wire', () => {
     const next = await iterator.next()
     expect(next.done).toBe(false)
     const sequenceID = next.value?.sequenceID as string
-    // Bob is the only subscriber, so this ack retires the frame's every delivery.
     await subscription.ack?.(sequenceID)
     await flush()
     subscription.return?.()
@@ -169,9 +155,6 @@ describe('Durable ack over the wire', () => {
     expect(fetched.messages.map((message) => message.sequenceID)).toEqual([published.sequenceID])
     expect(fetched.head).toBe(published.sequenceID)
 
-    // The log entry surviving is not proof the ack reached the wire — an ack that never left
-    // this process would produce the same fetchTopic result. Retire the DELIVERY too: a fresh
-    // receive for the same DID must not see the frame pushed again.
     await bob.disconnect()
     bob = hub.connect(bobID)
     const receivedAfterAck: Array<string> = []

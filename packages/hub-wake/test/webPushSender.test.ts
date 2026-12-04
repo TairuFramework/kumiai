@@ -38,7 +38,6 @@ function decodeJwt(authorization: string): {
   claims: Record<string, unknown>
   signature: Uint8Array
   signingInput: string
-  /** The `k=` public key transmitted alongside the token — the key a push service actually checks against. */
   transmittedKey: Uint8Array
 } {
   const match = authorization.match(/^vapid t=([\w-]+\.[\w-]+\.[\w-]+), k=([\w-]+)$/)
@@ -176,9 +175,6 @@ describe('createWebPushSender', () => {
     const authorization = headers.get('authorization')
     if (authorization == null) throw new Error('expected an authorization header')
     const { signature, signingInput, transmittedKey } = decodeJwt(authorization)
-    // Pin k= to the configured key too: a signature check alone would still pass if the sender
-    // signed correctly but transmitted a DIFFERENT (still internally-consistent) keypair's public
-    // half — which a push service would reject as a key/signature mismatch it can't attribute.
     expect(Array.from(transmittedKey)).toEqual(Array.from(vapid.publicKey))
     const digest = sha256(new TextEncoder().encode(signingInput))
     expect(p256.verify(signature, digest, transmittedKey, { prehash: false })).toBe(true)
@@ -205,11 +201,6 @@ describe('createWebPushSender', () => {
     }
   })
 
-  // Pinned separately from the 429/5xx case because the failure this guards is a plausible edit,
-  // not a typo: 401/403 mean the VAPID credentials were refused, which reads like "this endpoint
-  // will never accept us again". It is not — it is one misconfigured key pair away from `gone`
-  // deleting every registration on the hub, one send at a time, while the endpoints stay perfectly
-  // alive.
   test('401 and 403 are retry — an auth failure is ours, not the endpoint being dead', async () => {
     for (const status of [401, 403]) {
       const { fetchImpl } = recordingFetch(status)
@@ -226,13 +217,6 @@ describe('createWebPushSender', () => {
     }
   })
 
-  // An endpoint is an opaque string the hub never parses, so an authenticated DID can register
-  // anything and have the hub issue requests to it — an internal host, a loopback admin port — and
-  // then read the outcome back through `unregisterWake()`, since only `gone` deletes. The default
-  // predicate blocks every non-HTTPS scheme, which is what these vectors exercise; an HTTPS
-  // endpoint on an internal origin (`https://127.0.0.1:8443/admin`, `https://10.0.0.5/`) still
-  // passes the default and reaches `fetch` — narrowing `allowEndpoint` to an origin allowlist is
-  // what closes that.
   test('by default a non-https endpoint is rejected without any fetch', async () => {
     for (const endpoint of [
       'http://push.example.com/send/abc',
@@ -242,12 +226,9 @@ describe('createWebPushSender', () => {
       const { calls, fetchImpl } = recordingFetch(201)
       const sender = createWebPushSender({ vapid, runtime: createRuntime({ fetch: fetchImpl }) })
 
-      // `retry`, not `gone`: a policy refusal is a fact about the hub's configuration, which a
-      // redeploy can reverse, and `gone` would delete the registration unrecoverably.
       await expect(
         sender.send({ registration: { ...registration, endpoint }, body }),
       ).resolves.toBe('retry')
-      // The point of the check — the request never left.
       expect(calls).toHaveLength(0)
     }
   })
@@ -279,8 +260,6 @@ describe('createWebPushSender', () => {
       }),
     ).resolves.toBe('delivered')
     expect(calls).toHaveLength(1)
-    // The predicate is handed a parsed URL, not the raw string — so a host writes an origin check
-    // rather than a substring match it can get wrong.
     expect(seen).toEqual(['http://relay.internal:8080'])
   })
 

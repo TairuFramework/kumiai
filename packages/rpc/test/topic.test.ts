@@ -53,8 +53,6 @@ describe('topic derivation', () => {
   })
 
   test('the commit and rendezvous lanes are separate topics', () => {
-    // They want opposite things from the hub: the commit topic is a log whose head every
-    // commit moves; a rendezvous frame must never move that head.
     expect(commitTopic(RECOVERY_SECRET)).not.toBe(rendezvousTopic(RECOVERY_SECRET))
     expect(commitTopic(RECOVERY_SECRET)).not.toBe(
       protocolTopic({ secret: RECOVERY_SECRET, epoch: 0, protocol: 'chat' }),
@@ -62,8 +60,6 @@ describe('topic derivation', () => {
   })
 
   test('both control topics are stable for the group and do not rotate with the epoch', () => {
-    // Derived from the epoch-independent recovery secret, so a member stranded on any
-    // epoch still derives the same two topics as the live group.
     expect(commitTopic(RECOVERY_SECRET)).toBe(commitTopic(RECOVERY_SECRET))
     expect(rendezvousTopic(RECOVERY_SECRET)).toBe(rendezvousTopic(RECOVERY_SECRET))
     expect(commitTopic(RECOVERY_SECRET)).not.toBe(commitTopic(SECRET))
@@ -118,15 +114,12 @@ describe('topic derivation', () => {
 
   test('discoveryTopic rejects a lone-surrogate DID but accepts a NUL', () => {
     expect(() => discoveryTopic('did:key:z\uD800')).toThrow(/memberDID/)
-    // Single-component prefix is injective regardless of NUL, so a NUL DID is accepted.
     const t = discoveryTopic('did:key:z\0x')
     expect(typeof t).toBe('string')
     expect(t).not.toBe(discoveryTopic('did:key:zx'))
   })
 
   test('deriveTopicID can intentionally reproduce a reserved rpc tuple (layering boundary)', () => {
-    // The reservation lives in protocolTopic, not the label-agnostic primitive: the helpers, not
-    // deriveTopicID, carry domain separation. This documents that boundary; it is not a guard.
     expect(
       deriveTopicID({ secret: SECRET, epoch: 1, label: INBOX_LABEL, scope: 'did:key:zABC' }),
     ).toBe(inboxTopic({ secret: SECRET, epoch: 1, memberDID: 'did:key:zABC' }))

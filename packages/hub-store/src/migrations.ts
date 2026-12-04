@@ -100,7 +100,6 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
           .column('owner_did')
           .execute()
 
-        // The primary key is what holds "one last-resort slot per owner".
         await db.schema
           .createTable('hub_last_resort_key_packages')
           .addColumn('owner_did', t.text, (col) => col.notNull().primaryKey())
@@ -128,15 +127,11 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
           .addColumn('removed_through', t.text)
           .execute()
 
-        // Persisted, not derived from surviving frames, so emptying a topic never regresses
-        // minting below a head the topic still names. Global, so a sequenceID is unique across
-        // topics and the mailbox fetch stays globally ordered.
         await db.schema
           .createTable('hub_sequence')
           .addColumn('id', t.bigint, (col) => col.notNull().primaryKey())
           .addColumn('counter', t.bigint, (col) => col.notNull())
           .execute()
-        // Through the query builder, not raw SQL, so the table prefix applies.
         await (db as Kysely<HubTables>)
           .insertInto('hub_sequence')
           .values({ id: 0, counter: 0 })

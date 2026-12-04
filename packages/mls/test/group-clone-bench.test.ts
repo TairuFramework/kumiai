@@ -6,8 +6,6 @@ import { decodeClientState, encodeClientState } from '../src/codec.js'
 import { createGroup, restoreGroup } from '../src/group.js'
 import { signLedgerEntry } from '../src/ledger.js'
 
-// Run with: pnpm --filter @kumiai/mls exec vitest run test/group-clone-bench.test.ts
-// Wrap Vitest in a timeout, as for the unit suite.
 test('reports clone versus serialized restore with 50 held ledger entries', async () => {
   const identity = await createIdentity({
     keys: [
@@ -44,7 +42,6 @@ test('reports clone versus serialized restore with 50 held ledger entries', asyn
       ledgerEntries: JSON.parse(persistedTokens) as Array<string>,
     })
   }
-  // Warm token caches: this compares against the existing best-case restore path.
   for (let index = 0; index < 20; index++) {
     group.clone()
     await restore()

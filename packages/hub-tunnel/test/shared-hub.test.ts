@@ -187,7 +187,6 @@ test('a normal wire ending drains queued frames before ending the consumer', asy
   const subscription = f.hub.receive({ subscriberDID: 'did:key:member' })
   const message = f.push()
   f.close()
-  // Let the source's queued frame and terminal next settle before the consumer reads.
   await new Promise((resolve) => setTimeout(resolve, 0))
   const iterator = subscription[Symbol.asyncIterator]()
   try {
@@ -251,7 +250,6 @@ test('detached traffic is not kept as startup copies for a later peer', async ()
   const peer = view.receive({ subscriberDID: 'did:key:member' })
   const tunnel = f.hub.receive({ subscriberDID: 'did:key:member', topicID: 'topic:tunnel' })
   try {
-    // An unmatched startup copy must also be released when its view detaches.
     f.push()
     const firstBarrier = f.push('topic:tunnel')
     const tunnelIterator = tunnel[Symbol.asyncIterator]()

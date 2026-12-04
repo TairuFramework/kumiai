@@ -120,7 +120,6 @@ function saturatedFixture(): Promise<SaturatedFixture> {
 }
 
 export async function saturatedLog(): Promise<ControllerLog> {
-  // Each caller can mutate its fixture without rebuilding thousands of signatures.
   return structuredClone((await saturatedFixture()).log)
 }
 

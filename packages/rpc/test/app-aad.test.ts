@@ -25,8 +25,6 @@ describe('app frame authenticated data', () => {
     ] as const
     const encoded = values.map((value) => Buffer.from(encodeAppAAD(value)).toString('hex'))
     expect(new Set(encoded).size).toBe(values.length)
-    // TextEncoder replaces a lone surrogate with U+FFFD. Refuse that source spelling or it
-    // would collide with the literal replacement character's valid UTF-8 encoding.
     expect(() => encodeAppAAD({ topicID: '\ud800', intent: 'log' })).toThrow()
   })
 

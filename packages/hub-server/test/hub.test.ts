@@ -24,10 +24,6 @@ type HubTransports = DirectTransports<
   AnyClientMessageOf<HubProtocol>
 >
 
-// A schema-valid topicID: 43-char base64url, the shape the hub's enkaku server enforces — it
-// validates params against the protocol, which pins topicID to `^[A-Za-z0-9_-]{43}$`. Derived from
-// a readable label, truncated to 32 bytes — keep labels short and distinct where a test needs
-// distinct topics; the ones here are.
 const fixtureTopic = (label: string): string => {
   const bytes = new Uint8Array(32)
   bytes.set(fromUTF(label).subarray(0, 32))
@@ -104,12 +100,7 @@ function createTestHub(options: TestHubOptions = {}): TestHub {
 }
 
 describe('topicID schema is enforced at the wire boundary', () => {
-  // The protocol pins topicID to `^[A-Za-z0-9_-]{43}$`, and enkaku's `serve` auto-derives a
-  // validator from the protocol, so an off-pattern topicID is rejected at the boundary — before any
-  // store or handler runs — with the schema-validation error, not a handler-level one. This is the
-  // runtime behavior every `fixtureTopic` in these suites exists to satisfy; pin it directly so a
-  // future change that drops the validator or loosens the pattern fails here.
-  const badTopic = 'topic:not-base64url' // colon + wrong length: fails the pattern
+  const badTopic = 'topic:not-base64url'
 
   test('publish with an off-pattern topicID is refused before the store', async () => {
     const store = createMemoryStore()
@@ -409,7 +400,6 @@ describe('hub pub/sub', () => {
     })
     await delay(20)
 
-    // First connect: read the message but do NOT ack it.
     const { client: bobFirst } = ctx.connect(bobIdentity)
     const firstChannel = bobFirst.createChannel('hub/v1/receive', { param: {} })
     const firstReader = firstChannel.readable.getReader()
@@ -419,7 +409,6 @@ describe('hub pub/sub', () => {
     await expect(firstChannel).rejects.toEqual('Close')
     await delay(20)
 
-    // Reconnect the same identity: the unacked message is delivered again.
     const { client: bobSecond } = ctx.connect(bobIdentity)
     const secondChannel = bobSecond.createChannel('hub/v1/receive', { param: {} })
     const secondReader = secondChannel.readable.getReader()
@@ -442,9 +431,6 @@ describe('hub pub/sub', () => {
     const channel = bob.createChannel('hub/v1/receive', { param: {} })
     const reader = channel.readable.getReader()
     let delivered = false
-    // Floating read: it stays pending (no matching topic), then settles when the
-    // channel closes below. Swallow the close-time rejection so it can't surface
-    // as an unhandled rejection.
     void reader.read().then(
       () => {
         delivered = true
@@ -461,9 +447,6 @@ describe('hub pub/sub', () => {
     expect(delivered).toBe(false)
     expect((await ctx.store.fetch({ recipientDID: bobIdentity.id })).messages).toHaveLength(0)
 
-    // THE CONTROL. Nothing above proves the push lane works at all — a receive channel that
-    // delivered NOTHING, ever, passes every assertion so far. A frame on the topic bob really is
-    // subscribed to has to arrive, or the silence about `topic:B` means nothing.
     await alice.request('hub/v1/publish', {
       param: { topicID: TOPIC_A, payload: encodePayload('subscribed') },
     })
@@ -507,20 +490,6 @@ describe('hub pub/sub', () => {
     await ctx.dispose()
   })
 
-  /**
-   * A SECOND `hub/v1/receive` FOR THE SAME DID TAKES THE LANE, and the first one ends.
-   *
-   * The rule used to be the opposite — refuse the second — which reads as the safer one and is
-   * not. A client reconnects BECAUSE its connection broke, and the server is the last to know: it
-   * still holds a writer pointing at a socket that is already gone. Refusing on that stale belief
-   * turns the reconnect away and leaves the member with no push lane until a timeout it cannot
-   * see. Worse, the refusal arrives on a channel promise the mux never awaited, so the member was
-   * deaf AND silent about it.
-   *
-   * Both channels belong to one authenticated DID, so nothing here lets anyone displace anyone
-   * else. Asserted on where a message actually LANDS, not on the binding: the binding is
-   * bookkeeping, delivery is the property.
-   */
   test('a second hub/v1/receive for the same DID takes over the push lane', async () => {
     const ctx = createTestHub()
     const { client: alice } = ctx.connect()
@@ -528,13 +497,9 @@ describe('hub pub/sub', () => {
     const { client: bob } = ctx.connect(bobIdentity)
     await bob.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
 
-    // The stale channel: still open as far as the server knows.
     const stale = bob.createChannel('hub/v1/receive', { param: {} })
     const staleReader = stale.readable.getReader()
     let staleDelivered = false
-    // `value != null` and not merely "the read settled": ending the stale channel settles the
-    // pending read too, with `{ done: true }`, and a test that counted that as a delivery would
-    // report one for the very close it is asserting about.
     void staleReader.read().then(
       (result) => {
         if (result.value != null) staleDelivered = true
@@ -543,12 +508,9 @@ describe('hub pub/sub', () => {
     )
     await delay(20)
 
-    // The reconnect. It is not refused, and the old channel ends on its own.
     const live = bob.createChannel('hub/v1/receive', { param: {} })
     const liveReader = live.readable.getReader()
     await delay(20)
-    // It ENDS rather than errors: being replaced is not the old channel's fault, and the client
-    // that replaced it is the same client.
     await expect(stale).resolves.toBeUndefined()
 
     await alice.request('hub/v1/publish', {
@@ -565,15 +527,12 @@ describe('hub pub/sub', () => {
   })
 
   test('a backlog larger than one page drains fully and in order, once each', async () => {
-    // 60 publishes exceed the default per-DID burst (50); this test exercises multi-page
-    // backlog draining, not rate limiting, so the limiter is widened out of the way.
     const ctx = createTestHub({ rateLimits: { perDID: { rate: 1000, burst: 1000 } } })
     const { client: alice } = ctx.connect()
     const bobIdentity = randomIdentity()
     const { client: bobSetup } = ctx.connect(bobIdentity)
     await bobSetup.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
 
-    // 60 queued frames (> the 50-frame fetch page) before bob connects.
     for (let i = 0; i < 60; i++) {
       await alice.request('hub/v1/publish', {
         param: { topicID: TOPIC, payload: encodePayload(`m${i}`) },
@@ -590,7 +549,6 @@ describe('hub pub/sub', () => {
       const msg = await reader.read()
       seen.push(msg.value?.payload as string)
     }
-    // Exactly the 60 frames, in order, no duplicates.
     expect(seen).toEqual(Array.from({ length: 60 }, (_, i) => encodePayload(`m${i}`)))
 
     channel.close()
@@ -723,9 +681,6 @@ describe('hub authorization', () => {
 
     expect(seen).toHaveLength(1)
     const req = seen[0]
-    // Narrow via the discriminant itself: if `publish` requests ever stopped reaching the hook
-    // shaped this way, the assertions below it would never run and the test would pass for the
-    // wrong reason. Assert the discriminant explicitly first.
     expect(req?.action).toBe('publish')
     if (req?.action !== 'publish') throw new Error('expected a publish request')
     expect(req.did).toBe(identity.id)
@@ -796,8 +751,6 @@ describe('hub authorization', () => {
     })
     await reader.read()
 
-    // With the default TTL, the second same-topic frame would hit the cache (one hook call).
-    // TTL 0 disables reuse, so both frames consult the hook.
     expect(deliverCalls).toBe(2)
 
     channel.close()
@@ -843,11 +796,6 @@ describe('hub key packages', () => {
 })
 
 describe('a store failure the hub declines to turn into a request failure is reported', () => {
-  /**
-   * The purge timer swallows its failure because a failed purge is genuinely non-fatal and the
-   * next interval retries it. A store that can never purge therefore grows without bound, on a
-   * timer nobody is watching.
-   */
   test('a purge failure reaches the hook and is still retried next interval', async () => {
     vi.useFakeTimers()
     const boom = new Error('purge is not implemented')
@@ -869,24 +817,15 @@ describe('a store failure the hub declines to turn into a request failure is rep
       expect(purge).toHaveBeenCalledTimes(1)
       expect(seen).toEqual([{ method: 'purge', error: boom }])
 
-      // Still on the timer: a failed purge is not a stopped purge.
       await vi.advanceTimersByTimeAsync(1000)
       expect(purge).toHaveBeenCalledTimes(2)
       expect(seen).toHaveLength(2)
     } finally {
-      // Real timers before dispose: teardown awaits transport work that fake timers would stall.
       vi.useRealTimers()
       await ctx.dispose()
     }
   })
 
-  /**
-   * Since the reporter hoist, the purge timer and `createHandlers` both close over the one
-   * `storeErrorReporter` `createHub` builds from `params.onStoreError` — so a purge-only test can
-   * no longer tell "forwarded to `createHandlers`" apart from "not forwarded". This drives a
-   * handler-level failure through a real client to pin that the shared reporter reaches
-   * `createHandlers` too.
-   */
   test('a handler-level store failure on a createHub hub reaches the hook', async () => {
     const boom = new Error('fetchLastResortKeyPackage is not a function')
     const store = new Proxy(createMemoryStore(), {
@@ -910,7 +849,6 @@ describe('a store failure the hub declines to turn into a request failure is rep
       param: { did: targetIdentity.id, count: 3 },
     })
 
-    // Unchanged: the pool's one package is still served.
     expect(result).toEqual({ keyPackages: ['kp-1'] })
     expect(seen).toEqual([
       { method: 'fetchLastResortKeyPackage', did: targetIdentity.id, error: boom },
@@ -967,7 +905,6 @@ describe('subscription fencing at the signed wire boundary', () => {
           param: { topicID, expectedGeneration: newer.generation },
         }),
       ).toEqual({ unsubscribed: true })
-      // Migration's legacy generation is a valid fence, but no subscription remains.
       expect(
         await client.request('hub/v1/unsubscribe', { param: { topicID, expectedGeneration: '0' } }),
       ).toEqual({ unsubscribed: false })

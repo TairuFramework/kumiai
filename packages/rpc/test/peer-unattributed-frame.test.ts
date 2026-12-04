@@ -30,17 +30,6 @@ function makePeer(
   })
 }
 
-/**
- * A crypto that opens frames correctly and then DROPS the sender it recovered.
- *
- * Deliberately NOT conforming: `GroupUnwrapResult.senderDID` is required, and this returns a
- * result without it — which is why it needs a cast to compile at all. It is a fault injector, not
- * a double anything is meant to be tested against, and it exists for one question no conforming
- * implementation can ask: when the app lane is handed a frame it cannot attribute, does it refuse
- * the frame or deliver it unattributed? The port's `senderDID` being required makes this
- * unreachable from a correct implementation; the lane's guard is what makes it unreachable from an
- * incorrect one, and only an incorrect one can show the guard works.
- */
 function senderStrippingCrypto(localDID: string): GroupCrypto {
   const inner = createFakeCrypto({ epoch: 1, localDID })
   return {
@@ -56,7 +45,6 @@ describe('app lane refuses a frame it cannot attribute', () => {
   test('an event whose open recovered no sender is not delivered', async () => {
     const hub = new FakeHub()
     const seen: Array<unknown> = []
-    // Alice opens Bob's frames but loses the sender on the way. Nothing else about her differs.
     const alice = makePeer(
       hub,
       'alice',
@@ -69,7 +57,6 @@ describe('app lane refuses a frame it cannot attribute', () => {
     await bob.protocol('chat').dispatch('chat/changed', { data: { text: 'hi' } })
     await flush()
 
-    // Dropped at the lane, not handed to the handler with nobody attached to it.
     expect(seen).toEqual([])
 
     await alice.dispose()
@@ -77,8 +64,6 @@ describe('app lane refuses a frame it cannot attribute', () => {
   })
 
   test('the same event IS delivered when the open keeps the sender', async () => {
-    // The control: identical wiring but a conforming crypto, so the assertion above is pinning
-    // the missing sender and not some unrelated breakage in this fixture.
     const hub = new FakeHub()
     const seen: Array<unknown> = []
     const alice = makePeer(hub, 'alice', {

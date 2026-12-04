@@ -25,10 +25,6 @@ import {
 } from '../src/recovery.js'
 import type { Invite } from '../src/types.js'
 
-// ---------------------------------------------------------------------------
-// Fixtures — the same three-member group the GroupInfo rendezvous is tested on.
-// ---------------------------------------------------------------------------
-
 type Fixture = {
   publish: (invite: Invite) => void
   resolveLedgerEntries: (ids: Array<string>) => Promise<Array<string>>
@@ -110,16 +106,12 @@ async function threeMemberGroup(groupID: string) {
   }
 }
 
-/** The private half of a member's own leaf key — held only in its own state. */
 function ownLeafPrivateKey(state: ClientState): Uint8Array {
   const key = state.privatePath.privateKeys[state.privatePath.leafIndex * 2]
   if (key == null) throw new Error('client state holds no private key for its own leaf')
   return key
 }
 
-/** The AAD a sealed LEDGER reply is bound to, rebuilt independently of the implementation —
- *  the ledger's own domain separator, then each field length-framed. Lets a test hold
- *  everything a responder held except the ephemeral private key. */
 function ledgerAAD(groupID: string, requesterDID: string, requestID: string): Uint8Array {
   const utf8 = new TextEncoder()
   const parts = [utf8.encode('kumiai/mls/recovery-ledger-aad/v1')]
@@ -133,8 +125,6 @@ function ledgerAAD(groupID: string, requesterDID: string, requestID: string): Ui
   return concatBytes(parts)
 }
 
-/** Frame a ledger token list exactly as recovery.ts does — `[count(4)][ (len(4)|token)... ]`,
- *  big-endian — so a test can build a plaintext with, or without, trailing garbage. */
 function encodeLedger(tokens: Array<string>): Uint8Array {
   const utf8 = new TextEncoder()
   const encoded = tokens.map((token) => utf8.encode(token))
@@ -150,9 +140,6 @@ function encodeLedger(tokens: Array<string>): Uint8Array {
   return out
 }
 
-/** Seal an ARBITRARY plaintext to a request's ephemeral key over the ledger domain — the
- *  way a responder (or a forger) would, letting a test frame a plaintext the primitive
- *  never would, e.g. one with trailing bytes past the last token. */
 async function sealLedgerPlaintext(opts: {
   group: GroupHandle
   ephemeralPublicKey: Uint8Array
@@ -170,7 +157,7 @@ async function sealLedgerPlaintext(opts: {
     aad,
   )
   const sealed = new Uint8Array(1 + enc.length + ct.length)
-  sealed[0] = 1 // SEALED_LEDGER_VERSION
+  sealed[0] = 1
   sealed.set(enc, 1)
   sealed.set(ct, 1 + enc.length)
   return sealed
@@ -185,19 +172,14 @@ describe('sealed ledger gather', () => {
       identity: bob,
       requestID: 'req-1',
     })
-    // The responder seals its OWN ledger, read from the handle — never a list handed in.
     const expected = await aliceGroup.getLedger()
     expect(expected.length).toBeGreaterThan(0)
     const sealed = await sealLedger({ group: aliceGroup, request })
 
-    // The order comes back as it went in: the head is a chain digest, so a permuted list of
-    // the same tokens folds to a different head and the caller's head check rejects it.
     await expect(
       openSealedLedger({ group: bobGroup, sealed, requestID: 'req-1', ephemeralPrivateKey }),
     ).resolves.toEqual(expected)
 
-    // Another member, holding her own keys — her MLS leaf private key is the closest thing to
-    // a "group key" she has — opens nothing.
     await expect(
       openSealedLedger({
         group: carolGroup,
@@ -207,8 +189,6 @@ describe('sealed ledger gather', () => {
       }),
     ).rejects.toThrow(SealedLedgerError)
 
-    // Neither does the responder that sealed it, nor the requester's own leaf key — the key a
-    // leaf-sealing design would have used. The reply is bound to the ephemeral key alone.
     await expect(
       openSealedLedger({
         group: aliceGroup,
@@ -238,11 +218,6 @@ describe('sealed ledger gather', () => {
     const ledger = await aliceGroup.getLedger()
     const sealed = await sealLedger({ group: aliceGroup, request })
 
-    // The hub holds no group state, so it cannot even form the call: it attacks the bytes.
-    // Every input it could actually have is granted to it — the request rides the wire in the
-    // clear, so the group id, the requester's DID and the request id are all known to it, and
-    // it rebuilds the exact AAD and info the responder used. Only the ephemeral private key is
-    // missing, and that is enough.
     const { hpke } = aliceGroup.context.cipherSuite
     const info = new TextEncoder().encode('kumiai/mls/recovery-ledger/v1')
     const aad = ledgerAAD(bobGroup.groupID, bob.id, 'req-1')
@@ -251,15 +226,10 @@ describe('sealed ledger gather', () => {
     const hubKeyPair = await hpke.generateKeyPair()
     await expect(hpke.open(hubKeyPair.privateKey, enc, ct, info, aad)).rejects.toThrow()
 
-    // Positive control on the attack itself: that same reconstructed AAD and info, with the
-    // ephemeral private key, DO open the ciphertext. So the hub's failure is the missing key —
-    // not a test that reconstructed the wrong AAD and would have "passed" against any input.
     await expect(
       hpke.open(await hpke.importPrivateKey(ephemeralPrivateKey), enc, ct, info, aad),
     ).resolves.toBeInstanceOf(Uint8Array)
 
-    // And the plaintext is nowhere in the frame: the tokens are the bodies the commit lane
-    // seals under the epoch secret, and the heal lane gives the relay no more than it does.
     const wire = new TextDecoder().decode(sealed)
     for (const token of ledger) expect(wire).not.toContain(token)
   })
@@ -267,9 +237,6 @@ describe('sealed ledger gather', () => {
   test('a sealed GroupInfo does not open as a ledger, and a sealed ledger does not open as a GroupInfo', async () => {
     const { alice, bob, aliceGroup, bobGroup } = await threeMemberGroup('ledger-domain')
 
-    // ONE request: the same group, the same member, the same request id, and the same ephemeral
-    // key. So the AADs differ in nothing but the domain — the separation cannot be coming from
-    // the request ids happening to differ, which is what a caller could stop being true.
     const { request, ephemeralPrivateKey } = await createRecoveryRequest({
       group: bobGroup,
       identity: bob,
@@ -286,9 +253,6 @@ describe('sealed ledger gather', () => {
       ephemeralPrivateKey,
     })
     await expect(asLedger).rejects.toThrow(SealedLedgerError)
-    // `not-for-me`, and not `malformed`: the AEAD refuses before a byte of plaintext exists.
-    // A design that separated the two by inspecting what came out would have had to decrypt it
-    // first.
     await expect(asLedger).rejects.toMatchObject({ reason: 'not-for-me' })
 
     const asGroupInfo = openSealedGroupInfo({
@@ -300,7 +264,6 @@ describe('sealed ledger gather', () => {
     await expect(asGroupInfo).rejects.toThrow(SealedGroupInfoError)
     await expect(asGroupInfo).rejects.toMatchObject({ reason: 'not-for-me' })
 
-    // Each still opens as what it is: the refusals above are the domains, not a broken seal.
     await expect(
       openSealedLedger({
         group: bobGroup,
@@ -322,9 +285,6 @@ describe('sealed ledger gather', () => {
   test('a requester with no leaf in the current tree is refused the ledger', async () => {
     const { carol, aliceGroup, bobGroup, carolGroup } = await threeMemberGroup('ledger-roster')
 
-    // A DID that was never in the group. Its request is validly signed for this group id — the
-    // signature verifies; the tree is what refuses it. A seal WITHOUT this check would hand the
-    // group's whole authority state to any stranger, encrypted neatly to the stranger's key.
     const outsider = randomIdentity()
     const { group: outsiderGroup } = await createGroup({
       now: Date.now,
@@ -343,8 +303,6 @@ describe('sealed ledger gather', () => {
     await expect(refusal).rejects.toThrow(RecoveryRequestError)
     await expect(refusal).rejects.toMatchObject({ reason: 'not-a-member' })
 
-    // A removed member is refused by the same check, and by nothing else: removal takes her
-    // leaf out of the tree, so there is no policy for a host to forget.
     const carolLeaf = aliceGroup.findMemberLeafIndex(carol.id)
     expect(carolLeaf).toBeDefined()
     const removal = await removeMember({ group: aliceGroup, leafIndex: carolLeaf as number })
@@ -357,9 +315,6 @@ describe('sealed ledger gather', () => {
       sealLedger({ group: removal.newGroup, request: carolRequest.request }),
     ).rejects.toMatchObject({ reason: 'not-a-member' })
 
-    // Authorization is only as fresh as the responder's own tree: bob has not applied the
-    // removal, so he still answers her. The window closes for each responder as it applies the
-    // commit, and not the instant the removal is issued.
     await expect(
       sealLedger({ group: bobGroup, request: carolRequest.request }),
     ).resolves.toBeInstanceOf(Uint8Array)
@@ -368,8 +323,6 @@ describe('sealed ledger gather', () => {
       sealLedger({ group: bobGroup, request: carolRequest.request }),
     ).rejects.toMatchObject({ reason: 'not-a-member' })
 
-    // Garbage, and a request signed for another group, are refused too — the ledger gather is
-    // authorized on exactly the terms the GroupInfo rendezvous is.
     await expect(sealLedger({ group: aliceGroup, request: 'not-a-token' })).rejects.toMatchObject({
       reason: 'unverified',
     })
@@ -403,7 +356,6 @@ describe('sealed ledger gather', () => {
     })
     const sealed = await sealLedger({ group: aliceGroup, request: first.request })
 
-    // Same member, same group, same ephemeral key — only the request id differs.
     await expect(
       openSealedLedger({
         group: bobGroup,
@@ -413,7 +365,6 @@ describe('sealed ledger gather', () => {
       }),
     ).rejects.toMatchObject({ reason: 'not-for-me' })
 
-    // And the other request's key does not open this one's reply.
     await expect(
       openSealedLedger({
         group: bobGroup,
@@ -425,10 +376,6 @@ describe('sealed ledger gather', () => {
   })
 
   test('an empty ledger seals and opens as an empty ledger', async () => {
-    // A group whose ledger is genuinely empty is not the same thing as a peer that could not
-    // gather one, and the codec must not blur them: the head check is what tells them apart.
-    // A freshly created group holds no role entries — its ledger is empty — and its creator is
-    // the member who both requests and answers here.
     const alice = randomIdentity()
     const { group: aliceGroup } = await createGroup({
       now: Date.now,
@@ -478,8 +425,6 @@ describe('sealed ledger gather', () => {
       }),
     ).rejects.toMatchObject({ reason: 'malformed' })
 
-    // A flipped ciphertext byte is an AEAD failure, and reads as "not mine" rather than as
-    // corruption — the AEAD cannot tell the two apart, and neither can we.
     const flipped = sealed.slice()
     // biome-ignore lint/style/noNonNullAssertion: index is within bounds
     flipped[flipped.length - 1] = flipped[flipped.length - 1]! ^ 0xff
@@ -496,15 +441,11 @@ describe('sealed ledger gather', () => {
   test('a responder seals only its own ledger, never one handed in for another group', async () => {
     const { bob, aliceGroup, bobGroup } = await threeMemberGroup('ledger-cross-a')
 
-    // Group B is a wholly separate group with a DIFFERENT ledger. Its tokens sit right here in
-    // scope, exactly as a buggy caller would hold them — but there is no parameter to hand them
-    // through. `sealLedger` reads group A's own ledger from the handle and nothing else, so a
-    // responder authorized against A can only ever seal A's authority state, never B's.
     const groupB = await threeMemberGroup('ledger-cross-b')
     const bLedger = await groupB.aliceGroup.getLedger()
     const aLedger = await aliceGroup.getLedger()
     expect(aLedger.length).toBeGreaterThan(0)
-    expect(bLedger).not.toEqual(aLedger) // the two ledgers genuinely differ
+    expect(bLedger).not.toEqual(aLedger)
 
     const { request, ephemeralPrivateKey } = await createRecoveryRequest({
       group: bobGroup,
@@ -519,8 +460,6 @@ describe('sealed ledger gather', () => {
       ephemeralPrivateKey,
     })
 
-    // A's ledger comes back, never B's: the payload is bound to the sealing handle, not to
-    // anything a caller passed alongside the request.
     expect(opened).toEqual(aLedger)
     expect(opened).not.toEqual(bLedger)
   })
@@ -535,9 +474,6 @@ describe('sealed ledger gather', () => {
     })
     const sealed = await sealLedger({ group: aliceGroup, request })
 
-    // A truncated own key is a host storage fault, not a reply addressed elsewhere: it throws a
-    // distinct, loud error — NOT the benign `not-for-me` a lane-sifter drops quietly, and not a
-    // SealedLedgerError at all.
     const loud = openSealedLedger({
       group: bobGroup,
       sealed,
@@ -549,9 +485,6 @@ describe('sealed ledger gather', () => {
     expect(err).not.toBeInstanceOf(SealedLedgerError)
     expect((err as { reason?: unknown }).reason).toBeUndefined()
 
-    // A valid-but-wrong ephemeral key — a different request's key, of the right length, genuinely
-    // not this reply's — still yields `not-for-me`. The fix SEPARATES a corrupt own key from a
-    // reply for someone else; it does not reclassify both.
     const other = await createRecoveryRequest({
       group: bobGroup,
       identity: bob,
@@ -578,9 +511,6 @@ describe('sealed ledger gather', () => {
     })
     const tokens = await aliceGroup.getLedger()
 
-    // A valid ledger framing with one garbage byte appended past the last token: the count and
-    // its framed tokens no longer consume the whole payload. A lax decoder would return the
-    // tokens and drop the tail — a parser differential the head check downstream might not catch.
     const body = encodeLedger(tokens)
     const withTrailing = new Uint8Array(body.length + 1)
     withTrailing.set(body)
@@ -601,8 +531,6 @@ describe('sealed ledger gather', () => {
       }),
     ).rejects.toMatchObject({ reason: 'malformed' })
 
-    // Control: the very same framing WITHOUT the trailing byte opens cleanly to the tokens — so
-    // the refusal above is the trailing byte, not the forge path itself.
     const sealedClean = await sealLedgerPlaintext({
       group: aliceGroup,
       ephemeralPublicKey,
@@ -697,7 +625,6 @@ test('a lifecycle reply authenticates the complete ordered ledger', async () => 
     )
     const tampered = plaintext.slice()
     tampered[tampered.length - 1] = (tampered[tampered.length - 1] ?? 0) ^ 1
-    // Re-seal to the request's actual key; base-mode HPKE permits anyone observing the request to do this.
     const parsed = JSON.parse(
       new TextDecoder().decode(Buffer.from(request.split('.')[1] ?? '', 'base64url')),
     ) as { ephemeralKey: string }
@@ -737,7 +664,6 @@ test('a lifecycle reply with a valid ledger is refused when the attester did not
       requestID,
     })
     const honest = await sealGroupInfo({ group, identity, request })
-    // The honest reply opens: same GroupInfo, same ledger, signer == attester.
     await expect(
       openRecoveryGroupInfo({ group, sealed: honest, requestID, ephemeralPrivateKey }),
     ).resolves.toMatchObject({ signer: identity.id })
@@ -757,7 +683,6 @@ test('a lifecycle reply with a valid ledger is refused when the attester did not
       info,
       infoAAD,
     )
-    // [len][attestation][len][GroupInfo][ledger]: keep the GroupInfo and ledger, re-attest.
     const view = new DataView(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength)
     const tokenLength = view.getUint32(0, false)
     const groupInfoLength = view.getUint32(4 + tokenLength, false)

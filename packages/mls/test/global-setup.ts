@@ -23,7 +23,6 @@ export default async function setup(): Promise<() => Promise<void>> {
     await rm(directory, { recursive: true, force: true })
     throw error
   }
-  // Workers start after setup completes and inherit this run's completed fixture.
   process.env.KUMIAI_MLS_SATURATED_FIXTURE_PATH = path
   return async () => {
     delete process.env.KUMIAI_MLS_SATURATED_FIXTURE_PATH

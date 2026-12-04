@@ -13,8 +13,6 @@ function encodeEpoch(epoch: number): Uint8Array {
 }
 
 function assertComponent(value: string, name: string): void {
-  // NUL would forge the label/scope split; a lone surrogate collapses to U+FFFD under fromUTF
-  // (TextEncoder), so two distinct strings would hash identically. Both break injectivity.
   if (value.includes('\0')) {
     throw new Error(`deriveTopicID: ${name} must not contain a NUL byte`)
   }
@@ -24,8 +22,6 @@ function assertComponent(value: string, name: string): void {
 }
 
 function assertEpoch(epoch: number): void {
-  // Safe-integer floor is the real limit: two epochs at/above 2**53 round to one float before
-  // BigInt, and non-integer/negative epochs have no defined encoding. Subsumes the mod-2**64 wrap.
   if (!Number.isSafeInteger(epoch) || epoch < 0) {
     throw new Error(`deriveTopicID: epoch must be a non-negative safe integer, got ${epoch}`)
   }
@@ -38,13 +34,6 @@ export type DeriveTopicIDParams = {
   scope?: string
 }
 
-/**
- * Derive an opaque, secret-gated, epoch-rotating topic ID.
- *
- * `secret` is any keying material, `epoch` a rotation counter, `label` a
- * channel name, `scope` an optional subgroup/target discriminator. NUL
- * separators make the `label`/`scope` boundary unambiguous.
- */
 export function deriveTopicID({ secret, epoch, label, scope = '' }: DeriveTopicIDParams): string {
   assertEpoch(epoch)
   assertComponent(label, 'label')

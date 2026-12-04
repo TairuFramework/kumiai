@@ -47,7 +47,6 @@ export type MemberRootsOfParams = {
   leafDID: string
 }
 
-/** Decode only; callers authenticate the tokens and membership references. */
 export function memberRootsOf({
   binding,
   leafDID,
@@ -117,7 +116,6 @@ async function effectProofs(
     [folded.head.epoch, { folded, applied: new Set(folded.applied) }],
   ])
   const drops = new Map<string, Array<number>>()
-  // A settle that carries a removal in snapshot `u` proves it even when no chain state held it live.
   const tombstones = new Map<string, Array<number>>()
   const revokes = new Map<string, Array<number>>()
   const snapshots = new Map<string, Array<number>>()
@@ -296,7 +294,6 @@ async function claimsWithProofs(
   const after = proofs.folded
   const delta = effectDelta({ before: before?.head, after: after.head })
   const eventClaims = new Map<string, Array<{ claim: EffectClaim; gen: number }>>()
-  // Authenticate each supplied epoch once, including retained pre-settlement closures.
   for (const [digest, { event }] of proofs.events) {
     if (event.t !== 'rev' && event.t !== 'rmv') continue
     const view = await proofs.viewAt(event.e)
@@ -353,7 +350,6 @@ async function claimsWithProofs(
       continue
     }
     const atFloor = (index: number) => (after.states[index]?.gen ?? -1) >= floor
-    // Drops before tombstones: a 0.12.0 receiver accepts only the drop.
     const index =
       claim.kind === 'deny'
         ? proofs.revokes.get(claim.did)?.find(atFloor)
@@ -372,7 +368,6 @@ async function claimsWithProofs(
       effects.push(candidate)
       continue
     }
-    // Generation changes and DID denials end authority without an explicit removal proof.
     if (
       claim.kind === 'remove' &&
       before != null &&
@@ -404,10 +399,6 @@ const projectionFolds = new WeakMap<
   }
 >()
 
-/**
- * The fold of a projection's recorded log, once per log. Lifecycle checks run on every frame, and
- * a fold verifies every signature in the log. Callers must only read the result.
- */
 export async function projectionFold(
   controller: string,
   projection: ControllerProjection | undefined,
@@ -416,7 +407,6 @@ export async function projectionFold(
   const log = projection?.recordedLog
   if (projection == null || log == null) return undefined
   const cached = projectionFolds.get(projection)
-  // `recordedLogOf` hands out the live log, so growth in place must miss too.
   if (
     cached != null &&
     cached.crypto === options?.crypto &&

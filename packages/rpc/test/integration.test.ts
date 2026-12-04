@@ -82,20 +82,16 @@ describe('group-rpc end-to-end (3 members over one hub)', () => {
     })
     await flush()
 
-    // 1) Bus event reaches bob + carol.
     await alice.protocol('app').dispatch('app/ping', { data: { seq: 1 } })
     await flush()
     expect(pings).toHaveLength(2)
 
-    // 2) Anycast request: exactly one answer.
     const who = await alice.protocol('app').request('app/who', { param: {}, timeoutMs: 500 })
     expect((who as { id: string }).id).toMatch(/bob|carol/)
 
-    // 3) Gather: both answer.
     const all = await alice.protocol('app').gather('app/who', { param: {}, timeoutMs: 300 })
     expect(all.map((r) => (r.value as { id: string }).id).sort()).toEqual(['bob', 'carol'])
 
-    // 4) Directed stream from bob.
     const stream = (await alice.protocol('app').to('bob')).createStream('app/feed', {
       param: { count: 3 },
     })
@@ -108,7 +104,6 @@ describe('group-rpc end-to-end (3 members over one hub)', () => {
     }
     expect(got).toEqual([0, 1, 2])
 
-    // 5) Directed channel with bob.
     const channel = (await alice.protocol('app').to('bob')).createChannel('app/sync', {
       param: {},
     })
@@ -116,7 +111,6 @@ describe('group-rpc end-to-end (3 members over one hub)', () => {
     const back = await channel.readable.getReader().read()
     expect((back.value as { doubled: number }).doubled).toBe(10)
     channel.close()
-    // Suppress the benign 'Close' rejection produced by channel.close().
     await channel.catch(() => {})
 
     await alice.dispose()

@@ -48,19 +48,11 @@ import type { YieldOptions } from './types.js'
 
 export { MLS_LEAF_ACT, MLS_LEAF_RES } from './capability.js'
 
-/** The action a management capability must grant to mutate a profile's device registry. */
 export const MLS_DEVICES_ACT = 'manage'
-/** The resource half — kumiai-namespaced and group-independent. */
 export const MLS_DEVICES_RES = 'kumiai/devices'
 
 const EMPTY_DENY: ReadonlySet<string> = new Set()
 
-/**
- * Whether `signaturePublicKey` is the key the parsed identity's DID authenticates with — the
- * floating-leaf binding, shared by floating validation and the bound branch (a bound leaf is a
- * floating leaf plus a controller attribution). `did:peer:4` binds through the long-form
- * authentication verification methods; every other form is a `did:key` whose key IS its identifier.
- */
 function matchesLeafKey(parsed: MLSCredentialIdentity, signaturePublicKey: Uint8Array): boolean {
   if (isPeer4(parsed.id)) {
     if (parsed.longForm == null) return false
@@ -71,10 +63,6 @@ function matchesLeafKey(parsed: MLSCredentialIdentity, signaturePublicKey: Uint8
       return false
     }
     if (decoded.shortForm !== parsed.id) return false
-    // Only verification methods referenced by `authentication` are
-    // permitted to sign for authentication — per DID Core. Reject MLS
-    // leaves bound to keys outside that set (KEM keys, assertion-only
-    // keys, etc.) even if the byte comparison would otherwise match.
     const authIDs = new Set(decoded.doc.authentication ?? [])
     if (authIDs.size === 0) return false
     for (const vm of decoded.doc.verificationMethod ?? []) {
@@ -86,9 +74,6 @@ function matchesLeafKey(parsed: MLSCredentialIdentity, signaturePublicKey: Uint8
       } catch {
         continue
       }
-      // Validate multicodec prefix and strip it; rejects unknown codecs
-      // (e.g. X25519 KEM keys, future PQ codecs) instead of blindly
-      // comparing 2-byte-truncated bytes.
       const stripped = getAlgorithmAndPublicKey(vmBytes)
       if (stripped == null) continue
       const [, publicKeyBytes] = stripped
@@ -122,11 +107,6 @@ export type DIDAuthenticationDependencies = CryptoOptions &
     judging?: () => JudgingContext
     leafLifetime?: () => number | undefined
     trustedGrantLifetime?: () => number | undefined
-    /**
-     * Whether this leaf may keep an issuer the deny set names, on its holder evidence. The caller
-     * answers for the group (its anchor names a controller) and for the leaf (it is the credential
-     * already in the tree at that index, or it arrives in a Welcome tree). Absent: never.
-     */
     mayKeepDeniedIssuer?: (
       params: DIDAuthenticationDependenciesMayKeepDeniedIssuerParams,
     ) => boolean
@@ -149,13 +129,10 @@ type VerifyPinnedCapabilityParams = CryptoOptions &
     denySet?: ReadonlySet<string>
     leafLifetime?: number
     trustedGrantLifetime?: number
-    /** Refuse a delegated (chained) capability. */
     directOnly?: boolean
-    /** Verify as a trusted grant, using its configured lifetime and maximum. */
     trustedGrant?: boolean
   }
 
-/** Authenticate only embedded proof, using the token's issuance as its reference time. */
 async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Promise<void> {
   if (
     !params.controllerID.startsWith('did:kokuin:') ||
@@ -211,7 +188,6 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
       atTime: payload.iat,
       methods: [resolver],
       maxDepth: 1,
-      // Kokuin forwards this ceiling to the parent; local bounds still apply to each grant.
       maxMemberGrantLifetime: MAX_TRUSTED_GRANT_LIFETIME,
     })
   }
@@ -279,7 +255,6 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
   })
   assertCapabilityToken(verifiedParent)
   assertValidDelegation({ from: verifiedParent.payload, to: payload, atTime: payload.iat })
-  // A self-issued child bypasses kokuin's parent walk.
   if (normalizeDID(payload.iss) === normalizeDID(payload.sub)) await check(parent.payload)
   await check(payload)
 }
@@ -289,7 +264,6 @@ function withoutIssuer(denied: ReadonlySet<string>, capability: string): Readonl
   return new Set([...denied].filter((did) => normalizeDID(did) !== issuer))
 }
 
-/** Structural evidence gate also used before MLS invokes its boolean authentication adapter. */
 export function checkHolderEvidence(
   parsed: MLSCredentialIdentity,
   signaturePublicKey: Uint8Array,
@@ -333,11 +307,6 @@ export function checkHolderEvidence(
   return binding.holderGrant
 }
 
-/**
- * A chained leaf carrying its holder's own valid controller grant, for a holder the deny set does
- * not name. Such a leaf names a device the controller bound itself, so denying the device that
- * issued its capability does not take that binding away.
- */
 export function hasHolderEvidence(
   parsed: MLSCredentialIdentity,
   signaturePublicKey: Uint8Array,
@@ -355,7 +324,6 @@ export function hasHolderEvidence(
   }
 }
 
-/** Internal throwing boundary for entry gates; ts-mls consumes the boolean adapter below. */
 export async function verifyLeafCredential(
   credential: Credential,
   signaturePublicKey: Uint8Array,
@@ -378,7 +346,6 @@ export async function verifyLeafCredential(
     (registry == null || !(await mayReadmitResetDevice(registry, parsed, options)))
   )
     throw new LeafBindingError('denied-id')
-  // Exempt only this holder; every issuer remains subject to the full deny set.
   const denySet = isDenied(denied, parsed.id)
     ? new Set([...denied].filter((did) => normalizeDID(did) !== normalizeDID(parsed.id)))
     : denied
@@ -516,7 +483,6 @@ export async function verifyLeafCredential(
         throw error
       }
     }
-    // Authenticate every carried signature before consulting current authority or substitutes.
     await verifyPinnedCapability({ ...common, capability: binding.capability, stage: 'structural' })
     const holderGrant = checkHolderEvidence(parsed, signaturePublicKey, common.trustedGrantLifetime)
     if (holderGrant != null) await verifyHolder(holderGrant, 'structural')
@@ -570,7 +536,6 @@ export async function verifyLeafCredential(
         return
       }
     }
-    // The holder grant does not inherit the leaf capability's issuer exception.
     const leafDenySet =
       deps.mayKeepDeniedIssuer?.({ credential, signaturePublicKey }) &&
       hasHolderEvidence(parsed, signaturePublicKey, denySet, common.trustedGrantLifetime)
@@ -612,7 +577,6 @@ export async function verifyLeafCredential(
   }
 }
 
-/** Management grants are direct controller grants, verified at their issuance time. */
 export async function verifyManagementCapability(
   params: CryptoOptions &
     YieldOptions & {

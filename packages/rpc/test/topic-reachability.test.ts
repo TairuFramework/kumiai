@@ -17,13 +17,6 @@ const room = defineGroupProtocol({
 
 type Protocols = { room: typeof room }
 
-/**
- * Wires one peer over `localDID`, mirroring `peer-app-topic.test.ts`'s `makeRoomPeer`, then
- * drives it through `resync()` — the cheapest host-facing call that `await ready`s, the same
- * gate every entry point (`dispatch`/`request`/`gather`/`to`) waits on. `createGroupPeer` itself
- * never throws: `inboxTopic(localDID)` runs inside the async init IIFE (`buildEpoch`, called from
- * `ready`), so a malformed DID only surfaces once something awaits that promise.
- */
 async function startPeerWithLocalDID(localDID: string) {
   const hub = new FakeHub()
   const recoverySecret = new Uint8Array(32).fill(0x70)
@@ -54,7 +47,6 @@ async function startPeerWithLocalDID(localDID: string) {
     protocols: { room },
     handlers: { room: {} } as never,
   })
-  // Surfaces `ready`'s rejection, if any: `resync` is `await ready; assertLive(); ...`.
   await peer.resync()
   return peer
 }
@@ -70,8 +62,6 @@ describe('the topic guards sit on the paths a host actually reaches', () => {
 
   test('.to() rejects a lone-surrogate target DID', async () => {
     const peer = await startPeerWithLocalDID('did:key:zalice')
-    // `to` is declared `async`, so even a synchronous throw inside it (from `inboxTopic`) reaches
-    // the caller as a rejected promise, never a synchronous throw.
     await expect(peer.protocol('room').to('did:key:z\uD800')).rejects.toThrow(/scope/)
     await peer.dispose()
   })

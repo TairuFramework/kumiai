@@ -18,9 +18,6 @@ test('the app-log drain never opens a frame the hub attributes to this member', 
   })
   const aad = encodeAppAAD({ topicID, intent: 'log' })
 
-  // A member reads its own retained frames back on a history pull. MLS cannot open a message
-  // its own sender ratchet sealed, so opening one is a guaranteed failure reported as an open
-  // failure, never a delivery.
   const bobSealed = await createFakeCrypto({ epoch: 1, localDID: 'bob' }).wrap({
     bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'mine' } }),
     aad,
@@ -61,7 +58,6 @@ test('the app-log drain never opens a frame the hub attributes to this member', 
   expect(seen).toEqual([{ text: 'from carol' }])
   expect(opened).toEqual([carolSealed])
 
-  // Skipped, not stuck: the cursor passed it, so a restart reads neither frame again.
   await bob.peer.dispose()
   const restarted = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(0x77), {
     restartOf: bob,

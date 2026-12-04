@@ -28,7 +28,6 @@ test('handles hub disposal rejection during shutdown and reports it at close', a
     name: pluginName<void>()('test:drain'),
     setup(ctx) {
       ctx.onShutdown(async () => {
-        // Keep the shutdown phase open past Node's unhandled-rejection checkpoint.
         await new Promise<void>((resolve) => setImmediate(resolve))
         await new Promise<void>((resolve) => setImmediate(resolve))
       })

@@ -43,14 +43,10 @@ describe('createHubTunnelTransport auto-sessionID', () => {
     } finally {
       try {
         await receiver.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await sender.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
       hub.disconnect(peerDID)
     }
@@ -114,14 +110,10 @@ describe('createHubTunnelTransport auto-sessionID', () => {
     } finally {
       try {
         await receiver.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await sender.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
       hub.disconnect(peerDID)
     }
@@ -165,7 +157,6 @@ describe('createHubTunnelTransport auto-sessionID', () => {
         hub.subscribe({ subscriberDID: localDID, topicID: topicA })
         await hub.publish({ senderDID: peerDID, topicID: topicA, payload: encodeFrame(wrongFrame) })
 
-        // The dropped frame does not end or disturb the locked session.
         await sender.write({ header: {}, payload: { typ: 'test', msg: 'after-drop' } })
         const next = await receiver.read()
         expect(next.done).toBe(false)
@@ -174,14 +165,10 @@ describe('createHubTunnelTransport auto-sessionID', () => {
       } finally {
         try {
           await receiver.dispose()
-        } catch {
-          // ignore
-        }
+        } catch {}
         try {
           await sender.dispose()
-        } catch {
-          // ignore
-        }
+        } catch {}
         hub.disconnect(localDID)
         hub.disconnect(peerDID)
       }
@@ -234,9 +221,7 @@ describe('createHubTunnelTransport auto-sessionID', () => {
     } finally {
       try {
         await receiver.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
     }
   })
@@ -292,14 +277,10 @@ describe('createHubTunnelTransport auto-sessionID', () => {
     } finally {
       try {
         await receiver.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await sender.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
       hub.disconnect(peerDID)
     }
@@ -335,14 +316,10 @@ describe('createHubTunnelTransport auto-sessionID', () => {
     } finally {
       try {
         await receiver.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await sender.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
       hub.disconnect(peerDID)
     }

@@ -236,7 +236,6 @@ test('fresh startup with a lost anchor secret resolves readiness before confirme
   await bob.peer.resync()
   await bob.peer.dispose()
   await bob.peer.drained()
-  // A host advances outside the peer after the rotation record was persisted.
   const next = await buildLedgerCommit(alice, alice.identity, bob.identity.id, 'member')()
   await next.onAccepted()
   bob.entrySlot.install(async () => next.bodies)
@@ -426,7 +425,6 @@ test('losing the rotation secret in process forces automatic confirmed recovery 
   expect(await bob.anchorStore.load()).toMatchObject({ pending: { epochAfter: epochBefore + 1 } })
   await drainUntil(() => Number(bob.handle().epoch) === epochBefore + 1, 'Bob handle epoch advance')
   expect(Number(bob.handle().epoch)).toBe(epochBefore + 1)
-  // The host moves the handle outside the peer, making the recorded epoch's secret unavailable.
   const next = await buildLedgerCommit(alice, alice.identity, bob.identity.id, 'member')()
   await next.onAccepted()
   bob.entrySlot.install(async () => next.bodies)

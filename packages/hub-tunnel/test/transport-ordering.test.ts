@@ -25,12 +25,6 @@ function gate() {
   return { promise, release }
 }
 
-/**
- * Hub double whose `subscribe` waits for an explicit gate, standing in for a real wire where
- * the subscribe roundtrip has not landed yet. Delegates everything else to a wrapped {@link FakeHub}.
- * Records subscribe/unsubscribe/publish call order and every publish, so a test can assert both
- * "did the subscription end up live" and "in what order did the calls happen".
- */
 class DelayedSubscribeHub implements MailboxHub {
   #inner = new FakeHub()
   #subscribeGate: Promise<void>
@@ -69,16 +63,10 @@ class DelayedSubscribeHub implements MailboxHub {
     return this.#inner.publish(params)
   }
 
-  /** Currently-registered `subscriberDID::topicID` pairs. */
   liveSubscriptions(): Array<string> {
     return [...this.#live]
   }
 
-  /**
-   * Publish calls carrying an application ('message') frame — excludes the best-effort
-   * `session-end` frame that teardown always fires when a session is locked, which is orchestration
-   * noise unrelated to what these tests check (whether the *write path* published after teardown).
-   */
   publishCalls(): Array<FakeHubPublishParams> {
     return this.#publishCalls.filter((call) => {
       try {
@@ -141,9 +129,7 @@ describe('createHubTunnelTransport ordering', () => {
     } finally {
       try {
         await transport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
     }
   })
 
@@ -156,15 +142,12 @@ describe('createHubTunnelTransport ordering', () => {
 
     const transport = createHubTunnelTransport<Msg, Msg>({
       hub,
-      // auto: never locking a session keeps teardown's best-effort `session-end` publish a
-      // no-op, so `hub.order` records only subscribe/unsubscribe.
       sessionID: { auto: true },
       localDID,
       sendTopicID,
       receiveTopicID,
     })
 
-    // Hold subscribe until teardown has ordered its unsubscribe.
     await transport.dispose()
 
     subscription.release()
@@ -194,7 +177,6 @@ describe('createHubTunnelTransport ordering', () => {
 
     const pendingWrite = transport.write({ header: {}, payload: { typ: 'test', msg: 'parked' } })
 
-    // Drain the write's microtasks while subscribe is held, then abort before releasing it.
     await setImmediate()
     controller.abort()
     subscription.release()
@@ -252,14 +234,10 @@ describe('createHubTunnelTransport ordering', () => {
     } finally {
       try {
         await localTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await peerTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
       hub.disconnect(peerDID)
     }
@@ -293,8 +271,6 @@ describe('createHubTunnelTransport ordering', () => {
 
       const total = 5
       hub.dropNext(1)
-      // The first outbound frame (seq=0) is dropped by the hub. Subsequent frames
-      // (seq=1..4) should still be accepted by the receiver despite the missing seq=0.
       for (let i = 0; i < total; i++) {
         await peerTransport.write({ header: {}, payload: { typ: 'test', msg: `m-${i}` } })
       }
@@ -311,14 +287,10 @@ describe('createHubTunnelTransport ordering', () => {
     } finally {
       try {
         await localTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await peerTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
       hub.disconnect(peerDID)
     }

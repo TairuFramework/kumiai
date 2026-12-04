@@ -2,13 +2,10 @@ import type { HubStore, HubStoreEvents } from '@kumiai/hub-protocol'
 import { describe, expect, test } from 'vitest'
 
 export type PurgeRaceHarness = {
-  /** The first retained-log minimum read pauses at cut. */
   purger: HubStore
-  /** Same database, separate connection. */
   publisher: HubStore
   reader: HubStore
   cut: { reached: Promise<void>; release: () => void }
-  /** Wait until publication completes or blocks on the purger's lock. */
   publisherSettled?: (publication: Promise<unknown>) => Promise<void>
   close: () => Promise<void>
 }

@@ -26,12 +26,6 @@ type HubTransports = DirectTransports<
 
 const MAX_RETENTION = 30 * 24 * 60 * 60
 
-/**
- * Records what the server actually handed the store. Every one of these params degrades silently
- * to today's behaviour if it fails to cross the wire — a `retain` that never arrives means every
- * commit is published mailbox-class and ack GC eats the log, with nothing failing anywhere. So
- * these tests assert what the server *received*, not that the call succeeded.
- */
 function recordingStore(): {
   store: HubStore
   publishes: Array<PublishParams>
@@ -139,8 +133,6 @@ describe('Topic log over the wire', () => {
     const ctx = createTestHub(store)
     const { client: alice } = ctx.connect()
 
-    // Nobody is subscribed to the topic. A delivery-row implementation of the pull retains
-    // nothing here and returns nothing below — which is exactly the peer this lane exists for.
     const first = await alice.publish({
       topicID: TOPIC,
       payload: payloadOf('commit-1'),
@@ -167,7 +159,6 @@ describe('Topic log over the wire', () => {
     expect(result.head).toBe(second.sequenceID)
     expect(result.oldest).toBe(first.sequenceID)
 
-    // The cursor is exclusive and the limit applies after it.
     const page = await bob.fetchTopic({ topicID: TOPIC, after: first.sequenceID })
     expect(page.messages.map((message) => message.sequenceID)).toEqual([second.sequenceID])
     const limited = await bob.fetchTopic({ topicID: TOPIC, limit: 1 })
@@ -191,7 +182,6 @@ describe('Topic log over the wire', () => {
       retain: 'log',
     })
 
-    // The server received the class the client sent — not a default.
     expect(publishes.map((params) => params.retain)).toEqual([undefined, 'log'])
     const [, secondPublish] = publishes
     expect(secondPublish?.senderDID).toBe(aliceIdentity.id)
@@ -201,8 +191,6 @@ describe('Topic log over the wire', () => {
       sequenceIDs: [mailbox.sequenceID, logged.sequenceID],
     })
 
-    // Every subscriber has acked both. The mailbox frame is gone; the log frame is not, because
-    // a subscriber that must read it may not exist yet.
     const result = await bob.fetchTopic({ topicID: TOPIC })
     expect(result.messages.map((message) => message.sequenceID)).toEqual([logged.sequenceID])
     expect(result.head).toBe(logged.sequenceID)
@@ -223,12 +211,9 @@ describe('Topic log over the wire', () => {
       retain: 'log',
       expectedHead: null,
     })
-    // The empty-topic sentinel arrived as null, not as an absent field: those are different
-    // requests, and a wire that collapses them turns every conditional publish unconditional.
     const [firstPublish] = publishes
     expect(firstPublish?.expectedHead).toBeNull()
 
-    // A second publish at the same head loses the compare-and-set.
     const rejected = await alice
       .publish({
         topicID: TOPIC,
@@ -240,13 +225,10 @@ describe('Topic log over the wire', () => {
 
     const error = rejected as { code?: string; message?: string }
     expect(error.code).toBe(HUB_ERROR_CODES.headMismatch)
-    // The caller can branch on the error class: "I lost the CAS, rebase and retry" is not the
-    // same as "the hub is unreachable", and a transport failure carries no hub code at all.
     expect(
       hubErrorFromCode({ code: error.code as string, message: error.message ?? '' }),
     ).toBeInstanceOf(HeadMismatchError)
 
-    // Nothing was stored for the loser.
     const result = await bob.fetchTopic({ topicID: TOPIC })
     expect(result.messages.map((message) => message.sequenceID)).toEqual([first.sequenceID])
     expect(result.head).toBe(first.sequenceID)
@@ -268,7 +250,6 @@ describe('Topic log over the wire', () => {
       expectedHead: null,
       publishID: 'commit-1',
     })
-    // The replay resends the journalled request byte for byte, stale expectedHead and all.
     const replayed = await alice.publish({
       topicID: TOPIC,
       payload: payloadOf('commit-1'),

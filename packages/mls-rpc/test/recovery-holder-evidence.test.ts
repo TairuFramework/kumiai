@@ -28,8 +28,6 @@ import {
 } from '../src/recovery.js'
 import { createRealBoundRecovery } from './fixtures/real-group.js'
 
-// Imported at collection, not inside the first test: transforming the cross-package fixture under
-// load overran that test's 5s timeout.
 const fixture = (await import(
   new URL('../../mls/test/fixtures/lifecycle-ledger.ts', import.meta.url).href
 )) as {

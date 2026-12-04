@@ -106,7 +106,6 @@ test.each(['client', 'acceptor'] as const)(
         sessionID: 'another-client-session',
         payload: { typ: 'result', rid: 'foreign-request', val: { n: 99 } },
       })
-      // Drain the real tunnel and Enkaku read loops before checking rejected payloads.
       await new Promise<void>((resolve) => setImmediate(resolve))
       expect(seen[side]).toEqual(side === 'client' ? replies : calls)
     } finally {

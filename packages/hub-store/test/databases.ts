@@ -19,11 +19,8 @@ declare module 'vitest' {
 
 export type Backend = {
   name: 'node-sqlite' | 'postgres'
-  /** Opens a fresh, empty database. */
   open: () => Promise<HozonDB>
-  /** Creates a fresh, empty database and returns an opener for it: each call is a new connection. */
   createReopenable: () => Promise<() => HozonDB>
-  /** Closes every database this backend opened and removes what it created on disk. */
   cleanup: () => Promise<void>
 }
 
@@ -31,7 +28,6 @@ export function postgresURL(): string | null {
   return inject('postgresURL')
 }
 
-// A table prefix per database keeps runs on one Postgres server apart.
 function freshPrefix(): string {
   return `t${randomUUID().replaceAll('-', '').slice(0, 30)}`
 }
@@ -84,7 +80,6 @@ function createPostgresBackend(url: string): Backend {
   }
 }
 
-/** node-sqlite always, Postgres when the global setup provided a server. */
 export function backends(): Array<Backend> {
   const url = postgresURL()
   return url == null ? [createSQLiteBackend()] : [createSQLiteBackend(), createPostgresBackend(url)]
@@ -99,7 +94,6 @@ const tablesProbe: StoreDefinition<HubTables, Kysely<HubTables>> = {
   createAPI: (db) => db,
 }
 
-/** The hub store's tables, through the same prefixing the store itself runs behind. */
 export async function hubTables(db: HozonDB): Promise<Kysely<HubTables>> {
   db.register(tablesProbe)
   return await db.getStore<Kysely<HubTables>>(TABLES_PROBE)

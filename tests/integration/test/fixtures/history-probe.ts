@@ -35,7 +35,6 @@ export async function peer(byte: number) {
 
 export async function buildLog(count: number, target: string, mixed = false) {
   const log: Array<SignedEvent> = [inception]
-  // Carry the generated snapshot to avoid folding every prefix in this large measurement fixture.
   let snapshot = await snapshotForChain(controllerID, log)
   for (let i = 1; i < count; i++) {
     const prior = log.at(-1)
@@ -51,7 +50,6 @@ export async function buildLog(count: number, target: string, mixed = false) {
   return log
 }
 
-/** Commit adding `bundle` with `tokens` as the full ledger, and the handle after it. */
 export async function buildCommit({
   group,
   bundle,
@@ -99,7 +97,6 @@ export async function buildCommit({
   return { commit, welcome, derived }
 }
 
-/** Build a real ledger attachment without exposing its exporter key. */
 export async function sealHistoryEntries({
   group,
   entries,

@@ -49,7 +49,6 @@ describe('sanitizeRatchetTree', () => {
   })
 })
 
-/** Build framing independently so malformed inputs do not depend on the encoder. */
 function frame(state: ClientState): Uint8Array {
   const body = encode(clientStateEncoder, state)
   const out = new Uint8Array(6 + body.length)
@@ -227,7 +226,6 @@ describe('encodeClientState / decodeClientState', () => {
       const decoded = decodeClientState(encoded)
       if (decoded == null) throw new Error('decode failed')
 
-      // Decrypt zeroes consumed secrets in place; that must not reach bytes a host still holds.
       decoded.keySchedule.exporterSecret.fill(0)
       decoded.keySchedule.senderDataSecret.fill(0)
 
@@ -325,7 +323,6 @@ describe('encodeClientState / decodeClientState', () => {
       },
     }
     const encoded = frame(state)
-    // Nine-byte vector: one-byte ref "z", remove proposal, then absent sender tag.
     const vector = new Uint8Array([9, 1, 0x7a, 0, 3, 0, 0, 0, 0, 0])
     const start = encoded.findIndex((_, index) => {
       return equalBytes(encoded.subarray(index, index + vector.length), vector)
@@ -385,7 +382,6 @@ describe('encodeClientState / decodeClientState', () => {
     const encoded = new Uint8Array(6)
     encoded[0] = 3
     new DataView(encoded.buffer).setUint32(2, declaredLength)
-    // Simulate enough available bytes to isolate the size guard without allocating 64 MB.
     Object.defineProperty(encoded, 'length', { value: declaredLength + 6 })
     const readBody = vi.spyOn(encoded, 'subarray')
 
@@ -394,7 +390,6 @@ describe('encodeClientState / decodeClientState', () => {
   })
 
   test('a version 2 row is refused', () => {
-    // Context, retained-secret record, application ratchet, leaf/tree, then historical receiver.
     const context = [0, 1, 0, 1, 0, ...new Uint8Array(8), 0, 0, 0]
     const retained = [0, 0, 0, 0, 32, ...new Uint8Array(32).fill(0x5a)]
     const application = [0, 0, 0, 0, 1, retained.length, ...retained]
@@ -445,10 +440,6 @@ describe('encodeClientState / decodeClientState', () => {
   })
 
   test('an empty buffer is a truncated read, not a version from the future', () => {
-    // The two diagnoses stay apart. Without the length guard `encoded[0]` is `undefined` here and
-    // the version branch reports "unsupported client-state version undefined" — an empty or
-    // never-written store described as a format this build is too old to read, which is the one
-    // wrong thing that byte exists to stop it saying.
     expect(decodeClientState(new Uint8Array())).toBeUndefined()
   })
 })

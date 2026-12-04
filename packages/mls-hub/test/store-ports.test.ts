@@ -13,15 +13,6 @@ import { createMemoryLastResortStore, type LastResortStore } from '../src/store.
 
 const identity = randomIdentity()
 
-/**
- * Both ports carry secret key material under different lifecycles — an ordinary package is
- * single-use, a last-resort package is reused until it rotates. Wiring one store to both mixes
- * them, and the type system is the only thing between a host and that mistake: the records are
- * structurally near-identical, so without a discriminant `LastResortStore` is assignable to
- * `KeyPackagePoolStore` and the wrong half of the wiring draws no diagnostic.
- *
- * Neither function below is invoked: the assertion IS the compile error, checked by `test:types`.
- */
 describe('the two storage ports are not interchangeable', () => {
   test('a LastResortStore is refused where a pool store is wanted', () => {
     const lastResort: LastResortStore = createMemoryLastResortStore()
@@ -52,19 +43,7 @@ describe('the two storage ports are not interchangeable', () => {
   })
 })
 
-/**
- * The type check above is the whole defence only for a TypeScript host that never widens. A
- * JavaScript host, or a store adapter that persists its own columns and forgets to write `kind`
- * back, reaches these paths with a foreign record and no compiler in the way. Refusing loudly is
- * the same ruling `toBundles` already makes for a record that does not round-trip: a store that
- * breaks its contract is not quietly narrowed to "you appear to have fewer packages".
- */
 describe('a foreign record is refused at the store boundary', () => {
-  /**
-   * A record that round-trips perfectly and is wrong only in its `kind` — so the guard under test
-   * is the only thing that can reject it. A record built from placeholder strings would be thrown
-   * out by `toBundles`' decode check instead, and the test would pass without the guard existing.
-   */
   async function foreignRecord(kind: string, ref: string) {
     const bundle = await createLastResortKeyPackageBundle({ now: Date.now, identity })
     return {
@@ -77,7 +56,6 @@ describe('a foreign record is refused at the store boundary', () => {
     } as never
   }
 
-  /** Answers the two status shapes either caller reads, so no hub failure can confound the check. */
   const client = {
     keyPackageStatus: async () => ({ count: 100, lastResort: null }),
     uploadKeyPackages: async () => undefined,

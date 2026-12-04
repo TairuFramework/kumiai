@@ -1,7 +1,6 @@
 import { setImmediate } from 'node:timers/promises'
 import { onTestFinished, vi } from 'vitest'
 
-/** Keep transport and reply jitter live; deadlines advance only when the test asks. */
 export function controlRecoveryClock(replyDelayMs = 0) {
   const nativeTimeout = globalThis.setTimeout
   vi.useFakeTimers({
@@ -22,10 +21,6 @@ export function controlRecoveryClock(replyDelayMs = 0) {
   })
 }
 
-/**
- * Drain protocol work without spending deadline time. `performance` stays real because
- * controlRecoveryClock does not fake it.
- */
 export async function drainUntil(
   done: () => boolean | Promise<boolean>,
   description: string,

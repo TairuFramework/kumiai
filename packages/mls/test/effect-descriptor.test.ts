@@ -597,7 +597,6 @@ test('claimsFor keeps no-rev for an explicit removal without an admissible ref',
         genFloor: 0,
       }),
   ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
-  // Keeping the tombstone (the default) proves the removal from the chain.
   expect(
     await api.claimsFor({
       controller: f.did,

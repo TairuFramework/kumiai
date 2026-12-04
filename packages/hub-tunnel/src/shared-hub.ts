@@ -11,15 +11,12 @@ import type {
 
 export type SharedHubParams<Hub extends MailboxHub = MailboxHub> = {
   hub: Hub
-  /** Maximum frames per consumer and live views' startup buffer. Default: 1024. */
   inboxCapacity?: number
 }
 
 export type SharedHub<Hub extends MailboxHub = MailboxHub> = {
   hub: Hub
-  /** A separate subscription-scoped view for each group peer. */
   createView: () => Hub
-  /** Close every local consumer and wire lane, without unsubscribing durable topics. */
   dispose: () => void
 }
 
@@ -47,11 +44,6 @@ type Lane = {
   stopped: boolean
 }
 
-/**
- * One host-owned receive lane per DID, shared by peers and directed tunnels.
- * Give each peer a createView() and external tunnels hub. A raw receive replaces the writer.
- * Each matching consumer owns an acknowledgement. Closing or overflowing one abandons its frames.
- */
 export function createSharedHub(params: SharedHubParams<LogHub>): SharedHub<LogHub>
 export function createSharedHub(params: SharedHubParams): SharedHub
 export function createSharedHub({
@@ -76,7 +68,6 @@ export function createSharedHub({
         lane.unmatched.delete(sequenceID)
       }
     }
-    // A partial fan-out cannot acknowledge mail another consumer abandoned.
     for (const claim of sink.pending.values()) {
       for (const holder of claim.holders) holder.pending.delete(claim.sequenceID)
       claim.holders.clear()
@@ -100,24 +91,19 @@ export function createSharedHub({
         stopSink(lane, sink, failure)
       }
     }
-    // Subscription.return can interrupt a parked next; a generator's return may queue behind it.
     try {
       const closed =
         lane.subscription.return != null ? lane.subscription.return() : lane.iterator.return?.()
       void Promise.resolve(closed).catch(() => {})
-    } catch {
-      // Teardown must release the other lanes even if this source's close throws.
-    }
+    } catch {}
   }
 
   const deliver = (lane: Lane, message: StoredMessage): void => {
     const sinks = [...lane.sinks].filter((sink) => sink.accepts(message.topicID))
     if (sinks.length === 0) {
-      // Only live views can claim startup copies. Detached mail stays unacked at the hub.
       if (![...lane.sinks].some((sink) => sink.buffers(message.topicID))) return
       lane.unmatched.set(message.sequenceID, message)
       if (lane.unmatched.size > inboxCapacity) {
-        // Release only the local copy. A reconnect can still redeliver this durable frame.
         const oldest = lane.unmatched.keys().next().value
         if (oldest != null) lane.unmatched.delete(oldest)
       }
@@ -201,7 +187,6 @@ export function createSharedHub({
       },
       { highWaterMark: inboxCapacity },
     )
-    // ReadableStream.start runs synchronously.
     if (sink == null) throw new Error('Shared hub stream did not initialise')
     const consumer = sink
     const reader = stream.getReader()
@@ -265,7 +250,6 @@ export function createSharedHub({
         }
         const attempt = Symbol('subscribe')
         topic.pending.add(attempt)
-        // Subscribe may push before its promise settles. Register the local scope first.
         replay(subscriberDID)
         try {
           await hub.subscribe(subscription)

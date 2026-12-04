@@ -10,26 +10,19 @@ import { stringifyToken } from '@kokuin/token'
 import { asControllerLog } from '../../src/controller-log.js'
 
 export type ManagementCapability = {
-  /** Stringified capability token to place in a kumiai.device entry's value.capability. */
   capability: string
-  /** The controller (profile) DID that issued it. */
   controllerID: string
-  /** The controller log prefix that resolves the profile's signature (embed in the manager leaf). */
   prefix: Array<SignedEvent>
 }
 
 export type BuildManagementCapabilityOptions = {
   controllerSeed?: Uint8Array
   profile?: number
-  /** The manager device DID the grant is issued to (aud). */
   managerDID: string
-  /** The manager device signature public key (cnf pin). */
   managerKey: Uint8Array
-  /** Override the payload before signing — used to craft reject cases. */
   capabilityOverrides?: Record<string, unknown>
 }
 
-/** Craft a management capability (no minting API in Slice 2 — profile-side, out of scope). */
 export async function buildManagementCapability(
   options: BuildManagementCapabilityOptions,
 ): Promise<ManagementCapability> {

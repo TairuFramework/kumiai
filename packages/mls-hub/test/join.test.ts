@@ -30,7 +30,6 @@ afterEach(async () => {
   await hub.dispose()
 })
 
-/** A base64 ref may contain `+`, `/`, `=` — all regex metacharacters. */
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -41,10 +40,6 @@ type InviteAndCommit = {
   ratchetTree: unknown
 }
 
-/**
- * Create a group as a fresh inviter, invite `recipientDID`, and commit the invite with
- * `keyPackage` (the framed key-package bytes an inviter would have fetched from the hub).
- */
 async function inviteWith(recipientDID: string, keyPackage: string): Promise<InviteAndCommit> {
   const inviter = randomIdentity()
   const publicPackage = decodeKeyPackage(keyPackage)
@@ -80,8 +75,6 @@ async function inviteWith(recipientDID: string, keyPackage: string): Promise<Inv
   }
 }
 
-/** An inviter fetches an ordinary package for `hub.identity` from the hub's own store, as a real
- *  inviter would through the fetch endpoint, and commits an invite with it. */
 async function inviteFromPool(): Promise<InviteAndCommit & { usedRef: string }> {
   const [keyPackage] = await hub.hubStore.fetchKeyPackages({ ownerDID: hub.identity.id, count: 1 })
   if (keyPackage == null) throw new Error('test setup: the pool has nothing to fetch')
@@ -93,14 +86,12 @@ async function inviteFromPool(): Promise<InviteAndCommit & { usedRef: string }> 
   return { welcome, invite, ratchetTree, usedRef }
 }
 
-/** Same, but from the hub's last-resort slot, which a fetch does not consume. */
 async function inviteFromLastResortSlot(): Promise<InviteAndCommit> {
   const keyPackage = await hub.hubStore.fetchLastResortKeyPackage({ ownerDID: hub.identity.id })
   if (keyPackage == null) throw new Error('test setup: the last-resort slot is empty')
   return await inviteWith(hub.identity.id, keyPackage)
 }
 
-/** An invite for someone else entirely, so none of `hub.identity`'s retained bundles match it. */
 async function inviteAStranger(): Promise<InviteAndCommit> {
   const stranger = randomIdentity()
   const bundle = await createKeyPackageBundle({ now: Date.now, identity: stranger })
@@ -131,8 +122,6 @@ describe('processWelcomeFromSources', () => {
 
     expect(result.group).toBeDefined()
     expect(result.releaseError).toBeUndefined()
-    // A single-use private half is gone once its Welcome is processed. That deletion is the whole
-    // forward-secrecy point of replenishing the pool at all.
     expect((await store.list(hub.identity.id)).map((entry) => entry.ref)).not.toContain(usedRef)
   })
 
@@ -155,8 +144,6 @@ describe('processWelcomeFromSources', () => {
       sources: [provisioner],
     })
 
-    // Deleting it would make the owner silently unaddable forever — the outage the slot exists to
-    // prevent.
     expect((await store.list(hub.identity.id)).map((entry) => entry.ref)).toContain(ref)
   })
 
@@ -172,10 +159,6 @@ describe('processWelcomeFromSources', () => {
     await pool.ensureStocked().value
     const { welcome, invite, ratchetTree } = await inviteAStranger()
 
-    // Trying every bundle until one decrypts would turn "wrong Welcome" into a crypto error with no
-    // diagnosis; naming the refs says which package the sender expected. Pinning only the fixed
-    // wording would let the interpolated refs silently be dropped from the message, so this also
-    // requires the Welcome's own sought ref to actually appear in it.
     const [sought] = welcomeKeyPackageRefs(welcome)
     if (sought == null) throw new Error('test setup: the Welcome names no refs')
 
@@ -217,8 +200,6 @@ describe('processWelcomeFromSources', () => {
       sources: [pool],
     })
 
-    // The join succeeded and the caller must get their group; the undeleted private half is a real
-    // problem they still need told about, so it rides a separate channel.
     expect(result.group).toBeDefined()
     expect(result.releaseError?.message).toMatch(/store offline/)
   })
@@ -227,7 +208,6 @@ describe('processWelcomeFromSources', () => {
     const inner = createMemoryKeyPackagePoolStore()
     const store = {
       ...inner,
-      // A store implementation is free to reject with anything; the wrapper must not assume Error.
       delete: vi.fn(async () => {
         throw 'store offline: not an Error instance'
       }),
@@ -277,8 +257,6 @@ describe('processWelcomeFromSources', () => {
     const { ref } = await provisioner.ensureProvisioned().value
     const poolRefsBefore = (await poolStore.list(hub.identity.id)).map((entry) => entry.ref)
 
-    // The Welcome names the PROVISIONER's bundle, not any of the pool's. A `[x].slice(0, 1)`-style
-    // regression that only ever checks the first source would report no match here.
     const { welcome, invite, ratchetTree } = await inviteFromLastResortSlot()
 
     const result = await processWelcomeFromSources({
@@ -291,9 +269,7 @@ describe('processWelcomeFromSources', () => {
 
     expect(result.group).toBeDefined()
     expect(result.releaseError).toBeUndefined()
-    // Retained: the match came from the provisioner, whose release is a no-op.
     expect((await lastResortStore.list(hub.identity.id)).map((entry) => entry.ref)).toContain(ref)
-    // Untouched: the pool was scanned (and skipped) but nothing in it matched, so nothing released.
     expect((await poolStore.list(hub.identity.id)).map((entry) => entry.ref)).toEqual(
       poolRefsBefore,
     )
@@ -301,8 +277,6 @@ describe('processWelcomeFromSources', () => {
 
   test('a corrupt pool record does not block a join via the provisioner fallback', async () => {
     const poolStore = createMemoryKeyPackagePoolStore()
-    // A record that fails to round-trip: `pool.bundles()` throws loudly for it, same as
-    // `pool.test.ts`'s "throws on a record that does not round-trip" case.
     await poolStore.put({
       ownerDID: hub.identity.id,
       record: {
@@ -339,8 +313,6 @@ describe('processWelcomeFromSources', () => {
       sources: [pool, provisioner],
     })
 
-    // The corrupt record aborted only the pool's own scan; the provisioner was still reached and
-    // the join went through — the whole point of isolating each source.
     expect(result.group).toBeDefined()
     expect(result.sourceErrors).toHaveLength(1)
     expect(result.sourceErrors?.[0]?.message).toMatch(/did not decode/)
@@ -369,8 +341,6 @@ describe('processWelcomeFromSources', () => {
     })
     const { welcome, invite, ratchetTree } = await inviteAStranger()
 
-    // "No bundle matched" and "a store could not be read" are different problems; hiding the
-    // second would send the caller looking for a Welcome mismatch that does not exist.
     await expect(
       processWelcomeFromSources({
         identity: hub.identity,

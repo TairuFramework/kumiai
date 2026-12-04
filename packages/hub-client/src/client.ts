@@ -59,20 +59,13 @@ export type HubClientParams = { client: Client<HubProtocol> } | HubHTTPClientPar
 export type PublishParams = {
   topicID: string
   payload: Uint8Array
-  /** Retention class. Absent: 'mailbox' — the frame dies with its last ack. */
   retain?: 'log' | 'mailbox'
-  /**
-   * Compare-and-set on the topic's head. Absent: unconditional. `null`: the topic has never had an
-   * accepted log publish. On mismatch the request rejects with the HeadMismatchError wire code.
-   */
   expectedHead?: string | null
-  /** Idempotency key: a replay returns the original sequenceID and appends nothing. */
   publishID?: string
 }
 
 export type SubscribeParams = {
   topicID: string
-  /** Requested retention in seconds. Above the hub's maximum the subscribe is refused. */
   retention?: number
 }
 export type UnsubscribeParams = { topicID: string; expectedGeneration?: string }
@@ -82,7 +75,6 @@ export type FetchKeyPackagesParams = { did: string; count?: number }
 
 export type FetchTopicParams = {
   topicID: string
-  /** Exclusive cursor: entries after this sequenceID. */
   after?: string
   limit?: number
 }
@@ -96,7 +88,6 @@ export type FetchTopicResult = {
   }>
   head: string | null
   oldest: string | null
-  /** Removed log frames after the exclusive cursor, from the same snapshot as messages and head. */
   gap: boolean
 }
 
@@ -105,15 +96,10 @@ export type ReceiveOptions = {
 }
 
 export type RegisterWakeParams = {
-  /** Opaque sender tag matching the hub's configured sender, e.g. 'webpush' or 'expo'. */
   kind: string
-  /** The push endpoint. Opaque to the hub. */
   endpoint: string
-  /** base64url, from `createWakeKeys`. */
   publicKey: string
-  /** base64url, from `createWakeKeys`. */
   authSecret: string
-  /** When this registration expires, in seconds since the epoch. */
   expiresAt?: number
 }
 
@@ -122,11 +108,6 @@ type ReceiveMessage = {
   senderDID: string
   topicID: string
   payload: string
-  /**
-   * Where the frame sits in its topic's log, present iff it is log-class. `sequenceID` names a place
-   * in this recipient's delivery queue instead — a different sequence — so a caller advancing a log
-   * cursor over a pushed frame reads this one.
-   */
   logPosition?: string
 }
 
@@ -163,12 +144,8 @@ export class HubClient {
       this.#client.request('hub/v1/publish', {
         param: {
           topicID: params.topicID,
-          // Standard Base64 — the wire schema declares contentEncoding 'base64' and the server
-          // decodes with fromB64; toB64U's -/_ alphabet would fail that decode.
           payload: toB64(params.payload),
           retain: params.retain,
-          // Absent and null are different requests — null is the empty-topic sentinel — so the key
-          // is only sent when the caller actually set it.
           ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
           publishID: params.publishID,
         },
@@ -184,7 +161,6 @@ export class HubClient {
     )
   }
 
-  /** Pull a topic's log. The hub gates this on the caller's own subscription. */
   fetchTopic(params: FetchTopicParams): RequestCall<FetchTopicResult> {
     const call = this.#client.request('hub/v1/topic/fetch', {
       param: { topicID: params.topicID, after: params.after, limit: params.limit },
@@ -232,19 +208,9 @@ export class HubClient {
     })
   }
 
-  /**
-   * Upload single-use key packages to the caller's ordinary pool.
-   *
-   * `notAfter` is when every package in this batch expires, in seconds — take it from the minted
-   * package's own MLS lifetime. Omit it and the hub keeps the entries forever, which means a pool
-   * that has gone stale still holds the per-DID cap against every future upload. `@kumiai/mls-hub`'s
-   * key package pool passes it for you.
-   */
   uploadKeyPackages(params: UploadKeyPackagesParams): RequestCall<{ stored: number }> {
     return validateCall(
       this.#client.request('hub/v1/keypackage/upload', {
-        // An explicit `notAfter: undefined` fails the wire schema's `integer` check on some
-        // transports (unlike JSON, they don't drop `undefined` properties) — omit the key instead.
         param: {
           keyPackages: params.keyPackages,
           ...(params.notAfter != null ? { notAfter: params.notAfter } : {}),
@@ -253,21 +219,6 @@ export class HubClient {
     )
   }
 
-  /**
-   * Upload the caller's single reusable last-resort key package, replacing any previous one. The
-   * hub serves it without consuming it once the ordinary pool runs dry, so the caller stays
-   * addable to a group. Generate it with `createLastResortKeyPackageBundle` from `@kumiai/mls` —
-   * an ordinary package sent here would be handed out twice, which is init-key reuse.
-   *
-   * Two obligations sit on the caller, and both fail SILENTLY — the hub reports success either way:
-   *
-   * - **Re-upload before `LAST_RESORT_LIFETIME_DAYS` (90) elapses.** The hub stores opaque bytes
-   *   and cannot see the expiry, so it goes on reporting the slot full while serving a dead package
-   *   that every inviter refuses. Uploading once at enrolment buys 90 days, not forever.
-   * - **Retain the bundle's `privatePackage` for as long as it may be reused.** Deleting it after
-   *   a Welcome — as a host correctly would for an ordinary, single-use bundle — makes the member
-   *   silently unaddable forever, the exact outage this slot exists to prevent.
-   */
   uploadLastResortKeyPackage(
     params: UploadLastResortKeyPackageParams,
   ): RequestCall<{ stored: number }> {
@@ -278,17 +229,6 @@ export class HubClient {
     )
   }
 
-  /**
-   * The caller's own key-package inventory: live pool depth, and a digest of the last-resort slot
-   * (`null` when empty).
-   *
-   * Answers only for the authenticated caller — there is no way to ask about another DID, because a
-   * query that could would report exactly when a drain against that DID had succeeded.
-   *
-   * The digest is `keyPackageDigest` from `@kumiai/hub-protocol` over the stored string. Compare it
-   * against a digest of your own retained package to catch a hub that lost the slot or is holding
-   * something else.
-   */
   keyPackageStatus(): RequestCall<{ count: number; lastResort: string | null }> {
     return validateCall(this.#client.request('hub/v1/keypackage/status', { param: {} }))
   }
@@ -300,13 +240,6 @@ export class HubClient {
     return validateCall(call)
   }
 
-  /**
-   * Register this device's push endpoint, replacing any previous one.
-   *
-   * The hub seals every wake to `publicKey`, so re-registering with fresh keys is what rotation
-   * means. A hub configured without wake support refuses with the `WakeNotSupportedError` wire
-   * code rather than accepting a registration it would never act on.
-   */
   registerWake(params: RegisterWakeParams): RequestCall<{ registered: boolean }> {
     return validateCall(
       this.#client.request('hub/v1/wake/register', {
@@ -315,15 +248,12 @@ export class HubClient {
           endpoint: params.endpoint,
           publicKey: params.publicKey,
           authSecret: params.authSecret,
-          // An explicit `undefined` fails the wire schema's `integer` check on transports that do
-          // not drop undefined properties — omit the key instead.
           ...(params.expiresAt != null ? { expiresAt: params.expiresAt } : {}),
         },
       }),
     )
   }
 
-  /** Remove this device's push endpoint. `unregistered: false` means there was nothing stored. */
   unregisterWake(): RequestCall<{ unregistered: boolean }> {
     return validateCall(this.#client.request('hub/v1/wake/unregister', { param: {} }))
   }
