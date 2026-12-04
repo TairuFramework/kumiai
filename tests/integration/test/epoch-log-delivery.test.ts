@@ -36,9 +36,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-const lifecycle = (await import(
-  new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-)) as {
+const lifecycle = (await import('./fixtures/lifecycle.js')) as {
   inception: ControllerBinding['prefix'][number]
   timedBinding(params: {
     identity: OwnIdentity

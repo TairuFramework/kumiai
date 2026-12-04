@@ -2,10 +2,9 @@ import { randomIdentity } from '@kokuin/token'
 import {
   commitLedgerEntries,
   createGroup,
-  decodeClientState,
-  encodeClientState,
   type GroupHandle,
-  restoreGroup,
+  readGroupStateSummary,
+  restoreGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
 import {
@@ -24,6 +23,8 @@ import {
   createMemoryAppCursorStore,
   createMemoryAppOutbox,
   createMemoryCommitJournal,
+  decodeJournal,
+  encodeJournal,
   type Protocols,
 } from './app-lane-e2e.js'
 import { createGapHub } from './gap-hub.js'
@@ -133,17 +134,9 @@ test('accepted adoption entries seal at the matching admission epoch once the de
       },
     },
     adoptJournalled: async (blob) => {
-      const state = decodeClientState(blob)
-      if (state == null) throw new Error('Invalid journal state')
-      if (state.groupContext.epoch <= handle.epoch) return
-      await guardedReplace({
-        access,
-        next: await restoreGroup({
-          state,
-          credential: handle.credential,
-          ledgerEntries: handle.ledgerTokens,
-        }),
-      })
+      const serialized = decodeJournal(blob)
+      if (readGroupStateSummary(serialized).epoch <= handle.epoch) return
+      await guardedReplace({ access, next: await restoreGroupState({ serialized }) })
     },
   })
   try {
@@ -165,7 +158,7 @@ test('accepted adoption entries seal at the matching admission epoch once the de
           commit: result.commitMessage,
           bodies: [token],
           kind: 'ledger',
-          journal: encodeClientState(result.newGroup.state),
+          journal: encodeJournal(result.newGroup),
           onAccepted: () => guardedReplace({ access, next: result.newGroup }),
         }),
       })

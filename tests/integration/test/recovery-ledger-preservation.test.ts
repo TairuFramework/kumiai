@@ -5,15 +5,14 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  decodeClientState,
-  encodeClientState,
   exportGroupInfo,
   type GroupHandle,
   joinGroupExternal,
   processWelcome,
   renewLeaf,
-  restoreGroup,
+  restoreGroupState,
   revokeWithProof,
+  serializeGroupState,
   verifyLedgerEntry,
 } from '@kumiai/mls'
 import {
@@ -38,9 +37,7 @@ import { revokeChain } from './fixtures/controller-chain.js'
 import { drainUntil } from './fixtures/drain.js'
 import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
-const fixture = (await import(
-  new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-)) as {
+const fixture = (await import('./fixtures/lifecycle.js')) as {
   inception: ControllerBinding['prefix'][number]
   agent: (byte: number) => OwnIdentity
   controllerID: string
@@ -178,9 +175,7 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   const pipeline = await import(
     new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
   )
-  const ledger = await import(
-    new URL('../../../packages/mls/test/fixtures/lifecycle-ledger.ts', import.meta.url).href
-  )
+  const ledger = await import('./fixtures/lifecycle.js')
   const revoked = fixture.agent(81)
   const rev = await revokeChain({
     seed: ledger.controllerSeed,
@@ -279,13 +274,7 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     const adopted = s.bobGroup()
     expect(adopted.ledgerTokens).toEqual(expected)
     expect(await adopted.isLedgerComplete()).toBe(true)
-    const state = decodeClientState(encodeClientState(adopted.state))
-    if (state == null) throw new Error('Missing restored state')
-    const restored = await restoreGroup({
-      state,
-      credential: adopted.credential,
-      ledgerEntries: adopted.ledgerTokens,
-    })
+    const restored = await restoreGroupState({ serialized: serializeGroupState(adopted) })
     for (const handle of [adopted, restored]) {
       expect(handle.registry.controllers.get(fixture.controllerID)).toMatchObject({
         genFloor: 1,

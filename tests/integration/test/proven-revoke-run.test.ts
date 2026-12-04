@@ -23,9 +23,7 @@ import {
 import { revokeChain } from './fixtures/controller-chain.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
-const fixture = (await import(
-  new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-)) as {
+const fixture = (await import('./fixtures/lifecycle.js')) as {
   agent(byte: number): OwnIdentity
   inception: ControllerBinding['prefix'][number]
   timedBinding(params: {
@@ -34,9 +32,7 @@ const fixture = (await import(
     exp: number
   }): Promise<ControllerBinding>
 }
-const controller = (await import(
-  new URL('../../../packages/mls/test/fixtures/lifecycle-ledger.ts', import.meta.url).href
-)) as {
+const controller = (await import('./fixtures/lifecycle.js')) as {
   controllerSeed: Uint8Array
   controllerID: string
 }

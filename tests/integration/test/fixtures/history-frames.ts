@@ -2,7 +2,6 @@ import { createControllerIdentity, createRotate, type SignedEvent } from '@kokui
 import { encodeMultibase, now, stringifyToken } from '@kokuin/token'
 import {
   createGroup,
-  createKeyPackageBundle,
   createRecoveryRequest,
   exportGroupInfo,
   ledgerEntryDigest,
@@ -32,6 +31,7 @@ import {
   sealHistoryEntries,
   seed,
 } from './history-probe.js'
+import { independentPeer } from './independent-peer.js'
 
 export type FrameMeasurementsOptions = {
   logSize?: number
@@ -145,11 +145,8 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       controllerLog: { chain: prefix, events: [] },
       commitPolicy: () => 'accept',
     })
-    const bundle = await createKeyPackageBundle({
-      now: Date.now,
-      identity: bob,
-      controller: await binding(bob, prefix),
-    })
+    const stock = await independentPeer(bob, await binding(bob, prefix))
+    const bundle = stock.bundle
     const tokens: Array<string> = [...group.ledgerTokens]
     let proof: Array<SignedEvent> = []
     if (distribution === 'proof') {
@@ -255,7 +252,8 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     new DataView(plaintext.buffer).setUint32(4 + tokenBytes.length, groupInfo.length)
     plaintext.set(groupInfo, 8 + tokenBytes.length)
     plaintext.set(ledger, 8 + tokenBytes.length + groupInfo.length)
-    const hpke = group.context.cipherSuite.hpke
+    await stock.welcome(welcome)
+    const hpke = stock.context.cipherSuite.hpke
     const ephemeral = await hpke.generateKeyPair()
     const info = new TextEncoder().encode('kumiai/mls/recovery/v1')
     const field = (text: string) => {

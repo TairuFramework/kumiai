@@ -6,7 +6,7 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  GroupHandle,
+  type GroupHandle,
   ledgerEntryDigest,
   processWelcome,
   removeMember,
@@ -50,7 +50,6 @@ const crypto = createNapiCrypto()
 
 beforeAll(async () => {
   expect(crypto.backend).toBe('napi')
-  await import(new URL('../../../packages/mls/src/recovery.ts', import.meta.url).href)
 })
 
 const cleanup: Array<() => Promise<unknown>> = []
@@ -844,19 +843,14 @@ test.each(['policy', 'invalid'] as const)(
     const s = await setup({ deadlineMs: 10_000 })
     const original = s.aliceGroup()
     if (reason === 'policy') {
-      const rejector = await GroupHandle.create({
-        state: original.state,
-        context: original.context,
-        credential: original.credential,
-        commitPolicy: () => 'reject',
-        crypto,
-      })
-      await rejector.bootstrapLedger({ tokens: original.ledgerTokens })
+      const rejector = original.clone()
+      const process = rejector.processMessage.bind(rejector)
+      vi.spyOn(rejector, 'processMessage').mockImplementation((params) =>
+        process({ ...params, commitPolicy: () => 'reject' }),
+      )
       await guardedReplace({ access: s.aliceAccess, next: rejector })
     } else {
-      const { lowLevelExternal } = await import(
-        new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-      )
+      const { lowLevelExternal } = await import('./fixtures/lifecycle.js')
       const malformed = await lowLevelExternal({
         group: original,
         identity: s.bobID,

@@ -1,0 +1,93 @@
+import { audienceConfirmation } from '@kokuin/capability'
+import {
+  createControllerIdentity,
+  createInception,
+  createReset,
+  createRotate,
+  didFromInception,
+  type SignedEvent,
+} from '@kokuin/controller'
+import { createFullIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { type ControllerBinding, exportGroupInfo, type GroupHandle } from '@kumiai/mls'
+
+import { snapshotForChain } from './controller-chain.js'
+import { independentPeer } from './independent-peer.js'
+export const controllerSeed = new Uint8Array(32).fill(31)
+export const inception = await createInception({ seed: controllerSeed, profile: 0 })
+export const controllerID = didFromInception(inception.event)
+
+export function agent(seedByte: number): OwnIdentity {
+  const privateKey = new Uint8Array(32).fill(seedByte)
+  return { ...createFullIdentity({ privateKey: privateKey }), privateKey }
+}
+
+export type TimedBindingParams = {
+  identity: OwnIdentity
+  iat: number
+  exp: number
+  parent?: string
+  issuer?: OwnIdentity
+  prefix?: Array<SignedEvent>
+}
+
+export async function timedBinding(params: TimedBindingParams): Promise<ControllerBinding> {
+  const { identity, iat, exp } = params
+  const prefix = params.prefix ?? [inception]
+  const signer =
+    params.issuer ??
+    (await createControllerIdentity({
+      seed: controllerSeed,
+      profile: 0,
+      log: { chain: prefix, events: [] },
+    }))
+  return {
+    id: controllerID,
+    prefix,
+    ...(params.parent == null
+      ? {}
+      : {
+          holderGrant: (await timedBinding({ identity, iat, exp: iat + 1000, prefix })).capability,
+        }),
+    capability: stringifyToken(
+      await signer.signToken({
+        payload: {
+          sub: controllerID,
+          aud: identity.id,
+          act: 'authenticate',
+          res: 'kumiai/mls-leaf',
+          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+          iat,
+          exp,
+          ...(params.parent == null ? {} : { cap: params.parent }),
+        },
+      }),
+    ),
+  }
+}
+
+export async function oversizedBinding(identity: OwnIdentity, iat: number, exp: number) {
+  const rotation = await createRotate({
+    seed: controllerSeed,
+    profile: 0,
+    did: controllerID,
+    prior: inception.event,
+    snapshot: await snapshotForChain(controllerID, [inception]),
+    seal: 's'.repeat(393216),
+  })
+  return timedBinding({ identity, iat, exp, prefix: [inception, rotation] })
+}
+
+export async function resetPrefix(): Promise<Array<SignedEvent>> {
+  return [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
+}
+
+export async function lowLevelExternal(params: {
+  group: GroupHandle
+  identity: OwnIdentity
+  binding?: ControllerBinding
+  resync?: boolean
+}) {
+  const peer = await independentPeer(params.identity, params.binding)
+  const { groupInfo } = await exportGroupInfo({ group: params.group })
+  return peer.external(groupInfo, params.resync ?? true)
+}

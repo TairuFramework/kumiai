@@ -1,5 +1,5 @@
 import { randomIdentity } from '@kokuin/token'
-import { commitLedgerEntries, createGroup, encodeClientState, signLedgerEntry } from '@kumiai/mls'
+import { commitLedgerEntries, createGroup, signLedgerEntry } from '@kumiai/mls'
 import {
   createGroupCrypto,
   createGroupMLS,
@@ -16,6 +16,7 @@ import {
   createMemoryAppCursorStore,
   createMemoryAppOutbox,
   createMemoryCommitJournal,
+  encodeJournal,
   type Protocols,
 } from './app-lane-e2e.js'
 import { frameMeasurements } from './fixtures/history-frames.js'
@@ -144,7 +145,7 @@ test('a final frame one byte above the hub cap is rejected before journalling or
           commit: built.commitMessage,
           bodies: [token],
           kind: 'ledger',
-          journal: encodeClientState(built.newGroup.state),
+          journal: encodeJournal(built.newGroup),
           onAccepted: async () => guardedReplace({ access, next: built.newGroup }),
         }),
       }),

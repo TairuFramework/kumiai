@@ -29,9 +29,7 @@ import { createWireHub } from './log-hub-over-wire.js'
 
 const flush = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms))
 
-const lifecycle = (await import(
-  new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-)) as {
+const lifecycle = (await import('./fixtures/lifecycle.js')) as {
   agent: (byte: number) => OwnIdentity
   timedBinding: (params: {
     identity: OwnIdentity

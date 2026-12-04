@@ -1,21 +1,22 @@
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
-  type ClientState,
   commitInvite,
   commitLedgerEntries,
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  decodeClientState,
-  encodeClientState,
   type GroupHandle,
   type Invite,
   type KeyPackageBundle,
   ledgerEntryDigest,
+  mergeReceiveState,
   processWelcome,
   ROLE_ENTRY_TYPE,
+  readGroupStateSummary,
   removeMember,
-  restoreGroup,
+  restoreGroupState,
+  type SerializedGroupState,
+  serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
 import {
@@ -99,12 +100,18 @@ export function createMemoryAppCursorStore(): AppCursorStore & {
 }
 
 export function encodeJournal(derived: GroupHandle): Uint8Array {
+  const serialized = serializeGroupState(derived)
   return new TextEncoder().encode(
-    JSON.stringify({
-      state: Array.from(encodeClientState(derived.state)),
-      ledger: derived.ledgerTokens,
-    }),
+    JSON.stringify({ ...serialized, mlsState: Array.from(serialized.mlsState) }),
   )
+}
+
+export function decodeJournal(bytes: Uint8Array): SerializedGroupState {
+  const serialized = JSON.parse(new TextDecoder().decode(bytes)) as Omit<
+    SerializedGroupState,
+    'mlsState'
+  > & { mlsState: Array<number> }
+  return { ...serialized, mlsState: new Uint8Array(serialized.mlsState) }
 }
 
 export function createMemoryCommitJournal(): CommitJournal & { slot: () => JournalEntry | null } {
@@ -126,24 +133,22 @@ export function createMemoryCommitJournal(): CommitJournal & { slot: () => Journ
   }
 }
 
-/**
- * The host's durable MLS state, in memory: the serialized ClientState plus the ledger
- * tokens needed to rebuild the roster. A restart is `restoreGroup` over exactly this.
- */
+/** The host persists the public checkpoint and merges opened receive state into it. */
 export type StateStore = {
   save: (handle: GroupHandle) => void
-  saveOpened: (state: Uint8Array, ledger: Array<string>) => void
-  saved: () => { state: Uint8Array; ledger: Array<string> } | null
+  saveOpened: (state: Uint8Array) => void
+  saved: () => SerializedGroupState | null
 }
 
 export function createMemoryStateStore(): StateStore {
-  let blob: { state: Uint8Array; ledger: Array<string> } | null = null
+  let blob: SerializedGroupState | null = null
   return {
     save: (handle) => {
-      blob = { state: encodeClientState(handle.state), ledger: [...handle.ledgerTokens] }
+      blob = serializeGroupState(handle)
     },
-    saveOpened: (state, ledger) => {
-      blob = { state: state.slice(), ledger: [...ledger] }
+    saveOpened: (state) => {
+      if (blob == null) throw new Error('nothing persisted')
+      blob = mergeReceiveState(blob, state)
     },
     saved: () => blob,
   }
@@ -222,7 +227,7 @@ export function makeMember(params: MakeMemberParams): Member {
       ? undefined
       : {
           persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
-            stateStore.saveOpened(state, handle.ledgerTokens)
+            stateStore.saveOpened(state)
             pendingStore.set(record.frame.id, record)
           },
           list: async () => [...pendingStore.values()],
@@ -258,20 +263,9 @@ export function makeMember(params: MakeMemberParams): Member {
       // The journalled blob is the serialized POST-commit handle. Adopting it is
       // idempotent, as the contract demands: a handle already past that commit's epoch
       // has adopted it, and a repeat is a no-op.
-      const journal = JSON.parse(new TextDecoder().decode(blob)) as {
-        state: Array<number>
-        ledger: Array<string>
-      }
-      const state = decodeClientState(new Uint8Array(journal.state))
-      if (state == null || state.groupContext.epoch <= handle.epoch) return
-      await adopt(
-        await restoreGroup({
-          state,
-          credential: handle.credential,
-          ledgerEntries: journal.ledger,
-          options: { resolveLedgerEntries: entrySlot.resolve },
-        }),
-      )
+      const serialized = decodeJournal(blob)
+      if (readGroupStateSummary(serialized).epoch <= handle.epoch) return
+      await adopt(await restoreGroupState({ serialized, resolveLedgerEntries: entrySlot.resolve }))
     },
   })
 
@@ -299,13 +293,7 @@ export async function restoreMemberHandle(
 ): Promise<GroupHandle> {
   const saved = member.stateStore.saved()
   if (saved == null) throw new Error('nothing persisted')
-  const state = decodeClientState(saved.state) as ClientState
-  return await restoreGroup({
-    state,
-    credential: member.handle().credential,
-    ledgerEntries: saved.ledger,
-    options: { resolveLedgerEntries: entrySlot.resolve },
-  })
+  return await restoreGroupState({ serialized: saved, resolveLedgerEntries: entrySlot.resolve })
 }
 
 // ---------------------------------------------------------------------------

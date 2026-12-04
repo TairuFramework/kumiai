@@ -47,9 +47,7 @@ import {
 } from './app-lane-e2e.js'
 import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
-const fixture = (await import(
-  new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-)) as {
+const fixture = (await import('./fixtures/lifecycle.js')) as {
   inception: ControllerBinding['prefix'][number]
   agent: (byte: number) => OwnIdentity
   controllerID: string
@@ -638,9 +636,7 @@ test('a delegated replacement that lowers tree time requires renewal before requ
   const s = await setup(host, { bobIat: 180, clock: 190 })
   const trusted = fixture.agent(65)
   const parent = await fixture.timedBinding({ identity: trusted, iat: 90, exp: 400 })
-  const pipeline = (await import(
-    new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-  )) as {
+  const pipeline = (await import('./fixtures/lifecycle.js')) as {
     timedBinding: (params: {
       identity: OwnIdentity
       iat: number

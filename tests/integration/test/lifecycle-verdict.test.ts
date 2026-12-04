@@ -18,9 +18,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { revokeChain } from './fixtures/controller-chain.js'
 
-const fixture = (await import(
-  new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-)) as {
+const fixture = (await import('./fixtures/lifecycle.js')) as {
   inception: ControllerBinding['prefix'][number]
   agent: (byte: number) => OwnIdentity
   controllerID: string
@@ -390,9 +388,7 @@ test('a revoked trusted issuer makes its child advisory and unknown revocation r
 
 test('a lifecycle GroupInfo signer revoked in the known ledger is refused', async () => {
   const s = await setup()
-  const { controllerSeed, inception } = await import(
-    new URL('../../../packages/mls/test/fixtures/lifecycle-ledger.ts', import.meta.url).href
-  )
+  const { controllerSeed, inception } = await import('./fixtures/lifecycle.js')
   const rev = await revokeChain({
     seed: controllerSeed,
     profile: 0,
@@ -518,13 +514,11 @@ test('the real commit port propagates binding and lapse refusals without advanci
 
 test('caller rejection and a replacement without a prior leaf propagate policy and invalid', async () => {
   const s = await setup()
-  const rejector = await GroupHandle.create({
-    state: s.group().state,
-    context: s.group().context,
-    credential: s.group().credential,
-    commitPolicy: () => 'reject',
-  })
-  await rejector.bootstrapLedger({ tokens: s.group().ledgerTokens })
+  const rejector = s.group().clone()
+  const process = rejector.processMessage.bind(rejector)
+  vi.spyOn(rejector, 'processMessage').mockImplementation((params) =>
+    process({ ...params, commitPolicy: () => 'reject' }),
+  )
   const mls = createGroupMLS({
     identity: s.identity,
     entrySlot: createLedgerEntrySlot(),
