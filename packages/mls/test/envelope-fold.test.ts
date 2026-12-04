@@ -422,8 +422,6 @@ describe('foldEnvelope — kumiai.device branch', () => {
 
   test('a device entry bypasses the admin invariant and folds into the registry', async () => {
     const base = roster([[CREATOR_DID, 'admin']])
-    // The issuer is a plain device DID, NOT an admin. A role/app entry from it would reject;
-    // a device entry is authorized by the pipeline, so the fold applies it structurally.
     const register = input({
       issuer: dev,
       type: DEVICE_ENTRY_TYPE,
@@ -440,7 +438,7 @@ describe('foldEnvelope — kumiai.device branch', () => {
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(_authority({ registry: result.registry, issuer: dev })).toBe(normalizeDID(profile))
-      expect(result.surfaced).toEqual([]) // kumiai.* is consumed, never surfaced
+      expect(result.surfaced).toEqual([])
     }
   })
 

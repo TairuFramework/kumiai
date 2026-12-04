@@ -102,7 +102,6 @@ export class RevokeProofError extends Error {
   }
 }
 
-/** The sender must wait for an epoch advance before building another private commit. */
 export class HandshakeWindowError extends Error {
   constructor() {
     super('Handshake sender generation reached the safe receiver window for this epoch')

@@ -46,7 +46,6 @@ import {
 import { drainUntil } from './fixtures/drain.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
-// Recovery windows here are tens of milliseconds, so verification has to run on the native provider.
 const crypto = createNapiCrypto()
 
 beforeAll(async () => {
@@ -70,13 +69,11 @@ function gate() {
 
 function controlRecoveryClock() {
   const immediateTimeout = globalThis.setTimeout
-  // Faking `performance` puts recovery deadlines on this clock too: only advances exhaust them.
   vi.useFakeTimers({
     toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
     shouldClearNativeTimers: true,
   })
   const timedTimeout = globalThis.setTimeout
-  // Zero-delay replies remain live while deadline timers wait for explicit clock advances.
   vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) => {
     return delay === 0
       ? immediateTimeout(callback, delay, ...args)
@@ -236,7 +233,6 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
       onStrand: (event) => {
         strands.push(event)
       },
-      // A responder is expected to answer inside this window, so a CI stall must not exhaust it.
       recovery: {
         timeoutMs: options.timeoutMs ?? 1000,
         deadlineMs: options.deadlineMs ?? 450,
@@ -275,8 +271,6 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
     await hub.dispose()
   })
   await Promise.all([alice.resync(), bob.resync(), carol?.resync()])
-  // Resync does not wait for the rendezvous subscribe, and a mailbox subscriber only sees later
-  // publishes: a request sent first reaches nobody and fails as no-responder.
   await Promise.all(subscribes)
   return {
     alice,
@@ -337,7 +331,6 @@ test('publication keeps the old handle until a survivor confirms, then delivers 
     senderDID: s.aliceID.id,
     topicID,
     payload: new Uint8Array([0]),
-    // Retention lets the pull prove this wakeup arrived without an elapsed-time assumption.
     retain: 'log',
   })
   await drainUntil(() => pulledWakeup, 'pending recovery commit pull')
@@ -457,8 +450,6 @@ test('stale GroupInfo is superseded and retried without adopting the stale candi
     recipientDID: carol.id,
     permission: 'member',
   })
-  // Alice rotates through her lane, so her walker holds the applied record the stale external
-  // commit is judged against.
   await s.alice.commit({
     build: async () => {
       const rotated = await commitInvite({
@@ -894,7 +885,6 @@ test.each(['policy', 'invalid'] as const)(
         }),
       )
     } else {
-      // Full-tree validation rejects duplicate keys before header authentication completes.
       expect(process).not.toHaveBeenCalled()
       expect(s.events).toContainEqual(
         expect.objectContaining({ phase: 'failed', reason: 'unconfirmed' }),

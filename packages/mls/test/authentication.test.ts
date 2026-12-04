@@ -41,7 +41,6 @@ describe('createDIDAuthenticationService', () => {
     const alice = randomIdentity()
     const [, expectedPublicKey] = getSignatureInfo(alice.id)
 
-    // x509 credential type (2) — not supported
     const mlsCredential = {
       credentialType: 2 as const,
       certificates: [new Uint8Array(0)],
@@ -66,14 +65,12 @@ describe('createDIDAuthenticationService', () => {
   })
 
   test('uses ed25519 public key derived from identity privateKey', async () => {
-    // Verify the public key from getSignatureInfo matches ed25519.getPublicKey
     const alice = randomIdentity()
     const publicKeyFromEd25519 = ed25519.getPublicKey(alice.privateKey)
     const [, publicKeyFromDID] = getSignatureInfo(alice.id)
 
     expect(publicKeyFromDID).toEqual(publicKeyFromEd25519)
 
-    // And that the auth service accepts this via makeMLSCredential
     const credential = makeMLSCredential({ identity: alice })
     const result = await authService.validateCredential(credential, publicKeyFromEd25519)
     expect(result).toBe(true)
@@ -169,11 +166,7 @@ describe('createDIDAuthenticationService — peer4', () => {
     })
     const credential = makeMLSCredential({ identity })
     const service = createDIDAuthenticationService()
-    // Sig key still binds despite a KEM key being present in verificationMethod.
     expect(await service.validateCredential(credential, identity.publicKey)).toBe(true)
-    // KEM key (X25519, codec 0xec 0x01) MUST NOT bind even if its raw bytes
-    // happened to be presented as the leaf signature key — it isn't listed in
-    // doc.authentication.
     const kemKey = identity.keys.find((k) => k.purpose === 'kem')
     if (kemKey == null) throw new Error('expected a kem key')
     expect(await service.validateCredential(credential, kemKey.publicKey)).toBe(false)
@@ -184,16 +177,12 @@ describe('createDIDAuthenticationService — peer4', () => {
       keys: [{ purpose: 'sig', alg: 'EdDSA' }],
       didMethod: 'peer:4',
     })
-    // Craft a synthetic peer4 doc that has the sig key in verificationMethod
-    // but lacks the authentication array entirely. The auth service must
-    // reject because no VM is authorized to sign.
     const { encodePeer4 } = await import('@kokuin/token')
     const sigKey = identity.keys.find((k) => k.purpose === 'sig')
     if (sigKey == null) throw new Error('expected a sig key')
     const tamperedDoc = {
       '@context': ['https://www.w3.org/ns/did/v1'],
       verificationMethod: identity.doc.verificationMethod,
-      // no `authentication`
     }
     const { longForm, shortForm } = encodePeer4(tamperedDoc)
     const bytes = new TextEncoder().encode(JSON.stringify({ id: shortForm, longForm }))

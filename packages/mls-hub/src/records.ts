@@ -1,16 +1,8 @@
 import { type KeyPackageBundle, keyPackageBytes, privateKeyPackageBytes } from '@kumiai/mls'
 import { fromB64, toB64 } from '@sozai/codec'
 
-/**
- * Which of the two retained-record kinds a record is.
- *
- * A host persists this and returns it unchanged. It is what keeps the two storage ports apart: the
- * records are otherwise near-identical, and without it `LastResortStore` is assignable to
- * `KeyPackagePoolStore`, so one store wired to both draws no diagnostic on the wrong half.
- */
 export type RecordKind = 'ordinary' | 'last-resort'
 
-/** What both retained-record shapes have in common. */
 export type StoredRecord<Kind extends RecordKind = RecordKind> = {
   kind: Kind
   ref: string
@@ -29,12 +21,6 @@ type MemoryRecordStoreDeleteParams = {
   ref: string
 }
 
-/**
- * The owner-scoped, replace-by-`ref`, non-aliasing map both in-memory reference stores are.
- *
- * Shared mechanics only: `LastResortStore` and `KeyPackagePoolStore` remain separate public ports,
- * because their records and their lifecycles differ.
- */
 export function createMemoryRecordStore<R extends StoredRecord>(): {
   list(ownerDID: string): Promise<Array<R>>
   put(params: MemoryRecordStorePutParams<R>): Promise<void>
@@ -60,16 +46,6 @@ export function createMemoryRecordStore<R extends StoredRecord>(): {
   }
 }
 
-/**
- * Refuse a listed record belonging to the other port.
- *
- * The type system already rejects the wrong store at the wiring, which is where a TypeScript host
- * meets this. This covers what the compiler cannot: a JavaScript host, and a store adapter that
- * persists its own columns and does not write `kind` back. Throwing rather than filtering is the
- * ruling `toBundles` already makes below — a store that breaks its contract is not quietly narrowed
- * to "you appear to have fewer packages", because that is the silent failure this area exists to
- * remove.
- */
 export function assertKind<Record extends StoredRecord>(
   records: Array<Record>,
   kind: RecordKind,
@@ -84,13 +60,6 @@ export function assertKind<Record extends StoredRecord>(
   return records
 }
 
-/**
- * Retained records as bundles, `notAfter` descending with `ref` breaking a tie.
- *
- * Throws on a record that does not round-trip rather than skipping it: narrowing a corrupt store to
- * "you appear to have fewer packages" recreates the silent failure this whole area removes. Names
- * the ref, never the material.
- */
 export function toBundles<R extends StoredRecord>(
   records: Array<R>,
   ownerDID: string,

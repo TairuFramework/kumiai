@@ -42,7 +42,6 @@ export async function snapshotForChain(did: string, chain: Array<SignedEvent>) {
   return snapshotOf({ state: head })
 }
 
-/** Explicit single-target declarations for chain-only test fixtures. */
 export function denyEffects(chain: Array<SignedEvent>, did: string): Array<EffectClaim> {
   const event = chain.find(
     ({ event }) =>

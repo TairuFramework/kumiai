@@ -13,32 +13,22 @@ import { blake3 } from '@noble/hashes/blake3.js'
 import { defer } from '@sozai/async'
 import { toB64 } from '@sozai/codec'
 
-/** A received frame of a group that this device could not open. */
 export type DecryptFailure = {
   groupID: string
-  /** The epoch the frame was sealed at, when its header was readable. */
   epoch?: number
   error: unknown
 }
 
-/**
- * The group access an `MLSEncryptor` needs. Both `with*Handle` calls hold the group's mutex
- * for the whole callback, shared by every encryptor of the group.
- */
 export type MLSEncryptorRegistry = {
-  /** Run an application encryption. The registry reserves the sender generation it spends. */
   withSenderHandle<T>(groupID: string, fn: (handle: GroupHandle) => Promise<T>): Promise<T>
-  /** Run a batch of decryptions. `accepted` counts the frames that advanced the ratchet. */
   withReceiveHandle<T>(
     groupID: string,
     fn: (handle: GroupHandle) => Promise<{ result: T; accepted: number }>,
   ): Promise<T>
   groupEpoch?(groupID: string): number | null | undefined
-  /** `members` holds normalized DIDs, or is absent when the roster could not be read. */
   onEpochChanged?(
     listener: (groupID: string, epoch: number, members?: ReadonlySet<string>) => void,
   ): () => void
-  /** Must not throw: a throw here rejects every frame of the batch, not just the failed one. */
   reportDecryptFailure?(failure: DecryptFailure): void
 }
 
@@ -49,15 +39,8 @@ export type MLSEncryptorParams = {
   role: 'dialer' | 'listener'
 }
 
-// How many opened ciphertexts a group remembers. A hub redelivers a frame whose ack was lost at
-// the next connect, so this only has to span the frames of one unflushed ack batch.
 const OPENED_FRAME_MEMORY = 1024
 
-/**
- * The ciphertexts each group of a registry has opened, as digests, oldest first. Shared by every
- * encryptor of the group: a redelivered frame reaches whichever reader drains the topic now, and the
- * ratchet that opened it once cannot open it again.
- */
 const openedFrames = new WeakMap<MLSEncryptorRegistry, Map<string, Set<string>>>()
 
 function openedFramesOf(registry: MLSEncryptorRegistry, groupID: string): Set<string> {
@@ -95,11 +78,6 @@ function replyID(frame: HubFrame): string | null {
     : null
 }
 
-/**
- * Adapts an {@link MLSEncryptorRegistry} to the `@kumiai/hub-tunnel` `Encryptor`. The
- * registry's per-group mutex serializes encrypt and decrypt across every encryptor bound to
- * the same `(registry, groupID)`. Concurrent decrypt calls share one receive batch.
- */
 export class MLSEncryptor implements Encryptor {
   #registry: MLSEncryptorRegistry
   #groupID: string
@@ -145,10 +123,6 @@ export class MLSEncryptor implements Encryptor {
     return encrypted
   }
 
-  /**
-   * Wrap `hub` so a failed publish retires the request its frame carried. Spreads `hub`: pass a
-   * plain object, since a class instance loses its prototype methods and getters.
-   */
   trackPublish(hub: MailboxHub): MailboxHub {
     return {
       ...hub,
@@ -156,9 +130,7 @@ export class MLSEncryptor implements Encryptor {
         let ciphertext: string | undefined
         try {
           ciphertext = decodeEnvelope(params.payload).ciphertext
-        } catch {
-          // Forward a malformed payload to the hub unchanged.
-        }
+        } catch {}
         try {
           return await hub.publish(params)
         } catch (error) {
@@ -188,10 +160,6 @@ export class MLSEncryptor implements Encryptor {
     }
   }
 
-  /**
-   * Forgets one session's outstanding requests, for an encryptor several sessions share: `clear()`
-   * would also forget the requests of the sessions still open.
-   */
   retireSession(sessionID: string): void {
     this.#retireSession(sessionID)
   }
@@ -203,10 +171,6 @@ export class MLSEncryptor implements Encryptor {
     }
   }
 
-  /**
-   * Call `dispose` once the peer may have left the group: an epoch change that is not the next
-   * epoch or does not name the peer, or a frame opened at a tree without it. Returns the unwatch.
-   */
   watchPeerRemoval(dispose: () => Promise<void>): () => void {
     let active = true
     let removed = false
@@ -276,7 +240,6 @@ export class MLSEncryptor implements Encryptor {
             try {
               const epoch = readMessageEpoch(item.ciphertext)
               const { payload, senderDID } = await handle.decrypt({ message: item.ciphertext })
-              // Spent now, whatever the checks below decide: a redelivery cannot open again.
               rememberOpened(opened, digest)
               if (senderDID !== undefined && normalizeDID(senderDID) !== this.#peerDID)
                 throw new Error('MLS sender does not match hub publisher')
@@ -318,7 +281,6 @@ export class MLSEncryptor implements Encryptor {
             } catch (error) {
               results.push({
                 ok: false,
-                // Lost, not corrupt: the reader fails what depended on it rather than waiting.
                 error: isGenerationExpired(error)
                   ? new ExpiredFrameError('frame key is no longer retained', { cause: error })
                   : error,
@@ -344,7 +306,6 @@ export class MLSEncryptor implements Encryptor {
   }
 }
 
-// The sealed epoch for a decrypt-failure report, when the header is readable.
 function epochOf(ciphertext: Uint8Array): { epoch?: number } {
   try {
     const epoch = readMessageEpoch(ciphertext)

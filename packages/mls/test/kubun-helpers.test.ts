@@ -30,7 +30,6 @@ function tree(application: GenerationSecret, handshake = ratchet(0, [])): Secret
 }
 
 test('mergeReceiveSecretTreeKeepsUnconsumedGenerations', () => {
-  // Reopened, journal-replayed, duplicate, and stale receivers must not revive spent keys.
   const cases = [
     { target: ratchet(2, []), source: ratchet(0, []), generation: 2, unused: [] },
     { target: ratchet(0, []), source: ratchet(2, [0]), generation: 2, unused: [0] },

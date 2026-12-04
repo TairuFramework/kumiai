@@ -1,5 +1,3 @@
-// Set KUMIAI_PROBE_REPORT=1 to print measurement tables.
-
 import { FakeHub } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 

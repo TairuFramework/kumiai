@@ -118,7 +118,6 @@ describe('makeMLSCredential', () => {
   })
 })
 
-// Ensure MemberCredential type carries `id` and `groupID`
 const _typeCheck: MemberCredential = {
   id: 'did:key:z...',
   groupID: 'group-1',
@@ -135,8 +134,6 @@ describe('didFromCredential', () => {
   })
 
   it('normalizes a peer:4 long form to its short form', () => {
-    // normalizeDID truncates at the separator after the peer:4 prefix, so the roster lookup
-    // this feeds compares short forms on both sides.
     expect(didFromCredential(credentialFor('did:peer:4zABC:eyJ'))).toBe('did:peer:4zABC')
   })
 
@@ -168,9 +165,6 @@ describe('didFromCredential', () => {
   })
 
   it('returns an arbitrary id string unchanged rather than rejecting it', () => {
-    // Not this function's job to validate DID syntax: a well-formed identity naming a string no
-    // roster ever grants is a DID the caller will fail to find, which is the correct outcome and
-    // a different one from "this credential names no DID at all".
     expect(didFromCredential(credentialFor('banana'))).toBe('banana')
   })
 })

@@ -8,17 +8,6 @@ import { type HubProtocol, hubErrorFromCode, type StoredMessage } from '@kumiai/
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
 
-/**
- * A {@link LogHub} over the REAL hub-server, reached over the real Enkaku wire.
- *
- * This is transport glue and nothing else: every publish, subscribe, fetch and delivery
- * crosses `hub/v1/publish`, `hub/v1/subscribe`, `hub/v1/topic/fetch` and `hub/v1/receive` on
- * an actual `createHub`, against an actual store. It substitutes no hub behaviour — the only
- * work here is the base64 the `hub/v1/receive` channel carries payloads as, which `LogHub`
- * states in bytes. `HubClient.publish` already takes bytes, so the publish side needs no
- * conversion.
- */
-
 type HubTransports = DirectTransports<
   AnyServerMessageOf<HubProtocol>,
   AnyClientMessageOf<HubProtocol>
@@ -31,11 +20,6 @@ function fromBase64(text: string): Uint8Array {
   return out
 }
 
-/**
- * The receive side, as a poll over `hub/v1/receive`'s channel. The channel is opened lazily on
- * first iteration because `createGroupPeer` calls `receive` during construction, and a peer
- * that is disposed before it ever reads must not leave a channel open.
- */
 function receiveOverWire(client: HubClient): HubReceiveSubscription {
   let stopped = false
   let channel: ReturnType<HubClient['receive']> | undefined
@@ -44,8 +28,6 @@ function receiveOverWire(client: HubClient): HubReceiveSubscription {
     async *[Symbol.asyncIterator](): AsyncGenerator<StoredMessage> {
       if (channel == null) {
         channel = client.receive()
-        // The channel call itself rejects with 'Close' when the stream is closed, which is
-        // the ordinary teardown path here and not an error anyone is waiting on.
         void Promise.resolve(channel).catch(() => {})
       }
       const reader = channel.readable.getReader()
@@ -70,36 +52,21 @@ function receiveOverWire(client: HubClient): HubReceiveSubscription {
       stopped = true
       try {
         channel?.close()
-      } catch {
-        // Already closed by dispose.
-      }
+      } catch {}
     },
     ack: async (sequenceID: string) => {
-      // Ack requires the channel to exist — it is only ever called after the iterator
-      // has yielded a message, which opens it above.
       await channel?.send({ ack: [sequenceID] })
     },
   }
 }
 
-/**
- * One member's connection: a {@link LogHub} plus the ability to drop the connection under it.
- *
- * `disconnect` is not a convenience. The hub binds ONE receive writer per DID and refuses a
- * second (`receive writer already bound`), which is right — two live push channels for one
- * member is a bug. So a member whose process died has to be modelled as a connection that went
- * away, not just a peer that stopped: leave the socket up and the restarted process is refused
- * its push channel, reads its backlog by pull, and then silently receives nothing live.
- */
 export type WireConnection = LogHub & { disconnect: () => Promise<void> }
 
 export type WireHub = {
-  /** A LogHub for one member, over its own authenticated client connection. */
   connect: (identity: OwnIdentity) => WireConnection
   dispose: () => Promise<void>
 }
 
-// Every frame on this hub is a signed RPC, so it verifies on the native provider, as a host does.
 const crypto = createNapiCrypto()
 
 export function createWireHub(options: { retentionSeconds?: number } = {}): WireHub {
@@ -139,8 +106,6 @@ export function createWireHub(options: { retentionSeconds?: number } = {}): Wire
 
     return {
       subscribe: async ({ subscriberDID: _subscriberDID, topicID, ...subscribeOptions }) => {
-        // The hub authenticates the subscriber from the connection, so the DID the caller
-        // passes is not sent — it is already the connection's.
         await client.subscribe({ topicID, ...subscribeOptions })
       },
       unsubscribe: async ({ subscriberDID: _subscriberDID, topicID }) => {

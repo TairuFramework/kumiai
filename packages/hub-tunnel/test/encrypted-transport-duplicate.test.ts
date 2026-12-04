@@ -55,7 +55,6 @@ test('a frame the encryptor already opened is acked and dropped as dedup, not as
     hub: inner,
     encryptor: {
       encrypt: async (bytes: Uint8Array) => bytes,
-      // Like a ratchet: each ciphertext opens once, and a second delivery cannot open again.
       decrypt: async (bytes: Uint8Array) => {
         const key = toB64(bytes)
         if (opened.has(key)) throw new DuplicateFrameError('frame already opened')
@@ -89,7 +88,6 @@ test('a frame the encryptor already opened is acked and dropped as dedup, not as
       ),
     })
   const first = frame('m-0', 0)
-  // The hub redelivers a frame whose ack was lost: same bytes, a new delivery.
   push?.({ sequenceID: 'seq-1', senderDID: 'did:key:bob', topicID: 'topic:in', payload: first })
   push?.({ sequenceID: 'seq-2', senderDID: 'did:key:bob', topicID: 'topic:in', payload: first })
   push?.({

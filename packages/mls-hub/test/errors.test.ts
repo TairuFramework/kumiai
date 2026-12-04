@@ -27,10 +27,6 @@ describe('toRetryableOrThrow', () => {
     expect(error.cause).toBe('nope')
   })
 
-  // The path a host actually hits. `hub-client` is a pass-through wrapper, so a hub answer arrives
-  // as an enkaku RequestError carrying the wire code — `constructor.name` is `RequestError`, `name`
-  // is `'Error'`, and it is NOT an instance of the hub-protocol class. Identifying by `instanceof`
-  // alone would class every refusal as retryable and retry it forever.
   test('a wire code identifies a refusal that matches neither class nor name', () => {
     const wire = Object.assign(new Error('denied'), { code: 'HUB_AUTHORIZATION_DENIED' })
 
@@ -62,8 +58,6 @@ describe('toRetryableOrThrow', () => {
     expect(error.code).toBe('HUB_KEYPACKAGE_QUOTA')
   })
 
-  // A host bundling two copies of hub-protocol breaks `instanceof`, and a rebuilt error may carry
-  // only the name. Matching the name too is what keeps a refusal from becoming a retry loop.
   test('a foreign class carrying the right name is identified', () => {
     const foreign = new Error('denied')
     foreign.name = 'AuthorizationDeniedError'
@@ -85,8 +79,6 @@ describe('toRetryableOrThrow', () => {
   test.each([
     ['EK02 access denied', ErrorCodes.ACCESS_DENIED],
     ['EK06 message too large', ErrorCodes.MESSAGE_TOO_LARGE],
-    // Reachable today: the upload schema caps `keyPackages` at 50 and nothing validates `target`
-    // against it, so a pool with `target: 200` would otherwise re-mint a doomed batch forever.
     ['EK08 invalid message', ErrorCodes.INVALID_MESSAGE],
   ])('%s is refused', (_name, code) => {
     const wire = Object.assign(new Error('rejected'), { code })
@@ -113,8 +105,6 @@ describe('toRetryableOrThrow', () => {
 })
 
 describe('attempt', () => {
-  // `toRetryableOrThrow` throws `HubRefusedError` rather than returning it, and `attempt` must let
-  // that throw pass through rather than swallowing it into an error `Result`.
   test('a refusal throws through rather than becoming an error Result', async () => {
     await expect(
       attempt(

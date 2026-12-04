@@ -152,7 +152,6 @@ async function setup(backoffBaseMs = 5) {
     reconnect: async (race?: () => void | Promise<void>) => {
       dialGate = gate()
       const before = dials
-      // race() enters #ready before disposal ends the real receive channel.
       const racing =
         race == null
           ? undefined
@@ -213,7 +212,6 @@ describe('durable hub unsubscribe across reconnect', () => {
       const store = await getHubStore(db)
       for (const topic of topics) await store.subscribe(topic)
       const results = await Promise.allSettled(topics.map((topic) => adapter.unsubscribe?.(topic)))
-      // Independent signed reads cannot hide outstanding membership behind adapter readiness.
       const memberships = await Promise.allSettled(
         topics.map(({ topicID }) => probe.request('hub/v1/topic/fetch', { param: { topicID } })),
       )
@@ -254,7 +252,6 @@ describe('durable hub unsubscribe across reconnect', () => {
       const subscribing = Promise.resolve(fixture.adapter.subscribe(fixture.topic)).then(() => {
         subscribed = true
       })
-      // Detect a dead connection while its handler is already inside the server.
       const outage = await fixture.reconnect()
       expect(await removing).toBeInstanceOf(Error)
       await new Promise((resolve) => setTimeout(resolve, 30))
@@ -297,7 +294,6 @@ describe('durable hub unsubscribe across reconnect', () => {
         newerReturned = true
       })
       await new Promise((resolve) => setTimeout(resolve, 30))
-      // A serialized implementation keeps R2 behind R1. Let it finish before the delivery.
       if (!newerReturned) held.release()
       await newer
       await fixture.adapter.subscribe(fixture.topic)
@@ -337,7 +333,6 @@ describe('durable hub unsubscribe across reconnect', () => {
         const unrelated = fixture.otherTopic('usable-during-stall')
         await fixture.adapter.subscribe(unrelated)
         await fixture.adapter.fetchTopic(unrelated)
-        // Exceed the removed deadline with the real receive channel still open.
         await new Promise((resolve) => setTimeout(resolve, 5300))
         expect.soft(fixture.dialCount()).toBe(1)
         expect.soft(subscribed).toBe(false)
@@ -346,7 +341,6 @@ describe('durable hub unsubscribe across reconnect', () => {
         expect(await removing).toBeInstanceOf(Error)
         outage.recover()
         await subscribing
-        // This probe cannot wait for adapter readiness and hide an early return.
         await expect(fixture.probe()).resolves.toMatchObject({ messages: [] })
         held.release()
         await new Promise((resolve) => setTimeout(resolve, 50))
@@ -634,7 +628,6 @@ describe('durable hub unsubscribe across reconnect', () => {
     const fixture = await setup()
     try {
       const outage = await fixture.reconnect()
-      // Must finish while recovery is still held.
       await fixture.adapter.unsubscribe?.(fixture.topic)
       outage.recover()
       await vi.waitFor(async () => {
@@ -658,7 +651,6 @@ describe('durable hub unsubscribe across reconnect', () => {
         messages: [],
       })
       expect(fixture.requests.filter((request) => request === 'hub/v1/unsubscribe')).toEqual([])
-      // One holder remains, rather than a leaked extra refcount.
       await fixture.adapter.unsubscribe?.(fixture.topic)
       await vi.waitFor(async () => {
         await expect(fixture.adapter.fetchTopic(fixture.topic)).rejects.toBeInstanceOf(
@@ -712,7 +704,6 @@ describe('durable hub unsubscribe across reconnect', () => {
       if (event.type === 'connected' && firstConnected) {
         firstConnected = false
         await client?.dispose()
-        // Keep #ensureOpen pending until the drain has raised the reconnect gate.
         await vi.waitFor(() => expect(disconnected).toBe(true))
       }
     })
@@ -770,7 +761,6 @@ describe('durable hub unsubscribe across reconnect', () => {
       expect(fixture.requests.filter((request) => request === 'hub/v1/unsubscribe')).toEqual([])
       const finalOutage = await fixture.reconnect()
       await fixture.adapter.unsubscribe?.(fixture.topic)
-      // Repeated releases coalesce to one durable removal.
       await fixture.adapter.unsubscribe?.(fixture.topic)
       finalOutage.recover()
       await vi.waitFor(async () => {
@@ -822,7 +812,6 @@ describe('durable hub unsubscribe across reconnect', () => {
         if (event.type === 'connected') connected = true
       })
       outage.recover()
-      // No registered topics: readiness completes while both cleanup paths queue behind pacing.
       await vi.waitFor(() => expect(connected).toBe(true))
       held.gate.release()
       expect(await removing).toBeInstanceOf(AuthorizationDeniedError)
@@ -1041,8 +1030,6 @@ describe('durable hub unsubscribe across reconnect', () => {
       await vi.waitFor(async () => {
         await expect(fixture.probe()).rejects.toBeInstanceOf(Error)
       })
-      // Another adapter may re-declare the durable topic while R1's response is
-      // held. R2 must keep its old fence and preserve that newer membership.
       const external = fixture.createClient()
       try {
         await external.request('hub/v1/subscribe', { param: { topicID: fixture.topic.topicID } })
@@ -1051,7 +1038,6 @@ describe('durable hub unsubscribe across reconnect', () => {
       }
       const pacing = fixture.holdPacing()
       const newer = fixture.adapter.unsubscribe?.(fixture.topic)
-      // R2 is queued behind R1, so it must not enter the pacer yet.
       await new Promise((resolve) => setTimeout(resolve, 30))
       expect(pacing.count()).toBe(pacing.before)
       held.release()
@@ -1110,7 +1096,6 @@ describe('durable hub unsubscribe across reconnect', () => {
     try {
       await fixture.adapter.dispose()
       await expect(fixture.probe()).resolves.toMatchObject({ messages: [] })
-      // Disposal is transport teardown; unsubscribe is an explicit caller action.
       expect(fixture.requests.filter((request) => request === 'hub/v1/unsubscribe')).toEqual([])
     } finally {
       await fixture.close()

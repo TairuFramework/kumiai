@@ -31,7 +31,6 @@ function receiveCtx(params: {
   } as never
 }
 
-/** A writable that records every frame written and resolves each write immediately. */
 function collectingWritable(sink: Array<unknown>): WritableStream {
   return new WritableStream({
     write(chunk) {
@@ -40,7 +39,6 @@ function collectingWritable(sink: Array<unknown>): WritableStream {
   })
 }
 
-/** A readable that emits the given ack messages then closes. */
 function ackStream(acks: Array<{ ack: Array<string> }>): ReadableStream<{ ack: Array<string> }> {
   return new ReadableStream({
     start(controller) {
@@ -130,12 +128,10 @@ describe('hub/v1/receive ack loop', () => {
       }),
     )
 
-    // Let the drain (empty backlog) finish and the ack loop consume both messages.
     await new Promise((resolve) => setTimeout(resolve, 20))
     controller.abort()
     await done
 
-    // First ack threw; the second was still applied — the loop did not exit on the failure.
     expect(applied).toEqual([['000000000002']])
   })
 })
@@ -147,7 +143,7 @@ describe('hub/v1/receive pre-aborted signal', () => {
     const handlers = createHandlers({ registry, store })
 
     const controller = new AbortController()
-    controller.abort() // aborted BEFORE the handler runs
+    controller.abort()
 
     const written: Array<unknown> = []
     const done = handlers['hub/v1/receive'](
@@ -158,7 +154,6 @@ describe('hub/v1/receive pre-aborted signal', () => {
       }),
     )
 
-    // Resolves promptly (cleanup ran); does not hang forever.
     await Promise.race([
       done,
       new Promise((_, reject) =>
@@ -166,13 +161,11 @@ describe('hub/v1/receive pre-aborted signal', () => {
       ),
     ])
 
-    // The registry entry is gone — no bound writer left behind.
     expect(registry.isWriterBound(DID)).toBe(false)
     expect(registry.getClient(DID)).toBeUndefined()
   })
 })
 
-/** A store whose `fetch` returns a controllable multi-page backlog and pauses on a gate. */
 function drainGateStore(
   pages: Array<Array<StoredMessage>>,
   gate: Promise<void>,
@@ -184,7 +177,7 @@ function drainGateStore(
     ...createMemoryStore(),
     async fetch(_params: FetchParams): Promise<FetchResult> {
       const index = call++
-      if (index === 0) await gate // pause during the first page so a live push can race in
+      if (index === 0) await gate
       const messages = pages[index] ?? []
       const cursor = messages.at(-1)?.sequenceID ?? null
       const hasMore = index < pages.length - 1
@@ -223,7 +216,6 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
       }),
     )
 
-    // While the drain is paused on the gate, a publish live-pushes seq 3 (newer than the backlog).
     await new Promise((resolve) => setTimeout(resolve, 10))
     registry.getClient(DID)?.sendMessage?.(frame('000000000003'))
     openGate()
@@ -232,7 +224,6 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
     controller.abort()
     await done
 
-    // Exactly once each, in sequence order: backlog (1,2) then the live frame (3). No duplicate 3.
     expect(written.map((m) => m.sequenceID)).toEqual([
       '000000000001',
       '000000000002',
@@ -245,7 +236,6 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
     const gate = new Promise<void>((resolve) => {
       openGate = resolve
     })
-    // seq 2 is both pushed live during the drain AND present in the second backlog page.
     const { store } = drainGateStore([[frame('000000000001')], [frame('000000000002')]], gate)
     const registry = new HubClientRegistry()
     const handlers = createHandlers({ registry, store })
@@ -261,7 +251,7 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
     )
 
     await new Promise((resolve) => setTimeout(resolve, 10))
-    registry.getClient(DID)?.sendMessage?.(frame('000000000002')) // duplicate of the 2nd page
+    registry.getClient(DID)?.sendMessage?.(frame('000000000002'))
     openGate()
 
     await new Promise((resolve) => setTimeout(resolve, 30))
@@ -280,8 +270,6 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
     const registry = new HubClientRegistry()
     const handlers = createHandlers({ registry, store })
 
-    // A writable that gates the write of seq2 (the flushed frame) so seq3 can race into the flush
-    // window while phase is still 'draining'.
     let openFlushWrite: () => void = () => {}
     const flushWriteGate = new Promise<void>((resolve) => {
       openFlushWrite = resolve
@@ -309,17 +297,16 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
     )
 
     await new Promise((resolve) => setTimeout(resolve, 10))
-    registry.getClient(DID)?.sendMessage?.(frame('000000000002')) // buffered during draining
+    registry.getClient(DID)?.sendMessage?.(frame('000000000002'))
     openDrain()
     await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(sawSeq3Pushed).toBe(true) // seq3 raced into the flush write window
+    expect(sawSeq3Pushed).toBe(true)
     openFlushWrite()
 
     await new Promise((resolve) => setTimeout(resolve, 20))
     controller.abort()
     await done
 
-    // seq3 arrived during the flush write of seq2; it must still be delivered, in order — not stranded.
     expect(written.map((m) => m.sequenceID)).toEqual([
       '000000000001',
       '000000000002',
@@ -335,7 +322,6 @@ describe('hub/v1/receive backpressure (H3)', () => {
     const handlers = createHandlers({ registry, store, receiveBufferLimit: 4 })
 
     const controller = new AbortController()
-    // A writable whose writes never resolve: the write queue backs up.
     const stalled = new WritableStream({
       write() {
         return new Promise<void>(() => {})
@@ -345,8 +331,7 @@ describe('hub/v1/receive backpressure (H3)', () => {
       receiveCtx({ acks: ackStream([]), signal: controller.signal, writable: stalled }),
     )
 
-    await new Promise((resolve) => setTimeout(resolve, 10)) // empty backlog → live phase
-    // Push more than the limit; the queue exceeds receiveBufferLimit and teardown fires.
+    await new Promise((resolve) => setTimeout(resolve, 10))
     for (let i = 1; i <= 8; i++) {
       registry.getClient(DID)?.sendMessage?.(frame(String(i).padStart(12, '0')))
     }
@@ -360,7 +345,6 @@ describe('hub/v1/receive backpressure (H3)', () => {
   })
 
   test('a stalled reader during the drain does not grow liveBuffer without bound (H3 during draining)', async () => {
-    // Backlog present; the write of the first backlog frame stalls, so the drain never leaves 'draining'.
     const { store } = drainGateStore([[frame('000000000001')]], Promise.resolve())
     const registry = new HubClientRegistry()
     const handlers = createHandlers({ registry, store, receiveBufferLimit: 4 })
@@ -371,17 +355,11 @@ describe('hub/v1/receive backpressure (H3)', () => {
         return new Promise<void>(() => {})
       },
     })
-    // Not awaited: per the Streams spec, aborting a stream never preempts an in-flight underlying-
-    // sink write, so the handler's own returned promise cannot settle while this write is stuck —
-    // that's inherent to a genuinely wedged transport, not something `finish()` can fix. The
-    // observable side effect under test (the registry writer release) runs synchronously inside
-    // `finish()` as soon as the cap is hit, so assert on that directly instead of on `done`.
     void handlers['hub/v1/receive'](
       receiveCtx({ acks: ackStream([]), signal: controller.signal, writable: stalled }),
     )
 
-    await new Promise((resolve) => setTimeout(resolve, 10)) // drain reaches the stalled write, stays draining
-    // Push more live frames than the cap while draining; the buffer must not grow unbounded — teardown fires.
+    await new Promise((resolve) => setTimeout(resolve, 10))
     for (let i = 2; i <= 10; i++) {
       registry.getClient(DID)?.sendMessage?.(frame(String(i).padStart(12, '0')))
     }
@@ -402,7 +380,7 @@ function backlogStore(messages: Array<StoredMessage>): HubStore {
       if (done) return { messages: [], cursor: null }
       done = true
       const cursor = messages.at(-1)?.sequenceID ?? null
-      return { messages, cursor } // no hasMore -> single page
+      return { messages, cursor }
     },
   } as HubStore
 }
@@ -449,7 +427,7 @@ describe('hub/v1/receive per-frame gate', () => {
       authorize: (req) => !(req.action === 'receive/deliver' && req.topicID === 'topicX'),
     })
     const written: Array<{ topicID: string }> = []
-    const { controller, done } = await runReceive(handlers, written) // drains empty -> phase live
+    const { controller, done } = await runReceive(handlers, written)
     registry.getClient(DID)?.sendMessage?.(msg('000000000003', 'topicX') as never)
     registry.getClient(DID)?.sendMessage?.(msg('000000000004', 'topicY') as never)
     await new Promise((r) => setTimeout(r, 20))
@@ -471,7 +449,7 @@ describe('hub/v1/receive per-frame gate', () => {
     })
     const written: Array<unknown> = []
     const { done } = await runReceive(handlers, written)
-    await done // resolves via finish(), does not hang
+    await done
     expect(registry.isWriterBound(DID)).toBe(false)
     expect(written).toEqual([])
   })
@@ -498,7 +476,6 @@ describe('hub/v1/receive per-frame gate', () => {
       }),
     )
 
-    // While the drain is paused on the first page, buffer a denied and an allowed live frame.
     await new Promise((resolve) => setTimeout(resolve, 10))
     registry.getClient(DID)?.sendMessage?.(frame('000000000002', 'topicX'))
     registry.getClient(DID)?.sendMessage?.(frame('000000000003', 'topicZ'))
@@ -508,7 +485,6 @@ describe('hub/v1/receive per-frame gate', () => {
     controller.abort()
     await done
 
-    // topicX never appears; the backlog frame and the allowed buffered frame both do, in order.
     expect(written.map((f) => f.topicID)).toEqual(['topicY', 'topicZ'])
   })
 
@@ -517,7 +493,6 @@ describe('hub/v1/receive per-frame gate', () => {
     const gate = new Promise<void>((resolve) => {
       openGate = resolve
     })
-    // Backlog carries a DENIED frame at a HIGH sequenceID (topicX, seq 5).
     const { store } = drainGateStore([[frame('000000000005', 'topicX')]], gate)
     const registry = new HubClientRegistry()
     const handlers = createHandlers({
@@ -535,9 +510,6 @@ describe('hub/v1/receive per-frame gate', () => {
       }),
     )
 
-    // While the drain is paused on the denied seq-5 page, buffer an ALLOWED frame at a LOWER
-    // sequenceID (topicY, seq 3). If a deny wrongly advanced `lastServed` to 5, the flush's
-    // `sequenceID > lastServed` dedup would wrongly drop this lower-seq frame as "already served".
     await new Promise((resolve) => setTimeout(resolve, 10))
     registry.getClient(DID)?.sendMessage?.(frame('000000000003', 'topicY'))
     openGate()
@@ -546,7 +518,6 @@ describe('hub/v1/receive per-frame gate', () => {
     controller.abort()
     await done
 
-    // The lower-seq allowed frame must still be delivered — a deny must not advance lastServed.
     expect(written.map((f) => f.sequenceID)).toEqual(['000000000003'])
   })
 })
@@ -573,7 +544,7 @@ describe('receiveAuthCacheTTL', () => {
     controller.abort()
     await done
     expect(written.length).toBe(2)
-    expect(deliverCalls).toBe(1) // second frame hit the cache
+    expect(deliverCalls).toBe(1)
   })
 
   test('TTL 0 disables reuse: every frame consults the hook', async () => {

@@ -40,19 +40,14 @@ async function waitForHeal(params: WaitForHealParams): Promise<void> {
   await bob.peer.resync()
 }
 
-/** Fast rendezvous, so a heal that is going to happen happens inside a test — and a heal that
- *  will find nobody gives up inside one too. */
 const recovery = { timeoutMs: 60, getDelayMs: () => 5, deadlineMs: 250 }
 
-/** A responder seals only to a DID its own tree holds a leaf for. */
 const members = ['alice', 'bob', 'carol', 'dave']
 
-/** Wake the commit lane without writing to the log: a mailbox frame is a wakeup, nothing more. */
 async function wakeLane(hub: FakeHub, rs: Uint8Array): Promise<void> {
   await hub.publish({ senderDID: 'zoe', topicID: commitTopic(rs), payload: new Uint8Array([0]) })
 }
 
-/** The host's answer to a heal: re-enact whatever came back, with an ordinary commit. */
 async function reenactFrom(member: TestPeer, reenact: Array<string>): Promise<void> {
   if (reenact.length > 0) await member.peer.commit({ build: buildLedgerCommit(member, reenact) })
 }
@@ -60,17 +55,10 @@ async function reenactFrom(member: TestPeer, reenact: Array<string>): Promise<vo
 type Armed = { bob: TestPeer; responder?: TestPeer; staleEpoch: number }
 type Arm = (hub: FakeHub, rs: Uint8Array, withResponder: boolean) => Promise<Armed>
 
-/**
- * Bob meets his OWN un-merged commit: the hub accepted it, the group moved on it, and his
- * process died before he adopted it — with no journal to repair him. He can never apply the
- * frame that is his own commit, so the cursor stops on it and he heals.
- */
 const armOwnUnmerged: Arm = async (hub, rs, withResponder) => {
   await publishCommit({ hub, senderDID: 'bob', recoverySecret: rs, epoch: 1 })
   let responder: TestPeer | undefined
   if (withResponder) {
-    // Carol applies Bob's commit and carries the group forward — a live member that can answer
-    // the rendezvous and seal a GroupInfo that takes Bob's leaf.
     responder = makeMLSPeer(hub, 'carol', rs, { epoch: 1, members, recovery })
     await responder.peer.resync()
   }
@@ -87,12 +75,6 @@ const armOwnUnmerged: Arm = async (hub, rs, withResponder) => {
   return { bob, responder, staleEpoch: 1 }
 }
 
-/**
- * The reviewer's reproduction: the group ran to epoch 3 and the log was swept to its last
- * frame. Bob returns at epoch 1 and the only frame he can read is framed AHEAD of him — his
- * cursor drains to the end and takes the live tip, so the ONLY thing standing between him and a
- * compare-and-set at a stale epoch is the strand flag.
- */
 const armAhead: Arm = async (hub, rs, withResponder) => {
   await publishCommit({ hub, senderDID: 'zoe', recoverySecret: rs, epoch: 1 })
   await publishCommit({ hub, senderDID: 'zoe', recoverySecret: rs, epoch: 2 })
@@ -121,11 +103,6 @@ const armAhead: Arm = async (hub, rs, withResponder) => {
   return { bob, responder, staleEpoch: 1 }
 }
 
-/**
- * A hub forked the log, and Bob is on the losing branch — the one whose commit carries the
- * HIGHER sequenceID. Shown the branch he lost, he heals; unhealed he sits at epoch 2 on a
- * branch of his own.
- */
 const armForkLosing: Arm = async (hub, rs, withResponder) => {
   hub.acceptAtAnyHead()
   const winner = 'role:carol=admin'
@@ -164,7 +141,6 @@ const armForkLosing: Arm = async (hub, rs, withResponder) => {
     },
   })
   await bob.peer.resync()
-  // Bob applied the loser branch (the winner was hidden). Now show him the branch he lost.
   hub.revealTo('bob', winnerSeq)
   await wakeLane(hub, rs)
   await waitForHeal({ bob, hub, events, withResponder })
@@ -188,7 +164,6 @@ describe('heal strand', { concurrent: false }, () => {
       shouldClearNativeTimers: true,
     })
     const timedTimeout = globalThis.setTimeout
-    // Reply jitter stays live while recovery deadlines wait for explicit clock advances.
     vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) => {
       return delay != null && delay <= recovery.getDelayMs()
         ? immediateTimeout(callback, delay, ...args)
@@ -207,10 +182,6 @@ describe('heal strand', { concurrent: false }, () => {
         const rs = new Uint8Array(32).fill(0x61)
         const { bob, staleEpoch } = await trigger.arm(hub, rs, false)
 
-        // The heal has already run and found nobody. Its only evidence it is off the group's line
-        // is now this in-memory strand — the frame that raised it is behind the cursor, and
-        // `commitLogHead` is the live tip. A peer that forgot it would race the compare-and-set at
-        // a stale epoch and WIN, landing a commit on a branch of one.
         const headBefore = hub.head(commitTopic(rs))
         const framesBefore = commitFrames(hub, rs)
 
@@ -218,8 +189,6 @@ describe('heal strand', { concurrent: false }, () => {
           bob.peer.commit({ build: buildLedgerCommit(bob, ['role:zoe=admin']) }),
         ).rejects.toThrow(RecoveryRequiredError)
 
-        // Belief, not the absence of an error: nothing was published to the log, the head did not
-        // move, the peer did not advance onto its own branch, and nothing was journalled.
         expect(commitFrames(hub, rs)).toBe(framesBefore)
         expect(hub.head(commitTopic(rs))).toBe(headBefore)
         expect(bob.mls.epoch()).toBe(staleEpoch)
@@ -233,8 +202,6 @@ describe('heal strand', { concurrent: false }, () => {
         const rs = new Uint8Array(32).fill(0x62)
         const { bob, responder, staleEpoch } = await trigger.arm(hub, rs, true)
 
-        // The control column: with a responder the heal lands, the strand clears, and the very
-        // commit that was refused above now goes through.
         expect(responder).toBeDefined()
         const carol = responder as TestPeer
         expect(bob.mls.epoch()).toBeGreaterThan(staleEpoch)
@@ -258,9 +225,6 @@ describe('heal strand', { concurrent: false }, () => {
       const hub = new FakeHub()
       const rs = new Uint8Array(32).fill(0x63)
 
-      // A frame framed at Bob's own epoch, naming a body no member holds — the case the Q3.4
-      // decision log fears. Nobody can apply it, so the group never moves past this epoch: it is
-      // dead in the log, not a peer moving on without Bob. He steps over it and is NOT stranded.
       const orphan = memoryEntryID('a body nobody can supply')
       await publishCommit({
         hub,
@@ -276,10 +240,6 @@ describe('heal strand', { concurrent: false }, () => {
       })
       await bob.peer.resync()
 
-      // He is the honest next commit: framed at the same epoch, landing behind the dead frame.
-      // Gating him here — refusing on poison rather than on positive `ahead` evidence — would be
-      // the group-death hazard rebuilt: every honest member would refuse, and no one could publish
-      // the commit that unsticks the group.
       await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:zoe=admin']) })
       await bob.peer.resync()
       expect(bob.mls.epoch()).toBe(2)

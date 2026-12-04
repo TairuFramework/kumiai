@@ -29,12 +29,10 @@ export type CreateGroupResult = {
 export type CreateGroupParams = {
   identity: OwnIdentity
   groupID: string
-  /** Clock for the author-time check of the creator's binding, read once. */
   now: Now
 } & GroupOptions &
   YieldOptions
 
-/** Create a new MLS group. The identity becomes the sole member and admin. */
 export async function createGroup({
   identity,
   groupID,
@@ -46,8 +44,6 @@ export async function createGroup({
     nowSeconds: Math.floor(now() / 1000),
   })
 
-  // A binding enriches a supplied anchor before genesis; standard anchor bytes stay untouched.
-  // Existing lifecycle fields must agree with the authored policy before the tree is validated.
   const extensions = [...(options?.extensions ?? [])]
   const suppliedAnchorExtension = extensions.find((ext) => ext.type === GROUP_ANCHOR_EXTENSION_TYPE)
   if (suppliedAnchorExtension != null) {
@@ -83,7 +79,6 @@ export async function createGroup({
       ) {
         throw new Error('Lifecycle lifetime options must match the supplied anchor')
       }
-      // Reading normally withholds future-version app payloads; authoring must preserve them.
       const original = JSON.parse(new TextDecoder().decode(suppliedAnchorData)) as GroupAnchor
       extensions[extensions.indexOf(suppliedAnchorExtension)] = buildGroupAnchorExtension({
         ...suppliedAnchor,

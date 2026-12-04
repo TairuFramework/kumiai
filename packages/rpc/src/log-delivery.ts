@@ -16,10 +16,8 @@ export function checkedFetchResult(result: HubFetchTopicResult): CoveredFetchRes
 }
 
 type Publication = { epoch: number; floor: LogPosition | null; acknowledged: number }
-/** A delivered entry kept for a member that rejoins later and could not read its epoch. */
 type Delivered = Pick<AppOutboxEntry, 'protocol' | 'prc' | 'data'> & { epoch: number; at: number }
 type LogFrame = { topicID: string; payload: Uint8Array }
-/** A sealed frame with the floor snapshot its admission was checked against. */
 type SealedLogFrame = LogFrame & { floor: EpochFloor }
 export type LogDeliveryParams = {
   monotonicNow?: Now
@@ -36,13 +34,10 @@ export type LogDeliveryParams = {
   remove: (seq: number) => Promise<void>
   clear: () => Promise<void>
   cleared: (notice: AppOutboxCleared) => void
-  /** How long a delivered entry stays eligible to be sent again to a rejoined member. */
   deliveredWindowMs: number
-  /** How many delivered entries are kept, oldest dropped first. */
   deliveredLimit: number
 }
 
-/** Publication evidence stays in memory. A prepared durable attempt proves nothing. */
 export function createLogDelivery(params: LogDeliveryParams) {
   const monotonicNow = params.monotonicNow ?? createRuntime().monotonicNow
   const publications = new Map<number, Publication>()
@@ -113,9 +108,7 @@ export function createLogDelivery(params: LogDeliveryParams) {
       if (!closed) params.cleared({ reason: 'removed', seqs })
       return
     }
-    // A failed durable removal retries alone, even after another epoch arrives.
     if (!(await removeProven())) return
-    // Sent again ahead of the queue, so a rejoined member reads them in their original order.
     while (resend.length > 0) {
       const next = resend[0]
       if (next == null || closed || params.held()) return
@@ -186,7 +179,6 @@ export function createLogDelivery(params: LogDeliveryParams) {
         floor: frame.floor.position,
         acknowledged: ++acknowledgements,
       })
-      // A later entry must not reach the new epoch before this one is re-sealed there.
       if (params.floor().epoch !== frame.floor.epoch) {
         immediate = true
         break
@@ -254,13 +246,6 @@ export function createLogDelivery(params: LogDeliveryParams) {
     },
     beginWalk: (): number => acknowledgements,
     certify,
-    /**
-     * Another member rejoined by external commit. A member stranded behind a retention gap cannot
-     * read the epochs it missed, so entries delivered there never reach it. Send the delivered
-     * entries again at the current epoch, but only those from epochs at or after `anchorEpoch`,
-     * the anchor before the rejoin: the roster has not changed since, so every member that can
-     * read the copy was a member when the entry was first sent. Receivers deduplicate by content.
-     */
     rejoined: (anchorEpoch: number): void => {
       if (closed || removed) return
       pruneDelivered()

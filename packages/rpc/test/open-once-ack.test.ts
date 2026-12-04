@@ -57,8 +57,6 @@ describe('the open-once path acks what it opens', () => {
     })
     await flush()
 
-    // Permanently unopenable frames are ordinary on a shared log. Leaving them unacked
-    // redelivers the same undecryptable bytes on every reconnect, forever.
     expect(hub.ackedCount('bob')).toBe(1)
 
     await mux.dispose()
@@ -111,9 +109,6 @@ describe('the open-once path acks what it opens', () => {
     })
     await flush()
 
-    // A peer one commit behind the sender must still see this frame once it catches up. Acking
-    // it here — the pre-fix behaviour — is the store reclaiming a frame that was never handled:
-    // permanent data loss for the ordinary send-then-apply race, not a corrupt or foreign frame.
     expect(hub.ackedCount('bob')).toBe(0)
 
     await mux.dispose()

@@ -14,20 +14,16 @@ export type HandleAccessOpenParams<TValue> = {
 }
 
 export type HandleAccess = {
-  /** Published with admission after mutation/open and after replacement adoption resolves. */
   epoch(): number
-  /** Lock-free snapshot. During adoption it describes the epoch being left. */
   admission(): SendAdmission
   read<TValue>(fn: (handle: GroupHandle) => TValue | Promise<TValue>): Promise<TValue>
   mutate<TValue>(
     fn: (handle: GroupHandle, persist: (handle: GroupHandle) => Promise<void>) => Promise<TValue>,
   ): Promise<TValue>
-  /** Must run the guard under the replacement lock, before persistence; a throw aborts. */
   replace(params: HandleAccessReplaceParams): Promise<void>
   open<TValue>(params: HandleAccessOpenParams<TValue>): Promise<TValue>
 }
 
-/** Refuses a replacement that drops lifecycle effects the live handle knows. */
 export function retainsKnownEffects(next: GroupHandle): (live: GroupHandle) => Promise<void> {
   return async (live) => {
     const controller = live.anchor.controller
@@ -46,11 +42,6 @@ export type GuardedReplaceParams = {
   next: GroupHandle
 }
 
-/**
- * Replaces through `retainsKnownEffects`. A guard never invoked throws after the fact (the skipping
- * implementation has already adopted `next`): this surfaces a broken adapter, it does not undo it.
- * It cannot prove the guard ran on the live handle or under the lock; that stays the port contract.
- */
 export async function guardedReplace({ access, next }: GuardedReplaceParams): Promise<void> {
   const guard = retainsKnownEffects(next)
   let ran = false

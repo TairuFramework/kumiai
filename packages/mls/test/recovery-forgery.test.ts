@@ -61,26 +61,6 @@ import {
   engineState,
 } from './fixtures/engine.js'
 
-// ---------------------------------------------------------------------------
-// The recovery rendezvous seals its GroupInfo reply in HPKE base mode over an
-// AAD whose every field — group id, requester DID, request id, ephemeral public
-// key — rides the public request in the clear. Base mode needs only the public
-// ephemeral key, so an observer of one request can seal a reply that OPENS. On
-// the GroupInfo path that used to be a full compromise: nothing bound the offered
-// GroupInfo to the group being healed, and the peer's own completeness invariant
-// certified the hijack as healthy.
-//
-// Two mechanisms close it, and they are not alternatives:
-//   (a) the offered GroupInfo's group id and immutable genesis anchor must match
-//       the group being healed — byte comparisons the requester already holds;
-//   (b) the responder must prove membership: it signs the reply with its DID
-//       identity key, and the open side requires the signer to hold a leaf in the
-//       requester's own last-known ratchet tree.
-//
-// These tests forge replies exactly as an attacker would — hpke.seal directly over
-// the wire-reconstructed AAD and info — and assert each attacker class is refused.
-// ---------------------------------------------------------------------------
-
 const utf8 = new TextEncoder()
 
 type Fixture = {
@@ -137,7 +117,6 @@ async function inviteMember(
   return { admin: commit.newGroup, group }
 }
 
-/** Alice (admin) plus Bob and Carol (members), all at one epoch. */
 async function threeMemberGroup(groupID: string) {
   const fixture = createFixture()
   const alice = randomIdentity()
@@ -164,8 +143,6 @@ async function threeMemberGroup(groupID: string) {
   }
 }
 
-/** The AAD a sealed GroupInfo reply is bound to, rebuilt from the PUBLIC request
- *  fields alone — exactly what an observer reconstructs off the wire. */
 function recoveryAAD(groupID: string, requesterDID: string, requestID: string): Uint8Array {
   const parts = [utf8.encode('kumiai/mls/recovery-aad/v1')]
   for (const field of [groupID, normalizeDID(requesterDID), requestID]) {
@@ -178,13 +155,6 @@ function recoveryAAD(groupID: string, requesterDID: string, requestID: string): 
   return concatBytes(parts)
 }
 
-/**
- * Build a forged control group under `groupID` carrying `anchorExtension`, its ledger
- * head parked at genesis, with `splice`d into its tree as a second leaf. Raw ts-mls,
- * so the anchor is whatever the attacker chooses — including a byte copy of the real
- * one, which `createGroup` would refuse. The genesis head is what makes the victim's
- * empty-ledger completeness invariant read `true`.
- */
 async function forgeGroupState(opts: {
   creator: OwnIdentity
   groupID: string
@@ -206,9 +176,6 @@ async function forgeGroupState(opts: {
     privateKeyPackage: creatorPackage.privatePackage,
     extensions: toEngineExtensions(extensions),
   })
-  // A plain Add — no control envelope, no group-context-extensions proposal — so the
-  // ledger head stays at genesis. A key_package-source leaf binds neither group id nor
-  // leaf index, so the victim's published key package splices straight in.
   const added = await createCommit({
     context: opts.context,
     state,
@@ -218,12 +185,6 @@ async function forgeGroupState(opts: {
   return added.newState
 }
 
-/**
- * Seal a forged GroupInfo reply the way an observer of the request would: hpke.seal
- * directly over the AAD and info reconstructed from the public request, with an
- * attestation the attacker signs with its OWN DID key framed in front of the bytes.
- * No real group state is touched.
- */
 async function sealForgedReply(opts: {
   requesterGroup: GroupHandle
   signer: OwnIdentity
@@ -290,8 +251,6 @@ describe('a forged GroupInfo reply is refused', () => {
     })
     void request
 
-    // Mallory fabricates a group under the same id, with its OWN anchor, splicing bob's
-    // published key package, and signs the attestation with its own DID key.
     const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
     const state = await forgeGroupState({
       creator: mallory,
@@ -323,17 +282,12 @@ describe('a forged GroupInfo reply is refused', () => {
       ephemeralPrivateKey,
     })
     await expect(opening).rejects.toThrow(SealedGroupInfoError)
-    // Caught by (b): mallory holds no leaf in bob's tree. (a) would refuse it too — its
-    // anchor is mallory's, not the real one — so neither check alone is what saves bob here.
     await expect(opening).rejects.toMatchObject({ reason: 'unauthenticated' })
   })
 
   test('(a) a current member cannot redirect a healer to a different group', async () => {
     const { carol, bob, bobGroup, carolGroup } = await threeMemberGroup('forgery-wrong-anchor')
 
-    // Carol is a member in good standing — she holds a leaf in bob's tree, so she passes the
-    // responder check. She forges a group under the right id but her OWN anchor, and signs the
-    // attestation honestly as herself.
     const { ephemeralPublicKey, ephemeralPrivateKey } = await createRecoveryRequest({
       group: bobGroup,
       identity: bob,
@@ -370,8 +324,6 @@ describe('a forged GroupInfo reply is refused', () => {
       ephemeralPrivateKey,
     })
     await expect(opening).rejects.toThrow(SealedGroupInfoError)
-    // The responder check passes — carol IS in bob's tree. Only the anchor binding (a) refuses
-    // her: the fabricated group's anchor is not the one bob already holds.
     await expect(opening).rejects.toMatchObject({ reason: 'group-mismatch' })
   })
 
@@ -379,7 +331,6 @@ describe('a forged GroupInfo reply is refused', () => {
     const { alice, carol, bob, aliceGroup, bobGroup, carolGroup } =
       await threeMemberGroup('forgery-removed-member')
 
-    // Carol is removed, and bob APPLIES the removal — carol is now absent from bob's own tree.
     const carolLeaf = aliceGroup.findMemberLeafIndex(carol.id)
     expect(carolLeaf).toBeDefined()
     const removal = await removeMember({ group: aliceGroup, leafIndex: carolLeaf as number })
@@ -392,8 +343,6 @@ describe('a forged GroupInfo reply is refused', () => {
       requestID: 'heal-1',
     })
 
-    // Carol still holds the real anchor from her membership — a byte copy passes (a). She
-    // fabricates a group with it, splices bob's leaf, and signs the attestation as herself.
     const realAnchor = readGroupAnchorExtension(bobGroup)
     expect(realAnchor).not.toBeNull()
     if (realAnchor == null) throw new Error('Missing anchor')
@@ -432,8 +381,6 @@ describe('a forged GroupInfo reply is refused', () => {
       ephemeralPrivateKey,
     })
     await expect(opening).rejects.toThrow(SealedGroupInfoError)
-    // (a) passes — the anchor is the real one. Only the responder check (b) refuses carol:
-    // her removal took her leaf out of bob's tree.
     await expect(opening).rejects.toMatchObject({ reason: 'unauthenticated' })
     void alice
   })
@@ -454,15 +401,12 @@ describe('a forged GroupInfo reply is refused', () => {
     let aliceGroup = withBob.admin
     const bobGroup = withBob.group
 
-    // Bob heals. His last-known tree is {alice, bob}. Alice is in it.
     const { request, ephemeralPrivateKey } = await createRecoveryRequest({
       group: bobGroup,
       identity: bob,
       requestID: 'heal-1',
     })
 
-    // An honest responder present in bob's last-known tree heals him — even though her own
-    // tree has since moved on: the check is against BOB's tree, and alice is in it.
     const withDave = await inviteMember(fixture, aliceGroup, alice, dave, [])
     aliceGroup = withDave.admin
     const daveGroup = withDave.group
@@ -491,10 +435,6 @@ describe('a forged GroupInfo reply is refused', () => {
       ),
     ).toBe('welcome back')
 
-    // The residual availability cost, named: a responder who joined AFTER bob's last-known
-    // epoch is NOT in bob's stale tree, so the fix refuses her honest reply. In a group whose
-    // only online member joined after the requester left, heal is unavailable until a
-    // still-known member comes online.
     const daveRequest = await createRecoveryRequest({
       group: bobGroup,
       identity: bob,
@@ -524,8 +464,6 @@ describe('the attester must be the GroupInfo signer', () => {
       requestID: 'heal-1',
     })
 
-    // Carol holds a leaf in bob's tree, but the GroupInfo she vouches for is alice's,
-    // validly signed by alice's leaf.
     const { groupInfo } = await exportGroupInfo({ group: aliceGroup })
     const sealed = await sealForgedReply({
       requesterGroup: bobGroup,
@@ -580,7 +518,6 @@ describe('the attester must be the GroupInfo signer', () => {
 })
 
 describe('a recovery GroupInfo must be canonically encoded', () => {
-  /** Seal `groupInfo` from carol, a member of bob's tree, attesting exactly these bytes. */
   async function carolReply(groupID: string, mutate: (groupInfo: Uint8Array) => Uint8Array) {
     const { bob, carol, bobGroup, carolGroup } = await threeMemberGroup(groupID)
     const { ephemeralPublicKey, ephemeralPrivateKey } = await createRecoveryRequest({
@@ -607,7 +544,6 @@ describe('a recovery GroupInfo must be canonically encoded', () => {
 
   test('a nonminimal signature length prefix is malformed', async () => {
     const { open } = await carolReply('canonical-nonminimal', (honest) => {
-      // Ed25519: 64-byte signature behind the minimal 2-byte prefix 0x40 0x40.
       const signature = honest.subarray(honest.length - 64)
       expect(Array.from(honest.subarray(honest.length - 66, honest.length - 64))).toEqual([
         0x40, 0x40,
@@ -639,7 +575,6 @@ describe('a recovery GroupInfo must be canonically encoded', () => {
       identity: bob,
       requestID: 'heal-1',
     })
-    // opaque<V> prefix boundaries: 1 byte below 64, 2 below 16384, 4 from there.
     const extensions = [63, 64, 16383, 16384].map((length, index) =>
       makeCustomExtension({
         extensionType: 0xf0a0 + index,

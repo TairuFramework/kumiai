@@ -32,21 +32,6 @@ import {
 } from './fixtures/memory-group-mls.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 
-/**
- * The two doubles the whole rpc suite executes against, run against the port contracts
- * themselves — the same move `hub-conformance.test.ts` makes for the hub doubles, and for the same
- * reason. Every peer-level test in this package holds one of these and none of them checked that
- * it behaves like the port it stands in for, which is how the app lane came to open every live
- * frame twice: the fake's `unwrap` was a pure XOR and the real one spends a ratchet key.
- *
- * `@kumiai/mls-rpc` runs the identical suites over the real implementations. A clause that only
- * one side can pass is a divergence, and finding one is the point.
- */
-
-// The conformance shapes are structural (the suite cannot depend on this package without a
-// cycle), so this is the check that they still describe the real ports: a `GroupCrypto` and a
-// `GroupMLS` must be usable as one without a cast. `@kumiai/mls-rpc` makes the same assertion from
-// the other side.
 const _cryptoIsAPort = (crypto: GroupCrypto): ConformanceCryptoMember['crypto'] => crypto
 const _mlsIsAPort = (mls: GroupMLS): ConformanceMLSMember['mls'] => mls
 
@@ -64,7 +49,6 @@ testGroupCryptoConformance({
     let hintOffset = 0
     const members = Array.from({ length: size }, (_, index) => ({
       did: didAt(index),
-      // One shared base secret and one shared XOR key: fake members of one group.
       crypto: createFakeCrypto({ epoch: 1, localDID: didAt(index) }),
     }))
     return {
@@ -79,8 +63,6 @@ testGroupCryptoConformance({
         for (const member of members) member.crypto.setEpoch(member.crypto.epoch() + 1)
       },
       removeMember: async (index) => {
-        // A Remove advances every member but the one it drops — the removed member's handle stops
-        // at the last epoch it holds, which is what cutting a member off means.
         for (const [at, member] of members.entries()) {
           if (at !== index) member.crypto.setEpoch(member.crypto.epoch() + 1)
         }
@@ -361,10 +343,6 @@ testGroupMLSConformance({
     let hintOffset = 0
     const dids = Array.from({ length: size }, (_, index) => didAt(index))
     const roster = [COMMITTER_DID, ...dids]
-    // A NON-EMPTY LEDGER, because several clauses have no subject without one — the head check
-    // has nothing to doctor against an empty list, and it would pass by taking its early return
-    // while the same clause against real MLS (whose invites enact role entries) does real work.
-    // A conformance clause exercised on one side only is the thing these suites exist to prevent.
     const ledgerTokens = [`ledger-a-${id}`, `ledger-b-${id}`]
     const members = dids.map((did) => ({
       did,
@@ -376,16 +354,9 @@ testGroupMLSConformance({
         bodies: ledgerTokens,
       }),
     }))
-    // The committer is OUTSIDE `members`, so every commit the suite hands a port is a RECEIVED
-    // one. It keeps its own epoch: building a commit is what advances its author, and nothing
-    // else may advance a member.
     let committerEpoch = 0
-    // Disambiguates repeated `{ adds: true }` calls within one group's lifetime.
     let addCount = 0
 
-    // Enact the ledger entries, so every member holds the same non-empty ledger the way it would
-    // in life: a commit carrying them, applied. No new harness method — the group simply comes
-    // with a ledger, as the real one does.
     const seed = encodeMemoryCommit(
       committerEpoch,
       COMMITTER_DID,
@@ -420,9 +391,6 @@ testGroupMLSConformance({
       committerDID: COMMITTER_DID,
       buildCommit: async (options) => {
         const removes = options?.removes == null ? undefined : [didAt(options.removes)]
-        // A genuinely new identity — never one already modelled in `members` — so a reuse test
-        // can tell "the freed leaf went to an arrival" from "the freed leaf went to a DID the
-        // suite already knew about".
         const adds =
           options?.adds === true ? [`did:key:conformance-newcomer-${id}-${addCount++}`] : undefined
         const commit = encodeMemoryCommit(committerEpoch, COMMITTER_DID, [], {
@@ -434,8 +402,6 @@ testGroupMLSConformance({
       },
       buildExternalCommit: async ({ rejoining, forgeAs }) => ({
         genuine: encodeMemoryCommit(committerEpoch, didAt(rejoining), [], { external: true }),
-        // The forgery a publisher holding no key can produce from a frame it observed: the
-        // claimed author is rewritten and the signature still belongs to the original signer.
         forged: encodeMemoryCommit(committerEpoch, forgeAs, [], {
           external: true,
           signerDID: didAt(rejoining),

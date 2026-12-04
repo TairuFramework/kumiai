@@ -67,7 +67,6 @@ describe('transactional access: atomic durable open', () => {
 
     const opening = crypto.unwrap({ bytes: sealed, expectedAAD: aad, frame: frameRef('f1') })
     await entered.promise
-    // The write is pending: a read takes the lock and sees the handle from before the open.
     expect(await host.access.read((handle) => handle)).toBe(before)
     expect(store.records.size).toBe(0)
     release.resolve()
@@ -148,7 +147,6 @@ describe('transactional access: atomic durable open', () => {
       holding = false
       await hold.promise
     }
-    // Issued first and delayed: the open's write queues behind it and must retry past it.
     const earlier = store.save(row.revision, row.state, row.ledger)
     const opening = crypto.unwrap({ bytes: sealed, expectedAAD: aad, frame: frameRef('f1') })
     hold.resolve()
@@ -291,7 +289,6 @@ test('an open cannot publish over a newer mutation that committed after its writ
   }
   const opening = crypto.unwrap({ bytes: sealed, expectedAAD: aad, frame: frameRef('f1') })
   await writing.promise
-  // Hold the lock so the mutation queues ahead of the open's publish.
   const hold = deferred()
   const holding = host.access.read(async () => {
     await hold.promise
@@ -324,7 +321,6 @@ test('a bootstrap whose host callback throws after the write still publishes the
   group.committer.handle = (
     await commitLedgerEntries({ group: group.committer.handle, tokens: [note] })
   ).newGroup
-  // Rejoin through recovery, which leaves the ledger incomplete until a bootstrap.
   const requester = createGroupMLS({
     access: simpleHandleAccess({
       handle: () => member.handle,

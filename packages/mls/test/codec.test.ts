@@ -13,7 +13,6 @@ import { describe, expect, test } from 'vitest'
 
 import { encodeEnvelope, sanitizeRatchetTree } from '../src/engine/codec.js'
 import type { NativeState as EngineState } from '../src/engine/native-state.js'
-import type { EngineCheckpoint } from '../src/engine/state.js'
 import { createGroup } from '../src/group.js'
 import {
   ClientStateReservationError,
@@ -57,7 +56,6 @@ describe('sanitizeRatchetTree', () => {
   })
 })
 
-/** Build framing independently so malformed inputs do not depend on the encoder. */
 function frame(state: ClientState): Uint8Array {
   const body = encode(clientStateEncoder, state)
   const out = new Uint8Array(10 + body.length)
@@ -91,9 +89,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
       groupID: 'codec-round-trip',
     })
 
-    const encoded = encodeEnvelope(
-      engineCheckpoint(group) as unknown as unknown as EngineCheckpoint,
-    )
+    const encoded = encodeEnvelope(engineCheckpoint(group))
     const decoded = decodeEnvelope(encoded)
 
     expect(decoded).toBeDefined()
@@ -250,15 +246,12 @@ describe('encodeEnvelope / decodeEnvelope', () => {
         identity: randomIdentity(),
         groupID: 'codec-no-alias',
       })
-      const bytes = encodeEnvelope(
-        engineCheckpoint(group) as unknown as unknown as EngineCheckpoint,
-      )
+      const bytes = encodeEnvelope(engineCheckpoint(group))
       const encoded = buffer ? Buffer.concat([Buffer.alloc(7), bytes]).subarray(7) : bytes
       const copy = new Uint8Array(encoded)
       const decoded = decodeEnvelope(encoded)
       if (decoded == null) throw new Error('decode failed')
 
-      // Decrypt zeroes consumed secrets in place; that must not reach bytes a host still holds.
       decoded.state.keySchedule.exporterSecret.fill(0)
       decoded.state.keySchedule.senderDataSecret.fill(0)
 
@@ -356,7 +349,6 @@ describe('encodeEnvelope / decodeEnvelope', () => {
       },
     }
     const encoded = frame(state)
-    // Nine-byte vector: one-byte ref "z", remove proposal, then absent sender tag.
     const vector = new Uint8Array([9, 1, 0x7a, 0, 3, 0, 0, 0, 0, 0])
     const start = encoded.findIndex((_, index) => {
       return equalBytes(encoded.subarray(index, index + vector.length), vector)
@@ -428,9 +420,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
       groupID: 'codec-unknown-version',
     })
 
-    const encoded = encodeEnvelope(
-      engineCheckpoint(group) as unknown as unknown as EngineCheckpoint,
-    )
+    const encoded = encodeEnvelope(engineCheckpoint(group))
     expect(encoded[0]).toBe(4)
 
     const tampered = encoded.slice()
@@ -440,10 +430,6 @@ describe('encodeEnvelope / decodeEnvelope', () => {
   })
 
   test('an empty buffer is a truncated read, not a version from the future', () => {
-    // The two diagnoses stay apart. Without the length guard `encoded[0]` is `undefined` here and
-    // the version branch reports "unsupported client-state version undefined" — an empty or
-    // never-written store described as a format this build is too old to read, which is the one
-    // wrong thing that byte exists to stop it saying.
     expect(decodeEnvelope(new Uint8Array())).toBeUndefined()
   })
 })
@@ -458,7 +444,7 @@ test('refuses an unknown engine', async () => {
     [1, 2, 'engineID'],
     [3, 9, 'engineFormat'],
   ] as const) {
-    const bytes = encodeEnvelope(engineCheckpoint(group) as unknown as unknown as EngineCheckpoint)
+    const bytes = encodeEnvelope(engineCheckpoint(group))
     new DataView(bytes.buffer).setUint16(offset, value)
     expect(() => decodeEnvelope(bytes)).toThrow(UnsupportedEngineError)
     expect(() => decodeEnvelope(bytes)).toThrow(
@@ -473,7 +459,7 @@ test('returns undefined for malformed rows', async () => {
     identity: randomIdentity(),
     groupID: 'malformed',
   })
-  const bytes = encodeEnvelope(engineCheckpoint(group) as unknown as unknown as EngineCheckpoint)
+  const bytes = encodeEnvelope(engineCheckpoint(group))
   new DataView(bytes.buffer).setUint32(6, 0)
   expect(decodeEnvelope(bytes)).toBeUndefined()
 })
@@ -484,7 +470,6 @@ test('returns undefined for a body exceeding 64,000,000 bytes', async () => {
     identity: randomIdentity(),
     groupID: 'oversized',
   })
-  // Both sizes use a four-byte TLS vector length, keeping the framing overhead constant.
   const state = { ...engineState(group), confirmationTag: new Uint8Array(16_384) }
   const overhead = frame(state).length - 10 - state.confirmationTag.length
   state.confirmationTag = new Uint8Array(64_000_001 - overhead)
@@ -507,7 +492,7 @@ test.each([
     groupID: 'reservation-decode',
   })
   await group.reserveHandshakeGeneration(() => {})
-  const bytes = encodeEnvelope(engineCheckpoint(group) as unknown as unknown as EngineCheckpoint)
+  const bytes = encodeEnvelope(engineCheckpoint(group))
   const view = new DataView(bytes.buffer)
   if (field === 'epoch') view.setBigUint64(6, group.epoch + 1n)
   else view.setUint32(14, 2)

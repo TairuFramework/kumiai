@@ -22,9 +22,6 @@ describe('to() is gated on readiness', () => {
       handlers: { chat: {} } as never,
     })
 
-    // No flush: this is the timing bug. `to()` is reached while `runtimes` is still empty and
-    // `inboxLane` is still null, so the unwrapped version throws `Unknown protocol: chat` for a
-    // name that is perfectly valid — a misleading error for a caller that is merely early.
     const client = await peer.protocol('chat').to('bob')
     expect(client).toBeDefined()
 

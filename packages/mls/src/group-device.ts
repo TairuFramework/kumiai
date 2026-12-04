@@ -16,10 +16,8 @@ import { DEVICE_ENTRY_TYPE } from './registry.js'
 import type { YieldOptions } from './types.js'
 
 export type DeviceWriteResult = {
-  /** Framed MLSMessage bytes. The caller (kubun) broadcasts to existing members via its DS. */
   commitMessage: Uint8Array
   newGroup: GroupHandle
-  /** Post-commit epoch (== newGroup.epoch). */
   epoch: bigint
 }
 
@@ -34,12 +32,6 @@ export type RegisterDeviceParams = GroupSigner & {
   capability?: string
 }
 
-/**
- * Record a `device -> controller` binding: self-attested (leaf) when `device` is the caller's own,
- * or management-capability-authorized (`capability`) when recording a co-device already in the
- * group. Proof gating runs in `commitWithEntries` (authoring side) and every receiver's pipeline —
- * no admin role is required. Returns the commit bytes to broadcast.
- */
 export async function registerDevice({
   group,
   identity,
@@ -83,10 +75,6 @@ export type LabelDeviceParams = GroupSigner & {
   capability: string
 }
 
-/**
- * Rename a device already bound in the registry. A manage op — authorized by the profile's
- * management capability (the issuer is a device of `controllerOf(device)`); no admin role required.
- */
 export async function labelDevice({
   group,
   identity,
@@ -121,7 +109,6 @@ export async function labelDevice({
 }
 
 export type AddDeviceParams = GroupSigner & {
-  /** Clock for the author-time check of the added leaf's binding, read once. */
   now: Now
   keyPackage: KeyPackageBytes
   device: string
@@ -129,12 +116,6 @@ export type AddDeviceParams = GroupSigner & {
   capability: string
 }
 
-/**
- * Bring a co-device into the group WITHOUT a group admin: an MLS Add of the new device's key
- * package plus a `kumiai.device` `add` entry, both authorized by the profile's management
- * capability. Binds the added leaf to `device`/`controller` (the key package must present `device`).
- * Returns the Commit + Welcome bytes.
- */
 export async function addDevice({
   now,
   group,
@@ -142,7 +123,6 @@ export async function addDevice({
   ...params
 }: AddDeviceParams): Promise<DeviceWriteResult & { welcomeMessage: Uint8Array }> {
   return mutexFor(group).run(async () => {
-    // Bind the added leaf to the entry's subject — the key package must present `device`.
     const credential = devicePackageIdentity(params.keyPackage)
     if (credential == null) {
       throw new Error(
@@ -195,14 +175,6 @@ export type RevokeDeviceParams = GroupSigner & {
   capability: string
 }
 
-/**
- * Revoke a device: ONE commit, TWO effects, matching the two surfaces the kokuin security doc
- * sanctions. (1) a `kumiai.device` `revoke` entry — folds the subject to `revoked`, so the derived
- * deny set gains it (closing Slice 1's external-rejoin path, which the deny set governs). (2) if the
- * subject currently holds a leaf, an MLS Remove of it in the SAME commit (the deny set alone leaves a
- * stale leaf; the Remove alone lets it rejoin on its still-valid bound-leaf capability). Both are
- * required. Authorized by the profile's management capability; no admin role.
- */
 export async function revokeDevice({
   group,
   identity,
@@ -245,12 +217,6 @@ export type AnnounceControllerBeaconParams = GroupSigner & {
   headDigest: string
 }
 
-/**
- * Announce the controller's FULL log head into the group as folded, cross-peer-consistent state.
- * Advisory only — it gates nothing. Authored by any bound device of `controller` (self-scoped, no
- * management capability). Publish only-on-change and only when the log meaningfully advances: each
- * call is a permanent ledger entry (replayed at every welcome, no compaction).
- */
 export async function announceControllerBeacon({
   group,
   identity,

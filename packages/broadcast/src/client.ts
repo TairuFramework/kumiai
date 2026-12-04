@@ -5,46 +5,26 @@ import { createRuntime, type Runtime } from '@sozai/runtime'
 import { buildEventMessage } from './event-frame.js'
 import type { BroadcastMessage } from './transport.js'
 
-/**
- * A request body, carried under `typ:'ctrl'`. `kind` is a sub-discriminator scoped to the control
- * lane — it distinguishes a request from a reply there, and shares no namespace with app-event
- * `data`, which may use its own `kind` field for anything.
- */
 export type RequestData = { kind: 'req'; rid: string; prm: unknown; gather?: boolean }
-/**
- * A reply body, carried under `typ:'ctrl'`: WHAT the answer is, never WHO gave it. The sender
- * travels at the transport level as `BroadcastMessage.senderDID`, settable only by an
- * authenticating `unwrap` — there is no second place for a responder to name itself. Never add a
- * `from` field here: anything a responder writes into its own reply is a self-asserted claim, not
- * an identity. `kind` is a sub-discriminator scoped to the control lane; see {@link RequestData}.
- */
 export type ReplyData = { kind: 'res'; rid: string; ok?: unknown; err?: string }
 
 export type RequestOptions = { errorThreshold?: number; timeoutMs?: number }
 export type GatherOptions<T = unknown> = {
   quorum?: number
   timeoutMs?: number
-  /** Receives the stored reply object, which observers must treat as read-only. Throws are ignored. */
   onReply?(reply: GatheredReply<T>): void
-  /** Aborting resolves with the replies collected so far. */
   signal?: AbortSignal
 }
-/**
- * One gathered reply, attributed to the AUTHENTICATED sender the transport established — never a
- * self-asserted `from` in the reply body.
- */
 export type GatheredReply<T = unknown> = { senderDID: string; value: T }
 
 export type BroadcastClientParams = {
   transport: TransportType<BroadcastMessage, BroadcastMessage>
-  /** Runtime providing platform primitives. Defaults to `createRuntime()`. */
   runtime?: Runtime
 }
 
 const DEFAULT_TIMEOUT_MS = 5000
 
 type PendingEntry = {
-  /** `senderDID` is separate from `reply` because it is not the responder's to state. */
   collect: (reply: ReplyData, senderDID: string) => void
   onDispose: () => void
 }
@@ -72,7 +52,6 @@ export class BroadcastClient extends Disposer {
   constructor(params: BroadcastClientParams) {
     super({
       dispose: async (reason?: unknown) => {
-        // Snapshot and clear before settling so in-flight collect() calls are no-ops.
         const entries = [...this.#pending.values()]
         this.#pending.clear()
         for (const entry of entries) {
@@ -83,7 +62,6 @@ export class BroadcastClient extends Disposer {
     })
     this.#transport = params.transport
     this.#getRandomID = (params.runtime ?? createRuntime()).getRandomID
-    // Discard the promise intentionally; read errors are best-effort here.
     void this.#read().catch(() => {})
   }
 
@@ -97,10 +75,6 @@ export class BroadcastClient extends Disposer {
       if (data?.kind !== 'res' || typeof data.rid !== 'string') {
         continue
       }
-      // A reply this transport can't attribute is DROPPED, not delivered unattributed — an
-      // authenticating transport clears `senderDID` when the open recovers no identity, so only a
-      // sender the transport itself established gets through. Applies to every reply, not just
-      // gathered ones, since `request` resolves on the first accepted answer.
       const senderDID = (msg as { senderDID?: unknown }).senderDID
       if (typeof senderDID !== 'string' || senderDID === '') {
         continue
@@ -141,7 +115,6 @@ export class BroadcastClient extends Disposer {
           cleanup()
           resolve(reply.ok)
         },
-        // Reject immediately on dispose rather than wait for the timeout.
         onDispose: () => {
           clearTimeout(timer)
           reject(new Error('BroadcastClient disposed'))
@@ -183,10 +156,6 @@ export class BroadcastClient extends Disposer {
       const onAbort = () => settle({ ok: true })
       const timer = setTimeout(onAbort, timeoutMs)
       this.#pending.set(rid, {
-        // Keyed on the AUTHENTICATED sender — that's what makes this a quorum rather than a frame
-        // count. Keyed on an asserted name instead, one member could suppress another's real
-        // answer by racing a forgery under its DID, or reach a quorum of N alone by answering N
-        // times under N names.
         collect: (reply, senderDID) => {
           if (settled || reply.err != null || seen.has(senderDID)) {
             return
@@ -196,14 +165,11 @@ export class BroadcastClient extends Disposer {
           replies.push(gathered)
           try {
             options.onReply?.(gathered)
-          } catch {
-            // Observers cannot change gather settlement.
-          }
+          } catch {}
           if (replies.length >= quorum) {
             settle({ ok: true })
           }
         },
-        // Resolve with partial replies on dispose rather than wait for the timeout.
         onDispose: onAbort,
       })
       signal?.addEventListener('abort', onAbort, { once: true })

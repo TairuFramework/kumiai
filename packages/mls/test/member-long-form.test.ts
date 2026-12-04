@@ -9,7 +9,6 @@ import {
   processWelcome,
 } from '../src/group.js'
 
-/** A did:peer:4 identity carrying the signing and agreement keys a real member holds. */
 async function peer4Identity() {
   return await createIdentity({
     keys: [
@@ -28,9 +27,6 @@ describe('GroupMember.longForm', () => {
     const member = group.listMembers()[0]
     expect(member?.id).toBe(identity.id)
     expect(member?.longForm).toBe(identity.longForm)
-    // Asserted separately from the equality above, and deliberately: the short form is NOT
-    // resolvable — kokuin's resolveX25519Key refuses one outright — so a member reported with
-    // `longForm === id` would be silently useless to the consumer this field exists for.
     expect(member?.longForm).not.toBe(member?.id)
   })
 
@@ -74,9 +70,7 @@ describe('GroupMember.longForm', () => {
       keyPackageBundle: bobKeyBundle,
     })
 
-    // Bob's handle reads alice's long form off alice's signed leaf — the leaf bob did not write.
     expect(bobGroup.findMemberLongForm(alice.id)).toBe(alice.longForm)
-    // The inviter side too: alice's post-commit handle reads bob's long form off bob's leaf.
     expect(updatedAliceGroup.findMemberLongForm(bob.id)).toBe(bob.longForm)
 
     const longForms = bobGroup.listMembers().map((member) => member.longForm)
@@ -97,9 +91,6 @@ describe('GroupHandle.findMemberLongForm', () => {
     const identity = await peer4Identity()
     const { group } = await createGroup({ now: Date.now, identity, groupID: 'lookup-long' })
 
-    // normalizeDID truncates a peer:4 long form to its short form, so a caller holding either
-    // form finds the member. A consumer that has just read `longForm` off one member and wants
-    // another's should not have to normalize first.
     expect(group.findMemberLongForm(identity.longForm)).toBe(identity.longForm)
   })
 
@@ -115,8 +106,6 @@ describe('GroupHandle.findMemberLongForm', () => {
     const stranger = await peer4Identity()
     const { group } = await createGroup({ now: Date.now, identity, groupID: 'lookup-stranger' })
 
-    // undefined means "no such member", and only that. It never means "this member has no
-    // long form" — every member has one.
     expect(group.findMemberLongForm(stranger.id)).toBeUndefined()
   })
 })

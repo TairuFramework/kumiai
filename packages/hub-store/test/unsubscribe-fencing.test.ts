@@ -119,8 +119,6 @@ describe.each(backendsToTest)('unsubscribe transactions ($name)', (backend) => {
 
   test('subscribe waits for matching unsubscribe cleanup (SQLite queue, separate PostgreSQL connections)', async () => {
     const { db, reader, other: separate, tables } = await openStores()
-    // Node SQLite is synchronous: a busy wait on a second connection blocks this test's release.
-    // Its single-connection transaction queue exercises interleaving without blocking the event loop.
     const other = backend.name === 'node-sqlite' ? reader : separate
     const generation = await reader.subscribe(subscription)
     await reader.publish({
@@ -163,7 +161,6 @@ describe.each(backendsToTest)('unsubscribe transactions ($name)', (backend) => {
       })
       return newer
     })
-    // Give the competing connection time to attempt its write while DELETE is held.
     await new Promise((resolve) => setTimeout(resolve, 50))
     const eventsWhileHeld = [...events]
     released.resolve()

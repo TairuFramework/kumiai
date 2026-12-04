@@ -10,13 +10,6 @@ import { createMemoryStore } from '../src/memoryStore.js'
 const MAX_RETENTION = 30 * 24 * 60 * 60
 const MAX_DEPTH = 6
 
-/**
- * A `HubStore` has no push side, so `receive` is a poll over `fetch` with the cursor the store
- * itself hands back. It acks nothing: an ack would delete the mailbox frames the clauses are
- * observing, and none of the properties under test live here — the sender exclusion, the sequenceID
- * format, the retention refusal and the depth bound are all in the store's own `publish` and
- * `subscribe`. This adapter can only lose messages, never invent one.
- */
 function pollingReceive(store: HubStore, recipientDID: string): ConformanceReceiveSubscription {
   let stopped = false
   let after: string | undefined
@@ -37,10 +30,6 @@ function pollingReceive(store: HubStore, recipientDID: string): ConformanceRecei
   }
 }
 
-/**
- * The real store, run through the same seam as every double — the baseline that says the clauses
- * describe a hub rather than describing the doubles.
- */
 function createStoreAsLogHub(options: {
   maxRetention: number
   maxDepth: number

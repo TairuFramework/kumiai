@@ -20,7 +20,6 @@ function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unkno
     localDID,
     protocols: { chat },
     handlers: { chat: handlers } as never,
-    // Storm-collapse ENABLED for anycast request — must NOT break gather.
     suppress: { jitterMs: 5, suppressTtlMs: 1000 },
   })
 }

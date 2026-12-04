@@ -7,12 +7,6 @@ import type { DeviceHubReceiveOptions } from './hub-like-types.js'
 
 type DoneResult = IteratorResult<StoredMessage>
 
-/**
- * One receive subscriber: its own queue and a single parked waiter, surviving reconnects.
- *
- * Filters by sender and topic here, not in an iterator wrapper: a wrapper calling `next()` takes
- * the one waiter slot from the consumer and starves a directed session even when it drops nothing.
- */
 class ReceiveSink {
   #queue: Array<StoredMessage> = []
   #waiter: ((result: DoneResult) => void) | null = null
@@ -21,7 +15,6 @@ class ReceiveSink {
   #topicID: string | undefined
 
   constructor(options?: DeviceHubReceiveOptions) {
-    // A peer:4 sender attested by its long form must match its short-form route DID.
     this.#senderDID = options?.senderDID == null ? undefined : normalizeDID(options.senderDID)
     this.#topicID = options?.topicID
   }
@@ -58,7 +51,6 @@ class ReceiveSink {
     return waiter.promise
   }
 
-  // Ends this sink only; the shared drain keeps running for the others.
   stop(): void {
     if (this.#stopped) {
       return
@@ -73,11 +65,9 @@ class ReceiveSink {
   }
 }
 
-// The hub delivers each frame to a DID once, so one device drain feeds every subscriber's sink.
 export class ReceiveFanout {
   #sinks = new Set<ReceiveSink>()
 
-  /** Add a sink and hand back its subscription; `ack` is shared by every sink. */
   open(
     options: DeviceHubReceiveOptions,
     ack: (sequenceID: string) => void,
@@ -108,7 +98,6 @@ export class ReceiveFanout {
     }
   }
 
-  // A frame no sink acks is redelivered by the hub on reconnect.
   push(message: StoredMessage): void {
     for (const sink of this.#sinks) {
       sink.push(message)

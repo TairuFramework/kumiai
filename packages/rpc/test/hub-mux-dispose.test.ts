@@ -6,12 +6,6 @@ import { createHubMux } from '../src/hub-mux.js'
 
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms))
 
-/**
- * Delegates to `FakeHub` except for `receive`, whose iterator `return()` is controllable: it counts
- * calls and its promise settles on `gate` (a never-settling `gate` models the real wire hub, which
- * `dispose()` must not await). With `returnThrows`, `return()` throws SYNCHRONOUSLY — the one
- * close-failure `mux.dispose()` still rejects on, since it runs the `return()` call un-try/caught.
- */
 function controllableReceiveHub(
   gate: Promise<unknown> = Promise.resolve(),
   returnThrows?: unknown,
@@ -52,8 +46,6 @@ function controllableReceiveHub(
 
 describe('createHubMux dispose', () => {
   test('resolves without awaiting the receive-iterator close (never deadlocks on a parked return)', async () => {
-    // A never-settling `return()` (the real wire hub's teardown shape). The old awaited close
-    // deadlocked here.
     const neverSettles = new Promise<void>(() => {})
     const { hub, returnCalls } = controllableReceiveHub(neverSettles)
     const mux = createHubMux({ hub, localDID: 'bob' })
@@ -64,9 +56,9 @@ describe('createHubMux dispose', () => {
     })
 
     await tick()
-    expect(settled).toBe(true) // resolved despite the parked close
+    expect(settled).toBe(true)
     await disposal
-    expect(returnCalls()).toBe(1) // close still initiated once
+    expect(returnCalls()).toBe(1)
   })
 
   test('concurrent callers share one disposal', async () => {
@@ -75,18 +67,14 @@ describe('createHubMux dispose', () => {
 
     const first = mux.dispose()
     const second = mux.dispose()
-    // Memoized: the second caller gets the very same promise, not a re-run of the body.
     expect(second).toBe(first)
 
     await Promise.all([first, second])
-    // The body — including initiating the drain close — ran once, not once per caller.
     expect(returnCalls()).toBe(1)
   })
 
   test('concurrent callers observe the same rejection', async () => {
     const error = new Error('drain close failed')
-    // A synchronously-throwing `return()` — the only close-failure `mux.dispose()` still rejects on.
-    // The memoized promise hands that rejection to every caller.
     const { hub } = controllableReceiveHub(Promise.resolve(), error)
     const mux = createHubMux({ hub, localDID: 'bob' })
 

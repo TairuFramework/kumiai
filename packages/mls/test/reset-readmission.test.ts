@@ -383,7 +383,6 @@ test('chained post-reset holder evidence permits re-entry and authentication agr
   })
   expect(joined.registry.devices.get(target.id)?.status).toBe('active')
   expect(group.registry.devices.get(target.id)?.status).toBe('revoked')
-  // Bare deny-set consumers remain conservative without registry evidence.
   expect(
     await createDIDAuthenticationService({
       deviceDenySet: () => group.currentDenySet(),

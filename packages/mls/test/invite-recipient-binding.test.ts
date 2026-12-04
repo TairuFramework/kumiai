@@ -66,15 +66,12 @@ describe('commitInvite binds the key package to the invite recipient', () => {
       permission: 'member',
     })
 
-    // What a key-package store that dropped its owner predicate would serve.
     const malloryBundle = await createKeyPackageBundle({
       now: Date.now,
       identity: mallory,
       capabilities: controlCapabilities(),
     })
 
-    // `.catch` returning the raw error collapses to `unknown`, so `instanceof` is a real narrow
-    // rather than an assertion — and it fails the test on the resolve path too.
     const thrown: unknown = await commitInvite({
       now: Date.now,
       group,
@@ -112,9 +109,6 @@ describe('commitInvite binds the key package to the invite recipient', () => {
       commitInvite({ now: Date.now, group, keyPackage: malloryBundle.publicPackage, invite }),
     ).rejects.toThrow(InviteRecipientMismatchError)
 
-    // The rejection left the source handle untouched: the same invite still commits
-    // honestly afterward, admitting Bob and never Mallory — proving both that no partial
-    // state from the aborted attempt survived and that the mutex released on rejection.
     const bobBundle = await createKeyPackageBundle({
       now: Date.now,
       identity: bob,
@@ -204,7 +198,6 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     const bob = randomIdentity()
     const carol = randomIdentity()
 
-    // Bob joins first, so promoting him is a grant to an existing member.
     const { group } = await createGroup({
       now: Date.now,
       identity: alice,
@@ -243,8 +236,6 @@ describe('commitInvite refuses an invite it cannot bind', () => {
       recipientDID: carol.id,
       permission: 'member',
     })
-    // The promotion rides ahead of Carol's own grant, which stays last — the ordering
-    // createInvite documents and the rule the guard reads.
     const carolRoleToken = carolInvite.ledgerEntries[carolInvite.ledgerEntries.length - 1]
     if (carolRoleToken == null) {
       throw new Error('createInvite produced an invite with no ledger entries')
@@ -254,8 +245,6 @@ describe('commitInvite refuses an invite it cannot bind', () => {
       ledgerEntries: [...carolInvite.ledgerEntries.slice(0, -1), promoteBob, carolRoleToken],
     }
 
-    // Handed the promoted member's key package instead of Carol's, the guard refuses: being
-    // *a* role subject in the invite is not enough, it must be the one the invite ends on.
     const bobSecondBundle = await createKeyPackageBundle({
       now: Date.now,
       identity: bob,
@@ -274,7 +263,6 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     expect(thrown.expectedDID).toBe(carol.id)
     expect(thrown.actualDID).toBe(bob.id)
 
-    // And handed Carol's, it commits — the promotion riding along is not itself a problem.
     const carolBundle = await createKeyPackageBundle({
       now: Date.now,
       identity: carol,
@@ -305,9 +293,6 @@ describe('commitInvite refuses an invite it cannot bind', () => {
       capabilities: controlCapabilities(),
     })
 
-    // Enacts nothing new — the shape that used to commit (adding bob with no role grant
-    // at all) and now hits the same "no recipient to bind to" refusal as an invite whose
-    // only new entry is off-type.
     const invite: Invite = {
       groupID: 'g-empty-enacted',
       inviterID: alice.id,
@@ -378,8 +363,6 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     })
 
     expect(newGroup.roster.roles.get(normalizeDID(dave.id))).toBe('member')
-    // Carol holds a roster role — the ledger entry enacted and folded — but never joined:
-    // no key package of hers rode this or any commit.
     expect(newGroup.roster.roles.get(normalizeDID(carol.id))).toBe('member')
   })
 
@@ -400,8 +383,6 @@ describe('commitInvite refuses an invite it cannot bind', () => {
       permission: 'member',
     })
 
-    // Signature is now invalid, which is the point: the guard must refuse before anything
-    // reaches a signature check, because a non-basic credential names no DID to bind.
     const x509Package: KeyPackage = {
       ...engineKeyPackage(bobBundle.publicPackage),
       leafNode: {
@@ -438,8 +419,6 @@ describe('commitInvite normalizes both DIDs before comparing', () => {
       capabilities: controlCapabilities(),
     })
 
-    // The credential carries bob's short form; the invite names his long form. Both must
-    // normalize to the same DID or this honest path breaks.
     expect(bob.longForm).not.toBe(bob.id)
     const { invite } = await createInvite({
       group,

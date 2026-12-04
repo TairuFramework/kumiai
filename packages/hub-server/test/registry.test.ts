@@ -26,8 +26,6 @@ describe('HubClientRegistry', () => {
     expect(registry.isWriterBound(DID)).toBe(true)
     expect(registry.isOnline(DID)).toBe(true)
 
-    // The second bind takes the lane. Ending the first is the caller's to do — the registry
-    // hands the callback back rather than closing a stream itself.
     const second = registry.bindReceiveWriter({ did: DID, writer: noopWriter, endReceive: noopEnd })
     expect(second.evicted).toBe(endFirst)
     expect(endFirst).not.toHaveBeenCalled()
@@ -41,9 +39,6 @@ describe('HubClientRegistry', () => {
     const live = vi.fn()
     registry.bindReceiveWriter({ did: DID, writer: live, endReceive: noopEnd })
 
-    // The evicted channel runs its own cleanup afterwards, not knowing why it ended. It must not
-    // take the live binding down with it — that would leave the DID online with nothing behind
-    // it, which is the silent-deafness this whole rule exists to prevent.
     registry.releaseReceiveWriter({ did: DID, token: first.token })
     expect(registry.isWriterBound(DID)).toBe(true)
 

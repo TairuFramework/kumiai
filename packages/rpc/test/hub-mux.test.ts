@@ -22,10 +22,6 @@ describe('createHubMux', () => {
     await flush()
     expect(got).toEqual(['m1'])
 
-    // Dropping the listener stops this process READING the topic. It does not stop the member
-    // being a subscriber of it: unsubscribing tells the hub to drop this member's pending
-    // deliveries and free any frame it was the last reader of, and a caller that has merely
-    // stopped listening has not read them.
     unsub()
     expect(hub.subscriberCount('topic:x')).toBe(1)
     await mux.dispose()
@@ -36,7 +32,6 @@ describe('createHubMux', () => {
     const mux = createHubMux({ hub, localDID: 'bob' })
     const a = mux.bus.subscribe({ topicID: 'topic:y', onMessage: () => {} })
     const b = mux.onInbound('topic:y', () => {})
-    // One real subscribe across both registrations: the refcount is about local listeners.
     expect(hub.subscriberCount('topic:y')).toBe(1)
     a()
     b()
@@ -47,8 +42,6 @@ describe('createHubMux', () => {
   test('retainTopic subscribes with no listener and passes its options to the hub', async () => {
     const hub = new FakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
-    // The listener-less subscribe is a subscribe, and it is the one that asks the hub to hold
-    // the topic's log for a member that is not here to be pushed to. So it carries the window.
     mux.retainTopic('topic:r', { retention: 4321 })
     expect(hub.subscriberCount('topic:r')).toBe(1)
     expect(hub.requestedRetention('topic:r')).toBe(4321)
@@ -103,15 +96,10 @@ describe('createHubMux', () => {
 
     await mux.dispose()
 
-    // Disposed, so nothing is read here any more...
     await hub.publish({ senderDID: 'alice', topicID: 'topic:q', payload: fromUTF('m1') })
     await flush()
     expect(got).toEqual([])
 
-    // ...and the member is still a subscriber, so the hub is still holding that frame for it.
-    // A subscription is a durable relationship, not a session: disposing is this process
-    // saying it has stopped reading, and on a mobile client it is what backgrounding calls.
-    // Unsubscribing here would delete the user's unread messages every time they switched app.
     expect(hub.subscriberCount('topic:q')).toBe(1)
   })
 
@@ -120,8 +108,6 @@ describe('createHubMux', () => {
     const mux = createHubMux({ hub, localDID: 'bob' })
     const got: Array<string> = []
     let started = false
-    // Mirrors the directed inbox acceptor: onInbound synchronously creates a
-    // receive sink on first inbound, which must still receive that first frame.
     mux.onInbound('topic:lazy', () => {
       if (started) return
       started = true

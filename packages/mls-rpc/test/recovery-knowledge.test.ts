@@ -584,7 +584,6 @@ test('recovery cannot roll back a published settlement to revive a lapsed signer
   ).toBe(false)
 })
 
-// Recovery round trips exceed 5s on shared CI runners.
 test.each(['at', 'ahead'] as const)(
   'a responder %s the known chain is accepted',
   async (position) => {

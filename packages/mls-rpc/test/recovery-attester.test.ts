@@ -21,8 +21,6 @@ function frameField(value: string): Uint8Array {
   return out
 }
 
-/** Seal a GroupInfo reply as any observer of `request` can: HPKE base mode over the public
- *  request fields, with `attester`'s attestation over exactly `groupInfo`. */
 async function sealAttestedReply(opts: {
   attester: RealMember
   requesterDID: string
@@ -80,7 +78,6 @@ test('applyRecovery refuses a reply whose attester did not sign the GroupInfo', 
   const committerInfo = (await exportGroupInfo({ group: group.committer.handle })).groupInfo
   const attesterInfo = (await exportGroupInfo({ group: attester.handle })).groupInfo
 
-  // The attester is in the requester's tree, but the GroupInfo is the committer's.
   const refusedID = 'attester-not-signer'
   const refused = await sealAttestedReply({
     attester,
@@ -90,7 +87,6 @@ test('applyRecovery refuses a reply whose attester did not sign the GroupInfo', 
   })
   expect(await requester.applyRecovery({ sealed: refused, requestID: refusedID })).toBeNull()
 
-  // The same attester vouching for its own GroupInfo recovers.
   const acceptedID = 'attester-is-signer'
   const accepted = await sealAttestedReply({
     attester,

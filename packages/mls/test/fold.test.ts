@@ -4,10 +4,6 @@ import type { GroupAnchor } from '../src/anchor.js'
 import * as foldModule from '../src/fold.js'
 import { type FoldDrop, type FoldInput, foldLedger, type LedgerReducer } from '../src/fold.js'
 
-// A tiny self-contained reducer used across the suite: it projects an admin set.
-// The genesis anchor's creator is the first admin; an authorized admin may grant
-// or revoke another DID. This is the smallest reducer that exercises authority
-// against state-so-far, so it stands in for the roster reducer that lands later.
 type AdminOp = { op: 'grant' | 'revoke' }
 type AdminState = { admins: ReadonlySet<string> }
 
@@ -16,8 +12,6 @@ const adminReducer: LedgerReducer<AdminOp, AdminState> = {
   seed(anchor) {
     return { admins: new Set([anchor.creatorDID]) }
   },
-  // Authority is evaluated against the state accumulated so far, never the final
-  // state — that is what makes a later revoke leave earlier claims standing.
   verifyAuthority({ verified, stateSoFar: state }) {
     return state.admins.has(verified.issuer)
   },
@@ -73,18 +67,13 @@ describe('foldLedger', () => {
   })
 
   test('folds in caller order, imposing no order of its own', () => {
-    // Grant-then-revoke of the same subject is order-sensitive by construction.
     const forward: Array<FoldInput<AdminOp>> = [grant(ALICE, BOB, '1'), revoke(ALICE, BOB, '2')]
     const reversed: Array<FoldInput<AdminOp>> = [revoke(ALICE, BOB, '2'), grant(ALICE, BOB, '1')]
 
     const forwardState = foldLedger({ entries: forward, anchor, reducer: adminReducer })
     const reversedState = foldLedger({ entries: reversed, anchor, reducer: adminReducer })
 
-    // Forward: Bob is granted then revoked, so only Alice remains.
     expect([...forwardState.admins]).toEqual([ALICE])
-    // Reversed: the revoke of a non-admin is a no-op, then Bob is granted, so
-    // Bob remains. A fold that sorted internally would collapse these to one
-    // result; honouring caller order keeps them distinct.
     expect([...reversedState.admins].sort()).toEqual([ALICE, BOB].sort())
     expect(forwardState.admins).not.toEqual(reversedState.admins)
   })
@@ -104,11 +93,6 @@ describe('foldLedger', () => {
   })
 
   test('authority is checked against state-so-far, so rotation is sound', () => {
-    // Alice (creator) grants Bob; Bob then grants Carol; Alice later revokes Bob.
-    // Bob's grant of Carol was authorized when made and must survive Bob's own
-    // later revocation. Evaluating authority against the FINAL state (where Bob
-    // is no longer an admin) would retroactively drop it — that is the bug this
-    // asserts against.
     const entries: Array<FoldInput<AdminOp>> = [
       grant(ALICE, BOB, '1'),
       grant(BOB, CAROL, '2'),
@@ -146,9 +130,6 @@ describe('foldLedger', () => {
   })
 
   test('an unauthorized issuer is dropped; the fold runs on and a now-authorized issuer applies', () => {
-    // Bob grants Carol before he is an admin (dropped); Alice then grants Bob;
-    // Bob's later grant of Dave now applies. One rejected entry never aborts the
-    // fold.
     const entries: Array<FoldInput<AdminOp>> = [
       grant(BOB, CAROL, '1'),
       grant(ALICE, BOB, '2'),
@@ -187,10 +168,6 @@ describe('foldLedger', () => {
   })
 
   test('the module surface is replay-only: foldLedger is the only fold entry point', () => {
-    // Types erase at runtime, so the runtime value surface of the module is
-    // exactly the set of exported functions — a precise, non-awkward assertion.
-    // A per-type incremental applier cannot safely drive a reducer whose
-    // authority reads another entry type, so no such export exists by design.
     const valueExports = Object.keys(foldModule).sort()
     expect(valueExports).toEqual(['foldLedger'])
     expect(typeof foldModule.foldLedger).toBe('function')

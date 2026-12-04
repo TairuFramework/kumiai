@@ -1,18 +1,3 @@
-/**
- * Conformance suite for the behaviour a hub exposes at the **`LogHub` / `MailboxHub` seam** — the
- * shape the peer and tunnel layers hold, and the shape every in-repo double implements.
- *
- * `testHubStoreConformance` (`./index.js`) checks a `HubStore`; the rpc and tunnel doubles are
- * `LogHub`s, checked by nothing until this file — which is how three doubles came to have an
- * infallible `subscribe` while the real hub refuses, hiding a peer-stalling failure.
- *
- * Deliberately NOT the `HubStore` suite over an adapter: an adapter would have to implement the
- * storage semantics the suite checks, at which point it tests the adapter. Only clauses a `LogHub`
- * can answer on its own live here. The hub shapes are re-declared structurally rather than imported
- * from `@kumiai/hub-tunnel` (which runs this suite, so importing it would cycle the package graph).
- *
- * @module hub-conformance/log-hub
- */
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { HeadMismatchError, NotSubscribedError, RetentionExceededError } from '@kumiai/hub-protocol'
 import { describe, expect, test } from 'vitest'
@@ -47,7 +32,6 @@ export type ConformanceMailboxHubReceiveParams = {
   topicID?: string
 }
 
-/** The subset of `MailboxHub` (`@kumiai/hub-tunnel`) this suite exercises. */
 export type ConformanceMailboxHub = {
   subscribe: (params: ConformanceMailboxHubSubscribeParams) => Promise<void> | void
   unsubscribe?: (params: ConformanceMailboxHubUnsubscribeParams) => Promise<void> | void
@@ -69,36 +53,20 @@ export type ConformanceFetchTopicResult = {
   gap: boolean
 }
 
-/** The subset of `LogHub` (`@kumiai/hub-tunnel`) this suite exercises. */
 export type ConformanceLogHub = ConformanceMailboxHub & {
   fetchTopic: (params: ConformanceFetchTopicParams) => Promise<ConformanceFetchTopicResult>
 }
 
 export type MailboxHubConformanceParams<Hub extends ConformanceMailboxHub> = {
-  /** Returns a fresh, empty hub. Called once per test case. */
   createHub: (options: { maxRetention: number; maxDepth: number }) => Hub | Promise<Hub>
-  /**
-   * The retention ceiling, in seconds, `createHub` is asked to configure. A subscribe above it
-   * MUST be refused; one exactly at it MUST be accepted.
-   */
   maxRetention: number
-  /**
-   * The per-topic log depth `createHub` is asked to configure. Only the LogHub suite uses it: it
-   * publishes `maxDepth + 1` log frames and asserts the oldest is gone. Keep it small.
-   */
   maxDepth: number
-  /** Prefix for the describe block, so a failure names the double it came from. */
   label: string
 }
 
 const ALICE = 'did:key:alice'
 const BOB = 'did:key:bob'
 const CAROL = 'did:key:carol'
-// Readable rather than a minted 43-char base64url topicID: this suite drives the hub store
-// directly and never crosses the enkaku client/server boundary, where `serve` auto-validates
-// params against the protocol (which pins `topicID` to `^[A-Za-z0-9_-]{43}$`). So the pattern
-// never runs against these fixtures. A suite publishing through a real client/server would have
-// to mint valid base64url topicIDs — see hub-server's `fixtureTopic` helper.
 const TOPIC = 'topic:log-hub-conformance'
 
 function payload(byte: number): Uint8Array {
@@ -109,12 +77,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/**
- * `subscribe` is declared `Promise<void> | void`, and a double that refuses SYNCHRONOUSLY is as
- * conforming as one that rejects — a caller catching only a rejection is as broken as one catching
- * nothing. Wrapping in `Promise.resolve().then` makes both arrive as a rejection so a single
- * assertion covers each.
- */
 function subscribing(
   hub: ConformanceMailboxHub,
   subscriberDID: string,
@@ -124,11 +86,6 @@ function subscribing(
   return Promise.resolve().then(() => hub.subscribe({ subscriberDID, topicID, ...options }))
 }
 
-/**
- * Read up to `limit` messages off a receive subscription, giving up after `timeoutMs` of silence.
- * A push hub delivers during `publish`, so the timeout is only ever paid by a clause asserting
- * that NOTHING arrives.
- */
 async function drain(
   subscription: ConformanceReceiveSubscription,
   limit: number,
@@ -136,10 +93,6 @@ async function drain(
 ): Promise<Array<StoredMessage>> {
   const iterator = subscription[Symbol.asyncIterator]()
   const collected: Array<StoredMessage> = []
-  // Closed only when giving up early (timeout, or the source ending), so a poll-loop hub stops
-  // polling. A full read is left OPEN on purpose: a hub whose ack is scoped to the still-open claim
-  // on THIS subscription (a `mux.mailbox`-shaped hub, not just a DID-keyed fake) needs the caller
-  // free to ack what `drain` collected; closing first would abandon it before the ack runs.
   let gaveUpEarly = false
   while (collected.length < limit) {
     const next = await Promise.race([
@@ -156,10 +109,6 @@ async function drain(
   return collected
 }
 
-/**
- * The clauses a `MailboxHub` can answer for. Every `LogHub` runs these too
- * (see {@link testLogHubConformance}).
- */
 export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
   params: MailboxHubConformanceParams<Hub>,
 ): void {
@@ -175,13 +124,7 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
 
       await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1) })
 
-      // The real store builds recipients as "current subscribers MINUS the sender". A hub that
-      // echoes lets a component whose correctness turns on receiving its own publish — a gather
-      // counting its own reply toward a quorum, a client confirming a publish by observing it
-      // arrive — pass here and deliver nothing in production.
       expect(await drain(toAlice, 1)).toEqual([])
-      // ...and the control: the echo is absent because the sender is excluded, not because the
-      // hub delivered nothing at all.
       expect((await drain(toBob, 1)).map((message) => message.senderDID)).toEqual([ALICE])
     })
 
@@ -199,10 +142,6 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
         minted.push(sequenceID)
       }
 
-      // Every comparison a caller makes on a sequenceID is a STRING comparison: `after` as an
-      // exclusive cursor, a cursor against `head` and `oldest`. A bare decimal counter types fine
-      // and silently inverts at the 9→10 boundary ("10" < "9"), so the tenth frame is invisible to
-      // a cursor parked on the ninth. Sorting must be a no-op.
       expect([...minted].sort()).toEqual(minted)
       for (let index = 1; index < minted.length; index++) {
         const prev = minted[index - 1]
@@ -214,9 +153,6 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
     test('a subscribe above the hub maximum is refused, never clamped', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
 
-      // Refused, never clamped: the contract says so in as many words
-      // (`hub-tunnel/src/transport.ts`, `HubSubscribeOptions.retention`). A silent downgrade
-      // strands a peer that believed it had asked for more.
       await expect(subscribing(hub, BOB, TOPIC, { retention: maxRetention + 1 })).rejects.toThrow(
         RetentionExceededError,
       )
@@ -225,15 +161,8 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
     test('a subscribe exactly at the hub maximum is accepted', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
 
-      // The boundary is inclusive, and it matters: the app lane's default retention sits exactly
-      // ON the store's default ceiling. A hub refusing at the boundary rejects every default peer.
       await expect(subscribing(hub, BOB, TOPIC, { retention: maxRetention })).resolves.not.toThrow()
 
-      // ACCEPTED, not merely un-refused. Not throwing is what a store that silently registered
-      // nothing also does, and a peer that is not a subscriber of its own topic receives nothing
-      // and is told nothing — the same silent downgrade the clause above forbids for clamping.
-      // Proved through the subscription's own consequence rather than through a registry read:
-      // a frame published to the topic has to reach the subscriber it was accepted for.
       const toBob = hub.receive({ subscriberDID: BOB })
       await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1) })
       expect((await drain(toBob, 1)).map((message) => message.topicID)).toEqual([TOPIC])
@@ -241,7 +170,6 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
   })
 }
 
-/** The MailboxHub clauses plus the ones that need a readable log. */
 export function testLogHubConformance<Hub extends ConformanceLogHub>(
   params: MailboxHubConformanceParams<Hub>,
 ): void {
@@ -314,9 +242,6 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
         retain: 'log',
       })
 
-      // The hub gates a topic pull on the caller's own subscription. This is what turns a
-      // swallowed subscribe failure into a permanent stall rather than a degraded read, so a
-      // double that serves anyone cannot show the stall at all.
       await expect(hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).rejects.toThrow(
         NotSubscribedError,
       )
@@ -328,9 +253,6 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
         RetentionExceededError,
       )
 
-      // "Refused, never clamped" is a claim about state, not just about the throw: a hub that
-      // threw AND subscribed at its ceiling would pass the throw clause while leaving the caller
-      // believing it holds a retention it does not.
       await expect(hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).rejects.toThrow(
         NotSubscribedError,
       )
@@ -347,8 +269,6 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
       })
       await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(2) })
 
-      // A mailbox frame in the log would be a position the head can never equal: a reader whose
-      // cursor lands on it loses every compare-and-set anchored there, forever.
       const result = await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.messages.map((message) => message.sequenceID)).toEqual([logged])
       expect(result.head).toBe(logged)
@@ -375,8 +295,6 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
         }),
       ).rejects.toThrow(HeadMismatchError)
 
-      // A loser leaves the log, the head and the sequence exactly as it found them. A hub that
-      // accepted both is a forked log, which no peer-side rule below it can repair.
       const result = await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.messages.map((message) => message.sequenceID)).toEqual([first])
       expect(result.head).toBe(first)
@@ -394,9 +312,6 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
         publishID: 'publish-1',
       })
 
-      // The dedup check comes BEFORE the compare-and-set, and the order is the contract: a replay
-      // carries the expectedHead the caller journalled, which its own accepted publish made stale.
-      // Comparing first would tell a peer its commit was lost when it had landed.
       const replay = await hub.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -423,9 +338,6 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
         publishID: 'publish-original',
       })
 
-      // A capture-and-replay, not a publishID replay: the same bytes re-sent by somebody who
-      // merely OBSERVED them, under a publishID the original publisher never used. No
-      // expectedHead — the replayer is not doing a compare-and-set, it is appending.
       const { sequenceID: replayed } = await hub.publish({
         senderDID: CAROL,
         topicID: TOPIC,
@@ -434,10 +346,6 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
         publishID: 'publish-replay',
       })
 
-      // A floor, not "strictly greater": content-deduplication handing back the original is
-      // equally safe. `@kumiai/rpc`'s commit lane resolves two commits at one epoch by sequenceID
-      // order — lower stands, higher is stepped over — so a replay landing BELOW an applied frame
-      // would heal every peer that applied the original, once per replay.
       expect(replayed >= original).toBe(true)
     })
 
@@ -464,20 +372,11 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
       const pushed = await drain(toBob, 3)
       expect(pushed).toHaveLength(3)
 
-      // A push otherwise says only where the frame sits in THIS recipient's delivery queue, which
-      // is a different sequence from the topic's log — it carries the mailbox frame below, skips
-      // the recipient's own frames, and empties as it is acked. A recipient holding a durable log
-      // cursor cannot derive the log position from it and must not guess: the store assigned both,
-      // so the store is what says. Without this a peer either re-reads its whole log on every
-      // restart or crosses the two sequences and loses messages for good.
       const log = await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(log.messages.map((message) => message.sequenceID)).toEqual([first, second])
       expect(pushed[0]?.logPosition).toBe(first)
       expect(pushed[2]?.logPosition).toBe(second)
 
-      // ABSENT on the mailbox frame, not empty and not zero. It has no place in any log, and a
-      // falsy placeholder is a position a cursor would happily move to — past every log frame
-      // below it.
       expect(pushed[1]?.logPosition).toBeUndefined()
     })
 
@@ -496,17 +395,10 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
         minted.push(sequenceID)
       }
 
-      // A hub that retains unconditionally never produces a cursor below `oldest` on its own, so
-      // every path that must cope with a trimmed log — commit-lane pull, journal replay, the app
-      // lane's below-retention notice — is only ever reached by a test that remembered to arrange
-      // one by hand. A peer returning after `maxDepth` commits is a real state; a double that
-      // cannot reach it hides whatever the peer does there.
       const result = await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.messages).toHaveLength(maxDepth)
       expect(result.oldest).toBe(minted[1])
-      // The head names the last accepted log publish and outlives the frames a trim removes.
       expect(result.head).toBe(minted[minted.length - 1])
-      // The evicted frame is gone from the log, not merely hidden behind a cursor.
       expect(result.messages.map((message) => message.sequenceID)).not.toContain(minted[0])
     })
   })
@@ -517,27 +409,13 @@ export type MailboxAckConformanceParamsRedeliverParams<Hub extends ConformanceMa
   subscriberDID: string
 }
 
-/** Params for {@link testMailboxAckConformance}: the base params plus the required redelivery hook. */
 export type MailboxAckConformanceParams<Hub extends ConformanceMailboxHub> =
   MailboxHubConformanceParams<Hub> & {
-    /**
-     * Trigger the hub's reconnect-backlog replay for `subscriberDID` — re-delivering retained,
-     * unacked frames as a real reconnect would. Required: without a hub that actually redelivers,
-     * "not redelivered" passes vacuously against one that never redelivers anything.
-     */
     redeliver: (params: MailboxAckConformanceParamsRedeliverParams<Hub>) => void | Promise<void>
   }
 
-/** Params for {@link testAckConformance}: the base params plus the required redelivery hook. */
 export type AckConformanceParams<Hub extends ConformanceLogHub> = MailboxAckConformanceParams<Hub>
 
-/**
- * The redelivery clause a hub that DECLARES an `ack` must answer for — needs only
- * `subscribe`/`publish`/`receive`, so a `MailboxHub`-shaped subject (no readable log) can opt in.
- * Opt-in and separate from {@link testMailboxHubConformance}: `ack?` is optional, so folding it in
- * would let a hub with no ack pass vacuously — the exact shape that let a severed relay survive a
- * suite built to catch drift.
- */
 export function testMailboxAckConformance<Hub extends ConformanceMailboxHub>(
   params: MailboxAckConformanceParams<Hub>,
 ): void {
@@ -549,18 +427,13 @@ export function testMailboxAckConformance<Hub extends ConformanceMailboxHub>(
       await subscribing(hub, BOB, TOPIC)
       const subscription = hub.receive({ subscriberDID: BOB, topicID: TOPIC })
       await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1) })
-      // Unacked control, published alongside the acked frame: without it, a redeliver that does
-      // nothing at all would also make this clause pass.
       await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(2) })
 
       const delivered = await drain(subscription, 2)
       expect(delivered).toHaveLength(2)
-      // Asserted, not guarded: opting into this suite is the claim that this hub has an ack.
       expect(subscription.ack).toBeDefined()
       await subscription.ack?.(delivered[0]?.sequenceID as string)
 
-      // The mailbox class is delivery-derived: the last ack frees it. A hub that redelivers an
-      // acked frame hands a peer the same message on every reconnect for the retention window.
       const replayed = hub.receive({ subscriberDID: BOB, topicID: TOPIC })
       await redeliver({ hub, subscriberDID: BOB })
       const backlog = await drain(replayed, 1)
@@ -569,10 +442,6 @@ export function testMailboxAckConformance<Hub extends ConformanceMailboxHub>(
   })
 }
 
-/**
- * The log-survives-ack clause a hub that DECLARES an `ack` must answer for — needs `fetchTopic`, so
- * it stays `LogHub`-shaped. Opt-in like {@link testMailboxAckConformance}, so it can't pass vacuously.
- */
 export function testLogAckConformance<Hub extends ConformanceLogHub>(
   params: MailboxHubConformanceParams<Hub>,
 ): void {
@@ -595,8 +464,6 @@ export function testLogAckConformance<Hub extends ConformanceLogHub>(
       expect(subscription.ack).toBeDefined()
       await subscription.ack?.(delivered[0]?.sequenceID as string)
 
-      // An ack frees a DELIVERY, not a log entry — else the member invited tomorrow can't apply the
-      // commits landing today.
       const result = await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.messages.map((message) => message.sequenceID)).toEqual([logged])
       expect(result.head).toBe(logged)
@@ -604,11 +471,6 @@ export function testLogAckConformance<Hub extends ConformanceLogHub>(
   })
 }
 
-/**
- * Composite for a `LogHub`-shaped double: both clauses. {@link testMailboxAckConformance} and
- * {@link testLogAckConformance} are the finer-grained entry points a `MailboxHub`-shaped subject
- * (no `fetchTopic`) uses instead.
- */
 export function testAckConformance<Hub extends ConformanceLogHub>(
   params: AckConformanceParams<Hub>,
 ): void {

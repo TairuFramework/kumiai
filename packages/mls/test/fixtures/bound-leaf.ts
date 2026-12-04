@@ -6,13 +6,9 @@ import { asControllerLog } from '../../src/controller-log.js'
 import type { ControllerBinding, MLSCredentialIdentity } from '../../src/credential.js'
 
 export type BoundLeaf = {
-  /** JSON-encoded MLSCredentialIdentity bytes, ready for a Credential.identity field. */
   identity: Uint8Array
-  /** The device's signing public key = the MLS leaf key to pass as signaturePublicKey. */
   deviceKey: Uint8Array
-  /** The device DID (did:key, or did:peer:4 short form when deviceMethod is 'peer:4'). */
   deviceID: string
-  /** The controller (profile) DID. */
   controllerID: string
 }
 
@@ -20,17 +16,13 @@ export type BuildBoundLeafOptions = {
   controllerSeed?: Uint8Array
   deviceSeed?: Uint8Array
   profile?: number
-  /** 'key' (default) builds a did:key device; 'peer:4' builds a did:peer:4 device with longForm. */
   deviceMethod?: 'key' | 'peer:4'
-  /** Override the assembled MLSCredentialIdentity before encoding — used to craft reject cases. */
   mutate?: (identity: MLSCredentialIdentity, binding: ControllerBinding) => MLSCredentialIdentity
-  /** Override the capability payload before signing — used to craft reject cases. */
   capabilityOverrides?: Record<string, unknown>
 }
 
 type DeviceIdentity = { id: string; longForm?: string; publicKey: Uint8Array }
 
-/** did:key (default) or did:peer:4 (longForm carries the doc) — mirrors the floating peer4 fixtures. */
 async function buildDevice(
   deviceSeed: Uint8Array,
   method: 'key' | 'peer:4',
@@ -46,10 +38,6 @@ async function buildDevice(
   return { id: identity.id, longForm: identity.longForm, publicKey: identity.publicKey }
 }
 
-/**
- * Craft a bound-leaf identity from controller + capability primitives (no minting API exists in
- * Slice 1). A valid leaf by default; `mutate`/`capabilityOverrides` corrupt exactly one thing.
- */
 export async function buildBoundLeaf(options: BuildBoundLeafOptions = {}): Promise<BoundLeaf> {
   const controllerSeed = options.controllerSeed ?? new Uint8Array(32).fill(31)
   const deviceSeed = options.deviceSeed ?? new Uint8Array(32).fill(41)

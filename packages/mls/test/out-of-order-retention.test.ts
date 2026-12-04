@@ -75,8 +75,6 @@ async function sealMany(sender: GroupHandle, count: number): Promise<Array<Uint8
   return sealed
 }
 
-// One sender ratchet is spent across several lanes; a newer frame on one lane can be
-// opened before an older backlog on another. Every frame of the backlog must still open.
 describe('out-of-order receive within an epoch', () => {
   test('a receiver opens an older backlog after a newer frame', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('out-of-order-backlog')
@@ -98,7 +96,6 @@ describe('out-of-order receive within an epoch', () => {
     const newest = await aliceGroup.encrypt({ plaintext: utf8.encode('newest') })
 
     await bobGroup.decrypt({ message: newest })
-    // The first frame is the oldest key the window keeps.
     expect(
       text.decode((await bobGroup.decrypt({ message: backlog[0] as Uint8Array })).payload),
     ).toBe('frame 0')
@@ -137,7 +134,6 @@ describe('out-of-order receive within an epoch', () => {
     await restored.decrypt({
       message: await aliceGroup.encrypt({ plaintext: utf8.encode('newest') }),
     })
-    // Persisted with the skipped keys, then restored again: they still open.
     const saved = decodeEngine(encodeEngine(engineCheckpoint(restored)))
     if (saved == null) throw new Error('Missing restored checkpoint')
     const again = await restoreFromState({
@@ -153,7 +149,6 @@ describe('out-of-order receive within an epoch', () => {
 
   test('a newer frame beyond the ts-mls default forward window still opens', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('out-of-order-forward')
-    // ts-mls refuses a jump beyond 200 generations by default.
     await sealMany(aliceGroup, 300)
     const newest = await aliceGroup.encrypt({ plaintext: utf8.encode('newest') })
     expect(text.decode((await bobGroup.decrypt({ message: newest })).payload)).toBe('newest')
@@ -168,7 +163,6 @@ describe('out-of-order receive within an epoch', () => {
       context,
       ledger: bobGroup.ledger,
     })
-    // The same retention before and after a commit, which rebuilds the context.
     expect(engineContext(handle).clientConfig?.keyRetentionConfig).toEqual({
       retainKeysForGenerations: KUMIAI_KEY_RETENTION_CONFIG.retainGenerations,
       retainKeysForEpochs: KUMIAI_KEY_RETENTION_CONFIG.retainEpochs,

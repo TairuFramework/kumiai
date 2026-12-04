@@ -52,8 +52,6 @@ describe('createMemoryKeyPackagePoolStore', () => {
     await store.put({ ownerDID: ALICE, record: record('a') })
 
     const records = await store.list(ALICE)
-    // Mutating what a caller was handed must not reach back into the store — this holds SECRET key
-    // material, and a shared reference makes one caller's edit everyone's.
     ;(records[0] as KeyPackageRecord).privatePackage = 'tampered'
 
     expect((await store.list(ALICE))[0]?.privatePackage).toBe('priv-a')

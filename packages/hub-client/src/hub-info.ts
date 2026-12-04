@@ -1,9 +1,5 @@
 import type { Fetch } from '@sozai/runtime'
 
-/**
- * What a hub advertises at `GET /info`: the DID its tokens must name, and where its protocols are
- * mounted. A device serves the same shape for its peer surface.
- */
 export type HubInfo = {
   did: string
   protocols: Record<string, string>
@@ -23,16 +19,11 @@ export type FetchHubInfoParams = {
   hubURL: string
   fetch: Fetch
   timeoutMs?: number
-  /** Caller's own signal, e.g. a connection being disposed mid-discovery. */
   signal?: AbortSignal
 }
 
 const DEFAULT_INFO_TIMEOUT_MS = 5000
 
-/**
- * Read a hub's `/info`, resolved against the origin so a relay mount path works too. Throws on an
- * unreachable hub, a non-2xx reply, or an unexpected body.
- */
 export async function fetchHubInfo(params: FetchHubInfoParams): Promise<HubInfo> {
   const infoURL = new URL('/info', params.hubURL).toString()
   const timeout = AbortSignal.timeout(params.timeoutMs ?? DEFAULT_INFO_TIMEOUT_MS)

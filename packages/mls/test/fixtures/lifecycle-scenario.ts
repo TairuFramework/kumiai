@@ -31,7 +31,6 @@ export function registryScenario({
   return { ...detached, controllers }
 }
 
-/** Construct a checkpoint with a recorded clock, without altering the source handle. */
 export async function groupAtFloor({
   group,
   identity,

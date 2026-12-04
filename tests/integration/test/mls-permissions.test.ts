@@ -41,8 +41,6 @@ type HubTransports = DirectTransports<
   AnyClientMessageOf<HubProtocol>
 >
 
-/** A real in-process hub: no per-topic authorize hook, so it is a pure byte pipe
- *  and every enforcement decision below happens in the receiving peer's processMessage. */
 function createTestHub() {
   const hubIdentity = randomIdentity()
   const firstTransports: HubTransports = new DirectTransports()
@@ -81,8 +79,6 @@ function createTestHub() {
   return { connect, dispose }
 }
 
-/** Subscribe and open a receive channel before the sender publishes, so delivery
- *  is a deterministic single read rather than a race against a background loop. */
 async function openReceiver(client: HubClient, topicID: string) {
   await client.subscribe({ topicID })
   const channel = client.receive()
@@ -103,8 +99,6 @@ function mapResolver(tokens: Map<string, string>): GroupOptions['resolveLedgerEn
   return async (ids) => ids.map((id) => tokens.get(id)).filter((t): t is string => t != null)
 }
 
-/** Invite and join a recipient directly (no hub): the Welcome itself is not the
- *  property under test in any scenario below, only the commits that follow it. */
 async function inviteAndJoin(params: {
   inviterGroup: GroupHandle
   inviter: OwnIdentity
@@ -171,7 +165,6 @@ describe('an admin-authored Remove converges to every peer over the hub', () => 
       keyPackage: carolKP.publicPackage,
       invite: carolInvite,
     })
-    // Bob catches up to the add-Carol commit directly; only the Remove under test ships over the hub.
     await bobGroup.processMessage({ message: addCarol.commitMessage })
 
     const carolLeaf = addCarol.newGroup.findMemberLeafIndex(carol.id)
@@ -191,10 +184,6 @@ describe('an admin-authored Remove converges to every peer over the hub', () => 
 
     expect(bobGroup.findMemberLeafIndex(carol.id)).toBeUndefined()
     expect(bobGroup.epoch).toBe(removeCarol.epoch)
-    // roster.roles is a DID-keyed permission ledger, not a tree-membership view: it
-    // can hold a role for a DID with no current leaf, and a bare Remove (no demotion
-    // entry) leaves Carol's last-granted role in place by design (roster.ts). Current
-    // membership is listMembers()/findMemberLeafIndex, which do reflect the removal.
     expect(bobGroup.listMembers().map((m) => normalizeDID(m.id))).not.toContain(
       normalizeDID(carol.id),
     )
@@ -221,13 +210,6 @@ describe('an admin-authored Remove converges to every peer over the hub', () => 
     const aliceLeaf = bobGroup.findMemberLeafIndex(alice.id)
     if (aliceLeaf == null) throw new Error('expected alice to hold a leaf')
 
-    // commitWithEntries requires the committer be an admin, so a member never emits
-    // a Remove at all — this is the reachable member-Remove behaviour through the
-    // public API. The receiver-side rejection of a *forged* member-authored Remove
-    // (one that skipped this guard) is proven at the unit/policy layer
-    // (policy.test.ts, forge-based group.test.ts): forging a syntactically valid
-    // member commit needs the low-level ts-mls client the public API deliberately
-    // does not expose.
     await expect(removeMember({ group: bobGroup, leafIndex: aliceLeaf })).rejects.toThrow(/admin/)
   })
 })
@@ -280,8 +262,6 @@ describe('a promotion travels with the commit that relies on it', () => {
     await delay(50)
     await testHub.dispose()
 
-    // Bob, now an admin the group agrees on, invites Carol; the invite carries the
-    // whole ledger, promotion included, so Carol folds the same roster everyone else does.
     const { invite: carolInvite } = await createInvite({
       group: bobGroup,
       identity: bob,
@@ -321,7 +301,6 @@ describe('a missing ledger entry blocks a commit until it is resolved out of ban
       inviter: alice,
       recipient: bob,
       permission: 'member',
-      // Empty at first: Bob cannot yet resolve the promotion's body.
       recipientOptions: { resolveLedgerEntries: mapResolver(promotionTokens) },
     })
 
@@ -354,8 +333,6 @@ describe('a missing ledger entry blocks a commit until it is resolved out of ban
     })
     expect(bobGroup.epoch).toBe(epochBefore)
 
-    // Resolve out of band: populate the map the resolver closure reads, then
-    // retry the exact same bytes on the same handle.
     promotionTokens.set(promoteID, promoteBob)
     await bobGroup.processMessage({ message: received })
 
@@ -429,16 +406,11 @@ describe('a roster member may resync; a stranger may not', () => {
     })
 
     const { groupInfo } = await exportGroupInfo({ group: aliceGroup })
-    // Mallory builds a credential for her own identity, the same way a real
-    // caller would — she is in no roster, so there is no prior leaf of hers to resync.
     const malloryCredential: MemberCredential = { id: mallory.id, groupID }
 
     const epochBefore = aliceGroup.epoch
     const rosterBefore = [...aliceGroup.roster.roles.entries()]
 
-    // The public API only exposes resync-flavoured external joins (`resync: true`
-    // is the only accepted value). joinGroupExternal refuses before any commit
-    // bytes exist, so there is nothing for Mallory to ship through the hub.
     await expect(
       joinGroupExternal({
         now: Date.now,

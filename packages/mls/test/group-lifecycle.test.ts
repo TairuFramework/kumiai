@@ -518,7 +518,6 @@ test('reset identifies the author through a cascade from an older trusted issuer
     status: 'self-affected',
     subject: child.id,
   })
-  // A child carrying its holder's evidence is not cascaded, so it publishes the reset itself.
   const evidenced = await lowLevelWelcome(group, child, binding)
   const built = await revokeWithProof({
     group: evidenced.joined,
@@ -746,7 +745,6 @@ test('a member without a role builds a cascading proof and observes another memb
   const { group, identity, tokens } = await pipelineGroup()
   const child = agent(61)
   const parent = await parentGrant(identity, [inception], 100)
-  // Only a child without its holder's evidence cascades, so every join here skips the gate.
   const first = await belowGateWelcome(
     group,
     child,

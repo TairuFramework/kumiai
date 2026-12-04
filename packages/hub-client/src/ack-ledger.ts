@@ -2,29 +2,23 @@ import type { Logger } from '@sozai/log'
 
 import { AckBatch } from './ack-backoff.js'
 
-// Past this the hub's redelivery is the fallback.
 const MAX_UNSENT_ACKS = 4096
 const DISPOSE_ACK_FLUSH_TIMEOUT_MS = 1000
 
 export type AckLedgerParams = {
   flushMs: number
   flushMax: number
-  /** The adapter's signal: once aborted, every send on its channel fails. */
   signal: AbortSignal
   logger?: Logger
 }
 
-/** Acks across connections: one batch per channel, deduped across sinks, unsent ones carried. */
 export class AckLedger {
   #flushMs: number
   #flushMax: number
   #signal: AbortSignal
   #logger?: Logger
   #ackBatch: AckBatch | null = null
-  // Fed to the current batch, not yet flushed. Cleared with each new batch so redeliveries re-ack.
   #ackedPending = new Set<string>()
-  // Acks the hub never received. MLS cannot open a redelivered frame twice, so these go out first
-  // on the next connection.
   #unsentAcks = new Set<string>()
 
   constructor(params: AckLedgerParams) {
@@ -34,7 +28,6 @@ export class AckLedger {
     this.#logger = params.logger
   }
 
-  /** Start a batch for a new channel, sending carried acks first. */
   connect(send: (ids: Array<string>) => Promise<void>): void {
     this.#ackedPending.clear()
     const ackBatch = new AckBatch({
@@ -43,7 +36,6 @@ export class AckLedger {
       send: async (ids) => {
         try {
           await send(ids)
-          // A successful retry must not survive in the carry-over set.
           for (const id of ids) {
             this.#unsentAcks.delete(id)
           }
@@ -70,7 +62,6 @@ export class AckLedger {
     }
   }
 
-  /** Drop the current batch, carrying its unsent acks. */
   detach(): void {
     this.#keepUnsentAcks(this.#ackBatch?.take() ?? [])
     this.#ackBatch?.dispose()
@@ -78,7 +69,6 @@ export class AckLedger {
   }
 
   ack(sequenceID: string): void {
-    // No live batch (mid-reconnect): carry it, so the re-ack still reaches the hub.
     if (this.#ackedPending.has(sequenceID)) {
       return
     }
@@ -91,7 +81,6 @@ export class AckLedger {
     ackBatch.add(sequenceID)
   }
 
-  /** Not async: a dispose with no batch must take no extra turn before its abort. */
   drainForDispose(): Promise<void> | null {
     const ackBatch = this.#ackBatch
     this.#ackBatch = null
@@ -113,7 +102,6 @@ export class AckLedger {
       }
       queueUnsent()
       await ackBatch.flush()
-      // Retry once a send that failed during the drain; never spin on a dead connection.
       if (!this.#signal.aborted && this.#unsentAcks.size > 0) {
         queueUnsent()
         await ackBatch.flush()

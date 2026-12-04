@@ -21,21 +21,10 @@ type Sink = {
   close: () => void
 }
 
-/** Fixed-width and zero-padded, like the store's — a bare decimal breaks `after`. */
 function formatSequenceID(counter: number): string {
   return String(counter).padStart(12, '0')
 }
 
-/**
- * Durable in-memory LogHub modelling the real hub's retained log + the
- * client-adapter's redelivery. Unlike the live FakeHub, it tracks per-subscriber acks
- * and can redeliver unacked messages — letting tests exercise a disconnect, and what
- * a peer does with a frame it has already processed being pushed at it again.
- *
- * Test controls: `detach(did)` stops live delivery (peer "offline"),
- * `reattach(did)` resumes it, `redeliver(did)` pushes the subscriber's unacked
- * retained messages (reconnect backlog).
- */
 export class DurableFakeHub implements LogHub {
   #seq = 0
   #log: Array<StoredMessage> = []
@@ -45,16 +34,11 @@ export class DurableFakeHub implements LogHub {
   #sinks = new Map<string, Sink>()
   #live = new Map<string, boolean>()
   #acked = new Map<string, Set<string>>()
-  /** publishID -> the sequenceID it was accepted as. Not a log entry; no deleter reaches it. */
   #publishRecords = new Map<string, string>()
-  /** The sequenceIDs published `retain: 'log'`. A topic's log is these, and nothing else. */
   #logClass = new Set<string>()
-  /** Append-only record of every published message, for test assertions. */
   published: Array<StoredMessage> = []
 
-  /** Retention ceiling in seconds — the memory store's default, for the reason FakeHub's is. */
   #maxRetention: number
-  /** Per-topic log-class depth bound — the store's, for the reason its retention ceiling is. */
   #maxDepth: number
 
   constructor(options: FakeHubOptions = {}) {
@@ -62,7 +46,6 @@ export class DurableFakeHub implements LogHub {
     this.#maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
   }
 
-  /** Refuses a retention above the ceiling, as `createMemoryStore` does. See {@link FakeHub}. */
   subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void {
     if (options?.retention != null && options.retention > this.#maxRetention) {
       throw new RetentionExceededError(
@@ -85,7 +68,6 @@ export class DurableFakeHub implements LogHub {
   }
 
   async publish(params: HubPublishParams): Promise<{ sequenceID: string }> {
-    // Dedup before compare-and-set: the store's order, and a replay depends on it.
     if (params.publishID != null) {
       const accepted = this.#publishRecords.get(params.publishID)
       if (accepted !== undefined) return { sequenceID: accepted }
@@ -105,19 +87,13 @@ export class DurableFakeHub implements LogHub {
       senderDID: params.senderDID,
       topicID: params.topicID,
       payload: params.payload,
-      // Present iff log-class, as the contract says: the place `fetchTopic` serves this frame at.
-      // A mailbox frame has none, and carries no key rather than an empty one.
       ...(params.retain === 'log' ? { logPosition: sequenceID } : {}),
     }
     this.published.push(message)
     this.#log.push(message)
-    // Only a log publish moves the head — and only a log publish is IN the log.
     if (params.retain === 'log') {
       this.#logClass.add(sequenceID)
       this.#heads.set(params.topicID, sequenceID)
-      // The depth bound, as the store enforces it: log-class frames only, oldest evicted first,
-      // head untouched. A double that retains unconditionally never hands a returning peer a
-      // cursor below `oldest` unless a test remembered to arrange one.
       const topicLog = this.#log.filter(
         (m) => m.topicID === params.topicID && this.#logClass.has(m.sequenceID),
       )
@@ -141,9 +117,6 @@ export class DurableFakeHub implements LogHub {
         `${params.subscriberDID} is not a subscriber of ${params.topicID}`,
       )
     }
-    // A topic's log is its log-class frames and nothing else: a mailbox frame is delivered
-    // and never enters the log, so no reader's cursor can name a position the head cannot
-    // reach.
     const log = this.#log.filter(
       (m) => m.topicID === params.topicID && this.#logClass.has(m.sequenceID),
     )
@@ -171,17 +144,14 @@ export class DurableFakeHub implements LogHub {
     set.add(sequenceID)
   }
 
-  /** Stop live delivery to a subscriber (simulate going offline). */
   detach(subscriberDID: string): void {
     this.#live.set(subscriberDID, false)
   }
 
-  /** Resume live delivery to a subscriber. */
   reattach(subscriberDID: string): void {
     this.#live.set(subscriberDID, true)
   }
 
-  /** Push the subscriber's unacked retained messages (reconnect backlog replay). */
   redeliver(subscriberDID: string): void {
     const sink = this.#sinks.get(subscriberDID)
     if (sink == null) return
@@ -201,12 +171,6 @@ export class DurableFakeHub implements LogHub {
     return this.#acked.get(subscriberDID)?.size ?? 0
   }
 
-  /**
-   * Sweep a topic's frames older than `before`, exclusive — the hub enforcing its retention
-   * window. The head is NOT touched, exactly as the store's is not: it names the last accepted
-   * log publish and outlives the frame it names. A member offline for the window's duration is
-   * one whose own backlog is the OLDEST thing left here.
-   */
   trim(topicID: string, before: string): void {
     for (const message of this.#log) {
       if (message.topicID === topicID && message.sequenceID < before)
@@ -215,7 +179,6 @@ export class DurableFakeHub implements LogHub {
     this.#log = this.#log.filter((m) => m.topicID !== topicID || m.sequenceID >= before)
   }
 
-  /** The oldest log-class frame the topic still retains, or null. */
   oldest(topicID: string): string | null {
     const log = this.#log.filter((m) => m.topicID === topicID && this.#logClass.has(m.sequenceID))
     return log.length > 0 ? (log[0] as StoredMessage).sequenceID : null
@@ -228,7 +191,6 @@ export class DurableFakeHub implements LogHub {
       this.#removedThrough.set(topicID, message.sequenceID)
   }
 
-  /** The topic's head: the last accepted log publish, or null. It survives a trim. */
   head(topicID: string): string | null {
     return this.#heads.get(topicID) ?? null
   }

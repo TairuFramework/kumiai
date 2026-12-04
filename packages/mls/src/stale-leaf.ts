@@ -7,7 +7,6 @@ import { leafFromTree as leafAt } from './engine/lifecycle.js'
 import type { OwnedTree } from './engine/state-access.js'
 import { LeafBindingError } from './errors.js'
 
-/** More than one leaf of a lifecycle group names the DID an admission would replace. */
 export class DuplicateMemberLeafError extends Error {
   #did: string
 
@@ -44,10 +43,6 @@ function leafBindingIssuedAt(leaf: LeafFacts): number | undefined {
   return binding == null ? undefined : bindingIssuedAt(binding)
 }
 
-/**
- * A replacement carries a controller grant issued strictly after the replaced leaf's, so a key
- * package published under the leaf's current grant cannot evict that leaf.
- */
 export function assertNewerBinding(leaf: LeafFacts, replaced: LeafFacts): void {
   const next = leafBindingIssuedAt(leaf)
   const previous = leafBindingIssuedAt(replaced)
@@ -64,10 +59,6 @@ function leafIndicesOf(tree: OwnedTree, did: string): Array<number> {
   return indices
 }
 
-/**
- * The leaf an admission of `leaf` replaces: the one leaf the tree already holds for the same DID,
- * or `undefined` when it holds none. Two or more such leaves are ambiguous and refused.
- */
 export function staleLeafIndex(tree: OwnedTree, leaf: LeafFacts): number | undefined {
   const did = leafDID(leaf)
   if (did == null) return undefined
@@ -77,23 +68,13 @@ export function staleLeafIndex(tree: OwnedTree, leaf: LeafFacts): number | undef
 }
 
 export type StaleLeafReplacementParams = {
-  /** The tree before the commit. */
   before: OwnedTree
-  /** The leaf a Remove targets. */
   target: number
-  /** Every proposal the commit carries. */
   proposals: Array<ProposalFacts>
-  /** The committer's leaf. */
   committer: number
-  /** The deny sets the replaced DID must be absent from. */
   denied: Array<ReadonlySet<string>>
 }
 
-/**
- * The added leaf that replaces `target` in the same commit, when the commit is an admission of a
- * fresh key package for the DID whose only leaf `target` is. The caller still judges that leaf as
- * the replacement of `target`; this only finds the pairing.
- */
 export function stalePairedAdd(params: StaleLeafReplacementParams): LeafFacts | undefined {
   const { before, target, proposals, committer, denied } = params
   if (target === committer) return undefined

@@ -17,11 +17,6 @@ const flush = (ms = 40) => new Promise((r) => setTimeout(r, ms))
 const recovery = { timeoutMs: 150, getDelayMs: () => 5, deadlineMs: 800 }
 const members = ['alice', 'bob', 'carol']
 
-/**
- * Did the hub ever carry this body in the clear? The same question `peer-ledger-bodies` asks
- * of the commit frame, asked of the heal: these are the SAME signed tokens, and the lane that
- * protects them on the way in must not hand them over on the way out.
- */
 function leakedBody(hub: FakeHub, token: string): boolean {
   const needle = fromUTF(token)
   return hub.published.some((m) => {
@@ -33,7 +28,6 @@ function leakedBody(hub: FakeHub, token: string): boolean {
   })
 }
 
-/** The sealed ledger replies on the wire, by the request they answer. */
 function ledgerReplies(hub: FakeHub, rs: Uint8Array, requestID?: string): Array<Uint8Array> {
   const topic = rendezvousTopic(rs)
   return hub.published.flatMap((m) => {
@@ -50,8 +44,6 @@ function ledgerReplies(hub: FakeHub, rs: Uint8Array, requestID?: string): Array<
   })
 }
 
-/** Put a ledger request on the rendezvous topic directly: it is public and secretless, so
- *  anyone who knows it can — the hub, a removed member, a stranger who never was one. */
 async function askForTheLedger(
   hub: FakeHub,
   rs: Uint8Array,
@@ -101,7 +93,6 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       firstSettled = true
     }
     void first.then(markFirst, markFirst)
-    // Live reply jitter can land after one advance and arm fresh deadline timers; keep advancing.
     await drainUntil(async () => {
       await vi.advanceTimersByTimeAsync(1000)
       return firstSettled
@@ -174,7 +165,6 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       () => vi.mocked(alice.mls.bootstrapLedger).mock.calls.length > 0,
       'ledger bootstrap call',
     )
-    // Expire the gather deadline while bootstrap is held at the port boundary.
     await vi.advanceTimersByTimeAsync(300)
     expect(firstSettled).toBe(false)
     const second = alice.peer.recover()
@@ -325,15 +315,11 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members, recovery })
 
     const result = await alice.peer.recover()
-    // MOVED STATE, not "no error was raised": the ledger is in her handle, folded, and the
-    // head her own group state attests to accepts it.
     expect(result.advanced).toBe(true)
     expect(await alice.mls.isLedgerComplete()).toBe(true)
     expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(role)])
     expect(alice.mls.fold().get('role:carol')).toBe('admin')
 
-    // The gather HAPPENED — a reply was carried — and the hub carried every byte of it
-    // without seeing one.
     expect(ledgerReplies(hub, rs)).toHaveLength(1)
     expect(leakedBody(hub, role)).toBe(false)
 
@@ -350,15 +336,10 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     await carol.peer.replay()
     await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:carol=admin']) })
 
-    // A request from nobody: no signed blob at all, which is what the lane used to send and
-    // what anyone reading the topic could have replayed.
     await askForTheLedger(hub, rs, 'mallory', 'anon-1', new Uint8Array())
     await flush(120)
     expect(ledgerReplies(hub, rs, 'anon-1')).toHaveLength(0)
 
-    // And a request that is perfectly well-formed, minted by a DID that simply has no leaf in
-    // anybody's tree. This is the one that matters: sealing without authorizing would answer
-    // it, and seal the group's whole authority state neatly to the stranger's own key.
     const mallory = createMemoryGroupMLS({ recoverySecret: rs, localDID: 'mallory' })
     await askForTheLedger(
       hub,
@@ -370,8 +351,6 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     await flush(120)
     expect(ledgerReplies(hub, rs, 'anon-2')).toHaveLength(0)
 
-    // The silence is about MALLORY, and not about a group that answers nobody: the same
-    // rendezvous, asked by a DID the responders' trees do hold a leaf for, is answered twice.
     const aliceMLS = createMemoryGroupMLS({ recoverySecret: rs, localDID: 'alice' })
     await askForTheLedger(
       hub,
@@ -396,7 +375,6 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
     await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:carol=admin']) })
 
-    // Carol is still in bob's tree, so bob answers her.
     const carol = createMemoryGroupMLS({ recoverySecret: rs, localDID: 'carol' })
     await askForTheLedger(
       hub,
@@ -410,9 +388,6 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       interval: 10,
     })
 
-    // Bob commits her removal and adopts the post-commit handle: her leaf is gone from the
-    // tree he authorizes against. Authorization is roster-intrinsic — nothing was configured,
-    // and there is no policy for a host to forget.
     await bob.peer.commit({ build: buildRemoveCommit(bob, 'carol') })
     expect(bob.mls.leaves()).not.toContain('carol')
 
@@ -434,9 +409,6 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const rs = new Uint8Array(32).fill(0x64)
     const pair = ['alice', 'bob']
 
-    // Bob is the only responder, and he withholds everything until told otherwise: alice's
-    // first bootstrap fails, which leaves her REJOINED and degraded — an empty ledger against
-    // a live head — which is exactly the peer that crashed between its rejoin and its gather.
     let serving = false
     let bobEpochAtReply = -1
     const bobCrypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
@@ -474,18 +446,11 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const strandedAt = aliceMLS.epoch()
     await stranded.peer.dispose()
 
-    // The group moves on WITHOUT changing the ledger: two commits that enact nothing. The head
-    // alice's rejoined handle authenticates still stands; the epoch she authenticates it at
-    // does not.
     serving = true
     await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
     await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
     expect(bobMLS.epoch()).toBeGreaterThan(strandedAt)
 
-    // She restarts over the same handle. The lane gathers BEFORE it pulls — so she asks while
-    // she is still behind, and this is the peer a reply sealed under the responder's current
-    // epoch secret would strand: she does not hold that epoch's secret and never will, because
-    // she is about to leave it behind by catching up.
     let aliceEpochAtBootstrap = -1
     const alice = makeMLSPeer(hub, 'alice', rs, {
       mls: {
@@ -503,13 +468,10 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       interval: 10,
     })
 
-    // The ephemeral seal is epoch-independent, and here is the proof: she opened a reply
-    // sealed by a responder two epochs ahead of the epoch she was at when she opened it.
     expect(aliceEpochAtBootstrap).toBe(strandedAt)
     expect(bobEpochAtReply).toBeGreaterThan(aliceEpochAtBootstrap)
     expect(await aliceMLS.isLedgerComplete()).toBe(true)
     expect(aliceMLS.fold().get('role:carol')).toBe('admin')
-    // And nothing of it reached the hub.
     expect(leakedBody(hub, role)).toBe(false)
 
     await alice.peer.dispose()
@@ -520,8 +482,6 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x65)
 
-    // Bob answers first, and lies: he drops the last entry. Every token he serves is perfectly
-    // well signed — omission is what a signature does not catch and what the head chain does.
     const bobCrypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
     const bobMLS = createMemoryGroupMLS({
       recoverySecret: rs,
@@ -536,8 +496,6 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       crypto: bobCrypto,
       recovery: { ...recovery, getDelayMs: () => 5 },
     })
-    // Carol answers second, and honestly. There is no storm-collapse on this gather precisely
-    // so that she does: the requester needs a second answer to fall through to.
     const carol = makeMLSPeer(hub, 'carol', rs, {
       epoch: 1,
       members,
@@ -554,13 +512,10 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     await drainUntil(() => ledgerReplies(hub, rs).length === 2, 'two ledger replies')
     const result = await attempt
 
-    // Both responders answered, and only one of them was folded.
     expect(ledgerReplies(hub, rs)).toHaveLength(2)
     expect(result.advanced).toBe(true)
     expect(await alice.mls.isLedgerComplete()).toBe(true)
     expect(alice.mls.ledgerIDs()).toEqual(entries.map(memoryEntryID))
-    // The withheld entry is the DEMOTION. A bootstrap that took bob's word for it would leave
-    // alice believing carol is an admin — and nothing anywhere would have raised an error.
     expect(alice.mls.fold().get('role:carol')).toBe('member')
 
     await alice.peer.dispose()

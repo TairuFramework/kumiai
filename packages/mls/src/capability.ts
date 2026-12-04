@@ -14,9 +14,7 @@ import type { Now } from '@sozai/runtime'
 import { MLS_LEAF_KEY_ALGORITHM } from './engine/suites.js'
 import { LeafBindingError } from './errors.js'
 
-/** The action a device capability must grant for a leaf to authenticate as a kumiai MLS leaf. */
 export const MLS_LEAF_ACT = 'authenticate'
-/** The resource half of that grant — kumiai-namespaced, group-independent. */
 export const MLS_LEAF_RES = 'kumiai/mls-leaf'
 
 export const MAX_LEAF_LIFETIME = 604800
@@ -29,7 +27,6 @@ type LeafCapabilityPayload = CapabilityPayload & {
   cap?: string | Array<string>
 }
 
-/** Decode only; callers must authenticate the signed bytes before trusting these claims. */
 export function readCapability(raw: string): SignedToken<LeafCapabilityPayload> {
   const parts = raw.split('.')
   const [header, payload, signature] = parts
@@ -58,7 +55,6 @@ export function readCapability(raw: string): SignedToken<LeafCapabilityPayload> 
   return token as SignedToken<LeafCapabilityPayload>
 }
 
-/** Unvalidated time claims, as read from a decoded token. */
 export type CapabilityTimeClaims = { iat?: unknown; exp?: unknown; nbf?: unknown }
 
 export function assertCapabilityLifetime(payload: CapabilityTimeClaims, maximum: number): void {
@@ -168,7 +164,6 @@ export async function mintLeafCapability(params: MintLeafCapabilityParams): Prom
       assertControllerGrant({ ...payload, iss: params.signer.id }, params.controllerID)
     }
   } else {
-    // Issuing has no controller prefix; receivers authenticate the embedded parent.
     const parent = readCapability(params.parent)
     if (parent.payload.cap !== undefined) throw new LeafBindingError('chain-depth')
     assertControllerGrant(parent.payload, params.controllerID)

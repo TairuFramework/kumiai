@@ -369,7 +369,6 @@ test('a lifecycle GroupInfo signer revoked in the known ledger is refused', asyn
     log: { chain: [inception, rev], events: [] },
   })
   if (removed.status !== 'built') throw new Error('Expected proof commit')
-  // Keep the responder's old tree while installing the accepted proof on the requester.
   const access = simpleHandleAccess({
     handle: () => removed.result.newGroup,
     adopt: () => {
@@ -392,7 +391,6 @@ test('a chained GroupInfo signer with a denied issuer is refused', async () => {
   const s = await setup({ issuer, parent })
   const request = await s.mls.createRecoveryRequest({ requestID: 'issuer-attestation' })
   const reply = await s.responder.sealGroupInfo(request)
-  // A folded registry is the sole input to signer trust.
   const known = s.group().registry.devices as Map<string, { controller: string; status: 'revoked' }>
   known.set(issuer.id, { controller: fixture.controllerID, status: 'revoked' })
   expect(await s.mls.applyRecovery({ sealed: reply, requestID: 'issuer-attestation' })).toBeNull()

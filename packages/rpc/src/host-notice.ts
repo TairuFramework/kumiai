@@ -8,7 +8,5 @@ export function notifyHost<T>(
     if (result != null && typeof (result as Promise<void>).then === 'function') {
       ;(result as Promise<void>).then(undefined, () => {})
     }
-  } catch {
-    // An observer cannot change a lane outcome.
-  }
+  } catch {}
 }

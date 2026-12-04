@@ -11,7 +11,6 @@ const TOPIC = 'topic-window'
 
 type Frame = { sequenceID: string; payload: string }
 
-/** An ack stream the test feeds by hand, standing in for the client's `channel.send({ ack })`. */
 function ackFeed() {
   let controller!: ReadableStreamDefaultController<{ ack: Array<string> }>
   const readable = new ReadableStream<{ ack: Array<string> }>({
@@ -96,7 +95,6 @@ describe('hub/v1/receive ack window', () => {
 
   test('the drain stops at the byte budget, but always lets one frame through', async () => {
     const store = createMemoryStore()
-    // 3000 raw bytes encode to 4000 base64 characters per frame, ~4300 counted with its envelope.
     const ids = await seed(store, 10, 3000)
     const handlers = createHandlers({
       registry: new HubClientRegistry(),
@@ -115,7 +113,6 @@ describe('hub/v1/receive ack window', () => {
     controller.abort()
     await done
 
-    // A frame larger than the whole budget is still delivered when nothing else is in flight.
     const big = createMemoryStore()
     await seed(big, 2, 30_000)
     const bigWritten: Array<Frame> = []
@@ -167,8 +164,6 @@ describe('hub/v1/receive ack window', () => {
 
     await settle()
     expect(written).toHaveLength(64)
-    // The client acks only the 64th frame. The stream is ordered, so it has read all 64: the hub
-    // counts none of them in flight any more, though 63 stay unacked in the store.
     feed.ack([ids[63] as string])
     await until(() => written.length === 128)
     await settle()
@@ -183,7 +178,6 @@ describe('hub/v1/receive ack window', () => {
     const store = createMemoryStore()
     await store.subscribe({ subscriberDID: DID, topicID: TOPIC })
     await store.subscribe({ subscriberDID: DID, topicID: 'unclaimed' })
-    // Each claimed frame sits behind three unclaimed ones: the client acks only the claimed.
     const claimed: Array<string> = []
     for (let i = 0; i < 50; i++) {
       for (let k = 0; k < 3; k++) {
@@ -267,11 +261,9 @@ describe('hub/v1/receive ack window', () => {
       await done
     })
 
-    // The first 5 frames are never acked (e.g. a topic no sink on the device claims).
     await settle(50)
     expect(written).toHaveLength(5)
     expect(warnings).toEqual([])
-    // After the timeout the hub stops counting them, keeps the channel, and writes the next 5.
     await until(() => written.length === 10)
     expect(warnings).toEqual([
       {
@@ -283,11 +275,9 @@ describe('hub/v1/receive ack window', () => {
       },
     ])
     expect(registry.isWriterBound(DID)).toBe(true)
-    // Acks from then on pace the drain as usual.
     feed.ack(ids.slice(5, 10))
     await until(() => written.length === 15)
     expect(written.map((f) => f.sequenceID)).toEqual(ids.slice(0, 15))
-    // Nothing was acked but frames 6-10: the unacked ones stay for the next connect.
     expect((await store.fetch({ recipientDID: DID, limit: 500 })).messages).toHaveLength(15)
     controller.abort()
     await done
@@ -306,8 +296,6 @@ describe('hub/v1/receive ack window', () => {
     const written: Array<Frame> = []
     const { controller, done } = open({ handlers, acks: feed.readable, written })
 
-    // One ack every 50 ms: never 80 ms without progress, though the run takes 400 ms. Each ack
-    // frees exactly one slot; a timeout would have released the whole window at once.
     for (let i = 0; i < 8; i++) {
       await settle(50)
       feed.ack([ids[i] as string])
@@ -326,7 +314,7 @@ describe('hub/v1/receive ack window', () => {
     const feed = ackFeed()
     const written: Array<Frame> = []
     const { controller, done } = open({ handlers, acks: feed.readable, written })
-    await settle() // empty drain: live
+    await settle()
 
     const live: Array<string> = []
     for (let i = 0; i < 10; i++) {

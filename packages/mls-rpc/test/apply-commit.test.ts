@@ -146,7 +146,6 @@ test('an own authenticated commit is refused and names its committer', async () 
     },
   })
   group.bodies.set(ledgerEntryDigest(token), token)
-  // Built from the live handle and not adopted, so it is framed at this handle's epoch.
   const own = (await commitLedgerEntries({ group: self.handle, tokens: [token] })).commitMessage
   const resolve = vi.fn(group.resolveLedgerEntries)
   const before = self.handle.epoch
@@ -237,7 +236,6 @@ test('a host callback throwing after durable acceptance still reports the advanc
   expect(persist).toHaveBeenCalledOnce()
 })
 
-/** `handle`, whose `processMessage` runs `apply` and then throws as a host callback would. */
 function throwingAfter(
   handle: GroupHandle,
   apply: (
@@ -282,7 +280,6 @@ test('state persisted before a throw is reported applied even when nothing visib
   const group = await createRealGroup(1, 'apply-commit-persisted-callback')
   const self = member(group)
   const commit = await noteCommit(group, ['x'])
-  // The host stored a state; the handle must not be reported as refused over it.
   const handle = throwingAfter(self.handle, async (target, _bytes, options) => {
     await options.persist?.(target)
   })

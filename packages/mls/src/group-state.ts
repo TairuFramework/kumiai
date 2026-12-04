@@ -11,12 +11,10 @@ import { resolveMlsContext } from './group-context.js'
 import { createGroupHandle, type GroupHandle } from './group-handle.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 
-/** A GroupHandle's persisted form: opaque EngineState bytes, credential and ledger as JSON. */
 export type SerializedGroupState = {
   mlsState: Uint8Array
   credential: string
   epoch: number
-  /** Ledger tokens, JSON-encoded. */
   ledgerEntries: string
 }
 
@@ -37,21 +35,14 @@ export type DeserializedGroupState = {
   ledgerEntries: Array<string>
 }
 
-/**
- * Fetch ledger entry bodies a handle lacks, by content id. The answer is untrusted: only tokens
- * whose digest matches and whose signature verifies are kept. Pass none to let
- * `MissingLedgerEntriesError` surface instead of an empty answer.
- */
 export type LedgerEntryResolver = (ids: Array<string>) => Promise<Array<string>>
 
-/** Synchronous, so it can only collect: store writes must run after `processMessage` returns. */
 export type LedgerEntrySink = (entries: Array<VerifiedLedgerEntry>) => void
 
 export type RestoreGroupStateParams = {
   crypto?: CryptoProvider
   yield?: boolean
   serialized: SerializedGroupState
-  /** Supplied only while the restored handle applies a commit, from that commit's frame. */
   resolveLedgerEntries?: LedgerEntryResolver
   onLedgerEntries?: LedgerEntrySink
 }
@@ -61,17 +52,10 @@ export function serializeGroupState(group: GroupHandle): SerializedGroupState {
     mlsState: encodeEnvelope(handleInternals(group).checkpoint()),
     credential: JSON.stringify(group.credential),
     epoch: Number(group.epoch),
-    // Tokens are the ledger's only export form: a restored handle refolds its roster from them.
     ledgerEntries: JSON.stringify(group.ledgerTokens),
   }
 }
 
-/**
- * Fold same-member receive ratchets and reservation evidence into a durable state.
- * The credential and ledger pass through as the durable side stored them.
- * Throws GroupStateMismatchError for different groups, epochs, tree hashes or members,
- * or a reservation ahead of its own ratchet. A consumed reservation never reverts.
- */
 export function mergeReceiveState(
   durable: SerializedGroupState,
   volatile: Uint8Array,
@@ -94,7 +78,6 @@ export function deserializeGroupState(serialized: SerializedGroupState): Deseria
 }
 
 function deserializeColumns(serialized: SerializedGroupState): DeserializedGroupState {
-  // An empty column (no entry enacted yet) folds to the anchor-seeded roster.
   const ledgerEntries = parseLedgerEntries(
     serialized.ledgerEntries === '' ? [] : (JSON.parse(serialized.ledgerEntries) as unknown),
   )

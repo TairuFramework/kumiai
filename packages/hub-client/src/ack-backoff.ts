@@ -52,10 +52,6 @@ export class AckBatch {
     }
   }
 
-  /**
-   * Send pending ids and await sends already in flight, so disposal cannot abort an earlier send.
-   * Never rejects: errors are logged, and the sender keeps failed ids for retry.
-   */
   async flush(): Promise<void> {
     if (this.#timer !== null) {
       clearTimeout(this.#timer)
@@ -82,7 +78,6 @@ export class AckBatch {
     await Promise.all(this.#inFlight)
   }
 
-  /** Hand back the pending ids without sending them, for a connection that replaces this one. */
   take(): Array<string> {
     if (this.#timer !== null) {
       clearTimeout(this.#timer)
@@ -102,7 +97,6 @@ export class AckBatch {
   }
 }
 
-/** `base * 2 ** attempt` (0-based `attempt`), scaled by ±`jitter`, then capped to [0, `max`]. */
 export function computeBackoff({
   attempt,
   base,

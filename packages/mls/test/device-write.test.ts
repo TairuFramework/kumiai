@@ -181,7 +181,6 @@ describe('addDevice / revokeDevice', () => {
   test('revokeDevice of a floating (leafless) device adds it to the deny set with no Remove', async () => {
     const { managerGroup, managerIdentity, controllerID, capability } =
       await twoDeviceProfileGroup()
-    // Register a device that is NOT in the group, then revoke it.
     const floatDID = 'did:key:zFloatingDevice'
     const registered = await registerDevice({
       group: managerGroup,
@@ -217,17 +216,8 @@ describe('registerDevice / labelDevice', () => {
 
 describe('deny seam', () => {
   test('revoke denies the target only from the NEXT epoch, while the revoke commit itself lands', async () => {
-    // Pins the Slice-2 deny-timing invariant end to end through a real gated revoke commit (the
-    // vacuous predecessor signed a token, never committed it, and asserted only `size === 0` on a
-    // fresh group). Two facts a revoke must keep in exactly this order:
-    //   (1) the deny is a NEXT-EPOCH effect — the target is not denied pre-commit, and the revoke
-    //       commit's OWN validation did NOT deny the leaf it removed (else the Remove could not
-    //       have landed): the commit succeeds AND the leaf is gone in newGroup;
-    //   (2) the deny is deterministic across peers — a second member folding the same commit lands
-    //       on the same deny set.
     const g = await twoDeviceProfileGroup()
 
-    // Pre-commit: the target is a member in good standing, not yet denied.
     expect(g.managerGroup.findMemberLeafIndex(g.targetDeviceID)).toBeTypeOf('number')
     expect(g.managerGroup.currentDenySet().has(normalizeDID(g.targetDeviceID))).toBe(false)
 
@@ -238,16 +228,9 @@ describe('deny seam', () => {
       capability: g.capability,
     })
 
-    // (1) The revoke commit LANDED: the Remove applied (leaf gone from newGroup) even though the
-    // device becomes denied only from the next epoch. The commit's own validation therefore did
-    // not treat the removed leaf as already-denied — a deny that bit at commit time would have
-    // had to reject its own Remove target's leaf.
     expect(res.newGroup.findMemberLeafIndex(g.targetDeviceID)).toBeUndefined()
-    // ...and from that next epoch onward the device IS in the deny set.
     expect(res.newGroup.currentDenySet().has(normalizeDID(g.targetDeviceID))).toBe(true)
 
-    // (2) A second existing member folds the same commit and reaches the same post-commit state:
-    // the leaf is gone AND the device is denied — deny is deterministic across peers.
     publishTokens(g.tokens, res.newGroup)
     await g.creatorGroup.processMessage({ message: res.commitMessage })
     expect(g.creatorGroup.findMemberLeafIndex(g.targetDeviceID)).toBeUndefined()
@@ -255,7 +238,6 @@ describe('deny seam', () => {
   })
 
   test('a revoked device cannot re-authenticate with a bound or floating credential', async () => {
-    // Both credential forms name the same revoked device in the group's deny set.
     const { deviceGroup, deviceIdentity, controllerID, creatorGroup, tokens } =
       await joinBoundDevice()
     const { capability } = await buildManagementCapability({
@@ -313,13 +295,6 @@ describe('deny seam', () => {
   })
 })
 
-/**
- * The load-bearing coverage the committer-side tests above cannot give: every write's commit
- * must be ACCEPTED by a second existing member's real receive path (`processMessage`), not just
- * self-consistent on the authoring side. `defaultCommitPolicy` is an independent receive-side
- * gate — see the symmetric device carve-out in policy.ts (`evaluateProposal`'s `add`, `remove`,
- * and `group_context_extensions` cases).
- */
 describe('receive-path acceptance (the symmetric device carve-out)', () => {
   test("registerDevice's commit is accepted by a second existing member", async () => {
     const { deviceGroup, deviceIdentity, deviceID, controllerID, creatorGroup, tokens } =
@@ -393,28 +368,8 @@ describe('receive-path acceptance (the symmetric device carve-out)', () => {
   })
 
   test('a commit carrying a device entry whose proof FAILS is rejected by an honest receiver', async () => {
-    // GAP A: drive the RECEIVE-side device-proof gate — the loop in group-handle's commit
-    // pipeline (#prepareCommitPipeline) that runs `verifyDeviceEntry` on every accepted device
-    // entry and sets `precomputedReject` on any false. Every device-entry REJECTION test elsewhere
-    // trips the symmetric AUTHOR gate in `commitWithEntries` (a thrown `/proof verification
-    // failed/`), so that receive-side loop is otherwise exercised only by commits that PASS it —
-    // deleting it would leave every other test green. It is the real defense against a peer who
-    // patched out its own author gate.
-    //
-    // FEASIBILITY: no PUBLIC API produces a bad-but-committed device entry — registerDevice /
-    // addDevice / revokeDevice / labelDevice / announceControllerBeacon / commitLedgerEntries all
-    // route through `commitWithEntries`, which runs the author gate before a commit is ever
-    // produced. So we take the honest LOWER-LEVEL route the malicious peer would: build the commit
-    // directly with ts-mls `createCommit`, attaching the same control envelope + head-move
-    // `commitWithEntries` attaches, but WITHOUT the author gate. `foldEnvelope` applies a
-    // kumiai.device entry structurally (authorization-free — proofs are the pipeline's job), so the
-    // forged entry folds and reaches the receiver's `verifyDeviceEntry` loop, which must reject.
     const g = await twoDeviceProfileGroup()
 
-    // The manager (a bound device of profile P) forges a `register` binding a brand-new device to a
-    // FOREIGN controller Q it is not a device of. verifyDeviceEntry (register, subject !== issuer):
-    // authorizedProfile = Q, but bindingOfDID(manager).controller = P !== Q ⇒ false. The author
-    // gate would throw on this; here we bypass it and hand the commit to an honest receiver.
     const foreignController = 'did:kokuin:profileQ'
     const forgedSubject = 'did:key:zForgedForeignDevice'
     const token = await signLedgerEntry({
@@ -428,9 +383,6 @@ describe('receive-path acceptance (the symmetric device carve-out)', () => {
     })
     const entryID = ledgerEntryDigest(token)
 
-    // Reproduce `extensionsWithHead`: the current extension list with only the ledger-head entry
-    // advanced by this envelope's id — exactly what a genuine device commit installs, so the
-    // head-move itself is valid and cannot be the reason the receiver rejects.
     const currentHead = readLedgerHead(g.managerGroup)
     if (currentHead == null) throw new Error('test setup: manager group has no ledger head')
     const nextHead = buildLedgerHeadExtension(
@@ -455,30 +407,18 @@ describe('receive-path acceptance (the symmetric device carve-out)', () => {
     })
     const craftedCommit = encode(mlsMessageEncoder, crafted.commit)
 
-    // Make the forged entry resolvable to the receiver (its own envelope names the id; the body is
-    // published exactly as a genuine write would publish it), then feed it to an honest member.
     g.tokens.set(entryID, token)
     const epochBefore = g.creatorGroup.epoch
     await expect(g.creatorGroup.processMessage({ message: craftedCommit })).rejects.toThrow(
       CommitRejectedError,
     )
-    // Nothing applied: the epoch did not advance and the forged binding never entered the registry.
     expect(g.creatorGroup.epoch).toBe(epochBefore)
     expect(
       controllerOf({ registry: g.creatorGroup.registry, deviceDID: forgedSubject }),
     ).toBeUndefined()
-    // RED: this commit carries ONLY the head-move (device-only ⇒ enactsOnlyDeviceEntries), whose
-    // group-context-extensions rule accepts a correct head-move without an admin sender. So with
-    // the receive-side verifyDeviceEntry loop removed, precomputedReject stays false and
-    // defaultCommitPolicy ACCEPTS this commit — the loop is the sole gate this test pins.
   })
 
   test('a non-device, non-admin commit is still rejected on receive', async () => {
-    // Negative guard: the carve-out must not loosen the general admin rule. The manager device is
-    // a plain (non-admin) member; removing the target leaf with NO kumiai.device entry at all —
-    // no envelope, nothing for verifyDeviceEntry to have authorized upstream — must still reject.
-    // This proves the carve-out fires only on a matching enacted device entry, never structurally
-    // for any commit a non-admin device happens to author.
     const { managerGroup, targetDeviceID, creatorGroup } = await twoDeviceProfileGroup()
     const targetLeaf = managerGroup.findMemberLeafIndex(targetDeviceID)
     expect(targetLeaf).toBeTypeOf('number')

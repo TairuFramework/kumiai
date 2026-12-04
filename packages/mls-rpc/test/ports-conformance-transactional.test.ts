@@ -26,11 +26,6 @@ import {
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
-/**
- * The same contracts as `ports-conformance.test.ts`, over a host that restores a fresh handle for
- * every mutation and open and publishes only after its conditional write commits.
- */
-
 function hinted(access: HandleAccess, offset: () => number): HandleAccess {
   return { ...access, epoch: () => access.epoch() + offset() }
 }
@@ -141,7 +136,6 @@ testPendingGroupCryptoConformance({
           : undefined
       },
       saveHandle: saveLive,
-      // Every handle this host publishes is the one its stored row holds.
       liveContextOwned: () =>
         store
           .snapshot()

@@ -27,8 +27,6 @@ describe('MLSEncryptor multi-message', () => {
   }, 30_000)
 
   test('concurrent encrypt and decrypt on one encryptor stay consistent', async () => {
-    // Encrypt and decrypt both load the handle state, await MLS work, then write it back.
-    // Unserialized, the second writer overwrites the first and corrupts the ratchet.
     const a = new MLSEncryptor({
       registry: aliceRegistry,
       groupID: 'multi',
@@ -46,7 +44,6 @@ describe('MLSEncryptor multi-message', () => {
     let pendingForBob = await a.encrypt(framed('a-init', 0))
 
     for (let i = 0; i < 10; i++) {
-      // The tunnel transport's writable and readable share one encryptor and run independently.
       const [aDecOfBobPrev, aOutCt] = await Promise.all([
         a.decrypt(pendingForAlice),
         a.encrypt(framed(`a${i}`, i + 1)),

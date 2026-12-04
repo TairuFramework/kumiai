@@ -59,7 +59,6 @@ export type InviteRecipientMismatchErrorParams = {
   actualDID: string
 }
 
-/** The supplied key package names a different identity from the invite's recipient. */
 export class InviteRecipientMismatchError extends Error {
   #groupID: string
   #expectedDID: string
@@ -79,12 +78,10 @@ export class InviteRecipientMismatchError extends Error {
     return this.#groupID
   }
 
-  /** DID the invite names. */
   get expectedDID(): string {
     return this.#expectedDID
   }
 
-  /** DID the supplied key package presents. */
   get actualDID(): string {
     return this.#actualDID
   }
@@ -104,10 +101,8 @@ export type CreateInviteResult = {
   invite: Invite
 }
 
-// Completed builds refresh the handle, but retries must never enact a previous build's clock.
 const INVITE_ENTRIES = new WeakMap<Invite, ReadonlyArray<string>>()
 
-/** Create an invite without adding its recipient; commitInvite enacts the admission. */
 export async function createInvite(params: CreateInviteParams): Promise<CreateInviteResult> {
   const { group, identity, recipientDID } = params
   let appended: Array<string>
@@ -180,13 +175,6 @@ export async function createInvite(params: CreateInviteParams): Promise<CreateIn
   return { invite }
 }
 
-/**
- * The GroupContext extension list a commit installs when it enacts `entryIDs`: the
- * current list with only the ledger-head extension replaced by the head extended by
- * those ids, in envelope order. Every other extension — the anchor above all — is the
- * verbatim object from the current GroupContext, never a re-encode: the receiving
- * policy byte-compares the anchor.
- */
 function extensionsWithHead(group: GroupHandle, entryIDs: Array<string>): Array<GroupExtension> {
   const current = readLedgerHead(group)
   if (current == null) {
@@ -201,41 +189,14 @@ export { proposedTree } from './engine/incoming.js'
 export type CommitWithEntriesParams = YieldOptions & {
   group: GroupHandle
   proposals: Array<EngineProposal>
-  /** Pending proposals to commit by reference, retaining their authenticated senders. */
   pendingState?: EngineState
   enacted: Array<string>
   ratchetTreeExtension?: boolean
-  /** Defaults to true; device and lifecycle entries carry their own authority. */
   requireAdmin?: boolean
-  /** State to commit from instead of the live one, e.g. a tree with a renewed own leaf. */
   commitState?: EngineState
-  /**
-   * Clock for the author-time check of each added leaf's binding. Required when
-   * `proposals` carry an Add; the check runs after the fold and gate, so a leaf
-   * lapsed at tree time rejects as lapsed first.
-   */
   now?: Now
 }
 
-/**
- * The one place a commit carrying control-ledger entries is built: `commitInvite`,
- * `removeMember`, and `commitLedgerEntries` all route through it, so envelope and
- * head never drift apart.
- *
- * `enacted` is exactly what this commit enacts, and only the caller can decide it:
- * entries are enacted by *position*, so one whose content the log already carries is
- * a legitimate re-enactment (e.g. a demotion back to a previously-held role) and must
- * not be filtered by content.
- *
- * The envelope names only what this commit enacts, never the whole history: replaying
- * history would re-judge every past entry against the present roster, and a grant by
- * a since-demoted admin would read as a non-admin's — freezing every group that ever
- * rotated admins.
- *
- * When `enacted` is non-empty the commit also carries a group-context-extensions
- * proposal advancing the head by exactly those ids, in envelope order. An empty list
- * moves no head and carries no envelope.
- */
 export async function commitWithEntries(
   params: CommitWithEntriesParams,
 ): Promise<Awaited<ReturnType<typeof createEngineCommit>> & { enacted: Array<string> }> {
@@ -252,10 +213,6 @@ export async function commitWithEntries(
   }
   const ratchetTreeExtension = params.ratchetTreeExtension ?? false
   const requireAdmin = params.requireAdmin ?? true
-  // Same reason createInvite guards the inviter: a non-admin's commit is rejected by
-  // every receiver, so fail here rather than emitting a commit nobody will apply.
-  // Authority-aware: a device of an admin profile commits as that profile. Device-only commits
-  // (register/add/revoke/label) are authorized by proofs, not a role, so they pass requireAdmin:false.
   if (
     requireAdmin &&
     group.anchor.controller == null &&
@@ -265,12 +222,6 @@ export async function commitWithEntries(
     throw new Error('the committer must be an admin in the group roster')
   }
 
-  // Fold the entries exactly as every receiver will; refuse to author a commit the
-  // group would reject. Without this the write path fails *open*: the committer
-  // advances its own log and head while every receiver rejects the commit, forking
-  // itself off. Being an admin is not enough — an entry's own issuer must hold
-  // authority at the position it lands, so a token signed by a since-demoted admin is
-  // dead paper no matter who commits it.
   const inputs: Array<FoldInput> = []
   for (const token of enacted) {
     const verified = await verifyLedgerEntry({ token, crypto: group.crypto, yield: params.yield })
@@ -325,8 +276,6 @@ export async function commitWithEntries(
     if (!fold.ok) throw fold.error ?? new Error(fold.reason)
   }
 
-  // Same reason as the fold guard above: verify device entries against THIS group's tree and
-  // registry so the committer never authors a commit every receiver's own gate will reject.
   const proofCtx = {
     bindingOfDID: (d: string) => group.bindingOfDID(d),
     controllerOf: (d: string) => controllerOf({ registry: group.registry, deviceDID: d }),
@@ -454,17 +403,6 @@ export async function commitWithEntries(
   return { ...result, enacted }
 }
 
-/**
- * The entries an invite adds beyond the committer's own log: everything past the
- * log's length. Positional, never by content — a re-granted role is a token the log
- * already carries earlier, and content-narrowing would drop the very entry the invite
- * exists to enact.
- *
- * Positional narrowing is sound only when the invite's list *begins with* the
- * committer's log, so that is asserted, not assumed: an invite against a different
- * history would mis-slice and move the head by ids that do not follow the group's own,
- * corrupting the chain for every receiver.
- */
 function entriesAddedByInvite(group: GroupHandle, invite: Invite): Array<string> {
   const entries = INVITE_ENTRIES.get(invite) ?? [...invite.ledgerEntries]
   INVITE_ENTRIES.set(invite, entries)
@@ -476,10 +414,8 @@ function entriesAddedByInvite(group: GroupHandle, invite: Invite): Array<string>
 }
 
 export type CommitLedgerEntriesResult = {
-  /** Framed MLSMessage bytes. Broadcast to existing members via the DS. */
   commitMessage: Uint8Array
   newGroup: GroupHandle
-  /** Post-commit epoch the group is now at (== newGroup.epoch). */
   epoch: bigint
 }
 
@@ -488,25 +424,6 @@ export type CommitLedgerEntriesParams = YieldOptions & {
   tokens: Array<string>
 }
 
-/**
- * The admin write path for the control ledger: a commit carrying no membership
- * proposal, only the entries it enacts and the head move covering them. An entry that
- * never rides a commit is invisible to the head, and a joiner recomputing the head
- * would read the history as doctored.
- *
- * Enacts exactly `tokens` at the end of the log — including one whose content the log
- * already carries (how an admin is demoted back to a previously-held role). Rejects an
- * empty `tokens` list.
- *
- * Reads `group` and returns a NEW derived handle (`newGroup`); it never advances
- * `group`'s epoch. Adopt `newGroup` only after publication is accepted.
- * Before each build, call `group.reserveHandshakeGeneration(persist)`.
- * After the build returns, call `group.consumeHandshakeReservation(persist)` before
- * any journalling or publication. Reserve alone reuses an unconsumed generation.
- * Serialise reserve, build and consume against the source handle.
- * The mutex only serializes concurrent calls against one handle. A source whose commit
- * was accepted is superseded and must never be reused.
- */
 export async function commitLedgerEntries({
   group,
   tokens,
@@ -533,50 +450,20 @@ export async function commitLedgerEntries({
 }
 
 export type CommitInviteResult = {
-  /** The input invite, updated with the complete ledger, including any preservation clock. */
   invite: Invite
-  /** Framed MLSMessage bytes. Broadcast to existing members via the DS. */
   commitMessage: Uint8Array
-  /** Framed MLSMessage(Welcome) bytes. Delivered to the new member. */
   welcomeMessage: Uint8Array
   newGroup: GroupHandle
-  /** Post-commit epoch (== newGroup.epoch). NOT the commit's wire-header epoch: a
-   *  commit is framed at the sender's pre-commit epoch (== epoch - 1n), which is what
-   *  receivers compare against their own handle.epoch for ordering (see
-   *  readMessageEpoch). */
   epoch: bigint
 }
 
 export type CommitInviteParams = YieldOptions & {
-  /** Clock for the author-time check of the invitee's binding, read once. */
   now: Now
   group: GroupHandle
   keyPackage: KeyPackageBytes
   invite: Invite
 }
 
-/**
- * Commit an invite by adding the invitee's key package. Produces an MLS Commit +
- * Welcome.
- *
- * The invite's ledger entries are enacted here: their content ids ride the commit's
- * control envelope and advance the head by exactly those ids, so every receiver folds
- * the appended entries as it applies the Add. The envelope carries ids, not
- * bodies — a receiver holding neither the entry nor a `resolveLedgerEntries` resolver
- * throws MissingLedgerEntriesError.
- *
- * The invite carries the group's whole history (a joiner has nothing to fold it onto),
- * but only the entries beyond that history ride the commit — see
- * {@link entriesAddedByInvite} and {@link commitWithEntries}.
- * On success, updates the input invite with the complete ledger for delivery with the Welcome.
- * Failed attempts leave it unchanged. Retries always build from its original ledger entries.
- *
- * Reads `group` and returns a NEW derived handle (`newGroup`); it never advances
- * `group`. The caller MUST adopt `newGroup` — never reuse `group` — before the next
- * commit: two commits from the same source handle both frame at its epoch and diverge.
- * The mutex only serializes concurrent calls against one handle; it does not make a
- * second commit from a superseded handle safe.
- */
 export async function commitInvite({
   now,
   group,
@@ -637,7 +524,6 @@ export async function commitInvite({
     }
 
     const addProposal = engineAddProposal(keyPackageInput)
-    // A lifecycle group re-admitting a device replaces the leaf it still holds for that DID.
     const stale =
       group.anchor.controller == null
         ? undefined
@@ -656,7 +542,6 @@ export async function commitInvite({
     if (result.welcome == null) {
       throw new Error('commitInvite: expected a Welcome message for the add proposal')
     }
-    // Preservation may append a clock after the invite was prepared.
     await newGroup.applyLedgerEntries(result.enacted, options)
     const commitMessage = result.commit
     const welcomeMessage = result.welcome

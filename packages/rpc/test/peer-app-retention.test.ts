@@ -10,12 +10,6 @@ import { createFakeCrypto } from './fixtures/fake-crypto.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 30))
 
-/**
- * A per-procedure `retain: 'log'` marker declared in the group protocol makes a logged event
- * pull-drainable — retained by the hub and readable back with `fetchTopic` — while ephemeral
- * events (the default) and all RPC stay on the live mailbox lane. Both classes may share one
- * topic: `fetchTopic` returns only the logged frames.
- */
 const room = defineGroupProtocol({
   'room/posted': { type: 'event', retain: 'log', data: { type: 'object' } },
   'room/typing': { type: 'event', data: { type: 'object' } },
@@ -48,35 +42,22 @@ describe('per-procedure retention for app events', () => {
     })
     await flush()
 
-    // Both procedures share the one `room` topic. The logged one is dispatched to the log lane,
-    // the ephemeral one to the live mailbox lane.
     await alice.peer.protocol('room').dispatch('room/posted', { data: { text: 'kept' } })
     await alice.peer.protocol('room').dispatch('room/typing', { data: { text: 'gone' } })
     await flush()
 
-    // Both reach the online subscriber's handler live — the logged event is not diverted off the
-    // live path by being retained.
     expect(postedSeen).toEqual([{ text: 'kept' }])
     expect(typingSeen).toEqual([{ text: 'gone' }])
 
-    // Only the logged event is retained: draining the topic returns it and nothing else, decoded
-    // to its plaintext — proving pull-ability independently of the live delivery above.
     const { secret } = await alice.crypto.exportSecret({ label: APP_TOPIC_LABEL })
     const topicID = protocolTopic({ secret, epoch: 1, protocol: 'room' })
     const drained = await hub.fetchTopic({ subscriberDID: 'bob', topicID })
     expect(drained.messages).toHaveLength(1)
 
-    // Opened by a member of the group that has NOT already read this frame, and not by bob's own
-    // crypto: opening is a consuming operation on the real port (a ratchet generation is spent),
-    // and bob's peer opened this frame on the live lane above. The claim under test is that the
-    // frame is RETAINED and openable at this epoch, which is exactly what a fresh reader shows.
     const reader = createFakeCrypto({ epoch: 1, localDID: 'carol' })
     const [firstMessage] = drained.messages
     if (firstMessage === undefined) throw new Error('expected a drained message')
     const opened = await reader.unwrap({ bytes: firstMessage.payload })
-    // `v` included deliberately: the retained bytes are produced by `encodeEventFrame` off the
-    // transport, and a retained frame that omitted the wire version would be refused by the
-    // decode a live one passes. Pinning it here is what says the two paths agree.
     expect(JSON.parse(toUTF(opened.payload))).toEqual({
       v: BROADCAST_VERSION,
       payload: { typ: 'event', prc: 'room/posted', data: { text: 'kept' } },

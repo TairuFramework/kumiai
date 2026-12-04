@@ -61,7 +61,6 @@ describe('ts-mls integration spike', () => {
     const impl = await getCiphersuiteImpl()
     const context = makeContext(impl)
 
-    // Create Alice's credential and key package
     const aliceCredential = makeCredential('alice')
     const alice = await generateKeyPackage({
       credential: aliceCredential,
@@ -70,7 +69,6 @@ describe('ts-mls integration spike', () => {
       cipherSuite: impl,
     })
 
-    // Create group with Alice as sole member
     let aliceState = await createGroup({
       context,
       groupId: new TextEncoder().encode('test-group'),
@@ -81,7 +79,6 @@ describe('ts-mls integration spike', () => {
     expect(aliceState.groupContext.epoch).toBe(0n)
     expect(countLeafNodes(aliceState)).toBe(1)
 
-    // Create Bob's key package
     const bobCredential = makeCredential('bob')
     const bob = await generateKeyPackage({
       credential: bobCredential,
@@ -90,7 +87,6 @@ describe('ts-mls integration spike', () => {
       cipherSuite: impl,
     })
 
-    // Add Bob via proposal + commit
     const addProposal: DefaultProposal = {
       proposalType: defaultProposalTypes.add,
       add: { keyPackage: bob.publicPackage },
@@ -106,7 +102,6 @@ describe('ts-mls integration spike', () => {
     expect(countLeafNodes(aliceState)).toBe(2)
     expect(commitResult.welcome).toBeDefined()
 
-    // Bob joins via Welcome
     const bobState = await joinGroup({
       context,
       welcome: requireWelcome(commitResult.welcome).welcome,
@@ -123,7 +118,6 @@ describe('ts-mls integration spike', () => {
     const impl = await getCiphersuiteImpl()
     const context = makeContext(impl)
 
-    // Setup: Alice creates group, adds Bob
     const alice = await generateKeyPackage({
       credential: makeCredential('alice'),
       capabilities: defaultCapabilities(),
@@ -160,7 +154,6 @@ describe('ts-mls integration spike', () => {
       ratchetTree: aliceState.ratchetTree,
     })
 
-    // Alice encrypts a message
     const plaintext = new TextEncoder().encode('hello from alice')
     const aliceMsg = await createApplicationMessage({
       context,
@@ -169,7 +162,6 @@ describe('ts-mls integration spike', () => {
     })
     aliceState = aliceMsg.newState
 
-    // Bob decrypts the message — extract privateMessage from the MlsFramedMessage
     const privateMsg =
       aliceMsg.message.wireformat === wireformats.mls_private_message
         ? aliceMsg.message.privateMessage
@@ -187,7 +179,6 @@ describe('ts-mls integration spike', () => {
       bobState = result.newState
     }
 
-    // Bob encrypts a reply
     const reply = new TextEncoder().encode('hello from bob')
     const bobMsg = await createApplicationMessage({
       context,
@@ -196,7 +187,6 @@ describe('ts-mls integration spike', () => {
     })
     bobState = bobMsg.newState
 
-    // Alice decrypts the reply
     const bobPrivateMsg =
       bobMsg.message.wireformat === wireformats.mls_private_message
         ? bobMsg.message.privateMessage
@@ -218,7 +208,6 @@ describe('ts-mls integration spike', () => {
     const impl = await getCiphersuiteImpl()
     const context = makeContext(impl)
 
-    // Generate Ed25519 key pair the same way Enkaku does (via @noble/curves)
     const privateKey = ed25519.utils.randomSecretKey()
     const publicKey = ed25519.getPublicKey(privateKey)
 
@@ -235,7 +224,6 @@ describe('ts-mls integration spike', () => {
     expect(keyPackage.privatePackage).toBeDefined()
     expect(keyPackage.privatePackage.signaturePrivateKey).toEqual(privateKey)
 
-    // Verify this key package can be used to create a group
     const state = await createGroup({
       context,
       groupId: new TextEncoder().encode('enkaku-group'),
@@ -249,7 +237,6 @@ describe('ts-mls integration spike', () => {
     const impl = await getCiphersuiteImpl()
     const context = makeContext(impl)
 
-    // Setup: Alice creates group with Bob
     const alice = await generateKeyPackage({
       credential: makeCredential('alice'),
       capabilities: defaultCapabilities(),
@@ -285,10 +272,9 @@ describe('ts-mls integration spike', () => {
       ratchetTree: aliceState.ratchetTree,
     })
 
-    // Remove Bob
     const removeProposal: DefaultProposal = {
       proposalType: defaultProposalTypes.remove,
-      remove: { removed: 1 }, // Bob is at leaf index 1
+      remove: { removed: 1 },
     }
     const removeResult = await createCommit({
       context,
@@ -297,11 +283,9 @@ describe('ts-mls integration spike', () => {
     })
     aliceState = removeResult.newState
 
-    // Epoch advanced
     expect(aliceState.groupContext.epoch).toBe(2n)
     expect(countLeafNodes(aliceState)).toBe(1)
 
-    // Alice sends message in new epoch — Bob's old state cannot decrypt
     const aliceMsg = await createApplicationMessage({
       context,
       state: aliceState,
@@ -315,7 +299,6 @@ describe('ts-mls integration spike', () => {
             throw new Error('Expected private message')
           })()
 
-    // Bob tries to decrypt with old state — should fail
     await expect(
       processPrivateMessage({
         context,
@@ -357,7 +340,6 @@ describe('ts-mls integration spike', () => {
     })
     aliceState = addResult.newState
 
-    // Encode welcome for transport
     const welcomeWrapper = requireWelcome(addResult.welcome)
     const welcomeMsg = encode(mlsMessageEncoder, {
       welcome: welcomeWrapper.welcome,
@@ -366,13 +348,11 @@ describe('ts-mls integration spike', () => {
     })
     expect(welcomeMsg).toBeInstanceOf(Uint8Array)
 
-    // Decode welcome
     const decoded = decode(mlsMessageDecoder, welcomeMsg)
     expect(decoded).toBeDefined()
 
     expect(decoded?.wireformat).toBe(wireformats.mls_welcome)
     if (decoded?.wireformat === wireformats.mls_welcome) {
-      // Use decoded welcome to join
       const bobState = await joinGroup({
         context,
         welcome: (decoded as MlsWelcomeMessage).welcome,

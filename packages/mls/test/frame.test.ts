@@ -80,7 +80,6 @@ describe('decryptFramed', () => {
       decryptFramed(bobGroup, { message: first, expectedAAD: utf8.encode('topic-b') }),
     ).rejects.toThrow('does not match expected AAD')
 
-    // The refused frame still opens at its generation, and the next one after it.
     const reopened = await decryptFramed(bobGroup, { message: first, expectedAAD: aad })
     expect(new TextDecoder().decode(reopened.payload)).toBe('one')
     const second = await aliceGroup.encrypt({ plaintext: utf8.encode('two'), aad })

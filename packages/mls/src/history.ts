@@ -68,7 +68,6 @@ export type HistorySizeParams = {
   entries: ReadonlyArray<VerifiedLedgerEntry>
 }
 
-/** Count validated controller history. Callers apply the horizon only to lifecycle groups. */
 export function historySize({ tree, entries }: HistorySizeParams): number {
   let size = 0
   for (const leaf of tree.leaves()) {

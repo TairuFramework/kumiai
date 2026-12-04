@@ -27,28 +27,9 @@ import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bo
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
-/**
- * The port contracts, against real MLS. The identical suites run in `@kumiai/rpc` over the test
- * doubles, and running the two against one contract is the whole point: a clause only one side
- * can pass is a divergence, and every divergence found this way had already cost something.
- */
-
-// The suite's port shapes are structural — it cannot import `@kumiai/rpc` without putting a cycle
-// in the package graph — so this is what keeps them honest: the REAL port types must be assignable
-// to them, checked by the compiler rather than by eye. This package is the one place that may
-// depend on both.
 const _cryptoIsAPort = (crypto: GroupCrypto): ConformanceCryptoMember['crypto'] => crypto
 const _mlsIsAPort = (mls: GroupMLS): ConformanceMLSMember['mls'] => mls
 
-// THE TRIPWIRE, and the reverse direction is the whole point of it. The assignments above only
-// prove the suite asks for nothing the port lacks; they say nothing about a port member the suite
-// has never heard of. That gap is invisible by construction — a member with no clause produces no
-// failure — and it was real: eight of `GroupMLS`'s twelve members had no contract at all, across
-// the recovery and ledger lanes, which carry the group's whole authority state.
-//
-// These assignments fail to compile the moment a port grows a member the conformance shape does
-// not carry. Adding one is then a decision — write the clause, or widen the shape and say why it
-// has none — rather than something that happens silently.
 const _cryptoCoversPort = (crypto: ConformanceCryptoMember['crypto']): GroupCrypto => crypto
 const _mlsCoversPort = (mls: ConformanceMLSMember['mls']): GroupMLS => mls
 

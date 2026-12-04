@@ -25,8 +25,6 @@ describe('readMessageAAD', () => {
   })
 
   test('returns null without throwing for garbage or non-application frames', () => {
-    // ts-mls throws before parsing an oversized declared length. A tiny typed array with a
-    // forged length exercises that branch without allocating a 64 MB fixture.
     const oversized = new Uint8Array(1)
     Object.defineProperty(oversized, 'length', { value: 64_000_001 })
     for (const bytes of [
@@ -90,7 +88,6 @@ describe('readMessageAAD', () => {
     await expect(
       receiver.decrypt({ message: rewritten, expectedAAD: new Uint8Array([1, 0, 97]) }),
     ).rejects.toThrow()
-    // A rejected rewrite must not consume the original frame's key.
     await expect(
       receiver.decrypt({ message: sealed, expectedAAD: originalAAD }),
     ).resolves.toMatchObject({

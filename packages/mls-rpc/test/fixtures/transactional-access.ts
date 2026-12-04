@@ -23,11 +23,6 @@ export type StoredRow = {
   revision: number
 }
 
-/**
- * A host's durable group row plus pending table. Every write is conditional on the revision the
- * writer read and bumps it, so a same-epoch stale state cannot land after a newer one. Writes are
- * serialised, which orders an earlier save ahead of a later open.
- */
 export type TransactionalStore = {
   snapshot(): StoredRow
   save(
@@ -38,16 +33,9 @@ export type TransactionalStore = {
     epoch?: number,
   ): Promise<void>
   records: Map<string, PendingAppFrame>
-  /** Resolves once every write issued so far has settled: a read after it sees them. */
   settled(): Promise<void>
-  /** Another connection's commit to the row: same state, next revision. */
   bump(): void
-  /**
-   * Once queued writes settle, a store over a copy of the row and the same pending table: a
-   * restarted process reads what was committed, and its writes stay its own.
-   */
   fork(): Promise<TransactionalStore>
-  /** Runs inside a write, before the row changes. Tests throw, wait or bump from here. */
   beforeWrite?: (() => void | Promise<void>) | undefined
 }
 
@@ -81,8 +69,6 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
       const write = tail.then(async () => {
         await store.beforeWrite?.()
         if (row.revision !== expected) throw new RevisionConflictError(expected, row.revision)
-        // One transaction: the state row and the pending row together. A duplicate frame ID keeps
-        // its first record; the key is still consumed once, by this state.
         row = { epoch: epoch ?? row.epoch, state: state.slice(), ledger, revision: expected + 1 }
         if (record != null && !store.records.has(record.frame.id)) {
           store.records.set(record.frame.id, record)
@@ -105,11 +91,6 @@ export type TransactionalAccess = {
   live(): GroupHandle
 }
 
-/**
- * A transactional {@link HandleAccess}: every mutation and open works on a handle restored from
- * the stored row and is published only after its conditional write commits. An open holds the
- * handle lock only to read the row and to publish, never across the write.
- */
 export async function createTransactionalAccess(
   member: RealMember,
   store: TransactionalStore,
@@ -145,8 +126,6 @@ export async function createTransactionalAccess(
       release()
     }
   }
-  // A handle is published only if its write is newer than the live one's: an open publishes
-  // after its lock is released, and a mutation may have committed in between.
   const publish = (next: GroupHandle, revision: number): void => {
     if (revision <= liveRevision) return
     live = next
@@ -154,7 +133,6 @@ export async function createTransactionalAccess(
     publishedAdmission = next.sendAdmission()
   }
 
-  // Opens are serialised among themselves, so the revision below belongs to the one in flight.
   let openTail: Promise<void> = Promise.resolve()
   let openRevision = -1
 

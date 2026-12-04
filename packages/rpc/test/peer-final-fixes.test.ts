@@ -155,7 +155,6 @@ test('a rejoin that lands on the stranded epoch number clears the strand', async
   const carol = makeMLSPeer(hub, 'carol', secret, { epoch: 2, members, recovery })
   peers.push(carol)
   await carol.peer.resync()
-  // Bob stranded on a losing branch one epoch past the group: the rejoin lands on epoch 3 again.
   const store = createMemoryAppOutbox()
   await store.putCommitCursor({ position: null, epoch: 3, stranded: true })
   const events: Array<RecoveryEvent> = []
@@ -188,7 +187,6 @@ test('a rejoin that lands on the same epoch number captures a new app anchor', a
   const exportSecret = vi.spyOn(bob.crypto, 'exportSecret')
   expect((await bob.peer.recover()).advanced).toBe(true)
   expect(await bob.mls.readEpoch()).toBe(3)
-  // The forced rotation landed on the same number: the app anchor is captured again, not kept.
   expect(exportSecret).toHaveBeenCalledWith({ label: APP_TOPIC_LABEL })
 })
 
@@ -203,7 +201,6 @@ test('an ambiguous same-number anchor record found at startup asks for confirmed
   peers.splice(peers.indexOf(bob), 1)
   const slot = await bob.anchorStore.load()
   if (slot == null) throw new Error('Missing anchor')
-  // A forced rejoin that would land on its old epoch number, interrupted before it resolved.
   await bob.anchorStore.save({
     anchor: slot.anchor,
     pending: {
@@ -247,7 +244,6 @@ test('incomplete ledgers skip commit processing and later wakeups can retry', as
   expect(process).not.toHaveBeenCalled()
   expect(await bob.mls.readEpoch()).toBe(1)
   complete.mockResolvedValue(true)
-  // The next commit delivery is the later wakeup: its pull walks the skipped commit as well.
   await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 2 })
   await drainUntil(() => process.mock.calls.length === 2, 'retried commit processing')
   expect(await bob.mls.readEpoch()).toBe(3)
@@ -265,7 +261,6 @@ test('an incomplete ledger retries the skipped commit on its own backoff in a qu
   await drainUntil(() => complete.mock.calls.length > 0, 'ledger check')
   await vi.advanceTimersByTimeAsync(100)
   expect(process).not.toHaveBeenCalled()
-  // No later delivery: the responder comes back and only the retry timer can find it.
   complete.mockResolvedValue(true)
   await vi.advanceTimersByTimeAsync(1000)
   await drainUntil(() => process.mock.calls.length === 1, 'retried commit processing')

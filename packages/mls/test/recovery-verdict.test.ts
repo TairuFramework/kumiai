@@ -67,7 +67,6 @@ test.each(['missing', 'failed'] as const)(
   },
 )
 
-// Saturated-log verification can exceed 30s on shared CI runners.
 test('recovery refuses a saturated candidate even when the known epoch has no applied events', async () => {
   const candidate = await saturatedRegistry()
   const [did, projection] = [...candidate.controllers][0] ?? []

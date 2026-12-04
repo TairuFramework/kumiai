@@ -8,21 +8,7 @@ import { createHubMux, type ReceiveLaneEnded } from '../src/hub-mux.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 10))
 
-/**
- * A drain the caller did not end is a lane that has to be reported.
- *
- * `receive` is ONE long-lived channel, drained once. When it ends — the hub refused it, the
- * connection dropped, the server handed the lane to a newer channel for the same DID — every
- * listener simply stops being called. Nothing throws, and a peer that is only READING a topic
- * calls nothing that could: it is indistinguishable from a group with nothing to say. The
- * connection belongs to the host, so the host is the only thing that can reconnect it, and this
- * notice is how it learns it must.
- *
- * This is the same silent-failure shape as the swallowed subscribe (`onSubscribeFailed`), one
- * level up: there a single topic went unread, here the whole lane does.
- */
 describe('the mux reports a push lane that ended without being asked to', () => {
-  /** A hub whose receive channel this test can end, in either of the two ways it can end. */
   function endableHub(hub: FakeHub, end: 'done' | 'throw'): { hub: LogHub; endLane: () => void } {
     let ended = false
     const wrapped: LogHub = {
@@ -71,7 +57,6 @@ describe('the mux reports a push lane that ended without being asked to', () => 
       onReceiveEnded: (event) => ended.push(event),
     })
 
-    // The control: the lane is live and delivering before it ends.
     const got: Array<string> = []
     mux.onInbound('topic:x', (message) => got.push(message.sequenceID))
     await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })
@@ -79,7 +64,6 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     expect(got).toHaveLength(1)
     expect(ended).toEqual([])
 
-    // The lane ends under the mux, the way a server handing it to a newer channel does.
     wrapped.endLane()
     await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([2]) })
     await flush()
@@ -112,14 +96,6 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     await mux.dispose()
   })
 
-  /**
-   * A HOST THAT WIRED NOTHING STILL FINDS OUT. Both conditions leave a peer that looks healthy
-   * and is not — every call keeps succeeding and the group merely appears to have gone quiet —
-   * so the host least likely to notice is precisely the one that wired no handler.
-   *
-   * Routed through `@sozai/log`, and to the console only when logging is NOT configured — an
-   * unconfigured logtape discards records, which would put this back where it started.
-   */
   test('with no handler wired, the ending is warned rather than swallowed', async () => {
     const hub = new FakeHub()
     const wrapped = endableHub(hub, 'done')
@@ -130,7 +106,6 @@ describe('the mux reports a push lane that ended without being asked to', () => 
       const mux = createHubMux({
         hub: wrapped.hub,
         localDID: 'bob',
-        // No onReceiveEnded.
       })
       mux.onInbound('topic:x', () => {})
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })
@@ -170,8 +145,6 @@ describe('the mux reports a push lane that ended without being asked to', () => 
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([2]) })
       await flush()
 
-      // The host handled it, so the fallback stays out of the way — including an empty handler,
-      // which is how a host says "handled" on purpose.
       expect(ended).toHaveLength(1)
       expect(warnings).toEqual([])
       await mux.dispose()
@@ -180,13 +153,6 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     }
   })
 
-  /**
-   * THE PATH AN APP ACTUALLY TAKES. An app configures `@sozai/log` and collects what this stack
-   * reports; the console fallback exists only for the case where it has not. Asserted separately
-   * because the two branches fail in opposite directions — a record that goes to the console when
-   * logging IS configured is noise an app cannot route, and one that goes to the logger when it
-   * is NOT is silence.
-   */
   test('with logging configured, the report goes to the logger and not the console', async () => {
     const hub = new FakeHub()
     const wrapped = endableHub(hub, 'done')
@@ -201,9 +167,6 @@ describe('the mux reports a push lane that ended without being asked to', () => 
         },
       },
       loggers: [
-        // Without an entry covering it, logtape treats the meta logger as unconfigured, attaches a
-        // console sink of its own and prints an info-level notice on every configure() — noise in
-        // a test that swaps out `console.error` to assert on what does and does not reach it.
         { category: ['logtape', 'meta'], lowestLevel: 'error', sinks: [] },
         { category: ['kumiai'], lowestLevel: 'debug', sinks: ['capture'] },
       ],
@@ -223,8 +186,6 @@ describe('the mux reports a push lane that ended without being asked to', () => 
 
       expect(records).toHaveLength(1)
       expect(records[0]?.category).toEqual(['kumiai', 'rpc'])
-      // ERROR, not warn: `@sozai/log`'s own default config admits error and drops warn, so a
-      // warning would be discarded by the setup most apps start from.
       expect(records[0]?.level).toBe('error')
       expect(consoleErrors).toEqual([])
       await mux.dispose()
@@ -234,19 +195,6 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     }
   })
 
-  /**
-   * THE MIDDLE CASE, and the whole reason this exists. The two tests above cover the two ends —
-   * a config that routes ['kumiai'], and no config at all. Neither is what a real app does.
-   *
-   * `isSetup()` answers "did someone call setup()", not "will this record reach anyone". An app
-   * taking the documented easy path configures logging whose loggers do not cover ['kumiai'], so
-   * the console fallback stays out of the way and the record is dropped for want of a matching
-   * logger — the peer goes silently deaf through the most ordinary setup an app can perform.
-   *
-   * Asserted against the REAL getDefaultConfig(): a test that configures its own sink proves only
-   * that logging works when someone already thought about the category, which is not the failing
-   * case.
-   */
   test('a default setup() carries the report rather than dropping it', async () => {
     const hub = new FakeHub()
     const wrapped = endableHub(hub, 'done')
@@ -280,8 +228,6 @@ describe('the mux reports a push lane that ended without being asked to', () => 
       localDID: 'bob',
       onReceiveEnded: (event) => ended.push(event),
     })
-    // Opened AND delivering first, so the silence below is a lane that ended quietly rather than
-    // one that was never there — a mux that never called `receive` would also report nothing.
     const got: Array<string> = []
     mux.onInbound('topic:x', (message) => got.push(message.sequenceID))
     await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })

@@ -5,10 +5,16 @@ import { expect, test } from 'vitest'
 test('public declarations do not reach vendor declarations', () => {
   const entry = fileURLToPath(new URL('../lib/index.d.ts', import.meta.url))
   const program = ts.createProgram([entry], {
-    skipLibCheck: true,
+    skipLibCheck: false,
+    target: ts.ScriptTarget.ESNext,
     module: ts.ModuleKind.NodeNext,
     moduleResolution: ts.ModuleResolutionKind.NodeNext,
   })
+  expect(
+    program
+      .getSemanticDiagnostics()
+      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')),
+  ).toEqual([])
   const checker = program.getTypeChecker()
   const source = program.getSourceFile(entry)
   if (source == null) throw new Error('Build declarations before testing the public boundary')
@@ -42,7 +48,7 @@ test('public declarations do not reach vendor declarations', () => {
     }
     for (const info of checker.getIndexInfosOfType(type)) walk(info.type)
     for (const prop of type.getProperties()) {
-      if (prop.name.startsWith('#') || prop.name.startsWith('__@')) continue
+      if (prop.name.startsWith('#')) continue
       if (prop.declarations?.every((node) => !node.getSourceFile().fileName.includes('/mls/lib/')))
         continue
       walk(checker.getTypeOfSymbol(prop))

@@ -3,7 +3,6 @@ import { describe, expect, test } from 'vitest'
 
 import { fetchHubInfo } from '../src/hub-info.js'
 
-/** A fetch that answers from `reply`, or hangs until its signal aborts when `reply` is null. */
 function routedFetch(reply: (url: string) => Response | null): {
   fetch: Fetch
   reads: Array<string>

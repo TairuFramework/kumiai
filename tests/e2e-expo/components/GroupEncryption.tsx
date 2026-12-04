@@ -10,18 +10,15 @@ import { useState } from 'react'
 import { Button, Text } from 'react-native'
 
 async function createGroupMessage(): Promise<string> {
-  // Create two identities
   const alice = randomIdentity()
   const bob = randomIdentity()
 
-  // Alice creates a group
   const { group: aliceGroup } = await createGroup({
     now: Date.now,
     identity: alice,
     groupID: 'e2e-test',
   })
 
-  // Create invite for Bob
   const { invite } = await createInvite({
     group: aliceGroup,
     identity: alice,
@@ -29,10 +26,8 @@ async function createGroupMessage(): Promise<string> {
     permission: 'member',
   })
 
-  // Bob generates a key package
   const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
 
-  // Alice commits the invite
   const { welcomeMessage, newGroup } = await commitInvite({
     now: Date.now,
     group: aliceGroup,
@@ -40,7 +35,6 @@ async function createGroupMessage(): Promise<string> {
     invite,
   })
 
-  // Bob joins via Welcome
   const { group: bobGroup } = await processWelcome({
     identity: bob,
     invite,
@@ -48,7 +42,6 @@ async function createGroupMessage(): Promise<string> {
     keyPackageBundle: bobKP,
   })
 
-  // Alice encrypts, Bob decrypts
   const msg = new TextEncoder().encode('hello from expo')
   const message = await newGroup.encrypt({ plaintext: msg })
   const decrypted = await bobGroup.processMessage({ message })

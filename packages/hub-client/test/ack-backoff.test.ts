@@ -34,8 +34,6 @@ test('flush waits for a size-triggered send already in flight', async () => {
   expect(received).toEqual(['s1'])
 })
 
-// Generated from the hand-rolled formula before it moved onto @sozai/async; must stay bit-identical.
-// Columns: base, max, jitter, attempt, the Uint32 drawn, expected delay.
 const PARITY: Array<[number, number, number, number, number, number]> = [
   [1000, 30000, 0, 0, 0, 1000],
   [1000, 30000, 0, 0, 1, 1000],

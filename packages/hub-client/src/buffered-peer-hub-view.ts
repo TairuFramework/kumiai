@@ -10,7 +10,6 @@ import type { PeerScopedHubViewParams } from './peer-scoped-hub-view.js'
 import { createPeerScopedHubView } from './peer-scoped-hub-view.js'
 
 type BufferedFrame = { message: StoredMessage; expiresAt?: number }
-// Retired readers retain their own resolver, never a successor's wakeup slot.
 type Reader = {
   closed: boolean
   reading: boolean
@@ -35,7 +34,6 @@ function wakeReader(drain: Drain): void {
 function closeReader({ drain, reader }: { drain: Drain; reader: Reader }): void {
   if (reader.closed) return
   reader.closed = true
-  // Delayed cleanup can run after a successor acquires this drain.
   if (drain.reader === reader) drain.reader = undefined
   const wake = reader.wake
   reader.wake = undefined
@@ -51,16 +49,9 @@ export class BufferedPeerHubViewError extends Error {
 
 export type BufferedPeerHubView = MailboxHub & { dispose: () => void }
 
-/** Epoch view of this buffer's group: both calls must refer to the view's `groupID`. */
 export type BufferedEpochInspection = {
-  /** Epoch a frame's ciphertext claims, or `undefined` when it carries none. */
   inspectEpoch(ciphertext: Uint8Array): bigint | undefined
-  /** The group's local epoch, or `null` when the group is not held. */
   currentEpoch(): number | null
-  /**
-   * Called after this group's local epoch changes, only once `currentEpoch()` already returns the
-   * new epoch: held frames are re-checked inside the listener. Returns the unsubscribe.
-   */
   onEpochChanged(listener: () => void): () => void
 }
 
@@ -72,7 +63,6 @@ export type BufferedPeerHubViewParams = PeerScopedHubViewParams & {
   logger?: Logger
 }
 
-/** Retain the peer's receive sink through session teardown before decrypting buffered frames. */
 export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): BufferedPeerHubView {
   const { isAcknowledged, ...hub } = createPeerScopedHubView(params)
   const drains = new Map<string, Drain>()
@@ -81,7 +71,6 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
     try {
       const epoch = params.epochs.inspectEpoch(fromB64(decodeEnvelope(message.payload).ciphertext))
       const localEpoch = params.epochs.currentEpoch()
-      // A new-epoch frame can arrive before its commit. Hold it until teardown or expiry.
       return epoch == null || localEpoch == null || epoch <= BigInt(localEpoch)
     } catch {
       return true
@@ -153,7 +142,6 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
       if (disposed) throw new BufferedPeerHubViewError('Hub tunnel buffer is disposed')
       const key = `${did}/${options?.topicID ?? ''}`
       let drain = drains.get(key)
-      // Each drain has one transport reader. A successor acquires it only after teardown returns it.
       if (drain?.reader != null)
         throw new BufferedPeerHubViewError('Hub tunnel buffer already has a reader')
       const carried: Array<BufferedFrame> = []
@@ -189,7 +177,6 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
                 continue
               }
               if (!future && current.queue.length - held >= 256) {
-                // Leave the overflow frame unacked: it is redelivered on the hub's next replay.
                 logDrop(message, 'handoff-capacity')
                 throw new BackpressureError('Hub tunnel responder handoff buffer overflow')
               }
@@ -234,15 +221,12 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
               if (index !== -1) {
                 const frame = current.queue.splice(index, 1)[0] as BufferedFrame
                 current.queuedIDs.delete(frame.message.sequenceID)
-                // A replay can queue while the original is still being handled.
                 if (isAcknowledged(frame.message.sequenceID)) {
                   try {
                     void Promise.resolve(current.inner.ack?.(frame.message.sequenceID)).catch(
                       () => {},
                     )
-                  } catch {
-                    // Local acknowledgement already proves this replay was handled.
-                  }
+                  } catch {}
                   continue
                 }
                 return { value: frame.message, done: false }

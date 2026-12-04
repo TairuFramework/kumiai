@@ -43,7 +43,6 @@ export function agent(seedByte: number): OwnIdentity {
   return { ...createFullIdentity({ privateKey: privateKey }), privateKey }
 }
 
-/** A delegating device and the trusted grant it holds. */
 export type BindingIssuer = { identity: OwnIdentity; parent: string }
 
 export async function bindingFor(
@@ -106,7 +105,6 @@ export async function lifecycleGroup(
     groupID: 'lifecycle-ledger',
     controller: await bindingFor(identity, prefix),
     controllerLog,
-    // Isolate ledger checks from the proposal rules supplied by the later consensus gate.
     commitPolicy: () => 'accept',
     resolveLedgerEntries: async (ids) =>
       ids.map((id) => {
@@ -118,7 +116,6 @@ export async function lifecycleGroup(
   return { group, identity, tokens }
 }
 
-/** Exercise real Add and Welcome crypto without relying on the role-based invite API. */
 export async function addMember(
   group: GroupHandle,
   identity: OwnIdentity,
@@ -171,7 +168,6 @@ export function publish(tokens: Map<string, string>, entries: Array<string>) {
   for (const token of entries) tokens.set(ledgerEntryDigest(token), token)
 }
 
-/** Bypass the author gate to exercise hostile entry rejection on receive. */
 export async function rawEnact(group: GroupHandle, tokens: Array<string>) {
   const head = readLedgerHead(group)
   if (head == null) throw new Error('Missing ledger head')

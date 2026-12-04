@@ -131,3 +131,14 @@ Internal test infrastructure: private unpublished `@kumiai/mls-testing`, `@kumia
 Validate the coordinated adoption with type checks and the migrated nine tests, byte key-package/hub
 round trips, Welcome joins from both producers without side trees, v3 restore refusal and recovery,
 policy self-removal/refusal behavior, and stock-peer Welcome/application interoperability.
+
+## Self-removal persistence
+
+Both `GroupHandle.proposeSelfRemoval` and the group-lifecycle `proposeSelfRemoval` entry point
+now require a `persist` callback and throw without one. Persist the updated group before
+publishing the proposal, including its consumed handshake reservation.
+
+Update `packages/plugin-p2p/src/groups/own-agents.ts:757` and tests passing
+`proposeSelfRemoval` to `withHandle` or `readHandle`: `access-default-ownership.test.ts`,
+`own-agents-admission.test.ts`, `own-agents-handoff.test.ts` and `own-agents-leave.test.ts`.
+These supplied Kubun references remain verify-before-editing; this task did not inspect Kubun.

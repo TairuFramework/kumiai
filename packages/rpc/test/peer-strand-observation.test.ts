@@ -152,8 +152,6 @@ describe('commit strand observations', () => {
     const rs = secret(0x9a)
     const original = decodeMemoryCommit(encodeMemoryCommit(1, 'bob'))
     if (original == null) throw new Error('missing memory commit')
-    // The port double models a ciphertext edit beyond the sender-data sample: authorship is
-    // still readable, while the commit content is invalid and cannot be processed.
     const tampered = new TextEncoder().encode(JSON.stringify({ ...original, invalidContent: true }))
     const reader = createMemoryGroupMLS({ recoverySecret: rs, epoch: 1, localDID: 'carol' })
     expect(await reader.readCommitHeader(tampered)).toEqual({ epoch: 1, committerDID: 'bob' })

@@ -31,10 +31,7 @@ const MEMBER_LEAF = 1
 const THIRD_LEAF = 2
 
 const ANCHOR_BYTES = new Uint8Array([0xf1, 0x00, 0x01, 0x02, 0x03])
-/** The head bytes a commit enacting nothing must re-install unchanged. */
 const HEAD_BYTES = new Uint8Array([0x01, 0xaa, 0xbb, 0xcc])
-/** Any other head: what a commit moving the head to a value the envelope does not
- *  account for would install. */
 const OTHER_HEAD_BYTES = new Uint8Array([0x01, 0xde, 0xad, 0xbe])
 
 function roster(entries: Array<[string, GroupPermission]>): RosterState {
@@ -119,8 +116,6 @@ function headExtension(bytes: Uint8Array): GroupExtension {
   return { type: LEDGER_HEAD_EXTENSION_TYPE, data: bytes }
 }
 
-/** A non-head, non-anchor GroupContext extension type — stands in for something like
- *  external_senders that an admin must not be able to inject or strip on a head move. */
 const EXTRA_EXTENSION_TYPE = 0xf200
 const EXTRA_BYTES = new Uint8Array([0x09, 0x08, 0x07])
 
@@ -132,7 +127,6 @@ function reservedExtension(bytes: Uint8Array): GroupExtension {
   return { type: RESERVED_EXTENSION_TYPE, data: bytes }
 }
 
-/** The list a legitimate head update installs: the unchanged anchor and the head. */
 function controlExtensions(head: Uint8Array): Array<GroupExtension> {
   return [anchorExtension(ANCHOR_BYTES.slice()), headExtension(head)]
 }
@@ -297,8 +291,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('group_context_extensions accepts moving only the head while every other extension is unchanged', () => {
-    // A group carrying an extra extension: moving the head to its expected value while
-    // leaving the anchor and the extra extension byte-identical and in place is accepted.
     const current = [
       anchorExtension(ANCHOR_BYTES.slice()),
       extraExtension(EXTRA_BYTES.slice()),
@@ -336,8 +328,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('group_context_extensions accepts installing the reserved extension with empty data, but not an unreserved one', () => {
-    // The rule must permit exactly one new thing — installing RESERVED_EXTENSION_TYPE
-    // with no data — not open the gate to any addition.
     const current = [anchorExtension(ANCHOR_BYTES.slice()), headExtension(HEAD_BYTES.slice())]
     const installsReserved = gceProposal([
       anchorExtension(ANCHOR_BYTES.slice()),
@@ -365,13 +355,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('group_context_extensions rejects installing the reserved extension with non-empty data', () => {
-    // The `extensionData.length === 0` conjunct, which nothing else in this file can fail on:
-    // every other case here passes empty data, so deleting that conjunct (or the `instanceof`
-    // beside it) leaves all of them green. What survives that mutation is not theoretical — an
-    // admin installing 0xf102 with bytes OF HIS CHOOSING into the GroupContext inside an
-    // otherwise-valid head move, which is exactly what this policy's doc comment promises cannot
-    // happen. The type is reserved and nothing consumes it yet, so no policy exists for what its
-    // data may say; until one does, the only permitted data is none.
     const current = [anchorExtension(ANCHOR_BYTES.slice()), headExtension(HEAD_BYTES.slice())]
     const installsWithData = gceProposal([
       anchorExtension(ANCHOR_BYTES.slice()),
@@ -387,8 +370,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('group_context_extensions rejects a second copy of an already-installed reserved extension', () => {
-    // Once installed, the reserved type is carried like any other extension —
-    // the added-entry allowance is for installing it, not for duplicating it.
     const current = [
       anchorExtension(ANCHOR_BYTES.slice()),
       headExtension(HEAD_BYTES.slice()),
@@ -446,8 +427,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('a commit that enacts entries without a group_context_extensions proposal is rejected', () => {
-    // Entries would be enacted while the head stood still, so the head would stop
-    // covering the ledger and an omission would become undetectable.
     const add = addProposal(MEMBER_DID)
     expect(
       defaultCommitPolicy({
@@ -540,8 +519,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('an admin cannot launder a member by-reference remove of a third party', () => {
-    // The committer is an admin, but the Remove was authored by a member; the
-    // effective sender is the member, so the third-party remove is rejected.
     const laundered = commit(ADMIN_LEAF, [withSender(removeProposal(THIRD_LEAF), MEMBER_LEAF)])
     expect(defaultCommitPolicy({ incoming: laundered, context: context() })).toBe('reject')
   })
@@ -607,7 +584,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('removing a target still admin in the candidate roster is rejected', () => {
-    // No demotion rode this commit, so the target is still admin after the fold.
     const roles = roster([
       [ADMIN_DID, 'admin'],
       [THIRD_DID, 'admin'],
@@ -641,8 +617,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('an admin cannot self-remove while still admin in the candidate roster', () => {
-    // The candidate-admin check precedes the self-removal shortcut, so an admin
-    // must demote itself in the same envelope before it may remove its own leaf.
     const remove = removeProposal(ADMIN_LEAF)
     expect(
       defaultCommitPolicy({
@@ -663,9 +637,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('an add is rejected when the candidate roster grants the added DID nothing', () => {
-    // The gap this rule closes: an admin — or a modified commitInvite — adding a leaf the
-    // group's own roster never granted a role to. Honest paths always enact the grant in the
-    // same commit, so a DID absent from the candidate roster is one nothing admitted.
     const add = addProposal(OUTSIDER_DID)
     expect(
       defaultCommitPolicy({
@@ -676,9 +647,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('an add is accepted when only the candidate roster grants the added DID', () => {
-    // The honest invite shape: the invitee's grant rides the same commit as the Add, so it
-    // exists in the candidate roster and not the base one. Checking baseRoster here would
-    // reject every legitimate invite.
     const granted = roster([
       [ADMIN_DID, 'admin'],
       [MEMBER_DID, 'member'],
@@ -694,8 +662,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('an add of a DID already on the roster is accepted without a fresh grant', () => {
-    // A re-add — a second device, or a rejoin after removal — enacts no new entry. The rule
-    // asks whether the added DID holds a role, never whether this commit granted it.
     const add = addProposal(MEMBER_DID)
     expect(
       defaultCommitPolicy({
@@ -706,7 +672,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('a non-admin add of a granted DID is still rejected', () => {
-    // The admin gate runs first and is unchanged: a granted DID does not let a member add.
     const add = addProposal(MEMBER_DID)
     expect(
       defaultCommitPolicy({
@@ -743,8 +708,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('an add whose credential identity is malformed is rejected without throwing', () => {
-    // A receiver judging an untrusted commit cannot let a malformed credential throw past the
-    // policy boundary — defaultCommitPolicy is documented pure and total.
     const add = addProposalWithCredential({
       credentialType: defaultCredentialTypes.basic,
       identity: new TextEncoder().encode('not json at all'),
@@ -755,8 +718,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('psk and reinit stay admin-gated and read no leaf', () => {
-    // They shared the add case arm before it was split out; the split must not change them.
-    // Neither carries a leaf, so `taggedProposal` remains the honest fixture for both.
     for (const proposalType of [defaultProposalTypes.psk, defaultProposalTypes.reinit]) {
       const proposal = taggedProposal(proposalType)
       expect(
@@ -783,8 +744,6 @@ describe('defaultCommitPolicy', () => {
       didOfLeaf: (leafIndex) => (leafIndex === ADMIN_LEAF ? deviceDID : undefined),
       controllerOf: (did) => (did === normalizeDID(deviceDID) ? profileDID : undefined),
     })
-    // An admin-gated proposal from the device leaf is accepted because
-    // authority(deviceDID) === profileDID === admin.
     expect(
       defaultCommitPolicy({
         incoming: commit(ADMIN_LEAF, [withSender(psk, undefined)]),
@@ -811,8 +770,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('a device-only commit head-move by a non-admin sender is accepted', () => {
-    // registerDevice's shape: a non-admin device leaf moving the head with no other
-    // proposal, authorized structurally because enactsOnlyDeviceEntries is true.
     const gce = gceProposal(controlExtensions(HEAD_BYTES.slice()))
     expect(
       defaultCommitPolicy({
@@ -823,8 +780,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('a head-move by a non-admin sender is rejected when the commit is not device-only', () => {
-    // Same proposal shape as the accepted case above, but enactsOnlyDeviceEntries stays false
-    // (the default) — a mixed or non-device commit falls back to the plain admin rule.
     const gce = gceProposal(controlExtensions(HEAD_BYTES.slice()))
     expect(
       defaultCommitPolicy({
@@ -850,7 +805,6 @@ describe('defaultCommitPolicy', () => {
   test('an add with no matching enacted device add entry is rejected for a non-admin sender', () => {
     const add = addProposal(OUTSIDER_DID)
     const ctx = context({
-      // Wrong op: a revoke entry for the same subject does not authorize an Add.
       enactedDeviceEntries: [{ subject: normalizeDID(OUTSIDER_DID), op: 'revoke' }],
     })
     expect(
@@ -877,7 +831,6 @@ describe('defaultCommitPolicy', () => {
   test('a remove with no matching enacted device revoke entry is rejected for a non-admin sender', () => {
     const remove = removeProposal(THIRD_LEAF)
     const ctx = context({
-      // Matches a different subject entirely.
       enactedDeviceEntries: [{ subject: normalizeDID(OUTSIDER_DID), op: 'revoke' }],
     })
     expect(
@@ -889,8 +842,6 @@ describe('defaultCommitPolicy', () => {
   })
 
   test('the anti-demotion guard still rejects a remove of an admin leaf even with a matching revoke entry', () => {
-    // Safety preserved: the device carve-out never reaches an admin leaf, because the
-    // anti-demotion check runs first and unconditionally.
     const roles = roster([
       [ADMIN_DID, 'admin'],
       [THIRD_DID, 'admin'],

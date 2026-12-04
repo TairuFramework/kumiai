@@ -1,39 +1,3 @@
-/**
- * Conformance suite for the `HubStore` contract.
- *
- * Hosts implementing `HubStore` run this against their own store:
- *
- * ```ts
- * import { testHubStoreConformance } from '@kumiai/hub-conformance'
- *
- * testHubStoreConformance({ createStore: () => new SQLHubStore(freshDatabase()) })
- * ```
- *
- * `createStore` MUST return a fresh empty store per case, configured with default retention zero,
- * so `purge({ olderThan: 0 })` can empty a topic whose only subscriber holds the default. (A
- * non-zero default floors the age bound and the purge-empties clauses never fire.)
- *
- * Every clause exists because a plausible implementation gets it wrong. Three are load-bearing: a
- * store treating `retain` as a no-op passes all but "the retention class governs deletion"; one
- * deriving all retention from delivery passes all but "publish with no subscribers is retained";
- * one hanging the idempotency key off the message row passes all but "the dedup record outlives
- * the log".
- *
- * **Trim** is driven through `trim({ topicID, before })`. Depth-vs-age policy is the host's; the
- * suite asserts only trim's invariant: it moves `oldest`, never touches `head`, never removes a
- * `publishID` record.
- *
- * **Atomicity cannot be proven in-process.** The racing-publish case runs N publishes concurrently
- * on one instance, which a non-transactional read-then-write CAS store still passes because
- * nothing interleaves. Hosts MUST also run it against their real database over SEPARATE
- * CONNECTIONS — the only version that proves the head comparison, sequence mint, append and head
- * advance happen in one transaction.
- *
- * SQL release runners MUST supply `setTime` and run SQLite and PostgreSQL with separate
- * publisher and reader connections. The backward-clock clause must run on both engines.
- *
- * @module hub-conformance
- */
 import type { HubStore } from '@kumiai/hub-protocol'
 import {
   HeadMismatchError,
@@ -45,44 +9,17 @@ import {
 import { describe, expect, test } from 'vitest'
 
 export type HubStoreConformanceParams = {
-  /** Returns a fresh, empty store. Called once per test case. */
   createStore: () => HubStore | Promise<HubStore>
-  /**
-   * The maximum retention, in seconds, the store returned by `createStore` is configured to
-   * allow. Must be greater than zero — a hub that retains nothing has nothing to serve.
-   */
   maxRetention: number
-  /** Controls the store clock. Required for SQL release conformance on both database engines. */
   setTime?: (milliseconds: number) => void
-  /**
-   * The per-topic log depth `createStore` is configured to keep before evicting the oldest log
-   * frame. Omit it and the depth clause is skipped. When present it counts LOG frames only: the
-   * clause floods a topic with this many mailbox frames and asserts the commit log survives. Use a
-   * modest value (at least 11, to leave the ordering clause's frames intact) to keep the run quick.
-   */
   maxDepth?: number
-  /**
-   * The per-DID key-package storage cap `createStore` is configured with. Omit to skip the
-   * key-package quota clause. When present, the store must reject an upload past this many stored
-   * packages for one owner with `KeyPackageQuotaExceededError`.
-   */
   maxKeyPackagesPerDID?: number
-  /**
-   * The per-DID subscription cap `createStore` is configured with. Omit to skip the subscription
-   * quota clause. When present, the store must reject a subscribe past this many distinct topics
-   * for one DID with `SubscriptionQuotaExceededError`.
-   */
   maxSubscriptionsPerDID?: number
 }
 
 const ALICE = 'did:key:alice'
 const BOB = 'did:key:bob'
 const CAROL = 'did:key:carol'
-// Readable rather than a minted 43-char base64url topicID: this suite drives the hub store
-// directly and never crosses the enkaku client/server boundary, where `serve` auto-validates
-// params against the protocol (which pins `topicID` to `^[A-Za-z0-9_-]{43}$`). So the pattern
-// never runs against these fixtures. A suite that DID publish through a real client/server would
-// have to mint valid base64url topicIDs — see hub-server's `fixtureTopic` helper.
 const TOPIC = 'topic:conformance'
 
 function payload(byte: number): Uint8Array {
@@ -305,7 +242,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       const store = await createStore()
       await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
 
-      // Two publishes to the same topic, with the same subscribers, differing only in class.
       const { sequenceID: mailbox } = await store.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -322,9 +258,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       await store.ack({ recipientDID: BOB, sequenceIDs: [mailbox, logged] })
       expect((await store.fetch({ recipientDID: BOB })).messages).toHaveLength(0)
 
-      // Both acked. The mailbox frame's readers were all known at publish time, so it is gone.
-      // The log frame stays: a member invited tomorrow must read frames published today, which no
-      // refcount over current subscribers can account for.
       const result = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.messages.map((message) => message.sequenceID)).toEqual([logged])
       expect(result.head).toBe(logged)
@@ -348,14 +281,8 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       })
       expect(mailbox).not.toBe(logged)
 
-      // The head is the last accepted LOG publish. A store advancing it on every publish anchors
-      // the head to a frame the frame's own last ack deletes: readers pull the log, never see that
-      // sequenceID, and every later conditional publish compares against something unfetchable.
       const result = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.head).toBe(logged)
-      // The mailbox frame is not in the log even BEFORE it is acked. Asserting only after the ack
-      // would pass on a store that logs mailbox frames, since the ack is what removes them — the
-      // assertion must come first to mean anything.
       expect(result.messages.map((message) => message.sequenceID)).toEqual([logged])
 
       await store.ack({ recipientDID: BOB, sequenceIDs: [mailbox] })
@@ -374,8 +301,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         payload: payload(1),
         retain: 'log',
       })
-      // A mailbox frame on a topic that carries a log. Nothing stops a member: the class is the
-      // publisher's to choose, and the store never infers it from the topic.
       const { sequenceID: mailbox } = await store.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -389,7 +314,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         retain: 'log',
       })
 
-      // It IS delivered. Push is untouched by the class: a mailbox frame reaches every subscriber.
       const delivered = await store.fetch({ recipientDID: BOB })
       expect(delivered.messages.map((message) => message.sequenceID)).toEqual([
         first,
@@ -397,18 +321,11 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         second,
       ])
 
-      // And it is NOT in the log (a topic's log is its log-class frames and nothing else), which
-      // is what keeps the log's tip reachable. A mailbox frame does not move the head, so a reader
-      // meeting one in the log would advance its cursor to a position the head can never equal, and
-      // every CAS anchored there would lose forever on a non-retained frame. One such publish, by
-      // any member, would permanently wedge every writer on the topic.
       const log = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(log.messages.map((message) => message.sequenceID)).toEqual([first, second])
       expect(log.head).toBe(second)
       expect(log.oldest).toBe(first)
 
-      // Paging honours the class: the limit counts log frames, so a page of mailbox frames cannot
-      // hand a draining reader an empty page while log frames still wait.
       const page = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC, after: first })
       expect(page.messages.map((message) => message.sequenceID)).toEqual([second])
     })
@@ -424,8 +341,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       })
       expect(typeof sequenceID).toBe('string')
 
-      // A log frame's retention is not a function of delivery: it is here though nobody was
-      // subscribed when it was published.
       await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
       const result = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.messages.map((message) => message.sequenceID)).toEqual([sequenceID])
@@ -472,9 +387,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
 
       await store.trim({ topicID: TOPIC, before: last })
 
-      // Bob acked neither, so both were pending. A delivery references a log entry, does not own
-      // it, and cannot be pushed once its referent is gone, so it goes with it. A store whose
-      // delivery rows do not cascade leaks a row that can never be delivered.
       const delivered = await store.fetch({ recipientDID: BOB })
       expect(delivered.messages.map((message) => message.sequenceID)).toEqual([last])
       expect(first < last).toBe(true)
@@ -491,8 +403,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         }),
       ).rejects.toThrow(RetentionExceededError)
 
-      // Refused, not downgraded: a peer that believed it had asked for more would be stranded. Bob
-      // is not a subscriber at all.
       await expect(store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).rejects.toThrow(
         NotSubscribedError,
       )
@@ -510,8 +420,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         retain: 'log',
       })
 
-      // The most aggressive sweep frees nothing: Carol asked for the maximum, and the topic's
-      // bound is the longest any subscriber asked for.
       await store.purge({ olderThan: 0 })
 
       const result = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
@@ -539,8 +447,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       expect(beforeTrim.oldest).toBe(first)
       expect(beforeTrim.head).toBe(last)
 
-      // Exclusive bound: only entries strictly below `last` are removed, so `last` survives and
-      // stays head — trim moves oldest without touching head.
       await store.trim({ topicID: TOPIC, before: last })
 
       const after = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
@@ -567,9 +473,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         )
       }
 
-      // Byte order is the only order the design has: `expectedHead` equality and `head`/`oldest`/
-      // `after` as cursors all compare these as strings. A bare decimal fails on the 9-to-10
-      // boundary ("10" < "9"); a UUID fails on the very first pair.
       expect([...sequenceIDs].sort()).toEqual(sequenceIDs)
       for (let index = 1; index < sequenceIDs.length; index++) {
         const prev = sequenceIDs[index - 1]
@@ -633,9 +536,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         }),
       ).rejects.toThrow(HeadMismatchError)
 
-      // "Stores nothing" is the load-bearing half — a store that appends then throws passes on the
-      // throw alone. The loser left no log entry, no delivery row, and did not move the head:
-      // payload(3) is nowhere, in either index.
       const result = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.messages.map((message) => message.sequenceID)).toEqual([first, winner])
       expect(result.messages.map((message) => message.payload)).toEqual([payload(1), payload(2)])
@@ -657,10 +557,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         publishID: 'publish-1',
       })
 
-      // The replay re-sends what the caller journalled, byte for byte — including an expectedHead
-      // the accepted publish above has itself made stale. The dedup check must precede the CAS: a
-      // store that compares first raises HeadMismatchError, and the caller concludes its publish
-      // was lost when it landed.
       const { sequenceID: replayed } = await store.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -680,9 +576,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       const store = await createStore()
       await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
 
-      // The accepted publish: BOB gets a delivery, and the store reports deduped false. Returning
-      // deduped true here (or omitting the flag) would tell the hub to skip the live fan-out of a
-      // genuine new frame.
       const accepted = await store.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -692,13 +585,9 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       })
       expect(accepted.deduped).toBe(false)
 
-      // Drain and ack the one delivery, so BOB's queue is empty and the log holds exactly [seq].
       await store.ack({ recipientDID: BOB, sequenceIDs: [accepted.sequenceID] })
       expect((await store.fetch({ recipientDID: BOB })).messages).toHaveLength(0)
 
-      // The replay: same publishID, byte for byte. Returns the SAME sequenceID and reports deduped
-      // — the signal the hub reads to NOT re-fan-out. A store always returning deduped false goes
-      // red here.
       const replay = await store.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -709,15 +598,10 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       expect(replay.sequenceID).toBe(accepted.sequenceID)
       expect(replay.deduped).toBe(true)
 
-      // It appended nothing: the log is still exactly [seq], head unmoved.
       const log = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(log.messages.map((message) => message.sequenceID)).toEqual([accepted.sequenceID])
       expect(log.head).toBe(accepted.sequenceID)
 
-      // And — the load-bearing half — it created NO new delivery. BOB acked the original and has an
-      // empty queue; a store re-running fan-out on the replay would refill it, and the hub would
-      // push a frame BOB already applied, named by a sequenceID whose delivery is gone. The queue
-      // must stay empty.
       expect((await store.fetch({ recipientDID: BOB })).messages).toHaveLength(0)
     })
 
@@ -733,10 +617,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         publishID: 'publish-original',
       })
 
-      // A capture-and-replay, which is a different thing from the publishID replay above: the
-      // same bytes handed back by somebody who merely OBSERVED them, under a publishID the
-      // original publisher never used. The idempotency record cannot catch it — the replayer
-      // picks the key — so the store alone decides what position the frame gets.
       const { sequenceID: replayed } = await store.publish({
         senderDID: CAROL,
         topicID: TOPIC,
@@ -745,23 +625,13 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         publishID: 'publish-replay',
       })
 
-      // A FLOOR, deliberately, not "strictly greater". A store that deduplicated on content would
-      // hand back the original sequenceID, and that is equally safe for the reader described
-      // below. What must never happen is a replay landing BELOW the original.
       expect(replayed >= original).toBe(true)
-
-      // Why this is a security clause and not a tidiness one. `@kumiai/rpc`'s commit lane resolves
-      // two commits at one epoch by sequenceID order: the lower one stands, the higher one is
-      // stepped over. A replayed commit frame landing below the frame a peer already applied would
-      // read as the LOSING side of a fork on every peer that applied the original, and each would
-      // rejoin — a group-wide heal per replay, for bytes that were already delivered once.
     })
 
     test('the dedup record outlives the log: a replay after a trim still returns the original sequenceID', async () => {
       const store = await createStore()
       await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
 
-      // The first publish on the topic: the caller journals `expectedHead: null` and this key.
       const { sequenceID } = await store.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -770,7 +640,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         expectedHead: null,
         publishID: 'publish-1',
       })
-      // A later entry gives trim an exclusive bound past `sequenceID`.
       const { sequenceID: sentinel } = await store.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -778,10 +647,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         retain: 'log',
       })
 
-      // The dedup record has its own retention and is never removed by trim. A store hanging the
-      // key off the message row loses it here, and the replay below silently becomes an ordinary
-      // new publish — which then fails its CAS against a head naming the frame trim just removed,
-      // with no way for the caller to learn its publish had landed.
       await store.trim({ topicID: TOPIC, before: sentinel })
 
       const { sequenceID: replayed } = await store.publish({
@@ -792,8 +657,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         expectedHead: null,
         publishID: 'publish-1',
       })
-      // The returned sequenceID names a frame that no longer exists, and that is correct: the
-      // replay asks "did my publish land?", not "give me my frame".
       expect(replayed).toBe(sequenceID)
 
       const result = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
@@ -801,19 +664,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       expect(result.head).toBe(sentinel)
     })
 
-    /**
-     * READ THIS BEFORE TRUSTING A GREEN RUN OF THIS CASE — in-process it proves almost nothing.
-     * The N publishes fire without awaiting but run on ONE event loop against ONE connection, so
-     * nothing interleaves between read and write: a three-statement, non-transactional CAS store
-     * passes every time while being exactly the race the head exists to eliminate.
-     *
-     * It does catch a store that ignores `expectedHead` outright, or whose losers do not raise
-     * HeadMismatchError.
-     *
-     * To have force, a host MUST also run this against its real database over SEPARATE CONNECTIONS
-     * with the publishes genuinely concurrent — the only version that proves the head comparison,
-     * sequence mint, append and head advance happen in one transaction.
-     */
     test('racing publishes at the same head yield exactly one accepted append', async () => {
       const store = await createStore()
       await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
@@ -850,8 +700,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
     test('fetchTopic refuses a non-subscriber', async () => {
       const store = await createStore()
       await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
-      // A log frame, so the allowed call below has something to hand back: the subject is
-      // authorization, and a mailbox frame would be absent from the log for an unrelated reason.
       await store.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1), retain: 'log' })
 
       const allowed = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
@@ -878,19 +726,11 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         retain: 'log',
       })
 
-      // Trim ABOVE the tip: every log frame goes, including the one the head names. Every other
-      // trim clause leaves a surviving frame, so a host deriving `head = max(sequenceID)` over the
-      // retained log passes them all — an empty log is the only thing that tells a stored head from
-      // a derived one.
       await store.trim({ topicID: TOPIC, before: `${last}\uffff` })
 
       const result = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
-      // The log really is empty: frames gone, not hidden. (Assert deletion first, or a store that
-      // trims nothing passes the head assertion below for free.)
       expect(result.messages).toHaveLength(0)
       expect(result.oldest).toBeNull()
-      // And the head still names the last accepted log publish. A derived head is null here, and a
-      // peer reading null CASes `expectedHead: null`, wins, and forks the group at the hub.
       expect(result.head).toBe(last)
       expect(first < last).toBe(true)
     })
@@ -905,15 +745,11 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         retain: 'log',
       })
 
-      // The most aggressive age sweep, on a topic whose only subscriber holds the default: it
-      // empties the log.
       await store.purge({ olderThan: 0 })
 
       const result = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.messages).toHaveLength(0)
       expect(result.oldest).toBeNull()
-      // purge honours trim's invariant: it never touches the head. The head outlives the age bound
-      // exactly as it outlives a trim.
       expect(result.head).toBe(last)
     })
 
@@ -929,16 +765,11 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         publishID: 'publish-1',
       })
 
-      // purge empties the log — the frame the record names is gone...
       await store.purge({ olderThan: 0 })
       expect(
         (await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).messages,
       ).toHaveLength(0)
 
-      // ...but the dedup record has its own retention, and purge honours trim's invariants: no
-      // deleter reaches it. A host hanging the key off the frame loses it to the sweep, and the
-      // replay silently becomes a new publish that fails its CAS against a head naming the purged
-      // frame — the caller told its commit was lost when it landed.
       const { sequenceID: replayed } = await store.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -966,21 +797,13 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         retain: 'log',
       })
 
-      // Both frames are pending for Bob before he leaves.
       const pending = await store.fetch({ recipientDID: BOB })
       expect(pending.messages.map((message) => message.sequenceID)).toEqual([mailbox, logged])
 
-      // Bob is the only subscriber. unsubscribe is a delivery operation, not a trim: it frees the
-      // mailbox frame whose last reader Bob was, and leaves the log frame (which trim alone may
-      // remove) standing. A host that implements unsubscribe as "drop this subscriber's deliveries
-      // then GC any frame with no deliveries left" destroys the commit log the first time a group's
-      // last member unsubscribes.
       await store.unsubscribe({ subscriberDID: BOB, topicID: TOPIC })
       await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
 
-      // The mailbox frame is gone: its only reader left...
       expect((await store.fetch({ recipientDID: BOB })).messages).toHaveLength(0)
-      // ...and the log frame and the head are exactly where they were.
       const result = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.messages.map((message) => message.sequenceID)).toEqual([logged])
       expect(result.head).toBe(logged)
@@ -991,31 +814,24 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
       await store.subscribe({ subscriberDID: CAROL, topicID: TOPIC })
 
-      // No `retain`. The default is the backward-compatibility hinge: every app, rendezvous and
-      // tunnel frame publishes without one, and a host that defaults an absent `retain` to 'log'
-      // turns all of them into log-class frames — never GC'd, each moving the head of its topic.
       const { sequenceID } = await store.publish({
         senderDID: ALICE,
         topicID: TOPIC,
         payload: payload(1),
       })
 
-      // It never was a log frame: it is absent from the log and it did not move the head...
       const before = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(before.messages).toHaveLength(0)
       expect(before.head).toBeNull()
-      // ...and it IS delivered, to every subscriber, exactly as a mailbox frame always was.
       expect((await store.fetch({ recipientDID: BOB })).messages.map((m) => m.sequenceID)).toEqual([
         sequenceID,
       ])
 
-      // Delivery-derived: once every subscriber acks, the frame is gone.
       await store.ack({ recipientDID: BOB, sequenceIDs: [sequenceID] })
       await store.ack({ recipientDID: CAROL, sequenceIDs: [sequenceID] })
       expect((await store.fetch({ recipientDID: BOB })).messages).toHaveLength(0)
       expect((await store.fetch({ recipientDID: CAROL })).messages).toHaveLength(0)
 
-      // The frame is deleted, and the head — which it never moved — is still null.
       const after = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(after.head).toBeNull()
       expect(after.oldest).toBeNull()
@@ -1037,15 +853,10 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         retain: 'log',
       })
 
-      // Trim past both frames. trim removes log entries; a mailbox frame is not one — it is
-      // delivery-derived, freed by ack or age, never by trim. A DELETE scoped to the whole topic
-      // rather than the log class silently drops the pending mail below the bound.
       await store.trim({ topicID: TOPIC, before: `${logged}\uffff` })
 
-      // The log frame is gone...
       const result = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
       expect(result.messages).toHaveLength(0)
-      // ...and the mailbox frame's pending delivery is untouched and still deliverable.
       expect((await store.fetch({ recipientDID: BOB })).messages.map((m) => m.sequenceID)).toEqual([
         mailbox,
       ])
@@ -1056,8 +867,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         const store = await createStore()
         await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
 
-        // The depth bound is real: publish one past it in LOG frames, and the oldest log frame is
-        // evicted, oldest first.
         const logIDs: Array<string> = []
         for (let index = 0; index <= maxDepth; index++) {
           logIDs.push(
@@ -1076,10 +885,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         expect(bounded.oldest).toBe(logIDs[1])
         expect(bounded.head).toBe(logIDs[logIDs.length - 1])
 
-        // Now the flood. A separate topic: one log frame (the commit), then `maxDepth` mailbox
-        // frames on it. Any member may publish a mailbox frame to a log topic, so a host counting
-        // them against the same depth lets that member evict the commit log, and offline peers can
-        // no longer converge from the hub.
         const other = 'topic:conformance-depth'
         await store.subscribe({ subscriberDID: BOB, topicID: other })
         const { sequenceID: commit } = await store.publish({
@@ -1103,11 +908,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       })
     }
 
-    /**
-     * The subscriber list IS the fan-out. A server reads it to decide who a published frame goes
-     * to, so a store that answers it wrongly delivers to the wrong members or to nobody — and the
-     * frame is gone either way, since a mailbox frame nobody was listening for is dropped.
-     */
     test('getSubscribers reflects the subscriptions, and unsubscribing removes one', async () => {
       const store = await createStore()
       expect(await store.getSubscribers({ topicID: TOPIC })).toEqual([])
@@ -1122,16 +922,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       expect(await store.getSubscribers({ topicID: TOPIC })).toEqual([ALICE])
     })
 
-    /**
-     * KEY PACKAGES ARE SINGLE-USE, and this is the one clause here that is an MLS requirement
-     * rather than a hub one. A KeyPackage carries an init key an inviter encrypts a Welcome to;
-     * handing the same one to two inviters means two members joining on one key, which breaks the
-     * forward secrecy the whole stack rests on.
-     *
-     * The store is the only thing in a position to enforce it — nothing downstream can tell a
-     * fresh package from a re-served one — so a store that fetched without consuming would be
-     * silently wrong in the one way nobody else can catch.
-     */
     test('a fetched key package is consumed, and is never served twice', async () => {
       const store = await createStore()
       await store.storeKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-1' })
@@ -1143,8 +933,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       expect(second).toHaveLength(1)
       expect(second).not.toEqual(first)
 
-      // The shelf is empty, and an empty shelf is an empty answer rather than an error: an
-      // inviter that cannot get a package has to be told, not thrown at.
       expect(await store.fetchKeyPackages({ ownerDID: ALICE, count: 1 })).toEqual([])
     })
 
@@ -1153,7 +941,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       await store.storeKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-only' })
 
       expect(await store.fetchKeyPackages({ ownerDID: BOB, count: 1 })).toEqual([])
-      // Fewer than asked for, rather than a throw or a padded list.
       expect(await store.fetchKeyPackages({ ownerDID: ALICE, count: 5 })).toEqual(['kp-only'])
     })
 
@@ -1164,8 +951,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       await store.storeKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-dead', notAfter: past })
       await store.storeKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-live', notAfter: future })
 
-      // FIFO would hand out the dead one first, and the inviter would reject it when it built the
-      // Add — a failure the fetcher cannot diagnose and the owner cannot see.
       expect(await store.fetchKeyPackages({ ownerDID: ALICE, count: 2 })).toEqual(['kp-live'])
     })
 
@@ -1199,15 +984,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       expect(await store.fetchKeyPackages({ ownerDID: ALICE, count: 1 })).toEqual(['kp-1'])
     })
 
-    /**
-     * A LAST-RESORT PACKAGE IS THE ONE KEY PACKAGE A STORE MAY SERVE TWICE. It carries the
-     * `last_resort` extension (draft-ietf-mls-extensions), which marks it reusable by design, so
-     * the reuse the clause above forbids is here the entire point — it is the floor that keeps a
-     * member addable after an attacker has drained their ordinary pool.
-     *
-     * A store that consumed it would reintroduce the outage this exists to prevent, and, like
-     * single-use enforcement, nothing downstream is in a position to notice.
-     */
     test('a last-resort key package is served without ever being consumed', async () => {
       const store = await createStore()
       await store.storeLastResortKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-last-resort' })
@@ -1221,37 +997,12 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       expect(await store.fetchLastResortKeyPackage({ ownerDID: BOB })).toBeNull()
     })
 
-    /**
-     * THE SLOT IS PER OWNER. The mirror of the clause below: a read written as
-     * `SELECT blob FROM key_packages WHERE is_last_resort LIMIT 1` — dropping `AND owner = ?`
-     * rather than `AND is_last_resort` — passes every other last-resort clause here, because each
-     * of them exercises a single DID.
-     *
-     * The consequence used to be worse than init-key reuse: `commitInvite` handed whatever key
-     * package it was given straight to the Add proposal without checking the package's credential
-     * DID against the invite's recipient, so a fetch for BOB that returned ALICE's last-resort
-     * package Welcomed ALICE into the group while the ledger entry granted the role to BOB. That
-     * path is closed now — a fetch for BOB that returns ALICE's package fails the invite outright
-     * at `commitInvite`'s recipient binding in `@kumiai/mls`, so ALICE can never be added — but the
-     * store must not produce a cross-owner read in the first place, so this clause stays required.
-     */
     test("one owner's last-resort package is never served for another", async () => {
       const store = await createStore()
       await store.storeLastResortKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-alice-last-resort' })
       expect(await store.fetchLastResortKeyPackage({ ownerDID: BOB })).toBeNull()
     })
 
-    /**
-     * A plausible SQL shape puts both kinds of package in one table
-     * (`key_packages(owner, blob, is_last_resort)`) and writes the last-resort read as
-     * `SELECT blob FROM key_packages WHERE owner = ? LIMIT 1` — omitting `AND is_last_resort`. That
-     * store passes every other clause here, because the DID it is tested against always has a
-     * last-resort row. Give it a DID with an ordinary package and no last-resort slot: the null
-     * clause above uses BOB, who has nothing at all, so it does not catch this. If the read falls
-     * through to the ordinary pool, an attacker who first drains this DID's quota-fallback budget
-     * gets the same single-use package served back forever — init-key reuse on exactly the package
-     * this branch exists to keep single-use.
-     */
     test('a last-resort read never falls through to the ordinary pool', async () => {
       const store = await createStore()
       await store.storeKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-ordinary' })
@@ -1265,7 +1016,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       expect(await store.fetchLastResortKeyPackage({ ownerDID: ALICE })).toBe('kp-new')
     })
 
-    /** The slot must not become a back door that re-serves single-use packages. */
     test('an occupied last-resort slot does not make ordinary packages reusable', async () => {
       const store = await createStore()
       await store.storeLastResortKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-last-resort' })
@@ -1273,7 +1023,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
 
       expect(await store.fetchKeyPackages({ ownerDID: ALICE, count: 1 })).toEqual(['kp-ordinary'])
       expect(await store.fetchKeyPackages({ ownerDID: ALICE, count: 1 })).toEqual([])
-      // The two live in separate places: draining the pool left the slot untouched.
       expect(await store.fetchLastResortKeyPackage({ ownerDID: ALICE })).toBe('kp-last-resort')
     })
 
@@ -1286,9 +1035,7 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         await expect(
           store.storeKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-overflow' }),
         ).rejects.toThrow(KeyPackageQuotaExceededError)
-        // Reject, not evict: the earliest package is still there to be consumed.
         expect(await store.fetchKeyPackages({ ownerDID: ALICE, count: 1 })).toEqual(['kp-0'])
-        // The cap is per DID: a different owner is unaffected.
         await expect(
           store.storeKeyPackage({ ownerDID: BOB, keyPackage: 'kp-bob' }),
         ).resolves.toBeUndefined()
@@ -1306,8 +1053,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
           })
         }
 
-        // Without this, a host that tops up on a schedule fills its cap with dead entries and can
-        // never upload again — the pool is permanently wedged and the owner has no way to see it.
         await expect(
           store.storeKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-live', notAfter: future }),
         ).resolves.toBeUndefined()
@@ -1317,8 +1062,6 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
       test('the last-resort slot is not charged against the per-DID cap', async () => {
         const store = await createStore()
         await store.storeLastResortKeyPackage({ ownerDID: ALICE, keyPackage: 'kp-last-resort' })
-        // A full ordinary pool alongside an occupied slot: the slot bought no headroom and cost
-        // none. A store that charged it would let a full pool block the floor.
         for (let i = 0; i < maxKeyPackagesPerDID; i++) {
           await store.storeKeyPackage({ ownerDID: ALICE, keyPackage: `kp-${i}` })
         }
@@ -1338,11 +1081,9 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
         await expect(
           store.subscribe({ subscriberDID: ALICE, topicID: 'topic:overflow' }),
         ).rejects.toThrow(SubscriptionQuotaExceededError)
-        // Re-subscribing to a topic ALICE already holds does not count against the cap.
         await expect(
           store.subscribe({ subscriberDID: ALICE, topicID: 'topic:0' }),
         ).resolves.toEqual(expect.any(String))
-        // The cap is per DID.
         await expect(
           store.subscribe({ subscriberDID: BOB, topicID: 'topic:overflow' }),
         ).resolves.toEqual(expect.any(String))

@@ -25,7 +25,6 @@ import {
 
 const flush = () => new Promise((r) => setTimeout(r, 30))
 
-/** A hub view that can hold a publish open, and record the order things happened in. */
 function gatedHub(
   hub: FakeHub,
   onPublish?: (params: HubPublishParams) => Promise<void> | void,
@@ -44,7 +43,6 @@ function gatedHub(
   }
 }
 
-/** The commit frames actually in the log, in order. A fork would put two at one epoch. */
 function commitFrames(hub: FakeHub, recoverySecret: Uint8Array) {
   return hub.published.filter((m) => m.topicID === commitTopic(recoverySecret))
 }
@@ -54,8 +52,6 @@ describe('the commit loop converges, serializes and journals', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x21)
 
-    // Bob's first publish is held until Alice's has landed, so both peers demonstrably
-    // built against epoch 1 — the race is constructed, not hoped for.
     let bobPublishes = 0
     let releaseBob: (() => void) | undefined
     const aliceLanded = new Promise<void>((resolve) => {
@@ -68,7 +64,6 @@ describe('the commit loop converges, serializes and journals', () => {
 
     const alice = makeMLSPeer(
       gatedHub(hub, async (params) => {
-        // Alice does not get to publish until Bob has framed his commit at epoch 1.
         if (params.publishID != null) await bobHasBuilt
       }),
       'alice',
@@ -102,26 +97,15 @@ describe('the commit loop converges, serializes and journals', () => {
     const [, bobResult] = await Promise.all([aliceCommit, bobCommit])
     await flush()
 
-    // Bob lost a compare-and-set and cleared his slot — the same two motions a lost commit
-    // makes, and the reason this assertion is here rather than assumed. A rebase is the
-    // expected path, so it reports NOTHING: a host told otherwise would tell its user an
-    // operation failed while the retry that carries it is still in flight, and for a remove
-    // that is the security-relevant direction to be wrong in.
     expect(bobResult.lost).toBeUndefined()
 
-    // Bob framed at epoch 1, lost the compare-and-set, pulled Alice's commit, and framed
-    // the SECOND attempt at epoch 2 — against the handle her commit rebased him onto.
     expect(bobFramedAt).toEqual([1, 2])
-    expect(bob.journal.puts()).toBe(2) // one per attempt: the loser wrote, cleared, wrote again
+    expect(bob.journal.puts()).toBe(2)
 
-    // No fork: two commits in the log, at consecutive epochs, and nothing left pending.
     expect(commitFrames(hub, recoverySecret)).toHaveLength(2)
     expect(alice.journal.slot()).toBeNull()
     expect(bob.journal.slot()).toBeNull()
 
-    // The loser's entries LANDED — in the winner's ledger, not just in his own. This is
-    // the assertion the question exists for: a commit that framed at a superseded epoch
-    // would be dropped by every other member and this would hold only Alice's token.
     const ledger = [memoryEntryID(aliceToken), memoryEntryID(bobToken)]
     expect(alice.mls.ledgerIDs()).toEqual(ledger)
     expect(bob.mls.ledgerIDs()).toEqual(ledger)
@@ -247,19 +231,13 @@ describe('the commit loop converges, serializes and journals', () => {
     const second = 'signed-token: dave is an admin'
     const framedAt: Array<number> = []
 
-    // Both calls are made before either can finish. The compare-and-set cannot help here —
-    // it resolves races between devices, and these are two callers on one.
     await Promise.all([
       alice.peer.commit({ build: buildLedgerCommit(alice, [first], { framedAt }) }),
       alice.peer.commit({ build: buildLedgerCommit(alice, [second], { framedAt }) }),
     ])
     await flush()
 
-    // The second build ran at epoch 2: it saw the first commit adopted. Two builds against
-    // one handle would both read epoch 1 and frame two commits at the same epoch.
     expect(framedAt).toEqual([1, 2])
-    // Neither lost a compare-and-set — they never raced — and the single journal slot was
-    // never occupied by two commits at once.
     expect(alice.journal.puts()).toBe(2)
     expect(alice.journal.putWhileOccupied()).toBe(0)
 
@@ -276,8 +254,6 @@ describe('the commit loop converges, serializes and journals', () => {
     const trace: Array<string> = []
     const journal = createMemoryCommitJournal({ trace })
 
-    // A competing admin lands a commit while this peer's first attempt is in flight, so
-    // the run covers both terminal outcomes: a lost compare-and-set, then an accepted one.
     let seenPublishes = 0
     const hubView = gatedHub(hub, async (params) => {
       if (params.publishID == null) return
@@ -293,17 +269,14 @@ describe('the commit loop converges, serializes and journals', () => {
     const token = 'signed-token: carol is an admin'
     await alice.peer.commit({ build: buildLedgerCommit(alice, [token]) })
 
-    // The ordering, not merely the presence of both. The write is durable BEFORE the frame
-    // can reach the hub — that is the window a crash lands in — and the slot is cleared
-    // only once the hub has answered, whichever way it answered.
     expect(trace.map((step) => step.split(':')[0])).toEqual([
-      'journal.put', // attempt 1: journalled...
-      'hub.publish', // ...then published, and lost the compare-and-set
-      'journal.clear', // the loser's slot is cleared, and the commit dropped untouched
-      'journal.put', // attempt 2, rebased onto the winner
+      'journal.put',
       'hub.publish',
-      'journal.markAccepted', // the hub's answer, written down before the host adopts it
-      'journal.clear', // accepted: cleared after onAccepted ran
+      'journal.clear',
+      'journal.put',
+      'hub.publish',
+      'journal.markAccepted',
+      'journal.clear',
     ])
     expect(journal.slot()).toBeNull()
     expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(token)])
@@ -315,8 +288,6 @@ describe('the commit loop converges, serializes and journals', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x24)
 
-    // Five consecutive losses. On a busy group with several active admins this is ordinary
-    // contention, and an attempt count would turn it into a thrown error.
     let attempts = 0
     const hubView = gatedHub(hub, async (params) => {
       if (params.publishID == null) return
@@ -335,7 +306,6 @@ describe('the commit loop converges, serializes and journals', () => {
     ).resolves.toEqual({})
     await flush()
 
-    // It rebased five times and landed on the sixth, without throwing.
     expect(framedAt).toEqual([1, 2, 3, 4, 5, 6])
     expect(alice.journal.puts()).toBe(6)
     expect(alice.journal.slot()).toBeNull()
@@ -349,15 +319,12 @@ describe('the commit loop converges, serializes and journals', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x25)
 
-    // A group this peer can never win: someone else commits ahead of every attempt.
     let attempts = 0
     const hubView = gatedHub(hub, async (params) => {
       if (params.publishID == null) return
       attempts += 1
       await publishCommit({ hub, senderDID: 'zoe', recoverySecret, epoch: attempts })
     })
-    // A zero deadline: the first loss is already past it. It is a bound on TIME spent
-    // rebasing, so it still gets one full attempt — it never refuses to try.
     const alice = makeMLSPeer(hubView, 'alice', recoverySecret, { commitDeadlineMs: 0 })
     await flush()
 
@@ -368,8 +335,8 @@ describe('the commit loop converges, serializes and journals', () => {
       }),
     ).rejects.toThrow(CommitDeadlineError)
 
-    expect(framedAt).toEqual([1]) // one attempt was made, and its loss was past the deadline
-    expect(alice.journal.slot()).toBeNull() // the loser's slot is cleared, never left behind
+    expect(framedAt).toEqual([1])
+    expect(alice.journal.slot()).toBeNull()
 
     await alice.peer.dispose()
   })
@@ -380,10 +347,6 @@ describe('the commit loop converges, serializes and journals', () => {
     const alice = makeMLSPeer(hub, 'alice', recoverySecret)
     await flush()
 
-    // The peer holds the journalled blob and an adopt hook for it, and adopting is all a
-    // ledger commit's onAccepted does — so a peer that adopts the blob itself on acceptance
-    // looks right. The Welcome is what it silently drops: it lives in the host's onAccepted,
-    // not in `bodies`, and the peer cannot produce one.
     await alice.peer.commit({ build: buildInviteCommit(alice, 'dave') })
     await flush()
 
@@ -402,13 +365,6 @@ describe('the commit loop converges, serializes and journals', () => {
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, { commitDeadlineMs: 0 })
     await flush()
 
-    // Anyone who can publish to the commit topic can choose the retention class, and a
-    // removed member keeps the topic. One mailbox frame is the whole attack: it does not
-    // move the head, so a peer that read it out of the log would step its cursor onto a
-    // position the head can never equal — and every later commit would compare-and-set
-    // against a sequenceID that can never match, forever, on a frame that is not even
-    // retained. The bytes do not have to be a commit: the cursor steps over whatever it
-    // processed, including what it dropped.
     await hub.publish({
       senderDID: 'mallory',
       topicID,
@@ -417,9 +373,6 @@ describe('the commit loop converges, serializes and journals', () => {
     })
     await flush()
 
-    // The commit must LAND. There is nothing to rebase against here, so one attempt is all
-    // it should ever need — and the zero deadline says so: a wrong anchor fails at once
-    // instead of rebasing against a head it can never reach until it runs out of time.
     const token = 'signed-token: carol is an admin'
     await expect(alice.peer.commit({ build: buildLedgerCommit(alice, [token]) })).resolves.toEqual(
       {},
@@ -429,8 +382,6 @@ describe('the commit loop converges, serializes and journals', () => {
     expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(token)])
     expect(alice.mls.epoch()).toBe(2)
     expect(alice.journal.slot()).toBeNull()
-    // And it landed for the GROUP, not just for its author: the head names Alice's frame,
-    // and Bob pulled it out of the log and enacted it.
     expect(hub.head(topicID)).not.toBeNull()
     expect(bob.mls.ledgerIDs()).toEqual([memoryEntryID(token)])
     expect(bob.mls.epoch()).toBe(2)
@@ -444,15 +395,10 @@ describe('the commit loop converges, serializes and journals', () => {
     const recoverySecret = new Uint8Array(32).fill(0x29)
     const topicID = commitTopic(recoverySecret)
 
-    // The group's history, then the hub sweeping it past its retention. The head survives
-    // the frames it named — an empty log still has a tip — so a member reading this topic
-    // finds no frames and a head that is a real sequenceID.
     const zoe = await publishCommit({ hub, senderDID: 'zoe', recoverySecret, epoch: 1 })
     hub.trim(topicID, '999999999999')
     expect(hub.head(topicID)).toBe(zoe.sequenceID)
 
-    // A member joining from a Welcome: its handle is current — the group is at epoch 2 —
-    // and it has no backlog to read, because there is none left to read.
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 2, commitDeadlineMs: 0 })
     await flush()
 
@@ -462,9 +408,6 @@ describe('the commit loop converges, serializes and journals', () => {
     )
     await flush()
 
-    // Its cursor is null: it processed nothing, because there was nothing there. Anchoring
-    // the compare-and-set on it would offer `null` — "this topic has never had a log
-    // publish" — to a topic whose head is Zoe's frame, and lose that race forever.
     expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(token)])
     expect(alice.mls.epoch()).toBe(3)
     expect(hub.head(topicID)).not.toBe(zoe.sequenceID)
@@ -482,8 +425,6 @@ describe('the commit loop converges, serializes and journals', () => {
       protocols: { chat },
       handlers: { chat: {} } as never,
     })
-    // No group, so nothing to commit to and nothing to replay. A no-op `commit` that
-    // resolved would tell a host its commit landed when there is no group at all.
     await expect(peer.commit({ build: async () => ({}) as never })).rejects.toThrow(/no MLS port/)
     await expect(peer.replay()).resolves.toEqual({})
     await peer.dispose()
@@ -492,9 +433,6 @@ describe('the commit loop converges, serializes and journals', () => {
   test('an MLS port cannot be wired without a journal', () => {
     const hub = new FakeHub()
     const mls = createMemoryGroupMLS({ recoverySecret: new Uint8Array(32).fill(0x28) })
-    // A peer with a group and no journal loses every commit whose process died in the
-    // acceptance window — silently, and with no way to ever merge the orphan frame it left
-    // in the log. Never invoked: the assertion IS the compile error, checked by `test:types`.
     const wire = (): void => {
       // @ts-expect-error an MLS port arrives with its journal, or it does not arrive
       createGroupPeer<Protocols>({

@@ -89,16 +89,11 @@ async function expectRejected(
 }
 
 type SetupOptions = {
-  /** The child's leaf carries no holder evidence; it enters below the acceptance gate. */
   unevidenced?: boolean
   parentIat?: number
   childIat?: number
 }
 
-/**
- * The publisher P (direct leaf), the trusted device A (direct leaf), a bystander E (direct leaf)
- * and the child B, whose leaf A issued under its trusted grant.
- */
 async function ownAgents(options: SetupOptions = {}) {
   const { group, identity, tokens } = await pipelineGroup()
   const issuer = agent(51)
@@ -153,7 +148,6 @@ async function ownAgents(options: SetupOptions = {}) {
   }
 }
 
-/** Publish the issuer's proof from P and deliver it to B. */
 async function afterIssuerProof(options: SetupOptions = {}) {
   const setup = await ownAgents(options)
   const built = await revokeWithProof({
@@ -199,7 +193,6 @@ describe('revocation cascade', () => {
       { did: setup.child.id, cascadedFrom: setup.issuer.id },
     ])
     expect(built.result.newGroup.findMemberLeafIndex(setup.child.id)).toBeUndefined()
-    // A receiver re-derives the cascade and refuses a proof that leaves the child out.
     await expect(
       verifyLifecycleProof(setup.publisher, {
         ...entry,
@@ -225,7 +218,6 @@ describe('revocation cascade', () => {
     expect(proofValue(entry).revoked).toEqual([{ did: setup.issuer.id }])
     expect(built.result.newGroup.findMemberLeafIndex(setup.issuer.id)).toBeUndefined()
     expect(built.result.newGroup.findMemberLeafIndex(setup.child.id)).toBeDefined()
-    // A receiver refuses a proof that declares the evidenced child cascaded.
     await expect(
       verifyLifecycleProof(setup.publisher, {
         ...entry,
@@ -242,7 +234,6 @@ describe('revocation cascade', () => {
       } as VerifiedLedgerEntry<DeviceValue>),
     ).rejects.toMatchObject({ reason: 'effects-mismatch' })
 
-    // The child itself adopts the proof and stays.
     await publishLedger(setup.tokens, built.result.newGroup)
     const child = setup.childHandle
     if (child == null) throw new Error('Missing child handle')
@@ -252,7 +243,6 @@ describe('revocation cascade', () => {
     expect(child.registry.devices.get(setup.issuer.id)?.status).toBe('revoked')
     expect(child.findMemberLeafIndex(setup.issuer.id)).toBeUndefined()
 
-    // A device joining afterwards through the public Welcome path accepts the evidenced child.
     const joiner = agent(81)
     const welcome = await welcomeBoundary(
       built.result.newGroup,
@@ -276,7 +266,6 @@ describe('revocation cascade', () => {
     const setup = await ownAgents({ unevidenced: true })
     const issuerIndex = setup.publisher.findMemberLeafIndex(setup.issuer.id)
     if (issuerIndex == null) throw new Error('Missing issuer')
-    // A proof that leaves the unevidenced child behind, built below the acceptance gate.
     const token = await signLedgerEntry({
       identity: setup.identity,
       entry: {
@@ -375,7 +364,6 @@ describe('commit authentication of evidenced children', () => {
   test('newlyIntroducedDeniedIssuerCapabilityRefusedInCommitPath', async () => {
     const { publisher, childHandle, child, issuer, parent, bystander, log, tokens } =
       await afterIssuerProof()
-    // A stolen issuer key mints a fresh leaf for the child, with fresh holder evidence.
     const fresh = await timedBinding({ identity: child, iat: 120, exp: 200, issuer, parent })
     expect(fresh.holderGrant).toBeDefined()
     const commit = await rawCommit({ group: childHandle, binding: fresh })
@@ -386,8 +374,6 @@ describe('commit authentication of evidenced children', () => {
     )
     expect(publisher.epoch).toBe(childHandle.epoch)
 
-    // The same fresh leaf on the path of an otherwise valid proof commit is refused when its
-    // credential is authenticated, before any later check sees it.
     const proof = await revokeWithProof({
       group: childHandle,
       deny: [bystander.id],
@@ -431,7 +417,6 @@ describe('commit authentication of evidenced children', () => {
       'binding',
       'denied-issuer',
     )
-    // Nor can the revoked issuer bring in a new device or a replacement leaf.
     const newcomer = agent(91)
     const bundle = await rawBundle(
       childHandle,
@@ -510,7 +495,6 @@ describe('groups whose anchor names no controller', () => {
     await publishLedger(tokens, publisher)
     await withChild.joined.processMessage({ message: registered.commit })
 
-    // The device revocation, applied below the gate: an honest member refuses to keep the child.
     const joiner = agent(81)
     const entries = [
       await signLedgerEntry({
@@ -551,14 +535,12 @@ describe('groups whose anchor names no controller', () => {
     expect(after.findMemberLeafIndex(child.id)).toBeDefined()
     expect(childAfter.epoch).toBe(after.epoch)
 
-    // The child's unchanged commit is refused.
     const unchanged = await rawCommit({ group: childAfter })
     await expectRejected(
       after.processMessage({ message: encode(mlsMessageEncoder, unchanged.commit) }),
       'binding',
       'denied-issuer',
     )
-    // A Welcome whose tree holds the child is refused.
     const welcome = await welcomeBoundary(
       after,
       joiner,
@@ -612,7 +594,6 @@ describe('renewal order', () => {
       'binding',
       'renewal-order',
     )
-    // Signed after the controller revoked the issuer: denied at that head, not in the group.
     const afterRev = await timedBinding({
       identity: setup.child,
       iat: 105,
@@ -704,7 +685,6 @@ describe('renewal order', () => {
       reason: 'lifetime-cap',
     })
 
-    // The child's leaf attests its parent grant's issuance (108), the newest in the tree.
     const late = await afterIssuerProof({ parentIat: 108 })
     const regressing = await timedBinding({ identity: late.child, iat: 102, exp: 200 })
     const commit = await rawCommit({ group: late.childHandle, binding: regressing })

@@ -22,7 +22,6 @@ export function confirmationTag(key: Uint8Array, requestID: string): string {
 
 export type RecoveryCacheEntry<TValue> = { value: TValue; expiresAt: number }
 
-/** Expiry releases exporter keys even when the peer receives no further traffic. */
 export function createRecoveryCache<TValue>(
   release: (value: TValue) => void = () => {},
   monotonicNow: Now = createRuntime().monotonicNow,
@@ -78,7 +77,6 @@ export type ConfirmationOutcome =
   | { kind: 'disposed' }
   | { kind: 'error'; error: unknown }
 
-/** Routes verdicts for one requestID to its waiting attempt. */
 export type ConfirmationWaiter = { receive: (sealed: Uint8Array) => void; dispose: () => void }
 
 export type WaitForRecoveryConfirmationParams = {

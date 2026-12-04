@@ -36,7 +36,6 @@ describe('inspectGroupInfo', () => {
     })
     const before = inspectGroupInfo((await exportGroupInfo({ group: aliceGroup })).groupInfo)
 
-    // Add Bob → new epoch, new tree.
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -90,8 +89,6 @@ describe('inspectGroupInfo', () => {
       keyPackageBundle: bobKP,
     })
 
-    // joinGroupExternal returns a framed PUBLIC message (wireformat
-    // mls_public_message) — a valid MLSMessage that is not a GroupInfo.
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
       now: Date.now,

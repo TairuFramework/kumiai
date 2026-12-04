@@ -38,12 +38,6 @@ describe('createLastResortKeyPackageBundle', () => {
     ).toBe(false)
   })
 
-  /**
-   * Passing `extensions` at all suppresses ts-mls's own default of `greaseExtensions(...)`, so an
-   * implementation that hands over a bare `[last_resort]` list silently drops the stack's GREASE.
-   * Grease is probabilistic (0.1 per value over 15 values), so presence is asserted across a
-   * sample: P(no grease in any of 30 packages) = 0.9^(15*30), which is not a flake risk.
-   */
   test('keeps the GREASE extensions ts-mls would otherwise have added', async () => {
     const identity = randomIdentity()
     const seen = new Set<number>()
@@ -54,15 +48,9 @@ describe('createLastResortKeyPackageBundle', () => {
       }
     }
     expect(seen.size).toBeGreaterThan(0)
-    // Whatever showed up is grease and nothing else — no stray extension type leaked in.
     for (const type of seen) expect(greaseValues).toContain(type)
   })
 
-  /**
-   * The premise GREASE rests on, verified rather than assumed: a peer that has never heard of
-   * extension 0x000A still adds the leaf to an anchored group. If this ever fails, the flag is
-   * unusable and the hub-side plumbing has nothing safe to serve.
-   */
   test('a peer that knows nothing about the extension still admits the member', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
@@ -109,12 +97,6 @@ describe('createLastResortKeyPackageBundle', () => {
     expect(joined.findMemberLeafIndex(bob.id)).not.toBeNull()
   })
 
-  /**
-   * The feature's central claim is that the SAME bundle joins a second group after the first —
-   * not just that the hub will hand it out twice, but that MLS itself accepts it a second time.
-   * Every other test here proves the hub side; this proves the bundle is actually reusable by
-   * joining two independent groups, created by two different inviters, with one bundle.
-   */
   test('the same last-resort bundle joins two different groups', async () => {
     const alice = randomIdentity()
     const carol = randomIdentity()
@@ -195,12 +177,6 @@ describe('createLastResortKeyPackageBundle', () => {
 describe('last-resort key package lifetime', () => {
   afterEach(() => vi.useRealTimers())
 
-  /**
-   * A last-resort package is a standing availability floor, so its lifetime IS the feature's expiry
-   * date. ts-mls's `defaultLifetime()` is ~15 days ("Half month"), which would quietly turn the slot
-   * into a full-but-dead one a fortnight after upload — worse than an empty slot, because the hub
-   * keeps serving it and every Add fails at the inviter.
-   */
   test('carries an explicit ~90-day lifetime, not ts-mls default ~15-day one', async () => {
     const bundle = await createLastResortKeyPackageBundle({
       now: Date.now,
@@ -208,7 +184,6 @@ describe('last-resort key package lifetime', () => {
     })
     const { notBefore, notAfter } = engineKeyPackage(bundle.publicPackage).leafNode.lifetime
     const days = Number(notAfter - notBefore) / 86400
-    // 90 days forward, plus the one day of back-dating that absorbs clock skew between peers.
     expect(days).toBeCloseTo(91, 1)
   })
 
@@ -216,15 +191,9 @@ describe('last-resort key package lifetime', () => {
     const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
     const { notBefore, notAfter } = engineKeyPackage(bundle.publicPackage).leafNode.lifetime
     const days = Number(notAfter - notBefore) / 86400
-    // ORDINARY_KEY_PACKAGE_LIFETIME_DAYS forward, plus the one day of back-dating for clock skew.
     expect(days).toBeCloseTo(ORDINARY_KEY_PACKAGE_LIFETIME_DAYS + 1, 1)
   })
 
-  /**
-   * The lifetime is enforced by the INVITER (ts-mls checks it when `sentByClient`), so this asserts
-   * the end-to-end consequence rather than a field: the package must still be usable well past the
-   * old 15-day cliff.
-   */
   test('is still addable 60 days after it was generated', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()

@@ -417,7 +417,6 @@ test.each(['key-package build', 'Add receipt'] as const)(
       })
       await expect(building).rejects.toBeInstanceOf(LeafBindingError)
       await expect(building).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
-      // Pinned verification also refuses nbf; this cause proves the structural gate ran.
       await expect(building).rejects.toHaveProperty('cause', expect.any(LeafBindingError))
       await expect(building).rejects.toMatchObject({
         cause: { reason: 'holder-evidence-mismatch' },

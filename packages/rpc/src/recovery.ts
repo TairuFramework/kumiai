@@ -1,21 +1,6 @@
 import { fromUTF, toUTF } from '@sozai/codec'
 
-/**
- * Payload codecs for the rendezvous carried on the handshake lane.
- *
- * A request names a `requestID` (reply correlation + responder observe-and-suppress) and carries
- * the port's signed request blob, which the peer never reads. Requester DID and the ephemeral
- * key its reply must be sealed to live INSIDE that signed blob, never in a peer-added field — a
- * field beside the token would offer the responder an unsigned DID to seal against.
- *
- * The ledger gather is the same rendezvous reversed and carries the SAME signed blob: the topic
- * is public and secretless, so an unnamed request is one anyone can mint, and an unsealed reply
- * puts the group's whole authority state in the clear.
- */
-
-/** Cap on decoded ID lengths — these become attacker-controlled map keys. */
 const MAX_REQUEST_ID_BYTES = 128
-/** Confirmation position and digest prefixes are bounded only by the u16 length field. */
 const MAX_CONFIRMATION_FIELD_BYTES = 0xffff
 
 type EncodeWithRequestIDParams = {
@@ -109,11 +94,6 @@ export type EncodeLedgerRequestParams = {
   request: Uint8Array
 }
 
-/**
- * A ledger gather carries the port's signed request blob, as a recovery request does: it is
- * what a responder authorizes against and the only key it will seal to. A request with no blob
- * is from nobody, and every responder refuses it.
- */
 export function encodeLedgerRequest({ requestID, request }: EncodeLedgerRequestParams): Uint8Array {
   return encodeWithRequestID({ requestID, payload: request, label: 'ledger request' })
 }
@@ -131,13 +111,6 @@ export type EncodeLedgerReplyParams = {
   sealed: Uint8Array
 }
 
-/**
- * A responder's whole ordered ledger, SEALED to the ephemeral key inside the request it
- * answers. The lane carries the bytes and reads none of them.
- *
- * Order is inside the seal and load-bearing: the head is a chain digest, so a permuted list of
- * the same tokens folds to a different head and the requester rejects it.
- */
 export function encodeLedgerReply({ requestID, sealed }: EncodeLedgerReplyParams): Uint8Array {
   return encodeWithRequestID({ requestID, payload: sealed, label: 'ledger reply' })
 }

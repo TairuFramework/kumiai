@@ -225,7 +225,6 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
         expect(author.handle.epoch).toBe(epoch + (winner === 'applied' ? 2n : 1n))
         expect(author.handle.ledgerTokens).toContain(token)
         expect(await journal.get()).toBeNull()
-        // The surviving frame also applies at an independent receiver across the skipped key.
         group.bodies.set(ledgerEntryDigest(token), token)
         const landed = frames[1]?.commit
         if (landed == null) throw new Error('missing retry')
@@ -244,7 +243,6 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
           expect(observer.handle.ledgerTokens).toContain(token)
           expect(observer.handle.epoch).toBe(author.handle.epoch)
         }
-        // Persistence failure prevents the caller from framing any new ciphertext.
         failSave = true
         await expect(peer.commit({ build })).rejects.toThrow('disk failed')
         expect(frames).toHaveLength(2)
@@ -255,7 +253,6 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
   )
 }
 
-// A non-saving access implementation pins persistence inside the reservation itself.
 async function reservationPeer(name: string, loseCAS: boolean) {
   const group = await createRealGroup(1, name)
   const author = group.committer
@@ -276,7 +273,6 @@ async function reservationPeer(name: string, loseCAS: boolean) {
       saves++
     },
   })
-  // Deliberately no implicit save after fn: the hook must call its persist argument.
   access.mutate = async (fn) =>
     await fn(author.handle, async (handle) => {
       if (failConsumptionSave && framedSinceSave) {
@@ -473,7 +469,6 @@ test('consumption persistence failure blocks journalling and publication', async
     expect(await f.journal.get()).toBeNull()
     await expect(f.peer.commit({ build: f.build })).rejects.toThrow('consumption disk failed')
     expect(f.generations).toEqual([1, 2])
-    // The durable checkpoint still proves that generation 2 never permitted publication.
     await f.restartHandle()
     f.failConsumption(false)
     await f.peer.commit({ build: f.build })

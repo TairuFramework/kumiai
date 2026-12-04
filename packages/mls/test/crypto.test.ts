@@ -133,7 +133,6 @@ describe('nobleCryptoProvider', () => {
       ratchetTree: aliceState.ratchetTree,
     })
 
-    // Alice -> Bob
     const { newState: aliceState2, message: privateMessage } = await createApplicationMessage({
       context,
       state: aliceState,
@@ -152,7 +151,6 @@ describe('nobleCryptoProvider', () => {
       bobState = result.newState
     }
 
-    // Bob -> Alice
     const { newState: bobState2, message: bobMsg } = await createApplicationMessage({
       context,
       state: bobState,
@@ -206,7 +204,6 @@ describe('nobleCryptoProvider', () => {
       ratchetTree: aliceState.ratchetTree,
     })
 
-    // Remove Bob
     const removeResult = await createCommit({
       context,
       state: aliceState,
@@ -215,7 +212,6 @@ describe('nobleCryptoProvider', () => {
     aliceState = removeResult.newState
     expect(aliceState.groupContext.epoch).toBe(2n)
 
-    // Post-removal message cannot be decrypted by Bob
     const { message: privateMessage } = await createApplicationMessage({
       context,
       state: aliceState,
@@ -230,14 +226,6 @@ describe('nobleCryptoProvider', () => {
     ).rejects.toThrow()
   })
 
-  /**
-   * Its neighbour above covers the message keys: a removed member cannot READ what the group
-   * says next. This covers the EXPORTER secret, which is a different key with a different job —
-   * the app-lane topic is derived from it, so it decides what a removed member can NAME, not
-   * just what it can read. A member removed at the rotation keeps every exporter secret it ever
-   * produced and every topic it ever derived from them; the group's protection is that the
-   * post-removal epoch's is not among them, and cannot be reached from what it holds.
-   */
   test('a removed member cannot produce the post-removal exporter secret', async () => {
     const context = await makeContext()
     const cipherSuite = context.cipherSuite
@@ -277,13 +265,9 @@ describe('nobleCryptoProvider', () => {
       ratchetTree: aliceState.ratchetTree,
     })
 
-    // While Bob is a member the two agree, which is what makes the topic a shared one at all.
     const beforeRemoval = await exportAt(aliceState)
     expect(await exportAt(bobState)).toEqual(beforeRemoval)
 
-    // Remove Bob. The commit's UpdatePath excludes his leaf, so nothing in it carries the new
-    // epoch's secrets to him: his state stays where it was, and there is no message he can be
-    // sent that would move it.
     const removeBob = await createCommit({
       context,
       state: aliceState,
@@ -293,18 +277,12 @@ describe('nobleCryptoProvider', () => {
     expect(aliceState.groupContext.epoch).toBe(2n)
     expect(bobState.groupContext.epoch).toBe(1n)
 
-    // The rotation: the group's exporter secret moved with the epoch.
     const afterRemoval = await exportAt(aliceState)
     expect(afterRemoval).not.toEqual(beforeRemoval)
 
-    // And what Bob keeps is the OLD one. He is not broken — he can still produce, for life, the
-    // exact secret the group used while he was in it, and every topic he derived from it. He
-    // simply cannot follow it forward: the best his state can do is the epoch he was removed at.
     expect(await exportAt(bobState)).toEqual(beforeRemoval)
     expect(await exportAt(bobState)).not.toEqual(afterRemoval)
 
-    // Nor is it the label that separates them: at the post-removal epoch every export Bob can
-    // make differs from the group's, whatever he asks for.
     for (const other of ['kumiai/app-topic/v1', 'kumiai/inbox/v1', '']) {
       const fromBob = await mlsExporter(
         bobState.keySchedule.exporterSecret,
@@ -340,7 +318,7 @@ describe('nobleCryptoProvider', () => {
   test('AEAD encrypt and decrypt', async () => {
     const impl = await getCiphersuiteImpl()
 
-    const key = impl.rng.randomBytes(16) // AES-128
+    const key = impl.rng.randomBytes(16)
     const nonce = impl.rng.randomBytes(12)
     const aad = new TextEncoder().encode('aad')
     const plaintext = new TextEncoder().encode('aead test')
@@ -358,7 +336,7 @@ describe('nobleCryptoProvider', () => {
 
     const prk = await impl.kdf.extract(salt, ikm)
     expect(prk).toBeInstanceOf(Uint8Array)
-    expect(prk.length).toBe(32) // SHA-256
+    expect(prk.length).toBe(32)
 
     const okm = await impl.kdf.expand(prk, new TextEncoder().encode('info'), 42)
     expect(okm).toBeInstanceOf(Uint8Array)
@@ -374,7 +352,6 @@ describe('nobleCryptoProvider', () => {
     const sig = await impl.signature.sign(signKey, message)
     expect(await impl.signature.verify(publicKey, message, sig)).toBe(true)
 
-    // Tampered message should not verify
     const tampered = new TextEncoder().encode('tampered')
     expect(await impl.signature.verify(publicKey, tampered, sig)).toBe(false)
   })
@@ -385,7 +362,7 @@ describe('nobleCryptoProvider', () => {
     const data = new TextEncoder().encode('hash me')
     const digest = await impl.hash.digest(data)
     expect(digest).toBeInstanceOf(Uint8Array)
-    expect(digest.length).toBe(32) // SHA-256
+    expect(digest.length).toBe(32)
 
     const key = new TextEncoder().encode('hmac key')
     const mac = await impl.hash.mac(key, data)
@@ -424,7 +401,6 @@ describe('nobleCryptoProvider', () => {
     expect(secret).toBeInstanceOf(Uint8Array)
     expect(secret.length).toBe(32)
 
-    // Recipient can derive the same secret
     const recipientSecret = await impl.hpke.importSecret(
       kp.privateKey,
       exporterContext,
@@ -465,12 +441,10 @@ describe('nobleCryptoProvider', () => {
     const provider = createNobleCryptoProvider({ randomBytes: customRandom })
     const customImpl = await getImpl(CIPHERSUITE_NAME, provider)
 
-    // RNG should use our custom function
     customImpl.rng.randomBytes(16)
     expect(callCount).toBe(1)
   })
 
-  // Recorded sessions replay byte-exact only if every key and encapsulation draws from this source.
   test.each(['signature keygen', 'HPKE generateKeyPair', 'HPKE seal'] as const)(
     'custom randomBytes drives %s',
     async (operation) => {

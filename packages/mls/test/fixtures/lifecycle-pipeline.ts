@@ -180,7 +180,6 @@ export type PipelineGroupOptions = {
   controllerLog?: ControllerLog
   leafLifetime?: number
   trustedGrantLifetime?: number
-  /** Create a group with no lifecycle controller. */
   standard?: boolean
 }
 
@@ -233,9 +232,7 @@ export async function rawBundle(
 export type RawCommitParams = {
   group: GroupHandle
   proposals?: Array<DefaultProposal>
-  /** Rebinds the committer's own leaf in the committed state. */
   binding?: ControllerBinding
-  /** Ledger entries enacted through the control envelope and head move. */
   tokens?: Array<string>
 }
 
@@ -297,7 +294,6 @@ export async function rawAdd(
   return { bundle, result, message: encode(mlsMessageEncoder, result.commit) }
 }
 
-/** Real Welcome crypto bypassing only the public invite's role-entry requirement. */
 export async function lowLevelWelcome(
   group: GroupHandle,
   identity: OwnIdentity,
@@ -327,10 +323,6 @@ export async function lowLevelWelcome(
   }
 }
 
-/**
- * Real Welcome crypto for a leaf the acceptance gate would refuse, such as a chained leaf without
- * its holder's evidence: neither the author nor the joiner authenticates the tree.
- */
 export async function belowGateWelcome(
   group: GroupHandle,
   identity: OwnIdentity,
@@ -360,18 +352,15 @@ export async function belowGateWelcome(
   }
 }
 
-/** A chained binding stripped of its holder's evidence. */
 export function withoutHolderEvidence(binding: ControllerBinding): ControllerBinding {
   const { holderGrant: _, ...rest } = binding
   return rest
 }
 
-/** Real external resync carrying a caller-selected bound replacement. */
 export type LowLevelExternalParams = {
   group: GroupHandle
   identity: OwnIdentity
   binding?: ControllerBinding
-  /** Defaults to true. */
   resync?: boolean
 }
 
@@ -418,7 +407,6 @@ export async function rawApplication(group: GroupHandle) {
   return encode(mlsMessageEncoder, result.message)
 }
 
-/** Build a real Welcome while bypassing admission gates to exercise revalidation. */
 export async function welcomeBoundary(
   group: GroupHandle,
   identity: OwnIdentity,
@@ -449,7 +437,6 @@ export async function welcomeBoundary(
   }
 }
 
-/** Apply a fixture's intentionally over-horizon epoch without the kumiai consensus gate. */
 export async function lowLevelApply(group: GroupHandle, message: Uint8Array) {
   const decoded = decode(mlsMessageDecoder, message)
   if (

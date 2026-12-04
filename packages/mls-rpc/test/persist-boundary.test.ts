@@ -113,7 +113,6 @@ test('recovery persists before adoption and bootstrap retries after a failed per
   if (member == null) throw new Error('missing member')
   const old = member.handle
   await buildRealCommit(group)
-  // The requester missed this commit; the responder holds the newer epoch.
   const adopt = vi.fn((next: typeof old) => {
     member.handle = next
   })

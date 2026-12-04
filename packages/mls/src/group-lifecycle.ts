@@ -163,11 +163,6 @@ export async function publishControllerLog({
   })
 }
 
-/**
- * Author a by-reference Remove for this handle's own leaf at its current epoch.
- * Once a member processes a pending self-removal, application encrypt throws until
- * a commit lands. Callers should commit pending self-removals promptly.
- */
 export async function proposeSelfRemoval(
   group: GroupHandle,
   options: YieldOptions & { persist: (handle: GroupHandle) => Promise<void> | void },
@@ -175,12 +170,6 @@ export async function proposeSelfRemoval(
   return group.proposeSelfRemoval(options)
 }
 
-/**
- * Commit other members' pending self-removals without absorbing other pending proposals.
- * Returns null when only the committer's own self-removal (or none) is pending.
- * Once a member processes a pending self-removal, application encrypt throws until
- * a commit lands. Callers should commit pending self-removals promptly.
- */
 export async function commitSelfRemovals(
   group: GroupHandle,
   options?: YieldOptions,
@@ -301,7 +290,6 @@ type BuildResultParams = YieldOptions & {
   group: GroupHandle
   proposals: Array<EngineProposal>
   tokens: Array<string>
-  /** Replacement state for a renewal, whose own leaf differs from the live tree. */
   commitState?: EngineState
 }
 
@@ -315,7 +303,6 @@ async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult
     requireAdmin: false,
     commitState,
   })
-  // MLS captured the replacement tree as historical data when building a renewal.
   restoreRenewalHistory(result.state, engineStateFor(group), commitState)
   const newGroup = await deriveGroup(group, result.state, params)
   await newGroup.applyLedgerEntries(result.enacted, params)
@@ -327,7 +314,6 @@ async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult
 }
 
 export type RenewLeafParams = YieldOptions & {
-  /** Clock for the author-time check of the new binding, read once. */
   now: Now
   group: GroupHandle
   binding: ControllerBinding
@@ -418,7 +404,6 @@ export async function renewLeaf({
 
 export type RemoveLapsedLeavesResult = {
   removed: Array<string>
-  /** Absent when no leaf had lapsed. */
   result?: DeviceWriteResult
 }
 

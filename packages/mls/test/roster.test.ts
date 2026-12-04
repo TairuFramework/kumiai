@@ -25,11 +25,6 @@ async function makeSigner(): Promise<Promise<OwnIdentity>> {
   return await createIdentity({ keys: [{ purpose: 'sig', alg: 'EdDSA' }], didMethod: 'key' })
 }
 
-/**
- * Hand-build a verified fold input. The issuer is the authenticated author (as
- * a real verifier would hand it over, normalized); the claim binds a subject to
- * a role in one group.
- */
 function roleEntry(
   issuer: string,
   groupID: string,
@@ -63,8 +58,6 @@ describe('foldRoster', () => {
     const bob = await makeSigner()
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1 }
 
-    // The one case that goes through the real sign/verify wiring: Alice signs a
-    // grant, the verifier recovers it, and the fold reads Bob back as an admin.
     const token = await signLedgerEntry({
       identity: alice,
       entry: {
@@ -93,7 +86,6 @@ describe('foldRoster', () => {
     const carol = await makeSigner()
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1 }
 
-    // Alice promotes Bob and Carol, then Bob (an admin) demotes Carol.
     const roster = foldRoster({
       entries: [
         roleEntry(alice.id, GROUP, bob.id, 'admin', 'e1'),
@@ -114,9 +106,6 @@ describe('foldRoster', () => {
     const carol = await makeSigner()
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1 }
 
-    // Alice promotes Bob; Bob (then an admin) promotes Carol; Alice demotes Bob.
-    // Carol keeps admin — her grant was authorized when Bob made it. Evaluating
-    // against the final state would drop her.
     const roster = foldRoster({
       entries: [
         roleEntry(alice.id, GROUP, bob.id, 'admin', 'e1'),
@@ -137,7 +126,6 @@ describe('foldRoster', () => {
     const carol = await makeSigner()
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1 }
 
-    // Bob is a plain member; his grant of Carol is dropped with a notice.
     const drops: Array<FoldDrop> = []
     const roster = foldRoster({
       entries: [
@@ -176,7 +164,6 @@ describe('foldRoster', () => {
     const dave = await makeSigner()
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1 }
 
-    // Dave has no Add and no prior entry; the grant still records his role.
     const roster = foldRoster({
       entries: [roleEntry(alice.id, GROUP, dave.id, 'admin', 'e1')],
       anchor,
@@ -207,7 +194,6 @@ describe('foldRoster', () => {
     const bob = await makeSigner()
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1 }
 
-    // Only the transition to zero admins is blocked; one admin left is fine.
     const roster = foldRoster({
       entries: [
         roleEntry(alice.id, GROUP, bob.id, 'admin', 'e1'),
@@ -226,7 +212,6 @@ function positioned(input: FoldInput<RoleValue>, position: number): PositionedFo
   return { ...input, position }
 }
 
-/** A ledger log slot from a really signed and verified token. */
 async function logEntry(identity: OwnIdentity, entry: LedgerEntry): Promise<LedgerLogEntry> {
   const token = await signLedgerEntry({ identity, entry })
   const verified = await verifyLedgerEntry({ token })
@@ -288,7 +273,6 @@ describe('selectRoleEntries', () => {
 
     expect(entries.map(({ position }) => position)).toEqual([0, 3])
     expect(entries.map(({ entryID }) => entryID)).toEqual([ledger[0]?.entryID, ledger[3]?.entryID])
-    // A non-role slot between the two still sees Bob as admin.
     expect(foldAdminRoster({ entries, anchor, groupID: GROUP, throughPosition: 2 }).admins).toEqual(
       new Set([normalizeDID(alice.id), normalizeDID(bob.id)]),
     )

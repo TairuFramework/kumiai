@@ -29,7 +29,6 @@ test.each([true, false])(
       await timedBinding({ identity: target, iat: 100, exp: 200 }),
     )
     const state = structuredClone(engineState(group))
-    // Keep local send admission independent of lifecycle expiry checks, which validate leaves.
     const own = state.ratchetTree[state.privatePath.leafIndex * 2]
     if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing own leaf')
     own.leaf.credential = makeMLSCredential({ identity: setup.identity })

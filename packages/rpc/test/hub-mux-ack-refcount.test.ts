@@ -117,8 +117,6 @@ describe('the mux refcounts acks across its holders', () => {
 
     ackFirst?.()
     await flush()
-    // Still held by the second listener. Acking here would let the hub drop a frame a live
-    // consumer has not finished with.
     expect(hub.ackedCount('bob')).toBe(0)
 
     ackSecond?.()
@@ -142,7 +140,6 @@ describe('the mux refcounts acks across its holders', () => {
     await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: payload() })
     await flush()
 
-    // The set is keyed by holder identity, not by a count. A counter would reach zero here.
     ackFirst?.()
     ackFirst?.()
     await flush()
@@ -160,11 +157,6 @@ describe('the mux refcounts acks across its holders', () => {
     await hub.publish({ senderDID: 'alice', topicID: 'topic:unwatched', payload: payload() })
     await flush()
 
-    // An empty interested set is NOT proof nothing will ever handle it — it is exactly the shape
-    // of a message that arrived before its listener was registered (see the peer-init test
-    // below). Acking here would be a false success the moment that turns out to be true, so the
-    // claim is left pending instead: reclaimed later by `sweepPending`'s TTL, never told upstream
-    // as durably handled.
     expect(hub.ackedCount('bob')).toBe(0)
 
     await mux.dispose()
@@ -174,21 +166,15 @@ describe('the mux refcounts acks across its holders', () => {
     const hub = new DurableFakeHub()
     hub.subscribe({ subscriberDID: 'bob', topicID: 'topic:inbox' })
 
-    // Held mail, published before this peer's mux even exists.
     await hub.publish({ senderDID: 'alice', topicID: 'topic:inbox', payload: payload() })
 
-    // `createHubMux` runs synchronously in the peer constructor, before any `onInbound` is wired —
-    // exactly the window `initControlLanes`'s async setup opens in the real peer.
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
     await flush()
 
-    // The hub pushes the backlog the instant the channel opens, landing on a mux with zero
-    // holders. The old rule acked it here on the reasoning nothing would ever be interested.
     hub.redeliver('bob')
     await flush()
     expect(hub.ackedCount('bob')).toBe(0)
 
-    // Registration hands off the backlog without waiting for another hub delivery.
     const received: Array<Uint8Array> = []
     mux.onInbound('topic:inbox', (message, ack) => {
       received.push(message.payload)
@@ -212,21 +198,15 @@ describe('the mux refcounts acks across its holders', () => {
 
     let ackFirst: (() => void) | undefined
     mux.onInbound('topic:x', (_message, ack) => {
-      // `??=`, not `=`: the second message calls this listener too, and reassigning would leave
-      // `ackFirst` pointing at the second message's claim — which is live, so the test would ack
-      // it and read 1 for the wrong reason.
       ackFirst ??= ack
     })
     await flush()
 
     await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: payload() })
     await flush()
-    // A second message drives the sweep, which is lazy — see the implementation note.
     await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: payload() })
     await flush()
 
-    // The first claim expired. Acking on give-up would report a broken holder as durable success;
-    // the hub's own age bound reclaims the frame instead.
     ackFirst?.()
     await flush()
     expect(hub.ackedCount('bob')).toBe(0)
@@ -240,7 +220,6 @@ describe('the mux refcounts acks across its holders', () => {
     const sub = mux.mailbox.receive({ subscriberDID: 'bob' })
     void (async () => {
       for await (const _ of sub) {
-        /* holds it */
       }
     })()
     mux.onInbound('topic:x', (_message, ack) => {
@@ -265,8 +244,6 @@ describe('the mux refcounts acks across its holders', () => {
     const received: Array<string> = []
     mux.onInbound('topic:x', (message, ack) => {
       received.push(message.sequenceID)
-      // The whole point: this must not throw back out at the caller, whatever the upstream
-      // hub's own ack does.
       ack()
     })
     await flush()
@@ -275,8 +252,6 @@ describe('the mux refcounts acks across its holders', () => {
     await flush()
     expect(received).toHaveLength(1)
 
-    // The drain must still be running: a second message, published after the throw, is still
-    // delivered rather than silently lost.
     await instance.publish({ senderDID: 'alice', topicID: 'topic:x', payload: payload() })
     await flush()
     expect(received).toHaveLength(2)

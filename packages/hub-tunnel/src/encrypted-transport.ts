@@ -33,7 +33,6 @@ type WrapHubParams = {
   groupID: string
   onEvent?: ObservabilityEventListener
   onEncryptError: (error: EncryptError) => void
-  /** A frame owed to this session can never be opened: fail the session now. */
   onExpired: (error: ExpiredFrameError) => void
   drainTimeoutMs: number
   drains: Set<Promise<void>>
@@ -49,8 +48,6 @@ function wrapHub({
   drainTimeoutMs,
   drains,
 }: WrapHubParams): MailboxHub {
-  // The earliest hub sequence ID this session is known by: its first publish or first delivered
-  // frame. An expired frame the hub sequenced before it belongs to an earlier session.
   let anchor: string | undefined
   const remember = (sequenceID: string): void => {
     if (anchor == null || precedesSequenceID(sequenceID, anchor)) anchor = sequenceID
@@ -92,8 +89,6 @@ function wrapHub({
       let closing = false
       let closePromise: Promise<IteratorResult<StoredMessage>> | undefined
 
-      // A hub's ack may be synchronous and throw synchronously, before `Promise.resolve` sees it —
-      // so the rejection guard alone is not enough (same fix as `ackUpstream` in `rpc/src/hub-mux.ts`).
       const ackHandled = (sequenceID: string, decrypted = false): void => {
         if (ackedOnDecrypt.delete(sequenceID)) return
         if (inner.ack == null) return
@@ -124,26 +119,16 @@ function wrapHub({
               if (error instanceof EnvelopeDecodeError) {
                 onEvent?.({ type: 'envelope-decode-failed', error })
                 onEvent?.({ type: 'frame-dropped', reason: 'envelope-decode' })
-                // Dropped here, never reaching the read pump's ack site — so acked here, or it is
-                // undecodable and redelivered forever.
                 ackHandled(message.sequenceID)
                 continue
               }
               throw error
             }
-            // The envelope states its group in the clear and we stamp ours on publish. Against a
-            // working AEAD a foreign group's frame would fail to decrypt anyway; what this one string
-            // compare catches, before any crypto, is the same-key misroute the cipher cannot see —
-            // two groups on one key or topic, bytes authenticating perfectly and still not ours.
             if (envelope.groupID !== groupID) {
               onEvent?.({ type: 'frame-dropped', reason: 'group-mismatch' })
-              // Permanently unhandleable — this reader never holds the right key — so acked, else
-              // redelivered every reconnect until the age bound.
               ackHandled(message.sequenceID)
               continue
             }
-            // Registered before the decryptor runs: a decryptor that synchronously triggers teardown
-            // must still find its own work in the drain.
             let markSettled = () => {}
             const settled = new Promise<void>((resolve) => {
               markSettled = resolve
@@ -151,7 +136,6 @@ function wrapHub({
             inFlightDecrypts.add(settled)
             const decryptWork = (async () => {
               const plaintext = await encryptor.decrypt(fromB64(envelope.ciphertext))
-              // The receive key is spent now, even if the pump cannot deliver this frame.
               ackHandled(message.sequenceID, true)
               return plaintext
             })()
@@ -161,14 +145,11 @@ function wrapHub({
               plaintext = await decryptWork
             } catch (cause) {
               if (cause instanceof DuplicateFrameError) {
-                // Opened once already: the redelivery of a frame whose ack was lost. Acked so the
-                // hub stops redelivering it.
                 onEvent?.({ type: 'frame-dropped', reason: 'dedup' })
                 ackHandled(message.sequenceID)
                 continue
               }
               if (cause instanceof ExpiredFrameError) {
-                // Meant for this reader, but its key is gone: no later key opens it either.
                 onEvent?.({ type: 'frame-expired', error: cause })
                 onEvent?.({ type: 'frame-dropped', reason: 'expired' })
                 ackHandled(message.sequenceID)
@@ -180,10 +161,6 @@ function wrapHub({
               const err = new DecryptError('decrypt failed', { cause })
               onEvent?.({ type: 'decrypt-failed', error: err })
               onEvent?.({ type: 'frame-dropped', reason: 'decrypt' })
-              // Acked like the other drop paths. Unlike them this is not permanent by construction —
-              // it's a property of the key this reader holds. Safe only because `Encryptor` is fixed
-              // for the transport's life; an epoch-keyed encryptor must revisit this (acking here
-              // would discard a frame a later key could open).
               ackHandled(message.sequenceID)
               continue
             } finally {
@@ -199,9 +176,6 @@ function wrapHub({
               senderDID: message.senderDID,
               topicID: message.topicID,
               payload: plaintext,
-              // Carried through: this wrapper re-writes the payload and nothing else, and dropping
-              // the log position here would silently strip it from every lane behind an encrypting
-              // hub — leaving a reader unable to advance a log cursor over a frame it was pushed.
               ...(message.logPosition != null ? { logPosition: message.logPosition } : {}),
             }
             return { value: decrypted, done: false }
@@ -227,12 +201,9 @@ function wrapHub({
             }
             ackedOnDecrypt.clear()
             try {
-              // A wire hub may leave return() parked behind an idle next().
               const result = innerIterator.return?.()
               if (result != null) void Promise.resolve(result).catch(() => {})
-            } catch {
-              // Closing is best effort.
-            }
+            } catch {}
             return { value: undefined, done: true }
           })()
           const drain = closePromise.then(() => {})
@@ -252,9 +223,6 @@ function wrapHub({
         return() {
           inner.return?.()
         },
-        // Forwarded through — this wrapper re-writes the payload and nothing else. Dropping it
-        // would sever the durable-ack contract for every lane behind an encrypting hub. Uses the
-        // guarded helper so a synchronous `inner.ack` throw does not escape.
         ...(inner.ack != null ? { ack: ackHandled } : {}),
       }
     },
@@ -302,7 +270,6 @@ export function createEncryptedHubTunnelTransport<R, W>(
     onEncryptError: (err) => {
       internalController.abort(err)
     },
-    // Aborting tears the session down with a session-end, so the peer fails promptly too.
     onExpired: (err) => {
       internalController.abort(err)
     },
@@ -314,7 +281,6 @@ export function createEncryptedHubTunnelTransport<R, W>(
     signal: internalController.signal,
     onEvent,
   })
-  // Enkaku awaits disposed listeners; the pump starts return() in its earlier listener.
   transport.events.on('disposed', async () => {
     await Promise.allSettled([...drains])
   })

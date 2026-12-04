@@ -7,8 +7,6 @@ import { createFakeCrypto } from './fixtures/fake-crypto.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 30))
 
-// Same-named procedure on both protocols, on purpose: the tag — not the procedure name — is what
-// must keep a directed call from reaching the wrong protocol's handler.
 const alpha = {
   ping: { type: 'request', param: { type: 'object' }, result: { type: 'object' } },
 } as const satisfies ProtocolDefinition

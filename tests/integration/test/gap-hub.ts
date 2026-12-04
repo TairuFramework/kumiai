@@ -12,7 +12,6 @@ type GapLog = LogHub & {
   revealTo(readerDID: string, sequenceID: string): void
 }
 
-/** Real MLS peers over the gap-capable retained-log fixture. */
 export function createGapHub(): WireHub & { log: GapLog } {
   const log = new FakeHub()
   return {

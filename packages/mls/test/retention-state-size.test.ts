@@ -63,9 +63,6 @@ async function group(size: number): Promise<Array<GroupHandle>> {
   return [adminGroup, ...members]
 }
 
-// A sender spends one application ratchet across its tunnels to every peer, so a receiver in a
-// group of three or more sees the frames sent to the others as skipped generations no frame will
-// claim: each receive ratchet fills its retention window, in every retained epoch.
 test('a receiver in a three-member group keeps its persisted state bounded at steady state', async () => {
   const [first, receiver, other] = (await group(3)) as [GroupHandle, GroupHandle, GroupHandle]
   let admin = first
@@ -75,7 +72,6 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
     for (const sender of [admin, other]) {
       for (let i = 0; i < frames; i++) {
         const sealed = await sender.encrypt({ plaintext: new Uint8Array([i & 0xff]) })
-        // Round-robin over the sender's two peers: every other frame is the receiver's.
         if (i % peers === 0) await receiver.decrypt({ message: sealed })
       }
     }
@@ -87,8 +83,6 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
     admin = await deriveGroup(admin, built.newState as EngineState)
     admin.confirmAdopted()
   }
-  // Two senders, each with a full window in the current and every retained past epoch, at
-  // about 34 bytes per retained key and nonce.
   const bytes = encodeEngine(engineCheckpoint(receiver)).length
   expect(bytes).toBeLessThan(48 * 1024)
 }, 120_000)

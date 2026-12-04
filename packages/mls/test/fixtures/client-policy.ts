@@ -4,7 +4,6 @@ import { createMlsContext, resolveMlsContext } from '../../src/engine/group-cont
 import { nativeContext } from '../../src/engine/native-state.js'
 import type { GroupOptions } from '../../src/types.js'
 
-/** Build an isolated test context with a copied client policy before constructing a handle. */
 export async function createClientPolicyContext({
   clientConfig,
   options,

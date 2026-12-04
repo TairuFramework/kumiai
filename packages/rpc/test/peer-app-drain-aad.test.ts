@@ -10,13 +10,6 @@ import { makeMLSPeer } from './fixtures/peer.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 50))
 
-/**
- * The retained drain binds `expectedAAD` to the DURABLE CURSOR's own topic, the one authority a
- * returning member has for "what lane am I reading". Two ways a frame's carried AAD can fail that
- * bind: it names a DIFFERENT topic (sealed for another lane, replayed or misrouted onto this one),
- * or it names NONE at all (sealed before this binding existed). Both are dead, not delivered — and
- * dead is done, so the cursor must still pass over them rather than jam behind either forever.
- */
 describe('the retained drain binds expectedAAD to the cursor topic', () => {
   test('a frame sealed for one topic does not open on another lane', async () => {
     const hub = new DurableFakeHub()
@@ -28,8 +21,6 @@ describe('the retained drain binds expectedAAD to the cursor topic', () => {
       epoch: 1,
       protocol: 'chat',
     })
-    // The topic a DIFFERENT protocol running in the same segment would derive. The forged frame
-    // below is sealed as though bound for that lane, then placed on bob's actual `chat` lane.
     const otherTopicID = protocolTopic({
       secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
       epoch: 1,
@@ -44,8 +35,6 @@ describe('the retained drain binds expectedAAD to the cursor topic', () => {
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'genuine' } })
 
-    // A DIFFERENT sender DID than alice's, so this forged frame's ratchet generation cannot
-    // collide with any of alice's own on bob's receiving side.
     const forged = createFakeCrypto({ epoch: 1, localDID: 'mallory' })
     await hub.publish({
       senderDID: 'mallory',
@@ -62,11 +51,8 @@ describe('the retained drain binds expectedAAD to the cursor topic', () => {
     hub.reattach('bob')
     await flush()
 
-    // Dropped, not delivered: only the genuine frame reached the host's handler.
     expect(seen).toEqual([{ text: 'genuine' }])
 
-    // Dead is done: the cursor advanced past BOTH frames, not just the genuine one — a
-    // wrong-topic frame must not jam the read position behind it forever.
     const frames = hub.published.filter((m) => m.topicID === topicID)
     expect(frames).toHaveLength(2)
     expect(bob.appCursorStore.stored(topicID)).toBe(frames[1]?.sequenceID)
@@ -94,7 +80,6 @@ describe('the retained drain binds expectedAAD to the cursor topic', () => {
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'genuine' } })
 
-    // A 0.9 frame carried the bare topic bytes, without the version and intent prefix.
     const legacy = createFakeCrypto({ epoch: 1, localDID: 'mallory' })
     await hub.publish({
       senderDID: 'mallory',
@@ -111,12 +96,8 @@ describe('the retained drain binds expectedAAD to the cursor topic', () => {
     hub.reattach('bob')
     await flush()
 
-    // Rejected: the empty AAD never matches the cursor's real topic, so it is not delivered.
     expect(seen).toEqual([{ text: 'genuine' }])
 
-    // And INVALIDATED, deliberately: the cursor advances past it rather than treating it as a
-    // claim still worth holding a place for — retained history from before the AAD bind is
-    // unrecoverable by design, not silently re-offered forever.
     const frames = hub.published.filter((m) => m.topicID === topicID)
     expect(frames).toHaveLength(2)
     expect(bob.appCursorStore.stored(topicID)).toBe(frames[1]?.sequenceID)

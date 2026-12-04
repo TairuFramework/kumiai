@@ -27,8 +27,6 @@ import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 describe('group anchor', () => {
   test('an anchor with a structured app survives createGroup → readGroupAnchor', async () => {
     const alice = randomIdentity()
-    // A payload the anchor layer never interprets: nested object, array, and a
-    // string with non-ASCII characters.
     const app = {
       recoverySecret: 'c2VjcmV0',
       peers: ['did:example:a', 'did:example:b'],
@@ -72,10 +70,6 @@ describe('group anchor', () => {
 
   test('a future-version anchor carrying an app joins but reads back with app withheld', async () => {
     const alice = randomIdentity()
-    // A future build wrote this anchor (version 2 > the current 1) with an app
-    // payload a v1 build cannot interpret. The member still joins — the
-    // GroupHandle constructor decodes the anchor (non-null) and seeds its roster
-    // from creatorDID — but the opaque payload is withheld end to end.
     const app = { recoverySecret: 'v2-seed', shape: 'unknown-to-v1' }
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 2, app }
 
@@ -105,10 +99,6 @@ describe('group anchor', () => {
 
   test('createGroup fails closed when the anchor extension is present but undecodable', async () => {
     const alice = randomIdentity()
-    // Present under the anchor type, but not decodable — corruption, not absence.
-    // The GroupHandle constructor reads the anchor to seed the roster, so
-    // creation itself throws rather than yielding a handle over an unreadable
-    // anchor.
     const corrupt = {
       type: GROUP_ANCHOR_EXTENSION_TYPE,
       data: new Uint8Array([0xff, 0xff, 0xff]),
@@ -146,23 +136,16 @@ describe('group anchor', () => {
 
   test('decodeGroupAnchor returns null (never throws) on malformed bytes or wrong shape', () => {
     const enc = (s: string) => new TextEncoder().encode(s)
-    // Not JSON.
     expect(decodeGroupAnchor(enc('not json {'))).toBeNull()
-    // Not valid UTF-8 either.
     expect(decodeGroupAnchor(new Uint8Array([0xff, 0xfe, 0x00]))).toBeNull()
-    // JSON, but not an object.
     expect(decodeGroupAnchor(enc('42'))).toBeNull()
     expect(decodeGroupAnchor(enc('"a string"'))).toBeNull()
     expect(decodeGroupAnchor(enc('null'))).toBeNull()
-    // Missing creatorDID.
     expect(decodeGroupAnchor(enc(JSON.stringify({ version: 1 })))).toBeNull()
-    // Non-number version.
     expect(decodeGroupAnchor(enc(JSON.stringify({ creatorDID: 'did:x', version: '1' })))).toBeNull()
   })
 
   test('decodeGroupAnchor withholds app when version is above CURRENT_VERSION', () => {
-    // A future build wrote this anchor (version 2 > the current 1) with an app
-    // payload this build cannot interpret. Structural fields stay; app is dropped.
     const future = encodeGroupAnchor({
       creatorDID: 'did:example:alice',
       version: 2,
@@ -171,16 +154,12 @@ describe('group anchor', () => {
     const decoded = decodeGroupAnchor(future)
     expect(decoded).not.toBeNull()
     expect(decoded?.creatorDID).toBe('did:example:alice')
-    // version is preserved, so a consumer can tell "future, app withheld"
-    // (version 2, app undefined) from "genuinely no app" (version 1, app undefined).
     expect(decoded?.version).toBe(2)
     expect(decoded?.app).toBeUndefined()
     expect('app' in (decoded as object)).toBe(false)
   })
 
   test('decodeGroupAnchor keeps app for a version below CURRENT_VERSION', () => {
-    // No such anchor exists today (1 is the only value written), but by the
-    // backward-compat contract a lower, already-known version stays interpretable.
     const older = encodeGroupAnchor({
       creatorDID: 'did:example:alice',
       version: 0,
@@ -212,9 +191,6 @@ describe('group anchor', () => {
     expect(caps.extensions).toContain(LEDGER_HEAD_EXTENSION_TYPE)
     expect(caps.extensions).toContain(RESERVED_EXTENSION_TYPE)
 
-    // Idempotent: each control type appears exactly once. (defaultCapabilities()
-    // seeds random GREASE extension values that vary per call, so the array is
-    // asserted only for the three control types, never for exact contents.)
     const occurrences = (type: number) => caps.extensions.filter((e) => e === type).length
     expect(occurrences(GROUP_ANCHOR_EXTENSION_TYPE)).toBe(1)
     expect(occurrences(LEDGER_HEAD_EXTENSION_TYPE)).toBe(1)
@@ -235,7 +211,6 @@ describe('group anchor', () => {
       capabilities: controlCapabilities(),
     })
 
-    // Invitee's key package must advertise the same control extension types.
     const bobBundle = await createKeyPackageBundle({
       now: Date.now,
       identity: bob,
@@ -281,24 +256,17 @@ describe('group anchor', () => {
       capabilities: controlCapabilities(),
     })
 
-    // The verbatim bytes a ledger-head GCE proposal must copy.
     const extension = readGroupAnchorExtension(group)
     expect(extension).not.toBeNull()
     expect(extension?.type).toBe(GROUP_ANCHOR_EXTENSION_TYPE)
     const verbatim = extension?.data
     if (!(verbatim instanceof Uint8Array)) throw new Error('expected raw extension bytes')
 
-    // Re-encoding the decoded anchor is what a GCE builder must NOT do: even
-    // when it happens to be byte-equal today, the byte-compare in the receiving
-    // commit policy must depend on the copied bytes, not on this holding.
     const decoded = readGroupAnchor(group)
     if (decoded == null) throw new Error('expected a decodable anchor')
     const reEncoded = encodeGroupAnchor(decoded)
 
-    // A future GCE builder feeds `verbatim` into its proposal; the byte-compare
-    // is defined against these bytes.
     expect(verbatim).toEqual(readGroupAnchorExtension(group)?.data)
-    // The re-encode is available but is not what the wire comparison relies on.
     expect(reEncoded).toBeInstanceOf(Uint8Array)
   })
 })

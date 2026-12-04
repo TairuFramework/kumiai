@@ -7,11 +7,6 @@ import { hubWithAckOverride } from './fixtures/hub-with-ack-override.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 30))
 
-/**
- * Spies on the raw upstream `ack`, counting calls rather than distinct sequenceIDs.
- * `DurableFakeHub.ackedCount` is the size of a `Set`, so it cannot tell a single ack from a
- * duplicate one — this counts the underlying calls directly instead.
- */
 function hubCountingAcks(instance: DurableFakeHub): { hub: LogHub; ackCalls: () => number } {
   let calls = 0
   const hub = hubWithAckOverride(instance, (subscription, sequenceID) => {
@@ -53,9 +48,6 @@ describe('the mailbox facade relays its ack', () => {
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
 
     mux.mailbox.subscribe({ subscriberDID: 'bob', topicID: 'topic:x' })
-    // Held open and never read or acked: if this scoped sink were (wrongly) a holder for every
-    // topic rather than just its own, it would keep a topic:y frame pending forever, since
-    // nothing here ever closes or acks it.
     mux.mailbox.receive({ subscriberDID: 'bob', topicID: 'topic:x' })
 
     let ackY: (() => void) | undefined
@@ -74,8 +66,6 @@ describe('the mailbox facade relays its ack', () => {
     ackY?.()
     await flush()
 
-    // The topic:x-scoped sink never held this frame, so the listener's own ack alone frees it.
-    // Were the sink unscoped, it would still be an outstanding holder and this would never reach 1.
     expect(hub.ackedCount('bob')).toBe(1)
 
     await mux.dispose()
@@ -98,9 +88,6 @@ describe('the mailbox facade relays its ack', () => {
     const next = await iterator.next()
     expect(next.done).toBe(false)
 
-    // Closed without ever acking: a consumer that has not read a frame to completion has not
-    // handled it, so closing must not tell the hub it was durably handled. The claim is
-    // abandoned — dropped from `pending` — not acked; the hub keeps it for the next drain.
     subscription.return?.()
     await flush()
     expect(ackCalls()).toBe(0)
@@ -116,7 +103,6 @@ describe('the mailbox facade relays its ack', () => {
     const subscription = mux.mailbox.receive({ subscriberDID: 'bob', topicID: 'topic:x' })
     await flush()
 
-    // Two frames delivered, neither ever pulled via `next()` — they sit unread in `queue`.
     await wrappedHub.publish({
       senderDID: 'alice',
       topicID: 'topic:x',
@@ -129,9 +115,6 @@ describe('the mailbox facade relays its ack', () => {
     })
     await flush()
 
-    // The old (wrong) rule acked on queue rather than on hand-out, producing two upstream acks
-    // for frames this consumer never read — a silent loss against a durable hub. Closing must
-    // abandon both claims instead.
     subscription.return?.()
     await flush()
     expect(ackCalls()).toBe(0)
@@ -162,7 +145,6 @@ describe('the mailbox facade relays its ack', () => {
 
     subscription.return?.()
     await mux.dispose()
-    // Closing after the explicit ack must not produce a second one for the same frame.
     expect(ackCalls()).toBe(1)
   })
 
@@ -189,7 +171,6 @@ describe('the mailbox facade relays its ack', () => {
     await flush()
     expect(ackCalls()).toBe(0)
 
-    // B is now the sole holder. A left in `holders` would swallow this ack entirely.
     await b.ack?.(nextB.value.sequenceID)
     await flush()
     expect(ackCalls()).toBe(1)
@@ -218,7 +199,6 @@ describe('the mailbox facade relays its ack', () => {
     subscription.return?.()
     await flush()
 
-    // The claim was abandoned on close, not left behind for a later ack to find and release.
     await subscription.ack?.(next.value.sequenceID)
     await flush()
     expect(ackCalls()).toBe(0)

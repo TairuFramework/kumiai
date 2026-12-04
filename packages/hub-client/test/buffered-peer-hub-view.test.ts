@@ -17,13 +17,11 @@ import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
 import { createBufferedPeerHubView } from '../src/buffered-peer-hub-view.js'
 
-// No sink is configured, so this logs nowhere; each test spies on `warn` for what it logged.
 const logger = getLogger(['kumiai', 'hub-client', 'buffered-peer-hub-view-test'])
 
 let ciphertext: Uint8Array
 let futureCiphertext: Uint8Array
 let frameEpoch: number
-// A real MLS group yields one frame at its current epoch and one at the next.
 beforeAll(async () => {
   const alice = randomIdentity()
   const bob = randomIdentity()
@@ -168,7 +166,6 @@ test('a held future frame does not block a current frame', async () => {
 })
 
 test('an epoch change wakes a reader parked on a held frame', async () => {
-  // Expiry cannot release the reader inside the test timeout; only the epoch-change wake can.
   const f = fixture(3_600_000)
   const receive = f.view.receive({ subscriberDID: 'did:key:local', topicID: 'topic' })
   const iterator = receive[Symbol.asyncIterator]()
@@ -322,7 +319,6 @@ test.each(['ready', 'held'] as const)(
     const original = f.message('s1')
     await f.push(original)
     expect(await iterator.next()).toMatchObject({ value: { sequenceID: 's1' } })
-    // The hub can replay a known sequence with bytes claiming a future epoch.
     const replay = buffer === 'held' ? f.message('s1', true) : original
     await f.push(replay, f.message('s2'))
     await receive.ack?.('s1')
@@ -353,7 +349,6 @@ test.each(['subscription', 'iterator'] as const)(
       bResult = result
       return result
     })
-    // Delayed cleanup uses the other return API, after B has acquired ownership.
     if (api === 'subscription') void aIterator.return?.()
     else a.return?.()
     let cError: unknown

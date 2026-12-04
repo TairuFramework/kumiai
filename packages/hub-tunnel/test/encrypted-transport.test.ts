@@ -74,14 +74,10 @@ describe('createEncryptedHubTunnelTransport', () => {
     } finally {
       try {
         await aTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await bTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(aDID)
       hub.disconnect(bDID)
     }
@@ -130,14 +126,10 @@ describe('createEncryptedHubTunnelTransport', () => {
     } finally {
       try {
         await aTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await bTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(aDID)
       hub.disconnect(bDID)
     }

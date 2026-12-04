@@ -119,7 +119,6 @@ export async function ingestControllerLog({
   const applied = new Set(before?.applied)
   const introduced = after.applied.filter((digest) => !applied.has(digest))
   const newlyApplied = new Set(introduced)
-  // Saturation bounds stored copies, but every newly applied author still needs endorsement.
   for (const signed of proof.events) {
     if (!isEpochEventShape(signed)) continue
     const { event } = signed
@@ -133,7 +132,6 @@ export async function ingestControllerLog({
     )
       throw new RevokeProofError('not-endorsed')
   }
-  // Bind the authenticated prefix to its bytes, even if a caller mutates the returned log.
   authenticatedFolds.set(log, {
     controller: did,
     digest: digestOf(log),

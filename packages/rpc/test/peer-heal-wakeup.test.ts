@@ -19,10 +19,6 @@ const isRecoveryRequest = (payload: Uint8Array): boolean => {
   }
 }
 
-/**
- * Bob's first recovery request meets a transient hub fault; every later one goes through, and
- * Carol is online to answer. Nothing else happens in the group: no commits, no host `recover()`.
- */
 async function strandOnce(rs: Uint8Array, fault: 'throws' | 'dropped') {
   controlRecoveryClock(-1)
   const hub = new FakeHub()
@@ -64,14 +60,12 @@ async function strandOnce(rs: Uint8Array, fault: 'throws' | 'dropped') {
       events.push(event)
     },
   })
-  // The `ahead` frame strands Bob and his automatic heal fails once.
   await drainUntil(() => events.some((event) => event.phase === 'started'), 'first heal start')
   while (!events.some((event) => event.phase === 'failed')) {
     await vi.advanceTimersByTimeAsync(5)
     await setImmediate()
   }
 
-  // Ten minutes of a quiet group: far past every backoff cap (60s).
   for (let elapsed = 0; elapsed < 600_000; elapsed += 1_000) {
     await vi.advanceTimersByTimeAsync(1_000)
     await setImmediate()

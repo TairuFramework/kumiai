@@ -50,15 +50,12 @@ test('a frame redelivered to another reader of the group is reported as a duplic
   const state = serializeGroupState(group.receiverHandle)
   const receives = group.receiverRegistry.receives.length
 
-  // The hub redelivers the frame after a reconnect, to whichever reader now drains the topic.
   await expect(group.receiving().decrypt(ciphertext)).rejects.toBeInstanceOf(DuplicateFrameError)
   await expect(first.decrypt(ciphertext)).rejects.toBeInstanceOf(DuplicateFrameError)
-  // Refused before the ratchet: no state change, nothing accepted, no failure reported.
   expect(serializeGroupState(group.receiverHandle)).toEqual(state)
   expect(group.receiverRegistry.receives.slice(receives)).toEqual([0, 0])
   expect(group.receiverRegistry.failures).toEqual([])
 
-  // A frame nobody opened yet still opens.
   const next = await group.seal('second-session')
   expect(decodeFrame(await group.receiving().decrypt(next))).toMatchObject({
     sessionID: 'second-session',
@@ -74,14 +71,11 @@ test('a frame that never opened is not a duplicate', async () => {
   const failure = await reader.decrypt(tampered).catch((error: unknown) => error)
   expect(failure).toBeInstanceOf(Error)
   expect(failure).not.toBeInstanceOf(DuplicateFrameError)
-  // Nor is a second attempt on the same bytes: only an opened frame counts.
   expect(await reader.decrypt(tampered).catch((error: unknown) => error)).not.toBeInstanceOf(
     DuplicateFrameError,
   )
 })
 
-// One sender ratchet is spent across several lanes the receiver drains apart. A newer frame
-// on one lane can open before a backlog on another, which must still open.
 test('a backlog opens after a newer frame of the same sender', async () => {
   const group = await pairedGroup('backlog')
   const backlog: Array<Uint8Array> = []

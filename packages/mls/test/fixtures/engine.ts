@@ -19,8 +19,9 @@ import {
   type NativeContext as EngineContext,
   type NativeState as EngineState,
   nativeContext,
+  nativeState,
 } from '../../src/engine/native-state.js'
-import type { EngineCheckpoint, HandshakeReservation } from '../../src/engine/state.js'
+import type { HandshakeReservation } from '../../src/engine/state.js'
 import { type TreeView, treeView } from '../../src/engine/tree.js'
 import type { GroupHandle } from '../../src/group.js'
 import { resolveMlsContext } from '../../src/group-context.js'
@@ -28,16 +29,16 @@ import { createGroupHandle, emitterOf, type GroupHandleParams } from '../../src/
 import type { GroupOptions, KeyPackageBundle, YieldOptions } from '../../src/types.js'
 
 export type TestCheckpoint = {
-  state: ClientState
+  state: EngineState
   reservation: HandshakeReservation | null
 }
 
 export function engineState(handle: GroupHandle): ClientState {
-  return handleInternals(handle).checkpoint().state as unknown as unknown as ClientState
+  return nativeState(handleInternals(handle).checkpoint().state)
 }
 
 export function engineContext(handle: GroupHandle): MlsContext {
-  return handleInternals(handle).context() as unknown as unknown as MlsContext
+  return nativeContext(handleInternals(handle).context())
 }
 
 type RestoreGroupParams = YieldOptions & {
@@ -76,16 +77,21 @@ export function constructFromEngine(
   })
 }
 
-export function encodeEngine(checkpoint: TestCheckpoint): Uint8Array {
-  return encodeEnvelope(checkpoint as unknown as unknown as EngineCheckpoint)
+export function encodeEngine(checkpoint: {
+  state: ClientState
+  reservation: HandshakeReservation | null
+}): Uint8Array {
+  return encodeEnvelope({ ...checkpoint, state: checkpoint.state as EngineState })
 }
 
 export function decodeEngine(bytes: Uint8Array): TestCheckpoint | undefined {
-  return decodeEnvelope(bytes) as unknown as unknown as TestCheckpoint | undefined
+  const checkpoint = decodeEnvelope(bytes)
+  return checkpoint == null ? undefined : { ...checkpoint, state: nativeState(checkpoint.state) }
 }
 
 export function engineCheckpoint(handle: GroupHandle): TestCheckpoint {
-  return handleInternals(handle).checkpoint() as unknown as unknown as TestCheckpoint
+  const checkpoint = handleInternals(handle).checkpoint()
+  return Object.assign(checkpoint, { state: nativeState(checkpoint.state) })
 }
 
 export {
@@ -111,7 +117,7 @@ export function welcomeBytes(welcome: Welcome): Uint8Array {
 }
 
 export function treeSnapshot(tree: ClientState['ratchetTree']): TreeView {
-  return treeView({ ratchetTree: tree } as unknown as unknown as ClientState as EngineState)
+  return treeView({ ratchetTree: tree } as EngineState)
 }
 
 export function commitProposals(proposals: Array<DefaultProposal>): Array<EngineProposal> {
