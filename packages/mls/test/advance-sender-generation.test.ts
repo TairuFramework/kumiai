@@ -612,9 +612,7 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
       secretTree: advanced.newState.secretTree,
     })
     const encoded = new Uint8Array([1, ...body])
-    expect(() => decodeClientState(encoded)).toThrow(
-      'decodeClientState: unsupported client-state version 1',
-    )
+    expect(() => decodeClientState(encoded)).toThrow('Unsupported ClientState version: 1')
   })
 
   test.each([false, true])(

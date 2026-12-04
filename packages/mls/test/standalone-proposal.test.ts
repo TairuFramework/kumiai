@@ -1,5 +1,6 @@
 import { randomIdentity } from '@kokuin/token'
 import {
+  clientStateEncoder,
   createProposal,
   createUpdateProposal,
   defaultProposalTypes,
@@ -117,7 +118,13 @@ for (const kind of ['add', 'update'] as const) {
   test(`decoding or restoring a state that holds a pending ${kind} is refused`, async () => {
     const { joined } = await pair()
     const pending = await proposal(joined, kind)
-    expect(decodeClientState(encodeClientState(pending.newState))).toBeUndefined()
+    expect(() => encodeClientState(pending.newState)).toThrow(StandaloneProposalRefusedError)
+    const payload = encode(clientStateEncoder, pending.newState)
+    const bytes = new Uint8Array(10 + payload.length)
+    bytes.set([4, 0, 1, 0, 1, 0])
+    new DataView(bytes.buffer).setUint32(6, payload.length)
+    bytes.set(payload, 10)
+    expect(decodeClientState(bytes)).toBeUndefined()
     await expect(
       restoreGroup({ state: pending.newState, credential: joined.credential }),
     ).rejects.toMatchObject(refused)

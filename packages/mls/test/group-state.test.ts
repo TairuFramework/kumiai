@@ -3,6 +3,7 @@ import { createProposal, defaultProposalTypes } from 'ts-mls'
 import { describe, expect, expectTypeOf, test } from 'vitest'
 
 import { encodeClientState } from '../src/codec.js'
+import { GroupStateMismatchError } from '../src/errors.js'
 import {
   commitInvite,
   createGroup,
@@ -109,7 +110,7 @@ describe('group state codec', () => {
 
   test('undecodable state bytes are refused', async () => {
     const valid = serializeGroupState(await soloGroup('state-bad-bytes'))
-    const bytes = new Uint8Array([1, 2, 3])
+    const bytes = new Uint8Array([4, 0, 1, 0, 1, 2])
     expect(() => deserializeGroupState({ ...valid, mlsState: bytes })).toThrow(/ClientState/)
     expect(() => mergeReceiveState(valid, bytes)).toThrow(/ClientState/)
     expect(() => mergeReceiveState({ ...valid, mlsState: bytes }, valid.mlsState)).toThrow(
@@ -196,4 +197,15 @@ describe('group state codec', () => {
       resolveLedgerEntries: () => Promise<Array<string>>
     }>().toExtend<RestoreGroupStateParams>()
   })
+})
+
+test.each([2 ** 53, 1])('restoreGroupState checks the epoch column: %s', async (epoch) => {
+  const serialized = { ...serializeGroupState(await soloGroup('epoch-restore')), epoch }
+  await expect(restoreGroupState({ serialized })).rejects.toThrow(GroupStateMismatchError)
+  await expect(restoreGroupState({ serialized })).rejects.toThrow(
+    expect.objectContaining({ field: 'serializedEpoch' }),
+  )
+  expect(() => deserializeGroupState(serialized)).toThrow(
+    expect.objectContaining({ field: 'serializedEpoch' }),
+  )
 })

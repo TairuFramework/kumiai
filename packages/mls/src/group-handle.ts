@@ -41,7 +41,7 @@ import {
 
 import { type GroupAnchor, readGroupAnchor } from './anchor.js'
 import { batchAuthService, verifyLeafCredential } from './authentication.js'
-import { type ClientState, encodeClientState } from './codec.js'
+import { type ClientState, decodeClientState, encodeClientState } from './codec.js'
 import {
   didFromCredential,
   type GroupMember,
@@ -818,10 +818,12 @@ export class GroupHandle {
     const config = this.#context.clientConfig
     if (config != null) context.clientConfig = copyClientConfig(config)
     context.externalPsks = structuredClone(this.#context.externalPsks)
+    const state = decodeClientState(encodeClientState(this.#state))
+    if (state == null) throw new Error('Could not decode ClientState')
     const params: CloneGroupHandleParams = {
       [CLONE_SOURCE]: this,
       crypto: this.#crypto,
-      state: structuredClone(this.#state),
+      state,
       credential: structuredClone(this.#credential),
       context,
       commitPolicy: this.#commitPolicy,

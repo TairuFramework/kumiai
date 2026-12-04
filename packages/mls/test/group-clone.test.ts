@@ -28,6 +28,7 @@ import {
   mutexFor,
   VERIFIED_LEDGER_TOKEN_CACHE_SIZE,
 } from '../src/group-handle.js'
+import { serializeGroupState } from '../src/group-state.js'
 import * as ledgerModule from '../src/ledger.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 
@@ -141,11 +142,12 @@ describe('GroupHandle.clone', () => {
       const { sender, receiver } = await fixture()
       const proposal = await receiver.proposeSelfRemoval()
       await sender.processMessage({ message: proposal.frame })
-      sender.state.handshakeReservation = { epoch: sender.epoch, generation: 3, consumed: false }
+      await sender.reserveHandshakeGeneration(() => {})
       expect(Object.keys(sender.state.unappliedProposals).length).toBeGreaterThan(0)
       expect(sender.state.historicalReceiverData.size).toBeGreaterThan(0)
       const clone = sender.clone()
-      expect(clone.state).toEqual(sender.state)
+      expect(clone.state).toEqual(decodeClientState(encodeClientState(sender.state)))
+      expect(clone.state.handshakeReservation).toEqual(sender.state.handshakeReservation)
       const originalObjects = objects(sender.state)
       for (const object of objects(clone.state)) expect(originalObjects.has(object)).toBe(false)
       const mutated = side === 'original' ? sender : clone
@@ -408,3 +410,29 @@ describe('GroupHandle.clone', () => {
     expect(verify).not.toHaveBeenCalled()
   })
 })
+
+test.each(['source', 'clone'])(
+  'a clone shares no state with its source when advancing the %s',
+  async (side) => {
+    const { sender, alice } = await fixture()
+    await sender.reserveHandshakeGeneration(() => {})
+    const clone = sender.clone()
+    expect(clone.state.handshakeReservation).toEqual(sender.state.handshakeReservation)
+    const changed = side === 'source' ? sender : clone
+    const held = side === 'source' ? clone : sender
+    const bytes = serializeGroupState(held).mlsState
+    const generation = held.senderGeneration()
+    const epoch = held.epoch
+    await changed.encrypt({ plaintext: utf8.encode('isolated') })
+    expect(held.senderGeneration()).toBe(generation)
+    expect(serializeGroupState(held).mlsState).toEqual(bytes)
+    const token = await signLedgerEntry({
+      identity: alice,
+      entry: { type: 'app.record', groupID: changed.groupID, subject: alice.id, value: 'clone' },
+    })
+    const commit = await commitLedgerEntries({ group: changed, tokens: [token] })
+    expect(commit.newGroup.epoch).toBeGreaterThan(epoch)
+    expect(held.epoch).toBe(epoch)
+    expect(serializeGroupState(held).mlsState).toEqual(bytes)
+  },
+)

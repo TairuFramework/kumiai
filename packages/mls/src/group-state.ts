@@ -27,12 +27,7 @@ export type GroupStateSummary = {
 
 export function readGroupStateSummary(serialized: SerializedGroupState): GroupStateSummary {
   const state = decodeState(serialized.mlsState)
-  if (
-    !Number.isSafeInteger(serialized.epoch) ||
-    BigInt(serialized.epoch) !== state.groupContext.epoch
-  ) {
-    throw new GroupStateMismatchError('serializedEpoch')
-  }
+  checkSerializedEpoch(serialized, state)
   return {
     groupID: state.groupContext.groupId.slice(),
     epoch: state.groupContext.epoch,
@@ -86,6 +81,7 @@ export function mergeReceiveState(
   volatile: Uint8Array,
 ): SerializedGroupState {
   const state = decodeState(durable.mlsState)
+  checkSerializedEpoch(durable, state)
   const source = decodeState(volatile)
   if (!equalBytes(state.groupContext.groupId, source.groupContext.groupId)) {
     throw new GroupStateMismatchError('groupID')
@@ -119,6 +115,7 @@ export function mergeReceiveState(
 export function deserializeGroupState(serialized: SerializedGroupState): DeserializedGroupState {
   // Order matches the source: state, then ledger, then credential, so a bad row fails the same way.
   const state = decodeState(serialized.mlsState)
+  checkSerializedEpoch(serialized, state)
   // An empty column (no entry enacted yet) folds to the anchor-seeded roster.
   const ledgerEntries = parseLedgerEntries(
     serialized.ledgerEntries === '' ? [] : (JSON.parse(serialized.ledgerEntries) as unknown),
@@ -153,4 +150,13 @@ function parseLedgerEntries(value: unknown): Array<string> {
   if (!Array.isArray(value) || value.some((token) => typeof token !== 'string'))
     throw new Error('Could not decode persisted control-ledger tokens')
   return value as Array<string>
+}
+
+function checkSerializedEpoch(serialized: SerializedGroupState, state: ClientState): void {
+  if (
+    !Number.isSafeInteger(serialized.epoch) ||
+    BigInt(serialized.epoch) !== state.groupContext.epoch
+  ) {
+    throw new GroupStateMismatchError('serializedEpoch')
+  }
 }

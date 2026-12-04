@@ -71,7 +71,7 @@ async function reserved(groupID: string) {
   return group
 }
 
-function crafted(serialized: SerializedGroupState, change: (state: ClientState) => void) {
+function validCheckpoint(serialized: SerializedGroupState, change: (state: ClientState) => void) {
   const { state } = deserializeGroupState(serialized)
   change(state)
   return { ...serialized, mlsState: encodeClientState(state) }
@@ -164,7 +164,7 @@ test('a reservation behind the merged handshake ratchet is dropped', async () =>
   const durable = serializeGroupState(alice)
   await alice.consumeHandshakeReservation(() => {})
   await alice.reserveHandshakeGeneration(() => {})
-  const volatile = crafted(serializeGroupState(alice), (state) => {
+  const volatile = validCheckpoint(serializeGroupState(alice), (state) => {
     delete state.handshakeReservation
   })
   const merged = deserializeGroupState(mergeReceiveState(durable, volatile.mlsState)).state
@@ -175,7 +175,7 @@ test('a reservation behind the merged handshake ratchet is dropped', async () =>
 test('a reservation on one side only is kept', async () => {
   const alice = await reserved('merge-one-side')
   const withReservation = serializeGroupState(alice)
-  const without = crafted(withReservation, (state) => {
+  const without = validCheckpoint(withReservation, (state) => {
     delete state.handshakeReservation
   })
   for (const [durable, volatile] of [
@@ -194,10 +194,10 @@ test('a reservation from another epoch is dropped', async () => {
   expect(aliceGroup.epoch).toBeGreaterThanOrEqual(1n)
   await aliceGroup.reserveHandshakeGeneration(() => {})
   const base = serializeGroupState(aliceGroup)
-  const durable = crafted(base, (state) => {
+  const durable = validCheckpoint(base, (state) => {
     delete state.handshakeReservation
   })
-  const volatile = crafted(base, (state) => {
+  const volatile = validCheckpoint(base, (state) => {
     state.handshakeReservation = {
       epoch: state.groupContext.epoch - 1n,
       generation: 1,
@@ -214,10 +214,10 @@ test('a stale-epoch reservation on the durable side is dropped', async () => {
   expect(aliceGroup.epoch).toBeGreaterThanOrEqual(1n)
   await aliceGroup.reserveHandshakeGeneration(() => {})
   const base = serializeGroupState(aliceGroup)
-  const volatile = crafted(base, (state) => {
+  const volatile = validCheckpoint(base, (state) => {
     delete state.handshakeReservation
   })
-  const durable = crafted(base, (state) => {
+  const durable = validCheckpoint(base, (state) => {
     state.handshakeReservation = {
       epoch: state.groupContext.epoch - 1n,
       generation: 1,
@@ -231,15 +231,9 @@ test('a stale-epoch reservation on the durable side is dropped', async () => {
 
 test('a reservation ahead of its own ratchet is refused', async () => {
   const base = serializeGroupState(await reserved('merge-ahead'))
-  const corrupt = crafted(base, (state) => {
-    state.handshakeReservation = {
-      epoch: state.groupContext.epoch,
-      generation: ownHandshakeGeneration(state) + 1,
-      consumed: false,
-    }
-  })
-  expectMismatch(corrupt, base.mlsState, 'reservation')
-  expectMismatch(base, corrupt.mlsState, 'reservation')
+  const corrupt = patchEnvelope(base, (view) => view.setUint32(14, 2))
+  expect(() => mergeReceiveState(corrupt, base.mlsState)).toThrow('Could not decode ClientState')
+  expect(() => mergeReceiveState(base, corrupt.mlsState)).toThrow('Could not decode ClientState')
 })
 
 test('states of different members are refused', async () => {
@@ -280,4 +274,21 @@ test('forked states of the same epoch are refused', async () => {
     serializeGroupState(right.newGroup).mlsState,
     'treeHash',
   )
+})
+
+function patchEnvelope(serialized: SerializedGroupState, patch: (view: DataView) => void) {
+  const mlsState = serialized.mlsState.slice()
+  patch(new DataView(mlsState.buffer))
+  return { ...serialized, mlsState }
+}
+
+test.each([2 ** 53, 1])('mergeReceiveState checks the durable epoch column: %s', async (epoch) => {
+  const base = serializeGroupState(await soloGroup('merge-column'))
+  expectMismatch({ ...base, epoch }, base.mlsState, 'serializedEpoch')
+})
+
+test('mergeReceiveState refuses a malformed volatile envelope', async () => {
+  const base = serializeGroupState(await soloGroup('merge-malformed'))
+  const corrupt = patchEnvelope(base, (view) => view.setUint8(5, 2))
+  expect(() => mergeReceiveState(base, corrupt.mlsState)).toThrow('Could not decode ClientState')
 })

@@ -126,7 +126,9 @@ export class HandshakeReservationError extends Error {
 
 export class ClientStateReservationError extends Error {
   constructor() {
-    super('Handshake reservation epoch must be a uint64 bigint and generation a uint32 integer')
+    super(
+      'Handshake reservation must match the state epoch and not exceed its own handshake ratchet',
+    )
     this.name = 'ClientStateReservationError'
   }
 }
@@ -172,5 +174,44 @@ export class DecryptSenderMismatchError extends Error {
   constructor() {
     super('Authenticated sender leaf disagrees with decrypted message sender')
     this.name = 'DecryptSenderMismatchError'
+  }
+}
+
+export class UnsupportedStateVersionError extends Error {
+  #version: number
+
+  constructor({ version }: { version: number }) {
+    super(`Unsupported ClientState version: ${version}`)
+    this.name = 'UnsupportedStateVersionError'
+    this.#version = version
+  }
+
+  get version(): number {
+    return this.#version
+  }
+  get code(): 'UNSUPPORTED_STATE_VERSION' {
+    return 'UNSUPPORTED_STATE_VERSION'
+  }
+}
+
+export class UnsupportedEngineError extends Error {
+  #engineID: number
+  #engineFormat: number
+
+  constructor({ engineID, engineFormat }: { engineID: number; engineFormat: number }) {
+    super(`Unsupported ClientState engine: ${engineID} / ${engineFormat}`)
+    this.name = 'UnsupportedEngineError'
+    this.#engineID = engineID
+    this.#engineFormat = engineFormat
+  }
+
+  get engineID(): number {
+    return this.#engineID
+  }
+  get engineFormat(): number {
+    return this.#engineFormat
+  }
+  get code(): 'UNSUPPORTED_ENGINE' {
+    return 'UNSUPPORTED_ENGINE'
   }
 }

@@ -95,6 +95,8 @@ export {
   RevokeProofError,
   type RevokeProofReason,
   StandaloneProposalRefusedError,
+  UnsupportedEngineError,
+  UnsupportedStateVersionError,
 } from './errors.js'
 export type {
   FoldLedgerParams,

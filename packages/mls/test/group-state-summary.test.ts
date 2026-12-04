@@ -64,7 +64,7 @@ test('the summary matches the handle it was serialized from', async () => {
 test('undecodable state is refused', async () => {
   const { bobGroup: bob } = await twoMemberGroup('summary-undecodable')
   const serialized = serializeGroupState(bob)
-  expect(() => readGroupStateSummary({ ...serialized, mlsState: new Uint8Array([3, 9]) })).toThrow(
+  expect(() => readGroupStateSummary({ ...serialized, mlsState: new Uint8Array([4, 9]) })).toThrow(
     'Could not decode ClientState',
   )
 })

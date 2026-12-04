@@ -1,7 +1,8 @@
 import type { ClientState } from '../codec.js'
 import { GroupStateMismatchError } from '../errors.js'
+import type { HandshakeReservation } from './state.js'
 
-export type HandshakeReservation = NonNullable<ClientState['handshakeReservation']>
+export type { HandshakeReservation } from './state.js'
 
 export function ownHandshakeGeneration(state: ClientState): number {
   return state.secretTree.leafNodes[state.privatePath.leafIndex * 2]?.handshake.generation ?? 0
