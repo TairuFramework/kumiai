@@ -25,6 +25,7 @@ export type KeyPackageInfo = {
   notBefore: bigint
   notAfter: bigint
   identity: Uint8Array
+  signaturePublicKey: Uint8Array
 }
 
 export function decodePublicPackage(bytes: Uint8Array): KeyPackage {
@@ -102,6 +103,7 @@ export function readKeyPackageInfo(keyPackage: KeyPackageBytes): KeyPackageInfo 
     notBefore: value.leafNode.lifetime.notBefore,
     notAfter: value.leafNode.lifetime.notAfter,
     identity: new Uint8Array(value.leafNode.credential.identity),
+    signaturePublicKey: new Uint8Array(value.leafNode.signaturePublicKey),
   }
 }
 

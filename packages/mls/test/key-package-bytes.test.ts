@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { randomIdentity } from '@kokuin/token'
+import { keyPackageDecoder } from 'ts-mls'
 import { expect, test } from 'vitest'
 
 import { UnsupportedEngineError, UnsupportedStateVersionError } from '../src/errors.js'
@@ -52,6 +53,17 @@ test('readKeyPackageInfo reads the leaf lifetime', async () => {
       BigInt(1_700_000_000 + days * 86_400),
     )
   }
+})
+
+test('readKeyPackageInfo copies the leaf signature public key', async () => {
+  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const decoded = keyPackageDecoder(bundle.publicPackage, 0)
+  if (decoded == null) throw new Error('decode failed')
+  const expected = decoded[0].leafNode.signaturePublicKey
+  const info = readKeyPackageInfo(bundle.publicPackage)
+  expect(info.signaturePublicKey).toEqual(expected)
+  info.signaturePublicKey.fill(0)
+  expect(readKeyPackageInfo(bundle.publicPackage).signaturePublicKey).toEqual(expected)
 })
 
 async function joinFixture() {
