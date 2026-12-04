@@ -14,10 +14,26 @@ function hex(value: string): Uint8Array {
   return Uint8Array.from(Buffer.from(value, 'hex'))
 }
 
+function clampedPrivateKey(value: string): Uint8Array {
+  const bytes = hex(value)
+  const view = new DataView(bytes.buffer)
+  view.setUint8(0, view.getUint8(0) & 248)
+  view.setUint8(31, (view.getUint8(31) & 127) | 64)
+  return bytes
+}
+
 // Verbatim hex from https://www.rfc-editor.org/rfc/rfc9180.txt, A.1.1 and A.2.1.
 const vectors = [
   {
     suite: 1,
+    exportedValues: [
+      ['', '3853fe2b4035195a573ffc53856e77058e15d9ea064de3e59f4961d0095250ee'],
+      ['00', '2e8f0b54673c7029649d4eb9d5e33bf1872cf76d623ff164ac185da9e88c21a5'],
+      [
+        '54657374436f6e74657874',
+        'e9e43065102c3836401bed8c3c3c75ae46be1639869391d62c61f1ec7af54931',
+      ],
+    ],
     section: 'A.1.1.',
     ikmE: '7268600d403fce431561aef583ee1613527cff655c1343f29812e66706df3234',
     ikmR: '6db9df30aa07dd42ee5e8181afdb977e538f5e1fec8a06223f33f7013e525037',
@@ -36,6 +52,14 @@ const vectors = [
   },
   {
     suite: 3,
+    exportedValues: [
+      ['', '4bbd6243b8bb54cec311fac9df81841b6fd61f56538a775e7c80a9f40160606e'],
+      ['00', '8c1df14732580e5501b00f82b10a1647b40713191b7c1240ac80e2b68808ba69'],
+      [
+        '54657374436f6e74657874',
+        '5acb09211139c43b3090489a9da433e8a30ee7188ba8b0a9a1ccf0c229283e53',
+      ],
+    ],
     section: 'A.2.1.',
     ikmE: '909a9b35d3dc4713a5e72a4da274b55d3d3821a37e5d099e74a647db583a904b',
     ikmR: '1ac01f181fdf9f352797655161c58b75c656a6cc2716dcb66372da835542e1df',
@@ -52,7 +76,7 @@ const vectors = [
     aad: '436f756e742d30',
     ct: '1c5250d8034ec2b784ba2cfd69dbdb8af406cfe3ff938e131f0def8c8b60b4db21993c62ce81883d2dd1b51a28',
   },
-]
+] as const
 
 for (const vector of vectors) {
   describe(`RFC 9180 ${vector.section} mode_base`, () => {
@@ -89,14 +113,46 @@ for (const vector of vectors) {
       ).toEqual(hex(vector.pt))
     })
 
+    test('clamps imported private keys without changing input bytes', async () => {
+      const impl = await hpke()
+      for (const sk of [vector.skEm, vector.skRm]) {
+        const input = hex(sk)
+        const privateKey = await impl.importPrivateKey(input)
+        expect(privateKey).toMatchObject({ raw: clampedPrivateKey(sk) })
+        expect(input).toEqual(hex(sk))
+        expect(await impl.exportPrivateKey(privateKey)).toEqual(clampedPrivateKey(sk))
+      }
+    })
+
+    for (const [context, value] of vector.exportedValues) {
+      test(`exportSecret matches the exported value for context '${context}'`, async () => {
+        const impl = await hpke()
+        const publicKey = await impl.importPublicKey(hex(vector.pkRm))
+        const result = await impl.exportSecret(publicKey, hex(context), 32, hex(vector.info))
+        expect(result.enc).toEqual(hex(vector.enc))
+        expect(result.secret).toEqual(hex(value))
+      })
+
+      test(`importSecret matches the exported value for context '${context}'`, async () => {
+        const impl = await hpke()
+        const privateKey = await impl.importPrivateKey(hex(vector.skRm))
+        expect(
+          await impl.importSecret(privateKey, hex(context), hex(vector.enc), 32, hex(vector.info)),
+        ).toEqual(hex(value))
+      })
+    }
+
     test('derives RFC ephemeral and recipient key pairs', async () => {
       const impl = await hpke()
       for (const [ikm, sk, pk] of [
         [vector.ikmE, vector.skEm, vector.enc],
         [vector.ikmR, vector.skRm, vector.pkRm],
       ] as const) {
+        vi.mocked(expand).mockClear()
         const pair = await impl.deriveKeyPair(hex(ikm))
-        expect(await impl.exportPrivateKey(pair.privateKey)).toEqual(hex(sk))
+        expect(vi.mocked(expand).mock.results.at(0)?.value).toEqual(hex(sk))
+        expect(await impl.exportPrivateKey(pair.privateKey)).toEqual(clampedPrivateKey(sk))
+        expect(vi.mocked(expand).mock.results.at(0)?.value).toEqual(hex(sk))
         expect(await impl.exportPublicKey(pair.publicKey)).toEqual(hex(pk))
       }
     })

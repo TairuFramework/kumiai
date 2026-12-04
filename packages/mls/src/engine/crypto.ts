@@ -217,6 +217,15 @@ function deriveKeyPairX25519(
   return { privateKey: sk, publicKey: pk }
 }
 
+function clampPrivateKeyX25519(raw: Uint8Array): Uint8Array {
+  // RFC 9180 section 7.1.2 requires clamping at both serialization boundaries.
+  const key = new Uint8Array(raw)
+  const view = new DataView(key.buffer)
+  view.setUint8(0, view.getUint8(0) & 248)
+  view.setUint8(31, (view.getUint8(31) & 127) | 64)
+  return key
+}
+
 type HpkeAlg = {
   kem: string
   aead: string
@@ -400,7 +409,7 @@ function makeHpke(hpkeAlg: HpkeAlg, rng: Rng): Hpke {
     },
 
     async importPrivateKey(k: Uint8Array): Promise<unknown> {
-      return wrapPrivateKey(k)
+      return wrapPrivateKey(clampPrivateKeyX25519(k))
     },
 
     async importPublicKey(k: Uint8Array): Promise<unknown> {
@@ -412,7 +421,7 @@ function makeHpke(hpkeAlg: HpkeAlg, rng: Rng): Hpke {
     },
 
     async exportPrivateKey(k: unknown): Promise<Uint8Array> {
-      return unwrapKey(k)
+      return clampPrivateKeyX25519(unwrapKey(k))
     },
 
     async encryptAead(
