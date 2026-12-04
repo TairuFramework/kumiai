@@ -22,7 +22,6 @@ import {
   readGroupAnchor,
   readGroupAnchorExtension,
 } from '../src/anchor.js'
-import { encodeClientState } from '../src/codec.js'
 import { parseMLSCredentialIdentity } from '../src/credential.js'
 import { encodeControlEnvelope } from '../src/envelope.js'
 import { StandaloneProposalRefusedError } from '../src/errors.js'
@@ -40,7 +39,6 @@ import {
   processWelcome,
   readMessageEpoch,
   removeMember,
-  restoreGroup,
 } from '../src/group.js'
 import {
   buildLedgerHeadExtension,
@@ -55,6 +53,13 @@ import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import type { GroupOptions, Invite } from '../src/types.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
+import {
+  encodeEngine,
+  engineCheckpoint,
+  engineContext,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 
 const consumedCapture = vi.hoisted(() => ({
@@ -872,7 +877,7 @@ describe('Welcome with embedded tree blanks', () => {
       invite: charlieInvite,
     })
 
-    expect(groupWith3.state.ratchetTree.some((entry) => entry === undefined)).toBe(true)
+    expect(engineState(groupWith3).ratchetTree.some((entry) => entry === undefined)).toBe(true)
 
     const { group: charlieGroup } = await processWelcome({
       identity: charlie,
@@ -955,7 +960,7 @@ describe('Welcome with embedded tree blanks', () => {
       invite: daveInvite,
     })
 
-    expect(g5.state.ratchetTree.some((entry) => entry === undefined)).toBe(true)
+    expect(engineState(g5).ratchetTree.some((entry) => entry === undefined)).toBe(true)
 
     const { group: daveGroup } = await processWelcome({
       identity: dave,
@@ -1160,7 +1165,7 @@ describe('GroupHandle.listMembers', () => {
     expect(groupWithBob.listMembers()).toHaveLength(2)
 
     // Corrupt one leaf's credential identity to non-JSON bytes.
-    const tree = groupWithBob.state.ratchetTree
+    const tree = engineState(groupWithBob).ratchetTree
     const leaf = tree.find((node) => node != null && node.nodeType === nodeTypes.leaf) as NodeLeaf
     const credential = leaf.leaf.credential
     if (!('identity' in credential)) throw new Error('expected a basic credential')
@@ -1322,7 +1327,7 @@ describe('GroupHandle control state', () => {
     expect(readLedgerHead(group)).not.toBeNull()
     expect(readGroupAnchor(group)).not.toBeNull()
 
-    const extensions = creatorLeafExtensions(group.state)
+    const extensions = creatorLeafExtensions(engineState(group))
     expect(extensions).toContain(GROUP_ANCHOR_EXTENSION_TYPE)
     expect(extensions).toContain(LEDGER_HEAD_EXTENSION_TYPE)
   })
@@ -1442,16 +1447,16 @@ describe('GroupHandle control state', () => {
     // roster cannot be established, so construction must throw rather than install
     // a permissive policy.
     const stripped = {
-      ...group.state,
+      ...engineState(group),
       groupContext: {
-        ...group.state.groupContext,
-        extensions: group.state.groupContext.extensions.filter(
+        ...engineState(group).groupContext,
+        extensions: engineState(group).groupContext.extensions.filter(
           (ext) => ext.extensionType !== GROUP_ANCHOR_EXTENSION_TYPE,
         ),
       },
     }
 
-    await expect(restoreGroup({ state: stripped, credential })).rejects.toThrow(/anchor/)
+    await expect(restoreFromState({ state: stripped, credential })).rejects.toThrow(/anchor/)
   })
 
   test('restoreGroup rehydrates the roster from persisted ledger entries', async () => {
@@ -1474,8 +1479,8 @@ describe('GroupHandle control state', () => {
     })
     await group.applyLedgerEntries([token])
 
-    const restored = await restoreGroup({
-      state: group.state,
+    const restored = await restoreFromState({
+      state: engineState(group),
       credential,
       ledgerEntries: [token],
     })
@@ -1525,12 +1530,12 @@ async function twoMemberGroup(opts?: { aliceOptions?: GroupOptions; bobOptions?:
 
 /** Build a PrivateMessage commit (path-only key rotation) carrying `authenticatedData`. */
 async function pathCommitBytes(
-  group: { context: unknown; state: unknown },
+  group: GroupHandle,
   authenticatedData?: Uint8Array,
 ): Promise<Uint8Array> {
   const result = await createCommit({
-    context: group.context as Parameters<typeof createCommit>[0]['context'],
-    state: group.state as Parameters<typeof createCommit>[0]['state'],
+    context: engineContext(group) as Parameters<typeof createCommit>[0]['context'],
+    state: engineState(group) as Parameters<typeof createCommit>[0]['state'],
     extraProposals: [],
     ...(authenticatedData != null && { authenticatedData }),
   })
@@ -1548,13 +1553,13 @@ async function entryCommitBytes(group: GroupHandle, tokens: Array<string>): Prom
   if (current == null) throw new Error('expected the group to carry a ledger head')
   const head = buildLedgerHeadExtension(extendHead({ head: current.head, entryIDs }))
   const result = await createCommit({
-    context: group.context,
-    state: group.state,
+    context: engineContext(group),
+    state: engineState(group),
     extraProposals: [
       {
         proposalType: defaultProposalTypes.group_context_extensions,
         groupContextExtensions: {
-          extensions: group.state.groupContext.extensions.map(
+          extensions: engineState(group).groupContext.extensions.map(
             (ext: GroupContextExtension): GroupContextExtension =>
               ext.extensionType === LEDGER_HEAD_EXTENSION_TYPE ? head : ext,
           ),
@@ -1568,13 +1573,13 @@ async function entryCommitBytes(group: GroupHandle, tokens: Array<string>): Prom
 
 /** A commit proposing an Add of `keyPackage`, optionally carrying an envelope. */
 async function addCommitBytes(
-  group: { context: unknown; state: unknown },
+  group: GroupHandle,
   keyPackage: unknown,
   authenticatedData?: Uint8Array,
 ): Promise<Uint8Array> {
   const result = await createCommit({
-    context: group.context as Parameters<typeof createCommit>[0]['context'],
-    state: group.state as Parameters<typeof createCommit>[0]['state'],
+    context: engineContext(group) as Parameters<typeof createCommit>[0]['context'],
+    state: engineState(group) as Parameters<typeof createCommit>[0]['state'],
     extraProposals: [
       {
         proposalType: defaultProposalTypes.add,
@@ -1588,13 +1593,13 @@ async function addCommitBytes(
 
 /** A commit carrying a group_context_extensions proposal, optionally with an envelope. */
 async function gceCommitBytes(
-  group: { context: unknown; state: unknown },
+  group: GroupHandle,
   extensions: Array<GroupContextExtension>,
   authenticatedData?: Uint8Array,
 ): Promise<Uint8Array> {
   const result = await createCommit({
-    context: group.context as Parameters<typeof createCommit>[0]['context'],
-    state: group.state as Parameters<typeof createCommit>[0]['state'],
+    context: engineContext(group) as Parameters<typeof createCommit>[0]['context'],
+    state: engineState(group) as Parameters<typeof createCommit>[0]['state'],
     extraProposals: [
       {
         proposalType: defaultProposalTypes.group_context_extensions,
@@ -1884,7 +1889,7 @@ describe('encrypt/decrypt AAD', () => {
     async (method) => {
       const { aliceGroup, bobGroup } = await twoMemberGroup()
       const message = await aliceGroup.encrypt({ plaintext: new Uint8Array([1]) })
-      const before = encodeClientState(bobGroup.state)
+      const before = encodeEngine(engineCheckpoint(bobGroup))
       const persist = vi.fn()
       consumedCapture.mismatch = true
       try {
@@ -1893,7 +1898,7 @@ describe('encrypt/decrypt AAD', () => {
             ? bobGroup.decrypt({ message })
             : bobGroup.decryptStaged({ message, opts: {}, persist }),
         ).rejects.toMatchObject({ name: 'DecryptSenderMismatchError' })
-        expect(encodeClientState(bobGroup.state)).toEqual(before)
+        expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(before)
         expect(persist).not.toHaveBeenCalled()
       } finally {
         consumedCapture.mismatch = false
@@ -2516,8 +2521,8 @@ describe('an invite carries the group ledger', () => {
 
     // The tokens are the ledger's whole persistent form: replaying them re-verifies
     // every entry and reproduces the roster, with no import path for the cache.
-    const restored = await restoreGroup({
-      state: newGroup.state,
+    const restored = await restoreFromState({
+      state: engineState(newGroup),
       credential: newGroup.credential,
       ledgerEntries: newGroup.ledgerTokens,
     })
@@ -3435,8 +3440,8 @@ describe('the ledger is an ordered log, not a set of claims', () => {
     const groupID = 'repeat-roundtrip'
     const { bob, credential, group } = await demotedThroughRepeat(groupID)
 
-    const restored = await restoreGroup({
-      state: group.state,
+    const restored = await restoreFromState({
+      state: engineState(group),
       credential,
       ledgerEntries: group.ledgerTokens,
     })
@@ -3505,7 +3510,7 @@ describe('GroupHandle external-join commit enforcement', () => {
     const { groupInfo } = await exportGroupInfo({ group: aliceGroup })
     const malloryKP = await createKeyPackageBundle({ now: Date.now, identity: mallory })
     const { commit } = await mlsJoinGroupExternal({
-      context: aliceGroup.context,
+      context: engineContext(aliceGroup),
       groupInfo: decodeGroupInfo(groupInfo),
       keyPackage: malloryKP.publicPackage,
       privateKeys: malloryKP.privatePackage,
@@ -3705,8 +3710,8 @@ describe('standalone proposal admission', () => {
     const dave = randomIdentity()
     const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
     const bobAdd = await createProposal({
-      context: bobGroup.context,
-      state: bobGroup.state,
+      context: engineContext(bobGroup),
+      state: engineState(bobGroup),
       proposal: addProposal(daveKP.publicPackage),
     })
     const bobAddBytes = encode(mlsMessageEncoder, bobAdd.message)
@@ -3715,17 +3720,17 @@ describe('standalone proposal admission', () => {
       StandaloneProposalRefusedError,
     )
     // Rejection leaves nothing in the pending set: the griefer's proposal never lands.
-    expect(Object.keys(aliceGroup.state.unappliedProposals)).toHaveLength(0)
+    expect(aliceGroup.pendingProposals()).toHaveLength(0)
   })
 
   it("rejects a non-admin member's standalone group_context_extensions on receipt", async () => {
     const { bobGroup, aliceGroup } = await threeMemberGroup()
     const gce = await createProposal({
-      context: bobGroup.context,
-      state: bobGroup.state,
+      context: engineContext(bobGroup),
+      state: engineState(bobGroup),
       proposal: {
         proposalType: defaultProposalTypes.group_context_extensions,
-        groupContextExtensions: { extensions: bobGroup.state.groupContext.extensions },
+        groupContextExtensions: { extensions: engineState(bobGroup).groupContext.extensions },
       } as AddProposal,
     })
     const gceBytes = encode(mlsMessageEncoder, gce.message)
@@ -3733,16 +3738,19 @@ describe('standalone proposal admission', () => {
     await expect(aliceGroup.processMessage({ message: gceBytes })).rejects.toThrow(
       CommitRejectedError,
     )
-    expect(Object.keys(aliceGroup.state.unappliedProposals)).toHaveLength(0)
+    expect(aliceGroup.pendingProposals()).toHaveLength(0)
   })
 
   it("refuses a member's standalone update proposal", async () => {
     const { bobGroup, aliceGroup } = await threeMemberGroup()
-    const update = await createUpdateProposal({ context: bobGroup.context, state: bobGroup.state })
+    const update = await createUpdateProposal({
+      context: engineContext(bobGroup),
+      state: engineState(bobGroup),
+    })
     await expect(
       aliceGroup.processMessage({ message: encode(mlsMessageEncoder, update.message) }),
     ).rejects.toThrow(StandaloneProposalRefusedError)
-    expect(Object.keys(aliceGroup.state.unappliedProposals)).toHaveLength(0)
+    expect(aliceGroup.pendingProposals()).toHaveLength(0)
   })
 })
 
@@ -3753,11 +3761,11 @@ describe('the committer refuses pending Add proposals', () => {
       const daveKP = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
       const group = sender === 'admin' ? aliceGroup : bobGroup
       const pending = await createProposal({
-        context: group.context,
-        state: group.state,
+        context: engineContext(group),
+        state: engineState(group),
         proposal: addProposal(daveKP.publicPackage),
       })
-      Object.assign(aliceGroup.state.unappliedProposals, pending.newState.unappliedProposals)
+      Object.assign(engineState(aliceGroup).unappliedProposals, pending.newState.unappliedProposals)
       const bobLeaf = aliceGroup.findMemberLeafIndex(bob.id)
       if (bobLeaf == null) throw new Error('expected bob to be a member')
       await expect(removeMember({ group: aliceGroup, leafIndex: bobLeaf })).rejects.toThrow(
@@ -3855,8 +3863,8 @@ test('lifecycle authentication uses anchored lifetimes after creation and restor
     controller,
     controllerLog: { chain: controller.prefix, events: [] },
   })
-  const restored = await restoreGroup({
-    state: created.group.state,
+  const restored = await restoreFromState({
+    state: engineState(created.group),
     credential: created.credential,
   })
   const atLeafLimit = await buildBoundLeaf({
@@ -3874,7 +3882,7 @@ test('lifecycle authentication uses anchored lifetimes after creation and restor
     child: { iat: timestamp, nbf: timestamp, exp: timestamp + 3600 },
   })
   for (const group of [created.group, restored]) {
-    const service = group.context.authService
+    const service = engineContext(group).authService
     await expect(
       acceptsCredential(service, {
         credential: { credentialType: 1, identity: atLeafLimit.identity },

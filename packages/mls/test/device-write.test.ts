@@ -30,6 +30,7 @@ import {
   publishTokens,
   twoDeviceProfileGroup,
 } from './fixtures/device-harness.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 import {
   agent,
   bindingFor,
@@ -54,7 +55,7 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   const binding = await bindingFor(child, [inception], { identity: issuer, parent })
   const credential = makeMLSCredential({ identity: child, controller: binding })
   expect(
-    await acceptsCredential(group.context.authService, {
+    await acceptsCredential(engineContext(group).authService, {
       credential,
       signaturePublicKey: child.publicKey,
     }),
@@ -76,20 +77,24 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   const discarded = await revokeWithProof({ group, deny: [issuer.id], log: asControllerLog(log) })
   if (discarded.status !== 'built') throw new Error('Missing revoke candidate')
   expect(
-    await acceptsCredential(group.context.authService, {
+    await acceptsCredential(engineContext(group).authService, {
       credential,
       signaturePublicKey: child.publicKey,
     }),
   ).toBe(true)
   expect(seen).toHaveLength(0)
-  expect(discarded.result.newGroup.context).not.toBe(group.context)
-  expect(discarded.result.newGroup.context.cipherSuite).toBe(group.context.cipherSuite)
-  expect(discarded.result.newGroup.context.authService).not.toBe(group.context.authService)
-  expect(deviceDenyHolderFor(discarded.result.newGroup.context)).not.toBe(
-    deviceDenyHolderFor(group.context),
+  expect(engineContext(discarded.result.newGroup)).not.toBe(engineContext(group))
+  expect(engineContext(discarded.result.newGroup).cipherSuite).toBe(
+    engineContext(group).cipherSuite,
+  )
+  expect(engineContext(discarded.result.newGroup).authService).not.toBe(
+    engineContext(group).authService,
+  )
+  expect(deviceDenyHolderFor(engineContext(discarded.result.newGroup))).not.toBe(
+    deviceDenyHolderFor(engineContext(group)),
   )
   expect(
-    await acceptsCredential(discarded.result.newGroup.context.authService, {
+    await acceptsCredential(engineContext(discarded.result.newGroup).authService, {
       credential,
       signaturePublicKey: child.publicKey,
     }),
@@ -103,7 +108,7 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   publishTokens(tokens, winner.result.newGroup)
   await group.processMessage({ message: winner.result.commitMessage, persist: async () => {} })
   expect(
-    await acceptsCredential(group.context.authService, {
+    await acceptsCredential(engineContext(group).authService, {
       credential,
       signaturePublicKey: child.publicKey,
     }),
@@ -115,29 +120,29 @@ test.each(['leafLifetime', 'trustedGrantLifetime'] as const)(
   'derived authentication owns its %s provider',
   async (limit) => {
     const { group } = await lifecycleGroup()
-    const candidate = await deriveGroup(group, structuredClone(group.state))
+    const candidate = await deriveGroup(group, structuredClone(engineState(group)))
     const issuer = agent(51)
     const child = agent(61)
     const parent = await trustedGrant(issuer)
     const binding = await bindingFor(child, [inception], { identity: issuer, parent })
     const credential = makeMLSCredential({ identity: child, controller: binding })
-    const holder = deviceDenyHolderFor(candidate.context)
+    const holder = deviceDenyHolderFor(engineContext(candidate))
     if (holder == null) throw new Error('Missing candidate auth holder')
     expect(
-      await acceptsCredential(candidate.context.authService, {
+      await acceptsCredential(engineContext(candidate).authService, {
         credential,
         signaturePublicKey: child.publicKey,
       }),
     ).toBe(true)
     holder[limit] = 1
     expect(
-      await acceptsCredential(candidate.context.authService, {
+      await acceptsCredential(engineContext(candidate).authService, {
         credential,
         signaturePublicKey: child.publicKey,
       }),
     ).toBe(false)
     expect(
-      await acceptsCredential(group.context.authService, {
+      await acceptsCredential(engineContext(group).authService, {
         credential,
         signaturePublicKey: child.publicKey,
       }),
@@ -278,7 +283,7 @@ describe('deny seam', () => {
       capability,
     })
 
-    const authService = revoked.context.authService
+    const authService = engineContext(revoked).authService
     const boundCredential = {
       credentialType: defaultCredentialTypes.basic,
       identity: targetLeaf.identity,
@@ -427,13 +432,13 @@ describe('receive-path acceptance (the symmetric device carve-out)', () => {
     const nextHead = buildLedgerHeadExtension(
       extendHead({ head: currentHead.head, entryIDs: [entryID] }),
     )
-    const extensions = g.managerGroup.state.groupContext.extensions.map((ext) =>
+    const extensions = engineState(g.managerGroup).groupContext.extensions.map((ext) =>
       ext.extensionType === LEDGER_HEAD_EXTENSION_TYPE ? nextHead : ext,
     )
 
     const crafted = await createCommit({
-      context: g.managerGroup.context,
-      state: g.managerGroup.state,
+      context: engineContext(g.managerGroup),
+      state: engineState(g.managerGroup),
       extraProposals: [
         {
           proposalType: defaultProposalTypes.group_context_extensions,
@@ -473,8 +478,8 @@ describe('receive-path acceptance (the symmetric device carve-out)', () => {
     expect(targetLeaf).toBeTypeOf('number')
 
     const result = await createCommit({
-      context: managerGroup.context,
-      state: managerGroup.state,
+      context: engineContext(managerGroup),
+      state: engineState(managerGroup),
       extraProposals: [
         { proposalType: defaultProposalTypes.remove, remove: { removed: targetLeaf as number } },
       ],

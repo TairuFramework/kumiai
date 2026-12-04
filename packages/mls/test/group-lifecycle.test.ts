@@ -41,6 +41,7 @@ import {
   snapshotForChain,
 } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { engineState } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -108,8 +109,8 @@ describe('leaf renewal', () => {
     const setup = await pipelineGroup()
     const identity = setup.identity
     const group = setup.group
-    const own = group.state.ratchetTree[0]
-    const snapshot = structuredClone(group.state)
+    const own = engineState(group).ratchetTree[0]
+    const snapshot = structuredClone(engineState(group))
     vi.spyOn(Date, 'now').mockReturnValue(250_000)
     const result = await renewLeaf({
       now: Date.now,
@@ -117,12 +118,12 @@ describe('leaf renewal', () => {
       binding: await timedBinding({ identity, iat: 250, exp: 350 }),
     })
     expect(result.epoch).toBe(group.epoch + 1n)
-    expect(group.state).toEqual(snapshot)
-    expect(group.state.ratchetTree[0]).toBe(own)
+    expect(engineState(group)).toEqual(snapshot)
+    expect(engineState(group).ratchetTree[0]).toBe(own)
     expect(result.newGroup.listMembers()).toHaveLength(1)
-    expect(result.newGroup.state.unappliedProposals).toEqual({})
-    const historical = result.newGroup.state.historicalReceiverData.get(group.epoch)
-    expect(historical?.ratchetTree).toEqual(group.state.ratchetTree)
+    expect(result.newGroup.pendingProposals()).toEqual([])
+    const historical = engineState(result.newGroup).historicalReceiverData.get(group.epoch)
+    expect(historical?.ratchetTree).toEqual(engineState(group).ratchetTree)
     expect(historical?.ratchetTree[0]).toBe(own)
   })
 
@@ -190,12 +191,12 @@ describe('lapse removal', () => {
       group: fixture.author,
       binding: await timedBinding({ identity, iat: 150, exp: 250 }),
     })
-    const snapshot = structuredClone(advanced.newGroup.state)
+    const snapshot = structuredClone(engineState(advanced.newGroup))
     const removed = await removeLapsedLeaves(advanced.newGroup)
     expect(removed.removed).toEqual([peer.id])
     expect(removed.result?.epoch).toBe(advanced.epoch + 1n)
     expect(removed.result?.newGroup.listMembers()).toHaveLength(1)
-    expect(advanced.newGroup.state).toEqual(snapshot)
+    expect(engineState(advanced.newGroup)).toEqual(snapshot)
   })
 })
 
@@ -209,7 +210,7 @@ describe('proof builders', () => {
       await timedBinding({ identity: target, iat: 90, exp: 190 }),
     )
     const log = [inception, await revoke([inception], target.id)]
-    const snapshot = structuredClone(fixture.author.state)
+    const snapshot = structuredClone(engineState(fixture.author))
     const built = await revokeWithProof({
       group: fixture.author,
       deny: [target.id],
@@ -222,10 +223,10 @@ describe('proof builders', () => {
     expect(revocationOf({ group: built.result.newGroup, did: target.id })?.proofRef).toEqual({
       chainIndex: 1,
     })
-    expect(fixture.author.state).toEqual(snapshot)
+    expect(engineState(fixture.author)).toEqual(snapshot)
     for (const held of built.result.newGroup.ledger) tokens.set(held.entryID, held.token)
     await fixture.joined.processMessage({ message: built.result.commitMessage })
-    expect(fixture.joined.state.groupActiveState.kind).toBe('removedFromGroup')
+    expect(engineState(fixture.joined).groupActiveState.kind).toBe('removedFromGroup')
     expect(
       await revokeWithProof({
         group: built.result.newGroup,
@@ -308,7 +309,7 @@ test('renewal and proof growth fail one byte above the exact history horizon, wh
     proof: asControllerLog([inception]),
   })
   const entries = group.ledger.map(({ verified }) => verified)
-  const base = historySize({ tree: group.state.ratchetTree, entries })
+  const base = historySize({ tree: engineState(group).ratchetTree, entries })
   const room = 2_048
   const large = [inception, await rotation([inception], HISTORY_HORIZON - room - base)]
   const near = await renewLeaf({
@@ -316,7 +317,7 @@ test('renewal and proof growth fail one byte above the exact history horizon, wh
     group,
     binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: large }),
   })
-  expect(historySize({ tree: near.newGroup.state.ratchetTree, entries })).toBe(
+  expect(historySize({ tree: engineState(near.newGroup).ratchetTree, entries })).toBe(
     HISTORY_HORIZON - room,
   )
   const atBoundary = [...large, await rotation(large, room)]
@@ -325,7 +326,9 @@ test('renewal and proof growth fail one byte above the exact history horizon, wh
     group: near.newGroup,
     binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: atBoundary }),
   })
-  expect(historySize({ tree: accepted.newGroup.state.ratchetTree, entries })).toBe(HISTORY_HORIZON)
+  expect(historySize({ tree: engineState(accepted.newGroup).ratchetTree, entries })).toBe(
+    HISTORY_HORIZON,
+  )
   const overBoundary = [...large, await rotation(large, room + 1)]
   await expect(
     renewLeaf({
@@ -356,7 +359,7 @@ test('renewal and proof growth fail one byte above the exact history horizon, wh
   })
   expect(
     historySize({
-      tree: proof.result.newGroup.state.ratchetTree,
+      tree: engineState(proof.result.newGroup).ratchetTree,
       entries: proof.result.newGroup.ledger.map(({ verified }) => verified),
     }),
   ).toBe(HISTORY_HORIZON)
@@ -413,7 +416,7 @@ test('renewal and proof growth fail one byte above the exact history horizon, wh
     ).status,
   ).toBe('built')
   expect(group.ledger).toEqual([seed])
-  const node = shrunk.newGroup.state.ratchetTree[0]
+  const node = engineState(shrunk.newGroup).ratchetTree[0]
   expect(node?.nodeType).toBe(nodeTypes.leaf)
   if (node?.nodeType === nodeTypes.leaf && 'identity' in node.leaf.credential)
     expect(parseMLSCredentialIdentity(node.leaf.credential.identity).controller?.prefix).toEqual(
@@ -475,7 +478,7 @@ test('a lapsed member can renew itself and resume sending', async () => {
     child,
     await timedBinding({ identity: child, iat: 90, exp: 99 }),
   )
-  const old = leafAt(fixture.joined.state.ratchetTree, fixture.joined.state.privatePath.leafIndex)
+  const old = leafAt(engineState(fixture.joined).ratchetTree, fixture.joined.ownLeafIndex)
   if (old == null) throw new Error('Missing own leaf')
   expect(await isLapsed(fixture.joined, old)).toBe(true)
   const renewal = await renewLeaf({
@@ -483,10 +486,7 @@ test('a lapsed member can renew itself and resume sending', async () => {
     group: fixture.joined,
     binding: await timedBinding({ identity: child, iat: 100, exp: 200 }),
   })
-  const next = leafAt(
-    renewal.newGroup.state.ratchetTree,
-    renewal.newGroup.state.privatePath.leafIndex,
-  )
+  const next = leafAt(engineState(renewal.newGroup).ratchetTree, renewal.newGroup.ownLeafIndex)
   if (next == null) throw new Error('Missing own leaf')
   expect(await isLapsed(renewal.newGroup, next)).toBe(false)
   await fixture.author.processMessage({ message: renewal.commitMessage })
@@ -575,7 +575,7 @@ test('exact-size Add and external replacement growth reject on author and receiv
     peer,
     await timedBinding({ identity: peer, iat: 100, exp: 200 }),
   )
-  const base = historySize({ tree: fixture.author.state.ratchetTree, entries: [] })
+  const base = historySize({ tree: engineState(fixture.author).ratchetTree, entries: [] })
   const prefix = [inception, await rotation([inception], HISTORY_HORIZON - 1_024 - base)]
   const near = (
     await renewLeaf({
@@ -589,7 +589,7 @@ test('exact-size Add and external replacement growth reject on author and receiv
     inception,
     await rotation(
       [inception],
-      2_048 - historySize({ tree: group.state.ratchetTree, entries: [] }),
+      2_048 - historySize({ tree: engineState(group).ratchetTree, entries: [] }),
     ),
   ]
   const bundle = await rawBundle(
@@ -654,7 +654,7 @@ test('renewal can shorten history while the group is already above the horizon',
     binding: await timedBinding({ identity, iat: 150, exp: 250, prefix }),
   })
   const oversized = await deriveGroup(group, inflated.newState)
-  expect(historySize({ tree: oversized.state.ratchetTree, entries: [] })).toBeGreaterThan(
+  expect(historySize({ tree: engineState(oversized).ratchetTree, entries: [] })).toBeGreaterThan(
     HISTORY_HORIZON,
   )
   const shrunk = await renewLeaf({
@@ -662,8 +662,8 @@ test('renewal can shorten history while the group is already above the horizon',
     group: oversized,
     binding: await timedBinding({ identity, iat: 150, exp: 250 }),
   })
-  expect(historySize({ tree: shrunk.newGroup.state.ratchetTree, entries: [] })).toBe(
-    historySize({ tree: group.state.ratchetTree, entries: [] }),
+  expect(historySize({ tree: engineState(shrunk.newGroup).ratchetTree, entries: [] })).toBe(
+    historySize({ tree: engineState(group).ratchetTree, entries: [] }),
   )
 })
 
@@ -769,7 +769,7 @@ test('a member without a role builds a cascading proof and observes another memb
   await second.joined.processMessage({ message: third.message })
   const log = [inception, await revoke([inception], identity.id)]
   expect(second.joined.roster.roles.has(publisher.id)).toBe(false)
-  const before = structuredClone(second.joined.state)
+  const before = structuredClone(engineState(second.joined))
   const built = await revokeWithProof({
     group: second.joined,
     deny: [identity.id],
@@ -784,7 +784,7 @@ test('a member without a role builds a cascading proof and observes another memb
   expect(revocationOf({ group: built.result.newGroup, did: child.id })?.cascadedFrom).toBe(
     identity.id,
   )
-  expect(second.joined.state).toEqual(before)
+  expect(engineState(second.joined)).toEqual(before)
   for (const held of built.result.newGroup.ledger) tokens.set(held.entryID, held.token)
   const competing = third.joined
   await competing.processMessage({ message: built.result.commitMessage })
@@ -844,7 +844,7 @@ test.each(['revoke', 'reset'] as const)(
       if (recordedReset.status !== 'built') throw new Error('Missing reset')
       proofGroup = recordedReset.result.newGroup
     }
-    const before = structuredClone(proofGroup.state)
+    const before = structuredClone(engineState(proofGroup))
     const ledgerBefore = [...proofGroup.ledgerTokens]
     expect(proofGroup.ledger[0]?.verified.entry.value).toMatchObject({ op: 'seed' })
     const originalLog = structuredClone(log)
@@ -877,7 +877,7 @@ test.each(['revoke', 'reset'] as const)(
         chainIndex: 2,
       })
     }
-    expect(proofGroup.state).toEqual(before)
+    expect(engineState(proofGroup)).toEqual(before)
     expect(log).toEqual(originalLog)
   },
 )
@@ -961,7 +961,7 @@ test('a recorded deny with an unrelated retaining rotate is already-revoked', as
   if (built.status !== 'built') throw new Error('Missing proof')
   const recorded = built.result.newGroup
   const ledger = [...recorded.ledger]
-  const state = structuredClone(recorded.state)
+  const state = structuredClone(engineState(recorded))
   const log = asControllerLog([...chain, await rotation(chain)])
   const snapshot = structuredClone(log)
   expect(await revokeWithProof({ group: recorded, log, deny: [target] })).toEqual({
@@ -971,7 +971,7 @@ test('a recorded deny with an unrelated retaining rotate is already-revoked', as
     asControllerLog(chain),
   )
   expect(recorded.ledger).toEqual(ledger)
-  expect(recorded.state).toEqual(state)
+  expect(engineState(recorded)).toEqual(state)
   expect(log).toEqual(snapshot)
   const published = await publishControllerLog({ group: recorded, log })
   expect(published?.newGroup.registry.controllers.get(controllerID)?.recordedLog).toEqual(log)
@@ -1222,10 +1222,10 @@ test('attest clock from a non-member device is refused', async () => {
 
 test("attest clock past the member's lease is refused", async () => {
   const f = await clockGroup(1)
-  const state = f.group.state
+  const state = engineState(f.group)
   const ledger = f.group.ledgerTokens
   await expect(attestTreeTime({ group: f.group, now: () => 1001000 })).resolves.toBeNull()
-  expect(f.group.state).toBe(state)
+  expect(engineState(f.group)).toBe(state)
   expect(f.group.ledgerTokens).toEqual(ledger)
   await expect(
     verifyLifecycleProof(f.group, {

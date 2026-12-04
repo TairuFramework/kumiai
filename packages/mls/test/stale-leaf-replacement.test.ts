@@ -26,6 +26,7 @@ import { bindingIssuedAt } from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { leafAt, validateEntry } from '../src/lifecycle.js'
 import { assertNewerBinding } from '../src/stale-leaf.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 import { controllerID, controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -113,12 +114,12 @@ async function packageFor(
   binding: ControllerBinding,
   signer: OwnIdentity,
 ) {
-  const own = group.state.ratchetTree[0]
+  const own = engineState(group).ratchetTree[0]
   return generateKeyPackageWithKey({
     lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity: holder, controller: binding }),
     signatureKeyPair: { signKey: signer.privateKey, publicKey: signer.publicKey },
-    cipherSuite: group.context.cipherSuite,
+    cipherSuite: engineContext(group).cipherSuite,
     capabilities: own?.nodeType === nodeTypes.leaf ? own.leaf.capabilities : undefined,
   })
 }
@@ -141,7 +142,7 @@ test('admitting a fresh key package replaces the stale leaf of the same DID', as
     expect(leavesOf(group, bob.id)).toHaveLength(1)
     const index = group.findMemberLeafIndex(bob.id)
     expect(index).toBeDefined()
-    expect(leafAt(group.state.ratchetTree, index ?? -1)?.hpkePublicKey).toEqual(
+    expect(leafAt(engineState(group).ratchetTree, index ?? -1)?.hpkePublicKey).toEqual(
       bundle.publicPackage.leafNode.hpkePublicKey,
     )
   }
@@ -149,7 +150,7 @@ test('admitting a fresh key package replaces the stale leaf of the same DID', as
   expect(carolGroup.epoch).toBe(result.newGroup.epoch)
   expect(leavesOf(carolGroup, bob.id)).toHaveLength(1)
   expect(
-    leafAt(carolGroup.state.ratchetTree, carolGroup.findMemberLeafIndex(bob.id) ?? -1)
+    leafAt(engineState(carolGroup).ratchetTree, carolGroup.findMemberLeafIndex(bob.id) ?? -1)
       ?.hpkePublicKey,
   ).toEqual(bundle.publicPackage.leafNode.hpkePublicKey)
   expect(carolGroup.listMembers()).toHaveLength(3)
@@ -284,11 +285,11 @@ test('a Remove paired with an Add of a different DID stays unauthorised', async 
     }),
   ).rejects.toThrow('Unauthorised Remove')
   const forged = await rawCommit({ group: author, proposals })
-  const snapshot = structuredClone(carolGroup.state)
+  const snapshot = structuredClone(engineState(carolGroup))
   await expect(
     carolGroup.processMessage({ message: encode(mlsMessageEncoder, forged.commit) }),
   ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'invalid' })
-  expect(carolGroup.state).toEqual(snapshot)
+  expect(engineState(carolGroup)).toEqual(snapshot)
 })
 
 test.each([
@@ -313,20 +314,20 @@ test.each([
 ])('a replacement with $name is refused', async ({ build, reason }) => {
   const { author, bob, carolGroup, invite, staleIndex } = await staleGroup()
   const bundle = await build(author, bob)
-  const authorSnapshot = structuredClone(author.state)
+  const authorSnapshot = structuredClone(engineState(author))
   await expect(
     commitInvite({ now: Date.now, group: author, keyPackage: bundle.publicPackage, invite }),
   ).rejects.toMatchObject({
     name: 'LeafBindingError',
     reason,
   })
-  expect(author.state).toEqual(authorSnapshot)
+  expect(engineState(author)).toEqual(authorSnapshot)
 
   const forged = await rawCommit({
     group: author,
     proposals: replacement(staleIndex, bundle.publicPackage),
   })
-  const snapshot = structuredClone(carolGroup.state)
+  const snapshot = structuredClone(engineState(carolGroup))
   const rejected = await carolGroup
     .processMessage({ message: encode(mlsMessageEncoder, forged.commit) })
     .then(
@@ -335,27 +336,27 @@ test.each([
     )
   expect(rejected).toMatchObject({ name: 'CommitRejectedError' })
   expect((rejected as Error).cause).toMatchObject({ name: 'LeafBindingError', reason })
-  expect(carolGroup.state).toEqual(snapshot)
+  expect(engineState(carolGroup)).toEqual(snapshot)
   expect(carolGroup.findMemberLeafIndex(bob.id)).toBe(staleIndex)
 })
 
 test("a key package under the live leaf's own binding cannot evict that leaf", async () => {
   const { author, bob, bobBinding, carolGroup, invite, staleIndex } = await staleGroup()
   const bundle = await rawBundle(author, bob, bobBinding)
-  const authorSnapshot = structuredClone(author.state)
+  const authorSnapshot = structuredClone(engineState(author))
   await expect(
     commitInvite({ now: Date.now, group: author, keyPackage: bundle.publicPackage, invite }),
   ).rejects.toMatchObject({
     name: 'LeafBindingError',
     reason: 'renewal-order',
   })
-  expect(author.state).toEqual(authorSnapshot)
+  expect(engineState(author)).toEqual(authorSnapshot)
 
   const forged = await rawCommit({
     group: author,
     proposals: replacement(staleIndex, bundle.publicPackage),
   })
-  const snapshot = structuredClone(carolGroup.state)
+  const snapshot = structuredClone(engineState(carolGroup))
   const rejected = await carolGroup
     .processMessage({ message: encode(mlsMessageEncoder, forged.commit) })
     .then(
@@ -367,7 +368,7 @@ test("a key package under the live leaf's own binding cannot evict that leaf", a
     name: 'LeafBindingError',
     reason: 'renewal-order',
   })
-  expect(carolGroup.state).toEqual(snapshot)
+  expect(engineState(carolGroup)).toEqual(snapshot)
   expect(carolGroup.findMemberLeafIndex(bob.id)).toBe(staleIndex)
 })
 
@@ -409,7 +410,7 @@ test('a group without a lifecycle controller still refuses re-adding a present D
     recipientDID: bob.id,
     permission: 'member',
   })
-  const snapshot = structuredClone(group.state)
+  const snapshot = structuredClone(engineState(group))
   await expect(
     commitInvite({
       now: Date.now,
@@ -418,7 +419,7 @@ test('a group without a lifecycle controller still refuses re-adding a present D
       invite: second.invite,
     }),
   ).rejects.toThrow('signature keys not unique')
-  expect(group.state).toEqual(snapshot)
+  expect(engineState(group)).toEqual(snapshot)
   expect(leavesOf(group, bob.id)).toHaveLength(1)
 })
 
@@ -426,9 +427,9 @@ test('two leaves for the admitted DID are refused as ambiguous', async () => {
   const { author, bob, carol, invite, staleIndex } = await staleGroup()
   const carolIndex = author.findMemberLeafIndex(carol.id)
   if (carolIndex == null) throw new Error('Missing leaf')
-  const tree = author.state.ratchetTree.slice()
+  const tree = engineState(author).ratchetTree.slice()
   tree[carolIndex * 2] = tree[staleIndex * 2]
-  const duplicated = await deriveGroup(author, { ...author.state, ratchetTree: tree })
+  const duplicated = await deriveGroup(author, { ...engineState(author), ratchetTree: tree })
   expect(leavesOf(duplicated, bob.id)).toHaveLength(2)
   const bundle = await rawBundle(
     author,
@@ -483,7 +484,7 @@ async function staleMembership() {
     member: { add: digestOf(add.event), g: 0 },
     iat: 100,
   }
-  const old = leafAt(f.author.state.ratchetTree, f.staleIndex)
+  const old = leafAt(engineState(f.author).ratchetTree, f.staleIndex)
   if (old == null) throw new Error('Missing stale leaf')
   old.credential = makeMLSCredential({ identity: f.bob, controller: binding })
   const { invite } = await createInvite({

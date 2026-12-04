@@ -2,7 +2,6 @@ import { randomIdentity } from '@kokuin/token'
 import { createCommit, encode, mlsMessageEncoder } from 'ts-mls'
 import { expect, test } from 'vitest'
 
-import { encodeClientState } from '../src/codec.js'
 import {
   commitInvite,
   createGroup,
@@ -14,6 +13,7 @@ import {
 import { KUMIAI_KEY_RETENTION_CONFIG } from '../src/group-context.js'
 import { deriveGroup } from '../src/group-handle.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import { encodeEngine, engineCheckpoint, engineContext, engineState } from './fixtures/engine.js'
 
 async function group(size: number): Promise<Array<GroupHandle>> {
   const admin = randomIdentity()
@@ -74,7 +74,7 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
       }
     }
     if (epoch === 4) break
-    const built = await createCommit({ context: admin.context, state: admin.state })
+    const built = await createCommit({ context: engineContext(admin), state: engineState(admin) })
     const frame = encode(mlsMessageEncoder, built.commit)
     await receiver.processMessage({ message: frame })
     await other.processMessage({ message: frame })
@@ -83,6 +83,6 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
   }
   // Two senders, each with a full window in the current and every retained past epoch, at
   // about 34 bytes per retained key and nonce.
-  const bytes = encodeClientState(receiver.state).length
+  const bytes = encodeEngine(engineCheckpoint(receiver)).length
   expect(bytes).toBeLessThan(48 * 1024)
 }, 120_000)

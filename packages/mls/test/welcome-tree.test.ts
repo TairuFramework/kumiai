@@ -17,6 +17,7 @@ import {
   joinBoundDevice,
   publishTokens,
 } from './fixtures/device-harness.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 import { buildManagementCapability } from './fixtures/management-capability.js'
 
 async function inviteFixture() {
@@ -124,8 +125,8 @@ test('refuses an Add commit without the ratchet-tree extension', async () => {
 test('processWelcome rejects a Welcome that carries no tree', async () => {
   const { group, bob, invite, keyPackageBundle } = await inviteFixture()
   const result = await createCommit({
-    context: group.context,
-    state: group.state,
+    context: engineContext(group),
+    state: engineState(group),
     extraProposals: [
       {
         proposalType: defaultProposalTypes.add,

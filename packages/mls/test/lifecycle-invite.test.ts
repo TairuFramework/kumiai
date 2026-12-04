@@ -37,6 +37,7 @@ import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { buildBoundKeyPackageBundle, joinBoundDevice } from './fixtures/device-harness.js'
+import { engineState } from './fixtures/engine.js'
 import { controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -266,7 +267,7 @@ test('Welcome admits a live leaf while preserving a lapsed existing leaf', async
     welcome: encode(mlsMessageEncoder, added.result.welcome),
     keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
   })
-  const old = joined.state.ratchetTree[0]
+  const old = engineState(joined).ratchetTree[0]
   expect(old?.nodeType).toBe(nodeTypes.leaf)
   expect(joined.listMembers()).toHaveLength(2)
 })
@@ -394,7 +395,7 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
   async (kind) => {
     authorClock()
     const { group, identity } = await pipelineGroup()
-    const own = group.state.ratchetTree[0]
+    const own = engineState(group).ratchetTree[0]
     if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing creator')
     const binding = await timedBinding({ identity, iat: 100, exp: 200 })
     own.leaf.credential = makeMLSCredential({
@@ -473,7 +474,7 @@ test.each([
     managerDID: setup.deviceID,
     managerKey: setup.deviceIdentity.publicKey,
   })
-  const previous = setup.deviceGroup.state
+  const previous = engineState(setup.deviceGroup)
   await expect(
     addDevice({
       now: Date.now,
@@ -485,7 +486,7 @@ test.each([
       capability,
     }),
   ).rejects.toThrow(/authoring time/)
-  expect(setup.deviceGroup.state).toBe(previous)
+  expect(engineState(setup.deviceGroup)).toBe(previous)
 })
 
 async function oversizedJoinGroup() {
@@ -515,7 +516,7 @@ async function oversizedJoinGroup() {
     )
     group = fixture.author
   }
-  expect(historySize({ tree: group.state.ratchetTree, entries: [] })).toBeGreaterThan(
+  expect(historySize({ tree: engineState(group).ratchetTree, entries: [] })).toBeGreaterThan(
     HISTORY_HORIZON,
   )
   return { group, identity: setup.identity, target: agent(82) }
@@ -523,7 +524,7 @@ async function oversizedJoinGroup() {
 
 test('external replacement may shrink history while remaining above the horizon', async () => {
   const { group, target } = await oversizedJoinGroup()
-  const sizeBefore = historySize({ tree: group.state.ratchetTree, entries: [] })
+  const sizeBefore = historySize({ tree: engineState(group).ratchetTree, entries: [] })
   const { groupInfo } = await exportGroupInfo({ group })
   const result = await joinGroupExternal({
     now: Date.now,
@@ -533,18 +534,20 @@ test('external replacement may shrink history while remaining above the horizon'
     resync: true,
     controller: await timedBinding({ identity: target, iat: 150, exp: 300 }),
   })
-  const sizeAfter = historySize({ tree: result.group.state.ratchetTree, entries: [] })
+  const sizeAfter = historySize({ tree: engineState(result.group).ratchetTree, entries: [] })
   expect(sizeAfter).toBeGreaterThan(HISTORY_HORIZON)
   expect(sizeAfter).toBeLessThan(sizeBefore)
   await group.processMessage({ message: result.commitMessage })
   expect(group.epoch).toBe(result.group.epoch)
-  expect(group.state.groupContext.treeHash).toEqual(result.group.state.groupContext.treeHash)
-  expect(historySize({ tree: group.state.ratchetTree, entries: [] })).toBe(sizeAfter)
+  expect(engineState(group).groupContext.treeHash).toEqual(
+    engineState(result.group).groupContext.treeHash,
+  )
+  expect(historySize({ tree: engineState(group).ratchetTree, entries: [] })).toBe(sizeAfter)
 })
 
 test('Welcome may join a shrinking Remove and Add above the horizon', async () => {
   const { group, identity, target } = await oversizedJoinGroup()
-  const sizeBefore = historySize({ tree: group.state.ratchetTree, entries: [] })
+  const sizeBefore = historySize({ tree: engineState(group).ratchetTree, entries: [] })
   const bob = agent(61)
   const { invite } = await createInvite({ group, identity, recipientDID: bob.id })
   const added = await rawAdd(group, bob, await timedBinding({ identity: bob, iat: 102, exp: 300 }))
@@ -570,9 +573,9 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
     welcome: encode(mlsMessageEncoder, result.welcome),
     keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
   })
-  expect(joined.state.groupContext.treeHash).toEqual(result.newState.groupContext.treeHash)
+  expect(engineState(joined).groupContext.treeHash).toEqual(result.newState.groupContext.treeHash)
   expect(joined.epoch).toBe(result.newState.groupContext.epoch)
-  expect(historySize({ tree: joined.state.ratchetTree, entries: [] })).toBe(sizeAfter)
+  expect(historySize({ tree: engineState(joined).ratchetTree, entries: [] })).toBe(sizeAfter)
   expect(joined.findMemberLeafIndex(target.id)).toBeUndefined()
   expect(joined.findMemberLeafIndex(bob.id)).toBeDefined()
 })
@@ -585,13 +588,13 @@ test('the commit gate still refuses growing history above the horizon', async ()
     await timedBinding({ identity: agent(61), iat: 102, exp: 300 }),
   )
   expect(historySize({ tree: added.result.newState.ratchetTree, entries: [] })).toBeGreaterThan(
-    historySize({ tree: group.state.ratchetTree, entries: [] }),
+    historySize({ tree: engineState(group).ratchetTree, entries: [] }),
   )
-  const previous = group.state
+  const previous = engineState(group)
   await expect(group.processMessage({ message: added.message })).rejects.toMatchObject({
     reason: 'binding',
   })
-  expect(group.state).toBe(previous)
+  expect(engineState(group)).toBe(previous)
   await expect(
     commitWithEntries({
       ratchetTreeExtension: true,
@@ -602,7 +605,7 @@ test('the commit gate still refuses growing history above the horizon', async ()
       enacted: [],
     }),
   ).rejects.toMatchObject({ reason: 'history-horizon' })
-  expect(group.state).toBe(previous)
+  expect(engineState(group)).toBe(previous)
 })
 
 async function membershipLeaf(lease = 1000) {
@@ -618,7 +621,7 @@ async function membershipLeaf(lease = 1000) {
     iat: 9_000_000,
   }
   const leaf = (await rawBundle(group, member.identity, binding)).publicPackage.leafNode
-  group.state.ratchetTree.push(undefined, { nodeType: nodeTypes.leaf, leaf })
+  engineState(group).ratchetTree.push(undefined, { nodeType: nodeTypes.leaf, leaf })
   freezeRegistry(group.registry)
   const floor = (timeFloor: number) =>
     registryScenario({
@@ -647,7 +650,7 @@ test('judging the same projection again does not re-verify its controller log', 
   const live = structuredClone(f.group.registry)
   const judge = async () => {
     await attestedTreeTime({
-      tree: f.group.state.ratchetTree,
+      tree: engineState(f.group).ratchetTree,
       registry,
       controllerID: f.did,
       crypto,
@@ -865,7 +868,7 @@ test.each([
     const current = group.registry.controllers.get(f.did)
     const judging = registry.controllers.get(f.did)
     if (current == null || judging == null) throw new Error('Missing projection')
-    const leaf = leafAt(group.state.ratchetTree, group.state.privatePath.leafIndex)
+    const leaf = leafAt(engineState(group).ratchetTree, group.ownLeafIndex)
     if (leaf == null) throw new Error('Missing joiner')
     expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBe(1000)
     const validate = async () => {

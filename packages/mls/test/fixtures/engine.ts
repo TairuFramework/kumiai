@@ -1,0 +1,77 @@
+import type { MlsContext } from 'ts-mls'
+
+import type { ClientState } from '../../src/codec.js'
+import { decodeEnvelope, encodeEnvelope } from '../../src/engine/codec.js'
+import type { HandshakeReservation } from '../../src/engine/state.js'
+import {
+  GroupHandle,
+  type GroupHandleParams,
+  type RestoreGroupParams,
+  restoreGroup,
+} from '../../src/group.js'
+
+export type TestCheckpoint = {
+  state: ClientState
+  reservation: HandshakeReservation | null
+}
+
+export function engineState(handle: GroupHandle): ClientState {
+  return handle.state
+}
+
+export function engineContext(handle: GroupHandle): MlsContext {
+  return handle.context
+}
+
+function withReservation(checkpoint: TestCheckpoint): ClientState {
+  const { handshakeReservation: _reservation, ...state } = checkpoint.state
+  return checkpoint.reservation == null
+    ? state
+    : { ...state, handshakeReservation: checkpoint.reservation }
+}
+
+export function restoreFromState(
+  params: RestoreGroupParams & { reservation?: HandshakeReservation | null },
+): Promise<GroupHandle> {
+  return restoreGroup({
+    ...params,
+    state:
+      params.reservation === undefined
+        ? params.state
+        : withReservation({
+            state: params.state,
+            reservation: params.reservation,
+          }),
+  })
+}
+
+export function constructFromEngine(
+  params: GroupHandleParams & { reservation?: HandshakeReservation | null },
+): Promise<GroupHandle> {
+  return GroupHandle.create({
+    ...params,
+    state:
+      params.reservation === undefined
+        ? params.state
+        : withReservation({
+            state: params.state,
+            reservation: params.reservation,
+          }),
+  })
+}
+
+export function encodeEngine(checkpoint: TestCheckpoint): Uint8Array {
+  return encodeEnvelope(withReservation(checkpoint))
+}
+
+export function decodeEngine(bytes: Uint8Array): TestCheckpoint | undefined {
+  const state = decodeEnvelope(bytes)
+  return state === undefined
+    ? undefined
+    : { state, reservation: state.handshakeReservation ?? null }
+}
+
+export function engineCheckpoint(handle: GroupHandle): TestCheckpoint {
+  const state = engineState(handle)
+  return { state, reservation: state.handshakeReservation ?? null }
+}

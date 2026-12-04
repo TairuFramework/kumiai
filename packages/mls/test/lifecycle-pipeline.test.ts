@@ -52,6 +52,7 @@ import {
 import { denyEffects, revokeChain, snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { joinBoundDevice } from './fixtures/device-harness.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -118,12 +119,12 @@ test.each(['author', 'receiver'] as const)(
       binding: await timedBinding({ identity, iat: 100, exp: 201 }),
       tokens: [token],
     })
-    const previous = side === 'author' ? author.state : joined.state
+    const previous = side === 'author' ? engineState(author) : engineState(joined)
     if (side === 'receiver') {
       await expect(
         joined.processMessage({ message: encode(mlsMessageEncoder, result.commit) }),
       ).rejects.toMatchObject({ reason: 'invalid', cause: { reason: 'identity-change' } })
-      expect(joined.state).toBe(previous)
+      expect(engineState(joined)).toBe(previous)
       expect(joined.ledgerTokens).not.toContain(token)
     } else {
       const verified = await verifyLedgerEntry({ token })
@@ -153,10 +154,10 @@ test.each(['author', 'receiver'] as const)(
       })
       await gate.check({
         kind: 'commit',
-        senderLeafIndex: author.state.privatePath.leafIndex as LeafIndex,
+        senderLeafIndex: author.ownLeafIndex as LeafIndex,
         proposals: [
           {
-            senderLeafIndex: author.state.privatePath.leafIndex as LeafIndex,
+            senderLeafIndex: author.ownLeafIndex as LeafIndex,
             proposal: {
               proposalType: defaultProposalTypes.group_context_extensions,
               groupContextExtensions: { extensions: result.newState.groupContext.extensions },
@@ -167,7 +168,7 @@ test.each(['author', 'receiver'] as const)(
       await expect(gate.postApply(result.newState)).rejects.toMatchObject({
         reason: 'identity-change',
       })
-      expect(author.state).toBe(previous)
+      expect(engineState(author)).toBe(previous)
       expect(author.ledgerTokens).not.toContain(token)
     }
     const preserved = await commitWithEntries({
@@ -194,8 +195,8 @@ test('processWelcome accepts existing lapsed leaves after admission advances tre
   )
   const { group: joined } = await fixture.process()
   expect(await treeTime(joined, controllerID)).toBe(201)
-  const existing = joined.state.ratchetTree[0]
-  const admitted = joined.state.ratchetTree[joined.state.privatePath.leafIndex * 2]
+  const existing = engineState(joined).ratchetTree[0]
+  const admitted = engineState(joined).ratchetTree[joined.ownLeafIndex * 2]
   if (existing?.nodeType !== nodeTypes.leaf || admitted?.nodeType !== nodeTypes.leaf)
     throw new Error('Missing Welcome leaves')
   expect(joined.bindingOfDID(identity.id)?.controller).toBe(controllerID)
@@ -218,11 +219,11 @@ describe('mandatory entry gates', () => {
   test('an accepting caller cannot admit a floating Add', async () => {
     const { group } = await pipelineGroup()
     const added = await rawAdd(group, agent(61))
-    const previous = group.state
+    const previous = engineState(group)
     await expect(group.processMessage({ message: added.message })).rejects.toBeInstanceOf(
       CommitRejectedError,
     )
-    expect(group.state).toBe(previous)
+    expect(engineState(group)).toBe(previous)
   })
 
   test.each([100, 99])('an Add with expiry %s does not pass strict tree time', async (exp) => {
@@ -330,10 +331,10 @@ describe('mandatory entry gates', () => {
 
   test('standard groups still reject a bound-to-floating replacement', async () => {
     const { group } = await pipelineGroup()
-    const previous = group.state.ratchetTree[0]
+    const previous = engineState(group).ratchetTree[0]
     if (previous?.nodeType !== nodeTypes.leaf) throw new Error('Missing leaf')
     const { group: standard } = await pipelineGroup({ standard: true })
-    const floating = standard.state.ratchetTree[0]
+    const floating = engineState(standard).ratchetTree[0]
     if (floating?.nodeType !== nodeTypes.leaf) throw new Error('Missing leaf')
     await expect(validateEntry(standard, floating.leaf, previous.leaf)).rejects.toMatchObject({
       reason: 'identity-change',
@@ -388,7 +389,7 @@ describe('path, clock and lapse gates', () => {
   test('lapse refusal happens before a decrypt generation or persistence is consumed', async () => {
     const setup = await threeMembers()
     const message = await rawApplication(setup.bob)
-    const previous = setup.survivor.state
+    const previous = engineState(setup.survivor)
     const persist = vi.fn()
     await expect(setup.survivor.decrypt({ message })).rejects.toMatchObject({ reason: 'lapsed' })
     await expect(
@@ -396,7 +397,7 @@ describe('path, clock and lapse gates', () => {
     ).rejects.toMatchObject({
       reason: 'lapsed',
     })
-    expect(setup.survivor.state).toBe(previous)
+    expect(engineState(setup.survivor)).toBe(previous)
     expect(persist).not.toHaveBeenCalled()
     await expect(setup.bob.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toMatchObject({
       reason: 'lapsed',
@@ -426,17 +427,17 @@ describe('path, clock and lapse gates', () => {
       proposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: 1 } }],
       binding: await timedBinding({ identity: setup.identity, iat: 100, exp: 201 }),
     })
-    const previous = setup.survivor.state
+    const previous = engineState(setup.survivor)
     const message = encode(mlsMessageEncoder, result.commit)
     await expect(setup.survivor.processMessage({ message })).rejects.toBeInstanceOf(
       CommitRejectedError,
     )
-    expect(setup.survivor.state).toBe(previous)
+    expect(engineState(setup.survivor)).toBe(previous)
     expect(
       new TextDecoder().decode((await setup.survivor.decrypt({ message: delayed })).payload),
     ).toBe('delayed')
     await setup.bob.processMessage({ message })
-    expect(setup.bob.state.groupActiveState.kind).toBe('removedFromGroup')
+    expect(engineState(setup.bob).groupActiveState.kind).toBe('removedFromGroup')
   })
 
   test('a path cannot renew under a different controller even with an accepting caller', async () => {
@@ -452,11 +453,11 @@ describe('path, clock and lapse gates', () => {
       group: author,
       binding: { ...binding, id: 'did:kokuin:foreign' },
     })
-    const previous = joined.state
+    const previous = engineState(joined)
     await expect(
       joined.processMessage({ message: encode(mlsMessageEncoder, result.commit) }),
     ).rejects.toThrow()
-    expect(joined.state).toBe(previous)
+    expect(engineState(joined)).toBe(previous)
   })
 
   test('Update keeps identity under an accepting caller', async () => {
@@ -490,8 +491,8 @@ describe('path, clock and lapse gates', () => {
       await timedBinding({ identity: bob, iat: 90, exp: 200 }),
     )
     const proposal = await createProposal({
-      context: author.context,
-      state: author.state,
+      context: engineContext(author),
+      state: engineState(author),
       proposal: { proposalType: defaultProposalTypes.remove, remove: { removed: 0 } },
     })
     await joined.processMessage({ message: proposal.message })
@@ -512,7 +513,7 @@ describe('path, clock and lapse gates', () => {
     tokens.set(ledgerEntryDigest(clock), clock)
     const result = await rawCommit({ group: joined, tokens: [clock] })
     await receiver.processMessage({ message: encode(mlsMessageEncoder, result.commit) })
-    expect(receiver.state.groupActiveState.kind).toBe('removedFromGroup')
+    expect(engineState(receiver).groupActiveState.kind).toBe('removedFromGroup')
     const next = await deriveGroup(joined, result.newState)
     await next.applyLedgerEntries([clock])
     expect(next.registry.controllers.get(controllerID)?.timeFloor).toBe(100)
@@ -725,11 +726,11 @@ describe('lifetime and admission boundaries', () => {
   test('processMessage also refuses a lapsed application sender before opening', async () => {
     const setup = await threeMembers()
     const message = await rawApplication(setup.bob)
-    const previous = setup.survivor.state
+    const previous = engineState(setup.survivor)
     await expect(setup.survivor.processMessage({ message })).rejects.toMatchObject({
       reason: 'lapsed',
     })
-    expect(setup.survivor.state).toBe(previous)
+    expect(engineState(setup.survivor)).toBe(previous)
   })
 
   test('expiry equal to tree time is live for sending but cannot enter', async () => {
@@ -765,7 +766,7 @@ describe('lifetime and admission boundaries', () => {
 
   test('standard groups exclude lifecycle floors and allow a one-time binding', async () => {
     const { group, identity } = await pipelineGroup({ standard: true })
-    const leaf = group.state.ratchetTree[0]
+    const leaf = engineState(group).ratchetTree[0]
     if (leaf?.nodeType !== nodeTypes.leaf) throw new Error('Missing leaf')
     const bound = {
       ...leaf.leaf,
@@ -821,7 +822,7 @@ describe('consensus history and composition', () => {
       current = fixture.author
       removedReceiver = fixture.joined
     }
-    const beforeSize = historySize({ tree: current.state.ratchetTree, entries: [] })
+    const beforeSize = historySize({ tree: engineState(current).ratchetTree, entries: [] })
     expect(beforeSize).toBeLessThan(HISTORY_HORIZON)
     const identity = agent(111)
     const add = await rawAdd(
@@ -833,7 +834,7 @@ describe('consensus history and composition', () => {
       reason: 'binding',
     })
     const oversized = await deriveGroup(current, add.result.newState)
-    expect(historySize({ tree: oversized.state.ratchetTree, entries: [] })).toBeGreaterThan(
+    expect(historySize({ tree: engineState(oversized).ratchetTree, entries: [] })).toBeGreaterThan(
       HISTORY_HORIZON,
     )
     const target = oversized.findMemberLeafIndex(agent(90).id)
@@ -864,11 +865,11 @@ describe('consensus history and composition', () => {
       ],
     })
     const removed = await lowLevelApply(removedReceiver, add.message)
-    const previous = removed.state
+    const previous = engineState(removed)
     await expect(
       removed.processMessage({ message: encode(mlsMessageEncoder, malformed.commit) }),
     ).rejects.toMatchObject({ reason: 'binding' })
-    expect(removed.state).toBe(previous)
+    expect(engineState(removed)).toBe(previous)
     const shrink = await commitWithEntries({
       group: oversized,
       extraProposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: target } }],
@@ -876,14 +877,14 @@ describe('consensus history and composition', () => {
       requireAdmin: false,
     })
     expect(historySize({ tree: shrink.newState.ratchetTree, entries: [] })).toBeLessThan(
-      historySize({ tree: oversized.state.ratchetTree, entries: [] }),
+      historySize({ tree: engineState(oversized).ratchetTree, entries: [] }),
     )
     expect(malformed.commit).toBeDefined()
   }, 30000)
 
   test('standard groups have no history horizon', async () => {
     const { group } = await pipelineGroup({ standard: true })
-    const tree = group.state.ratchetTree.slice()
+    const tree = engineState(group).ratchetTree.slice()
     const leaf = tree[0]
     if (leaf?.nodeType !== nodeTypes.leaf) throw new Error('Missing leaf')
     const rotation = await createRotate({
@@ -902,7 +903,7 @@ describe('consensus history and composition', () => {
     )
     for (let index = 0; index < 12; index++)
       tree.push({ nodeType: nodeTypes.leaf, leaf: bundle.bundle.publicPackage.leafNode })
-    const large = await deriveGroup(group, { ...group.state, ratchetTree: tree })
+    const large = await deriveGroup(group, { ...engineState(group), ratchetTree: tree })
     expect(historySize({ tree, entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
     const gate = await prepareLifecycleGate({
       group: large,
@@ -995,7 +996,7 @@ describe('consensus history and composition', () => {
     const proposal = {
       proposalType: defaultProposalTypes.group_context_extensions,
       groupContextExtensions: {
-        extensions: group.state.groupContext.extensions.map((extension) =>
+        extensions: engineState(group).groupContext.extensions.map((extension) =>
           extension.extensionType === GROUP_ANCHOR_EXTENSION_TYPE
             ? { ...extension, extensionData: new Uint8Array([...extension.extensionData, 0]) }
             : extension,
@@ -1084,11 +1085,11 @@ test('a chained renewal that lowers tree time requires its preserving clock', as
   const parent = (await timedBinding({ identity: trusted, iat: 90, exp: 300 })).capability
   const binding = await timedBinding({ identity, iat: 100, exp: 201, parent, issuer: trusted })
   const withoutClock = await rawCommit({ group: author, binding })
-  const previous = joined.state
+  const previous = engineState(joined)
   await expect(
     joined.processMessage({ message: encode(mlsMessageEncoder, withoutClock.commit) }),
   ).rejects.toMatchObject({ reason: 'floor' })
-  expect(joined.state).toBe(previous)
+  expect(engineState(joined)).toBe(previous)
   const clock = await signLedgerEntry({
     identity,
     entry: {
@@ -1122,7 +1123,7 @@ test('a newer direct grant advances tree time and any member can remove a lapsed
     proposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: 0 } }],
   })
   await fixture.author.processMessage({ message: encode(mlsMessageEncoder, result.commit) })
-  expect(fixture.author.state.groupActiveState.kind).toBe('removedFromGroup')
+  expect(engineState(fixture.author).groupActiveState.kind).toBe('removedFromGroup')
 })
 
 test('a lifecycle external replacement is refused when its subject is denied', async () => {
@@ -1328,7 +1329,7 @@ test('delayed application frame gets the same verdict before and after a later r
     binding: await timedBinding({ identity, iat: 1500, exp: 2500 }),
   })
   // The frame must stay openable three commits later, past kumiai's one retained past epoch.
-  const config = advanced.newGroup.context.clientConfig
+  const config = engineContext(advanced.newGroup).clientConfig
   if (config == null) throw new Error('Missing client config')
   config.keyRetentionConfig.retainKeysForEpochs = 4
   for (const held of advanced.newGroup.ledger) tokens.set(held.entryID, held.token)
@@ -1337,7 +1338,7 @@ test('delayed application frame gets the same verdict before and after a later r
   const epochHead = readLedgerHead(peer.joined)?.head
   if (epochHead == null) throw new Error('Missing head')
   const assertDelayed = async (receiver: GroupHandle) => {
-    const copy = await deriveGroup(receiver, structuredClone(receiver.state))
+    const copy = await deriveGroup(receiver, structuredClone(engineState(receiver)))
     await expect(copy.decrypt({ message: delayed })).rejects.toMatchObject({ reason: 'lapsed' })
   }
   await assertDelayed(advanced.newGroup)

@@ -35,6 +35,7 @@ import {
 } from '../src/registry.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { revokeChain } from './fixtures/controller-chain.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -100,7 +101,7 @@ test('reset keeps reset-only readmission', async () => {
     keyPackage: bundle.publicPackage,
     invite,
   })
-  const receiver = await deriveGroup(group, structuredClone(group.state))
+  const receiver = await deriveGroup(group, structuredClone(engineState(group)))
   await receiver.processMessage({ message: added.commitMessage })
   const { group: joined } = await processWelcome({
     identity: target,
@@ -155,7 +156,7 @@ test('authentication validateCredential agrees with checkBinding for reset evide
   ] as const) {
     const bundle = await rawBundle(group, target, binding)
     expect(
-      await acceptsCredential(group.context.authService, {
+      await acceptsCredential(engineContext(group).authService, {
         credential: makeMLSCredential({ identity: target, controller: binding }),
         signaturePublicKey: target.publicKey,
       }),
@@ -189,7 +190,7 @@ test('subjectRevokedDeviceStillRefused', async () => {
     validateEntry(result.result.newGroup, bundle.publicPackage.leafNode),
   ).rejects.toMatchObject({ reason: 'denied-id' })
   expect(
-    await acceptsCredential(result.result.newGroup.context.authService, {
+    await acceptsCredential(engineContext(result.result.newGroup).authService, {
       credential: bundle.publicPackage.leafNode.credential,
       signaturePublicKey: target.publicKey,
     }),
@@ -221,7 +222,7 @@ test('cascadeRevokedDeviceStillRefused', async () => {
     reason: 'denied-id',
   })
   expect(
-    await acceptsCredential(group.context.authService, {
+    await acceptsCredential(engineContext(group).authService, {
       credential: bundle.publicPackage.leafNode.credential,
       signaturePublicKey: target.publicKey,
     }),
@@ -339,7 +340,7 @@ test('chained post-reset holder evidence permits re-entry and authentication agr
   ] as const) {
     const credential = makeMLSCredential({ identity: target, controller: binding })
     expect(
-      await acceptsCredential(group.context.authService, {
+      await acceptsCredential(engineContext(group).authService, {
         credential,
         signaturePublicKey: target.publicKey,
       }),
@@ -496,7 +497,7 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
     for (const held of removed.newGroup.ledger) tokens.set(held.entryID, held.token)
     await receiver.processMessage({ message: removed.commitMessage })
     author = removed.newGroup
-    const reconstructed = await deriveGroup(author, structuredClone(author.state))
+    const reconstructed = await deriveGroup(author, structuredClone(engineState(author)))
     const later = agent(71)
     const laterBinding = await timedBinding({
       identity: later,
@@ -529,7 +530,7 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
       expect(denySetOf(member.registry)).toEqual(denySetOf(author.registry))
       expect(authority({ registry: member.registry, issuer: target.id })).toBe(target.id)
       expect(
-        await acceptsCredential(member.context.authService, {
+        await acceptsCredential(engineContext(member).authService, {
           credential: makeMLSCredential({ identity: target }),
           signaturePublicKey: target.publicKey,
         }),
@@ -590,7 +591,7 @@ test('authentication refuses reset readmission under a different genuine control
     await createDIDAuthenticationService().validateCredential(credential, target.publicKey),
   ).toBe(true)
   expect(
-    await acceptsCredential(group.context.authService, {
+    await acceptsCredential(engineContext(group).authService, {
       credential,
       signaturePublicKey: target.publicKey,
     }),

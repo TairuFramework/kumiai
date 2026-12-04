@@ -10,7 +10,6 @@ import {
 } from 'ts-mls'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { decodeClientState, encodeClientState } from '../src/codec.js'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -18,19 +17,26 @@ import {
   createInvite,
   createKeyPackageBundle,
   processWelcome,
-  restoreGroup,
 } from '../src/group.js'
 import { deviceDenyHolderFor } from '../src/group-context.js'
 import {
   deriveGroup,
   emitterOf,
-  GroupHandle,
   mutexFor,
   VERIFIED_LEDGER_TOKEN_CACHE_SIZE,
 } from '../src/group-handle.js'
 import { serializeGroupState } from '../src/group-state.js'
 import * as ledgerModule from '../src/ledger.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
+import {
+  constructFromEngine,
+  decodeEngine,
+  encodeEngine,
+  engineCheckpoint,
+  engineContext,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 
 vi.mock('@kokuin/token', { spy: true })
 
@@ -102,10 +108,10 @@ function objects(value: unknown, seen = new Set<object>()): Set<object> {
 describe('GroupHandle.clone', () => {
   test('matches a serialized restore and shares no mutable state objects or buffers', async () => {
     const { receiver } = await fixture()
-    const state = decodeClientState(encodeClientState(receiver.state))
-    if (state == null) throw new Error('Missing state')
-    const restored = await restoreGroup({
-      state,
+    const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(receiver)))
+    if (checkpoint == null) throw new Error('Missing state')
+    const restored = await restoreFromState({
+      ...checkpoint,
       credential: receiver.credential,
       ledgerEntries: [...receiver.ledgerTokens],
     })
@@ -116,9 +122,9 @@ describe('GroupHandle.clone', () => {
     expect(clone.registry).toEqual(restored.registry)
     expect(clone.ledgerTokens).toEqual(restored.ledgerTokens)
     expect(clone.sendAdmission()).toEqual(receiver.sendAdmission())
-    expect(encodeClientState(clone.state)).toEqual(encodeClientState(restored.state))
+    expect(encodeEngine(engineCheckpoint(clone))).toEqual(encodeEngine(engineCheckpoint(restored)))
     const originalObjects = objects({
-      state: receiver.state,
+      state: engineState(receiver),
       credential: receiver.credential,
       anchor: receiver.anchor,
       ledger: receiver.ledger,
@@ -126,7 +132,7 @@ describe('GroupHandle.clone', () => {
       registry: receiver.registry,
     })
     for (const object of objects({
-      state: clone.state,
+      state: engineState(clone),
       credential: clone.credential,
       anchor: clone.anchor,
       ledger: clone.ledger,
@@ -143,56 +149,60 @@ describe('GroupHandle.clone', () => {
       const proposal = await receiver.proposeSelfRemoval()
       await sender.processMessage({ message: proposal.frame })
       await sender.reserveHandshakeGeneration(() => {})
-      expect(Object.keys(sender.state.unappliedProposals).length).toBeGreaterThan(0)
-      expect(sender.state.historicalReceiverData.size).toBeGreaterThan(0)
+      expect(sender.pendingProposals().length).toBeGreaterThan(0)
+      expect(engineState(sender).historicalReceiverData.size).toBeGreaterThan(0)
       const clone = sender.clone()
-      expect(clone.state).toEqual(decodeClientState(encodeClientState(sender.state)))
-      expect(clone.state.handshakeReservation).toEqual(sender.state.handshakeReservation)
-      const originalObjects = objects(sender.state)
-      for (const object of objects(clone.state)) expect(originalObjects.has(object)).toBe(false)
+      expect(engineState(clone)).toEqual(
+        decodeEngine(encodeEngine(engineCheckpoint(sender)))?.state,
+      )
+      expect(engineCheckpoint(clone).reservation).toEqual(engineCheckpoint(sender).reservation)
+      const originalObjects = objects(engineState(sender))
+      for (const object of objects(engineState(clone)))
+        expect(originalObjects.has(object)).toBe(false)
       const mutated = side === 'original' ? sender : clone
       const untouched = side === 'original' ? clone : sender
-      const before = encodeClientState(untouched.state)
-      for (const object of objects(mutated.state)) {
+      const before = encodeEngine(engineCheckpoint(untouched))
+      for (const object of objects(engineState(mutated))) {
         if (object instanceof Uint8Array) object.fill(0)
       }
-      mutated.state.unappliedProposals = {}
-      mutated.state.historicalReceiverData.clear()
-      if (mutated.state.handshakeReservation != null) {
-        mutated.state.handshakeReservation.consumed = true
+      engineState(mutated).unappliedProposals = {}
+      engineState(mutated).historicalReceiverData.clear()
+      const reservation = engineCheckpoint(mutated).reservation
+      if (reservation != null) {
+        reservation.consumed = true
       }
-      expect(encodeClientState(untouched.state)).toEqual(before)
+      expect(encodeEngine(engineCheckpoint(untouched))).toEqual(before)
     },
   )
 
   test('isolates receive and send ratchets in both directions, including erased secrets', async () => {
     const { sender, receiver } = await fixture()
     const clone = receiver.clone()
-    const before = encodeClientState(receiver.state)
+    const before = encodeEngine(engineCheckpoint(receiver))
     const first = await sender.encrypt({ plaintext: utf8.encode('first') })
     await expect(clone.decrypt({ message: first })).resolves.toMatchObject({
       payload: utf8.encode('first'),
     })
-    expect(encodeClientState(receiver.state)).toEqual(before)
+    expect(encodeEngine(engineCheckpoint(receiver))).toEqual(before)
     await expect(receiver.decrypt({ message: first })).resolves.toMatchObject({
       payload: utf8.encode('first'),
     })
-    const clonedBefore = encodeClientState(clone.state)
+    const clonedBefore = encodeEngine(engineCheckpoint(clone))
     const second = await sender.encrypt({ plaintext: utf8.encode('second') })
     await receiver.decrypt({ message: second })
-    expect(encodeClientState(clone.state)).toEqual(clonedBefore)
+    expect(encodeEngine(engineCheckpoint(clone))).toEqual(clonedBefore)
     await expect(clone.decrypt({ message: second })).resolves.toMatchObject({
       payload: utf8.encode('second'),
     })
-    const receiverBeforeSend = encodeClientState(receiver.state)
+    const receiverBeforeSend = encodeEngine(engineCheckpoint(receiver))
     const sent = await clone.encrypt({ plaintext: utf8.encode('reply') })
-    expect(encodeClientState(receiver.state)).toEqual(receiverBeforeSend)
+    expect(encodeEngine(engineCheckpoint(receiver))).toEqual(receiverBeforeSend)
     await expect(sender.decrypt({ message: sent })).resolves.toMatchObject({
       payload: utf8.encode('reply'),
     })
-    const cloneBeforeSend = encodeClientState(clone.state)
+    const cloneBeforeSend = encodeEngine(engineCheckpoint(clone))
     await receiver.encrypt({ plaintext: utf8.encode('independent reply') })
-    expect(encodeClientState(clone.state)).toEqual(cloneBeforeSend)
+    expect(encodeEngine(engineCheckpoint(clone))).toEqual(cloneBeforeSend)
   })
 
   test.each(['original', 'clone'])(
@@ -202,7 +212,7 @@ describe('GroupHandle.clone', () => {
       const clone = receiver.clone()
       const advanced = side === 'original' ? receiver : clone
       const untouched = side === 'original' ? clone : receiver
-      const before = encodeClientState(untouched.state)
+      const before = encodeEngine(engineCheckpoint(untouched))
       const ledger = untouched.ledgerTokens
       const role = await signLedgerEntry({
         identity: alice,
@@ -219,7 +229,7 @@ describe('GroupHandle.clone', () => {
       expect(advanced.epoch).toBe(untouched.epoch + 1n)
       expect(advanced.ledgerTokens).toHaveLength(ledger.length + 1)
       expect(untouched.ledgerTokens).toEqual(ledger)
-      expect(encodeClientState(untouched.state)).toEqual(before)
+      expect(encodeEngine(engineCheckpoint(untouched))).toEqual(before)
       await untouched.processMessage({ message: commit.commitMessage })
       const sealed = await commit.newGroup.encrypt({ plaintext: utf8.encode('after commit') })
       await expect(receiver.decrypt({ message: sealed })).resolves.toMatchObject({
@@ -233,42 +243,43 @@ describe('GroupHandle.clone', () => {
 
   test('isolates events, mutexes, deny holders and context configuration', async () => {
     const { receiver } = await fixture()
-    receiver.context.clientConfig = {
+    engineContext(receiver).clientConfig = {
       keyRetentionConfig: { ...defaultKeyRetentionConfig },
       keyPackageEqualityConfig: { ...defaultKeyPackageEqualityConfig },
       lifetimeConfig: { ...defaultLifetimeConfig },
       paddingConfig: { ...defaultPaddingConfig },
     }
-    receiver.context.externalPsks = { example: new Uint8Array([1, 2]) }
-    const holder = deviceDenyHolderFor(receiver.context)
+    engineContext(receiver).externalPsks = { example: new Uint8Array([1, 2]) }
+    const holder = deviceDenyHolderFor(engineContext(receiver))
     const provider = holder?.provider
     const clone = receiver.clone()
-    expect(deviceDenyHolderFor(clone.context)).not.toBe(holder)
+    expect(deviceDenyHolderFor(engineContext(clone))).not.toBe(holder)
     expect(holder?.provider).toBe(provider)
     const originalDeny = new Set(['did:example:original'])
     const clonedDeny = new Set(['did:example:clone'])
     vi.spyOn(receiver, 'currentDenySet').mockReturnValue(originalDeny)
     vi.spyOn(clone, 'currentDenySet').mockReturnValue(clonedDeny)
     expect(holder?.provider()).toBe(originalDeny)
-    expect(deviceDenyHolderFor(clone.context)?.provider()).toBe(clonedDeny)
-    if (clone.context.clientConfig == null) throw new Error('Missing config')
+    expect(deviceDenyHolderFor(engineContext(clone))?.provider()).toBe(clonedDeny)
+    const cloneContext = engineContext(clone)
+    if (cloneContext.clientConfig == null) throw new Error('Missing config')
     const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
-    const equality = clone.context.clientConfig.keyPackageEqualityConfig
+    const equality = cloneContext.clientConfig.keyPackageEqualityConfig
     expect(equality.compareKeyPackages(bundle.publicPackage, bundle.publicPackage)).toBe(true)
     expect(
       equality.compareKeyPackageToLeafNode(bundle.publicPackage, bundle.publicPackage.leafNode),
     ).toBe(true)
     equality.compareKeyPackages = () => false
     expect(
-      receiver.context.clientConfig?.keyPackageEqualityConfig.compareKeyPackages(
+      engineContext(receiver).clientConfig?.keyPackageEqualityConfig.compareKeyPackages(
         bundle.publicPackage,
         bundle.publicPackage,
       ),
     ).toBe(true)
-    clone.context.clientConfig.keyRetentionConfig.retainKeysForEpochs = 99
-    expect(receiver.context.clientConfig?.keyRetentionConfig.retainKeysForEpochs).toBe(4)
-    clone.context.externalPsks?.example?.fill(0)
-    expect(receiver.context.externalPsks.example).toEqual(new Uint8Array([1, 2]))
+    cloneContext.clientConfig.keyRetentionConfig.retainKeysForEpochs = 99
+    expect(engineContext(receiver).clientConfig?.keyRetentionConfig.retainKeysForEpochs).toBe(4)
+    engineContext(clone).externalPsks?.example?.fill(0)
+    expect(engineContext(receiver).externalPsks?.example).toEqual(new Uint8Array([1, 2]))
     expect(mutexFor(clone)).not.toBe(mutexFor(receiver))
     const originalEvent = vi.fn()
     const clonedEvent = vi.fn()
@@ -291,32 +302,30 @@ describe('GroupHandle.clone', () => {
         async (): Promise<AuthenticationResult> => ({ kind: 'error', error: 'rejected' }),
       ),
     }
-    const external = await GroupHandle.create({
-      state: structuredClone(receiver.state),
+    const external = await constructFromEngine({
+      state: structuredClone(engineState(receiver)),
       credential: structuredClone(receiver.credential),
-      context: { ...receiver.context, authService },
+      context: { ...engineContext(receiver), authService },
       ledger: receiver.ledger,
     })
     const clone = external.clone()
-    expect(clone.context).not.toBe(external.context)
-    expect(clone.context.authService).not.toBe(authService)
-    const leaf = getOwnLeafNode(clone.state)
+    expect(engineContext(clone)).not.toBe(engineContext(external))
+    expect(engineContext(clone).authService).not.toBe(authService)
+    const leaf = getOwnLeafNode(engineState(clone))
     await expect(
-      clone.context.authService.validateCredentialBatch([
+      engineContext(clone).authService.validateCredentialBatch([
         [{ credential: leaf.credential, signaturePublicKey: leaf.signaturePublicKey }],
       ]),
     ).resolves.toEqual({ kind: 'error', error: 'rejected' })
     expect(authService.validateCredentialBatch).toHaveBeenCalledOnce()
     await expect(
-      clone
-        .clone()
-        .context.authService.validateCredentialBatch([
-          [{ credential: leaf.credential, signaturePublicKey: leaf.signaturePublicKey }],
-        ]),
+      engineContext(clone.clone()).authService.validateCredentialBatch([
+        [{ credential: leaf.credential, signaturePublicKey: leaf.signaturePublicKey }],
+      ]),
     ).resolves.toEqual({ kind: 'error', error: 'rejected' })
-    clone.context.authService.validateCredentialBatch = async () => ({ kind: 'ok' })
+    engineContext(clone).authService.validateCredentialBatch = async () => ({ kind: 'ok' })
     await expect(
-      external.context.authService.validateCredentialBatch([
+      engineContext(external).authService.validateCredentialBatch([
         [{ credential: leaf.credential, signaturePublicKey: leaf.signaturePublicKey }],
       ]),
     ).resolves.toEqual({ kind: 'error', error: 'rejected' })
@@ -324,7 +333,7 @@ describe('GroupHandle.clone', () => {
 
   test('inherits callbacks, supports overrides, and starts non-speculative', async () => {
     const { receiver } = await fixture()
-    const staged = await deriveGroup(receiver, structuredClone(receiver.state))
+    const staged = await deriveGroup(receiver, structuredClone(engineState(receiver)))
     const beacon = {
       issuer: receiver.credential.id,
       entry: {
@@ -417,7 +426,7 @@ test.each(['source', 'clone'])(
     const { sender, alice } = await fixture()
     await sender.reserveHandshakeGeneration(() => {})
     const clone = sender.clone()
-    expect(clone.state.handshakeReservation).toEqual(sender.state.handshakeReservation)
+    expect(engineCheckpoint(clone).reservation).toEqual(engineCheckpoint(sender).reservation)
     const changed = side === 'source' ? sender : clone
     const held = side === 'source' ? clone : sender
     const bytes = serializeGroupState(held).mlsState

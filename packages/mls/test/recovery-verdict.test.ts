@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { asControllerLog } from '../src/controller-log.js'
 import { RecoveryKnowledgeError } from '../src/errors.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
+import { engineState } from './fixtures/engine.js'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -92,7 +93,7 @@ test('member-rooted signer judged on the candidate registry', async () => {
   const member = f.members[0]
   if (member == null) throw new Error('Missing member')
   const { group } = await pipelineGroup()
-  const own = group.state.ratchetTree[0]
+  const own = engineState(group).ratchetTree[0]
   if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing leaf')
   own.leaf.credential = makeMLSCredential({
     identity: member.identity,

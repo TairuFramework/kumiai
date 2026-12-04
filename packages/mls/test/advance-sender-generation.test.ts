@@ -21,7 +21,6 @@ import {
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { parse, parseAllDocuments } from 'yaml'
 
-import { decodeClientState, encodeClientState } from '../src/codec.js'
 import { nobleCryptoProvider } from '../src/crypto.js'
 import { HandshakeWindowError } from '../src/errors.js'
 import {
@@ -29,10 +28,9 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  GroupHandle,
+  type GroupHandle,
   processWelcome,
   removeMember,
-  restoreGroup,
 } from '../src/group.js'
 import { deriveGroup } from '../src/group-handle.js'
 import {
@@ -44,6 +42,15 @@ import { ledgerEntryDigest } from '../src/ledger.js'
 import { expandWithLabel } from '../src/sender-data.js'
 import type { Invite } from '../src/types.js'
 import { createClientPolicyContext } from './fixtures/client-policy.js'
+import {
+  constructFromEngine,
+  decodeEngine,
+  encodeEngine,
+  engineCheckpoint,
+  engineContext,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 import {
   agent,
   lowLevelWelcome,
@@ -105,13 +112,17 @@ async function twoMemberGroup(groupID: string) {
 
 /** An independent handle over a byte-for-byte copy of `group`'s persisted state. */
 async function reload(group: GroupHandle, clientConfig?: ClientConfig): Promise<GroupHandle> {
-  const state = decodeClientState(encodeClientState(group.state))
-  if (state == null) throw new Error('state did not round-trip')
+  const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(group)))
+  if (checkpoint == null) throw new Error('state did not round-trip')
   if (clientConfig == null) {
-    return restoreGroup({ state, credential: group.credential, ledgerEntries: group.ledgerTokens })
+    return restoreFromState({
+      ...checkpoint,
+      credential: group.credential,
+      ledgerEntries: group.ledgerTokens,
+    })
   }
-  const restored = await GroupHandle.create({
-    state,
+  const restored = await constructFromEngine({
+    ...checkpoint,
     credential: group.credential,
     context: await createClientPolicyContext({ clientConfig }),
   })
@@ -132,22 +143,26 @@ test('test contexts and restored handles use an isolated supplied client configu
   const context = await createClientPolicyContext({ clientConfig })
   expect(context.clientConfig?.keyRetentionConfig).toEqual(defaultKeyRetentionConfig)
   const restored = await reload(group, clientConfig)
-  expect(restored.context.clientConfig?.keyRetentionConfig).toEqual(defaultKeyRetentionConfig)
+  expect(engineContext(restored).clientConfig?.keyRetentionConfig).toEqual(
+    defaultKeyRetentionConfig,
+  )
   clientConfig.keyRetentionConfig.maximumForwardRatchetSteps = 1
   expect(context.clientConfig?.keyRetentionConfig.maximumForwardRatchetSteps).toBe(200)
-  expect(group.context.clientConfig?.keyRetentionConfig.maximumForwardRatchetSteps).toBe(512)
-  expect(restored.context.clientConfig?.keyRetentionConfig.maximumForwardRatchetSteps).toBe(200)
+  expect(engineContext(group).clientConfig?.keyRetentionConfig.maximumForwardRatchetSteps).toBe(512)
+  expect(engineContext(restored).clientConfig?.keyRetentionConfig.maximumForwardRatchetSteps).toBe(
+    200,
+  )
 })
 
 /** This member's own application ratchet, or undefined before its leaf secret is derived. */
 function ownApplication(group: GroupHandle): GenerationSecret | undefined {
-  const node = Number(group.state.privatePath.leafIndex) * 2
-  return group.state.secretTree.leafNodes[node]?.application
+  const node = Number(group.ownLeafIndex) * 2
+  return engineState(group).secretTree.leafNodes[node]?.application
 }
 
 /** The generation the next encrypt will use — the reading kubun's lease keeps. */
 function senderGeneration(group: GroupHandle): number {
-  return ownApplication(group)?.generation ?? 0
+  return group.senderGeneration()
 }
 
 /** A sender whose leaf binding expired before the tree's clock — the lapse `encrypt` refuses. */
@@ -232,7 +247,9 @@ describe('GroupHandle.advanceSenderGeneration', () => {
     expect(senderGeneration(advanced)).toBe(target)
     // The whole persisted state, not only the ratchet: nothing else moved, and the chain
     // secret plus its retained-key map are exactly what the encrypts left behind.
-    expect(encodeClientState(advanced.state)).toEqual(encodeClientState(encrypted.state))
+    expect(encodeEngine(engineCheckpoint(advanced))).toEqual(
+      encodeEngine(engineCheckpoint(encrypted)),
+    )
     expect(advanced.epoch).toBe(bobGroup.epoch)
     // The spent chain secret is wiped, as encrypt wipes it.
     if (replaced != null) expect(replaced.every((byte) => byte === 0)).toBe(true)
@@ -248,7 +265,9 @@ describe('GroupHandle.advanceSenderGeneration', () => {
     })
     expect(new TextDecoder().decode(fromAdvanced.payload)).toBe('after')
     expect(new TextDecoder().decode(fromEncrypted.payload)).toBe('after')
-    expect(encodeClientState(advanced.state)).toEqual(encodeClientState(encrypted.state))
+    expect(encodeEngine(engineCheckpoint(advanced))).toEqual(
+      encodeEngine(engineCheckpoint(encrypted)),
+    )
   })
 
   test('is a no-op at or below the current generation', async () => {
@@ -258,11 +277,11 @@ describe('GroupHandle.advanceSenderGeneration', () => {
     expect(ownApplication(bobGroup)).toBeUndefined()
 
     await emptyEncrypts(bobGroup, 5)
-    const before = encodeClientState(bobGroup.state)
+    const before = encodeEngine(engineCheckpoint(bobGroup))
     await bobGroup.advanceSenderGeneration({ target: 5 })
     await bobGroup.advanceSenderGeneration({ target: 2 })
     await bobGroup.advanceSenderGeneration({ target: 0 })
-    expect(encodeClientState(bobGroup.state)).toEqual(before)
+    expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(before)
     expect(senderGeneration(bobGroup)).toBe(5)
   })
 
@@ -283,7 +302,7 @@ describe('GroupHandle.advanceSenderGeneration', () => {
     expect(ownApplication(bobGroup)).toBeUndefined()
 
     await emptyEncrypts(bobGroup, 3)
-    const before = encodeClientState(bobGroup.state)
+    const before = encodeEngine(engineCheckpoint(bobGroup))
     await expect(bobGroup.advanceSenderGeneration({ target: 204, maxSteps: 200 })).rejects.toThrow(
       RangeError,
     )
@@ -292,7 +311,7 @@ describe('GroupHandle.advanceSenderGeneration', () => {
         RangeError,
       )
     }
-    expect(encodeClientState(bobGroup.state)).toEqual(before)
+    expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(before)
 
     await bobGroup.advanceSenderGeneration({ target: 203, maxSteps: 200 })
     expect(senderGeneration(bobGroup)).toBe(203)
@@ -327,10 +346,10 @@ describe('GroupHandle.advanceSenderGeneration', () => {
           const { aliceGroup, bobGroup } = await twoMemberGroup('advance-refuse-removed')
           const removed = await removeMember({
             group: aliceGroup,
-            leafIndex: bobGroup.state.privatePath.leafIndex,
+            leafIndex: bobGroup.ownLeafIndex,
           })
           await bobGroup.processMessage({ message: removed.commitMessage })
-          expect(bobGroup.state.groupActiveState.kind).toBe('removedFromGroup')
+          expect(engineState(bobGroup).groupActiveState.kind).toBe('removedFromGroup')
           return bobGroup
         },
       },
@@ -339,7 +358,7 @@ describe('GroupHandle.advanceSenderGeneration', () => {
         setup: async () => {
           const { bobGroup } = await twoMemberGroup('advance-refuse-proposals')
           await proposeSelfRemoval(bobGroup)
-          expect(Object.keys(bobGroup.state.unappliedProposals)).not.toHaveLength(0)
+          expect(bobGroup.pendingProposals()).not.toHaveLength(0)
           return bobGroup
         },
       },
@@ -347,9 +366,9 @@ describe('GroupHandle.advanceSenderGeneration', () => {
         label: 'suspended pending reinit',
         setup: async () => {
           const { bobGroup } = await twoMemberGroup('advance-refuse-suspended')
-          const { groupContext } = bobGroup.state
+          const { groupContext } = engineState(bobGroup)
           return deriveGroup(bobGroup, {
-            ...bobGroup.state,
+            ...engineState(bobGroup),
             groupActiveState: {
               kind: 'suspendedPendingReinit',
               reinit: {
@@ -365,9 +384,9 @@ describe('GroupHandle.advanceSenderGeneration', () => {
       { label: 'on a lapsed leaf', setup: lapsedSender },
     ])('when $label', async ({ setup }) => {
       const group = await setup()
-      const before = encodeClientState(group.state)
+      const before = encodeEngine(engineCheckpoint(group))
       const encryptError = await rejection(group.encrypt({ plaintext: new Uint8Array() }))
-      expect(encodeClientState(group.state)).toEqual(before)
+      expect(encodeEngine(engineCheckpoint(group))).toEqual(before)
 
       const advanceError = await rejection(
         group.advanceSenderGeneration({ target: senderGeneration(group) + 10 }),
@@ -375,7 +394,7 @@ describe('GroupHandle.advanceSenderGeneration', () => {
       expect(advanceError.constructor).toBe(encryptError.constructor)
       expect(advanceError.name).toBe(encryptError.name)
       expect(advanceError.message).toBe(encryptError.message)
-      expect(encodeClientState(group.state)).toEqual(before)
+      expect(encodeEngine(engineCheckpoint(group))).toEqual(before)
     })
 
     test('the mirrored send check matches the declared and locked ts-mls release', () => {
@@ -419,16 +438,16 @@ describe('GroupHandle.advanceSenderGeneration', () => {
       const { aliceGroup, bobGroup } = await twoMemberGroup('advance-fault-derived')
       await emptyEncrypts(bobGroup, 2)
       const { control, provider } = faultyProvider()
-      const state = decodeClientState(encodeClientState(bobGroup.state))
-      if (state == null) throw new Error('state did not round-trip')
-      const group = await restoreGroup({
-        state,
+      const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(bobGroup)))
+      if (checkpoint == null) throw new Error('state did not round-trip')
+      const group = await restoreFromState({
+        ...checkpoint,
         credential: bobGroup.credential,
         ledgerEntries: bobGroup.ledgerTokens,
         options: { cryptoProvider: provider },
       })
       const chainSecret = ownApplication(group)?.secret.slice()
-      const before = encodeClientState(group.state)
+      const before = encodeEngine(engineCheckpoint(group))
 
       control.failAt = 5
       await expect(group.advanceSenderGeneration({ target: 40 })).rejects.toThrow(
@@ -436,7 +455,7 @@ describe('GroupHandle.advanceSenderGeneration', () => {
       )
       expect(control.derived).toHaveLength(5)
       for (const secret of control.derived) expect(secret.every((byte) => byte === 0)).toBe(true)
-      expect(encodeClientState(group.state)).toEqual(before)
+      expect(encodeEngine(engineCheckpoint(group))).toEqual(before)
       expect(ownApplication(group)?.secret).toEqual(chainSecret)
 
       control.failAt = -1
@@ -449,19 +468,19 @@ describe('GroupHandle.advanceSenderGeneration', () => {
     test('keeps the leaf underived when the failure follows its derivation', async () => {
       const { aliceGroup, bobGroup } = await twoMemberGroup('advance-fault-underived')
       const { control, provider } = faultyProvider()
-      const state = decodeClientState(encodeClientState(bobGroup.state))
-      if (state == null) throw new Error('state did not round-trip')
-      const group = await restoreGroup({
-        state,
+      const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(bobGroup)))
+      if (checkpoint == null) throw new Error('state did not round-trip')
+      const group = await restoreFromState({
+        ...checkpoint,
         credential: bobGroup.credential,
         ledgerEntries: bobGroup.ledgerTokens,
         options: { cryptoProvider: provider },
       })
-      const before = encodeClientState(group.state)
+      const before = encodeEngine(engineCheckpoint(group))
 
       const counting = faultyProvider()
-      const twin = await restoreGroup({
-        state: decodeClientState(before) ?? state,
+      const twin = await restoreFromState({
+        ...(decodeEngine(before) ?? checkpoint),
         credential: bobGroup.credential,
         ledgerEntries: bobGroup.ledgerTokens,
         options: { cryptoProvider: counting.provider },
@@ -475,7 +494,7 @@ describe('GroupHandle.advanceSenderGeneration', () => {
         'injected kdf failure',
       )
       expect(ownApplication(group)).toBeUndefined()
-      expect(encodeClientState(group.state)).toEqual(before)
+      expect(encodeEngine(engineCheckpoint(group))).toEqual(before)
       const chain = control.derived.slice(encryptCalls)
       expect(chain).toHaveLength(5)
       for (const secret of chain) expect(secret.every((byte) => byte === 0)).toBe(true)
@@ -522,18 +541,18 @@ async function framedGeneration(group: GroupHandle, frame: Uint8Array): Promise<
   const message = decode(mlsMessageDecoder, frame)
   if (message?.wireformat !== wireformats.mls_private_message) throw new Error('not private')
   const pm = message.privateMessage
-  const { cipherSuite } = group.context
+  const { cipherSuite } = engineContext(group)
   const sample = pm.ciphertext.subarray(0, cipherSuite.kdf.size)
-  const secret = group.state.keySchedule.senderDataSecret
+  const secret = engineState(group).keySchedule.senderDataSecret
   const key = await expandWithLabel(
-    group.context,
+    engineContext(group),
     secret,
     'key',
     sample,
     cipherSuite.hpke.keyLength,
   )
   const nonce = await expandWithLabel(
-    group.context,
+    engineContext(group),
     secret,
     'nonce',
     sample,
@@ -554,27 +573,30 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
     'rejects an unusable configured window of %s with a typed error',
     async (window) => {
       const { bobGroup } = await twoMemberGroup(`invalid-handshake-window-${window}`)
-      bobGroup.context.clientConfig = {
+      engineContext(bobGroup).clientConfig = {
         ...defaultClientConfig,
         keyRetentionConfig: { ...defaultKeyRetentionConfig, maximumForwardRatchetSteps: window },
       }
-      const before = encodeClientState(bobGroup.state)
+      const before = encodeEngine(engineCheckpoint(bobGroup))
       const error = await rejection(bobGroup.reserveHandshakeGeneration(() => {}))
       expect(error).toBeInstanceOf(HandshakeWindowConfigError)
-      expect(encodeClientState(bobGroup.state)).toEqual(before)
+      expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(before)
     },
   )
 
   test('a configured window of 20 allows ten framed attempts and refuses the eleventh', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('small-handshake-window')
-    bobGroup.context.clientConfig = {
+    engineContext(bobGroup).clientConfig = {
       ...defaultClientConfig,
       keyRetentionConfig: { ...defaultKeyRetentionConfig, maximumForwardRatchetSteps: 20 },
     }
     let last: Uint8Array | undefined
     for (let generation = 1; generation <= 10; generation++) {
       await bobGroup.reserveHandshakeGeneration(() => {})
-      const built = await createCommit({ context: bobGroup.context, state: bobGroup.state })
+      const built = await createCommit({
+        context: engineContext(bobGroup),
+        state: engineState(bobGroup),
+      })
       last = encode(mlsMessageEncoder, built.commit)
       expect(await framedGeneration(aliceGroup, last)).toBe(generation)
       await bobGroup.consumeHandshakeReservation(() => {})
@@ -589,30 +611,33 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
   test('consuming a reservation after the epoch moves throws a typed error', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('stale-handshake-reservation')
     await bobGroup.reserveHandshakeGeneration(() => {})
-    const built = await createCommit({ context: aliceGroup.context, state: aliceGroup.state })
+    const built = await createCommit({
+      context: engineContext(aliceGroup),
+      state: engineState(aliceGroup),
+    })
     await bobGroup.processMessage({ message: encode(mlsMessageEncoder, built.commit) })
-    const before = encodeClientState(bobGroup.state)
+    const before = encodeEngine(engineCheckpoint(bobGroup))
     const error = await rejection(bobGroup.consumeHandshakeReservation(() => {}))
     expect(error).toBeInstanceOf(HandshakeReservationError)
-    expect(encodeClientState(bobGroup.state)).toEqual(before)
+    expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(before)
   })
 
   test('refuses an already-advanced v1 checkpoint before restoring a handle', async () => {
     const { bobGroup } = await twoMemberGroup('advanced-unsupported-checkpoint')
     const advanced = await createProposal({
-      context: bobGroup.context,
-      state: bobGroup.state,
+      context: engineContext(bobGroup),
+      state: engineState(bobGroup),
       proposal: {
         proposalType: defaultProposalTypes.remove,
-        remove: { removed: bobGroup.state.privatePath.leafIndex },
+        remove: { removed: bobGroup.ownLeafIndex },
       },
     })
     const body = encode(clientStateEncoder, {
-      ...bobGroup.state,
+      ...engineState(bobGroup),
       secretTree: advanced.newState.secretTree,
     })
     const encoded = new Uint8Array([1, ...body])
-    expect(() => decodeClientState(encoded)).toThrow('Unsupported ClientState version: 1')
+    expect(() => decodeEngine(encoded)?.state).toThrow('Unsupported ClientState version: 1')
   })
 
   test.each([false, true])(
@@ -622,27 +647,30 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
       if (derived) await bobGroup.encrypt({ plaintext: utf8.encode('warmup') })
       const epoch = bobGroup.epoch
       const application = senderGeneration(bobGroup)
-      const proposals = bobGroup.state.unappliedProposals
-      let persisted = encodeClientState(bobGroup.state)
+      const proposals = engineState(bobGroup).unappliedProposals
+      let persisted = encodeEngine(engineCheckpoint(bobGroup))
       const frames: Array<Uint8Array> = []
       let current = bobGroup
       for (let attempt = 0; attempt < 2; attempt++) {
         await current.reserveHandshakeGeneration(async (handle) => {
-          persisted = encodeClientState(handle.state)
+          persisted = encodeEngine(engineCheckpoint(handle))
           expect(handle.epoch).toBe(epoch)
           expect(senderGeneration(handle)).toBe(application)
-          if (attempt === 0) expect(handle.state.unappliedProposals).toBe(proposals)
+          if (attempt === 0) expect(engineState(handle).unappliedProposals).toBe(proposals)
         })
-        const result = await createCommit({ context: current.context, state: current.state })
+        const result = await createCommit({
+          context: engineContext(current),
+          state: engineState(current),
+        })
         frames.push(encode(mlsMessageEncoder, result.commit))
         await current.consumeHandshakeReservation(async (handle) => {
-          persisted = encodeClientState(handle.state)
+          persisted = encodeEngine(engineCheckpoint(handle))
         })
         // Discard both the peer's pending commit and the live source handle.
-        const state = decodeClientState(persisted)
-        if (state == null) throw new Error('invalid state')
-        current = await restoreGroup({
-          state,
+        const checkpoint = decodeEngine(persisted)
+        if (checkpoint == null) throw new Error('invalid state')
+        current = await restoreFromState({
+          ...checkpoint,
           credential: bobGroup.credential,
           ledgerEntries: bobGroup.ledgerTokens,
         })
@@ -661,14 +689,14 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
   test('the pinned receiver accepts its exact forward window and rejects the next generation', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('receiver-forward-window')
     const otherReceiver = await reload(aliceGroup, defaultClientConfig)
-    Object.freeze(otherReceiver.context.clientConfig)
+    Object.freeze(engineContext(otherReceiver).clientConfig)
     // Pinned to ts-mls's defaults: a peer on a release before kumiai widened the window.
     const window = defaultKeyRetentionConfig.maximumForwardRatchetSteps
     expect(window).toBe(200)
-    let state = bobGroup.state
+    let state = engineState(bobGroup)
     for (let i = 0; i <= window + 1; i++) {
       if (i >= window) {
-        const built = await createCommit({ context: bobGroup.context, state })
+        const built = await createCommit({ context: engineContext(bobGroup), state })
         const frame = encode(mlsMessageEncoder, built.commit)
         expect(await framedGeneration(otherReceiver, frame)).toBe(i)
         if (i === window) await aliceGroup.processMessage({ message: frame })
@@ -679,7 +707,7 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
       }
       // Only the ratchet is retained. These local proposals never enter the receiver's log.
       const advanced = await createProposal({
-        context: bobGroup.context,
+        context: engineContext(bobGroup),
         state,
         proposal: {
           proposalType: defaultProposalTypes.remove,
@@ -693,32 +721,34 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
   test('non-framing failures reuse a durable reservation across restart', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('unused-reservation')
     let current = bobGroup
-    let saved = encodeClientState(current.state)
+    let saved = encodeEngine(engineCheckpoint(current))
     for (let i = 0; i < defaultKeyRetentionConfig.maximumForwardRatchetSteps + 2; i++) {
-      const proposals = current.state.unappliedProposals
+      const proposals = engineState(current).unappliedProposals
       await current.reserveHandshakeGeneration((handle) => {
-        saved = encodeClientState(handle.state)
+        saved = encodeEngine(engineCheckpoint(handle))
       })
-      expect(current.state.unappliedProposals).toBe(proposals)
+      expect(engineState(current).unappliedProposals).toBe(proposals)
       expect(
-        current.state.secretTree.leafNodes[Number(current.state.privatePath.leafIndex) * 2]
-          ?.handshake.generation,
+        engineState(current).secretTree.leafNodes[Number(current.ownLeafIndex) * 2]?.handshake
+          .generation,
       ).toBe(1)
-      const state = decodeClientState(saved)
-      if (state == null) throw new Error('missing saved state')
-      current = await restoreGroup({
-        state,
+      const checkpoint = decodeEngine(saved)
+      if (checkpoint == null) throw new Error('missing saved state')
+      current = await restoreFromState({
+        ...checkpoint,
         credential: bobGroup.credential,
         ledgerEntries: bobGroup.ledgerTokens,
       })
     }
-    const built = await createCommit({ context: current.context, state: current.state })
+    const built = await createCommit({
+      context: engineContext(current),
+      state: engineState(current),
+    })
     const frame = encode(mlsMessageEncoder, built.commit)
     expect(await framedGeneration(aliceGroup, frame)).toBe(1)
     const archived = built.newState.historicalReceiverData.get(current.epoch)
     expect(
-      archived?.secretTree.leafNodes[Number(current.state.privatePath.leafIndex) * 2]?.handshake
-        .generation,
+      archived?.secretTree.leafNodes[Number(current.ownLeafIndex) * 2]?.handshake.generation,
     ).toBe(2)
     await aliceGroup.processMessage({ message: frame })
   })
@@ -730,39 +760,45 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
     let accepted: GroupHandle | undefined
     for (let i = 1; i <= limit; i++) {
       await bobGroup.reserveHandshakeGeneration(async () => {})
-      const built = await createCommit({ context: bobGroup.context, state: bobGroup.state })
+      const built = await createCommit({
+        context: engineContext(bobGroup),
+        state: engineState(bobGroup),
+      })
       last = encode(mlsMessageEncoder, built.commit)
       accepted = await deriveGroup(bobGroup, built.newState)
       expect(await framedGeneration(aliceGroup, last)).toBe(i)
       await bobGroup.consumeHandshakeReservation(async () => {})
     }
-    const before = encodeClientState(bobGroup.state)
+    const before = encodeEngine(engineCheckpoint(bobGroup))
     await expect(bobGroup.reserveHandshakeGeneration(async () => {})).rejects.toThrow(
       HandshakeWindowError,
     )
-    expect(encodeClientState(bobGroup.state)).toEqual(before)
+    expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(before)
     if (last == null) throw new Error('missing last frame')
     await aliceGroup.processMessage({ message: last })
     expect(aliceGroup.epoch).toBe(bobGroup.epoch + 1n)
     if (accepted == null) throw new Error('missing accepted state')
     await accepted.reserveHandshakeGeneration(async () => {})
-    const next = await createCommit({ context: accepted.context, state: accepted.state })
+    const next = await createCommit({
+      context: engineContext(accepted),
+      state: engineState(accepted),
+    })
     expect(await framedGeneration(aliceGroup, encode(mlsMessageEncoder, next.commit))).toBe(1)
   })
 
   test('failed reservation persistence wipes fresh consumed secrets without wiping the prior tree', async () => {
     const { bobGroup } = await twoMemberGroup('reservation-wipe')
     const counting = faultyProvider()
-    const state = decodeClientState(encodeClientState(bobGroup.state))
-    if (state == null) throw new Error('missing state')
-    const current = await restoreGroup({
-      state,
+    const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(bobGroup)))
+    if (checkpoint == null) throw new Error('missing state')
+    const current = await restoreFromState({
+      ...checkpoint,
       credential: bobGroup.credential,
       ledgerEntries: bobGroup.ledgerTokens,
       options: { cryptoProvider: counting.provider },
     })
     counting.control.failAt = Number.MAX_SAFE_INTEGER
-    const held = new Set(Object.values(current.state.secretTree.intermediateNodes))
+    const held = new Set(Object.values(engineState(current).secretTree.intermediateNodes))
     await expect(
       current.reserveHandshakeGeneration(async () => {
         throw new Error('disk failed')
@@ -778,25 +814,25 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
 
   test('a failed persist leaves source state and secrets intact and can retry', async () => {
     const { bobGroup } = await twoMemberGroup('reserve-handshake-failure')
-    const before = encodeClientState(bobGroup.state)
+    const before = encodeEngine(engineCheckpoint(bobGroup))
     await expect(
       bobGroup.reserveHandshakeGeneration(async () => {
         throw new Error('disk failed')
       }),
     ).rejects.toThrow('disk failed')
-    expect(encodeClientState(bobGroup.state)).toEqual(before)
+    expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(before)
     await bobGroup.reserveHandshakeGeneration(async () => {})
     const firstSecret =
-      bobGroup.state.secretTree.leafNodes[Number(bobGroup.state.privatePath.leafIndex) * 2]
-        ?.handshake.secret
+      engineState(bobGroup).secretTree.leafNodes[Number(bobGroup.ownLeafIndex) * 2]?.handshake
+        .secret
     await bobGroup.consumeHandshakeReservation(async () => {})
-    const after = encodeClientState(bobGroup.state)
+    const after = encodeEngine(engineCheckpoint(bobGroup))
     await expect(
       bobGroup.reserveHandshakeGeneration(async () => {
         throw new Error('disk failed')
       }),
     ).rejects.toThrow('disk failed')
-    expect(encodeClientState(bobGroup.state)).toEqual(after)
+    expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(after)
     expect(firstSecret?.some((byte) => byte !== 0)).toBe(true)
     await bobGroup.reserveHandshakeGeneration(async () => {})
     expect(firstSecret?.every((byte) => byte === 0)).toBe(true)
@@ -805,9 +841,9 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
   test('preserves pending proposals rather than imposing the application send gate', async () => {
     const { bobGroup } = await twoMemberGroup('reserve-with-proposals')
     await proposeSelfRemoval(bobGroup)
-    const proposals = bobGroup.state.unappliedProposals
+    const proposals = engineState(bobGroup).unappliedProposals
     await bobGroup.reserveHandshakeGeneration(async () => {})
-    expect(bobGroup.state.unappliedProposals).toBe(proposals)
+    expect(engineState(bobGroup).unappliedProposals).toBe(proposals)
     expect(Object.keys(proposals)).not.toHaveLength(0)
   })
 })

@@ -8,6 +8,7 @@ import {
 } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
+import type { GroupHandle } from '../src/group.js'
 import {
   CommitRejectedError,
   commitInvite,
@@ -18,6 +19,7 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 
 /**
  * Alice (admin) plus bob (member), sharing a ledger-entry resolver. The same shape
@@ -80,13 +82,10 @@ async function twoMemberGroup(
  * A raw Add commit, built past `commitInvite`'s admin guard — it stands in for a client that
  * skipped that guard, so the RECEIVING side has to reject it on its own.
  */
-async function addCommitBytes(
-  group: { context: unknown; state: unknown },
-  keyPackage: unknown,
-): Promise<Uint8Array> {
+async function addCommitBytes(group: GroupHandle, keyPackage: unknown): Promise<Uint8Array> {
   const result = await createCommit({
-    context: group.context as Parameters<typeof createCommit>[0]['context'],
-    state: group.state as Parameters<typeof createCommit>[0]['state'],
+    context: engineContext(group) as Parameters<typeof createCommit>[0]['context'],
+    state: engineState(group) as Parameters<typeof createCommit>[0]['state'],
     extraProposals: [
       {
         proposalType: defaultProposalTypes.add,

@@ -22,6 +22,7 @@ import { verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { DEVICE_ENTRY_TYPE, type DeviceValue } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
+import { engineState } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -245,7 +246,7 @@ describe('revocation cascade', () => {
     const child = setup.childHandle
     if (child == null) throw new Error('Missing child handle')
     await child.processMessage({ message: built.result.commitMessage })
-    expect(child.state.groupActiveState.kind).toBe('active')
+    expect(engineState(child).groupActiveState.kind).toBe('active')
     expect(child.epoch).toBe(built.result.newGroup.epoch)
     expect(child.registry.devices.get(setup.issuer.id)?.status).toBe('revoked')
     expect(child.findMemberLeafIndex(setup.issuer.id)).toBeUndefined()
@@ -261,7 +262,7 @@ describe('revocation cascade', () => {
     expect(joined.group.findMemberLeafIndex(setup.child.id)).toBeDefined()
     expect(joined.group.registry.devices.get(setup.issuer.id)?.status).toBe('revoked')
     const childLeaf = leafAt(
-      joined.group.state.ratchetTree,
+      engineState(joined.group).ratchetTree,
       joined.group.findMemberLeafIndex(setup.child.id) ?? -1,
     )
     if (childLeaf == null || !('identity' in childLeaf.credential))

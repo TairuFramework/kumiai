@@ -7,7 +7,7 @@ import { encode, mlsMessageEncoder } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
 import { commitInvite, commitLedgerEntries, createInvite } from '../src/group-commit.js'
-import { createGroup, restoreGroup } from '../src/group-create.js'
+import { createGroup } from '../src/group-create.js'
 import { createKeyPackageBundle } from '../src/group-credential.js'
 import { CommitRejectedError, deriveGroup } from '../src/group-handle.js'
 import { renewLeaf, revokeWithProof } from '../src/group-lifecycle.js'
@@ -16,6 +16,7 @@ import { processWelcome } from '../src/group-welcome.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import { MissingLedgerEntriesError } from '../src/policy.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { engineState, restoreFromState } from './fixtures/engine.js'
 import {
   agent,
   belowGateWelcome,
@@ -79,8 +80,8 @@ test('cold survivor proof verification preserves the per-call yield policy and b
     const survivorGrant = await grant(survivor)
     const results = []
     for (const policy of [{ yield: false }, {}, { yield: true }]) {
-      const group = await restoreGroup({
-        state: structuredClone(joined.author.state),
+      const group = await restoreFromState({
+        state: structuredClone(engineState(joined.author)),
         credential: joined.author.credential,
         ledgerEntries: joined.author.ledgerTokens,
         options: { crypto: { ...nobleCrypto } },
@@ -164,8 +165,8 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     ])
     schedules()
     timers.mockClear()
-    const restored = await restoreGroup({
-      state: structuredClone(f.newGroup.state),
+    const restored = await restoreFromState({
+      state: structuredClone(engineState(f.newGroup)),
       credential: f.newGroup.credential,
       ledgerEntries: f.newGroup.ledgerTokens,
       ...policy,
@@ -177,8 +178,8 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
 
   test(`${name}: bootstrap retains authenticated head checks`, async () => {
     const f = await fixture()
-    const restored = await restoreGroup({
-      state: structuredClone(f.newGroup.state),
+    const restored = await restoreFromState({
+      state: structuredClone(engineState(f.newGroup)),
       credential: f.newGroup.credential,
     })
     timers.mockClear()
@@ -195,7 +196,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     const receive = f.receiver.clone({ resolveLedgerEntries: async () => [f.token] })
     timers.mockClear()
     expect(await receive.processMessage({ message: f.commitMessage, ...policy })).toBeNull()
-    expect(receive.state.groupContext).toEqual(f.newGroup.state.groupContext)
+    expect(engineState(receive).groupContext).toEqual(engineState(f.newGroup).groupContext)
     expect(receive.roster).toEqual(f.newGroup.roster)
     expect(receive.ledgerTokens).toEqual(f.newGroup.ledgerTokens)
     schedules()
@@ -203,7 +204,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       const rejected = f.receiver.clone({
         resolveLedgerEntries: async () => (missing ? ['invalid'] : [f.token]),
       })
-      const before = structuredClone(rejected.state)
+      const before = structuredClone(engineState(rejected))
       timers.mockClear()
       await expect(
         rejected.processMessage({
@@ -212,7 +213,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
           ...policy,
         }),
       ).rejects.toBeInstanceOf(missing ? MissingLedgerEntriesError : CommitRejectedError)
-      expect(rejected.state).toEqual(before)
+      expect(engineState(rejected)).toEqual(before)
       expect(rejected.ledgerTokens).toEqual(f.receiver.ledgerTokens)
       schedules()
     }
@@ -248,7 +249,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     timers.mockClear()
     const removed = await removeMember({
       group: f.source.clone(),
-      leafIndex: f.receiver.state.privatePath.leafIndex,
+      leafIndex: f.receiver.ownLeafIndex,
       ledgerEntries: [demotion],
       ...policy,
     })
@@ -300,8 +301,8 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     expect(token).toBeTypeOf('string')
     expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
     timers.mockClear()
-    const restored = await restoreGroup({
-      state: structuredClone(group.state),
+    const restored = await restoreFromState({
+      state: structuredClone(engineState(group)),
       credential: group.credential,
       ledgerEntries: group.ledgerTokens,
       options: { crypto: { ...nobleCrypto } },
@@ -352,8 +353,8 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       group: await deriveGroup(group, added.result.newState),
       tokens: [token],
     })
-    const receiver = await restoreGroup({
-      state: structuredClone(joined.group.state),
+    const receiver = await restoreFromState({
+      state: structuredClone(engineState(joined.group)),
       credential: joined.credential,
       ledgerEntries: joined.group.ledgerTokens,
       options: { crypto: { ...nobleCrypto }, resolveLedgerEntries: async () => [token] },
@@ -365,8 +366,8 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     })
     expect(receiver.ledgerTokens.at(-1)).toBe(token)
     expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
-    const bootstrap = await restoreGroup({
-      state: structuredClone(joined.group.state),
+    const bootstrap = await restoreFromState({
+      state: structuredClone(engineState(joined.group)),
       credential: joined.credential,
       options: { crypto: { ...nobleCrypto } },
     })
@@ -379,8 +380,8 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       identity: recipient,
       binding: recipientBinding,
     })
-    const inspect = await restoreGroup({
-      state: structuredClone(joined.group.state),
+    const inspect = await restoreFromState({
+      state: structuredClone(engineState(joined.group)),
       credential: joined.credential,
       ledgerEntries: joined.group.ledgerTokens,
       options: { crypto: { ...nobleCrypto } },

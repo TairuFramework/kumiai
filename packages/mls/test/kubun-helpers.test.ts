@@ -2,7 +2,7 @@ import type { Credential, GenerationSecret, SecretTree } from 'ts-mls'
 import { defaultCredentialTypes } from 'ts-mls'
 import { expect, test } from 'vitest'
 
-import { didFromCredential, mergeReceiveSecretTree } from '../src/index.js'
+import { didFromCredential } from '../src/index.js'
 
 test('didFromCredentialReadsBasicCredential', () => {
   const credential: Credential = {
@@ -104,3 +104,5 @@ test('mergeReceiveSecretTreeKeepsUnexpandedSiblingBranches', () => {
   expect(merged.intermediateNodes).toEqual({ 2: new Uint8Array([2]), 5: new Uint8Array([5]) })
   expect(merged.leafNodes[0]).toEqual(source.leafNodes[0])
 })
+
+import { mergeReceiveSecretTree } from '../src/secret-tree.js'

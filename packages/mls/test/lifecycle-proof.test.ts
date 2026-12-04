@@ -24,7 +24,6 @@ import * as controllerLogModule from '../src/controller-log.js'
 import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
 import { foldEnvelope } from '../src/envelope-fold.js'
 import { LeafBindingError, RevokeProofError } from '../src/errors.js'
-import { restoreGroup } from '../src/group-create.js'
 import { makeMLSCredential } from '../src/group-credential.js'
 import { deriveGroup } from '../src/group-handle.js'
 import type { VerifiedLedgerEntry } from '../src/ledger.js'
@@ -41,6 +40,7 @@ import {
   snapshotForChain,
 } from './fixtures/controller-chain.js'
 import { buildEpoch, saturatedLog } from './fixtures/controller-epoch.js'
+import { engineState, restoreFromState } from './fixtures/engine.js'
 import {
   addMember,
   agent,
@@ -481,12 +481,12 @@ describe('recorded log replay', () => {
           await members.joined.processMessage({ message: live.message })
           expect(members.joined.registry).toEqual(live.group.registry)
         } else if (path === 'derivation') {
-          expect((await deriveGroup(live.group, live.group.state)).registry).toEqual(
+          expect((await deriveGroup(live.group, engineState(live.group))).registry).toEqual(
             live.group.registry,
           )
         } else if (path === 'restore') {
-          const restored = await restoreGroup({
-            state: live.group.state,
+          const restored = await restoreFromState({
+            state: engineState(live.group),
             credential: live.group.credential,
             ledgerEntries: live.group.ledgerTokens,
           })
@@ -616,7 +616,7 @@ describe('live effect derivation', () => {
     expect(effects.genFloor).toBe(1)
     const token = await signLedgerEntry({ identity, entry: verified.entry })
     // Replay intentionally uses a later tree; acceptance used the pre-commit tree above.
-    const replay = await deriveGroup(group, group.state)
+    const replay = await deriveGroup(group, engineState(group))
     await replay.applyLedgerEntries([token])
     expect(replay.registry.controllers.get(controllerID)).toMatchObject({
       recordedLog: { chain: [inception, reset], events: [] },
@@ -644,8 +644,8 @@ describe('live effect derivation', () => {
         }),
       ),
     ).rejects.toMatchObject({ reason: 'generation-floor' })
-    const restored = await restoreGroup({
-      state: replay.state,
+    const restored = await restoreFromState({
+      state: engineState(replay),
       credential: replay.credential,
       ledgerEntries: replay.ledgerTokens,
     })
@@ -698,7 +698,7 @@ describe('proof boundary cases', () => {
     expect(group.registry).toEqual(registry)
     expect(group.roster).toEqual(roster)
     await expect(group.applyLedgerEntries([])).resolves.toEqual([])
-    expect((await deriveGroup(group, group.state)).registry).toEqual(registry)
+    expect((await deriveGroup(group, engineState(group))).registry).toEqual(registry)
     const honest = await enact(group, [clock])
     expect(honest.group.registry.controllers.get(controllerID)?.timeFloor).toBe(100)
   })
@@ -914,7 +914,7 @@ describe('proof boundary cases', () => {
         revoked: effects.revoked,
       }).entry,
     })
-    const replay = await deriveGroup(withChild.group, withChild.group.state)
+    const replay = await deriveGroup(withChild.group, engineState(withChild.group))
     await replay.applyLedgerEntries([token])
     expect(revocationOf({ group: replay, did: child.id })).toEqual({
       controller: controllerID,
@@ -947,15 +947,17 @@ describe('proof boundary cases', () => {
       entry: proofEntry(identity.id, controllerID, { op: 'clock', time }).entry,
     })
     const live = await enact(resetGroup.group, [clock])
-    const restored = await restoreGroup({
-      state: live.group.state,
+    const restored = await restoreFromState({
+      state: engineState(live.group),
       credential: live.group.credential,
       ledgerEntries: live.group.ledgerTokens,
     })
     const newcomer = agent(81)
     const welcome = await addMember(live.group, newcomer, await bindingFor(newcomer, prefix))
     expect(restored.registry).toEqual(live.group.registry)
-    expect((await deriveGroup(live.group, live.group.state)).registry).toEqual(live.group.registry)
+    expect((await deriveGroup(live.group, engineState(live.group))).registry).toEqual(
+      live.group.registry,
+    )
     expect(welcome.joined.registry).toEqual(live.group.registry)
     expect(welcome.joined.registry.controllers.get(controllerID)).toMatchObject({
       genFloor: 1,
@@ -1491,7 +1493,7 @@ test('a denial after reset gives its current-generation cascade the denial refer
     removeLeafIndices: [1, 2],
   })
   const token = await signLedgerEntry({ identity, entry: entry.entry })
-  const replay = await deriveGroup(added.group, added.group.state)
+  const replay = await deriveGroup(added.group, engineState(added.group))
   await replay.applyLedgerEntries([token])
   expect(replay.registry.devices.get(child.id)?.proofRef).toEqual({ chainIndex: 2 })
   const revocation = revocationOf({ group: replay, did: child.id })

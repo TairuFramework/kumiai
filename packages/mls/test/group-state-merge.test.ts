@@ -1,7 +1,6 @@
 import { randomIdentity } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
-import { type ClientState, encodeClientState } from '../src/codec.js'
 import { ownHandshakeGeneration } from '../src/engine/reservation.js'
 import {
   commitInvite,
@@ -12,13 +11,20 @@ import {
   processWelcome,
 } from '../src/group.js'
 import {
-  deserializeGroupState,
   mergeReceiveState,
+  restoreGroupState,
   type SerializedGroupState,
   serializeGroupState,
 } from '../src/group-state.js'
 import { GroupStateMismatchError, type GroupStateMismatchField } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import {
+  decodeEngine,
+  encodeEngine,
+  engineCheckpoint,
+  engineState,
+  type TestCheckpoint,
+} from './fixtures/engine.js'
 
 async function twoMemberGroup(groupID: string) {
   const alice = randomIdentity()
@@ -71,10 +77,14 @@ async function reserved(groupID: string) {
   return group
 }
 
-function validCheckpoint(serialized: SerializedGroupState, change: (state: ClientState) => void) {
-  const { state } = deserializeGroupState(serialized)
-  change(state)
-  return { ...serialized, mlsState: encodeClientState(state) }
+function validCheckpoint(
+  serialized: SerializedGroupState,
+  change: (checkpoint: TestCheckpoint) => void,
+) {
+  const checkpoint = decodeEngine(serialized.mlsState)
+  if (checkpoint == null) throw new Error('Could not decode checkpoint')
+  change(checkpoint)
+  return { ...serialized, mlsState: encodeEngine(checkpoint) }
 }
 
 function expectMismatch(
@@ -121,8 +131,12 @@ test('a consumption that failed to persist stays consumed after merge', async ()
     }),
   ).rejects.toBe(failure)
   const volatile = serializeGroupState(alice).mlsState
-  const merged = deserializeGroupState(mergeReceiveState(durable, volatile)).state
-  expect(merged.handshakeReservation).toEqual({ epoch: alice.epoch, generation: 1, consumed: true })
+  const merged = await restoreGroupState({ serialized: mergeReceiveState(durable, volatile) })
+  expect(engineCheckpoint(merged).reservation).toEqual({
+    epoch: alice.epoch,
+    generation: 1,
+    consumed: true,
+  })
 })
 
 test('consumed on the durable side wins over an unconsumed volatile copy', async () => {
@@ -133,7 +147,8 @@ test('consumed on the durable side wins over an unconsumed volatile copy', async
     durable = serializeGroupState(handle)
   })
   expect(
-    deserializeGroupState(mergeReceiveState(durable, volatile)).state.handshakeReservation,
+    engineCheckpoint(await restoreGroupState({ serialized: mergeReceiveState(durable, volatile) }))
+      .reservation,
   ).toEqual({ epoch: alice.epoch, generation: 1, consumed: true })
 })
 
@@ -143,8 +158,11 @@ test('a higher fresh reservation replaces a lower consumed one', async () => {
   const durable = serializeGroupState(alice)
   await alice.reserveHandshakeGeneration(() => {})
   expect(
-    deserializeGroupState(mergeReceiveState(durable, serializeGroupState(alice).mlsState)).state
-      .handshakeReservation,
+    engineCheckpoint(
+      await restoreGroupState({
+        serialized: mergeReceiveState(durable, serializeGroupState(alice).mlsState),
+      }),
+    ).reservation,
   ).toEqual({ epoch: alice.epoch, generation: 2, consumed: false })
 })
 
@@ -155,7 +173,8 @@ test('a higher reservation on the durable side replaces a lower volatile one', a
   await alice.reserveHandshakeGeneration(() => {})
   const durable = serializeGroupState(alice)
   expect(
-    deserializeGroupState(mergeReceiveState(durable, volatile)).state.handshakeReservation,
+    engineCheckpoint(await restoreGroupState({ serialized: mergeReceiveState(durable, volatile) }))
+      .reservation,
   ).toEqual({ epoch: alice.epoch, generation: 2, consumed: false })
 })
 
@@ -164,27 +183,30 @@ test('a reservation behind the merged handshake ratchet is dropped', async () =>
   const durable = serializeGroupState(alice)
   await alice.consumeHandshakeReservation(() => {})
   await alice.reserveHandshakeGeneration(() => {})
-  const volatile = validCheckpoint(serializeGroupState(alice), (state) => {
-    delete state.handshakeReservation
+  const volatile = validCheckpoint(serializeGroupState(alice), (checkpoint) => {
+    checkpoint.reservation = null
   })
-  const merged = deserializeGroupState(mergeReceiveState(durable, volatile.mlsState)).state
-  expect(merged.handshakeReservation).toBeUndefined()
-  expect(ownHandshakeGeneration(merged)).toBe(2)
+  const merged = await restoreGroupState({
+    serialized: mergeReceiveState(durable, volatile.mlsState),
+  })
+  expect(engineCheckpoint(merged).reservation).toBeNull()
+  expect(ownHandshakeGeneration(engineState(merged))).toBe(2)
 })
 
 test('a reservation on one side only is kept', async () => {
   const alice = await reserved('merge-one-side')
   const withReservation = serializeGroupState(alice)
-  const without = validCheckpoint(withReservation, (state) => {
-    delete state.handshakeReservation
+  const without = validCheckpoint(withReservation, (checkpoint) => {
+    checkpoint.reservation = null
   })
   for (const [durable, volatile] of [
     [withReservation, without],
     [without, withReservation],
   ] as const) {
     expect(
-      deserializeGroupState(mergeReceiveState(durable, volatile.mlsState)).state
-        .handshakeReservation,
+      engineCheckpoint(
+        await restoreGroupState({ serialized: mergeReceiveState(durable, volatile.mlsState) }),
+      ).reservation,
     ).toEqual({ epoch: alice.epoch, generation: 1, consumed: false })
   }
 })
@@ -194,19 +216,21 @@ test('a reservation from another epoch is dropped', async () => {
   expect(aliceGroup.epoch).toBeGreaterThanOrEqual(1n)
   await aliceGroup.reserveHandshakeGeneration(() => {})
   const base = serializeGroupState(aliceGroup)
-  const durable = validCheckpoint(base, (state) => {
-    delete state.handshakeReservation
+  const durable = validCheckpoint(base, (checkpoint) => {
+    checkpoint.reservation = null
   })
-  const volatile = validCheckpoint(base, (state) => {
-    state.handshakeReservation = {
-      epoch: state.groupContext.epoch - 1n,
+  const volatile = validCheckpoint(base, (checkpoint) => {
+    checkpoint.reservation = {
+      epoch: checkpoint.state.groupContext.epoch - 1n,
       generation: 1,
       consumed: false,
     }
   })
   expect(
-    deserializeGroupState(mergeReceiveState(durable, volatile.mlsState)).state.handshakeReservation,
-  ).toBeUndefined()
+    engineCheckpoint(
+      await restoreGroupState({ serialized: mergeReceiveState(durable, volatile.mlsState) }),
+    ).reservation,
+  ).toBeNull()
 })
 
 test('a stale-epoch reservation on the durable side is dropped', async () => {
@@ -214,19 +238,21 @@ test('a stale-epoch reservation on the durable side is dropped', async () => {
   expect(aliceGroup.epoch).toBeGreaterThanOrEqual(1n)
   await aliceGroup.reserveHandshakeGeneration(() => {})
   const base = serializeGroupState(aliceGroup)
-  const volatile = validCheckpoint(base, (state) => {
-    delete state.handshakeReservation
+  const volatile = validCheckpoint(base, (checkpoint) => {
+    checkpoint.reservation = null
   })
-  const durable = validCheckpoint(base, (state) => {
-    state.handshakeReservation = {
-      epoch: state.groupContext.epoch - 1n,
+  const durable = validCheckpoint(base, (checkpoint) => {
+    checkpoint.reservation = {
+      epoch: checkpoint.state.groupContext.epoch - 1n,
       generation: 1,
       consumed: false,
     }
   })
   expect(
-    deserializeGroupState(mergeReceiveState(durable, volatile.mlsState)).state.handshakeReservation,
-  ).toBeUndefined()
+    engineCheckpoint(
+      await restoreGroupState({ serialized: mergeReceiveState(durable, volatile.mlsState) }),
+    ).reservation,
+  ).toBeNull()
 })
 
 test('a reservation ahead of its own ratchet is refused', async () => {
@@ -266,8 +292,8 @@ test('forked states of the same epoch are refused', async () => {
   const left = await inviteAnother(alice.clone(), identity)
   const right = await inviteAnother(alice.clone(), identity)
   expect(left.newGroup.epoch).toBe(right.newGroup.epoch)
-  expect(left.newGroup.state.groupContext.treeHash).not.toEqual(
-    right.newGroup.state.groupContext.treeHash,
+  expect(engineState(left.newGroup).groupContext.treeHash).not.toEqual(
+    engineState(right.newGroup).groupContext.treeHash,
   )
   expectMismatch(
     serializeGroupState(left.newGroup),

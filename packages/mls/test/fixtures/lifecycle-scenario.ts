@@ -1,10 +1,11 @@
 import type { ControllerLog } from '@kokuin/controller'
 import { normalizeDID, type OwnIdentity } from '@kokuin/token'
 
-import { GroupHandle } from '../../src/group-handle.js'
+import type { GroupHandle } from '../../src/group-handle.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../../src/ledger.js'
 import { DEVICE_ENTRY_TYPE, type DeviceRegistry } from '../../src/registry.js'
 import { createClientPolicyContext } from './client-policy.js'
+import { constructFromEngine, engineContext, engineState } from './engine.js'
 
 export function registryScenario({
   registry,
@@ -53,10 +54,10 @@ export async function groupAtFloor({
   })
   const verified = await verifyLedgerEntry({ token })
   if (verified == null) throw new Error('Invalid clock entry')
-  const clientConfig = group.context.clientConfig
+  const clientConfig = engineContext(group).clientConfig
   if (clientConfig == null) throw new Error('Missing client config')
-  return GroupHandle.create({
-    state: structuredClone(group.state),
+  return constructFromEngine({
+    state: structuredClone(engineState(group)),
     credential: structuredClone(group.credential),
     context: await createClientPolicyContext({
       options: { crypto: group.crypto },

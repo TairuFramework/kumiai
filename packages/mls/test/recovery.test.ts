@@ -24,6 +24,7 @@ import {
   sealGroupInfo,
 } from '../src/recovery.js'
 import type { Invite } from '../src/types.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -230,7 +231,7 @@ describe('sealed GroupInfo recovery', () => {
         group: carolGroup,
         sealed,
         requestID: 'req-1',
-        ephemeralPrivateKey: ownLeafPrivateKey(carolGroup.state),
+        ephemeralPrivateKey: ownLeafPrivateKey(engineState(carolGroup)),
       }),
     ).rejects.toThrow(SealedGroupInfoError)
 
@@ -240,7 +241,7 @@ describe('sealed GroupInfo recovery', () => {
         group: aliceGroup,
         sealed,
         requestID: 'req-1',
-        ephemeralPrivateKey: ownLeafPrivateKey(aliceGroup.state),
+        ephemeralPrivateKey: ownLeafPrivateKey(engineState(aliceGroup)),
       }),
     ).rejects.toThrow(SealedGroupInfoError)
 
@@ -251,7 +252,7 @@ describe('sealed GroupInfo recovery', () => {
         group: bobGroup,
         sealed,
         requestID: 'req-1',
-        ephemeralPrivateKey: ownLeafPrivateKey(bobGroup.state),
+        ephemeralPrivateKey: ownLeafPrivateKey(engineState(bobGroup)),
       }),
     ).rejects.toThrow(SealedGroupInfoError)
 
@@ -260,7 +261,7 @@ describe('sealed GroupInfo recovery', () => {
     // request rides the wire in the clear, so the group id, the requester's DID and
     // the request id are all known to it, and it rebuilds the exact AAD and info the
     // responder used. Only the ephemeral private key is missing, and that is enough.
-    const { hpke } = aliceGroup.context.cipherSuite
+    const { hpke } = engineContext(aliceGroup).cipherSuite
     const info = new TextEncoder().encode('kumiai/mls/recovery/v1')
     const aad = recoveryAAD(bobGroup.groupID, bob.id, 'req-1')
     const enc = sealed.slice(1, 33)
@@ -486,7 +487,7 @@ describe('sealed GroupInfo recovery', () => {
     // a member's genuine request for the attacker's own, so the reply would be sealed
     // to a key the attacker holds. The recipient key comes from inside the signed
     // payload, so this is a forgery, not a substitution.
-    const { hpke } = aliceGroup.context.cipherSuite
+    const { hpke } = engineContext(aliceGroup).cipherSuite
     const attackerKeyPair = await hpke.generateKeyPair()
     const attackerKey = await hpke.exportPublicKey(attackerKeyPair.publicKey)
     const substituted = tamperPayload(request, (payload) => {
@@ -620,9 +621,11 @@ describe('sealed GroupInfo recovery', () => {
     // she holds: her own commit rotated it, and the new private key died with the
     // handle she never adopted. A reply sealed to her leaf would be unopenable —
     // this is the peer leaf-sealing strands.
-    const staleLeafPrivateKey = ownLeafPrivateKey(aliceGroup.state)
-    const treeLeafPublicKey = leafPublicKey(bobGroup.state, aliceLeaf as number)
-    expect(treeLeafPublicKey).not.toEqual(leafPublicKey(aliceGroup.state, aliceLeaf as number))
+    const staleLeafPrivateKey = ownLeafPrivateKey(engineState(aliceGroup))
+    const treeLeafPublicKey = leafPublicKey(engineState(bobGroup), aliceLeaf as number)
+    expect(treeLeafPublicKey).not.toEqual(
+      leafPublicKey(engineState(aliceGroup), aliceLeaf as number),
+    )
 
     // Recovery: she mints a fresh ephemeral keypair, signs the request with the DID
     // identity key her crash did not touch, and Bob seals to that key.

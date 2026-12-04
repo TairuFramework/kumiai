@@ -24,7 +24,7 @@ import { asControllerLog, foldChain, foldControllerLog } from '../src/controller
 import { LeafBindingError } from '../src/errors.js'
 import { commitInvite, createInvite } from '../src/group-commit.js'
 import { createMlsContext, resolveMlsContext } from '../src/group-context.js'
-import { createGroup, restoreGroup } from '../src/group-create.js'
+import { createGroup } from '../src/group-create.js'
 import { createKeyPackageBundle, makeMLSCredential } from '../src/group-credential.js'
 import { publishControllerLog, revokeWithProof } from '../src/group-lifecycle.js'
 import { processWelcome } from '../src/group-welcome.js'
@@ -42,6 +42,7 @@ import { DEVICE_ENTRY_TYPE, registrySeed } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { rotateChain } from './fixtures/controller-chain.js'
+import { engineState, restoreFromState } from './fixtures/engine.js'
 import {
   agent,
   bindingFor,
@@ -185,8 +186,8 @@ describe('ledger entry verification', () => {
       })
       const token = await signLedgerEntry({ identity, entry: entry(group.groupID) })
       const { provider, state } = flakyProvider()
-      const restored = await restoreGroup({
-        state: structuredClone(group.state),
+      const restored = await restoreFromState({
+        state: structuredClone(engineState(group)),
         credential,
         options: { crypto: provider },
       })
@@ -211,8 +212,8 @@ describe('ledger entry verification', () => {
     expect(exported).toEqual([token])
 
     const restore = async (crypto?: CryptoProvider) =>
-      await restoreGroup({
-        state: structuredClone(group.state),
+      await restoreFromState({
+        state: structuredClone(engineState(group)),
         credential,
         options: { crypto },
       })

@@ -38,6 +38,7 @@ import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { revokeChain, rotateChain } from './fixtures/controller-chain.js'
 import { buildEpoch, saturatedLog, saturatedRegistry } from './fixtures/controller-epoch.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 import { agent, pipelineGroup, rawBundle } from './fixtures/lifecycle-pipeline.js'
 
@@ -816,7 +817,7 @@ test('a parent active at leaf issuance may start after its own issuance', async 
 test('standard group root grants ignore lifecycle floors in the default judging context', async () => {
   const f = await memberLeafFixture()
   const { group } = await pipelineGroup({ standard: true })
-  const held = group.state.ratchetTree[0]
+  const held = engineState(group).ratchetTree[0]
   if (held?.nodeType !== nodeTypes.leaf) throw new Error('Missing leaf')
   const projection = f.registry.controllers.get(f.did)
   if (projection == null) throw new Error('Missing projection')
@@ -952,11 +953,11 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
   async (mode) => {
     const f = await memberLeafFixture()
     const { group } = await pipelineGroup({ standard: true })
-    const holder = deviceDenyHolderFor(group.context)
+    const holder = deviceDenyHolderFor(engineContext(group))
     if (holder == null) throw new Error('Missing deny holder')
     holder.judging = () => ({ stage: 'full', mode })
     expect(
-      await acceptsCredential(group.context.authService, {
+      await acceptsCredential(engineContext(group).authService, {
         credential: f.credential,
         signaturePublicKey: f.f.device.publicKey,
       }),
@@ -1230,7 +1231,7 @@ test.each(['retain', 'rejudge'] as const)(
     const f = await membershipFixture()
     const { group } = await pipelineGroup({ standard: true })
     expect(group.anchor.controller).toBeUndefined()
-    const holder = deviceDenyHolderFor(group.context)
+    const holder = deviceDenyHolderFor(engineContext(group))
     if (holder?.judging == null) throw new Error('Missing judging context')
     const judging = { ...holder.judging(), mode }
     holder.judging = () => judging
@@ -1239,7 +1240,7 @@ test.each(['retain', 'rejudge'] as const)(
       verifyLeafCredential(credential, f.member.identity.publicKey, { judging: () => judging }),
     ).rejects.toMatchObject({ reason: 'controller-mismatch' })
     await expect(
-      acceptsCredential(group.context.authService, {
+      acceptsCredential(engineContext(group).authService, {
         credential,
         signaturePublicKey: f.member.identity.publicKey,
       }),

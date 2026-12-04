@@ -1,19 +1,26 @@
 import { randomIdentity } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
-import { decodeClientState, encodeClientState } from '../src/codec.js'
 import {
   commitInvite,
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  GroupHandle,
+  type GroupHandle,
   processWelcome,
-  restoreGroup,
 } from '../src/group.js'
 import { KUMIAI_KEY_RETENTION_CONFIG } from '../src/group-context.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import {
+  constructFromEngine,
+  decodeEngine,
+  encodeEngine,
+  engineCheckpoint,
+  engineContext,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 
 const utf8 = new TextEncoder()
 const text = new TextDecoder()
@@ -118,8 +125,10 @@ describe('out-of-order receive within an epoch', () => {
   test('the retention survives a persist and restore of the receiver', async () => {
     const { aliceGroup, bobGroup, resolveLedgerEntries } =
       await twoMemberGroup('out-of-order-restore')
-    const restored = await restoreGroup({
-      state: decodeClientState(encodeClientState(bobGroup.state)) as typeof bobGroup.state,
+    const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(bobGroup)))
+    if (checkpoint == null) throw new Error('Missing receiver checkpoint')
+    const restored = await restoreFromState({
+      ...checkpoint,
       credential: bobGroup.credential,
       ledgerEntries: bobGroup.ledgerTokens,
       options: { resolveLedgerEntries },
@@ -129,8 +138,10 @@ describe('out-of-order receive within an epoch', () => {
       message: await aliceGroup.encrypt({ plaintext: utf8.encode('newest') }),
     })
     // Persisted with the skipped keys, then restored again: they still open.
-    const again = await restoreGroup({
-      state: decodeClientState(encodeClientState(restored.state)) as typeof restored.state,
+    const saved = decodeEngine(encodeEngine(engineCheckpoint(restored)))
+    if (saved == null) throw new Error('Missing restored checkpoint')
+    const again = await restoreFromState({
+      ...saved,
       credential: restored.credential,
       ledgerEntries: restored.ledgerTokens,
       options: { resolveLedgerEntries },
@@ -150,14 +161,16 @@ describe('out-of-order receive within an epoch', () => {
 
   test('a handle built on a caller context without a client config gets the kumiai retention', async () => {
     const { bobGroup } = await twoMemberGroup('out-of-order-caller-context')
-    const { clientConfig: _omitted, ...context } = bobGroup.context
-    const handle = await GroupHandle.create({
-      state: bobGroup.state,
+    const { clientConfig: _omitted, ...context } = engineContext(bobGroup)
+    const handle = await constructFromEngine({
+      state: engineState(bobGroup),
       credential: bobGroup.credential,
       context,
       ledger: bobGroup.ledger,
     })
     // The same retention before and after a commit, which rebuilds the context.
-    expect(handle.context.clientConfig?.keyRetentionConfig).toEqual(KUMIAI_KEY_RETENTION_CONFIG)
+    expect(engineContext(handle).clientConfig?.keyRetentionConfig).toEqual(
+      KUMIAI_KEY_RETENTION_CONFIG,
+    )
   })
 })

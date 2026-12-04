@@ -19,6 +19,7 @@ import { deriveGroup } from '../src/group-handle.js'
 import { attestedTreeTime, isLapsed, leafAt, treeTime } from '../src/lifecycle.js'
 import { registryForLog } from '../src/registry.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { engineState } from './fixtures/engine.js'
 import { agent, pipelineGroup, rawBundle, timedBinding } from './fixtures/lifecycle-pipeline.js'
 
 afterEach(() => vi.restoreAllMocks())
@@ -68,10 +69,13 @@ test('single member of two with iat = lease - 60 does not lapse other leaves', a
   const f = await buildEpoch({ members: 2 })
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const { group } = await pipelineGroup({ controllerLog: f.log })
-  const own = leafAt(group.state.ratchetTree, 0)
+  const own = leafAt(engineState(group).ratchetTree, 0)
   if (own == null) throw new Error('Missing leaf')
   const high = await memberLeaf(f, 0, 940)
-  const candidate = await deriveGroup(group, { ...group.state, ratchetTree: tree(own, high) })
+  const candidate = await deriveGroup(group, {
+    ...engineState(group),
+    ratchetTree: tree(own, high),
+  })
   expect(await treeTime(candidate, f.did)).toBe(100)
   expect(await isLapsed(candidate, own)).toBe(false)
 })

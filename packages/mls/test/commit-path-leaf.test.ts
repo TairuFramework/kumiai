@@ -106,7 +106,7 @@ for (const direction of ['process', 'create'] as const) {
           enacted: [],
           requireAdmin: false,
         })
-        expect(committed.newState.groupContext.epoch).toBe(f.joined.state.groupContext.epoch + 1n)
+        expect(committed.newState.groupContext.epoch).toBe(f.joined.epoch + 1n)
         if (direction === 'process') {
           await revoked.newGroup.processMessage({
             message: encode(mlsMessageEncoder, committed.commit),

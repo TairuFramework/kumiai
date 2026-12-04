@@ -24,6 +24,7 @@ import {
   sealLedger,
 } from '../src/recovery.js'
 import type { Invite } from '../src/types.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 
 // ---------------------------------------------------------------------------
 // Fixtures — the same three-member group the GroupInfo rendezvous is tested on.
@@ -159,7 +160,7 @@ async function sealLedgerPlaintext(opts: {
   requestID: string
   plaintext: Uint8Array
 }): Promise<Uint8Array> {
-  const { hpke } = opts.group.context.cipherSuite
+  const { hpke } = engineContext(opts.group).cipherSuite
   const info = new TextEncoder().encode('kumiai/mls/recovery-ledger/v1')
   const aad = ledgerAAD(opts.group.groupID, opts.requesterDID, opts.requestID)
   const { ct, enc } = await hpke.seal(
@@ -202,7 +203,7 @@ describe('sealed ledger gather', () => {
         group: carolGroup,
         sealed,
         requestID: 'req-1',
-        ephemeralPrivateKey: ownLeafPrivateKey(carolGroup.state),
+        ephemeralPrivateKey: ownLeafPrivateKey(engineState(carolGroup)),
       }),
     ).rejects.toThrow(SealedLedgerError)
 
@@ -213,7 +214,7 @@ describe('sealed ledger gather', () => {
         group: aliceGroup,
         sealed,
         requestID: 'req-1',
-        ephemeralPrivateKey: ownLeafPrivateKey(aliceGroup.state),
+        ephemeralPrivateKey: ownLeafPrivateKey(engineState(aliceGroup)),
       }),
     ).rejects.toThrow(SealedLedgerError)
     await expect(
@@ -221,7 +222,7 @@ describe('sealed ledger gather', () => {
         group: bobGroup,
         sealed,
         requestID: 'req-1',
-        ephemeralPrivateKey: ownLeafPrivateKey(bobGroup.state),
+        ephemeralPrivateKey: ownLeafPrivateKey(engineState(bobGroup)),
       }),
     ).rejects.toMatchObject({ reason: 'not-for-me' })
   })
@@ -242,7 +243,7 @@ describe('sealed ledger gather', () => {
     // clear, so the group id, the requester's DID and the request id are all known to it, and
     // it rebuilds the exact AAD and info the responder used. Only the ephemeral private key is
     // missing, and that is enough.
-    const { hpke } = aliceGroup.context.cipherSuite
+    const { hpke } = engineContext(aliceGroup).cipherSuite
     const info = new TextEncoder().encode('kumiai/mls/recovery-ledger/v1')
     const aad = ledgerAAD(bobGroup.groupID, bob.id, 'req-1')
     const enc = sealed.slice(1, 33)
@@ -679,7 +680,7 @@ test('a lifecycle reply authenticates the complete ordered ledger', async () => 
     })
     expect(opened.ledger).toEqual(responder.ledgerTokens)
     expect(opened.signer).toBe(identity.id)
-    const { hpke } = group.context.cipherSuite
+    const { hpke } = engineContext(group).cipherSuite
     const aad = ledgerAAD(group.groupID, identity.id, 'authenticated-ledger')
     const domain = new TextEncoder().encode('kumiai/mls/recovery-ledger-aad/v1')
     const infoAAD = concatBytes([
@@ -741,7 +742,7 @@ test('a lifecycle reply with a valid ledger is refused when the attester did not
       openRecoveryGroupInfo({ group, sealed: honest, requestID, ephemeralPrivateKey }),
     ).resolves.toMatchObject({ signer: identity.id })
 
-    const { hpke } = group.context.cipherSuite
+    const { hpke } = engineContext(group).cipherSuite
     const utf8 = new TextEncoder()
     const aad = ledgerAAD(group.groupID, identity.id, requestID)
     const infoAAD = concatBytes([

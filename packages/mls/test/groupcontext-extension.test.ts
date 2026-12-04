@@ -21,6 +21,7 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 
 /**
  * An add commit names the invitee's role entry by content id, so a receiver needs
@@ -81,7 +82,7 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
       extensions: [anchorExtension(alice.id)],
     })
     // Creator can read its own anchor.
-    expect(readAnchor(aliceGroup.state.groupContext.extensions)).toBe(alice.id)
+    expect(readAnchor(engineState(aliceGroup).groupContext.extensions)).toBe(alice.id)
 
     // Invitee generates a KeyPackage advertising the anchor capability.
     const bobBundle = await createKeyPackageBundle({
@@ -113,7 +114,7 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
       keyPackageBundle: bobBundle,
     })
     // Joiner reads the same anchor after processWelcome.
-    expect(readAnchor(bobGroup.state.groupContext.extensions)).toBe(alice.id)
+    expect(readAnchor(engineState(bobGroup).groupContext.extensions)).toBe(alice.id)
   })
 
   test('group without custom extensions is unaffected', async () => {
@@ -206,8 +207,8 @@ describe('Gap 2 — commit policy hook', () => {
 
     // Alice commits a group_context_extensions change rewriting the anchor.
     const mutation = await createCommit({
-      context: aliceAfterBob.context,
-      state: aliceAfterBob.state,
+      context: engineContext(aliceAfterBob),
+      state: engineState(aliceAfterBob),
       extraProposals: [
         {
           proposalType: defaultProposalTypes.group_context_extensions,

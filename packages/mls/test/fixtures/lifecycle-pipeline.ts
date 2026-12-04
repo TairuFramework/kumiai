@@ -36,12 +36,13 @@ import { encodeControlEnvelope } from '../../src/envelope.js'
 import { resolveMlsContext } from '../../src/group-context.js'
 import { createGroup } from '../../src/group-create.js'
 import { defaultKeyPackageLifetime, makeMLSCredential } from '../../src/group-credential.js'
-import { deriveGroup, GroupHandle } from '../../src/group-handle.js'
+import { deriveGroup, type GroupHandle } from '../../src/group-handle.js'
 import { processWelcome } from '../../src/group-welcome.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../../src/head.js'
 import { ledgerEntryDigest } from '../../src/ledger.js'
 import { snapshotForChain } from './controller-chain.js'
 import { buildEpoch } from './controller-epoch.js'
+import { constructFromEngine, engineContext, engineState } from './engine.js'
 import { agent, controllerID, controllerSeed, inception } from './lifecycle-ledger.js'
 
 export { agent, controllerID, inception }
@@ -210,15 +211,13 @@ export async function rawBundle(
   identity: OwnIdentity,
   binding?: ControllerBinding,
 ) {
+  const own = engineState(group).ratchetTree[0]
   return generateKeyPackageWithKey({
     lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity, controller: binding }),
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
-    cipherSuite: group.context.cipherSuite,
-    capabilities:
-      group.state.ratchetTree[0]?.nodeType === nodeTypes.leaf
-        ? group.state.ratchetTree[0].leaf.capabilities
-        : undefined,
+    cipherSuite: engineContext(group).cipherSuite,
+    capabilities: own?.nodeType === nodeTypes.leaf ? own.leaf.capabilities : undefined,
   })
 }
 
@@ -233,7 +232,7 @@ export type RawCommitParams = {
 
 export async function rawCommit(params: RawCommitParams) {
   const { group, proposals = [], binding, tokens = [] } = params
-  const state = structuredClone(group.state)
+  const state = structuredClone(engineState(group))
   const extraProposals = [...proposals]
   if (binding != null) {
     const node =
@@ -258,7 +257,7 @@ export async function rawCommit(params: RawCommitParams) {
     extraProposals.push({
       proposalType: defaultProposalTypes.group_context_extensions,
       groupContextExtensions: {
-        extensions: group.state.groupContext.extensions.map((held) =>
+        extensions: engineState(group).groupContext.extensions.map((held) =>
           held.extensionType === extension.extensionType ? extension : held,
         ),
       },
@@ -267,7 +266,7 @@ export async function rawCommit(params: RawCommitParams) {
   }
   return createCommit({
     authenticatedData,
-    context: { ...group.context, authService: unsafeTestingAuthenticationService },
+    context: { ...engineContext(group), authService: unsafeTestingAuthenticationService },
     state,
     extraProposals,
     ratchetTreeExtension: true,
@@ -304,7 +303,7 @@ export async function lowLevelWelcome(
     keyPackage: added.bundle.publicPackage,
     privateKeys: added.bundle.privatePackage,
   })
-  const joined = await GroupHandle.create({
+  const joined = await constructFromEngine({
     state,
     context,
     credential: { id: identity.id, groupID: group.groupID },
@@ -333,7 +332,7 @@ export async function belowGateWelcome(
     keyPackage: added.bundle.publicPackage,
     privateKeys: added.bundle.privatePackage,
   })
-  const joined = await GroupHandle.create({
+  const joined = await constructFromEngine({
     state,
     context,
     credential: { id: identity.id, groupID: group.groupID },
@@ -364,7 +363,7 @@ export async function lowLevelExternal(params: LowLevelExternalParams) {
   const context = await resolveMlsContext()
   const bundle = await rawBundle(group, identity, binding)
   const groupInfo = await createGroupInfoWithExternalPubAndRatchetTree(
-    group.state,
+    engineState(group),
     [],
     context.cipherSuite,
   )
@@ -383,20 +382,20 @@ export async function rawUpdate(
   identity: OwnIdentity,
   binding?: ControllerBinding,
 ) {
-  const state = structuredClone(group.state)
+  const state = structuredClone(engineState(group))
   const node = state.ratchetTree[state.privatePath.leafIndex * 2]
   if (node?.nodeType !== nodeTypes.leaf) throw new Error('Missing own leaf')
   node.leaf.credential = makeMLSCredential({ identity, controller: binding })
   state.signaturePrivateKey = identity.privateKey
   node.leaf.signaturePublicKey = identity.publicKey
-  const result = await createUpdateProposal({ context: group.context, state })
+  const result = await createUpdateProposal({ context: engineContext(group), state })
   return encode(mlsMessageEncoder, result.message)
 }
 
 export async function rawApplication(group: GroupHandle) {
   const result = await createApplicationMessage({
-    context: group.context,
-    state: structuredClone(group.state),
+    context: engineContext(group),
+    state: structuredClone(engineState(group)),
     message: new TextEncoder().encode('delayed'),
   })
   return encode(mlsMessageEncoder, result.message)
@@ -443,8 +442,8 @@ export async function lowLevelApply(group: GroupHandle, message: Uint8Array) {
   )
     throw new Error('Invalid fixture message')
   const result = await processMessage({
-    context: group.context,
-    state: group.state,
+    context: engineContext(group),
+    state: engineState(group),
     message: decoded,
   })
   return deriveGroup(group, result.newState)

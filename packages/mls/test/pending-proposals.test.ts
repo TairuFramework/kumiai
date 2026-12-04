@@ -11,8 +11,9 @@ import {
 import { expect, expectTypeOf, test } from 'vitest'
 
 import { toPendingProposals } from '../src/engine/proposals.js'
-import { createGroup, createKeyPackageBundle, restoreGroup } from '../src/group.js'
+import { createGroup, createKeyPackageBundle } from '../src/group.js'
 import type { GroupExtension, PendingProposal, ProposalSender } from '../src/index.js'
+import { engineContext, engineState, restoreFromState } from './fixtures/engine.js'
 
 async function soloGroup(groupID: string) {
   const { group } = await createGroup({ now: Date.now, identity: randomIdentity(), groupID })
@@ -22,11 +23,11 @@ async function soloGroup(groupID: string) {
 async function withProposal(proposal: Proposal) {
   const group = await soloGroup('pending-proposals')
   const { newState } = await createProposal({
-    context: group.context,
-    state: group.state,
+    context: engineContext(group),
+    state: engineState(group),
     proposal,
   })
-  return restoreGroup({
+  return restoreFromState({
     state: newState,
     credential: group.credential,
     ledgerEntries: group.ledgerTokens,
@@ -128,7 +129,7 @@ test('extension data is a copy', async () => {
     proposalType: 7,
     groupContextExtensions: { extensions: [customExtension()] },
   })
-  const original = structuredClone(handle.state.unappliedProposals)
+  const original = structuredClone(engineState(handle).unappliedProposals)
   const pending = handle.pendingProposals()
   const first = pending[0]
   expect(first?.kind).toBe('groupContextExtensions')
@@ -140,7 +141,7 @@ test('extension data is a copy', async () => {
   first.extensions.push({ type: 1, data: new Uint8Array() })
   first.sender.kind = 'nonMember'
   pending.pop()
-  expect(handle.state.unappliedProposals).toEqual(original)
+  expect(engineState(handle).unappliedProposals).toEqual(original)
   expect(handle.pendingProposals()).toEqual([
     {
       kind: 'groupContextExtensions',

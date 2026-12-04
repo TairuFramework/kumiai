@@ -2,18 +2,24 @@ import { randomIdentity } from '@kokuin/token'
 import { nodeTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
-import { decodeClientState, encodeClientState } from '../src/codec.js'
 import {
   commitInvite,
   createGroup,
   createInvite,
   createKeyPackageBundle,
   processWelcome,
-  restoreGroup,
 } from '../src/group.js'
 import { deviceDenyHolderFor } from '../src/group-context.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import {
+  decodeEngine,
+  encodeEngine,
+  engineCheckpoint,
+  engineContext,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 
 const utf8 = new TextEncoder()
 
@@ -62,9 +68,9 @@ async function fixture(groupID: string) {
     aad: utf8.encode('app topic'),
   })
   const restore = async (encoded: Uint8Array) => {
-    const state = decodeClientState(encoded)
-    if (state == null) throw new Error('failed to decode stored state')
-    return restoreGroup({ state, credential: receiver.credential })
+    const checkpoint = decodeEngine(encoded)
+    if (checkpoint == null) throw new Error('failed to decode stored state')
+    return restoreFromState({ ...checkpoint, credential: receiver.credential })
   }
   return { alice, receiver, sealed, restore }
 }
@@ -91,13 +97,13 @@ describe('GroupHandle.decryptStaged', () => {
   })
   test('persists an openable post-state before adopting it, without replacing the deny provider', async () => {
     const { alice, receiver, sealed, restore } = await fixture('staged-success')
-    const before = encodeClientState(receiver.state)
-    const holder = deviceDenyHolderFor(receiver.context)
+    const before = encodeEngine(engineCheckpoint(receiver))
+    const holder = deviceDenyHolderFor(engineContext(receiver))
     const liveProvider = holder?.provider
     expect(liveProvider).toBeDefined()
     const oldSecrets = [
-      ...Object.values(receiver.state.secretTree.intermediateNodes),
-      ...Object.values(receiver.state.secretTree.leafNodes).flatMap(
+      ...Object.values(engineState(receiver).secretTree.intermediateNodes),
+      ...Object.values(engineState(receiver).secretTree.leafNodes).flatMap(
         ({ handshake, application }) => [handshake.secret, application.secret],
       ),
     ].map((bytes) => ({ bytes, original: bytes.slice() }))
@@ -107,7 +113,7 @@ describe('GroupHandle.decryptStaged', () => {
       message: sealed,
       opts: { expectedAAD: utf8.encode('app topic') },
       persist: async (state, result) => {
-        expect(encodeClientState(receiver.state)).toEqual(before)
+        expect(encodeEngine(engineCheckpoint(receiver))).toEqual(before)
         expect(holder?.provider).toBe(liveProvider)
         expect(result).toEqual({
           payload: utf8.encode('staged payload'),
@@ -121,7 +127,7 @@ describe('GroupHandle.decryptStaged', () => {
     expect(opened.senderDID).toBe(alice.id)
     expect(saved).toBeDefined()
     expect(saved).not.toEqual(before)
-    expect(encodeClientState(receiver.state)).toEqual(saved)
+    expect(encodeEngine(engineCheckpoint(receiver))).toEqual(saved)
     expect(holder?.provider).toBe(liveProvider)
     expect(
       oldSecrets.some(
@@ -137,8 +143,8 @@ describe('GroupHandle.decryptStaged', () => {
 
   test('a failed persist leaves both the live and stored pre-open states able to open', async () => {
     const { receiver, sealed, restore } = await fixture('staged-failure')
-    const before = encodeClientState(receiver.state)
-    const holder = deviceDenyHolderFor(receiver.context)
+    const before = encodeEngine(engineCheckpoint(receiver))
+    const holder = deviceDenyHolderFor(engineContext(receiver))
     const liveProvider = holder?.provider
     const persist = vi.fn(async () => {
       throw new Error('storage unavailable')
@@ -148,7 +154,7 @@ describe('GroupHandle.decryptStaged', () => {
       'storage unavailable',
     )
     expect(persist).toHaveBeenCalledOnce()
-    expect(encodeClientState(receiver.state)).toEqual(before)
+    expect(encodeEngine(engineCheckpoint(receiver))).toEqual(before)
     expect(holder?.provider).toBe(liveProvider)
     await expect((await restore(before)).decrypt({ message: sealed })).resolves.toMatchObject({
       payload: utf8.encode('staged payload'),
@@ -162,7 +168,7 @@ describe('GroupHandle.decryptStaged', () => {
     'an unnamed sender fails before persistence and does not consume the frame (%s)',
     async (identity) => {
       const { alice, receiver, sealed, restore } = await fixture('staged-unnamed')
-      const tree = receiver.state.ratchetTree
+      const tree = engineState(receiver).ratchetTree
       const aliceLeaf = receiver.listMembers().find((member) => member.id === alice.id)?.leafIndex
       if (aliceLeaf == null) throw new Error('missing sender leaf')
       const node = tree[aliceLeaf * 2]
@@ -177,15 +183,15 @@ describe('GroupHandle.decryptStaged', () => {
       const originalIdentity = credential.identity
       credential.identity = utf8.encode(identity)
       const persist = vi.fn(async () => {})
-      const before = encodeClientState(receiver.state)
+      const before = encodeEngine(engineCheckpoint(receiver))
       const restored = await restore(before)
 
       await expect(restored.decryptStaged({ message: sealed, opts: {}, persist })).rejects.toThrow(
         'sender',
       )
       expect(persist).not.toHaveBeenCalled()
-      expect(encodeClientState(restored.state)).toEqual(before)
-      expect(encodeClientState(receiver.state)).toEqual(before)
+      expect(encodeEngine(engineCheckpoint(restored))).toEqual(before)
+      expect(encodeEngine(engineCheckpoint(receiver))).toEqual(before)
       credential.identity = originalIdentity
       await expect(receiver.decrypt({ message: sealed })).resolves.toMatchObject({
         senderDID: alice.id,
@@ -197,7 +203,7 @@ describe('GroupHandle.decryptStaged', () => {
     const { alice, receiver, sealed } = await fixture('empty-sender')
     const aliceLeaf = receiver.listMembers().find((member) => member.id === alice.id)?.leafIndex
     if (aliceLeaf == null) throw new Error('missing sender leaf')
-    const node = receiver.state.ratchetTree[aliceLeaf * 2]
+    const node = engineState(receiver).ratchetTree[aliceLeaf * 2]
     if (node == null || node.nodeType !== nodeTypes.leaf || !('identity' in node.leaf.credential)) {
       throw new Error('missing sender credential')
     }

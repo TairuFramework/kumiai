@@ -12,6 +12,7 @@ import {
 } from '../src/group-credential.js'
 import { deriveGroup } from '../src/group-handle.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
+import { engineState } from './fixtures/engine.js'
 
 const enc = (obj: unknown) => new TextEncoder().encode(JSON.stringify(obj))
 
@@ -84,12 +85,12 @@ test('bindingOfDID returns the membership form', async () => {
   })
   const { group } = await createGroup({ now: Date.now, identity, groupID: 'membership-reader' })
   const controller = { ...membershipController, prefix: [] }
-  const ratchetTree = group.state.ratchetTree.map((node) =>
+  const ratchetTree = engineState(group).ratchetTree.map((node) =>
     node?.nodeType === nodeTypes.leaf
       ? { ...node, leaf: { ...node.leaf, credential: makeMLSCredential({ identity, controller }) } }
       : node,
   )
-  const bound = await deriveGroup(group, { ...group.state, ratchetTree })
+  const bound = await deriveGroup(group, { ...engineState(group), ratchetTree })
   expect(bound.bindingOfDID(identity.id)).toEqual({
     controller: controller.id,
     prefix: [],

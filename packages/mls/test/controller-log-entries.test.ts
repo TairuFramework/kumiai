@@ -23,7 +23,7 @@ import type { ControllerBinding } from '../src/credential.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { deviceDenyHolderFor, resolveMlsContext, withJudging } from '../src/group-context.js'
 import { createGroup } from '../src/group-create.js'
-import { deriveGroup, GroupHandle } from '../src/group-handle.js'
+import { deriveGroup } from '../src/group-handle.js'
 import { computeHead, extendHead, genesisHead, readLedgerHead } from '../src/head.js'
 import * as api from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
@@ -34,6 +34,7 @@ import { DEVICE_ENTRY_TYPE, recordedLogOf } from '../src/registry.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { denyEffects } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { constructFromEngine, engineContext, engineState } from './fixtures/engine.js'
 import {
   agent,
   belowGateWelcome,
@@ -49,7 +50,7 @@ test.each(['first', 'second'] as const)(
   'judging scopes stay isolated when %s finishes first',
   async (finishesFirst) => {
     const f = await fixture()
-    const context = f.group.context
+    const context = engineContext(f.group)
     const holder = deviceDenyHolderFor(context)
     if (holder == null) throw new Error('Missing holder')
     const previous = { judging: holder.judging, provider: holder.provider }
@@ -65,7 +66,7 @@ test.each(['first', 'second'] as const)(
     const scopes = judgements.map((judging, index) =>
       withJudging(context, judging, async (scoped) => {
         await gates[index]?.promise
-        const leaf = leafAt(f.group.state.ratchetTree, 0)
+        const leaf = leafAt(engineState(f.group).ratchetTree, 0)
         if (leaf == null) throw new Error('Missing leaf')
         return {
           judging: deviceDenyHolderFor(scoped)?.judging?.(),
@@ -97,12 +98,12 @@ test.each(['first', 'second'] as const)(
 
 test('a throwing judging scope leaves the original context unchanged', async () => {
   const f = await fixture()
-  const holder = deviceDenyHolderFor(f.group.context)
+  const holder = deviceDenyHolderFor(engineContext(f.group))
   if (holder == null) throw new Error('Missing holder')
   const previous = { judging: holder.judging, provider: holder.provider }
   const failure = new Error('Judging failed')
   await expect(
-    withJudging(f.group.context, { stage: 'structural', mode: 'admit' }, async () => {
+    withJudging(engineContext(f.group), { stage: 'structural', mode: 'admit' }, async () => {
       throw failure
     }),
   ).rejects.toBe(failure)
@@ -291,7 +292,7 @@ test('lifecycle createGroup without controllerLog is refused', async () => {
 test('renewLeaf with a new grant past the recorded lease succeeds when the bundled renewal covers it', async () => {
   const f = await fixture()
   const binding = await grant(f, f.identity, 1500)
-  const leaf = leafAt(f.group.state.ratchetTree, 0)
+  const leaf = leafAt(engineState(f.group).ratchetTree, 0)
   if (leaf == null) throw new Error('Missing leaf')
   const credential = {
     ...leaf.credential,
@@ -386,11 +387,11 @@ test('author refuses to build a commit its receivers would reject', async () => 
     identity: f.identity,
     recipientDID: bob.id,
   })
-  const previous = f.group.state
+  const previous = engineState(f.group)
   await expect(
     api.commitInvite({ now: Date.now, group: f.group, keyPackage: bundle.publicPackage, invite }),
   ).rejects.toThrow()
-  expect(f.group.state).toBe(previous)
+  expect(engineState(f.group)).toBe(previous)
 })
 
 test('publishControllerLog settles without a revoke', async () => {
@@ -442,7 +443,7 @@ test('log entry from a device bound to another controller is refused', async () 
     ),
   }
   const bundle = await rawBundle(f.group, outsider, binding)
-  f.group.state.ratchetTree.push(undefined, {
+  engineState(f.group).ratchetTree.push(undefined, {
     nodeType: nodeTypes.leaf,
     leaf: bundle.publicPackage.leafNode,
   })
@@ -527,7 +528,9 @@ test('renewLeaf with controllerLog carries the renewal the new grant needs', asy
   f.publish(result.newGroup.ledgerTokens)
   await joined.processMessage({ message: result.commitMessage })
   expect(joined.registry).toEqual(result.newGroup.registry)
-  expect(joined.state.groupContext.treeHash).toEqual(result.newGroup.state.groupContext.treeHash)
+  expect(engineState(joined).groupContext.treeHash).toEqual(
+    engineState(result.newGroup).groupContext.treeHash,
+  )
 })
 
 test.each(['deny', 'remove', 'generation'] as const)(
@@ -658,13 +661,13 @@ test('an unchanged evidenced child retains its binding against the candidate reg
   await result.result.newGroup.processMessage({ message: encode(mlsMessageEncoder, update.commit) })
   await withBystander.joined.processMessage({ message: encode(mlsMessageEncoder, update.commit) })
   expect(withBystander.joined.epoch).toBe(update.newState.groupContext.epoch)
-  expect(withBystander.joined.state.groupContext.treeHash).toEqual(
+  expect(engineState(withBystander.joined).groupContext.treeHash).toEqual(
     update.newState.groupContext.treeHash,
   )
   const childIndex = withBystander.joined.findMemberLeafIndex(child.id)
   expect(childIndex).toBe(withChild.author.findMemberLeafIndex(child.id))
   if (childIndex == null) throw new Error('Missing retained child')
-  expect(leafAt(withBystander.joined.state.ratchetTree, childIndex)?.credential).toEqual(
+  expect(leafAt(engineState(withBystander.joined).ratchetTree, childIndex)?.credential).toEqual(
     leafAt(update.newState.ratchetTree, childIndex)?.credential,
   )
   expect(withBystander.joined.bindingOfDID(child.id)?.capability).toBe(childBinding.capability)
@@ -701,7 +704,7 @@ test.each(['author', 'receiver'] as const)(
           privateKeys: bundle.privatePackage,
         }),
     )
-    const member = await GroupHandle.create({
+    const member = await constructFromEngine({
       state,
       context,
       credential: { id: f.member.identity.id, groupID: f.group.groupID },
@@ -734,7 +737,7 @@ test.each(['author', 'receiver'] as const)(
           privateKeys: peerBundle.privatePackage,
         }),
     )
-    const receiver = await GroupHandle.create({
+    const receiver = await constructFromEngine({
       state: peerState,
       context: peerContext,
       credential: { id: peer.id, groupID: f.group.groupID },
@@ -753,11 +756,13 @@ test.each(['author', 'receiver'] as const)(
     if (side === 'receiver') {
       await receiver.processMessage({ message: encode(mlsMessageEncoder, result.commit) })
       expect(receiver.epoch).toBe(result.newState.groupContext.epoch)
-      expect(receiver.state.groupContext.treeHash).toEqual(result.newState.groupContext.treeHash)
+      expect(engineState(receiver).groupContext.treeHash).toEqual(
+        result.newState.groupContext.treeHash,
+      )
       const index = receiver.findMemberLeafIndex(f.member.identity.id)
-      expect(index).toBe(member.state.privatePath.leafIndex)
+      expect(index).toBe(member.ownLeafIndex)
       if (index == null) throw new Error('Missing retained member')
-      expect(leafAt(receiver.state.ratchetTree, index)?.credential).toEqual(
+      expect(leafAt(engineState(receiver).ratchetTree, index)?.credential).toEqual(
         leafAt(result.newState.ratchetTree, index)?.credential,
       )
       expect(receiver.bindingOfDID(f.member.identity.id)?.member).toEqual(binding.member)

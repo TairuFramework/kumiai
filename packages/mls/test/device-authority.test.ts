@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest'
 
 import type { GroupAnchor } from '../src/anchor.js'
 import type { FoldInput } from '../src/fold.js'
-import { createGroup, type GroupHandle, removeMember, restoreGroup } from '../src/group.js'
+import { createGroup, type GroupHandle, removeMember } from '../src/group.js'
 import { commitLedgerEntries } from '../src/group-commit.js'
 import { announceControllerBeacon, registerDevice, revokeDevice } from '../src/group-device.js'
 import { buildCommitPolicyContext } from '../src/group-handle.js'
@@ -17,6 +17,7 @@ import {
 } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import { publishTokens, twoDeviceProfileGroup } from './fixtures/device-harness.js'
+import { engineState, restoreFromState } from './fixtures/engine.js'
 
 const GROUP = 'device-authority-group'
 
@@ -184,7 +185,10 @@ describe('determinism: incremental fold vs bootstrap re-fold', () => {
     // (seeding roster/registry from the anchor alone) over the SAME post-removal state, then
     // bootstrapLedger over the raw tokens — the head-verified re-fold path, not a shortcut
     // through foldControl directly.
-    const bootstrapped = await restoreGroup({ state: live.state, credential: live.credential })
+    const bootstrapped = await restoreFromState({
+      state: engineState(live),
+      credential: live.credential,
+    })
     await bootstrapped.bootstrapLedger({ tokens })
 
     expect([...bootstrapped.registry.devices.entries()]).toEqual([
@@ -219,7 +223,10 @@ describe('determinism: incremental fold vs bootstrap re-fold', () => {
     const live = beacon.newGroup
     const tokens = await live.getLedger()
 
-    const bootstrapped = await restoreGroup({ state: live.state, credential: live.credential })
+    const bootstrapped = await restoreFromState({
+      state: engineState(live),
+      credential: live.credential,
+    })
     await bootstrapped.bootstrapLedger({ tokens })
 
     expect([...bootstrapped.registry.controllers.entries()]).toEqual([

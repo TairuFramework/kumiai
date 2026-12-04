@@ -33,6 +33,7 @@ import type { GroupOptions, Invite } from '../src/types.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 import { controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -273,7 +274,7 @@ describe('joinGroupExternal — stale device recovery', () => {
     // B's DID appears exactly once in the tree post-rejoin (resync removed old leaf)
     const bobLeafIndex = aliceAdvanced.findMemberLeafIndex(bob.id)
     expect(bobLeafIndex).toBeDefined()
-    const bobLeafCount = aliceAdvanced.state.ratchetTree.filter((node) => {
+    const bobLeafCount = engineState(aliceAdvanced).ratchetTree.filter((node) => {
       if (node == null || node.nodeType !== nodeTypes.leaf) return false
       if (!('identity' in node.leaf.credential)) return false
       const text = new TextDecoder().decode(node.leaf.credential.identity)
@@ -776,11 +777,11 @@ test('an external join authentication context follows the returned handle ledger
       },
     })
     await result.group.applyLedgerEntries([token])
-    const own = result.group.state.ratchetTree[result.group.state.privatePath.leafIndex * 2]
+    const own = engineState(result.group).ratchetTree[result.group.ownLeafIndex * 2]
     if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing own leaf')
     expect(result.group.currentDenySet().has(bob.id)).toBe(true)
     await expect(
-      acceptsCredential(result.group.context.authService, {
+      acceptsCredential(engineContext(result.group).authService, {
         credential: own.leaf.credential,
         signaturePublicKey: own.leaf.signaturePublicKey,
       }),

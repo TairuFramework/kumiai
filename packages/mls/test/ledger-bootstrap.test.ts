@@ -12,11 +12,11 @@ import {
   type GroupHandle,
   joinGroupExternal,
   processWelcome,
-  restoreGroup,
 } from '../src/group.js'
 import { computeHead, genesisHead, LedgerIncompleteError, readLedgerHead } from '../src/head.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { engineState, restoreFromState } from './fixtures/engine.js'
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -215,8 +215,8 @@ describe('bootstrapping a ledger from an untrusted responder', () => {
 
     // What a signature-only bootstrap would install: fold the doctored ledger and
     // the demoted admin is an admin again. This is the attack, demonstrated.
-    const folded = await restoreGroup({
-      state: carolRejoined.state,
+    const folded = await restoreFromState({
+      state: engineState(carolRejoined),
       credential: carolRejoined.credential,
       ledgerEntries: doctored,
     })
@@ -258,8 +258,8 @@ describe('bootstrapping a ledger from an untrusted responder', () => {
     }
 
     // Folding the permutation would leave the demoted admin an admin.
-    const folded = await restoreGroup({
-      state: carolRejoined.state,
+    const folded = await restoreFromState({
+      state: engineState(carolRejoined),
       credential: carolRejoined.credential,
       ledgerEntries: reordered,
     })
@@ -339,8 +339,8 @@ describe('bootstrapLedger surfaces what it brought in', () => {
     // The rejoined handle carries no sink, so nothing before the bootstrap can fire one.
     const carolRejoined = await rejoin(fixture, carol, withCarol.group, aliceGroup)
 
-    const healed = await restoreGroup({
-      state: carolRejoined.state,
+    const healed = await restoreFromState({
+      state: engineState(carolRejoined),
       credential: carolRejoined.credential,
       ledgerEntries: [],
       options: {
@@ -354,7 +354,7 @@ describe('bootstrapLedger surfaces what it brought in', () => {
     const honestLedger = await aliceGroup.getLedger()
     const controlEvents = vi.spyOn(healed, 'emitControlEvents')
     const before = {
-      state: healed.state,
+      state: engineState(healed),
       ledger: healed.ledger,
       roster: healed.roster,
       registry: healed.registry,
@@ -368,7 +368,7 @@ describe('bootstrapLedger surfaces what it brought in', () => {
         },
       }),
     ).rejects.toThrow('disk failed')
-    expect(healed.state).toBe(before.state)
+    expect(engineState(healed)).toBe(before.state)
     expect(healed.ledger).toBe(before.ledger)
     expect(healed.roster).toBe(before.roster)
     expect(healed.registry).toBe(before.registry)

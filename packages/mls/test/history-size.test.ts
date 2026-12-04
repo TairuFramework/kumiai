@@ -1,5 +1,6 @@
 import { asControllerLog } from '../src/controller-log.js'
 import { denyEffects } from './fixtures/controller-chain.js'
+import { engineState } from './fixtures/engine.js'
 // Set KUMIAI_PROBE_REPORT=1 to print measurement tables.
 
 import type { ControllerLog } from '@kokuin/controller'
@@ -97,7 +98,7 @@ test('historyCountsUtf8AndEveryCopy', async () => {
   expect(historyBytes(prefix)).toBeGreaterThan(
     prefix.reduce((size, event) => size + JSON.stringify(event).length, 0),
   )
-  expect(history.historySize({ tree: added.group.state.ratchetTree, entries })).toBe(
+  expect(history.historySize({ tree: engineState(added.group).ratchetTree, entries })).toBe(
     historyBytes(prefix) * 2 + proofUtf8Bytes,
   )
   const resetGroup = await lifecycleGroup(resetPrefix)
@@ -109,7 +110,7 @@ test('historyCountsUtf8AndEveryCopy', async () => {
   const revoked = await enact(renewed.group, [tokens[0] as string])
   const recorded = await enact(revoked.group, [tokens[1] as string])
   expect(recorded.group.ledgerTokens).toEqual([...renewed.group.ledgerTokens, ...tokens])
-  expect(history.historySize({ tree: recorded.group.state.ratchetTree, entries })).toBe(
+  expect(history.historySize({ tree: engineState(recorded.group).ratchetTree, entries })).toBe(
     historyBytes(resetPrefix) * 2 + proofUtf8Bytes,
   )
   const consumer: VerifiedLedgerEntry = {
@@ -122,16 +123,19 @@ test('historyCountsUtf8AndEveryCopy', async () => {
     },
   }
   expect(
-    history.historySize({ tree: renewed.group.state.ratchetTree, entries: [...entries, consumer] }),
+    history.historySize({
+      tree: engineState(renewed.group).ratchetTree,
+      entries: [...entries, consumer],
+    }),
   ).toBe(historyBytes(resetPrefix) * 2 + proofUtf8Bytes)
   const floating = await createGroup({
     now: Date.now,
     identity: agent(71),
     groupID: 'floating-history',
   })
-  expect(history.historySize({ tree: floating.group.state.ratchetTree, entries: [consumer] })).toBe(
-    0,
-  )
+  expect(
+    history.historySize({ tree: engineState(floating.group).ratchetTree, entries: [consumer] }),
+  ).toBe(0)
 })
 
 test('history shares the UTF-8 log size primitive with proof accounting', async () => {

@@ -4,7 +4,6 @@ import { defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
 import { asControllerLog } from '../src/controller-log.js'
-import { restoreGroup } from '../src/group.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import {
   announceControllerBeacon,
@@ -27,6 +26,7 @@ import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { beaconOf } from '../src/registry.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { publishTokens, twoDeviceProfileGroup } from './fixtures/device-harness.js'
+import { engineState, restoreFromState } from './fixtures/engine.js'
 import {
   agent,
   bindingFor,
@@ -56,16 +56,16 @@ async function speculativeRevoke(operation: 'processMessage' | 'bootstrapLedger'
     capability: g.capability,
   })
   publishTokens(g.tokens, result.newGroup)
-  let state = structuredClone(live.state)
+  let state = structuredClone(engineState(live))
   if (operation === 'bootstrapLedger') {
-    const receiver = await restoreGroup({
+    const receiver = await restoreFromState({
       state,
       credential: live.credential,
       ledgerEntries: live.ledgerTokens,
       options: { resolveLedgerEntries: live.resolveLedgerEntries },
     })
     await receiver.processMessage({ message: result.commitMessage })
-    state = receiver.state
+    state = engineState(receiver)
   }
   const candidate = await deriveGroup(live, state)
   const receive = async (persist: (handle: GroupHandle) => Promise<void>) => {
@@ -174,8 +174,8 @@ test('lifecycle adoption emits the listed revocation and cascade once with their
       },
     ],
   ])
-  const restored = await restoreGroup({
-    state: built.result.newGroup.state,
+  const restored = await restoreFromState({
+    state: engineState(built.result.newGroup),
     credential: built.result.newGroup.credential,
     ledgerEntries: built.result.newGroup.ledgerTokens,
   })
@@ -184,8 +184,8 @@ test('lifecycle adoption emits the listed revocation and cascade once with their
   restored.confirmAdopted()
   await restored.bootstrapLedger({ tokens: restored.ledgerTokens })
   expect(replayed).not.toHaveBeenCalled()
-  const fresh = await restoreGroup({
-    state: built.result.newGroup.state,
+  const fresh = await restoreFromState({
+    state: engineState(built.result.newGroup),
     credential: built.result.newGroup.credential,
   })
   fresh.events.on('deviceRevoked', replayed)
@@ -362,8 +362,8 @@ describe('device events', () => {
 
   test('a throwing ledger callback still delivers a durable revoke event', async () => {
     const g = await twoDeviceProfileGroup()
-    const receiver = await restoreGroup({
-      state: g.managerGroup.state,
+    const receiver = await restoreFromState({
+      state: engineState(g.managerGroup),
       credential: g.managerGroup.credential,
       ledgerEntries: g.managerGroup.ledgerTokens,
       options: {
@@ -426,8 +426,8 @@ describe('device events', () => {
       device: g.targetDeviceID,
       capability: g.capability,
     })
-    const fresh = await restoreGroup({
-      state: res.newGroup.state,
+    const fresh = await restoreFromState({
+      state: engineState(res.newGroup),
       credential: res.newGroup.credential,
       ledgerEntries: [],
     })
@@ -519,8 +519,8 @@ describe('device events', () => {
 
     // A fresh handle: same MLS state/credential as an existing member, but constructed with
     // no ledger tokens, so its registry starts empty — it has not folded the revoke or beacon.
-    const fresh = await restoreGroup({
-      state: g.creatorGroup.state,
+    const fresh = await restoreFromState({
+      state: engineState(g.creatorGroup),
       credential: g.creatorGroup.credential,
     })
     let fired = 0

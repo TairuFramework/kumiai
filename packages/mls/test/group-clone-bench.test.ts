@@ -2,9 +2,14 @@ import { performance } from 'node:perf_hooks'
 import { createIdentity } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
-import { decodeClientState, encodeClientState } from '../src/codec.js'
-import { createGroup, restoreGroup } from '../src/group.js'
+import { createGroup } from '../src/group.js'
 import { signLedgerEntry } from '../src/ledger.js'
+import {
+  decodeEngine,
+  encodeEngine,
+  engineCheckpoint,
+  restoreFromState,
+} from './fixtures/engine.js'
 
 // Run with: pnpm --filter @kumiai/mls exec vitest run test/group-clone-bench.test.ts
 // Wrap Vitest in a timeout, as for the unit suite.
@@ -33,13 +38,13 @@ test('reports clone versus serialized restore with 50 held ledger entries', asyn
   }
   await group.applyLedgerEntries(tokens)
   expect(group.ledger).toHaveLength(50)
-  const encoded = encodeClientState(group.state)
+  const encoded = encodeEngine(engineCheckpoint(group))
   const persistedTokens = JSON.stringify(group.ledgerTokens)
   const restore = async () => {
-    const state = decodeClientState(encoded)
-    if (state == null) throw new Error('Missing benchmark state')
-    return restoreGroup({
-      state,
+    const checkpoint = decodeEngine(encoded)
+    if (checkpoint == null) throw new Error('Missing benchmark state')
+    return restoreFromState({
+      ...checkpoint,
       credential: structuredClone(group.credential),
       ledgerEntries: JSON.parse(persistedTokens) as Array<string>,
     })
@@ -55,7 +60,7 @@ test('reports clone versus serialized restore with 50 held ledger entries', asyn
     const cloneStart = performance.now()
     const clone = group.clone()
     clones.push(performance.now() - cloneStart)
-    expect(encodeClientState(clone.state)).toEqual(encoded)
+    expect(encodeEngine(engineCheckpoint(clone))).toEqual(encoded)
     const restoreStart = performance.now()
     const restored = await restore()
     restores.push(performance.now() - restoreStart)

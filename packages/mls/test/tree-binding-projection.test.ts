@@ -1,9 +1,9 @@
 import { nodeTypes } from 'ts-mls'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { restoreGroup } from '../src/group-create.js'
 import { makeMLSCredential } from '../src/group-credential.js'
 import { deriveGroup } from '../src/group-handle.js'
+import { engineState, restoreFromState } from './fixtures/engine.js'
 import {
   agent,
   lowLevelWelcome,
@@ -24,7 +24,7 @@ test.each([true, false])(
       target,
       await timedBinding({ identity: target, iat: 100, exp: 200 }),
     )
-    const state = structuredClone(group.state)
+    const state = structuredClone(engineState(group))
     // Keep local send admission independent of lifecycle expiry checks, which validate leaves.
     const own = state.ratchetTree[state.privatePath.leafIndex * 2]
     if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing own leaf')
@@ -38,7 +38,7 @@ test.each([true, false])(
     node.leaf.credential.identity = new TextEncoder().encode('not-json-garbage')
     const constructed = await deriveGroup(group, structuredClone(state))
     expect(constructed.registry).toEqual(group.registry)
-    const restored = await restoreGroup({
+    const restored = await restoreFromState({
       state,
       credential: group.credential,
       ledgerEntries: group.ledgerTokens,

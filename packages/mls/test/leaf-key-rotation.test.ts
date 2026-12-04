@@ -12,6 +12,7 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { engineContext, engineState } from './fixtures/engine.js'
 
 const INFO = new TextEncoder().encode('sealed-reply')
 
@@ -46,7 +47,7 @@ async function sealToLeafKey(
   publicKey: Uint8Array,
   plaintext: Uint8Array,
 ): Promise<Sealed> {
-  const { hpke } = group.context.cipherSuite
+  const { hpke } = engineContext(group).cipherSuite
   return await hpke.seal(await hpke.importPublicKey(publicKey), plaintext, INFO)
 }
 
@@ -55,7 +56,7 @@ async function openWithLeafKey(
   privateKey: Uint8Array,
   sealed: Sealed,
 ): Promise<Uint8Array> {
-  const { hpke } = group.context.cipherSuite
+  const { hpke } = engineContext(group).cipherSuite
   return await hpke.open(await hpke.importPrivateKey(privateKey), sealed.enc, sealed.ct, INFO)
 }
 
@@ -114,8 +115,8 @@ describe('leaf HPKE key rotation on commit', () => {
 
     // What Alice holds before she commits: her leaf key as the group sees it, and the
     // private half in her own state.
-    const preCommitPublicKey = leafPublicKey(aliceGroup.state, 0)
-    const preCommitPrivateKey = ownLeafPrivateKey(aliceGroup.state)
+    const preCommitPublicKey = leafPublicKey(engineState(aliceGroup), 0)
+    const preCommitPrivateKey = ownLeafPrivateKey(engineState(aliceGroup))
 
     // Alice commits (adding Carol). She never adopts the resulting handle — her process
     // dies here — so all she still holds is the pre-commit `aliceGroup`.
@@ -139,7 +140,7 @@ describe('leaf HPKE key rotation on commit', () => {
     // one a responder would seal a reply to.
     await bobGroup.processMessage({ message: commit.commitMessage })
     expect(bobGroup.epoch).toBe(2n)
-    const postCommitPublicKey = leafPublicKey(bobGroup.state, 0)
+    const postCommitPublicKey = leafPublicKey(engineState(bobGroup), 0)
 
     // Half one: the committer's leaf key in the post-commit tree is not the one she kept.
     expect(postCommitPublicKey).not.toEqual(preCommitPublicKey)
@@ -151,7 +152,7 @@ describe('leaf HPKE key rotation on commit', () => {
 
     // The seal itself is sound: the private half installed by Alice's own commit — the
     // half she dropped when she failed to adopt the new handle — opens it.
-    const postCommitPrivateKey = ownLeafPrivateKey(commit.newGroup.state)
+    const postCommitPrivateKey = ownLeafPrivateKey(engineState(commit.newGroup))
     expect(postCommitPrivateKey).not.toEqual(preCommitPrivateKey)
     await expect(openWithLeafKey(aliceGroup, postCommitPrivateKey, sealed)).resolves.toEqual(
       plaintext,
@@ -165,15 +166,15 @@ describe('leaf HPKE key rotation on commit', () => {
       'No overlap between provided private keys and update path',
     )
     expect(aliceGroup.epoch).toBe(1n)
-    expect(ownLeafPrivateKey(aliceGroup.state)).toEqual(preCommitPrivateKey)
+    expect(ownLeafPrivateKey(engineState(aliceGroup))).toEqual(preCommitPrivateKey)
   })
 
   test('someone else commit leaves a non-committing member leaf HPKE key intact', async () => {
     const { alice, aliceGroup, bobGroup, publish } = await twoMemberGroup('rotation-bystander')
 
     // Bob commits nothing. His leaf key and its private half, before Alice's commit.
-    const bobPreCommitPublicKey = leafPublicKey(bobGroup.state, 1)
-    const bobPreCommitPrivateKey = ownLeafPrivateKey(bobGroup.state)
+    const bobPreCommitPublicKey = leafPublicKey(engineState(bobGroup), 1)
+    const bobPreCommitPrivateKey = ownLeafPrivateKey(engineState(bobGroup))
 
     const carol = randomIdentity()
     const { invite } = await createInvite({
@@ -194,7 +195,7 @@ describe('leaf HPKE key rotation on commit', () => {
 
     // Alice's commit rotated her own leaf, not Bob's: the key she now sees for Bob is
     // the one Bob still holds the private half of.
-    const bobPostCommitPublicKey = leafPublicKey(commit.newGroup.state, 1)
+    const bobPostCommitPublicKey = leafPublicKey(engineState(commit.newGroup), 1)
     expect(bobPostCommitPublicKey).toEqual(bobPreCommitPublicKey)
 
     // So a reply sealed to Bob's leaf as the group sees it opens with the key Bob kept.

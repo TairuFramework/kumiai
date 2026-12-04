@@ -17,9 +17,10 @@ import { commitWithEntries } from '../../src/group-commit.js'
 import { resolveMlsContext } from '../../src/group-context.js'
 import { createGroup } from '../../src/group-create.js'
 import { createKeyPackageBundle } from '../../src/group-credential.js'
-import { deriveGroup, GroupHandle } from '../../src/group-handle.js'
+import { deriveGroup, type GroupHandle } from '../../src/group-handle.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../../src/head.js'
 import { ledgerEntryDigest } from '../../src/ledger.js'
+import { constructFromEngine, engineContext, engineState } from './engine.js'
 
 export const controllerSeed = new Uint8Array(32).fill(31)
 export const inception = await createInception({ seed: controllerSeed, profile: 0 })
@@ -113,8 +114,8 @@ export async function addMember(
 ) {
   const bundle = await createKeyPackageBundle({ now: Date.now, identity, controller: binding })
   const result = await createCommit({
-    context: group.context,
-    state: group.state,
+    context: engineContext(group),
+    state: engineState(group),
     ratchetTreeExtension: true,
     extraProposals: [
       { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
@@ -128,7 +129,7 @@ export async function addMember(
     keyPackage: bundle.publicPackage,
     privateKeys: bundle.privatePackage,
   })
-  const joined = await GroupHandle.create({
+  const joined = await constructFromEngine({
     state: joinedState,
     context,
     credential: { id: identity.id, groupID: group.groupID },
@@ -162,14 +163,14 @@ export async function rawEnact(group: GroupHandle, tokens: Array<string>) {
   const entries = tokens.map(ledgerEntryDigest)
   const extension = buildLedgerHeadExtension(extendHead({ head: head.head, entryIDs: entries }))
   const result = await createCommit({
-    context: group.context,
-    state: group.state,
+    context: engineContext(group),
+    state: engineState(group),
     authenticatedData: encodeControlEnvelope({ v: 1, entries }),
     extraProposals: [
       {
         proposalType: defaultProposalTypes.group_context_extensions,
         groupContextExtensions: {
-          extensions: group.state.groupContext.extensions.map((held) =>
+          extensions: engineState(group).groupContext.extensions.map((held) =>
             held.extensionType === extension.extensionType ? extension : held,
           ),
         },
