@@ -1,27 +1,27 @@
 import type { ControllerLog } from '@kokuin/controller'
 import { normalizeDID, type SigningIdentity } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
-import {
-  type ClientState,
-  createCommit,
-  type DefaultProposal,
-  defaultCredentialTypes,
-  defaultProposalTypes,
-  encode,
-  type GroupContextExtension,
-  isDefaultCredential,
-  type LeafIndex,
-  mlsMessageEncoder,
-  type UnappliedProposals,
-} from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
+import type { ClientState } from './codec.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
 import { batchAuthService } from './engine/authentication.js'
+import {
+  createEngineCommit,
+  type EngineProposal as DefaultProposal,
+  encodeEngineMessage,
+  addProposal as engineAddProposal,
+  extensionProposal,
+  type EngineGroupExtension as GroupContextExtension,
+  isAddProposal,
+  removeProposal,
+  type EnginePendingProposals as UnappliedProposals,
+} from './engine/commit.js'
 import { toEngineExtensions } from './engine/extensions.js'
 import { incomingFacts, leafFacts, proposedTree, toIncomingChange } from './engine/incoming.js'
 import { decodePublicPackage, type KeyPackageBytes } from './engine/key-package-codec.js'
+import { basicCredentialIdentity } from './engine/lifecycle.js'
 import { assertNoPendingLeafProposals } from './engine/pending-proposals.js'
 import { treeView } from './engine/tree.js'
 import { encodeControlEnvelope } from './envelope.js'
@@ -245,12 +245,9 @@ export type CommitWithEntriesParams = YieldOptions & {
  */
 export async function commitWithEntries(
   params: CommitWithEntriesParams,
-): Promise<Awaited<ReturnType<typeof createCommit>> & { enacted: Array<string> }> {
+): Promise<Awaited<ReturnType<typeof createEngineCommit>> & { enacted: Array<string> }> {
   const { group, extraProposals } = params
-  if (
-    extraProposals.some((proposal) => proposal.proposalType === defaultProposalTypes.add) &&
-    !params.ratchetTreeExtension
-  ) {
+  if (extraProposals.some(isAddProposal) && !params.ratchetTreeExtension) {
     throw new Error('commitWithEntries: ratchet-tree extension is required for an Add')
   }
   assertNoPendingLeafProposals(group.state.unappliedProposals)
@@ -386,10 +383,7 @@ export async function commitWithEntries(
 
   const proposals = [...extraProposals]
   if (entryIDs.length > 0) {
-    proposals.push({
-      proposalType: defaultProposalTypes.group_context_extensions,
-      groupContextExtensions: { extensions: extensionsWithHead(group, entryIDs) },
-    })
+    proposals.push(extensionProposal(extensionsWithHead(group, entryIDs)))
   }
 
   const gate = await prepareLifecycleGate({
@@ -401,12 +395,12 @@ export async function commitWithEntries(
   })
   const incoming = {
     kind: 'commit' as const,
-    senderLeafIndex: group.state.privatePath.leafIndex as LeafIndex,
+    senderLeafIndex: group.state.privatePath.leafIndex,
     proposals: [
       ...Object.values(commitState.unappliedProposals),
       ...proposals.map((proposal) => ({
         proposal,
-        senderLeafIndex: group.state.privatePath.leafIndex as LeafIndex,
+        senderLeafIndex: group.state.privatePath.leafIndex,
       })),
     ],
   }
@@ -426,15 +420,13 @@ export async function commitWithEntries(
     throw error
   }
   for (const proposal of proposals) {
-    if (proposal.proposalType === defaultProposalTypes.add) {
+    if (isAddProposal(proposal)) {
       const leaf = proposal.add.keyPackage.leafNode
-      if (
-        isDefaultCredential(leaf.credential) &&
-        leaf.credential.credentialType === defaultCredentialTypes.basic
-      ) {
+      const identity = basicCredentialIdentity(leaf.credential)
+      if (identity != null) {
         if (params.now == null) throw new Error('commitWithEntries: an Add needs a clock')
         assertBindingAuthorTime({
-          controller: parseMLSCredentialIdentity(leaf.credential.identity).controller,
+          controller: parseMLSCredentialIdentity(identity).controller,
           nowSeconds: Math.floor(params.now() / 1000),
         })
       }
@@ -456,7 +448,7 @@ export async function commitWithEntries(
       yield: params.yield,
     },
     (context) =>
-      createCommit({
+      createEngineCommit({
         context: {
           ...context,
           authService: batchAuthService(async (item) => {
@@ -558,7 +550,7 @@ export async function commitLedgerEntries({
     const newGroup = await deriveGroup(group, result.newState, options)
     await newGroup.applyLedgerEntries(result.enacted, options)
     return {
-      commitMessage: encode(mlsMessageEncoder, result.commit),
+      commitMessage: encodeEngineMessage(result.commit),
       newGroup,
       epoch: newGroup.epoch,
     }
@@ -652,22 +644,13 @@ export async function commitInvite({
       }
     }
 
-    // `credentialType !== basic` does not narrow on its own: CredentialCustom.credentialType is a
-    // bare `number`, so the compiler cannot rule it out. ts-mls's own guard can.
-    //
-    // The exported `didFromCredential` collapses absent identities to null. This inlined variant
-    // distinguishes non-basic credentials from malformed JSON for its error messages.
-    // DID normalisation must agree with the helper, or receivers reject the authored commit.
-    const credential = keyPackage.leafNode.credential
-    if (
-      !isDefaultCredential(credential) ||
-      credential.credentialType !== defaultCredentialTypes.basic
-    ) {
+    const identity = basicCredentialIdentity(keyPackage.leafNode.credential)
+    if (identity == null) {
       throw new Error(
         'commitInvite: the key package carries a non-basic credential, which names no DID to bind',
       )
     }
-    const recipientID = parseMLSCredentialIdentity(credential.identity).id
+    const recipientID = parseMLSCredentialIdentity(identity).id
     if (recipientID === '') throw new Error('commitInvite: the recipient credential names no DID')
     const actualDID = normalizeDID(recipientID)
     if (actualDID !== expectedDID) {
@@ -678,10 +661,7 @@ export async function commitInvite({
       })
     }
 
-    const addProposal: DefaultProposal = {
-      proposalType: defaultProposalTypes.add,
-      add: { keyPackage },
-    }
+    const addProposal = engineAddProposal(keyPackage)
     // A lifecycle group re-admitting a device replaces the leaf it still holds for that DID.
     const stale =
       group.anchor.controller == null
@@ -691,13 +671,7 @@ export async function commitInvite({
       yield: options.yield,
       now,
       group,
-      extraProposals:
-        stale == null
-          ? [addProposal]
-          : [
-              { proposalType: defaultProposalTypes.remove, remove: { removed: stale } },
-              addProposal,
-            ],
+      extraProposals: stale == null ? [addProposal] : [removeProposal(stale), addProposal],
       enacted,
       ratchetTreeExtension: true,
     })
@@ -709,8 +683,8 @@ export async function commitInvite({
     }
     // Preservation may append a clock after the invite was prepared.
     await newGroup.applyLedgerEntries(result.enacted, options)
-    const commitMessage = encode(mlsMessageEncoder, result.commit)
-    const welcomeMessage = encode(mlsMessageEncoder, result.welcome)
+    const commitMessage = encodeEngineMessage(result.commit)
+    const welcomeMessage = encodeEngineMessage(result.welcome)
     invite.ledgerEntries = newGroup.ledgerTokens
     return {
       invite,

@@ -1,7 +1,6 @@
 import { assertCapabilityToken, checkCapability } from '@kokuin/capability'
 import { type ControllerLog, isControllerLog, LOG_TOO_LARGE, mergeLogs } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID, verifyToken } from '@kokuin/token'
-import { nodeTypes } from 'ts-mls'
 
 import {
   assertCapabilityLifetime,
@@ -228,8 +227,8 @@ export function isEvidencedChild(
 
 /** Whether the member at `leafIndex` is an evidenced child that a cascade leaves in place. */
 export function isExemptMember(group: GroupHandle, leafIndex: number): boolean {
-  const node = group.state.ratchetTree[leafIndex * 2]
-  return node?.nodeType === nodeTypes.leaf && isEvidencedChild(group, leafFacts(node.leaf))
+  const leaf = leafAt(group.state.ratchetTree, leafIndex)
+  return leaf != null && isEvidencedChild(group, leafFacts(leaf))
 }
 
 /** The entry must declare exactly the derived effects, in derivation order. */

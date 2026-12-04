@@ -12,19 +12,19 @@ import {
   normalizeDID,
 } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
-import {
-  type ClientState,
-  type DefaultProposal,
-  defaultProposalTypes,
-  encode,
-  isDefaultProposal,
-  mlsMessageEncoder,
-  nodeTypes,
-} from 'ts-mls'
 
+import type { ClientState } from './codec.js'
 import { effectDelta, ingestControllerLog } from './controller-ingest.js'
 import { closureOf, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
+import {
+  type EngineProposal as DefaultProposal,
+  encodeEngineMessage,
+  pendingSelfRemovals,
+  removeProposal,
+  restoreRenewalHistory,
+} from './engine/commit.js'
+import { renewalTree } from './engine/lifecycle.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { foldEnvelope } from './envelope-fold.js'
 import { LeafBindingError, RevokeProofError, type RevokeProofReason } from './errors.js'
@@ -191,15 +191,7 @@ export async function commitSelfRemovals(
   options?: YieldOptions,
 ): Promise<CommitResult | null> {
   return mutexFor(group).run(async () => {
-    const pendingProposals = Object.fromEntries(
-      Object.entries(group.state.unappliedProposals).filter(
-        ([, { proposal, senderLeafIndex }]) =>
-          isDefaultProposal(proposal) &&
-          proposal.proposalType === defaultProposalTypes.remove &&
-          proposal.remove.removed === senderLeafIndex &&
-          senderLeafIndex !== group.state.privatePath.leafIndex,
-      ),
-    )
+    const pendingProposals = pendingSelfRemovals(group.state)
     if (Object.keys(pendingProposals).length === 0) return null
     const tokens: Array<string> = []
     const result = await commitWithEntries({
@@ -213,7 +205,7 @@ export async function commitSelfRemovals(
     const newGroup = await deriveGroup(group, result.newState, options)
     await newGroup.applyLedgerEntries(result.enacted, options)
     return {
-      commitMessage: encode(mlsMessageEncoder, result.commit),
+      commitMessage: encodeEngineMessage(result.commit),
       newGroup,
       epoch: newGroup.epoch,
     }
@@ -337,12 +329,11 @@ async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult
     commitState,
   })
   // MLS captured the replacement tree as historical data when building a renewal.
-  const historical = result.newState.historicalReceiverData.get(group.epoch)
-  if (historical != null && commitState != null) historical.ratchetTree = group.state.ratchetTree
+  restoreRenewalHistory(result.newState, group.state, commitState)
   const newGroup = await deriveGroup(group, result.newState, params)
   await newGroup.applyLedgerEntries(result.enacted, params)
   return {
-    commitMessage: encode(mlsMessageEncoder, result.commit),
+    commitMessage: encodeEngineMessage(result.commit),
     newGroup,
     epoch: newGroup.epoch,
   }
@@ -367,18 +358,7 @@ export async function renewLeaf({
       controller: binding,
       nowSeconds: Math.floor(now() / 1000),
     })
-    const index = group.state.privatePath.leafIndex * 2
-    const tree = group.state.ratchetTree.slice()
-    const original = tree[index]
-    if (original?.nodeType !== nodeTypes.leaf || !('identity' in original.leaf.credential))
-      throw new LeafBindingError('identity-change')
-    const own = structuredClone(original)
-    if (!('identity' in own.leaf.credential)) throw new LeafBindingError('identity-change')
-    const parsed = parseMLSCredentialIdentity(own.leaf.credential.identity)
-    own.leaf.credential.identity = new TextEncoder().encode(
-      JSON.stringify({ v: 1, ...parsed, controller: binding }),
-    )
-    tree[index] = own
+    const { tree, original, own } = renewalTree(group.state, binding)
     const tokens: Array<string> = []
     let candidate = group.registry
     if (options?.controllerLog != null) {
@@ -463,10 +443,7 @@ export async function removeLapsedLeaves(
       const leaf = leafAt(group.state.ratchetTree, member.leafIndex)
       if (leaf == null || !(await isLapsed(group, leaf, group.registry, options))) continue
       removed.push(member.id)
-      proposals.push({
-        proposalType: defaultProposalTypes.remove,
-        remove: { removed: member.leafIndex },
-      })
+      proposals.push(removeProposal(member.leafIndex))
     }
     if (removed.length === 0) return { removed }
     const tokens: Array<string> = []
@@ -686,10 +663,7 @@ export async function revokeWithProof({
       if (derived.removeLeafIndices.includes(group.state.privatePath.leafIndex))
         return { status: 'self-affected', subject: group.credential.id }
       await verifyLifecycleProof(group, verified, group.registry, params)
-      const proposals: Array<DefaultProposal> = derived.removeLeafIndices.map((removed) => ({
-        proposalType: defaultProposalTypes.remove,
-        remove: { removed },
-      }))
+      const proposals: Array<DefaultProposal> = derived.removeLeafIndices.map(removeProposal)
       const tokens = [
         await signLedgerEntry({
           yield: params.yield,

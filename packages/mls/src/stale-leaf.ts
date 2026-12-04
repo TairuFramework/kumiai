@@ -1,9 +1,10 @@
 import { normalizeDID } from '@kokuin/token'
-import { type ClientState, nodeTypes } from 'ts-mls'
 
 import { readCapability } from './capability.js'
+import type { ClientState } from './codec.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
 import { type LeafFacts, leafFacts, type ProposalFacts } from './engine/incoming.js'
+import { leafAt } from './engine/lifecycle.js'
 import { LeafBindingError } from './errors.js'
 
 /** More than one leaf of a lifecycle group names the DID an admission would replace. */
@@ -56,9 +57,9 @@ export function assertNewerBinding(leaf: LeafFacts, replaced: LeafFacts): void {
 
 function leafIndicesOf(tree: ClientState['ratchetTree'], did: string): Array<number> {
   const indices: Array<number> = []
-  for (const [position, node] of tree.entries()) {
-    if (node?.nodeType === nodeTypes.leaf && leafDID(leafFacts(node.leaf)) === did)
-      indices.push(position / 2)
+  for (const [position] of tree.entries()) {
+    const leaf = leafAt(tree, position / 2)
+    if (leaf != null && leafDID(leafFacts(leaf)) === did) indices.push(position / 2)
   }
   return indices
 }
@@ -99,9 +100,9 @@ export type StaleLeafReplacementParams = {
 export function stalePairedAdd(params: StaleLeafReplacementParams): LeafFacts | undefined {
   const { before, target, proposals, committer, denied } = params
   if (target === committer) return undefined
-  const node = before[target * 2]
-  if (node?.nodeType !== nodeTypes.leaf) return undefined
-  const did = leafDID(leafFacts(node.leaf))
+  const leaf = leafAt(before, target)
+  if (leaf == null) return undefined
+  const did = leafDID(leafFacts(leaf))
   if (did == null || leafIndicesOf(before, did).length !== 1) return undefined
   if (denied.some((set) => [...set].some((held) => normalizeDID(held) === did))) return undefined
   const removes = proposals.filter(

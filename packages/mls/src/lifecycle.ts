@@ -2,13 +2,6 @@ import { decodeKey } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID, type OwnIdentity } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
 import type { Now } from '@sozai/runtime'
-import {
-  type ClientState,
-  defaultCredentialTypes,
-  type GroupContextExtension,
-  isDefaultCredential,
-  nodeTypes,
-} from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
 import {
@@ -18,6 +11,7 @@ import {
   MAX_TRUSTED_GRANT_LIFETIME,
   readCapability,
 } from './capability.js'
+import type { ClientState } from './codec.js'
 import { foldChain } from './controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
 import { prefixRelation } from './embedded-resolver.js'
@@ -26,6 +20,7 @@ import {
   type JudgingContext,
   verifyLeafCredential,
 } from './engine/authentication.js'
+import type { EngineGroupExtension as GroupContextExtension } from './engine/commit.js'
 import { makeEngineCredential as makeMLSCredential } from './engine/credential.js'
 import {
   type EngineLeaf,
@@ -34,6 +29,8 @@ import {
   leafFacts,
   type ProposalFacts,
 } from './engine/incoming.js'
+import { credentialEqual, leafAt, replaceTreeLeaf } from './engine/lifecycle.js'
+import { isLeafNode } from './engine/receive.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { LeafBindingError, LeafLapsedError, RevokeProofError } from './errors.js'
 import { assertBindingAuthorTime } from './group-credential.js'
@@ -60,6 +57,8 @@ import {
 } from './registry.js'
 import { assertNewerBinding, bindingIssuedAt, stalePairedAdd } from './stale-leaf.js'
 import type { YieldOptions } from './types.js'
+
+export { leafAt } from './engine/lifecycle.js'
 
 export type CommitRejectionReason = 'binding' | 'lapse' | 'floor' | 'policy' | 'invalid'
 
@@ -89,11 +88,6 @@ function sameLeaf(a: LeafCredentialFacts, b: LeafCredentialFacts): boolean {
     equalBytes(a.identity, b.identity) &&
     equalBytes(a.signaturePublicKey, b.signaturePublicKey)
   )
-}
-
-export function leafAt(tree: ClientState['ratchetTree'], index: number): EngineLeaf | undefined {
-  const node = tree[index * 2]
-  return node?.nodeType === nodeTypes.leaf ? node.leaf : undefined
 }
 
 export type AttestedTreeTimeParams = {
@@ -249,19 +243,6 @@ export async function leafExpiry({
     ...options,
   })
   return status.status === 'effective' ? status.lease : undefined
-}
-
-function credentialEqual(
-  a: Pick<EngineLeaf, 'credential'>,
-  b: Pick<EngineLeaf, 'credential'>,
-): boolean {
-  return (
-    isDefaultCredential(a.credential) &&
-    isDefaultCredential(b.credential) &&
-    a.credential.credentialType === defaultCredentialTypes.basic &&
-    b.credential.credentialType === defaultCredentialTypes.basic &&
-    equalBytes(a.credential.identity, b.credential.identity)
-  )
 }
 
 /**
@@ -547,7 +528,7 @@ export async function validateWelcomeTree(
   judging: JudgingContext = { registry: group.registry, stage: 'full', mode: 'rejudge' },
 ): Promise<void> {
   for (const [index, node] of group.state.ratchetTree.entries()) {
-    if (node?.nodeType !== nodeTypes.leaf) continue
+    if (!isLeafNode(node)) continue
     await validateBoundLeaf(group, node.leaf, undefined, true, judging)
     if (judging.stage === 'full' && index === group.state.privatePath.leafIndex * 2)
       await checkAdmissionExpiry(group, leafFacts(node.leaf), judging.registry, judging)
@@ -739,7 +720,7 @@ export async function prepareLifecycleGate(
         judging(remove.removed, leafFacts(externalLeaf)),
       )
       const tree = before.slice()
-      tree[remove.removed * 2] = { nodeType: nodeTypes.leaf, leaf: externalLeaf }
+      replaceTreeLeaf(tree, remove.removed, externalLeaf)
       await checkTime(treeView({ ...group.state, ratchetTree: tree }))
       checkSize(treeView({ ...group.state, ratchetTree: tree }))
       return
@@ -979,7 +960,7 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
     yield: params.yield,
   })
   const tree = group.state.ratchetTree.slice()
-  tree[index * 2] = { nodeType: nodeTypes.leaf, leaf }
+  replaceTreeLeaf(tree, index, leaf)
   const controllerID = group.anchor.controller
   if (controllerID == null) return
   if (
