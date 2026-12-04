@@ -25,7 +25,8 @@ export type LeafFacts = LeafCredentialFacts & {
   lifetime: { notBefore: bigint; notAfter: bigint } | null
 }
 
-export function leafFacts(leaf: EngineLeaf): LeafFacts {
+export function leafFacts(leaf: EngineLeaf | LeafFacts): LeafFacts {
+  if ('identity' in leaf) return leaf
   return {
     identity:
       isDefaultCredential(leaf.credential) && leaf.credential.credentialType === 1

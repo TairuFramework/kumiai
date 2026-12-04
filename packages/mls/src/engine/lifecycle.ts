@@ -4,17 +4,49 @@ import { defaultCredentialTypes, isDefaultCredential, nodeTypes } from 'ts-mls'
 import type { ClientState } from '../codec.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
-import type { EngineLeaf } from './incoming.js'
+import type { EngineLeaf, LeafFacts } from './incoming.js'
+import { type OwnedLeaf, type OwnedTree, ownedLeaf } from './state-access.js'
 
 export function leafAt(tree: ClientState['ratchetTree'], index: number): EngineLeaf | undefined {
   const node = tree[index * 2]
   return node?.nodeType === nodeTypes.leaf ? node.leaf : undefined
 }
 
+export function leafFromTree(tree: OwnedTree, index: number): OwnedLeaf | undefined
+export function leafFromTree(
+  tree: ClientState['ratchetTree'],
+  index: number,
+): EngineLeaf | undefined
+export function leafFromTree(
+  tree: ClientState['ratchetTree'] | OwnedTree,
+  index: number,
+): EngineLeaf | OwnedLeaf | undefined
+export function leafFromTree(
+  tree: ClientState['ratchetTree'] | OwnedTree,
+  index: number,
+): EngineLeaf | OwnedLeaf | undefined {
+  return Array.isArray(tree) ? leafAt(tree, index) : tree.leaves[index]
+}
+
 export function credentialEqual(
-  a: Pick<EngineLeaf, 'credential'>,
-  b: Pick<EngineLeaf, 'credential'>,
+  a: Pick<EngineLeaf, 'credential'> | LeafFacts,
+  b: Pick<EngineLeaf, 'credential'> | LeafFacts,
 ): boolean {
+  if ('identity' in a || 'identity' in b) {
+    const left =
+      'identity' in a
+        ? a.identity
+        : isDefaultCredential(a.credential) && a.credential.credentialType === 1
+          ? a.credential.identity
+          : null
+    const right =
+      'identity' in b
+        ? b.identity
+        : isDefaultCredential(b.credential) && b.credential.credentialType === 1
+          ? b.credential.identity
+          : null
+    return left != null && right != null && equalBytes(left, right)
+  }
   return (
     isDefaultCredential(a.credential) &&
     isDefaultCredential(b.credential) &&
@@ -45,7 +77,11 @@ export function renewalTree(state: ClientState, binding: ControllerBinding) {
     JSON.stringify({ v: 1, ...parsed, controller: binding }),
   )
   tree[index] = own
-  return { tree, original, own }
+  return {
+    state: { ...state, ratchetTree: tree },
+    original: ownedLeaf(original.leaf),
+    own: ownedLeaf(own.leaf),
+  }
 }
 
 export function basicCredentialIdentity(

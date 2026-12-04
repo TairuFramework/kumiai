@@ -20,7 +20,6 @@ import {
   type JudgingContext,
   verifyLeafCredential,
 } from './engine/authentication.js'
-import { makeEngineCredential as makeMLSCredential } from './engine/credential.js'
 import {
   type EngineLeaf,
   type IncomingFacts,
@@ -28,8 +27,19 @@ import {
   leafFacts,
   type ProposalFacts,
 } from './engine/incoming.js'
-import { credentialEqual, leafAt, replaceTreeLeaf } from './engine/lifecycle.js'
-import { isLeafNode } from './engine/receive.js'
+import { credentialEqual, leafFromTree as leafAt } from './engine/lifecycle.js'
+import {
+  candidateIdentity,
+  type OwnedLeaf,
+  type OwnedTree,
+  ownedTreeView,
+  replacedTreeView,
+  stateLeaf,
+  stateLeafTree,
+  stateLeaves,
+  stateRemoved,
+  treeViewForLegacy,
+} from './engine/state-access.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { LeafBindingError, LeafLapsedError, RevokeProofError } from './errors.js'
 import { assertBindingAuthorTime } from './group-credential.js'
@@ -157,7 +167,7 @@ export async function treeTime(
 
 export async function isLapsed(
   group: Pick<GroupHandle, 'state' | 'anchor' | 'registry'> & CryptoOptions,
-  leaf: EngineLeaf,
+  leaf: EngineLeaf | OwnedLeaf,
   registry: DeviceRegistry = group.registry,
   options?: YieldOptions,
 ): Promise<boolean> {
@@ -397,8 +407,8 @@ async function checkEntry(
 
 async function validateBoundLeaf(
   group: GroupHandle,
-  leaf: EngineLeaf,
-  previous?: EngineLeaf,
+  leaf: EngineLeaf | OwnedLeaf,
+  previous?: EngineLeaf | OwnedLeaf,
   welcome = false,
   judging: JudgingContext = { registry: group.registry, stage: 'full', mode: 'admit' },
 ): Promise<void> {
@@ -409,7 +419,10 @@ async function validateBoundLeaf(
     welcome,
     judging,
   )
-  await verifyLeafCredential(leaf.credential, leaf.signaturePublicKey, {
+  await ('verify' in leaf
+    ? leaf.verify
+    : (options: Parameters<typeof verifyLeafCredential>[2]) =>
+        verifyLeafCredential(leaf.credential, leaf.signaturePublicKey, options))({
     crypto: group.crypto,
     yield: judging.yield,
     judging: () => ({
@@ -430,8 +443,8 @@ async function validateBoundLeaf(
 
 export async function validateEntry(
   group: GroupHandle,
-  leaf: EngineLeaf,
-  previous?: EngineLeaf,
+  leaf: EngineLeaf | OwnedLeaf,
+  previous?: EngineLeaf | OwnedLeaf,
   judging: JudgingContext = { registry: group.registry, stage: 'full', mode: 'admit' },
 ): Promise<void> {
   await validateBoundLeaf(group, leaf, previous, false, judging)
@@ -440,8 +453,8 @@ export async function validateEntry(
 }
 
 export function isUnchangedCredential(
-  previous: Pick<EngineLeaf, 'credential' | 'signaturePublicKey'>,
-  leaf: Pick<EngineLeaf, 'credential' | 'signaturePublicKey'>,
+  previous: Pick<EngineLeaf, 'credential' | 'signaturePublicKey'> | OwnedLeaf,
+  leaf: Pick<EngineLeaf, 'credential' | 'signaturePublicKey'> | OwnedLeaf,
 ): boolean {
   return (
     credentialEqual(previous, leaf) &&
@@ -453,7 +466,7 @@ export function isUnchangedCredential(
 export function isUnchangedLeaf(
   tree: ClientState['ratchetTree'],
   index: number,
-  leaf: Pick<EngineLeaf, 'credential' | 'signaturePublicKey'>,
+  leaf: Pick<EngineLeaf, 'credential' | 'signaturePublicKey'> | OwnedLeaf,
 ): boolean {
   const held = leafAt(tree, index)
   return held != null && isUnchangedCredential(held, leaf)
@@ -464,7 +477,7 @@ export function isUnchangedLeaf(
  * issuer only with the credential it already held there. A Welcome joiner has no earlier tree, so
  * it keeps any evidenced child the tree it received holds.
  */
-type SurvivorOrigin = { kind: 'commit'; before: ClientState['ratchetTree'] } | { kind: 'welcome' }
+type SurvivorOrigin = { kind: 'commit'; before: OwnedTree } | { kind: 'welcome' }
 
 async function checkSurvivors(
   group: GroupHandle,
@@ -526,11 +539,10 @@ export async function validateWelcomeTree(
   group: GroupHandle,
   judging: JudgingContext = { registry: group.registry, stage: 'full', mode: 'rejudge' },
 ): Promise<void> {
-  for (const [index, node] of engineStateFor(group).ratchetTree.entries()) {
-    if (!isLeafNode(node)) continue
-    await validateBoundLeaf(group, node.leaf, undefined, true, judging)
-    if (judging.stage === 'full' && index === engineStateFor(group).privatePath.leafIndex * 2)
-      await checkAdmissionExpiry(group, leafFacts(node.leaf), judging.registry, judging)
+  for (const { leafIndex, leaf } of stateLeaves(engineStateFor(group))) {
+    await validateBoundLeaf(group, leaf, undefined, true, judging)
+    if (judging.stage === 'full' && leafIndex === group.ownLeafIndex)
+      await checkAdmissionExpiry(group, leafFacts(leaf), judging.registry, judging)
   }
   if (judging.stage === 'full')
     await checkSurvivors(
@@ -578,21 +590,21 @@ export async function prepareLifecycleGate(
         throw new LeafLapsedError('lapsed')
     }
   }
-  const before = engineStateFor(group).ratchetTree
+  const before = stateLeafTree(engineStateFor(group))
   const ledger = group.ledger.map(({ verified }) => verified)
   const afterLedger = [...ledger, ...entries]
   const beforeSize =
     controller == null
       ? 0
       : historySize({
-          tree: treeView({ ...engineStateFor(group), ratchetTree: before }),
+          tree: ownedTreeView(before),
           entries: ledger,
         })
   const beforeTime =
     controller == null ? 0 : await treeTime(group, controller, group.registry, params)
   const lapsed = new Set<number>()
   if (controller != null) {
-    for (let index = 0; index * 2 < before.length; index++) {
+    for (let index = 0; index < before.leaves.length; index++) {
       const leaf = leafAt(before, index)
       const binding = leaf == null ? undefined : identity(leafFacts(leaf)).controller
       const expiry =
@@ -721,10 +733,9 @@ export async function prepareLifecycleGate(
         leafFacts(old),
         judging(remove.removed, leafFacts(externalLeaf)),
       )
-      const tree = before.slice()
-      replaceTreeLeaf(tree, remove.removed, externalLeaf)
-      await checkTime(treeView({ ...engineStateFor(group), ratchetTree: tree }))
-      checkSize(treeView({ ...engineStateFor(group), ratchetTree: tree }))
+      const tree = replacedTreeView(before, remove.removed, externalLeaf)
+      await checkTime(tree)
+      checkSize(tree)
       return
     }
     if (controller != null && proofs.length > 0) {
@@ -842,7 +853,7 @@ export async function prepareLifecycleGate(
     )
   }
   const postApply = async (state: ClientState): Promise<void> => {
-    if (incomingCommit == null || state.groupActiveState.kind === 'removedFromGroup') return
+    if (incomingCommit == null || stateRemoved(state)) return
     const external =
       (incomingCommit.committer?.kind === 'member'
         ? incomingCommit.committer.leafIndex
@@ -851,7 +862,7 @@ export async function prepareLifecycleGate(
       incomingCommit.committer?.kind === 'member' ? incomingCommit.committer.leafIndex : undefined
     const hasRemoves = incomingCommit.proposals.some((proposal) => proposal.kind === 'remove')
     if (!external && senderIndex != null) {
-      const next = leafAt(state.ratchetTree, senderIndex)
+      const next = stateLeaf(state, senderIndex)
       const old = leafAt(before, senderIndex)
       if (
         next != null &&
@@ -866,7 +877,7 @@ export async function prepareLifecycleGate(
     }
     if (controller != null && senderIndex != null) {
       const old = leafAt(before, senderIndex)
-      const next = leafAt(state.ratchetTree, senderIndex)
+      const next = stateLeaf(state, senderIndex)
       const binding = next == null ? undefined : identity(leafFacts(next)).controller
       const expiry =
         binding == null
@@ -897,7 +908,7 @@ export async function prepareLifecycleGate(
 
 export type AssertSenderNotLapsedParams = YieldOptions & {
   group: GroupHandle
-  tree: ClientState['ratchetTree']
+  tree: ClientState['ratchetTree'] | OwnedTree
   leafIndex: number | null | undefined
   extensions: Array<GroupExtension>
 }
@@ -921,7 +932,7 @@ export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams)
     expiry != null &&
     expiry <
       (await attestedTreeTime({
-        tree: treeView({ ...engineStateFor(group), ratchetTree: tree }),
+        tree: Array.isArray(tree) ? treeViewForLegacy(tree) : ownedTreeView(tree),
         registry,
         controllerID: controller,
         ...options,
@@ -946,26 +957,21 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
     nowSeconds: Math.floor(params.now() / 1000),
   })
   const index = group.findMemberLeafIndex(normalizeDID(ownIdentity.id))
-  const old = index == null ? undefined : leafAt(engineStateFor(group).ratchetTree, index)
+  const old = index == null ? undefined : stateLeaf(engineStateFor(group), index)
   if (old == null || index == null) throw new LeafBindingError('identity-change')
-  const leaf = {
-    ...old,
-    signaturePublicKey: ownIdentity.publicKey,
-    credential: makeMLSCredential({ identity: ownIdentity, controller }),
-  }
+  const { leaf, preview } = candidateIdentity(engineStateFor(group), index, ownIdentity, controller)
   await validateEntry(group, leaf, old, {
     registry: group.registry,
     stage: 'full',
     mode: 'admit',
     yield: params.yield,
   })
-  const tree = engineStateFor(group).ratchetTree.slice()
-  replaceTreeLeaf(tree, index, leaf)
+  const tree = preview()
   const controllerID = group.anchor.controller
   if (controllerID == null) return
   if (
     (await attestedTreeTime({
-      tree: treeView({ ...engineStateFor(group), ratchetTree: tree }),
+      tree: tree,
       registry: group.registry,
       controllerID,
       crypto: group.crypto,
@@ -975,7 +981,7 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
     throw new RevokeProofError('effects-mismatch')
   const ledger = group.ledger.map(({ verified }) => verified)
   const size = historySize({
-    tree: treeView({ ...engineStateFor(group), ratchetTree: tree }),
+    tree: tree,
     entries: ledger,
   })
   if (

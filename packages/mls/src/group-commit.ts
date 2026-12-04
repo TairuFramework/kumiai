@@ -19,7 +19,8 @@ import {
 import { leafFacts, toIncomingChange } from './engine/incoming.js'
 import { decodePublicPackage, type KeyPackageBytes } from './engine/key-package-codec.js'
 import { basicCredentialIdentity } from './engine/lifecycle.js'
-import { assertNoPendingLeafProposals } from './engine/pending-proposals.js'
+import { assertStateHasNoPendingLeafProposals } from './engine/pending-proposals.js'
+import { stateLeafTree, stateWithPending } from './engine/state-access.js'
 import { encodeControlEnvelope } from './envelope.js'
 import { foldEnvelope } from './envelope-fold.js'
 import type { FoldInput } from './fold.js'
@@ -243,9 +244,9 @@ export async function commitWithEntries(
   if (extraProposals.some(isAddProposal) && !params.ratchetTreeExtension) {
     throw new Error('commitWithEntries: ratchet-tree extension is required for an Add')
   }
-  assertNoPendingLeafProposals(engineStateFor(group).unappliedProposals)
-  assertNoPendingLeafProposals(params.commitState?.unappliedProposals ?? {})
-  assertNoPendingLeafProposals(params.pendingState?.unappliedProposals ?? {})
+  assertStateHasNoPendingLeafProposals(engineStateFor(group))
+  assertStateHasNoPendingLeafProposals(params.commitState)
+  assertStateHasNoPendingLeafProposals(params.pendingState)
   const enacted = [...params.enacted]
   if (group.anchor.controller != null && group.findMemberLeafIndex(group.credential.id) == null) {
     throw new Error('the committer must hold a leaf')
@@ -303,7 +304,7 @@ export async function commitWithEntries(
 
   const sourceState = params.commitState ?? engineStateFor(group)
   const candidateTree = commitPreview(
-    { ...sourceState, unappliedProposals: params.pendingState?.unappliedProposals ?? {} },
+    stateWithPending(sourceState, params.pendingState),
     extraProposals,
   )
   const clocks = await preservationClock({
@@ -366,10 +367,10 @@ export async function commitWithEntries(
     entryIDs,
     enactedDeviceEntries,
   })
-  const commitState = {
-    ...(params.commitState ?? engineStateFor(group)),
-    unappliedProposals: params.pendingState?.unappliedProposals ?? {},
-  }
+  const commitState = stateWithPending(
+    params.commitState ?? engineStateFor(group),
+    params.pendingState,
+  )
 
   const proposals = [...extraProposals]
   const extensions = entryIDs.length > 0 ? extensionsWithHead(group, entryIDs) : undefined
@@ -391,7 +392,7 @@ export async function commitWithEntries(
         const change = toIncomingChange(incoming)
         return change.kind === 'commit' ? change.proposals : []
       })(),
-      senderLeafIndex: engineStateFor(group).privatePath.leafIndex,
+      senderLeafIndex: group.ownLeafIndex,
       reason: rejectionReason(cause),
     })
     error.cause = cause
@@ -646,7 +647,7 @@ export async function commitInvite({
     const stale =
       group.anchor.controller == null
         ? undefined
-        : staleLeafIndex(engineStateFor(group).ratchetTree, leafFacts(keyPackage.leafNode))
+        : staleLeafIndex(stateLeafTree(engineStateFor(group)), leafFacts(keyPackage.leafNode))
     const result = await commitWithEntries({
       yield: options.yield,
       now,

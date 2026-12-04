@@ -18,15 +18,14 @@ import {
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
 import { batchAuthService, verifyLeafCredential } from './engine/authentication.js'
-import { fromEngineExtensionList, fromEngineExtensions } from './engine/extensions.js'
+import { fromEngineExtensions } from './engine/extensions.js'
 import {
   cloneEngineContext,
   deriveEngineContext,
   ensureClientConfig,
 } from './engine/group-context.js'
 import { type IncomingFacts, toIncomingChange } from './engine/incoming.js'
-import { assertNoPendingLeafProposals } from './engine/pending-proposals.js'
-import { toPendingProposals } from './engine/proposals.js'
+import { assertStateHasNoPendingLeafProposals } from './engine/pending-proposals.js'
 import {
   authenticatedCommitHeader,
   createSelfRemovalProposal,
@@ -34,10 +33,7 @@ import {
   decrypt,
   decryptStaged,
   type EngineFrame,
-  isBasicCredential,
   isCommitFrame,
-  isKeyPackageLeaf,
-  isLeafNode,
   type MlsContext,
   type ProcessedFrame,
   processFrame,
@@ -57,7 +53,17 @@ import {
   exportSecret,
   reserveHandshake,
 } from './engine/send.js'
-import { readSenderLeafIndex } from './engine/sender-data.js'
+import {
+  applicationSenderFacts,
+  type OwnedTree,
+  ownLeaf,
+  stateEpoch,
+  stateLeafTree,
+  stateLeaves,
+  stateMemberCount,
+  statePendingProposals,
+  stateSummary,
+} from './engine/state-access.js'
 import {
   canAdvanceSender,
   ownLeafIndex,
@@ -95,7 +101,6 @@ import {
   isLapsed,
   isUnchangedCredential,
   type LifecycleGate,
-  leafAt,
   prepareLifecycleGate,
   rejectionReason,
 } from './lifecycle.js'
@@ -148,8 +153,8 @@ type FoldedGroupHandleParams = GroupHandleParams & { [FOLDED_CONTROL]: FoldedCon
 async function computeAdmission(
   view: Pick<GroupHandle, 'state' | 'anchor' | 'registry'> & CryptoOptions & YieldOptions,
 ): Promise<SendAdmission> {
-  const leaf = leafAt(view.state.ratchetTree, view.state.privatePath.leafIndex)
-  const epoch = Number(view.state.groupContext.epoch)
+  const leaf = ownLeaf(view.state)
+  const epoch = Number(stateEpoch(view.state))
   return Object.freeze(
     leaf != null && (await isLapsed(view, leaf, view.registry, view))
       ? { epoch, admissible: false, reason: 'lapsed' }
@@ -424,17 +429,17 @@ function ledgerLogEntry(
  */
 async function registryWithTreeBindings(
   registry: DeviceRegistry,
-  tree: ClientState['ratchetTree'],
+  tree: OwnedTree,
   anchor: GroupAnchor,
   options?: CryptoOptions & YieldOptions,
 ): Promise<DeviceRegistry> {
   if (anchor.controller == null) return registry
   const devices = new Map(registry.devices)
-  for (const node of tree) {
-    if (!isLeafNode(node) || !isBasicCredential(node.leaf.credential)) continue
+  for (const leaf of tree.leaves) {
+    if (leaf?.identity == null) continue
     let parsed: ReturnType<typeof parseMLSCredentialIdentity>
     try {
-      parsed = parseMLSCredentialIdentity(node.leaf.credential.identity)
+      parsed = parseMLSCredentialIdentity(leaf.identity)
     } catch {
       // An unparseable leaf cannot supply reset re-admission evidence.
       continue
@@ -667,11 +672,11 @@ export class GroupHandle {
   }
 
   get epoch(): bigint {
-    return this.#state.groupContext.epoch
+    return stateEpoch(this.#state)
   }
 
   get treeHash(): Uint8Array {
-    return this.#state.groupContext.treeHash
+    return stateSummary(this.#state).treeHash
   }
 
   /** Group context extensions with copied data. */
@@ -681,7 +686,7 @@ export class GroupHandle {
 
   /** Unapplied proposals as kumiai types, in a fresh array. */
   pendingProposals(): Array<PendingProposal> {
-    return toPendingProposals(this.#state.unappliedProposals)
+    return statePendingProposals(this.#state)
   }
 
   /** This member's leaf index in the ratchet tree. */
@@ -951,7 +956,7 @@ export class GroupHandle {
       })
       const registry = await registryWithTreeBindings(
         folded.registry,
-        this.#state.ratchetTree,
+        stateLeafTree(this.#state),
         this.#anchor,
         { crypto: this.#crypto, yield: options?.yield },
       )
@@ -1108,7 +1113,7 @@ export class GroupHandle {
       })
       const registry = await registryWithTreeBindings(
         folded.registry,
-        this.#state.ratchetTree,
+        stateLeafTree(this.#state),
         this.#anchor,
         { crypto: this.#crypto, yield: opts?.yield },
       )
@@ -1151,43 +1156,38 @@ export class GroupHandle {
   }
 
   get memberCount(): number {
-    return this.#state.ratchetTree.filter((node) => node != null && isLeafNode(node)).length
+    return stateMemberCount(this.#state)
   }
 
   *#iterateMembers(): Generator<GroupMember> {
-    const tree = this.#state.ratchetTree
-    for (let i = 0; i < tree.length; i++) {
-      const node = tree[i]
-      if (node != null && isLeafNode(node)) {
-        const credential = node.leaf.credential
-        if ('identity' in credential) {
-          let parsed: ReturnType<typeof parseMLSCredentialIdentity>
-          try {
-            parsed = parseMLSCredentialIdentity(credential.identity)
-          } catch {
-            continue
-          }
-          // `?? parsed.id` is the did:key case, where long form IS the id. It is unreachable
-          // for peer:4 for any leaf that entered through an add or a join: makeMLSCredential
-          // refuses to build a peer:4 identity without a long form, and validateCredential
-          // rejects any peer:4 leaf lacking one before it can enter a ratchet tree. restore
-          // trusts the host's own persisted state, so neither gate runs on that path.
-          const controller = parsed.controller ? parsed.controller.id : undefined
-          const beacon =
-            controller != null
-              ? beaconOf({ registry: this.#registry, controllerDID: controller })
-              : undefined
-          // A KeyPackage leaf node is unique to its KeyPackage by its fresh HPKE key, and stays
-          // in the tree only until the member's own path or Update replaces it.
-          const admission = isKeyPackageLeaf(node.leaf) ? toB64(node.leaf.hpkePublicKey) : undefined
-          yield {
-            leafIndex: i / 2,
-            id: parsed.id,
-            longForm: parsed.longForm ?? parsed.id,
-            ...(controller ? { controller } : {}),
-            ...(beacon ? { controllerBeacon: beacon } : {}),
-            ...(admission != null ? { admission } : {}),
-          }
+    for (const { leafIndex, leaf } of stateLeaves(this.#state)) {
+      if (leaf.identity != null) {
+        let parsed: ReturnType<typeof parseMLSCredentialIdentity>
+        try {
+          parsed = parseMLSCredentialIdentity(leaf.identity)
+        } catch {
+          continue
+        }
+        // `?? parsed.id` is the did:key case, where long form IS the id. It is unreachable
+        // for peer:4 for any leaf that entered through an add or a join: makeMLSCredential
+        // refuses to build a peer:4 identity without a long form, and validateCredential
+        // rejects any peer:4 leaf lacking one before it can enter a ratchet tree. restore
+        // trusts the host's own persisted state, so neither gate runs on that path.
+        const controller = parsed.controller ? parsed.controller.id : undefined
+        const beacon =
+          controller != null
+            ? beaconOf({ registry: this.#registry, controllerDID: controller })
+            : undefined
+        // A KeyPackage leaf node is unique to its KeyPackage by its fresh HPKE key, and stays
+        // in the tree only until the member's own path or Update replaces it.
+        const admission = leaf.lifetime != null ? toB64(leaf.encryptionKey) : undefined
+        yield {
+          leafIndex,
+          id: parsed.id,
+          longForm: parsed.longForm ?? parsed.id,
+          ...(controller ? { controller } : {}),
+          ...(beacon ? { controllerBeacon: beacon } : {}),
+          ...(admission != null ? { admission } : {}),
         }
       }
     }
@@ -1317,7 +1317,7 @@ export class GroupHandle {
    */
   async encrypt({ plaintext, ...opts }: GroupHandleEncryptParams): Promise<Uint8Array> {
     return mutexFor(this).run(async () => {
-      const own = leafAt(this.#state.ratchetTree, this.#state.privatePath.leafIndex)
+      const own = ownLeaf(this.#state)
       if (own != null && (await isLapsed(this, own))) throw new LeafLapsedError('lapsed')
       const result = await encryptApplication({
         context: this.#context,
@@ -1333,7 +1333,7 @@ export class GroupHandle {
   /**
    * Move this member's own application ratchet forward so the next {@link encrypt} uses
    * generation `target` — the generation read from
-   * `state.secretTree.leafNodes[2 * leafIndex].application.generation` (0 before the leaf
+   * the application sender generation (0 before the leaf
    * secret is derived). The resulting state is the one `target - current` empty encrypts
    * would leave, with no frame produced: the retired chain secrets are zeroed, and the
    * epoch and every other member's ratchet are untouched. A target at or below the current
@@ -1368,11 +1368,10 @@ export class GroupHandle {
       throw new RangeError(`advanceSenderGeneration: maxSteps ${maxSteps} is not a step count`)
     }
     return mutexFor(this).run(async () => {
-      const own = leafAt(this.#state.ratchetTree, this.#state.privatePath.leafIndex)
+      const own = ownLeaf(this.#state)
       if (own != null && (await isLapsed(this, own))) throw new LeafLapsedError('lapsed')
       checkCanSendApplicationMessages(this.#state)
-      const node = Number(this.#state.privatePath.leafIndex) * 2
-      const current = this.#state.secretTree.leafNodes[node]?.application.generation ?? 0
+      const current = ownSenderGeneration(this.#state)
       if (target <= current) return
       if (maxSteps != null && target - current > maxSteps) {
         throw new RangeError(
@@ -1703,7 +1702,7 @@ export class GroupHandle {
       })
       const registry = await registryWithTreeBindings(
         folded.registry,
-        this.#state.ratchetTree,
+        stateLeafTree(this.#state),
         this.#anchor,
         { crypto: this.#crypto, yield: opts?.yield },
       )
@@ -1761,20 +1760,17 @@ export class GroupHandle {
    */
   bindingOfDID(did: string): LeafBinding | undefined {
     const target = normalizeDID(did)
-    const tree = this.#state.ratchetTree
-    for (const node of tree) {
-      if (node == null || !isLeafNode(node)) continue
-      const credential = node.leaf.credential
-      if (!('identity' in credential)) continue
+    for (const { leaf } of stateLeaves(this.#state)) {
+      if (leaf.identity == null) continue
       let parsed: ReturnType<typeof parseMLSCredentialIdentity>
       try {
-        parsed = parseMLSCredentialIdentity(credential.identity)
+        parsed = parseMLSCredentialIdentity(leaf.identity)
       } catch {
         continue
       }
       if (normalizeDID(parsed.id) !== target) continue
       return {
-        leafKey: node.leaf.signaturePublicKey,
+        leafKey: leaf.signaturePublicKey,
         ...(parsed.controller != null
           ? {
               controller: parsed.controller.id,
@@ -1865,7 +1861,7 @@ export class GroupHandle {
       decoded = parsed
     }
     return mutexFor(this).run(async () => {
-      if (isCommitFrame(decoded)) assertNoPendingLeafProposals(this.#state.unappliedProposals)
+      if (isCommitFrame(decoded)) assertStateHasNoPendingLeafProposals(this.#state)
       const proposalEpoch = readProposalEpoch(decoded)
       // Past proposals cannot be enacted at this epoch and need no ratchet or ledger work.
       if (proposalEpoch != null && proposalEpoch < this.epoch) return null
@@ -1875,21 +1871,8 @@ export class GroupHandle {
       const previousAdmission = this.#admission
       const application = readApplicationFrame(decoded)
       if (application != null) {
-        const historical = this.#state.historicalReceiverData.get(application.epoch)
-        const index = await readSenderLeafIndex(
-          this.#context,
-          historical?.senderDataSecret ?? this.#state.keySchedule.senderDataSecret,
-          application,
-        )
-        await assertSenderNotLapsed({
-          group: this,
-          yield: opts.yield,
-          tree: historical?.ratchetTree ?? this.#state.ratchetTree,
-          leafIndex: index,
-          extensions: fromEngineExtensionList(
-            (historical?.groupContext ?? this.#state.groupContext).extensions,
-          ),
-        })
+        const facts = await applicationSenderFacts(this.#state, this.#context, application)
+        await assertSenderNotLapsed({ group: this, yield: opts.yield, ...facts })
       }
       let result: ProcessedFrame
       try {
@@ -2078,7 +2061,7 @@ export async function deriveGroup(
 export type InternalHandleParams = GroupHandleParams
 
 export async function createGroupHandle(params: InternalHandleParams): Promise<GroupHandle> {
-  assertNoPendingLeafProposals(params.state.unappliedProposals)
+  assertStateHasNoPendingLeafProposals(params.state)
   const anchor = readGroupAnchor({ extensions: () => fromEngineExtensions(params.state) })
   if (anchor == null) {
     throw new Error('group has no anchor extension; cannot seed a control roster')
@@ -2092,7 +2075,7 @@ export async function createGroupHandle(params: InternalHandleParams): Promise<G
   )
   const registry = await registryWithTreeBindings(
     folded.registry,
-    params.state.ratchetTree,
+    stateLeafTree(params.state),
     anchor,
     { crypto, yield: params.yield },
   )

@@ -1,15 +1,14 @@
 import type { CryptoProvider } from '@kokuin/crypto'
-import { equalBytes } from '@sozai/bytes'
 
 import { type ClientState, decodeClientState, encodeClientState } from './codec.js'
 import type { MemberCredential } from './credential.js'
-import { mergeReservations, ownHandshakeGeneration } from './engine/reservation.js'
+import { mergeReceiveEngineState } from './engine/persistence.js'
+import { stateSummary } from './engine/state-access.js'
 import { GroupStateMismatchError } from './errors.js'
 import { restoreGroup } from './group-create.js'
 import type { GroupHandle } from './group-handle.js'
 import { engineStateFor } from './group-handle.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
-import { mergeReceiveSecretTree } from './secret-tree.js'
 
 /** A GroupHandle's persisted form: opaque ClientState bytes, credential and ledger as JSON. */
 export type SerializedGroupState = {
@@ -29,11 +28,7 @@ export type GroupStateSummary = {
 export function readGroupStateSummary(serialized: SerializedGroupState): GroupStateSummary {
   const state = decodeState(serialized.mlsState)
   checkSerializedEpoch(serialized, state)
-  return {
-    groupID: state.groupContext.groupId.slice(),
-    epoch: state.groupContext.epoch,
-    treeHash: state.groupContext.treeHash.slice(),
-  }
+  return stateSummary(state)
 }
 
 export type DeserializedGroupState = {
@@ -84,32 +79,11 @@ export function mergeReceiveState(
   const state = decodeState(durable.mlsState)
   checkSerializedEpoch(durable, state)
   const source = decodeState(volatile)
-  if (!equalBytes(state.groupContext.groupId, source.groupContext.groupId)) {
-    throw new GroupStateMismatchError('groupID')
-  }
-  if (state.groupContext.epoch !== source.groupContext.epoch) {
-    throw new GroupStateMismatchError('epoch')
-  }
-  if (!equalBytes(state.groupContext.treeHash, source.groupContext.treeHash)) {
-    throw new GroupStateMismatchError('treeHash')
-  }
-  if (state.privatePath.leafIndex !== source.privatePath.leafIndex) {
-    throw new GroupStateMismatchError('leafIndex')
-  }
-  const secretTree = mergeReceiveSecretTree({ target: state.secretTree, source: source.secretTree })
-  const reservation = mergeReservations({
-    epoch: state.groupContext.epoch,
-    durable: state,
-    volatile: source,
-    mergedGeneration: ownHandshakeGeneration({ ...state, secretTree }),
-  })
-  state.secretTree = secretTree
-  if (reservation === undefined) delete state.handshakeReservation
-  else state.handshakeReservation = reservation
+  mergeReceiveEngineState(state, source)
   return {
     ...durable,
     mlsState: encodeClientState(state),
-    epoch: Number(state.groupContext.epoch),
+    epoch: Number(stateSummary(state).epoch),
   }
 }
 
@@ -156,7 +130,7 @@ function parseLedgerEntries(value: unknown): Array<string> {
 function checkSerializedEpoch(serialized: SerializedGroupState, state: ClientState): void {
   if (
     !Number.isSafeInteger(serialized.epoch) ||
-    BigInt(serialized.epoch) !== state.groupContext.epoch
+    BigInt(serialized.epoch) !== stateSummary(state).epoch
   ) {
     throw new GroupStateMismatchError('serializedEpoch')
   }

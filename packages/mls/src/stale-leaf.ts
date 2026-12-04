@@ -4,7 +4,8 @@ import { readCapability } from './capability.js'
 import type { ClientState } from './codec.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
 import { type LeafFacts, leafFacts, type ProposalFacts } from './engine/incoming.js'
-import { leafAt } from './engine/lifecycle.js'
+import { leafFromTree as leafAt } from './engine/lifecycle.js'
+import type { OwnedTree } from './engine/state-access.js'
 import { LeafBindingError } from './errors.js'
 
 /** More than one leaf of a lifecycle group names the DID an admission would replace. */
@@ -55,9 +56,12 @@ export function assertNewerBinding(leaf: LeafFacts, replaced: LeafFacts): void {
     throw new LeafBindingError('renewal-order')
 }
 
-function leafIndicesOf(tree: ClientState['ratchetTree'], did: string): Array<number> {
+function leafIndicesOf(tree: ClientState['ratchetTree'] | OwnedTree, did: string): Array<number> {
   const indices: Array<number> = []
-  for (const [position] of tree.entries()) {
+  for (const position of Array.from(
+    { length: Array.isArray(tree) ? tree.length : tree.leaves.length * 2 },
+    (_, index) => index,
+  )) {
     const leaf = leafAt(tree, position / 2)
     if (leaf != null && leafDID(leafFacts(leaf)) === did) indices.push(position / 2)
   }
@@ -69,7 +73,7 @@ function leafIndicesOf(tree: ClientState['ratchetTree'], did: string): Array<num
  * or `undefined` when it holds none. Two or more such leaves are ambiguous and refused.
  */
 export function staleLeafIndex(
-  tree: ClientState['ratchetTree'],
+  tree: ClientState['ratchetTree'] | OwnedTree,
   leaf: LeafFacts,
 ): number | undefined {
   const did = leafDID(leaf)
@@ -81,7 +85,7 @@ export function staleLeafIndex(
 
 export type StaleLeafReplacementParams = {
   /** The tree before the commit. */
-  before: ClientState['ratchetTree']
+  before: ClientState['ratchetTree'] | OwnedTree
   /** The leaf a Remove targets. */
   target: number
   /** Every proposal the commit carries. */

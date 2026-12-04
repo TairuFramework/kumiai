@@ -5,18 +5,13 @@ import {
   type InceptionEvent,
   pruneLog,
 } from '@kokuin/controller'
-import {
-  type CryptoOptions,
-  createSigningIdentityForDID,
-  type DIDString,
-  normalizeDID,
-} from '@kokuin/token'
+import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 
 import type { ClientState } from './codec.js'
 import { effectDelta, ingestControllerLog } from './controller-ingest.js'
 import { closureOf, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
-import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
+import type { ControllerBinding } from './credential.js'
 import {
   type EngineProposal,
   pendingSelfRemovals,
@@ -24,6 +19,7 @@ import {
   restoreRenewalHistory,
 } from './engine/commit.js'
 import { renewalTree } from './engine/lifecycle.js'
+import { hasPendingProposals, ownSigningIdentity, stateLeaf } from './engine/state-access.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { foldEnvelope } from './envelope-fold.js'
 import { LeafBindingError, RevokeProofError, type RevokeProofReason } from './errors.js'
@@ -38,7 +34,7 @@ import {
   type VerifiedLedgerEntry,
   verifyLedgerEntry,
 } from './ledger.js'
-import { attestedTreeTime, isLapsed, leafAt, treeTime, validateEntry } from './lifecycle.js'
+import { attestedTreeTime, isLapsed, treeTime, validateEntry } from './lifecycle.js'
 import {
   authenticateLifecycleProof,
   lifecycleProofEffects,
@@ -191,7 +187,7 @@ export async function commitSelfRemovals(
 ): Promise<CommitResult | null> {
   return mutexFor(group).run(async () => {
     const pendingState = pendingSelfRemovals(engineStateFor(group))
-    if (Object.keys(pendingState.unappliedProposals).length === 0) return null
+    if (!hasPendingProposals(pendingState)) return null
     const tokens: Array<string> = []
     const result = await commitWithEntries({
       yield: options?.yield,
@@ -218,18 +214,7 @@ export type RevokeBuildResult =
   | { status: 'not-provable'; reason: RevokeProofReason }
 
 function ownIdentity(group: GroupHandle) {
-  const leaf = leafAt(
-    engineStateFor(group).ratchetTree,
-    engineStateFor(group).privatePath.leafIndex,
-  )
-  if (leaf == null || !('identity' in leaf.credential))
-    throw new LeafBindingError('identity-change')
-  const parsed = parseMLSCredentialIdentity(leaf.credential.identity)
-  return createSigningIdentityForDID({
-    id: (parsed.longForm ?? parsed.id) as DIDString,
-    privateKey: engineStateFor(group).signaturePrivateKey,
-    crypto: group.crypto,
-  })
+  return ownSigningIdentity(engineStateFor(group), { crypto: group.crypto })
 }
 
 export type PreservationClockParams = YieldOptions & {
@@ -360,7 +345,7 @@ export async function renewLeaf({
       controller: binding,
       nowSeconds: Math.floor(now() / 1000),
     })
-    const { tree, original, own } = renewalTree(engineStateFor(group), binding)
+    const { state: renewed, original, own } = renewalTree(engineStateFor(group), binding)
     const tokens: Array<string> = []
     let candidate = group.registry
     if (options?.controllerLog != null) {
@@ -406,7 +391,7 @@ export async function renewLeaf({
         tokens.push(token)
       }
     }
-    await validateEntry(group, own.leaf, original.leaf, {
+    await validateEntry(group, own, original, {
       yield: options.yield,
       registry: candidate,
       stage: 'full',
@@ -416,7 +401,7 @@ export async function renewLeaf({
       const entries = group.ledger.map(({ verified }) => verified)
       const before = historySize({ tree: treeView(engineStateFor(group)), entries })
       const after = historySize({
-        tree: treeView({ ...engineStateFor(group), ratchetTree: tree }),
+        tree: treeView(renewed),
         entries,
       })
       if (after > HISTORY_HORIZON && after > before) throw new LeafBindingError('history-horizon')
@@ -425,7 +410,7 @@ export async function renewLeaf({
       group,
       proposals: [],
       tokens,
-      commitState: { ...engineStateFor(group), ratchetTree: tree },
+      commitState: renewed,
       yield: options.yield,
     })
   })
@@ -445,7 +430,7 @@ export async function removeLapsedLeaves(
     const removed: Array<string> = []
     const proposals: Array<EngineProposal> = []
     for (const member of group.listMembers()) {
-      const leaf = leafAt(engineStateFor(group).ratchetTree, member.leafIndex)
+      const leaf = stateLeaf(engineStateFor(group), member.leafIndex)
       if (leaf == null || !(await isLapsed(group, leaf, group.registry, options))) continue
       removed.push(member.id)
       proposals.push(removeProposal(member.leafIndex))
@@ -665,7 +650,7 @@ export async function revokeWithProof({
       const derived = await lifecycleProofEffects(group, verified, group.registry, params)
       value.revoked = derived.revoked
       value.removed = derived.removed
-      if (derived.removeLeafIndices.includes(engineStateFor(group).privatePath.leafIndex))
+      if (derived.removeLeafIndices.includes(group.ownLeafIndex))
         return { status: 'self-affected', subject: group.credential.id }
       await verifyLifecycleProof(group, verified, group.registry, params)
       const proposals: Array<EngineProposal> = derived.removeLeafIndices.map(removeProposal)

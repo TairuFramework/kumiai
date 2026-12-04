@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 
 const modules = [
@@ -24,5 +24,12 @@ test('create and welcome use the internal asynchronous handle factory', () => {
     const source = readFileSync(new URL(`../src/${name}.ts`, import.meta.url), 'utf8')
     expect(source).not.toContain('GroupHandle.create(')
     expect(source).toContain('createGroupHandle(')
+  }
+  for (const name of readdirSync(new URL('../src/', import.meta.url))) {
+    if (!name.endsWith('.ts')) continue
+    const source = readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8')
+    expect(source, name).not.toMatch(
+      /\.(ratchetTree|privatePath|signaturePrivateKey|groupContext|keySchedule|secretTree|unappliedProposals|groupActiveState)\b/,
+    )
   }
 })
