@@ -26,7 +26,7 @@ catalog:
   '@enkaku/transport': ^0.23.3
   '@kokuin/capability': ^0.7.3
   '@kokuin/controller': ^0.7.3
-  '@kokuin/crypto': ^0.7.1
+  '@kokuin/crypto': ^0.7.2
   '@kokuin/crypto-napi': ^0.7.4
   '@kokuin/token': ^0.8.1
   '@sozai/async': ^0.4.6
