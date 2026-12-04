@@ -1,3 +1,4 @@
+import { randomIdentity } from '@kokuin/token'
 import {
   contentTypes,
   createApplicationMessage,
@@ -11,20 +12,69 @@ import {
 } from 'ts-mls'
 import { expect, test } from 'vitest'
 
-import { createRealGroup } from './fixtures/real-group.js'
+import {
+  commitInvite,
+  createGroup,
+  createInvite,
+  createKeyPackageBundle,
+  ledgerEntryDigest,
+  processWelcome,
+} from '../src/index.js'
+import { engineContext, engineState } from './fixtures/engine.js'
+
+async function oracleGroup(groupID: string) {
+  const creator = randomIdentity()
+  const identity = randomIdentity()
+  const bodies = new Map<string, string>()
+  const resolveLedgerEntries = async (ids: Array<string>) =>
+    ids.map((id) => {
+      const token = bodies.get(id)
+      if (token == null) throw new Error('missing ledger entry')
+      return token
+    })
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: creator,
+    groupID,
+    resolveLedgerEntries,
+  })
+  const { invite } = await createInvite({
+    group,
+    identity: creator,
+    recipientDID: identity.id,
+    permission: 'member',
+  })
+  for (const token of invite.ledgerEntries) bodies.set(ledgerEntryDigest(token), token)
+  const bundle = await createKeyPackageBundle({ now: Date.now, identity })
+  const added = await commitInvite({
+    now: Date.now,
+    group,
+    keyPackage: bundle.publicPackage,
+    invite,
+  })
+  const joined = await processWelcome({
+    identity,
+    invite,
+    welcome: added.welcomeMessage,
+    keyPackageBundle: bundle,
+    options: { resolveLedgerEntries },
+  })
+  return { committer: { handle: added.newGroup }, members: [{ handle: joined.group }] }
+}
+
 import { readSenderData } from './fixtures/sender-data-oracle.js'
 
 test('the sender-data oracle agrees with public ratchets on real frames', async () => {
-  const group = await createRealGroup(1, 'sender-data-oracle')
+  const group = await oracleGroup('sender-data-oracle')
   const sender = group.members[0]?.handle
   if (sender == null) throw new Error('missing sender')
   const receiver = group.committer.handle
-  let state = sender.state
+  let state = engineState(sender)
   const leafIndex = state.privatePath.leafIndex
   const generations: Array<number> = []
   for (let i = 0; i < 3; i++) {
     const proposal = await createProposal({
-      context: sender.context,
+      context: engineContext(sender),
       state,
       proposal: { proposalType: defaultProposalTypes.remove, remove: { removed: leafIndex } },
     })
@@ -33,27 +83,27 @@ test('the sender-data oracle agrees with public ratchets on real frames', async 
     }
     const observed = await readSenderData({
       message: proposal.message.privateMessage,
-      senderDataSecret: receiver.state.keySchedule.senderDataSecret,
-      cipherSuite: receiver.context.cipherSuite,
+      senderDataSecret: engineState(receiver).keySchedule.senderDataSecret,
+      cipherSuite: engineContext(receiver).cipherSuite,
     })
     expect(observed.leafIndex).toBe(leafIndex)
     expect(observed.reuseGuard).toHaveLength(4)
     generations.push(observed.generation)
     // An independent receiver authenticates each frame and advances its public handshake ratchet.
     await receiver.processMessage({ message: encode(mlsMessageEncoder, proposal.message) })
-    expect(receiver.state.secretTree.leafNodes[Number(leafIndex) * 2]?.handshake.generation).toBe(
-      observed.generation + 1,
-    )
+    expect(
+      engineState(receiver).secretTree.leafNodes[Number(leafIndex) * 2]?.handshake.generation,
+    ).toBe(observed.generation + 1)
     state = { ...state, secretTree: proposal.newState.secretTree }
   }
   expect(generations).toEqual([0, 1, 2])
 
   const application = await createApplicationMessage({
-    context: sender.context,
+    context: engineContext(sender),
     state,
     message: new TextEncoder().encode('independent application ratchet'),
   })
-  const commit = await createCommit({ context: sender.context, state: application.newState })
+  const commit = await createCommit({ context: engineContext(sender), state: application.newState })
   for (const [message, generation, contentType] of [
     [application.message, 0, contentTypes.application],
     [commit.commit, 3, contentTypes.commit],
@@ -61,8 +111,8 @@ test('the sender-data oracle agrees with public ratchets on real frames', async 
     if (message.wireformat !== wireformats.mls_private_message) throw new Error('not private')
     const observed = await readSenderData({
       message: message.privateMessage,
-      senderDataSecret: receiver.state.keySchedule.senderDataSecret,
-      cipherSuite: receiver.context.cipherSuite,
+      senderDataSecret: engineState(receiver).keySchedule.senderDataSecret,
+      cipherSuite: engineContext(receiver).cipherSuite,
     })
     expect(message.privateMessage.contentType).toBe(contentType)
     expect(observed.leafIndex).toBe(leafIndex)
@@ -78,17 +128,17 @@ test('the sender-data oracle agrees with public ratchets on real frames', async 
 })
 
 test('the sender-data oracle authenticates the header and ciphertext sample', async () => {
-  const group = await createRealGroup(1, 'sender-data-authentication')
+  const group = await oracleGroup('sender-data-authentication')
   const sender = group.members[0]?.handle
   if (sender == null) throw new Error('missing sender')
-  const built = await createCommit({ context: sender.context, state: sender.state })
+  const built = await createCommit({ context: engineContext(sender), state: engineState(sender) })
   if (built.commit.wireformat !== wireformats.mls_private_message) throw new Error('not private')
   const message = built.commit.privateMessage
   const read = (message: PrivateMessage) =>
     readSenderData({
       message,
-      senderDataSecret: group.committer.handle.state.keySchedule.senderDataSecret,
-      cipherSuite: group.committer.handle.context.cipherSuite,
+      senderDataSecret: engineState(group.committer.handle).keySchedule.senderDataSecret,
+      cipherSuite: engineContext(group.committer.handle).cipherSuite,
     })
   const flip = (bytes: Uint8Array): Uint8Array => {
     const changed = bytes.slice()
@@ -96,7 +146,7 @@ test('the sender-data oracle authenticates the header and ciphertext sample', as
     return changed
   }
   await expect(read(message)).resolves.toMatchObject({
-    leafIndex: sender.state.privatePath.leafIndex,
+    leafIndex: engineState(sender).privatePath.leafIndex,
     generation: 0,
   })
   for (const changed of [

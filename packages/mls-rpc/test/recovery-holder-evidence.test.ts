@@ -1,7 +1,6 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { OwnIdentity } from '@kokuin/token'
 import * as mls from '@kumiai/mls'
 import {
   type ControllerBinding,
@@ -9,13 +8,12 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  decodeClientState,
-  encodeClientState,
   type GroupHandle,
   processWelcome,
-  restoreGroup,
+  restoreGroupState,
+  type SerializedGroupState,
+  serializeGroupState,
 } from '@kumiai/mls'
-import { nodeTypes } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
@@ -26,21 +24,8 @@ import {
   type RecoveryBindingRequest,
   type RecoveryCandidate,
 } from '../src/recovery.js'
+import * as fixture from './fixtures/controller.js'
 import { createRealBoundRecovery } from './fixtures/real-group.js'
-
-// Imported at collection, not inside the first test: transforming the cross-package fixture under
-// load overran that test's 5s timeout.
-const fixture = (await import(
-  new URL('../../mls/test/fixtures/lifecycle-ledger.ts', import.meta.url).href
-)) as {
-  agent: (byte: number) => OwnIdentity
-  bindingFor: (
-    identity: OwnIdentity,
-    prefix?: ControllerBinding['prefix'],
-    issuer?: { identity: OwnIdentity; parent: string },
-  ) => Promise<ControllerBinding>
-  trustedGrant: (identity: OwnIdentity) => Promise<string>
-}
 
 async function chainedRecovery() {
   const alice = fixture.agent(41)
@@ -252,18 +237,17 @@ test('recoveryAfterRestartKeepsEvidence', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'recovery-holder-evidence-'))
   try {
     const original = fixture.member()
-    await writeFile(join(directory, 'state'), encodeClientState(original.state))
+    await writeFile(join(directory, 'state'), serializeGroupState(original).mlsState)
     await writeFile(
       join(directory, 'metadata.json'),
-      JSON.stringify({ credential: original.credential, ledgerEntries: original.ledgerTokens }),
+      JSON.stringify({ ...serializeGroupState(original), mlsState: undefined }),
     )
-    const state = decodeClientState(await readFile(join(directory, 'state')))
-    if (state == null) throw new Error('Invalid persisted MLS state')
-    const metadata = JSON.parse(await readFile(join(directory, 'metadata.json'), 'utf8')) as {
-      credential: GroupHandle['credential']
-      ledgerEntries: Array<string>
-    }
-    const restored = await restoreGroup({ state, ...metadata })
+    const metadata = JSON.parse(
+      await readFile(join(directory, 'metadata.json'), 'utf8'),
+    ) as SerializedGroupState
+    const restored = await restoreGroupState({
+      serialized: { ...metadata, mlsState: await readFile(join(directory, 'state')) },
+    })
     expect(restored.bindingOfDID(fixture.bob.id)?.holderGrant).toBe(fixture.binding.holderGrant)
     fixture.reload(restored)
     const requester = fixture.requester()
@@ -290,12 +274,11 @@ test('recovery binding state carries a membership binding', async () => {
     member: { add: 'member-add', g: 0 },
     iat: 100,
   }
-  const own = group.state.ratchetTree[0]
-  if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing leaf')
-  own.leaf.credential = {
-    credentialType: 1,
-    identity: new TextEncoder().encode(JSON.stringify({ id: identity.id, controller: binding })),
-  }
+  const originalBinding = group.bindingOfDID.bind(group)
+  group.bindingOfDID = (did) =>
+    did === identity.id
+      ? { ...binding, controller: binding.id, leafKey: identity.publicKey }
+      : originalBinding(did)
   let offered = binding
   const host = vi.fn(async (_request: RecoveryBindingRequest) => offered)
   const validation = vi.spyOn(mls, 'assertRecoveryBinding').mockResolvedValue()

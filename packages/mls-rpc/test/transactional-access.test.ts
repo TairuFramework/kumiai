@@ -1,4 +1,4 @@
-import { commitLedgerEntries, encodeClientState, signLedgerEntry } from '@kumiai/mls'
+import { commitLedgerEntries, serializeGroupState, signLedgerEntry } from '@kumiai/mls'
 import { type AppFrameRef, AppFrameStorageError } from '@kumiai/rpc'
 import { describe, expect, test } from 'vitest'
 
@@ -222,7 +222,7 @@ describe('transactional access: atomic durable open', () => {
   test('the stored state is the state the live handle publishes', async () => {
     const { store, host, crypto, seal } = await setup('tx-stored-state')
     await crypto.unwrap({ bytes: await seal('hello'), expectedAAD: aad, frame: frameRef('f1') })
-    expect(store.snapshot().state).toEqual(encodeClientState(host.live().state))
+    expect(store.snapshot().state).toEqual(serializeGroupState(host.live()).mlsState)
   })
 })
 
@@ -302,7 +302,7 @@ test('an open cannot publish over a newer mutation that committed after its writ
   await Promise.all([opening, holding, mutating])
 
   expect(store.snapshot().revision).toBe(2)
-  expect(encodeClientState(host.live().state)).toEqual(store.snapshot().state)
+  expect(serializeGroupState(host.live()).mlsState).toEqual(store.snapshot().state)
 })
 
 test('a bootstrap whose host callback throws after the write still publishes the stored ledger', async () => {

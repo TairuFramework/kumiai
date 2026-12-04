@@ -3,7 +3,8 @@ import {
   commitLedgerEntries,
   ledgerEntryDigest,
   MissingLedgerEntriesError,
-  restoreGroup,
+  restoreGroupState,
+  serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
 import type * as SozaiAsync from '@sozai/async'
@@ -48,13 +49,12 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       senderDID: f.committer.identity.id,
       ...policy,
     }
-    const handle = await restoreGroup({
-      state: structuredClone(self.handle.state),
-      credential: self.handle.credential,
-      ledgerEntries: self.handle.ledgerTokens,
-      options: { crypto: { ...nobleCrypto }, resolveLedgerEntries: self.slot.resolve },
+    const handle = await restoreGroupState({
+      serialized: serializeGroupState(self.handle),
+      crypto: { ...nobleCrypto },
+      resolveLedgerEntries: self.slot.resolve,
     })
-    const before = structuredClone(handle.state)
+    const before = serializeGroupState(handle)
     timers.mockClear()
     await expect(
       applyCommit({
@@ -63,7 +63,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
         resolveLedgerEntries: async () => ['invalid'],
       }),
     ).rejects.toBeInstanceOf(MissingLedgerEntriesError)
-    expect(handle.state).toEqual(before)
+    expect(serializeGroupState(handle)).toEqual(before)
     expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
     timers.mockClear()
     const result = await applyCommit({

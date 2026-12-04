@@ -1,11 +1,10 @@
-import { decodeClientState, encodeClientState } from '@kumiai/mls'
+import { serializeGroupState } from '@kumiai/mls'
 import { isAppFrameStorageError, type PendingAppFrame } from '@kumiai/rpc'
 import {
   testGroupCryptoConformance,
   testGroupMLSConformance,
   testPendingGroupCryptoConformance,
 } from '@kumiai/rpc-conformance'
-import { nodeTypes } from 'ts-mls'
 
 import type { HandleAccess } from '../src/access.js'
 import { simpleHandleAccess } from '../src/access.js'
@@ -90,10 +89,31 @@ testPendingGroupCryptoConformance({
       },
     })
     const host = await createTransactionalAccess(member, store)
-    const receiver = createGroupCrypto({ access: host.access, pending: counted(host) })
+    let unnamed = false
+    const receiver = createGroupCrypto({
+      access: {
+        ...host.access,
+        open: (params) =>
+          host.access.open({
+            ...params,
+            fn: (handle, persist) => {
+              if (unnamed)
+                handle.decryptStaged = async () => {
+                  throw new Error('unnamed sender')
+                }
+              return params.fn(handle, persist)
+            },
+          }),
+      },
+      pending: counted(host),
+    })
     const saveLive = async () => {
       const live = host.live()
-      await store.save(store.snapshot().revision, encodeClientState(live.state), live.ledgerTokens)
+      await store.save(
+        store.snapshot().revision,
+        serializeGroupState(live).mlsState,
+        live.ledgerTokens,
+      )
     }
     return {
       senderDID: group.committer.identity.id,
@@ -119,38 +139,16 @@ testPendingGroupCryptoConformance({
       },
       saveHandle: saveLive,
       // Every handle this host publishes is the one its stored row holds.
-      liveContextOwned: () => {
-        const stored = decodeClientState(store.snapshot().state)
-        return (
-          stored != null &&
-          encodeClientState(stored).every(
-            (byte, index) => byte === encodeClientState(host.live().state)[index],
-          )
-        )
-      },
-      liveState: () => encodeClientState(host.live().state),
+      liveContextOwned: () =>
+        store
+          .snapshot()
+          .state.every((byte, index) => byte === serializeGroupState(host.live()).mlsState[index]),
+      liveState: () => serializeGroupState(host.live()).mlsState,
       persistCalls: () => persistCalls,
       unnamedSender: () => {
-        const live = host.live()
-        const leafIndex = live
-          .listMembers()
-          .find((entry) => entry.id === group.committer.identity.id)?.leafIndex
-        if (leafIndex == null) throw new Error('missing sender leaf')
-        const node = live.state.ratchetTree[leafIndex * 2]
-        if (
-          node == null ||
-          node.nodeType !== nodeTypes.leaf ||
-          !('identity' in node.leaf.credential)
-        )
-          throw new Error('missing credential')
-        const credential = node.leaf.credential
-        const original = credential.identity
-        // The working handle is restored from the row, so the row carries the damage too.
-        credential.identity = new TextEncoder().encode('not-json-garbage')
-        void saveLive()
+        unnamed = true
         return () => {
-          credential.identity = original
-          void saveLive()
+          unnamed = false
         }
       },
       advance: async () => {

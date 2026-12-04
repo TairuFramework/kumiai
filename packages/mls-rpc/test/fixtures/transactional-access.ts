@@ -1,9 +1,8 @@
 import {
-  decodeClientState,
-  encodeClientState,
   type GroupHandle,
   type GroupOptions,
-  restoreGroup,
+  restoreGroupState,
+  serializeGroupState,
 } from '@kumiai/mls'
 import type { PendingAppFrame } from '@kumiai/rpc'
 
@@ -17,7 +16,12 @@ export class RevisionConflictError extends Error {
   }
 }
 
-export type StoredRow = { state: Uint8Array; ledger: Array<string>; revision: number }
+export type StoredRow = {
+  epoch: number
+  state: Uint8Array
+  ledger: Array<string>
+  revision: number
+}
 
 /**
  * A host's durable group row plus pending table. Every write is conditional on the revision the
@@ -31,6 +35,7 @@ export type TransactionalStore = {
     state: Uint8Array,
     ledger: Array<string>,
     record?: PendingAppFrame,
+    epoch?: number,
   ): Promise<void>
   records: Map<string, PendingAppFrame>
   /** Resolves once every write issued so far has settled: a read after it sees them. */
@@ -48,7 +53,12 @@ export type TransactionalStore = {
 
 export function createTransactionalStore(handle: GroupHandle): TransactionalStore {
   return storeOver(
-    { state: encodeClientState(handle.state), ledger: handle.ledgerTokens, revision: 0 },
+    {
+      epoch: Number(handle.epoch),
+      state: serializeGroupState(handle).mlsState,
+      ledger: handle.ledgerTokens,
+      revision: 0,
+    },
     new Map(),
   )
 }
@@ -67,13 +77,13 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
       await tail
       return storeOver({ ...row, state: row.state.slice() }, records)
     },
-    save: (expected, state, ledger, record) => {
+    save: (expected, state, ledger, record, epoch) => {
       const write = tail.then(async () => {
         await store.beforeWrite?.()
         if (row.revision !== expected) throw new RevisionConflictError(expected, row.revision)
         // One transaction: the state row and the pending row together. A duplicate frame ID keeps
         // its first record; the key is still consumed once, by this state.
-        row = { state: state.slice(), ledger, revision: expected + 1 }
+        row = { epoch: epoch ?? row.epoch, state: state.slice(), ledger, revision: expected + 1 }
         if (record != null && !store.records.has(record.frame.id)) {
           store.records.set(record.frame.id, record)
         }
@@ -106,13 +116,15 @@ export async function createTransactionalAccess(
   callbacks: Pick<GroupOptions, 'onLedgerEntries'> = {},
 ): Promise<TransactionalAccess> {
   const restore = async (row: StoredRow): Promise<GroupHandle> => {
-    const state = decodeClientState(row.state)
-    if (state == null) throw new Error('bad stored state')
-    return await restoreGroup({
-      state,
-      credential: member.handle.credential,
-      ledgerEntries: row.ledger,
-      options: { ...callbacks, resolveLedgerEntries: member.slot.resolve },
+    return await restoreGroupState({
+      serialized: {
+        ...serializeGroupState(member.handle),
+        mlsState: row.state,
+        epoch: row.epoch,
+        ledgerEntries: JSON.stringify(row.ledger),
+      },
+      ...callbacks,
+      resolveLedgerEntries: member.slot.resolve,
     })
   }
 
@@ -157,11 +169,23 @@ export async function createTransactionalAccess(
         const working = await restore(row)
         let saved = false
         const result = await fn(working, async (current) => {
-          await store.save(row.revision, encodeClientState(current.state), current.ledgerTokens)
+          await store.save(
+            row.revision,
+            serializeGroupState(current).mlsState,
+            current.ledgerTokens,
+            undefined,
+            Number(current.epoch),
+          )
           saved = true
         })
         if (!saved) {
-          await store.save(row.revision, encodeClientState(working.state), working.ledgerTokens)
+          await store.save(
+            row.revision,
+            serializeGroupState(working).mlsState,
+            working.ledgerTokens,
+            undefined,
+            Number(working.epoch),
+          )
         }
         publish(working, row.revision + 1)
         return result
@@ -171,7 +195,13 @@ export async function createTransactionalAccess(
         await store.settled()
         const row = store.snapshot()
         await guard(await restore(row))
-        await store.save(row.revision, encodeClientState(next.state), next.ledgerTokens)
+        await store.save(
+          row.revision,
+          serializeGroupState(next).mlsState,
+          next.ledgerTokens,
+          undefined,
+          Number(next.epoch),
+        )
         publish(next, row.revision + 1)
         next.confirmAdopted()
       }),

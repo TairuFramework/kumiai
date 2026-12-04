@@ -12,41 +12,14 @@ import {
   type KeyState,
   snapshotOf,
 } from '@kokuin/controller'
-import type { OwnIdentity } from '@kokuin/token'
-import type {
-  ControllerBinding,
-  ControllerProjection,
-  DeviceRegistry,
-  GroupHandle,
-} from '@kumiai/mls'
+import type { ControllerProjection, DeviceRegistry, GroupHandle } from '@kumiai/mls'
 import * as mls from '@kumiai/mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
-
-const { buildEpoch } = (await import(
-  new URL('../../mls/test/fixtures/controller-epoch.ts', import.meta.url).href
-)) as {
-  buildEpoch: () => Promise<{
-    seed: Uint8Array
-    did: string
-    log: ControllerLog
-    inception: ControllerLog['chain'][number]
-    head: KeyState
-    members: Array<{ identity: OwnIdentity; add: string; privateKey: Uint8Array }>
-  }>
-}
-const fixture = (await import(
-  new URL('../../mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-)) as {
-  agent: (byte: number) => OwnIdentity
-  timedBinding: (params: {
-    identity: OwnIdentity
-    iat: number
-    exp: number
-  }) => Promise<ControllerBinding>
-}
+import * as fixture from './fixtures/controller.js'
+import { buildEpoch } from './fixtures/controller.js'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -670,10 +643,8 @@ test('known removal survives adoption and restore', async () => {
     did: f.a.identity.id,
     gen: 0,
   })
-  const restored = await mls.restoreGroup({
-    state: f.group().state,
-    credential: f.group().credential,
-    ledgerEntries: f.group().ledgerTokens,
+  const restored = await mls.restoreGroupState({
+    serialized: mls.serializeGroupState(f.group()),
   })
   expect(restored.registry.controllers.get(f.did)?.removedMembers.get(f.a.add)).toEqual(
     f.group().registry.controllers.get(f.did)?.removedMembers.get(f.a.add),
@@ -693,10 +664,11 @@ test('recovery adoption refuses knowledge bootstrapped after preparation, includ
   })
   if (removed.status !== 'built') throw new Error('Expected removal')
   const completeLedger = removed.result.newGroup.ledgerTokens
-  const partial = await mls.restoreGroup({
-    state: removed.result.newGroup.state,
-    credential: removed.result.newGroup.credential,
-    ledgerEntries: partialLedger,
+  const partial = await mls.restoreGroupState({
+    serialized: {
+      ...mls.serializeGroupState(removed.result.newGroup),
+      ledgerEntries: JSON.stringify(partialLedger),
+    },
   })
   r.adopt(partial)
   expect(await partial.isLedgerComplete()).toBe(false)

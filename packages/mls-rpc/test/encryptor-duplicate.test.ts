@@ -4,7 +4,12 @@ import {
   ExpiredFrameError,
   encodeFrame,
 } from '@kumiai/hub-tunnel'
-import { isGenerationExpired, KUMIAI_KEY_RETENTION_CONFIG, readMessageEpoch } from '@kumiai/mls'
+import {
+  isGenerationExpired,
+  KUMIAI_KEY_RETENTION_CONFIG,
+  readMessageEpoch,
+  serializeGroupState,
+} from '@kumiai/mls'
 import { expect, test } from 'vitest'
 
 import { MLSEncryptor } from '../src/index.js'
@@ -42,14 +47,14 @@ test('a frame redelivered to another reader of the group is reported as a duplic
   expect(decodeFrame(await first.decrypt(ciphertext))).toMatchObject({
     sessionID: 'first-session',
   })
-  const state = group.receiverHandle.state
+  const state = serializeGroupState(group.receiverHandle)
   const receives = group.receiverRegistry.receives.length
 
   // The hub redelivers the frame after a reconnect, to whichever reader now drains the topic.
   await expect(group.receiving().decrypt(ciphertext)).rejects.toBeInstanceOf(DuplicateFrameError)
   await expect(first.decrypt(ciphertext)).rejects.toBeInstanceOf(DuplicateFrameError)
   // Refused before the ratchet: no state change, nothing accepted, no failure reported.
-  expect(group.receiverHandle.state).toBe(state)
+  expect(serializeGroupState(group.receiverHandle)).toEqual(state)
   expect(group.receiverRegistry.receives.slice(receives)).toEqual([0, 0])
   expect(group.receiverRegistry.failures).toEqual([])
 

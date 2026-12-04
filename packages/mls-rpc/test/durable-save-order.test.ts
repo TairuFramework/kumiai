@@ -1,4 +1,4 @@
-import { decodeClientState, encodeClientState, restoreGroup } from '@kumiai/mls'
+import { restoreGroupState, serializeGroupState } from '@kumiai/mls'
 import type { PendingAppFrame } from '@kumiai/rpc'
 import { describe, expect, test } from 'vitest'
 
@@ -21,7 +21,7 @@ describe('real MLS durable host save ordering', () => {
     const group = await createRealGroup(1, 'real-port-save-order')
     const receiver = group.members[0]
     if (receiver == null) throw new Error('missing receiver')
-    const before = encodeClientState(receiver.handle.state)
+    const before = serializeGroupState(receiver.handle).mlsState
     const records = new Map<string, PendingAppFrame>()
     let savedState = before
     let savedVersion = 0
@@ -97,16 +97,13 @@ describe('real MLS durable host save ordering', () => {
     })
     expect(order).toEqual(['earlier', 'opened'])
     expect(savedVersion).toBe(2)
-    expect(savedState).toEqual(encodeClientState(receiver.handle.state))
+    expect(savedState).toEqual(serializeGroupState(receiver.handle).mlsState)
     expect(await pending.list()).toHaveLength(1)
 
     expect(await saveHandle(before, 1)).toBe(false)
-    expect(savedState).toEqual(encodeClientState(receiver.handle.state))
-    const restoredState = decodeClientState(savedState)
-    if (restoredState == null) throw new Error('invalid saved state')
-    const restored = await restoreGroup({
-      state: restoredState,
-      credential: receiver.handle.credential,
+    expect(savedState).toEqual(serializeGroupState(receiver.handle).mlsState)
+    const restored = await restoreGroupState({
+      serialized: { ...serializeGroupState(receiver.handle), mlsState: savedState },
     })
     await expect(restored.decrypt({ message: sealed, expectedAAD: aad })).rejects.toThrow()
     expect(await pending.list()).toHaveLength(1)

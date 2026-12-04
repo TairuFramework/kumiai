@@ -1,5 +1,4 @@
-import type { ControllerLog } from '@kokuin/controller'
-import { type OwnIdentity, randomIdentity, stringifyToken } from '@kokuin/token'
+import { normalizeDID, type OwnIdentity, randomIdentity, stringifyToken } from '@kokuin/token'
 import {
   type ControllerBinding,
   commitInvite,
@@ -15,14 +14,19 @@ import {
   removeMember,
   renewLeaf,
   revokeWithProof,
+  verifyRecoveryRequest,
 } from '@kumiai/mls'
+import { concatBytes } from '@sozai/bytes'
 import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
 
 import { type HandleAccess, simpleHandleAccess } from '../../src/access.js'
 import { guardedReplace } from '../../src/index.js'
 import { createGroupMLS, createLedgerEntrySlot, type LedgerEntrySlot } from '../../src/mls.js'
+import * as fixture from './controller.js'
+import { type IndependentPeer, independentPeer } from './independent-peer.js'
 
 export type RealMember = {
+  peer?: IndependentPeer
   identity: OwnIdentity
   handle: GroupHandle
   slot: LedgerEntrySlot
@@ -39,38 +43,9 @@ export async function createRealBoundRecovery(
   options: { replaceStaleLeaf?: boolean } = {},
   bindingKind: 'root' | 'mbr' | 'membership' = 'root',
 ) {
-  const fixture = (await import(
+  const { rawAdd } = (await import(
     new URL('../../../mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
   )) as {
-    agent: (byte: number) => OwnIdentity
-    timedBinding: (params: {
-      identity: OwnIdentity
-      iat: number
-      exp: number
-      parent?: string
-      issuer?: OwnIdentity
-    }) => Promise<ControllerBinding>
-    managementFixture: (kind: 'root' | 'mbr' | 'membership') => Promise<{
-      alice: OwnIdentity
-      bob: OwnIdentity
-      log: ControllerLog
-      creatorBinding: ControllerBinding
-      binding: (iat: number) => Promise<ControllerBinding>
-      member: { did: string; add: string }
-      newcomer: OwnIdentity
-      deniedDID: string
-      denialAliases: { long: string; short: string }
-      nextLog: (op: 'log' | 'deny' | 'deny-alias' | 'remove') => Promise<ControllerLog>
-      admissionBinding: (
-        authority: 'effective' | 'removed' | 'unavailable' | 'foreign',
-      ) => Promise<ControllerBinding>
-    }>
-    lowLevelExternal: (params: {
-      group: GroupHandle
-      identity: OwnIdentity
-      binding: ControllerBinding
-      resync: boolean
-    }) => Promise<Uint8Array>
     rawAdd: (
       group: GroupHandle,
       identity: OwnIdentity,
@@ -160,7 +135,7 @@ export async function createRealBoundRecovery(
     requesterDID: bob.id,
     denialAliases: management.denialAliases,
     buildRecoveryCommit: async () => ({
-      commit: await fixture.lowLevelExternal({
+      commit: await independentExternalCommit({
         group: source,
         identity: bob,
         binding: cached,
@@ -231,11 +206,7 @@ export async function createRealBoundRecovery(
     },
     buildAdmission: async (authority: 'effective' | 'removed' | 'unavailable' | 'foreign') => ({
       commit: (
-        await fixture.rawAdd(
-          source,
-          management.newcomer,
-          await management.admissionBinding(authority),
-        )
+        await rawAdd(source, management.newcomer, await management.admissionBinding(authority))
       ).message,
       context: { senderDID: alice.id },
     }),
@@ -250,6 +221,7 @@ export async function createRealBoundRecovery(
  * contract is about, and the case a double that models a commit as a value to adopt gets wrong.
  */
 export type RealGroup = {
+  commits: Array<Uint8Array>
   committer: RealMember
   members: Array<RealMember>
   /** Every ledger-entry body any commit in this group names, by digest. */
@@ -289,6 +261,7 @@ export async function createRealGroup(size: number, groupID: string): Promise<Re
     slot: committerSlot,
   }
 
+  const commits: Array<Uint8Array> = []
   const members: Array<RealMember> = []
   for (let index = 0; index < size; index++) {
     const identity = randomIdentity()
@@ -300,18 +273,23 @@ export async function createRealGroup(size: number, groupID: string): Promise<Re
       permission: 'member',
     })
     for (const token of invite.ledgerEntries) bodies.set(ledgerEntryDigest(token), token)
-    const bundle = await createKeyPackageBundle({ now: Date.now, identity })
+    const peer = await independentPeer(identity)
+    const bundle = peer.bundle
     const added = await commitInvite({
       now: Date.now,
       group: committer.handle,
       keyPackage: bundle.publicPackage,
       invite,
     })
+    commits.push(added.commitMessage)
     committer.handle = added.newGroup
     // The members already in the group walk forward over the same commit the newcomer's
     // Welcome describes, so the whole group ends at one epoch.
-    for (const member of members)
+    for (const member of members) {
       await member.handle.processMessage({ message: added.commitMessage })
+      if (member.peer != null) await member.peer.process(added.commitMessage)
+    }
+    await peer.welcome(added.welcomeMessage)
     const { group: joined } = await processWelcome({
       identity,
       invite,
@@ -319,10 +297,10 @@ export async function createRealGroup(size: number, groupID: string): Promise<Re
       keyPackageBundle: bundle,
       options: { resolveLedgerEntries: slot.resolve },
     })
-    members.push({ identity, handle: joined, slot })
+    members.push({ identity, handle: joined, slot, peer })
   }
 
-  return { committer, members, bodies, resolveLedgerEntries }
+  return { committer, members, bodies, resolveLedgerEntries, commits }
 }
 
 /** A Commit the committer authors and adopts, framed at the epoch every member is still at. */
@@ -427,23 +405,41 @@ export async function sealRealRecoveryVerdict(
   request: Uint8Array,
   verdict: Record<string, unknown>,
 ): Promise<Uint8Array> {
-  const { sealToRequest } = await import(
-    new URL('../../../mls/src/recovery.ts', import.meta.url).href
-  )
   const token = await member.identity.signToken({
     payload: { ...verdict, type: 'kumiai.recovery-verdict' },
     embedLongForm: true,
   })
-  return await sealToRequest({
-    kind: {
-      hpkeInfo: new TextEncoder().encode('kumiai/mls/recovery-verdict/v1'),
-      aadDomain: new TextEncoder().encode('kumiai/mls/recovery-verdict-aad/v1'),
-      version: 1,
-      fail: (_reason: unknown, message: string) => new Error(message),
-    },
-    group: member.handle,
-    request: new TextDecoder().decode(request),
-    plaintext: new TextEncoder().encode(stringifyToken(token)),
-    requireMember: false,
-  })
+  if (member.peer == null) throw new Error('Missing independent responder')
+  const verified = await verifyRecoveryRequest({ token: new TextDecoder().decode(request) })
+  const text = new TextEncoder()
+  const field = (value: string) => {
+    const bytes = text.encode(value)
+    const header = new Uint8Array(4)
+    new DataView(header.buffer).setUint32(0, bytes.length)
+    return concatBytes([header, bytes])
+  }
+  const { hpke } = member.peer.context.cipherSuite
+  const { ct, enc } = await hpke.seal(
+    await hpke.importPublicKey(verified.ephemeralPublicKey),
+    text.encode(stringifyToken(token)),
+    text.encode('kumiai/mls/recovery-verdict/v1'),
+    concatBytes([
+      text.encode('kumiai/mls/recovery-verdict-aad/v1'),
+      field(verified.groupID),
+      field(normalizeDID(verified.requesterDID)),
+      field(verified.requestID),
+    ]),
+  )
+  return concatBytes([new Uint8Array([1]), enc, ct])
+}
+
+async function independentExternalCommit(params: {
+  group: GroupHandle
+  identity: OwnIdentity
+  binding: ControllerBinding
+  resync: boolean
+}): Promise<Uint8Array> {
+  const peer = await independentPeer(params.identity, params.binding)
+  const { groupInfo } = await exportGroupInfo({ group: params.group })
+  return await peer.external(groupInfo, params.resync)
 }

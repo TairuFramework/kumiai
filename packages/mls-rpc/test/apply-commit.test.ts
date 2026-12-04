@@ -4,7 +4,6 @@ import {
   ledgerEntryDigest,
   MissingLedgerEntriesError,
   removeMember,
-  restoreGroup,
   signLedgerEntry,
 } from '@kumiai/mls'
 import { expect, test, vi } from 'vitest'
@@ -217,15 +216,10 @@ test.each(['ledger', 'roster'])(
 test('a host callback throwing after durable acceptance still reports the advance', async () => {
   const group = await createRealGroup(1, 'apply-commit-callback')
   const self = member(group)
-  self.handle = await restoreGroup({
-    state: self.handle.state,
-    credential: self.handle.credential,
-    ledgerEntries: self.handle.ledgerTokens,
-    options: {
-      resolveLedgerEntries: self.slot.resolve,
-      onLedgerEntries: () => {
-        throw new Error('host callback failed')
-      },
+  self.handle = self.handle.clone({
+    resolveLedgerEntries: self.slot.resolve,
+    onLedgerEntries: () => {
+      throw new Error('host callback failed')
     },
   })
   const commit = await noteCommit(group, ['x'])

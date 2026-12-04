@@ -1,4 +1,4 @@
-import { decodeClientState, encodeClientState, restoreGroup } from '@kumiai/mls'
+import { restoreGroupState, serializeGroupState } from '@kumiai/mls'
 import {
   type GroupCrypto,
   type GroupMLS,
@@ -12,7 +12,6 @@ import {
   testGroupMLSConformance,
   testPendingGroupCryptoConformance,
 } from '@kumiai/rpc-conformance'
-import { nodeTypes } from 'ts-mls'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
@@ -105,7 +104,7 @@ testPendingGroupCryptoConformance({
     const originalHandle = member.handle
     let persistCalls = 0
     const store = {
-      state: encodeClientState(member.handle.state),
+      state: serializeGroupState(member.handle).mlsState,
       records: new Map<string, PendingAppFrame>(),
       fail: false,
     }
@@ -131,13 +130,9 @@ testPendingGroupCryptoConformance({
       pending,
     })
     const restore = async () => {
-      const state = decodeClientState(store.state)
-      if (state == null) throw new Error('invalid saved state')
-      const handle = await restoreGroup({
-        state,
-        credential: member.handle.credential,
-        ledgerEntries: member.handle.ledgerTokens,
-        options: { resolveLedgerEntries: member.slot.resolve },
+      const handle = await restoreGroupState({
+        serialized: { ...serializeGroupState(member.handle), mlsState: store.state },
+        resolveLedgerEntries: member.slot.resolve,
       })
       return createGroupCrypto({
         access: simpleHandleAccess({ handle: () => handle, adopt: () => {} }),
@@ -160,28 +155,18 @@ testPendingGroupCryptoConformance({
         store.fail = yes
       },
       saveHandle: async () => {
-        store.state = encodeClientState(member.handle.state)
+        store.state = serializeGroupState(member.handle).mlsState
       },
       liveContextOwned: () => member.handle === originalHandle,
-      liveState: () => encodeClientState(member.handle.state),
+      liveState: () => serializeGroupState(member.handle).mlsState,
       persistCalls: () => persistCalls,
       unnamedSender: () => {
-        const leafIndex = member.handle
-          .listMembers()
-          .find((entry) => entry.id === group.committer.identity.id)?.leafIndex
-        if (leafIndex == null) throw new Error('missing sender leaf')
-        const node = member.handle.state.ratchetTree[leafIndex * 2]
-        if (
-          node == null ||
-          node.nodeType !== nodeTypes.leaf ||
-          !('identity' in node.leaf.credential)
-        )
-          throw new Error('missing credential')
-        const credential = node.leaf.credential
-        const original = credential.identity
-        credential.identity = new TextEncoder().encode('not-json-garbage')
+        const original = member.handle.decryptStaged
+        member.handle.decryptStaged = async () => {
+          throw new Error('unnamed sender')
+        }
         return () => {
-          credential.identity = original
+          member.handle.decryptStaged = original
         }
       },
       advance: async () => {

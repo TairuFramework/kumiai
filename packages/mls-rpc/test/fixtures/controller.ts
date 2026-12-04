@@ -1,0 +1,280 @@
+import { audienceConfirmation, now } from '@kokuin/capability'
+import {
+  type ControllerLog,
+  createAdd,
+  createControllerIdentity,
+  createInception,
+  createRemove,
+  createRenew,
+  createRevoke,
+  didFromInception,
+  digestOf,
+  encodeKey,
+  epochHeads,
+  foldLog,
+  type SignedEvent,
+} from '@kokuin/controller'
+import { createFullIdentity, createIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { type ControllerBinding, mintLeafCapability, mintTrustedGrant } from '@kumiai/mls'
+
+const controllerSeed = new Uint8Array(32).fill(31)
+const inception = await createInception({ seed: controllerSeed, profile: 0 })
+const controllerID = didFromInception(inception.event)
+export function agent(seedByte: number): OwnIdentity {
+  const privateKey = new Uint8Array(32).fill(seedByte)
+  return { ...createFullIdentity({ privateKey }), privateKey }
+}
+type BindingIssuer = { identity: OwnIdentity; parent: string }
+export async function buildEpoch({
+  members = 3,
+  renewEvery = 0,
+  until = 0,
+  revokes = 0,
+}: {
+  members?: number
+  renewEvery?: number
+  until?: number
+  revokes?: number
+} = {}) {
+  const seed = new Uint8Array(32).fill(31)
+  const inception = await createInception({ seed: seed, profile: 0 })
+  const did = didFromInception(inception.event)
+  const log: ControllerLog = { chain: [inception], events: [] }
+  const root = { root: { seed, profile: 0 } }
+  const headOf = async () => {
+    const folded = await foldLog({ did, input: log })
+    if (!folded.ok) throw new Error(folded.reason)
+    return folded.head
+  }
+  const pins = []
+  for (let index = 0; index < members; index++) {
+    const privateKey = new Uint8Array(32).fill(53 + index)
+    const identity = await createIdentity({
+      keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey }],
+      didMethod: 'peer:4',
+    })
+    if (identity.longForm == null) throw new Error('Missing member long form')
+    const add = await createAdd({
+      seed,
+      profile: 0,
+      did,
+      head: await headOf(),
+      parents: await epochHeads({ did: did, log: log }),
+      member: {
+        did: identity.longForm,
+        key: encodeKey({ publicKey: identity.publicKey, alg: 'EdDSA' }),
+        lease: renewEvery || 1000,
+      },
+    })
+    log.events.push(add)
+    pins.push({
+      identity,
+      did: identity.longForm,
+      privateKey,
+      add: digestOf(add.event),
+      event: add,
+    })
+  }
+  for (let index = 0; index < revokes; index++) {
+    log.events.push(
+      await createRevoke({
+        did,
+        head: await headOf(),
+        parents: await epochHeads({ did: did, log: log }),
+        signer: root,
+        target: `did:key:denied-${index}`,
+      }),
+    )
+  }
+  const genesis = structuredClone(log)
+  const deltas: Array<ControllerLog> = []
+  if (renewEvery > 0) {
+    for (let at = renewEvery; at <= until; at += renewEvery) {
+      for (const [index, pin] of pins.entries()) {
+        const author = pins[(index + 1) % pins.length]
+        const renew = await createRenew({
+          did,
+          head: await headOf(),
+          parents: await epochHeads({ did: did, log: log }),
+          signer:
+            pins.length < 2 || author == null
+              ? root
+              : { member: { privateKey: author.privateKey, add: author.add } },
+          add: pin.add,
+          lease: at + renewEvery,
+        })
+        log.events.push(renew)
+        deltas.push({ chain: [], events: [renew] })
+      }
+    }
+  }
+  return { seed, did, inception, log, genesis, deltas, members: pins, head: await headOf(), root }
+}
+
+export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
+  const now = Math.floor(Date.now() / 1000)
+  const epoch = await buildEpoch({ members: 2, renewEvery: now + 10_000 })
+  const [member, unknown] = epoch.members
+  if (member == null || unknown == null) throw new Error('Missing members')
+  let log: ControllerLog = { chain: epoch.log.chain, events: [member.event] }
+  const newcomer = await createIdentity({
+    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(63) }],
+    didMethod: 'peer:4',
+  })
+  const newcomerLongForm = newcomer.longForm
+  if (newcomerLongForm == null) throw new Error('Missing admission long form')
+  const alice = agent(41)
+  const bob = kind === 'membership' ? member.identity : agent(61)
+  const binding = async (iat: number, pin = member): Promise<ControllerBinding> => {
+    if (kind === 'membership')
+      return { id: epoch.did, prefix: log.chain, member: { add: pin.add, g: 0 }, iat }
+    if (kind === 'root') return timedBinding({ identity: bob, iat, exp: now + 1000 })
+    return grant(bob, pin, iat)
+  }
+  const grant = async (identity: OwnIdentity, pin = member, iat = now - 20) => ({
+    id: epoch.did,
+    prefix: log.chain,
+    capability: stringifyToken(
+      await pin.identity.signToken({
+        payload: {
+          sub: epoch.did,
+          aud: identity.id,
+          act: 'authenticate',
+          res: 'kumiai/mls-leaf',
+          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+          iat,
+          exp: now + 1000,
+          mbr: { add: pin.add, g: 0 },
+        },
+        embedLongForm: true,
+      }),
+    ),
+  })
+  return {
+    alice,
+    bob,
+    log,
+    creatorBinding: await timedBinding({ identity: alice, iat: now - 20, exp: now + 1000 }),
+    binding,
+    member: { did: member.identity.id, add: member.add },
+    newcomer,
+    deniedDID: newcomer.id,
+    denialAliases: { long: newcomerLongForm, short: newcomer.id },
+    nextLog: async (op: 'log' | 'deny' | 'deny-alias' | 'remove') => {
+      const folded = await foldLog({ did: epoch.did, input: log })
+      if (!folded.ok) throw new Error(folded.reason)
+      const params = {
+        did: epoch.did,
+        head: folded.head,
+        parents: await epochHeads({ did: epoch.did, log: log }),
+        signer: epoch.root,
+      }
+      const event =
+        op === 'log'
+          ? unknown.event
+          : op === 'deny'
+            ? await createRevoke({ ...params, target: newcomer.id })
+            : op === 'deny-alias'
+              ? await createRevoke({ ...params, target: newcomerLongForm })
+              : await createRemove({ ...params, add: member.add })
+      log = { chain: log.chain, events: [...log.events, event] }
+      return log
+    },
+    admissionBinding: (authority: 'effective' | 'removed' | 'unavailable' | 'foreign') =>
+      authority === 'foreign'
+        ? binding(now - 20)
+        : grant(newcomer, authority === 'unavailable' ? unknown : member),
+  }
+}
+
+export type TimedBindingParams = {
+  identity: OwnIdentity
+  iat: number
+  exp: number
+  parent?: string
+  issuer?: OwnIdentity
+  prefix?: Array<SignedEvent>
+}
+
+export async function timedBinding(params: TimedBindingParams): Promise<ControllerBinding> {
+  const { identity, iat, exp } = params
+  const prefix = params.prefix ?? [inception]
+  const signer =
+    params.issuer ??
+    (await createControllerIdentity({
+      seed: controllerSeed,
+      profile: 0,
+      log: { chain: prefix, events: [] },
+    }))
+  return {
+    id: controllerID,
+    prefix,
+    ...(params.parent == null
+      ? {}
+      : {
+          holderGrant: (await timedBinding({ identity, iat, exp: iat + 1000, prefix })).capability,
+        }),
+    capability: stringifyToken(
+      await signer.signToken({
+        payload: {
+          sub: controllerID,
+          aud: identity.id,
+          act: 'authenticate',
+          res: 'kumiai/mls-leaf',
+          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+          iat,
+          exp,
+          ...(params.parent == null ? {} : { cap: params.parent }),
+        },
+      }),
+    ),
+  }
+}
+
+export async function bindingFor(
+  identity: OwnIdentity,
+  prefix: Array<SignedEvent> = [inception],
+  issuer?: BindingIssuer,
+): Promise<ControllerBinding> {
+  const signer =
+    issuer?.identity ??
+    (await createControllerIdentity({
+      seed: controllerSeed,
+      profile: 0,
+      log: { chain: prefix, events: [] },
+    }))
+  const holderGrant = issuer == null ? undefined : await trustedGrant(identity, prefix)
+  const capability = await mintLeafCapability({
+    now: Date.now,
+    signer,
+    controllerID,
+    audience: identity.id,
+    leafKey: identity.publicKey,
+    exp: now() + 3600,
+    ...(issuer == null ? {} : { parent: issuer.parent }),
+  })
+  return {
+    id: controllerID,
+    prefix,
+    capability,
+    ...(holderGrant == null ? {} : { holderGrant }),
+  }
+}
+
+export async function trustedGrant(
+  identity: OwnIdentity,
+  prefix: Array<SignedEvent> = [inception],
+) {
+  return mintTrustedGrant({
+    now: Date.now,
+    signer: await createControllerIdentity({
+      seed: controllerSeed,
+      profile: 0,
+      log: { chain: prefix, events: [] },
+    }),
+    controllerID,
+    audience: identity.id,
+    leafKey: identity.publicKey,
+    exp: now() + 7200,
+  })
+}

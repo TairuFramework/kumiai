@@ -11,9 +11,10 @@ test('a Proposal on the commit topic cannot enter the next Commit', async () => 
   const observer = group.members[1]
   if (member == null || observer == null) throw new Error('missing members')
 
+  if (member.peer == null) throw new Error('missing independent member')
   const proposal = await createUpdateProposal({
-    context: member.handle.context,
-    state: member.handle.state,
+    context: member.peer.context,
+    state: member.peer.state,
   })
   const bytes = encode(mlsMessageEncoder, proposal.message)
   const adopt = vi.fn()
@@ -32,7 +33,7 @@ test('a Proposal on the commit topic cannot enter the next Commit', async () => 
     advanced: false,
   })
   expect(group.committer.handle.epoch).toBe(before)
-  expect(Object.keys(group.committer.handle.state.unappliedProposals)).toHaveLength(0)
+  expect(group.committer.handle.pendingProposals()).toHaveLength(0)
   expect(persist).not.toHaveBeenCalled()
   expect(adopt).not.toHaveBeenCalled()
 
@@ -66,7 +67,7 @@ test('garbage and application messages on the commit topic leave the handle unto
       }),
     ).toMatchObject({ advanced: false })
     expect(member.handle.epoch).toBe(before)
-    expect(Object.keys(member.handle.state.unappliedProposals)).toHaveLength(0)
+    expect(member.handle.pendingProposals()).toHaveLength(0)
     expect(persist).not.toHaveBeenCalled()
     expect(adopt).not.toHaveBeenCalled()
   }
