@@ -29,6 +29,8 @@ import {
   buildCommitPolicyContext,
   CommitRejectedError,
   deriveGroup,
+  engineContextFor,
+  engineStateFor,
   type GroupHandle,
   mutexFor,
 } from './group-handle.js'
@@ -241,7 +243,7 @@ export async function commitWithEntries(
   if (extraProposals.some(isAddProposal) && !params.ratchetTreeExtension) {
     throw new Error('commitWithEntries: ratchet-tree extension is required for an Add')
   }
-  assertNoPendingLeafProposals(group.state.unappliedProposals)
+  assertNoPendingLeafProposals(engineStateFor(group).unappliedProposals)
   assertNoPendingLeafProposals(params.commitState?.unappliedProposals ?? {})
   assertNoPendingLeafProposals(params.pendingState?.unappliedProposals ?? {})
   const enacted = [...params.enacted]
@@ -299,7 +301,7 @@ export async function commitWithEntries(
     throw new Error(`cannot enact ledger entry ${fold.entryID}: ${fold.reason}`)
   }
 
-  const sourceState = params.commitState ?? group.state
+  const sourceState = params.commitState ?? engineStateFor(group)
   const candidateTree = commitPreview(
     { ...sourceState, unappliedProposals: params.pendingState?.unappliedProposals ?? {} },
     extraProposals,
@@ -365,7 +367,7 @@ export async function commitWithEntries(
     enactedDeviceEntries,
   })
   const commitState = {
-    ...(params.commitState ?? group.state),
+    ...(params.commitState ?? engineStateFor(group)),
     unappliedProposals: params.pendingState?.unappliedProposals ?? {},
   }
 
@@ -389,7 +391,7 @@ export async function commitWithEntries(
         const change = toIncomingChange(incoming)
         return change.kind === 'commit' ? change.proposals : []
       })(),
-      senderLeafIndex: group.state.privatePath.leafIndex,
+      senderLeafIndex: engineStateFor(group).privatePath.leafIndex,
       reason: rejectionReason(cause),
     })
     error.cause = cause
@@ -416,7 +418,7 @@ export async function commitWithEntries(
   }
   const candidateRegistry = fold.registry
   const result = await withJudging(
-    group.context,
+    engineContextFor(group),
     {
       registry: group.anchor.controller == null ? undefined : candidateRegistry,
       stage: 'full',
@@ -431,7 +433,7 @@ export async function commitWithEntries(
             const retained =
               item.oldCredential != null && isUnchangedCredential(item.oldCredential, item)
             return withJudging(
-              group.context,
+              engineContextFor(group),
               {
                 registry: group.anchor.controller == null ? undefined : candidateRegistry,
                 stage: 'full',
@@ -644,7 +646,7 @@ export async function commitInvite({
     const stale =
       group.anchor.controller == null
         ? undefined
-        : staleLeafIndex(group.state.ratchetTree, leafFacts(keyPackage.leafNode))
+        : staleLeafIndex(engineStateFor(group).ratchetTree, leafFacts(keyPackage.leafNode))
     const result = await commitWithEntries({
       yield: options.yield,
       now,

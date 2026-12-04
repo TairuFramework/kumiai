@@ -1,6 +1,5 @@
 import { normalizeDID, type SigningIdentity } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
-import { defaultCredentialTypes, isDefaultCredential } from 'ts-mls'
 
 import { parseMLSCredentialIdentity } from './credential.js'
 import {
@@ -8,7 +7,8 @@ import {
   addProposal as engineAddProposal,
   removeProposal,
 } from './engine/commit.js'
-import { decodePublicPackage, type KeyPackageBytes } from './engine/key-package-codec.js'
+import { devicePackageIdentity } from './engine/device.js'
+import type { KeyPackageBytes } from './engine/key-package-codec.js'
 import { commitWithEntries } from './group-commit.js'
 import { deriveGroup, type GroupHandle, mutexFor } from './group-handle.js'
 import { signLedgerEntry } from './ledger.js'
@@ -143,17 +143,13 @@ export async function addDevice({
 }: AddDeviceParams): Promise<DeviceWriteResult & { welcomeMessage: Uint8Array }> {
   return mutexFor(group).run(async () => {
     // Bind the added leaf to the entry's subject — the key package must present `device`.
-    const keyPackage = decodePublicPackage(params.keyPackage)
-    const credential = keyPackage.leafNode.credential
-    if (
-      !isDefaultCredential(credential) ||
-      credential.credentialType !== defaultCredentialTypes.basic
-    ) {
+    const credential = devicePackageIdentity(params.keyPackage)
+    if (credential == null) {
       throw new Error(
         'addDevice: the key package carries a non-basic credential, which names no device DID',
       )
     }
-    const presentedDID = normalizeDID(parseMLSCredentialIdentity(credential.identity).id)
+    const presentedDID = normalizeDID(parseMLSCredentialIdentity(credential).id)
     if (presentedDID !== normalizeDID(params.device)) {
       throw new Error(
         `addDevice: the key package presents ${presentedDID}, not the device ${normalizeDID(params.device)}`,

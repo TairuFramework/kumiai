@@ -19,6 +19,11 @@ import {
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
 import { batchAuthService, verifyLeafCredential } from './engine/authentication.js'
 import { fromEngineExtensionList, fromEngineExtensions } from './engine/extensions.js'
+import {
+  cloneEngineContext,
+  deriveEngineContext,
+  ensureClientConfig,
+} from './engine/group-context.js'
 import { type IncomingFacts, toIncomingChange } from './engine/incoming.js'
 import { assertNoPendingLeafProposals } from './engine/pending-proposals.js'
 import { toPendingProposals } from './engine/proposals.js'
@@ -70,12 +75,7 @@ import {
   StandaloneProposalRefusedError,
 } from './errors.js'
 import type { FoldInput } from './fold.js'
-import {
-  copyClientConfig,
-  createMlsContext,
-  deviceDenyHolderFor,
-  kumiaiClientConfig,
-} from './group-context.js'
+import { deviceDenyHolderFor } from './group-context.js'
 import {
   assertHeadMatches,
   computeHead,
@@ -557,37 +557,7 @@ export class GroupHandle {
    * installing a permissive roster.
    */
   static async create(params: GroupHandleParams): Promise<GroupHandle> {
-    assertNoPendingLeafProposals(params.state.unappliedProposals)
-    const anchor = readGroupAnchor({ extensions: () => fromEngineExtensions(params.state) })
-    if (anchor == null) {
-      throw new Error('group has no anchor extension; cannot seed a control roster')
-    }
-    const crypto = params.crypto ?? deviceDenyHolderFor(params.context)?.crypto
-    const folded = await foldLedgerControl(
-      [...(params.ledger ?? [])],
-      anchor,
-      params.credential.groupID,
-      { crypto, yield: params.yield },
-    )
-    const registry = await registryWithTreeBindings(
-      folded.registry,
-      params.state.ratchetTree,
-      anchor,
-      { crypto, yield: params.yield },
-    )
-    const admission = await computeAdmission({
-      state: params.state,
-      anchor,
-      registry,
-      crypto,
-      yield: params.yield,
-    })
-    const seeded: FoldedGroupHandleParams = {
-      ...params,
-      crypto,
-      [FOLDED_CONTROL]: { anchor, roster: folded.roster, registry, admission },
-    }
-    return new GroupHandle(seeded)
+    return createGroupHandle(params)
   }
 
   constructor(params: CloneGroupHandleParams | FoldedGroupHandleParams) {
@@ -596,7 +566,7 @@ export class GroupHandle {
     this.#context = params.context
     // A caller-built context without a client config gets kumiai's, as the context a commit
     // rebuilds would: in place, since the context is the key of its deny holder.
-    this.#context.clientConfig ??= kumiaiClientConfig()
+    ensureClientConfig(this.#context)
     this.#crypto = params.crypto
     this.#commitPolicy = params.commitPolicy
     this.#resolveLedgerEntries = params.resolveLedgerEntries
@@ -662,24 +632,7 @@ export class GroupHandle {
     resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
     onLedgerEntries?: (entries: Array<VerifiedLedgerEntry>) => void
   }): GroupHandle {
-    const context: MlsContext =
-      deviceDenyHolderFor(this.#context) == null
-        ? {
-            ...this.#context,
-            // External authentication is caller-owned behaviour, like the cipher suite and callbacks.
-            authService: {
-              batchSize: this.#context.authService.batchSize,
-              validateCredentialBatch: this.#context.authService.validateCredentialBatch.bind(
-                this.#context.authService,
-              ),
-            },
-          }
-        : createMlsContext(this.#context.cipherSuite, this.#anchor, undefined, {
-            crypto: this.#crypto,
-          })
-    const config = this.#context.clientConfig
-    if (config != null) context.clientConfig = copyClientConfig(config)
-    context.externalPsks = structuredClone(this.#context.externalPsks)
+    const context = cloneEngineContext(this.#context, this.#anchor, { crypto: this.#crypto })
     const state = decodeClientState(encodeClientState(this.#state))
     if (state == null) throw new Error('Could not decode ClientState')
     const params: CloneGroupHandleParams = {
@@ -2104,11 +2057,11 @@ export async function deriveGroup(
   state: ClientState,
   options?: YieldOptions,
 ): Promise<GroupHandle> {
-  return await GroupHandle.create({
+  return await createGroupHandle({
     state,
     credential: group.credential,
     // The post-commit handle keeps the source's receive retention, not MLS engine's defaults.
-    context: createMlsContext(group.context.cipherSuite, group.anchor, group.context.clientConfig, {
+    context: deriveEngineContext(group.context, group.anchor, {
       crypto: group.crypto,
     }),
     crypto: group.crypto,
@@ -2120,4 +2073,47 @@ export async function deriveGroup(
     events: emitterOf(group),
     speculative: true,
   })
+}
+
+export type InternalHandleParams = GroupHandleParams
+
+export async function createGroupHandle(params: InternalHandleParams): Promise<GroupHandle> {
+  assertNoPendingLeafProposals(params.state.unappliedProposals)
+  const anchor = readGroupAnchor({ extensions: () => fromEngineExtensions(params.state) })
+  if (anchor == null) {
+    throw new Error('group has no anchor extension; cannot seed a control roster')
+  }
+  const crypto = params.crypto ?? deviceDenyHolderFor(params.context)?.crypto
+  const folded = await foldLedgerControl(
+    [...(params.ledger ?? [])],
+    anchor,
+    params.credential.groupID,
+    { crypto, yield: params.yield },
+  )
+  const registry = await registryWithTreeBindings(
+    folded.registry,
+    params.state.ratchetTree,
+    anchor,
+    { crypto, yield: params.yield },
+  )
+  const admission = await computeAdmission({
+    state: params.state,
+    anchor,
+    registry,
+    crypto,
+    yield: params.yield,
+  })
+  const seeded: FoldedGroupHandleParams = {
+    ...params,
+    crypto,
+    [FOLDED_CONTROL]: { anchor, roster: folded.roster, registry, admission },
+  }
+  return new GroupHandle(seeded)
+}
+
+export function engineStateFor(group: Pick<GroupHandle, 'state'>): ClientState {
+  return group.state
+}
+export function engineContextFor(group: GroupHandle): MlsContext {
+  return group.context
 }

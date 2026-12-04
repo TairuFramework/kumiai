@@ -15,6 +15,7 @@ import { foldChain } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
 import { treeView } from './engine/tree.js'
 import type { GroupHandle } from './group-handle.js'
+import { engineStateFor } from './group-handle.js'
 import { attestedTreeTime, leafExpiry } from './lifecycle.js'
 import { effectiveAuthorityOf, memberRootStatus } from './member-root.js'
 import {
@@ -235,7 +236,7 @@ export async function recoverySignerEligible(
     const expiry = await leafExpiry({ binding: bound, registry, controller, ...options })
     if (expiry == null) return false
     const time = await attestedTreeTime({
-      tree: treeView(group.state),
+      tree: treeView(engineStateFor(group)),
       registry,
       controllerID: controller,
       ...options,

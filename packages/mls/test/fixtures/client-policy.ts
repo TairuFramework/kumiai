@@ -1,6 +1,6 @@
 import type { ClientConfig, MlsContext } from 'ts-mls'
 
-import { createMlsContext, resolveMlsContext } from '../../src/group-context.js'
+import { createMlsContext, resolveMlsContext } from '../../src/engine/group-context.js'
 import type { GroupOptions } from '../../src/types.js'
 
 /** Build an isolated test context with a copied client policy before constructing a handle. */

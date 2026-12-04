@@ -30,7 +30,7 @@ import { LeafBindingError, RevokeProofError, type RevokeProofReason } from './er
 import { commitWithEntries } from './group-commit.js'
 import { assertBindingAuthorTime } from './group-credential.js'
 import type { DeviceWriteResult } from './group-device.js'
-import { deriveGroup, type GroupHandle, mutexFor } from './group-handle.js'
+import { deriveGroup, engineStateFor, type GroupHandle, mutexFor } from './group-handle.js'
 import { HISTORY_HORIZON, historySize } from './history.js'
 import {
   ledgerEntryDigest,
@@ -190,7 +190,7 @@ export async function commitSelfRemovals(
   options?: YieldOptions,
 ): Promise<CommitResult | null> {
   return mutexFor(group).run(async () => {
-    const pendingState = pendingSelfRemovals(group.state)
+    const pendingState = pendingSelfRemovals(engineStateFor(group))
     if (Object.keys(pendingState.unappliedProposals).length === 0) return null
     const tokens: Array<string> = []
     const result = await commitWithEntries({
@@ -218,13 +218,16 @@ export type RevokeBuildResult =
   | { status: 'not-provable'; reason: RevokeProofReason }
 
 function ownIdentity(group: GroupHandle) {
-  const leaf = leafAt(group.state.ratchetTree, group.state.privatePath.leafIndex)
+  const leaf = leafAt(
+    engineStateFor(group).ratchetTree,
+    engineStateFor(group).privatePath.leafIndex,
+  )
   if (leaf == null || !('identity' in leaf.credential))
     throw new LeafBindingError('identity-change')
   const parsed = parseMLSCredentialIdentity(leaf.credential.identity)
   return createSigningIdentityForDID({
     id: (parsed.longForm ?? parsed.id) as DIDString,
-    privateKey: group.state.signaturePrivateKey,
+    privateKey: engineStateFor(group).signaturePrivateKey,
     crypto: group.crypto,
   })
 }
@@ -328,7 +331,7 @@ async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult
     commitState,
   })
   // MLS captured the replacement tree as historical data when building a renewal.
-  restoreRenewalHistory(result.state, group.state, commitState)
+  restoreRenewalHistory(result.state, engineStateFor(group), commitState)
   const newGroup = await deriveGroup(group, result.state, params)
   await newGroup.applyLedgerEntries(result.enacted, params)
   return {
@@ -357,7 +360,7 @@ export async function renewLeaf({
       controller: binding,
       nowSeconds: Math.floor(now() / 1000),
     })
-    const { tree, original, own } = renewalTree(group.state, binding)
+    const { tree, original, own } = renewalTree(engineStateFor(group), binding)
     const tokens: Array<string> = []
     let candidate = group.registry
     if (options?.controllerLog != null) {
@@ -411,15 +414,18 @@ export async function renewLeaf({
     })
     if (group.anchor.controller != null) {
       const entries = group.ledger.map(({ verified }) => verified)
-      const before = historySize({ tree: treeView(group.state), entries })
-      const after = historySize({ tree: treeView({ ...group.state, ratchetTree: tree }), entries })
+      const before = historySize({ tree: treeView(engineStateFor(group)), entries })
+      const after = historySize({
+        tree: treeView({ ...engineStateFor(group), ratchetTree: tree }),
+        entries,
+      })
       if (after > HISTORY_HORIZON && after > before) throw new LeafBindingError('history-horizon')
     }
     return buildResult({
       group,
       proposals: [],
       tokens,
-      commitState: { ...group.state, ratchetTree: tree },
+      commitState: { ...engineStateFor(group), ratchetTree: tree },
       yield: options.yield,
     })
   })
@@ -439,7 +445,7 @@ export async function removeLapsedLeaves(
     const removed: Array<string> = []
     const proposals: Array<EngineProposal> = []
     for (const member of group.listMembers()) {
-      const leaf = leafAt(group.state.ratchetTree, member.leafIndex)
+      const leaf = leafAt(engineStateFor(group).ratchetTree, member.leafIndex)
       if (leaf == null || !(await isLapsed(group, leaf, group.registry, options))) continue
       removed.push(member.id)
       proposals.push(removeProposal(member.leafIndex))
@@ -659,7 +665,7 @@ export async function revokeWithProof({
       const derived = await lifecycleProofEffects(group, verified, group.registry, params)
       value.revoked = derived.revoked
       value.removed = derived.removed
-      if (derived.removeLeafIndices.includes(group.state.privatePath.leafIndex))
+      if (derived.removeLeafIndices.includes(engineStateFor(group).privatePath.leafIndex))
         return { status: 'self-affected', subject: group.credential.id }
       await verifyLifecycleProof(group, verified, group.registry, params)
       const proposals: Array<EngineProposal> = derived.removeLeafIndices.map(removeProposal)

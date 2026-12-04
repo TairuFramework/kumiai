@@ -7,6 +7,7 @@ import { mergeReservations, ownHandshakeGeneration } from './engine/reservation.
 import { GroupStateMismatchError } from './errors.js'
 import { restoreGroup } from './group-create.js'
 import type { GroupHandle } from './group-handle.js'
+import { engineStateFor } from './group-handle.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { mergeReceiveSecretTree } from './secret-tree.js'
 
@@ -62,7 +63,7 @@ export type RestoreGroupStateParams = {
 
 export function serializeGroupState(group: GroupHandle): SerializedGroupState {
   return {
-    mlsState: encodeClientState(group.state),
+    mlsState: encodeClientState(engineStateFor(group)),
     credential: JSON.stringify(group.credential),
     epoch: Number(group.epoch),
     // Tokens are the ledger's only export form: a restored handle refolds its roster from them.

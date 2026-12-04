@@ -23,6 +23,7 @@ import { type LeafCredentialFacts, leafFacts } from './engine/incoming.js'
 import { treeView } from './engine/tree.js'
 import { LeafBindingError, LeafLapsedError, RevokeProofError } from './errors.js'
 import type { GroupHandle } from './group-handle.js'
+import { engineStateFor } from './group-handle.js'
 import { controllerLogSize, HISTORY_HORIZON, historySize, proofSize } from './history.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { attestedTreeTime, isLapsed, leafAt } from './lifecycle.js'
@@ -227,7 +228,7 @@ export function isEvidencedChild(
 
 /** Whether the member at `leafIndex` is an evidenced child that a cascade leaves in place. */
 export function isExemptMember(group: GroupHandle, leafIndex: number): boolean {
-  const leaf = leafAt(group.state.ratchetTree, leafIndex)
+  const leaf = leafAt(engineStateFor(group).ratchetTree, leafIndex)
   return leaf != null && isEvidencedChild(group, leafFacts(leaf))
 }
 
@@ -305,13 +306,13 @@ export async function lifecycleProofEffects(
       value.time >
         Math.max(
           await attestedTreeTime({
-            tree: treeView(group.state),
+            tree: treeView(engineStateFor(group)),
             registry: group.registry,
             controllerID: controller,
             ...options,
           }),
           await attestedTreeTime({
-            tree: treeView(group.state),
+            tree: treeView(engineStateFor(group)),
             registry,
             controllerID: controller,
             ...options,
@@ -333,13 +334,13 @@ export async function lifecycleProofEffects(
   const authenticated = await authenticateLifecycleProof(controller, verified, registry, options)
   if (value.op === 'log') {
     const index = group.findMemberLeafIndex(verified.issuer)
-    const leaf = index == null ? undefined : leafAt(group.state.ratchetTree, index)
+    const leaf = index == null ? undefined : leafAt(engineStateFor(group).ratchetTree, index)
     if (leaf == null) throw new RevokeProofError('wrong-controller')
     if (denySetOf(registry).has(normalizeDID(verified.issuer)))
       throw new LeafBindingError('denied-id')
     if (await isLapsed(group, leaf, registry, options)) throw new LeafLapsedError('lapsed')
     const before = historySize({
-      tree: treeView(group.state),
+      tree: treeView(engineStateFor(group)),
       entries: group.ledger.map(({ verified }) => verified),
     })
     if (before + proofSize(value.proof) > HISTORY_HORIZON) throw new RevokeProofError('too-large')
@@ -457,7 +458,7 @@ export async function lifecycleProofEffects(
   const affected = new Set(cascade.removeLeafIndices)
   const removed = leaves.filter(({ leafIndex }) => affected.has(leafIndex))
   const before = historySize({
-    tree: treeView(group.state),
+    tree: treeView(engineStateFor(group)),
     entries: group.ledger.map(({ verified }) => verified),
   })
   const after =

@@ -33,7 +33,7 @@ import { isLeafNode } from './engine/receive.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { LeafBindingError, LeafLapsedError, RevokeProofError } from './errors.js'
 import { assertBindingAuthorTime } from './group-credential.js'
-import { type GroupHandle, registryAt } from './group-handle.js'
+import { engineStateFor, type GroupHandle, registryAt } from './group-handle.js'
 import { decodeLedgerHead } from './head.js'
 import { HISTORY_HORIZON, historySize } from './history.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
@@ -147,7 +147,7 @@ export async function treeTime(
   options?: YieldOptions,
 ): Promise<number> {
   return await attestedTreeTime({
-    tree: treeView(group.state),
+    tree: treeView(engineStateFor(group)),
     registry: group.anchor.controller == null ? { ...registry, controllers: new Map() } : registry,
     controllerID,
     crypto: group.crypto,
@@ -526,16 +526,16 @@ export async function validateWelcomeTree(
   group: GroupHandle,
   judging: JudgingContext = { registry: group.registry, stage: 'full', mode: 'rejudge' },
 ): Promise<void> {
-  for (const [index, node] of group.state.ratchetTree.entries()) {
+  for (const [index, node] of engineStateFor(group).ratchetTree.entries()) {
     if (!isLeafNode(node)) continue
     await validateBoundLeaf(group, node.leaf, undefined, true, judging)
-    if (judging.stage === 'full' && index === group.state.privatePath.leafIndex * 2)
+    if (judging.stage === 'full' && index === engineStateFor(group).privatePath.leafIndex * 2)
       await checkAdmissionExpiry(group, leafFacts(node.leaf), judging.registry, judging)
   }
   if (judging.stage === 'full')
     await checkSurvivors(
       group,
-      treeView(group.state),
+      treeView(engineStateFor(group)),
       judging.registry ?? group.registry,
       {
         kind: 'welcome',
@@ -578,13 +578,16 @@ export async function prepareLifecycleGate(
         throw new LeafLapsedError('lapsed')
     }
   }
-  const before = group.state.ratchetTree
+  const before = engineStateFor(group).ratchetTree
   const ledger = group.ledger.map(({ verified }) => verified)
   const afterLedger = [...ledger, ...entries]
   const beforeSize =
     controller == null
       ? 0
-      : historySize({ tree: treeView({ ...group.state, ratchetTree: before }), entries: ledger })
+      : historySize({
+          tree: treeView({ ...engineStateFor(group), ratchetTree: before }),
+          entries: ledger,
+        })
   const beforeTime =
     controller == null ? 0 : await treeTime(group, controller, group.registry, params)
   const lapsed = new Set<number>()
@@ -720,8 +723,8 @@ export async function prepareLifecycleGate(
       )
       const tree = before.slice()
       replaceTreeLeaf(tree, remove.removed, externalLeaf)
-      await checkTime(treeView({ ...group.state, ratchetTree: tree }))
-      checkSize(treeView({ ...group.state, ratchetTree: tree }))
+      await checkTime(treeView({ ...engineStateFor(group), ratchetTree: tree }))
+      checkSize(treeView({ ...engineStateFor(group), ratchetTree: tree }))
       return
     }
     if (controller != null && proofs.length > 0) {
@@ -918,7 +921,7 @@ export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams)
     expiry != null &&
     expiry <
       (await attestedTreeTime({
-        tree: treeView({ ...group.state, ratchetTree: tree }),
+        tree: treeView({ ...engineStateFor(group), ratchetTree: tree }),
         registry,
         controllerID: controller,
         ...options,
@@ -943,7 +946,7 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
     nowSeconds: Math.floor(params.now() / 1000),
   })
   const index = group.findMemberLeafIndex(normalizeDID(ownIdentity.id))
-  const old = index == null ? undefined : leafAt(group.state.ratchetTree, index)
+  const old = index == null ? undefined : leafAt(engineStateFor(group).ratchetTree, index)
   if (old == null || index == null) throw new LeafBindingError('identity-change')
   const leaf = {
     ...old,
@@ -956,13 +959,13 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
     mode: 'admit',
     yield: params.yield,
   })
-  const tree = group.state.ratchetTree.slice()
+  const tree = engineStateFor(group).ratchetTree.slice()
   replaceTreeLeaf(tree, index, leaf)
   const controllerID = group.anchor.controller
   if (controllerID == null) return
   if (
     (await attestedTreeTime({
-      tree: treeView({ ...group.state, ratchetTree: tree }),
+      tree: treeView({ ...engineStateFor(group), ratchetTree: tree }),
       registry: group.registry,
       controllerID,
       crypto: group.crypto,
@@ -972,12 +975,12 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
     throw new RevokeProofError('effects-mismatch')
   const ledger = group.ledger.map(({ verified }) => verified)
   const size = historySize({
-    tree: treeView({ ...group.state, ratchetTree: tree }),
+    tree: treeView({ ...engineStateFor(group), ratchetTree: tree }),
     entries: ledger,
   })
   if (
     size > HISTORY_HORIZON &&
-    size > historySize({ tree: treeView(group.state), entries: ledger })
+    size > historySize({ tree: treeView(engineStateFor(group)), entries: ledger })
   )
     throw new LeafBindingError('history-horizon')
 }

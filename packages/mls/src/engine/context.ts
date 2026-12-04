@@ -7,8 +7,8 @@ import {
   type MlsContext,
 } from 'ts-mls'
 
-import { kumiaiClientConfig } from '../group-context.js'
 import { createNobleCryptoProvider } from './crypto.js'
+import { kumiaiClientConfig } from './group-context.js'
 
 export async function createEngineContext(params: {
   crypto?: KokuinCryptoProvider

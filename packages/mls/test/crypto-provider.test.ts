@@ -22,9 +22,10 @@ import {
   verifyManagementCapability,
 } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import { createMlsContext } from '../src/engine/group-context.js'
 import { LeafBindingError } from '../src/errors.js'
 import { commitInvite, createInvite } from '../src/group-commit.js'
-import { createMlsContext, resolveMlsContext } from '../src/group-context.js'
+import { resolveMlsContext } from '../src/group-context.js'
 import { createGroup } from '../src/group-create.js'
 import { createKeyPackageBundle } from '../src/group-credential.js'
 import { publishControllerLog, revokeWithProof } from '../src/group-lifecycle.js'
