@@ -34,6 +34,10 @@ export async function independentPeer(identity: OwnIdentity, controller?: Contro
     authService: unsafeTestingAuthenticationService,
   }
   const keys = await generateKeyPackageWithKey({
+    lifetime: {
+      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+    },
     cipherSuite: context.cipherSuite,
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
     credential: {

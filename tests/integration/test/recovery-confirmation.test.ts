@@ -43,6 +43,7 @@ import {
   type Protocols,
 } from './app-lane-e2e.js'
 import { drainUntil } from './fixtures/drain.js'
+import { type IndependentPeer, independentPeer } from './fixtures/independent-peer.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 // Recovery windows here are tens of milliseconds, so verification has to run on the native provider.
@@ -575,7 +576,7 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
     new URL('../../../packages/mls-rpc/test/fixtures/real-group.ts', import.meta.url).href
   )) as {
     sealRealRecoveryVerdict: (
-      member: { identity: OwnIdentity; handle: GroupHandle },
+      member: { identity: OwnIdentity; handle: GroupHandle; peer: IndependentPeer },
       request: Uint8Array,
       verdict: Record<string, unknown>,
     ) => Promise<Uint8Array>
@@ -593,7 +594,11 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
   vi.spyOn(s.aliceMLS, 'sealRecoveryVerdict').mockImplementation(async ({ request, verdict }) => {
     if (verdict.verdict !== 'confirmed') return seal({ request, verdict })
     const refusal = { ...verdict, verdict: 'refused', reason: 'policy' }
-    return sealRealRecoveryVerdict({ identity: outsider, handle: s.aliceGroup() }, request, refusal)
+    return sealRealRecoveryVerdict(
+      { identity: outsider, handle: s.aliceGroup(), peer: await independentPeer(outsider) },
+      request,
+      refusal,
+    )
   })
   const publish = s.bobConnection.publish.bind(s.bobConnection)
   s.bobConnection.publish = async (value) => {
@@ -777,7 +782,7 @@ test.each([false, true])(
         injected = true
         const request = decodeRecoveryConfirmRequest(frame.payload)
         const sealed = await sealRealRecoveryVerdict(
-          { identity: s.carolID, handle: removedGroup },
+          { identity: s.carolID, handle: removedGroup, peer: await independentPeer(s.carolID) },
           request.request,
           {
             groupID: removedGroup.groupID,

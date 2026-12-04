@@ -8,7 +8,7 @@ import {
   createKeyPackageBundle,
   type DeviceRegistry,
   exportGroupInfo,
-  GroupHandle,
+  type GroupHandle,
   joinGroupExternal,
   parseMLSCredentialIdentity,
   processWelcome,
@@ -45,6 +45,7 @@ import {
   createMemoryCommitJournal,
   type Protocols,
 } from './app-lane-e2e.js'
+import { attestPublicGroupInfo } from './fixtures/recovery-wire.js'
 import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
 const fixture = (await import('./fixtures/lifecycle.js')) as {
@@ -846,22 +847,11 @@ async function ineligibleReply(s: Setup, kind: 'leafless' | 'revoked' | 'issuer'
       status: 'revoked',
     })
   }
-  const handle = await GroupHandle.create({
-    state: s.aliceGroup().state,
-    context: s.aliceGroup().context,
-    credential: { id: identity.id, groupID: s.aliceGroup().groupID },
-  })
-  await handle.bootstrapLedger({ tokens: s.aliceGroup().ledgerTokens })
-  return createGroupMLS({
-    identity,
-    entrySlot: createLedgerEntrySlot(),
-    access: simpleHandleAccess({
-      handle: () => handle,
-      adopt: () => {
-        throw new Error('Unexpected adoption')
-      },
-    }),
-  })
+  const group = s.aliceGroup()
+  return {
+    ...s.responder,
+    sealGroupInfo: (request: Uint8Array) => attestPublicGroupInfo(group, identity, request),
+  }
 }
 
 test.each(['leafless', 'revoked', 'issuer'] as const)(

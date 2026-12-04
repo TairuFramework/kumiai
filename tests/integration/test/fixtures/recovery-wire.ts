@@ -1,0 +1,88 @@
+import { encodeMultibase, normalizeDID, type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { exportGroupInfo, type GroupHandle, verifyRecoveryRequest } from '@kumiai/mls'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { concatBytes } from '@sozai/bytes'
+import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
+
+import { independentPeer } from './independent-peer.js'
+
+export async function attestPublicGroupInfo(
+  group: GroupHandle,
+  identity: OwnIdentity,
+  request: Uint8Array,
+) {
+  const peer = await independentPeer(identity)
+  const verified = await verifyRecoveryRequest({ token: new TextDecoder().decode(request) })
+  const exported = await exportGroupInfo({ group })
+  const message = decode(mlsMessageDecoder, exported.groupInfo)
+  if (message?.wireformat !== wireformats.mls_group_info) throw new Error('Missing GroupInfo')
+  const groupInfo = encode(mlsMessageEncoder, message)
+  const text = new TextEncoder()
+  const uint32 = (value: number) => {
+    const bytes = new Uint8Array(4)
+    new DataView(bytes.buffer).setUint32(0, value)
+    return bytes
+  }
+  const field = (bytes: Uint8Array) => concatBytes([uint32(bytes.length), bytes])
+  const tokens = group.ledgerTokens
+  const ledger = concatBytes([
+    uint32(tokens.length),
+    ...tokens.map((token) => field(text.encode(token))),
+  ])
+  const signed = await identity.signToken({
+    payload: {
+      type: 'kumiai.recovery-groupinfo',
+      groupID: verified.groupID,
+      requestID: verified.requestID,
+      groupInfoDigest: encodeMultibase(sha256(groupInfo)),
+      ledgerDigest: encodeMultibase(sha256(ledger)),
+    },
+    embedLongForm: true,
+  })
+  const { hpke } = peer.context.cipherSuite
+  const { ct, enc } = await hpke.seal(
+    await hpke.importPublicKey(verified.ephemeralPublicKey),
+    concatBytes([field(text.encode(stringifyToken(signed))), field(groupInfo), ledger]),
+    text.encode('kumiai/mls/recovery/v1'),
+    concatBytes([
+      text.encode('kumiai/mls/recovery-aad/v1'),
+      field(text.encode(verified.groupID)),
+      field(text.encode(normalizeDID(verified.requesterDID))),
+      field(text.encode(verified.requestID)),
+    ]),
+  )
+  return concatBytes([new Uint8Array([1]), enc, ct])
+}
+
+export async function sealStockVerdict(
+  identity: OwnIdentity,
+  request: Uint8Array,
+  verdict: Record<string, unknown>,
+) {
+  const peer = await independentPeer(identity)
+  const verified = await verifyRecoveryRequest({ token: new TextDecoder().decode(request) })
+  const text = new TextEncoder()
+  const field = (value: string) => {
+    const bytes = text.encode(value)
+    const header = new Uint8Array(4)
+    new DataView(header.buffer).setUint32(0, bytes.length)
+    return concatBytes([header, bytes])
+  }
+  const signed = await identity.signToken({
+    payload: { ...verdict, type: 'kumiai.recovery-verdict' },
+    embedLongForm: true,
+  })
+  const { hpke } = peer.context.cipherSuite
+  const { ct, enc } = await hpke.seal(
+    await hpke.importPublicKey(verified.ephemeralPublicKey),
+    text.encode(stringifyToken(signed)),
+    text.encode('kumiai/mls/recovery-verdict/v1'),
+    concatBytes([
+      text.encode('kumiai/mls/recovery-verdict-aad/v1'),
+      field(verified.groupID),
+      field(normalizeDID(verified.requesterDID)),
+      field(verified.requestID),
+    ]),
+  )
+  return concatBytes([new Uint8Array([1]), enc, ct])
+}

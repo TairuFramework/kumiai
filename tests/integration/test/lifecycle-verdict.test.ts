@@ -7,7 +7,7 @@ import {
   createInvite,
   createKeyPackageBundle,
   type DeviceRegistry,
-  GroupHandle,
+  type GroupHandle,
   processWelcome,
   recoverySignerEligible,
   registrySeed,
@@ -17,6 +17,7 @@ import { createGroupMLS, createLedgerEntrySlot, simpleHandleAccess } from '@kumi
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { revokeChain } from './fixtures/controller-chain.js'
+import { attestPublicGroupInfo } from './fixtures/recovery-wire.js'
 
 const fixture = (await import('./fixtures/lifecycle.js')) as {
   inception: ControllerBinding['prefix'][number]
@@ -434,19 +435,8 @@ test('a chained GroupInfo signer with a denied issuer is refused', async () => {
 test('a GroupInfo attestation re-signed by a DID absent from the pending tree is refused', async () => {
   const s = await setup()
   const outsider = fixture.agent(81)
-  const impostor = await GroupHandle.create({
-    state: s.responderGroup.state,
-    context: s.responderGroup.context,
-    credential: { id: outsider.id, groupID: s.responderGroup.groupID },
-  })
-  await impostor.bootstrapLedger({ tokens: s.responderGroup.ledgerTokens })
-  const { sealGroupInfo } = await import('@kumiai/mls')
   const request = await s.mls.createRecoveryRequest({ requestID: 'leafless-attestation' })
-  const sealed = await sealGroupInfo({
-    group: impostor,
-    identity: outsider,
-    request: new TextDecoder().decode(request),
-  })
+  const sealed = await attestPublicGroupInfo(s.responderGroup, outsider, request)
   expect(await s.mls.applyRecovery({ sealed, requestID: 'leafless-attestation' })).toBeNull()
 })
 
