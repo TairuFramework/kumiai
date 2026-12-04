@@ -61,7 +61,8 @@ ownerDID: string }`. Public bytes are RFC 9420 wire bytes. Private bytes are an 
 inside a version `1`, engine ID `1`, format `1` envelope. Never parse that payload in Kubun.
 `readKeyPackageInfo(bundle.publicPackage)` returns `ciphersuite`, `notBefore`, `notAfter`,
 identity bytes and the leaf `signaturePublicKey`. Own-agents admission passes that key to
-`assertJoinBinding`. A non-basic credential makes `readKeyPackageInfo` throw. Lifetime values are bigint seconds. Constructors copy and validate input bytes.
+`assertJoinBinding`. A non-basic credential makes `readKeyPackageInfo` throw `UnsupportedCredentialError`, whose
+`credentialType` field carries the type. Lifetime values are bigint seconds. Constructors copy and validate input bytes.
 Hub records still store canonical base64 strings.
 
 Migrate `context/join.ts`, `invite-payload.ts`, `manager.ts`, `own-agents.ts` and

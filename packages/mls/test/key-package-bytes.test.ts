@@ -1,9 +1,8 @@
 import { Buffer } from 'node:buffer'
 import { randomIdentity } from '@kokuin/token'
-import { keyPackageDecoder } from 'ts-mls'
+import { encode, keyPackageDecoder, keyPackageEncoder } from 'ts-mls'
 import { expect, test } from 'vitest'
 
-import { UnsupportedEngineError, UnsupportedStateVersionError } from '../src/errors.js'
 import {
   commitInvite,
   createGroup,
@@ -17,6 +16,9 @@ import {
   keyPackageRef,
   privateKeyPackageBytes,
   readKeyPackageInfo,
+  UnsupportedCredentialError,
+  UnsupportedEngineError,
+  UnsupportedStateVersionError,
 } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 
@@ -64,6 +66,31 @@ test('readKeyPackageInfo copies the leaf signature public key', async () => {
   expect(info.signaturePublicKey).toEqual(expected)
   info.signaturePublicKey.fill(0)
   expect(readKeyPackageInfo(bundle.publicPackage).signaturePublicKey).toEqual(expected)
+})
+
+test('readKeyPackageInfo reports the type of a non-basic credential', async () => {
+  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const decoded = keyPackageDecoder(bundle.publicPackage, 0)
+  if (decoded == null) throw new Error('decode failed')
+  for (const credential of [
+    { credentialType: 2, certificates: [] },
+    { credentialType: 3, data: new Uint8Array([1, 2, 3]) },
+  ] as const) {
+    const forged = {
+      ...decoded[0],
+      leafNode: { ...decoded[0].leafNode, credential },
+    } as (typeof decoded)[0]
+    const bytes = keyPackageBytes(encode(keyPackageEncoder, forged))
+    const error = (() => {
+      try {
+        readKeyPackageInfo(bytes)
+      } catch (cause) {
+        return cause
+      }
+    })()
+    expect(error).toBeInstanceOf(UnsupportedCredentialError)
+    expect((error as UnsupportedCredentialError).credentialType).toBe(credential.credentialType)
+  }
 })
 
 async function joinFixture() {

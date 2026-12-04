@@ -10,7 +10,11 @@ import {
   privateKeyPackageEncoder,
 } from 'ts-mls'
 
-import { UnsupportedEngineError, UnsupportedStateVersionError } from '../errors.js'
+import {
+  UnsupportedCredentialError,
+  UnsupportedEngineError,
+  UnsupportedStateVersionError,
+} from '../errors.js'
 import { resolveMlsContext } from '../group-context.js'
 import type { GroupOptions } from '../types.js'
 import { ENGINE_FORMAT_TS_MLS_2, ENGINE_ID_TS_MLS } from './codec.js'
@@ -93,7 +97,9 @@ export function encodePrivatePackage(value: PrivateKeyPackage): PrivateKeyPackag
 export function readKeyPackageInfo(keyPackage: KeyPackageBytes): KeyPackageInfo {
   const value = decodePublicPackage(keyPackage)
   if (!('identity' in value.leafNode.credential))
-    throw new Error('Expected basic KeyPackage credential')
+    throw new UnsupportedCredentialError({
+      credentialType: value.leafNode.credential.credentialType,
+    })
   return {
     ciphersuite: new DataView(
       keyPackage.buffer,

@@ -193,6 +193,23 @@ export class UnsupportedStateVersionError extends Error {
   }
 }
 
+export class UnsupportedCredentialError extends Error {
+  #credentialType: number
+
+  constructor({ credentialType }: { credentialType: number }) {
+    super(`Unsupported KeyPackage credential type: ${credentialType}`)
+    this.name = 'UnsupportedCredentialError'
+    this.#credentialType = credentialType
+  }
+
+  get credentialType(): number {
+    return this.#credentialType
+  }
+  get code(): 'UNSUPPORTED_CREDENTIAL' {
+    return 'UNSUPPORTED_CREDENTIAL'
+  }
+}
+
 export class UnsupportedEngineError extends Error {
   #engineID: number
   #engineFormat: number

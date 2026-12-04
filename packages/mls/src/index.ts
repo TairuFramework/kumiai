@@ -101,6 +101,7 @@ export {
   RevokeProofError,
   type RevokeProofReason,
   StandaloneProposalRefusedError,
+  UnsupportedCredentialError,
   UnsupportedEngineError,
   UnsupportedStateVersionError,
 } from './errors.js'
