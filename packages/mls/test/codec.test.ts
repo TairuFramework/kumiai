@@ -457,11 +457,24 @@ test('returns undefined for malformed rows', async () => {
     groupID: 'malformed',
   })
   const bytes = encodeEnvelope(group.state)
-  for (const length of [0, 64_000_001]) {
-    const patched = bytes.slice()
-    new DataView(patched.buffer).setUint32(6, length)
-    expect(decodeEnvelope(patched)).toBeUndefined()
-  }
+  new DataView(bytes.buffer).setUint32(6, 0)
+  expect(decodeEnvelope(bytes)).toBeUndefined()
+})
+
+test('returns undefined for a body exceeding 64,000,000 bytes', async () => {
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'oversized',
+  })
+  // Both sizes use a four-byte TLS vector length, keeping the framing overhead constant.
+  const state = { ...group.state, confirmationTag: new Uint8Array(16_384) }
+  const overhead = frame(state).length - 10 - state.confirmationTag.length
+  state.confirmationTag = new Uint8Array(64_000_001 - overhead)
+  const bytes = frame(state)
+  expect(new DataView(bytes.buffer).getUint32(6)).toBe(64_000_001)
+  expect(bytes.length - 10).toBe(64_000_001)
+  expect(decodeEnvelope(bytes) === undefined).toBe(true)
 })
 
 test.each([
@@ -498,7 +511,7 @@ test.each([
   })
   const handshakeReservation = {
     epoch: kind === 'future-epoch' ? group.epoch + 1n : group.epoch,
-    generation: 1,
+    generation: kind === 'future-epoch' ? 0 : 1,
     consumed: false,
   }
   expect(() => encodeEnvelope({ ...group.state, handshakeReservation })).toThrow(
