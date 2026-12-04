@@ -22,6 +22,7 @@ import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } fro
 import { type HandleAccess, simpleHandleAccess } from '../../src/access.js'
 import { guardedReplace } from '../../src/index.js'
 import { createGroupMLS, createLedgerEntrySlot, type LedgerEntrySlot } from '../../src/mls.js'
+import { boundAuthor } from './bound-author.js'
 import * as fixture from './controller.js'
 import { type IndependentPeer, independentPeer } from './independent-peer.js'
 
@@ -43,15 +44,6 @@ export async function createRealBoundRecovery(
   options: { replaceStaleLeaf?: boolean } = {},
   bindingKind: 'root' | 'mbr' | 'membership' = 'root',
 ) {
-  const { rawAdd } = (await import(
-    new URL('../../../mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href
-  )) as {
-    rawAdd: (
-      group: GroupHandle,
-      identity: OwnIdentity,
-      binding: ControllerBinding,
-    ) => Promise<{ message: Uint8Array }>
-  }
   const now = Math.floor(Date.now() / 1000)
   const management = await fixture.managementFixture(bindingKind)
   const { alice, bob, creatorBinding } = management
@@ -204,12 +196,88 @@ export async function createRealBoundRecovery(
         },
       }
     },
-    buildAdmission: async (authority: 'effective' | 'removed' | 'unavailable' | 'foreign') => ({
-      commit: (
-        await rawAdd(source, management.newcomer, await management.admissionBinding(authority))
-      ).message,
-      context: { senderDID: alice.id },
+  }
+}
+
+export async function createRealBoundAdmission(
+  makeAccess: (member: RealMember) => Promise<HandleAccess> = async (member) =>
+    simpleHandleAccess({
+      handle: () => member.handle,
+      adopt: (next) => {
+        member.handle = next
+      },
     }),
+  bindingKind: 'root' | 'mbr' | 'membership' = 'root',
+) {
+  const now = Math.floor(Date.now() / 1000)
+  const management = await fixture.managementFixture(bindingKind)
+  const { alice, bob, creatorBinding } = management
+  const cached = await management.binding(now - 20)
+  const source = await boundAuthor({
+    identity: alice,
+    binding: creatorBinding,
+    groupID: 'bound-conformance',
+    log: management.log,
+  })
+  const bundle = await createKeyPackageBundle({
+    now: Date.now,
+    identity: bob,
+    controller: cached,
+    controllerLog: management.log,
+  })
+  const added = await source.add(bundle.publicPackage)
+  if (added.welcome == null) throw new Error('Missing Welcome')
+  const invite = {
+    groupID: 'bound-conformance',
+    inviterID: alice.id,
+    recipientDID: bob.id,
+    ledgerEntries: source.tokens,
+  }
+  const slot = createLedgerEntrySlot()
+  const group = (
+    await processWelcome({
+      identity: bob,
+      invite,
+      welcome: added.welcome,
+      keyPackageBundle: bundle,
+      options: { resolveLedgerEntries: slot.resolve },
+    })
+  ).group
+  const member = { identity: bob, handle: group, slot }
+  const access = await makeAccess(member)
+  const requester = createGroupMLS({
+    identity: bob,
+    access,
+    entrySlot: member.slot,
+    recoveryBinding: async () => cached,
+  })
+  return {
+    requesterDID: bob.id,
+    denialAliases: management.denialAliases,
+    requester,
+    responder: { sealGroupInfo: source.sealGroupInfo },
+    buildManagementCommit: async (op: 'log' | 'deny' | 'deny-alias' | 'remove') => {
+      const result = await source.management(await management.nextLog(op), op)
+      const entries = result.entries
+      return {
+        commit: result.message,
+        entries,
+        context: {
+          senderDID: alice.id,
+          resolveLedgerEntries: async () => entries,
+        },
+      }
+    },
+    buildAdmission: async (authority: 'effective' | 'removed' | 'unavailable' | 'foreign') => {
+      const newcomer = await independentPeer(
+        management.newcomer,
+        await management.admissionBinding(authority),
+      )
+      return {
+        commit: (await source.add(newcomer.bundle.publicPackage, false)).message,
+        context: { senderDID: alice.id },
+      }
+    },
   }
 }
 

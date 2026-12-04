@@ -2,6 +2,7 @@ import type { OwnIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
   controlCapabilities,
+  type GroupExtension,
   keyPackageBytes,
   makeMLSCredential,
   privateKeyPackageBytes,
@@ -9,6 +10,7 @@ import {
 import { concatBytes } from '@sozai/bytes'
 import {
   type ClientState,
+  createGroup,
   decode,
   encode,
   generateKeyPackageWithKey,
@@ -17,6 +19,7 @@ import {
   joinGroupExternal,
   keyPackageEncoder,
   type MlsContext,
+  makeCustomExtension,
   mlsMessageDecoder,
   mlsMessageEncoder,
   privateKeyPackageEncoder,
@@ -56,6 +59,20 @@ export async function independentPeer(identity: OwnIdentity, controller?: Contro
   return {
     context,
     bundle,
+    adopt(state: ClientState) {
+      current = state
+    },
+    async create(groupID: string, extensions: Array<GroupExtension>) {
+      current = await createGroup({
+        context,
+        groupId: new TextEncoder().encode(groupID),
+        keyPackage: keys.publicPackage,
+        privateKeyPackage: keys.privatePackage,
+        extensions: extensions.map(({ type, data }) =>
+          makeCustomExtension({ extensionType: type, extensionData: data }),
+        ),
+      })
+    },
     async external(bytes: Uint8Array, resync: boolean) {
       const message = decode(mlsMessageDecoder, bytes)
       if (message?.wireformat !== wireformats.mls_group_info) throw new Error('Missing GroupInfo')

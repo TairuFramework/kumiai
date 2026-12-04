@@ -13,6 +13,7 @@ import { createGroupMLS } from '../src/mls.js'
 import {
   buildRealCommit,
   buildRealExternalCommit,
+  createRealBoundAdmission,
   createRealBoundRecovery,
   createRealGroup,
   sealRealRecoveryVerdict,
@@ -162,6 +163,11 @@ testPendingGroupCryptoConformance({
 })
 
 testGroupMLSConformance({
+  createBoundAdmission: (binding) =>
+    createRealBoundAdmission(async (member) => {
+      const host = await createTransactionalAccess(member, createTransactionalStore(member.handle))
+      return host.access
+    }, binding),
   createBoundRecovery: (binding) =>
     createRealBoundRecovery(
       async (member) => {
