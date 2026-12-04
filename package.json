@@ -5,6 +5,7 @@
   "author": "Paul Le Cam",
   "type": "module",
   "scripts": {
+    "check:comments": "kigu-check-comments check",
     "build": "pnpm run build:types && pnpm run build:js",
     "build:js": "turbo run build:js",
     "build:types": "turbo run build:types",
