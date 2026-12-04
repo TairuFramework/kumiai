@@ -1,5 +1,5 @@
 import type { UploadKeyPackagesParams } from '@kumiai/hub-client'
-import { ORDINARY_KEY_PACKAGE_LIFETIME_DAYS } from '@kumiai/mls'
+import { ORDINARY_KEY_PACKAGE_LIFETIME_DAYS, readKeyPackageInfo } from '@kumiai/mls'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { HubRefusedError, HubRetryableError } from '../src/errors.js'
@@ -352,7 +352,7 @@ describe('bundles', () => {
       expect(bundle.ownerDID).toBe(hub.identity.id)
     }
     const notAfters = bundles.map((bundle) =>
-      Number(bundle.publicPackage.leafNode.lifetime.notAfter),
+      Number(readKeyPackageInfo(bundle.publicPackage).notAfter),
     )
     expect(notAfters).toEqual([...notAfters].sort((a, b) => b - a))
   })

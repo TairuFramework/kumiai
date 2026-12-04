@@ -4,13 +4,12 @@ import {
   createGroup,
   createInvite,
   createLastResortKeyPackageBundle,
-  encodeKeyPackage,
-  encodePrivateKeyPackage,
   type Invite,
   keyPackageRef,
   ledgerEntryDigest,
   processWelcome,
 } from '@kumiai/mls'
+import { toB64 } from '@sozai/codec'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 
 import { createLastResortProvisioner } from '../src/provisioner.js'
@@ -109,8 +108,8 @@ describe('bundles', () => {
     const secondRecord: LastResortRecord = {
       kind: 'last-resort',
       ref: await keyPackageRef({ keyPackage: secondBundle.publicPackage }),
-      keyPackage: encodeKeyPackage(secondBundle.publicPackage),
-      privatePackage: encodePrivateKeyPackage(secondBundle.privatePackage),
+      keyPackage: toB64(secondBundle.publicPackage),
+      privatePackage: toB64(secondBundle.privatePackage),
       notAfter: first.notAfter,
       uploadedAt: Date.now(),
     }

@@ -43,7 +43,13 @@ import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../../src/
 import { ledgerEntryDigest } from '../../src/ledger.js'
 import { snapshotForChain } from './controller-chain.js'
 import { buildEpoch } from './controller-epoch.js'
-import { constructFromEngine, engineContext, engineState } from './engine.js'
+import {
+  bundleBytes,
+  constructFromEngine,
+  engineContext,
+  engineState,
+  welcomeBytes,
+} from './engine.js'
 import { agent, controllerID, controllerSeed, inception } from './lifecycle-ledger.js'
 
 export { agent, controllerID, inception }
@@ -427,8 +433,8 @@ export async function welcomeBoundary(
           recipientDID: identity.id,
           ledgerEntries: group.ledgerTokens,
         },
-        welcome,
-        keyPackageBundle: { ...bundle, ownerDID: identity.id },
+        welcome: welcomeBytes(welcome),
+        keyPackageBundle: bundleBytes({ ...bundle, ownerDID: identity.id }),
       }),
   }
 }

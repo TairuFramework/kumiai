@@ -1,13 +1,14 @@
 import { randomIdentity } from '@kokuin/token'
-import { decode, mlsMessageDecoder, type Welcome, wireformats } from 'ts-mls'
+import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
+import { keyPackageRef } from '../src/engine/key-package-codec.js'
+import { welcomeKeyPackageRefs } from '../src/engine/welcome-refs.js'
 import { commitInvite, createGroup, createInvite, createKeyPackageBundle } from '../src/group.js'
-import { keyPackageRef } from '../src/key-package-codec.js'
-import { welcomeKeyPackageRefs } from '../src/welcome-refs.js'
+import { welcomeBytes } from './fixtures/engine.js'
 
 describe('welcomeKeyPackageRefs', () => {
-  test('names the ref of the package the Welcome was built for, framed or pre-decoded', async () => {
+  test('names the ref of the package the Welcome was built for', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
@@ -33,24 +34,16 @@ describe('welcomeKeyPackageRefs', () => {
 
     expect(welcomeKeyPackageRefs(added.welcomeMessage)).toEqual(expected)
 
-    // Same Welcome, decoded — the branch the framed-bytes assertion above never touches, since
-    // commitInvite only ever hands out framed bytes.
     const framed = decode(mlsMessageDecoder, added.welcomeMessage)
     if (framed == null || framed.wireformat !== wireformats.mls_welcome) {
       throw new Error('test setup: expected a framed MLSMessage(Welcome)')
     }
-    expect(welcomeKeyPackageRefs(framed.welcome)).toEqual(expected)
+    expect(welcomeKeyPackageRefs(welcomeBytes(framed.welcome))).toEqual(expected)
   })
 
   test('rejects bytes that are not a framed Welcome', () => {
     expect(() => welcomeKeyPackageRefs(new Uint8Array([1, 2, 3]))).toThrow(
       /expected a framed MLSMessage\(Welcome\)/,
-    )
-  })
-
-  test('rejects an object that is not a Welcome', () => {
-    expect(() => welcomeKeyPackageRefs({ nope: true } as unknown as Welcome)).toThrow(
-      /not a Welcome/,
     )
   })
 })

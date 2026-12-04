@@ -6,11 +6,11 @@ import {
   defaultProposalTypes,
   encode,
   isDefaultCredential,
-  type KeyPackage,
   mlsMessageEncoder,
 } from 'ts-mls'
 
 import { parseMLSCredentialIdentity } from './credential.js'
+import { decodePublicPackage, type KeyPackageBytes } from './engine/key-package-codec.js'
 import { commitWithEntries } from './group-commit.js'
 import { deriveGroup, type GroupHandle, mutexFor } from './group-handle.js'
 import { signLedgerEntry } from './ledger.js'
@@ -125,7 +125,7 @@ export async function labelDevice({
 export type AddDeviceParams = GroupSigner & {
   /** Clock for the author-time check of the added leaf's binding, read once. */
   now: Now
-  keyPackage: KeyPackage
+  keyPackage: KeyPackageBytes
   device: string
   controller: string
   capability: string
@@ -145,7 +145,8 @@ export async function addDevice({
 }: AddDeviceParams): Promise<DeviceWriteResult & { welcomeMessage: Uint8Array }> {
   return mutexFor(group).run(async () => {
     // Bind the added leaf to the entry's subject — the key package must present `device`.
-    const credential = params.keyPackage.leafNode.credential
+    const keyPackage = decodePublicPackage(params.keyPackage)
+    const credential = keyPackage.leafNode.credential
     if (
       !isDefaultCredential(credential) ||
       credential.credentialType !== defaultCredentialTypes.basic
@@ -173,7 +174,7 @@ export async function addDevice({
     })
     const addProposal: DefaultProposal = {
       proposalType: defaultProposalTypes.add,
-      add: { keyPackage: params.keyPackage },
+      add: { keyPackage },
     }
     const result = await commitWithEntries({
       yield: params.yield,

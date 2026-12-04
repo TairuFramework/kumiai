@@ -17,9 +17,10 @@ import {
   createKeyPackageBundle,
   processWelcome,
 } from '../src/group.js'
+import type { KeyPackageBytes } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
-import { engineContext, engineState } from './fixtures/engine.js'
+import { engineContext, engineKeyPackage, engineState } from './fixtures/engine.js'
 
 /**
  * Alice (admin) plus bob (member), sharing a ledger-entry resolver. The same shape
@@ -82,14 +83,17 @@ async function twoMemberGroup(
  * A raw Add commit, built past `commitInvite`'s admin guard — it stands in for a client that
  * skipped that guard, so the RECEIVING side has to reject it on its own.
  */
-async function addCommitBytes(group: GroupHandle, keyPackage: unknown): Promise<Uint8Array> {
+async function addCommitBytes(
+  group: GroupHandle,
+  keyPackage: KeyPackageBytes,
+): Promise<Uint8Array> {
   const result = await createCommit({
     context: engineContext(group) as Parameters<typeof createCommit>[0]['context'],
     state: engineState(group) as Parameters<typeof createCommit>[0]['state'],
     extraProposals: [
       {
         proposalType: defaultProposalTypes.add,
-        add: { keyPackage: keyPackage as never },
+        add: { keyPackage: engineKeyPackage(keyPackage) },
       },
     ] as Parameters<typeof createCommit>[0]['extraProposals'],
   })

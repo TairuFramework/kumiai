@@ -20,6 +20,7 @@ import * as api from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { recordedLogOf, registryForLog } from '../src/registry.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { bundleBytes, publicPackageBytes } from './fixtures/engine.js'
 import { agent, rawBundle, timedBinding } from './fixtures/lifecycle-pipeline.js'
 
 afterEach(() => vi.restoreAllMocks())
@@ -219,7 +220,12 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
       recipientDID: identity.id,
     })
     await expect(
-      api.commitInvite({ now: Date.now, group: f.group, keyPackage: bundle.publicPackage, invite }),
+      api.commitInvite({
+        now: Date.now,
+        group: f.group,
+        keyPackage: publicPackageBytes(bundle.publicPackage),
+        invite,
+      }),
     ).rejects.toMatchObject({
       reason: 'epoch-cap',
     })
@@ -242,7 +248,7 @@ test('root-issued Add accepted at 33 events', async () => {
   const result = await api.commitInvite({
     now: Date.now,
     group: f.group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   expect(result.newGroup.findMemberLeafIndex(identity.id)).toBeDefined()
@@ -265,7 +271,12 @@ test('admission cap reads the candidate registry when a log entry crosses 32 eve
     controllerLog: await renewed(f),
   })
   await expect(
-    api.commitInvite({ now: Date.now, group: f.group, keyPackage: bundle.publicPackage, invite }),
+    api.commitInvite({
+      now: Date.now,
+      group: f.group,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toMatchObject({
     reason: 'epoch-cap',
   })
@@ -287,14 +298,14 @@ test('unchanged member-rooted committer still commits at 33 events', async () =>
   const added = await api.commitInvite({
     now: Date.now,
     group: f.group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const { group: joined } = await api.processWelcome({
     identity,
     invite,
     welcome: added.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: identity.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: identity.id }),
     options: { resolveLedgerEntries: f.group.resolveLedgerEntries },
   })
   const grown = await api.publishControllerLog({ group: added.newGroup, log: await renewed(f) })
@@ -326,14 +337,14 @@ test('Welcome with member-rooted tree leaves joins at 33 events', async () => {
   const added = await api.commitInvite({
     now: Date.now,
     group: grown.newGroup,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const { group: joined } = await api.processWelcome({
     identity,
     invite,
     welcome: added.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: identity.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: identity.id }),
   })
   expect(joined.findMemberLeafIndex(f.identity.id)).toBeDefined()
   expect(recordedLogOf({ registry: joined.registry, controller: f.did })?.events).toHaveLength(33)
@@ -375,7 +386,12 @@ test('after a root settlement the refused Add is accepted', async () => {
     recipientDID: identity.id,
   })
   await expect(
-    api.commitInvite({ now: Date.now, group: f.group, keyPackage: bundle.publicPackage, invite }),
+    api.commitInvite({
+      now: Date.now,
+      group: f.group,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toMatchObject({
     reason: 'epoch-cap',
   })
@@ -388,7 +404,7 @@ test('after a root settlement the refused Add is accepted', async () => {
   const accepted = await api.commitInvite({
     now: Date.now,
     group: f.group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite: repaired.invite,
   })
   expect(accepted.newGroup.findMemberLeafIndex(identity.id)).toBeDefined()

@@ -14,13 +14,14 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { engineKeyPackage } from './fixtures/engine.js'
 
 describe('createLastResortKeyPackageBundle', () => {
   test('stamps the last_resort extension, carrying no data', async () => {
     const identity = randomIdentity()
     const bundle = await createLastResortKeyPackageBundle({ now: Date.now, identity })
 
-    const extension = bundle.publicPackage.extensions.find(
+    const extension = engineKeyPackage(bundle.publicPackage).extensions.find(
       (ext) => ext.extensionType === LAST_RESORT_EXTENSION_TYPE,
     )
     expect(extension).toBeDefined()
@@ -31,7 +32,7 @@ describe('createLastResortKeyPackageBundle', () => {
   test('an ordinary bundle carries no last_resort extension', async () => {
     const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
     expect(
-      bundle.publicPackage.extensions.some(
+      engineKeyPackage(bundle.publicPackage).extensions.some(
         (ext) => ext.extensionType === LAST_RESORT_EXTENSION_TYPE,
       ),
     ).toBe(false)
@@ -48,7 +49,7 @@ describe('createLastResortKeyPackageBundle', () => {
     const seen = new Set<number>()
     for (let i = 0; i < 30; i++) {
       const bundle = await createLastResortKeyPackageBundle({ now: Date.now, identity })
-      for (const ext of bundle.publicPackage.extensions) {
+      for (const ext of engineKeyPackage(bundle.publicPackage).extensions) {
         if (ext.extensionType !== LAST_RESORT_EXTENSION_TYPE) seen.add(ext.extensionType)
       }
     }
@@ -205,7 +206,7 @@ describe('last-resort key package lifetime', () => {
       now: Date.now,
       identity: randomIdentity(),
     })
-    const { notBefore, notAfter } = bundle.publicPackage.leafNode.lifetime
+    const { notBefore, notAfter } = engineKeyPackage(bundle.publicPackage).leafNode.lifetime
     const days = Number(notAfter - notBefore) / 86400
     // 90 days forward, plus the one day of back-dating that absorbs clock skew between peers.
     expect(days).toBeCloseTo(91, 1)
@@ -213,7 +214,7 @@ describe('last-resort key package lifetime', () => {
 
   test('an ordinary bundle carries the pinned ordinary lifetime', async () => {
     const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
-    const { notBefore, notAfter } = bundle.publicPackage.leafNode.lifetime
+    const { notBefore, notAfter } = engineKeyPackage(bundle.publicPackage).leafNode.lifetime
     const days = Number(notAfter - notBefore) / 86400
     // ORDINARY_KEY_PACKAGE_LIFETIME_DAYS forward, plus the one day of back-dating for clock skew.
     expect(days).toBeCloseTo(ORDINARY_KEY_PACKAGE_LIFETIME_DAYS + 1, 1)
@@ -267,9 +268,14 @@ test('early injected clocks cannot wrap package lifetime bounds on the wire', as
   const identity = randomIdentity()
   for (const create of [createKeyPackageBundle, createLastResortKeyPackageBundle]) {
     const bundle = await create({ identity, now: () => 150_000 })
-    const decoded = decode(keyPackageDecoder, encode(keyPackageEncoder, bundle.publicPackage))
+    const decoded = decode(
+      keyPackageDecoder,
+      encode(keyPackageEncoder, engineKeyPackage(bundle.publicPackage)),
+    )
     expect(decoded?.leafNode.lifetime.notBefore).toBe(0n)
-    expect(decoded?.leafNode.lifetime).toEqual(bundle.publicPackage.leafNode.lifetime)
+    expect(decoded?.leafNode.lifetime).toEqual(
+      engineKeyPackage(bundle.publicPackage).leafNode.lifetime,
+    )
     expect(decoded?.leafNode.lifetime.notAfter).toBeGreaterThan(150n)
   }
 })

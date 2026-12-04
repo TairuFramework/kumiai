@@ -18,7 +18,6 @@ import {
   mlsMessageEncoder,
   nodeTypes,
   proposalOrRefTypes,
-  type Welcome,
   wireformats,
 } from 'ts-mls'
 
@@ -30,6 +29,7 @@ import {
   parseMLSCredentialIdentity,
 } from './credential.js'
 import { fromEngineExtensionList, toEngineCapabilities } from './engine/extensions.js'
+import { decodePrivatePackage, decodePublicPackage } from './engine/key-package-codec.js'
 import { LeafBindingError } from './errors.js'
 import { buildLeafCapabilities, resolveMlsContext } from './group-context.js'
 import {
@@ -53,9 +53,8 @@ export type ProcessWelcomeResult = {
 export type ProcessWelcomeParams = YieldOptions & {
   identity: OwnIdentity
   invite: Invite
-  /** Wire-form framed MLSMessage(Welcome) bytes (preferred), or a pre-decoded
-   *  ts-mls Welcome object (legacy). */
-  welcome: Uint8Array | Welcome
+  /** Framed MLSMessage(Welcome) bytes. */
+  welcome: Uint8Array
   keyPackageBundle: KeyPackageBundle
   options?: GroupOptions
 }
@@ -63,8 +62,6 @@ export type ProcessWelcomeParams = YieldOptions & {
 /**
  * Process a Welcome message to join a group.
  */
-type JoinGroupParams = Parameters<typeof mlsJoinGroup>[0]
-
 export async function processWelcome(params: ProcessWelcomeParams): Promise<ProcessWelcomeResult> {
   const { identity, invite, welcome, keyPackageBundle, options } = params
   const context = await resolveMlsContext(options)
@@ -73,13 +70,13 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
     throw new Error('processWelcome: the invite recipient is not this identity')
   }
 
-  let resolvedWelcome: unknown = welcome
-  if (welcome instanceof Uint8Array) {
-    const decoded = decode(mlsMessageDecoder, welcome)
-    if (decoded == null || decoded.wireformat !== wireformats.mls_welcome) {
-      throw new Error('processWelcome: expected a framed MLSMessage(Welcome)')
-    }
-    resolvedWelcome = decoded.welcome
+  const decodedWelcome = mlsMessageDecoder(welcome, 0)
+  if (
+    decodedWelcome == null ||
+    decodedWelcome[1] !== welcome.length ||
+    decodedWelcome[0].wireformat !== wireformats.mls_welcome
+  ) {
+    throw new Error('processWelcome: expected a framed MLSMessage(Welcome)')
   }
 
   const state = await mlsJoinGroup({
@@ -95,9 +92,9 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
         return true
       }),
     },
-    welcome: resolvedWelcome as JoinGroupParams['welcome'],
-    keyPackage: keyPackageBundle.publicPackage as JoinGroupParams['keyPackage'],
-    privateKeys: keyPackageBundle.privatePackage as JoinGroupParams['privateKeys'],
+    welcome: decodedWelcome[0].welcome,
+    keyPackage: decodePublicPackage(keyPackageBundle.publicPackage),
+    privateKeys: decodePrivatePackage(keyPackageBundle.privatePackage),
   })
 
   const joinedLeaf = state.ratchetTree[state.privatePath.leafIndex * 2]

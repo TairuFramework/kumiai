@@ -34,7 +34,13 @@ import { DEVICE_ENTRY_TYPE, recordedLogOf } from '../src/registry.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { denyEffects } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
-import { constructFromEngine, engineContext, engineState } from './fixtures/engine.js'
+import {
+  bundleBytes,
+  constructFromEngine,
+  engineContext,
+  engineState,
+  publicPackageBytes,
+} from './fixtures/engine.js'
 import {
   agent,
   belowGateWelcome,
@@ -251,14 +257,14 @@ test('createGroup with a creator log that already denies an edge device seeds th
   const result = await api.commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const { group: joined } = await api.processWelcome({
     identity: peer,
     invite,
     welcome: result.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: peer.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: peer.id }),
   })
   const deniedBundle = await rawBundle(
     joined,
@@ -270,7 +276,7 @@ test('createGroup with a creator log that already denies an edge device seeds th
     api.commitInvite({
       now: Date.now,
       group: joined,
-      keyPackage: deniedBundle.publicPackage,
+      keyPackage: publicPackageBytes(deniedBundle.publicPackage),
       invite: next.invite,
     }),
   ).rejects.toMatchObject({ reason: 'denied-id' })
@@ -331,7 +337,7 @@ test('commitWithEntries validates an Add against the candidate registry', async 
   const result = await api.commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   expect(result.newGroup.findMemberLeafIndex(bob.id)).toBeDefined()
@@ -354,7 +360,7 @@ test("member processes an invite commit whose log entry carries the issuing memb
   const result = await api.commitInvite({
     now: Date.now,
     group: author,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   f.publish(result.newGroup.ledgerTokens)
@@ -389,7 +395,12 @@ test('author refuses to build a commit its receivers would reject', async () => 
   })
   const previous = engineState(f.group)
   await expect(
-    api.commitInvite({ now: Date.now, group: f.group, keyPackage: bundle.publicPackage, invite }),
+    api.commitInvite({
+      now: Date.now,
+      group: f.group,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toThrow()
   expect(engineState(f.group)).toBe(previous)
 })
@@ -807,7 +818,7 @@ test.each(['completed', 'failed'] as const)(
         api.commitInvite({
           now: Date.now,
           group: receiving.author,
-          keyPackage: bundle.publicPackage,
+          keyPackage: publicPackageBytes(bundle.publicPackage),
           invite,
         }),
       ).rejects.toBe(failure)
@@ -815,7 +826,7 @@ test.each(['completed', 'failed'] as const)(
       const completed = await api.commitInvite({
         now: Date.now,
         group: receiving.author,
-        keyPackage: bundle.publicPackage,
+        keyPackage: publicPackageBytes(bundle.publicPackage),
         invite,
       })
       expect(completed.invite).toBe(invite)
@@ -826,7 +837,7 @@ test.each(['completed', 'failed'] as const)(
     const result = await api.commitInvite({
       now: Date.now,
       group: receiving.author,
-      keyPackage: bundle.publicPackage,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
       invite,
     })
     expect(result.newGroup.ledger.at(-1)?.verified.entry.value).toEqual({ op: 'clock', time: 150 })
@@ -863,7 +874,7 @@ test.each(['completed', 'failed'] as const)(
       api.commitInvite({
         now: Date.now,
         group: renewed.newGroup,
-        keyPackage: bundle.publicPackage,
+        keyPackage: publicPackageBytes(bundle.publicPackage),
         invite,
       }),
     ).rejects.toBe(failure)
@@ -871,7 +882,7 @@ test.each(['completed', 'failed'] as const)(
     const withoutClock = await api.commitInvite({
       now: Date.now,
       group: renewed.newGroup,
-      keyPackage: bundle.publicPackage,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
       invite,
     })
     expect(withoutClock.invite).toBe(invite)

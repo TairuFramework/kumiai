@@ -34,6 +34,7 @@ import {
   encodeEngine,
   engineCheckpoint,
   engineContext,
+  engineKeyPackage,
   engineState,
   restoreFromState,
 } from './fixtures/engine.js'
@@ -265,15 +266,23 @@ describe('GroupHandle.clone', () => {
     if (cloneContext.clientConfig == null) throw new Error('Missing config')
     const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
     const equality = cloneContext.clientConfig.keyPackageEqualityConfig
-    expect(equality.compareKeyPackages(bundle.publicPackage, bundle.publicPackage)).toBe(true)
     expect(
-      equality.compareKeyPackageToLeafNode(bundle.publicPackage, bundle.publicPackage.leafNode),
+      equality.compareKeyPackages(
+        engineKeyPackage(bundle.publicPackage),
+        engineKeyPackage(bundle.publicPackage),
+      ),
+    ).toBe(true)
+    expect(
+      equality.compareKeyPackageToLeafNode(
+        engineKeyPackage(bundle.publicPackage),
+        engineKeyPackage(bundle.publicPackage).leafNode,
+      ),
     ).toBe(true)
     equality.compareKeyPackages = () => false
     expect(
       engineContext(receiver).clientConfig?.keyPackageEqualityConfig.compareKeyPackages(
-        bundle.publicPackage,
-        bundle.publicPackage,
+        engineKeyPackage(bundle.publicPackage),
+        engineKeyPackage(bundle.publicPackage),
       ),
     ).toBe(true)
     cloneContext.clientConfig.keyRetentionConfig.retainKeysForEpochs = 99

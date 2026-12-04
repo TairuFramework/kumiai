@@ -1,7 +1,16 @@
 import type { MlsContext } from 'ts-mls'
+import {
+  encode,
+  type KeyPackage,
+  mlsMessageEncoder,
+  type PrivateKeyPackage,
+  type Welcome,
+  wireformats,
+} from 'ts-mls'
 
 import type { ClientState } from '../../src/codec.js'
 import { decodeEnvelope, encodeEnvelope } from '../../src/engine/codec.js'
+import { encodePrivatePackage, encodePublicPackage } from '../../src/engine/key-package-codec.js'
 import type { HandshakeReservation } from '../../src/engine/state.js'
 import {
   GroupHandle,
@@ -9,6 +18,7 @@ import {
   type RestoreGroupParams,
   restoreGroup,
 } from '../../src/group.js'
+import type { KeyPackageBundle } from '../../src/types.js'
 
 export type TestCheckpoint = {
   state: ClientState
@@ -74,4 +84,26 @@ export function decodeEngine(bytes: Uint8Array): TestCheckpoint | undefined {
 export function engineCheckpoint(handle: GroupHandle): TestCheckpoint {
   const state = engineState(handle)
   return { state, reservation: state.handshakeReservation ?? null }
+}
+
+export {
+  decodePrivatePackage as enginePrivatePackage,
+  decodePublicPackage as engineKeyPackage,
+  encodePublicPackage as publicPackageBytes,
+} from '../../src/engine/key-package-codec.js'
+
+export function bundleBytes(bundle: {
+  publicPackage: KeyPackage
+  privatePackage: PrivateKeyPackage
+  ownerDID: string
+}): KeyPackageBundle {
+  return {
+    publicPackage: encodePublicPackage(bundle.publicPackage),
+    privatePackage: encodePrivatePackage(bundle.privatePackage),
+    ownerDID: bundle.ownerDID,
+  }
+}
+
+export function welcomeBytes(welcome: Welcome): Uint8Array {
+  return encode(mlsMessageEncoder, { version: 1, wireformat: wireformats.mls_welcome, welcome })
 }

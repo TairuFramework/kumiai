@@ -16,6 +16,7 @@ import { verifyLeafCredential } from './authentication.js'
 import { readCapability } from './capability.js'
 import type { ControllerBinding, MLSCredentialIdentity } from './credential.js'
 import { toEngineCapabilities } from './engine/extensions.js'
+import { encodePrivatePackage, encodePublicPackage } from './engine/key-package-codec.js'
 import { LeafBindingError } from './errors.js'
 import { resolveMlsContext } from './group-context.js'
 import { memberRootsOf } from './member-root.js'
@@ -116,7 +117,11 @@ async function buildBundle(
     ...(overrides.extensions != null ? { extensions: overrides.extensions } : {}),
     ...(overrides.lifetime != null ? { lifetime: overrides.lifetime } : {}),
   })
-  return { ...result, ownerDID: identity.id }
+  return {
+    publicPackage: encodePublicPackage(result.publicPackage),
+    privatePackage: encodePrivatePackage(result.privatePackage),
+    ownerDID: identity.id,
+  }
 }
 
 /**

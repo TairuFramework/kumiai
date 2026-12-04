@@ -35,7 +35,7 @@ import {
 } from '../src/registry.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { revokeChain } from './fixtures/controller-chain.js'
-import { engineContext, engineState } from './fixtures/engine.js'
+import { bundleBytes, engineContext, engineState, publicPackageBytes } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -98,7 +98,7 @@ test('reset keeps reset-only readmission', async () => {
   const added = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const receiver = await deriveGroup(group, structuredClone(engineState(group)))
@@ -107,7 +107,7 @@ test('reset keeps reset-only readmission', async () => {
     identity: target,
     invite,
     welcome: added.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: target.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: target.id }),
   })
   for (const member of [added.newGroup, receiver, joined]) {
     expect(member.registry.devices.get(target.id)).toEqual({
@@ -355,14 +355,14 @@ test('chained post-reset holder evidence permits re-entry and authentication agr
   const added = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const { group: joined } = await processWelcome({
     identity: target,
     invite,
     welcome: added.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: target.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: target.id }),
   })
   expect(joined.registry.devices.get(target.id)?.status).toBe('active')
   expect(group.registry.devices.get(target.id)?.status).toBe('revoked')
@@ -443,14 +443,14 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
     const observerAdd = await commitInvite({
       now: Date.now,
       group,
-      keyPackage: observerBundle.publicPackage,
+      keyPackage: publicPackageBytes(observerBundle.publicPackage),
       invite: observerInvite,
     })
     const { group: receiver } = await processWelcome({
       identity: observer,
       invite: observerInvite,
       welcome: observerAdd.welcomeMessage,
-      keyPackageBundle: { ...observerBundle, ownerDID: observer.id },
+      keyPackageBundle: bundleBytes({ ...observerBundle, ownerDID: observer.id }),
     })
     const binding = await timedBinding({ identity: target, iat: 150, exp: 200, prefix: log })
     const bundle = await rawBundle(observerAdd.newGroup, target, binding)
@@ -462,7 +462,7 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
     const added = await commitInvite({
       now: Date.now,
       group: observerAdd.newGroup,
-      keyPackage: bundle.publicPackage,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
       invite,
     })
     await receiver.processMessage({ message: added.commitMessage })
@@ -470,7 +470,7 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
       identity: target,
       invite,
       welcome: added.welcomeMessage,
-      keyPackageBundle: { ...bundle, ownerDID: target.id },
+      keyPackageBundle: bundleBytes({ ...bundle, ownerDID: target.id }),
     })
     let author = added.newGroup
     if (removal === 'ordinary Remove') {
@@ -514,14 +514,14 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
     const laterAdd = await commitInvite({
       now: Date.now,
       group: author,
-      keyPackage: laterBundle.publicPackage,
+      keyPackage: publicPackageBytes(laterBundle.publicPackage),
       invite: laterInvite,
     })
     const { group: laterJoiner } = await processWelcome({
       identity: later,
       invite: laterInvite,
       welcome: laterAdd.welcomeMessage,
-      keyPackageBundle: { ...laterBundle, ownerDID: later.id },
+      keyPackageBundle: bundleBytes({ ...laterBundle, ownerDID: later.id }),
     })
     const expected = author.registry.devices.get(target.id)
     expect(expected).toMatchObject({ status: 'revoked', reason: 'reset' })

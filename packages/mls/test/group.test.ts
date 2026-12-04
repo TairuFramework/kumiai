@@ -47,6 +47,7 @@ import {
   LedgerIncompleteError,
   readLedgerHead,
 } from '../src/head.js'
+import type { KeyPackageBytes } from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry, type VerifiedLedgerEntry } from '../src/ledger.js'
 import { MissingLedgerEntriesError } from '../src/policy.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
@@ -57,6 +58,8 @@ import {
   encodeEngine,
   engineCheckpoint,
   engineContext,
+  engineKeyPackage,
+  enginePrivatePackage,
   engineState,
   restoreFromState,
 } from './fixtures/engine.js'
@@ -1573,7 +1576,7 @@ async function entryCommitBytes(group: GroupHandle, tokens: Array<string>): Prom
 /** A commit proposing an Add of `keyPackage`, optionally carrying an envelope. */
 async function addCommitBytes(
   group: GroupHandle,
-  keyPackage: unknown,
+  keyPackage: KeyPackageBytes,
   authenticatedData?: Uint8Array,
 ): Promise<Uint8Array> {
   const result = await createCommit({
@@ -1582,7 +1585,7 @@ async function addCommitBytes(
     extraProposals: [
       {
         proposalType: defaultProposalTypes.add,
-        add: { keyPackage: keyPackage as never },
+        add: { keyPackage: engineKeyPackage(keyPackage) },
       },
     ] as Parameters<typeof createCommit>[0]['extraProposals'],
     ...(authenticatedData != null && { authenticatedData }),
@@ -3511,8 +3514,8 @@ describe('GroupHandle external-join commit enforcement', () => {
     const { commit } = await mlsJoinGroupExternal({
       context: engineContext(aliceGroup),
       groupInfo: decodeGroupInfo(groupInfo),
-      keyPackage: malloryKP.publicPackage,
-      privateKeys: malloryKP.privatePackage,
+      keyPackage: engineKeyPackage(malloryKP.publicPackage),
+      privateKeys: enginePrivatePackage(malloryKP.privatePackage),
       resync: false,
     })
     const commitBytes = encode(mlsMessageEncoder, commit)
@@ -3696,10 +3699,10 @@ describe('a handle serializes its state mutations', () => {
 type AddProposal = Parameters<typeof createProposal>[0]['proposal']
 
 /** A standalone by-reference `add` proposal authored against `state`. */
-function addProposal(keyPackage: unknown): AddProposal {
+function addProposal(keyPackage: KeyPackageBytes): AddProposal {
   return {
     proposalType: defaultProposalTypes.add,
-    add: { keyPackage },
+    add: { keyPackage: engineKeyPackage(keyPackage) },
   } as AddProposal
 }
 

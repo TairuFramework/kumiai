@@ -37,7 +37,7 @@ import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { buildBoundKeyPackageBundle, joinBoundDevice } from './fixtures/device-harness.js'
-import { engineState } from './fixtures/engine.js'
+import { bundleBytes, engineState, publicPackageBytes, welcomeBytes } from './fixtures/engine.js'
 import { controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -82,14 +82,14 @@ test('membership and Welcome require a recipient and no role token', async () =>
   const result = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const { group: joined } = await processWelcome({
     identity: bob,
     invite,
     welcome: result.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: bob.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: bob.id }),
   })
   expect(joined.listMembers()).toHaveLength(2)
   expect(joined.listMembers().every((member) => member.controller === controllerID)).toBe(true)
@@ -105,7 +105,12 @@ test('the recipient binds both commit and Welcome, independent of ledger entries
   const other = agent(62)
   const wrong = { ...invite, recipientDID: other.id }
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: bundle.publicPackage, invite: wrong }),
+    commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
+      invite: wrong,
+    }),
   ).rejects.toMatchObject({
     name: 'InviteRecipientMismatchError',
     expectedDID: other.id,
@@ -114,7 +119,7 @@ test('the recipient binds both commit and Welcome, independent of ledger entries
   const result = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   await expect(
@@ -122,7 +127,7 @@ test('the recipient binds both commit and Welcome, independent of ledger entries
       identity: bob,
       invite: wrong,
       welcome: result.welcomeMessage,
-      keyPackageBundle: { ...bundle, ownerDID: bob.id },
+      keyPackageBundle: bundleBytes({ ...bundle, ownerDID: bob.id }),
     }),
   ).rejects.toThrow(/recipient/)
 })
@@ -161,20 +166,20 @@ test('consumer entries ride Add atomically and a concurrent consent loses the ep
   const first = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const second = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const consumer = await processWelcome({
     identity: bob,
     invite,
     welcome: first.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: bob.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: bob.id }),
   })
   expect(consumer.group.ledgerTokens).toEqual([...group.ledgerTokens, token])
   await receiver.processMessage({ message: first.commitMessage })
@@ -212,7 +217,7 @@ test('an inviter and consumer issuer need a pre-commit leaf', async () => {
     commitInvite({
       now: Date.now,
       group,
-      keyPackage: bundle.publicPackage,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
       invite: {
         ...invite,
         ledgerEntries: [...group.ledgerTokens, token],
@@ -228,7 +233,12 @@ test('Add refuses floating and malformed bindings and expired author capability'
   const { group, bob, invite } = await admission()
   const floating = await rawAdd(group, bob)
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: floating.bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(floating.bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toMatchObject({
     reason: 'floating-refused',
   })
@@ -237,7 +247,12 @@ test('Add refuses floating and malformed bindings and expired author capability'
     id: 'did:key:wrong',
   })
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: malformed.bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(malformed.bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toThrow()
   const expired = await rawAdd(
     group,
@@ -245,7 +260,12 @@ test('Add refuses floating and malformed bindings and expired author capability'
     await timedBinding({ identity: bob, iat: 100, exp: 150 }),
   )
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: expired.bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(expired.bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toThrow(/authoring time/)
 })
 
@@ -253,7 +273,12 @@ test('Add of a leaf lapsed at tree time rejects as lapsed before the author-time
   const { group, bob, invite } = await admission()
   const lapsed = await rawAdd(group, bob, await timedBinding({ identity: bob, iat: 90, exp: 99 }))
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: lapsed.bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(lapsed.bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toMatchObject({ name: 'LeafLapsedError', reason: 'lapsed' })
 })
 
@@ -265,7 +290,7 @@ test('Welcome admits a live leaf while preserving a lapsed existing leaf', async
     identity: bob,
     invite,
     welcome: encode(mlsMessageEncoder, added.result.welcome),
-    keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
+    keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
   })
   const old = engineState(joined).ratchetTree[0]
   expect(old?.nodeType).toBe(nodeTypes.leaf)
@@ -280,8 +305,8 @@ test.each([99, 100])('Welcome refuses admitted expiry %s at tree time 100', asyn
     processWelcome({
       identity: bob,
       invite,
-      welcome: added.result.welcome.welcome,
-      keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
+      welcome: welcomeBytes(added.result.welcome.welcome),
+      keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
     }),
   ).rejects.toMatchObject({ reason: 'lapsed' })
 })
@@ -312,8 +337,8 @@ test.each([
       const welcome = processWelcome({
         identity: bob,
         invite,
-        welcome: added.result.welcome.welcome,
-        keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
+        welcome: welcomeBytes(added.result.welcome.welcome),
+        keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
       })
       if (accepted) await expect(welcome).resolves.toBeDefined()
       else await expect(welcome).rejects.toMatchObject({ reason: 'lifetime-cap' })
@@ -366,8 +391,8 @@ test.each([
     const welcome = processWelcome({
       identity: bob,
       invite,
-      welcome: added.result.welcome.welcome,
-      keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
+      welcome: welcomeBytes(added.result.welcome.welcome),
+      keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
     })
     if (accepted) await expect(welcome).resolves.toBeDefined()
     else await expect(welcome).rejects.toMatchObject({ reason: 'lifetime-cap' })
@@ -423,8 +448,8 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
       processWelcome({
         identity: bob,
         invite,
-        welcome: added.result.welcome.welcome,
-        keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
+        welcome: welcomeBytes(added.result.welcome.welcome),
+        keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
       }),
     ).rejects.toThrow()
     const { groupInfo } = await exportGroupInfo({ group: invalid })
@@ -454,8 +479,8 @@ test("Welcome refuses a recipient using another member's joining key package", a
     processWelcome({
       identity: bob,
       invite,
-      welcome: added.result.welcome.welcome,
-      keyPackageBundle: { ...added.bundle, ownerDID: other.id },
+      welcome: welcomeBytes(added.result.welcome.welcome),
+      keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: other.id }),
     }),
   ).rejects.toThrow(/recipient/)
 })
@@ -571,7 +596,7 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
     identity: bob,
     invite,
     welcome: encode(mlsMessageEncoder, result.welcome),
-    keyPackageBundle: { ...added.bundle, ownerDID: bob.id },
+    keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
   })
   expect(engineState(joined).groupContext.treeHash).toEqual(result.newState.groupContext.treeHash)
   expect(joined.epoch).toBe(result.newState.groupContext.epoch)
@@ -834,8 +859,8 @@ async function stagedWelcome(membership = false, carriesAdd = true) {
     params: {
       identity: joiner,
       invite: { ...invite, ledgerEntries: [...invite.ledgerEntries, ...entries] },
-      welcome: result.welcome.welcome,
-      keyPackageBundle: { ...bundle, ownerDID: joiner.id },
+      welcome: welcomeBytes(result.welcome.welcome),
+      keyPackageBundle: bundleBytes({ ...bundle, ownerDID: joiner.id }),
     },
   }
 }

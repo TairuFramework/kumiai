@@ -1,8 +1,9 @@
 import type { ControllerLog } from '@kokuin/controller'
 import type { CryptoProvider as KokuinCryptoProvider } from '@kokuin/crypto'
-import type { IncomingMessageCallback, KeyPackage, PrivateKeyPackage } from 'ts-mls'
+import type { IncomingMessageCallback } from 'ts-mls'
 
 import type { ControllerBinding } from './credential.js'
+import type { KeyPackageBytes, PrivateKeyPackageBytes } from './engine/key-package-codec.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 
 export type { YieldOptions } from '@kokuin/token'
@@ -70,9 +71,9 @@ export type Invite = {
 
 export type KeyPackageBundle = {
   /** MLS key package (binary) */
-  publicPackage: KeyPackage
+  publicPackage: KeyPackageBytes
   /** Private key material (keep secret) */
-  privatePackage: PrivateKeyPackage
+  privatePackage: PrivateKeyPackageBytes
   /** The DID of the key package owner */
   ownerDID: string
 }

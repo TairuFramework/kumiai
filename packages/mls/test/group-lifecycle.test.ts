@@ -41,7 +41,7 @@ import {
   snapshotForChain,
 } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
-import { engineState } from './fixtures/engine.js'
+import { bundleBytes, engineState, publicPackageBytes } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -1278,7 +1278,7 @@ test("commitInvite bundling a second member's add keeps tree time", async () => 
   const result = await commitInvite({
     now: Date.now,
     group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   expect(invite.ledgerEntries).toHaveLength(original.length + 1)
@@ -1288,7 +1288,7 @@ test("commitInvite bundling a second member's add keeps tree time", async () => 
     identity: b.identity,
     invite,
     welcome: result.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: b.identity.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: b.identity.id }),
   })
   expect(await treeTime(joined.group, f.did)).toBe(100)
   expect(joined.group.registry).toEqual(result.newGroup.registry)

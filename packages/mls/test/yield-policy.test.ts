@@ -16,7 +16,7 @@ import { processWelcome } from '../src/group-welcome.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import { MissingLedgerEntriesError } from '../src/policy.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
-import { engineState, restoreFromState } from './fixtures/engine.js'
+import { bundleBytes, engineState, restoreFromState } from './fixtures/engine.js'
 import {
   agent,
   belowGateWelcome,
@@ -343,7 +343,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
         ledgerEntries: group.ledgerTokens,
       },
       welcome: encode(mlsMessageEncoder, added.result.welcome),
-      keyPackageBundle: { ...added.bundle, ownerDID: recipient.id },
+      keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: recipient.id }),
       options: { crypto: { ...nobleCrypto } },
       ...policy,
     })

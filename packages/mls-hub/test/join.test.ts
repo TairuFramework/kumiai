@@ -4,19 +4,22 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  decodeKeyPackage,
-  encodeKeyPackage,
   type Invite,
+  keyPackageBytes,
   keyPackageRef,
   ledgerEntryDigest,
+  processWelcome,
+  readKeyPackageInfo,
   welcomeKeyPackageRefs,
 } from '@kumiai/mls'
+import { fromB64, toB64 } from '@sozai/codec'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { processWelcomeFromSources } from '../src/join.js'
 import { createKeyPackagePool } from '../src/pool.js'
 import { createMemoryKeyPackagePoolStore } from '../src/pool-store.js'
 import { createLastResortProvisioner } from '../src/provisioner.js'
+import { toBundles } from '../src/records.js'
 import { createMemoryLastResortStore } from '../src/store.js'
 import { createTestHub, type TestHub } from './fixtures/hub.js'
 
@@ -46,7 +49,7 @@ type InviteAndCommit = {
  */
 async function inviteWith(recipientDID: string, keyPackage: string): Promise<InviteAndCommit> {
   const inviter = randomIdentity()
-  const publicPackage = decodeKeyPackage(keyPackage)
+  const publicPackage = keyPackageBytes(fromB64(keyPackage))
   if (publicPackage == null) throw new Error('test setup: fetched key package did not decode')
 
   const tokens = new Map<string, string>()
@@ -83,7 +86,7 @@ async function inviteWith(recipientDID: string, keyPackage: string): Promise<Inv
 async function inviteFromPool(): Promise<InviteAndCommit & { usedRef: string }> {
   const [keyPackage] = await hub.hubStore.fetchKeyPackages({ ownerDID: hub.identity.id, count: 1 })
   if (keyPackage == null) throw new Error('test setup: the pool has nothing to fetch')
-  const publicPackage = decodeKeyPackage(keyPackage)
+  const publicPackage = keyPackageBytes(fromB64(keyPackage))
   if (publicPackage == null) throw new Error('test setup: fetched key package did not decode')
   const usedRef = await keyPackageRef({ keyPackage: publicPackage })
 
@@ -102,7 +105,7 @@ async function inviteFromLastResortSlot(): Promise<InviteAndCommit> {
 async function inviteAStranger(): Promise<InviteAndCommit> {
   const stranger = randomIdentity()
   const bundle = await createKeyPackageBundle({ now: Date.now, identity: stranger })
-  return await inviteWith(stranger.id, encodeKeyPackage(bundle.publicPackage))
+  return await inviteWith(stranger.id, toB64(bundle.publicPackage))
 }
 
 describe('processWelcomeFromSources', () => {
@@ -371,4 +374,31 @@ describe('processWelcomeFromSources', () => {
       }),
     ).rejects.toThrow(/source\(s\) could not be read.*did not decode/)
   })
+})
+
+test('a bundle survives the hub record round trip', async () => {
+  const bundle = await createKeyPackageBundle({ identity: hub.identity, now: Date.now })
+  const ref = await keyPackageRef({ keyPackage: bundle.publicPackage })
+  const [loaded] = toBundles(
+    [
+      {
+        kind: 'ordinary' as const,
+        ref,
+        keyPackage: toB64(bundle.publicPackage),
+        privatePackage: toB64(bundle.privatePackage),
+        notAfter: Number(readKeyPackageInfo(bundle.publicPackage).notAfter),
+      },
+    ],
+    hub.identity.id,
+    'ordinary',
+  )
+  if (loaded == null) throw new Error('Missing stored bundle')
+  const { welcome, invite } = await inviteWith(hub.identity.id, toB64(loaded.publicPackage))
+  const { group } = await processWelcome({
+    identity: hub.identity,
+    welcome,
+    invite,
+    keyPackageBundle: loaded,
+  })
+  expect(group.findMemberLeafIndex(hub.identity.id)).not.toBeNull()
 })

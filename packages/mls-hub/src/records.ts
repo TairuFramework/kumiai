@@ -1,4 +1,5 @@
-import { decodeKeyPackage, decodePrivateKeyPackage, type KeyPackageBundle } from '@kumiai/mls'
+import { type KeyPackageBundle, keyPackageBytes, privateKeyPackageBytes } from '@kumiai/mls'
+import { fromB64, toB64 } from '@sozai/codec'
 
 /**
  * Which of the two retained-record kinds a record is.
@@ -100,13 +101,20 @@ export function toBundles<R extends StoredRecord>(
     return a.ref < b.ref ? 1 : a.ref > b.ref ? -1 : 0
   })
   return ordered.map((record) => {
-    const publicPackage = decodeKeyPackage(record.keyPackage)
-    const privatePackage = decodePrivateKeyPackage(record.privatePackage)
-    if (publicPackage == null || privatePackage == null) {
+    try {
+      const publicPackage = keyPackageBytes(fromB64(record.keyPackage))
+      const privatePackage = privateKeyPackageBytes(fromB64(record.privatePackage))
+      if (
+        toB64(publicPackage) !== record.keyPackage ||
+        toB64(privatePackage) !== record.privatePackage
+      )
+        throw new Error('Non-canonical stored bytes')
+      return { publicPackage, privatePackage, ownerDID }
+    } catch (cause) {
       throw new Error(
         `mls-hub: stored ${label} record ${record.ref} did not decode; its stored form is not a round-trip of what this codec writes`,
+        { cause },
       )
     }
-    return { publicPackage, privatePackage, ownerDID }
   })
 }

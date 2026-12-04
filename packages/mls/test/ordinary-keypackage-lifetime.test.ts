@@ -1,5 +1,9 @@
 import { randomIdentity } from '@kokuin/token'
-import { createKeyPackageBundle, ORDINARY_KEY_PACKAGE_LIFETIME_DAYS } from '@kumiai/mls'
+import {
+  createKeyPackageBundle,
+  ORDINARY_KEY_PACKAGE_LIFETIME_DAYS,
+  readKeyPackageInfo,
+} from '@kumiai/mls'
 import { describe, expect, test } from 'vitest'
 
 describe('ordinary key package lifetime', () => {
@@ -9,7 +13,7 @@ describe('ordinary key package lifetime', () => {
 
   test('createKeyPackageBundle stamps the pinned lifetime, in SECONDS', async () => {
     const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
-    const lifetime = bundle.publicPackage.leafNode.lifetime
+    const lifetime = readKeyPackageInfo(bundle.publicPackage)
 
     // Pinned in seconds and at the real magnitude. A milliseconds regression here would make every
     // minted package look decades-fresh, the pool would never refresh, and every other test in the
@@ -30,6 +34,8 @@ test('injected clock stamps the key package lifetime', async () => {
     identity: randomIdentity(),
     now: () => 1_700_000_000 * 1000,
   })
-  expect(bundle.publicPackage.leafNode.lifetime.notBefore).toBe(BigInt(1_700_000_000 - 86_400))
-  expect(bundle.publicPackage.leafNode.lifetime.notAfter).toBe(BigInt(1_700_000_000 + 30 * 86_400))
+  expect(readKeyPackageInfo(bundle.publicPackage).notBefore).toBe(BigInt(1_700_000_000 - 86_400))
+  expect(readKeyPackageInfo(bundle.publicPackage).notAfter).toBe(
+    BigInt(1_700_000_000 + 30 * 86_400),
+  )
 })

@@ -39,7 +39,7 @@ import { claimsFor, effectiveAuthorityOf, effectOf } from '../src/member-root.js
 import { recoverySignerEligible } from '../src/recovery-verdict.js'
 import { DEVICE_ENTRY_TYPE, denySetOf, registryForLog } from '../src/registry.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
-import { engineState, restoreFromState } from './fixtures/engine.js'
+import { bundleBytes, engineState, restoreFromState, welcomeBytes } from './fixtures/engine.js'
 import {
   agent,
   belowGateWelcome,
@@ -886,8 +886,8 @@ test('Welcome joiner refuses a leaf the ledger removed', async () => {
         recipientDID: joiner.id,
         ledgerEntries: [...f.group.ledgerTokens, token],
       },
-      welcome: result.welcome.welcome,
-      keyPackageBundle: { ...bundle, ownerDID: joiner.id },
+      welcome: welcomeBytes(result.welcome.welcome),
+      keyPackageBundle: bundleBytes({ ...bundle, ownerDID: joiner.id }),
     }),
   ).rejects.toMatchObject({ reason: 'member-removed' })
   expect(observed).toEqual([true])

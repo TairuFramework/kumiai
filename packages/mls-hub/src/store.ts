@@ -15,9 +15,9 @@ export type LastResortRecord = {
   kind: 'last-resort'
   /** `keyPackageRef` from `@kumiai/mls` — this record's ID. */
   ref: string
-  /** `encodeKeyPackage` output: the exact string uploaded to the hub's slot. */
+  /** Base64 public package bytes: the exact string uploaded to the hub's slot. */
   keyPackage: string
-  /** `encodePrivateKeyPackage` output. SECRET key material. */
+  /** Base64 private package bytes. SECRET key material. */
   privatePackage: string
   /**
    * The package's MLS lifetime `notAfter`, in seconds. Denormalized so a SQL store can index pruning

@@ -1,6 +1,6 @@
 import { asControllerLog } from '../src/controller-log.js'
 import { denyEffects } from './fixtures/controller-chain.js'
-import { engineState } from './fixtures/engine.js'
+import { engineKeyPackage, engineState } from './fixtures/engine.js'
 // Set KUMIAI_PROBE_REPORT=1 to print measurement tables.
 
 import type { ControllerLog } from '@kokuin/controller'
@@ -235,7 +235,7 @@ test('P2 workload fits the horizon held once', async () => {
       controller: await bindingFor(identity, log.chain),
     })
     if (index > 0) tree.push(undefined)
-    tree.push({ nodeType: nodeTypes.leaf, leaf: bundle.publicPackage.leafNode })
+    tree.push({ nodeType: nodeTypes.leaf, leaf: engineKeyPackage(bundle.publicPackage).leafNode })
   }
   const bytes = history.historySize({ tree, entries })
   expect(bytes).toBe(

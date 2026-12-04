@@ -15,6 +15,7 @@ import { addDevice } from '../../src/group-device.js'
 import { ledgerEntryDigest } from '../../src/ledger.js'
 import type { GroupOptions, KeyPackageBundle } from '../../src/types.js'
 import { type BoundLeaf, buildBoundLeaf } from './bound-leaf.js'
+import { bundleBytes } from './engine.js'
 import { buildManagementCapability } from './management-capability.js'
 
 const GROUP = 'device-write-group'
@@ -56,7 +57,7 @@ export async function buildBoundKeyPackageBundle(
     cipherSuite: context.cipherSuite,
     capabilities: controlCapabilities(),
   })
-  return { ...keyPackage, ownerDID: leaf.deviceID }
+  return bundleBytes({ ...keyPackage, ownerDID: leaf.deviceID })
 }
 
 /**

@@ -12,7 +12,7 @@ import {
 } from '../src/group-credential.js'
 import { deriveGroup } from '../src/group-handle.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
-import { engineState } from './fixtures/engine.js'
+import { engineKeyPackage, engineState } from './fixtures/engine.js'
 
 const enc = (obj: unknown) => new TextEncoder().encode(JSON.stringify(obj))
 
@@ -167,7 +167,8 @@ test('bound constructors preserve the authenticated controller binding', async (
     const bundle = await construct({ now: Date.now, identity, controller })
     expect(
       parseMLSCredentialIdentity(
-        (bundle.publicPackage.leafNode.credential as { identity: Uint8Array }).identity,
+        (engineKeyPackage(bundle.publicPackage).leafNode.credential as { identity: Uint8Array })
+          .identity,
       ).controller,
     ).toEqual(controller)
   }

@@ -18,9 +18,9 @@ export type KeyPackageRecord = {
   kind: 'ordinary'
   /** `keyPackageRef` from `@kumiai/mls` — this record's ID, and what a Welcome names. */
   ref: string
-  /** `encodeKeyPackage` output: the exact string uploaded to the hub. */
+  /** Base64 public package bytes: the exact string uploaded to the hub. */
   keyPackage: string
-  /** `encodePrivateKeyPackage` output. SECRET key material. */
+  /** Base64 private package bytes. SECRET key material. */
   privatePackage: string
   /**
    * The package's MLS lifetime `notAfter`, in seconds. Denormalized so a SQL store can index pruning

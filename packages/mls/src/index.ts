@@ -1,7 +1,6 @@
 export type { EventsSource } from '@sozai/event'
 export type {
   IncomingMessageCallback,
-  KeyPackage,
   Proposal,
   ProposalWithSender,
 } from 'ts-mls'
@@ -58,6 +57,19 @@ export {
 export type { LeafBinding } from './device-proof.js'
 export type { PrefixRelationParams } from './embedded-resolver.js'
 export { createRegistryControllerResolver, prefixRelation } from './embedded-resolver.js'
+export type {
+  KeyPackageBytes,
+  KeyPackageInfo,
+  KeyPackageRefParams,
+  PrivateKeyPackageBytes,
+} from './engine/key-package-codec.js'
+export {
+  keyPackageBytes,
+  keyPackageRef,
+  privateKeyPackageBytes,
+  readKeyPackageInfo,
+} from './engine/key-package-codec.js'
+export { welcomeKeyPackageRefs } from './engine/welcome-refs.js'
 export {
   CONTROL_ENVELOPE_VERSION,
   type ControlEnvelope,
@@ -261,14 +273,6 @@ export {
   SETTLE_PROMPT_EPOCH_EVENTS,
   settleAdvisory,
 } from './history.js'
-export type { KeyPackageRefParams } from './key-package-codec.js'
-export {
-  decodeKeyPackage,
-  decodePrivateKeyPackage,
-  encodeKeyPackage,
-  encodePrivateKeyPackage,
-  keyPackageRef,
-} from './key-package-codec.js'
 export type { SignLedgerEntryParams, VerifyLedgerEntryParams } from './ledger.js'
 export {
   type LedgerEntry,
@@ -419,4 +423,3 @@ export type {
   ProposalSender,
   YieldOptions,
 } from './types.js'
-export { welcomeKeyPackageRefs } from './welcome-refs.js'

@@ -15,6 +15,7 @@ import {
 } from '../src/index.js'
 import { signLedgerEntry } from '../src/ledger.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
+import { engineKeyPackage, publicPackageBytes } from './fixtures/engine.js'
 
 describe('InviteRecipientMismatchError', () => {
   test('carries the group and both DIDs, and names both in its message', () => {
@@ -402,15 +403,15 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     // Signature is now invalid, which is the point: the guard must refuse before anything
     // reaches a signature check, because a non-basic credential names no DID to bind.
     const x509Package: KeyPackage = {
-      ...bobBundle.publicPackage,
+      ...engineKeyPackage(bobBundle.publicPackage),
       leafNode: {
-        ...bobBundle.publicPackage.leafNode,
+        ...engineKeyPackage(bobBundle.publicPackage).leafNode,
         credential: { credentialType: defaultCredentialTypes.x509, certificates: [] },
       },
     }
 
     await expect(
-      commitInvite({ now: Date.now, group, keyPackage: x509Package, invite }),
+      commitInvite({ now: Date.now, group, keyPackage: publicPackageBytes(x509Package), invite }),
     ).rejects.toThrow(/non-basic credential, which names no DID to bind/)
   })
 })
@@ -476,11 +477,12 @@ test('commitInvite refuses an empty recipient credential ID', async () => {
     permission: 'member',
   })
   const bundle = await createKeyPackageBundle({ now: Date.now, identity: recipient })
-  bundle.publicPackage.leafNode.credential = {
+  const altered = engineKeyPackage(bundle.publicPackage)
+  altered.leafNode.credential = {
     credentialType: defaultCredentialTypes.basic,
     identity: new TextEncoder().encode(JSON.stringify({ id: '' })),
   }
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: bundle.publicPackage, invite }),
+    commitInvite({ now: Date.now, group, keyPackage: publicPackageBytes(altered), invite }),
   ).rejects.toThrow('recipient credential names no DID')
 })

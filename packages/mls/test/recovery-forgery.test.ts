@@ -54,7 +54,12 @@ import {
   sealGroupInfo,
 } from '../src/recovery.js'
 import type { GroupExtension, Invite } from '../src/types.js'
-import { constructFromEngine, engineContext, engineState } from './fixtures/engine.js'
+import {
+  constructFromEngine,
+  engineContext,
+  engineKeyPackage,
+  engineState,
+} from './fixtures/engine.js'
 
 // ---------------------------------------------------------------------------
 // The recovery rendezvous seals its GroupInfo reply in HPKE base mode over an
@@ -293,7 +298,7 @@ describe('a forged GroupInfo reply is refused', () => {
       groupID: bobGroup.groupID,
       anchorExtension: buildCurrentGroupAnchorExtension({ creatorDID: mallory.id }),
       context: engineContext(carolGroup),
-      splice: bobBundle.publicPackage,
+      splice: engineKeyPackage(bobBundle.publicPackage),
     })
     const forgedGroupInfo = await exportForged(
       state,
@@ -340,7 +345,7 @@ describe('a forged GroupInfo reply is refused', () => {
       groupID: bobGroup.groupID,
       anchorExtension: buildCurrentGroupAnchorExtension({ creatorDID: carol.id }),
       context: engineContext(carolGroup),
-      splice: bobBundle.publicPackage,
+      splice: engineKeyPackage(bobBundle.publicPackage),
     })
     const forgedGroupInfo = await exportForged(
       state,
@@ -402,7 +407,7 @@ describe('a forged GroupInfo reply is refused', () => {
       groupID: bobGroup.groupID,
       anchorExtension: anchorCopy,
       context: engineContext(carolGroup),
-      splice: bobBundle.publicPackage,
+      splice: engineKeyPackage(bobBundle.publicPackage),
     })
     const forgedGroupInfo = await exportForged(
       state,

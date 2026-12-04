@@ -21,7 +21,13 @@ import { createKeyPackageBundle } from '../../src/group-credential.js'
 import { deriveGroup, type GroupHandle } from '../../src/group-handle.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../../src/head.js'
 import { ledgerEntryDigest } from '../../src/ledger.js'
-import { constructFromEngine, engineContext, engineState } from './engine.js'
+import {
+  constructFromEngine,
+  engineContext,
+  engineKeyPackage,
+  enginePrivatePackage,
+  engineState,
+} from './engine.js'
 
 export const controllerSeed = new Uint8Array(32).fill(31)
 export const inception = await createInception({ seed: controllerSeed, profile: 0 })
@@ -119,7 +125,10 @@ export async function addMember(
     state: engineState(group),
     ratchetTreeExtension: true,
     extraProposals: [
-      { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
+      {
+        proposalType: defaultProposalTypes.add,
+        add: { keyPackage: engineKeyPackage(bundle.publicPackage) },
+      },
     ],
   })
   if (result.welcome == null) throw new Error('Missing Welcome')
@@ -127,8 +136,8 @@ export async function addMember(
   const joinedState = await joinGroup({
     context,
     welcome: result.welcome.welcome,
-    keyPackage: bundle.publicPackage,
-    privateKeys: bundle.privatePackage,
+    keyPackage: engineKeyPackage(bundle.publicPackage),
+    privateKeys: enginePrivatePackage(bundle.privatePackage),
   })
   const joined = await constructFromEngine({
     state: joinedState,

@@ -26,7 +26,7 @@ import { bindingIssuedAt } from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { leafAt, validateEntry } from '../src/lifecycle.js'
 import { assertNewerBinding } from '../src/stale-leaf.js'
-import { engineContext, engineState } from './fixtures/engine.js'
+import { bundleBytes, engineContext, engineState, publicPackageBytes } from './fixtures/engine.js'
 import { controllerID, controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -134,7 +134,7 @@ test('admitting a fresh key package replaces the stale leaf of the same DID', as
   const result = await commitInvite({
     now: Date.now,
     group: author,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
 
@@ -160,7 +160,7 @@ test('admitting a fresh key package replaces the stale leaf of the same DID', as
     identity: bob,
     invite,
     welcome: result.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: bob.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: bob.id }),
   })
   expect(bobGroup.epoch).toBe(result.newGroup.epoch)
   const fromBob = await bobGroup.encrypt({ plaintext: utf8.encode('back again') })
@@ -188,7 +188,7 @@ test('the delivered input invite includes the stale replacement preservation clo
   const result = await commitInvite({
     now: Date.now,
     group: f.author,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite: f.invite,
   })
   const clock = await signLedgerEntry({
@@ -206,7 +206,7 @@ test('the delivered input invite includes the stale replacement preservation clo
     identity: f.bob,
     invite: f.invite,
     welcome: result.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: f.bob.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: f.bob.id }),
   })
   expect(result.invite).toBe(f.invite)
   expect(joined.ledgerTokens).toEqual([...before, clock])
@@ -237,7 +237,7 @@ test("a replacement brings a fresh admission; the re-added member's own path onl
   const result = await commitInvite({
     now: Date.now,
     group: author,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   await carolGroup.processMessage({ message: result.commitMessage })
@@ -257,7 +257,7 @@ test("a replacement brings a fresh admission; the re-added member's own path onl
     identity: bob,
     invite,
     welcome: result.welcomeMessage,
-    keyPackageBundle: { ...bundle, ownerDID: bob.id },
+    keyPackageBundle: bundleBytes({ ...bundle, ownerDID: bob.id }),
   })
   const replaced = admissionsOf(carolGroup)
   const path = await commitWithEntries({ group: bobGroup, extraProposals: [], enacted: [] })
@@ -316,7 +316,12 @@ test.each([
   const bundle = await build(author, bob)
   const authorSnapshot = structuredClone(engineState(author))
   await expect(
-    commitInvite({ now: Date.now, group: author, keyPackage: bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group: author,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toMatchObject({
     name: 'LeafBindingError',
     reason,
@@ -345,7 +350,12 @@ test("a key package under the live leaf's own binding cannot evict that leaf", a
   const bundle = await rawBundle(author, bob, bobBinding)
   const authorSnapshot = structuredClone(engineState(author))
   await expect(
-    commitInvite({ now: Date.now, group: author, keyPackage: bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group: author,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toMatchObject({
     name: 'LeafBindingError',
     reason: 'renewal-order',
@@ -437,7 +447,12 @@ test('two leaves for the admitted DID are refused as ambiguous', async () => {
     await timedBinding({ identity: bob, iat: 120, exp: 200 }),
   )
   await expect(
-    commitInvite({ now: Date.now, group: duplicated, keyPackage: bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group: duplicated,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toMatchObject({
     name: 'DuplicateMemberLeafError',
   })
@@ -502,7 +517,7 @@ test('membership key package replaces a stale leaf only when newer', async () =>
     const result = commitInvite({
       now: Date.now,
       group: f.author,
-      keyPackage: bundle.publicPackage,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
       invite: f.invite,
     })
     if (iat <= 100) await expect(result).rejects.toMatchObject({ reason: 'renewal-order' })

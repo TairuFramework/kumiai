@@ -1,0 +1,141 @@
+import { Buffer } from 'node:buffer'
+import { randomIdentity } from '@kokuin/token'
+import { expect, test } from 'vitest'
+
+import { UnsupportedEngineError, UnsupportedStateVersionError } from '../src/errors.js'
+import {
+  commitInvite,
+  createGroup,
+  createInvite,
+  createKeyPackageBundle,
+  createLastResortKeyPackageBundle,
+  processWelcome,
+} from '../src/group.js'
+import {
+  keyPackageBytes,
+  keyPackageRef,
+  privateKeyPackageBytes,
+  readKeyPackageInfo,
+} from '../src/index.js'
+import { ledgerEntryDigest } from '../src/ledger.js'
+
+test('byte constructors copy their input', async () => {
+  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const publicCopy = keyPackageBytes(Uint8Array.from(bundle.publicPackage))
+  const privateCopy = privateKeyPackageBytes(Buffer.from(bundle.privatePackage))
+  expect(publicCopy).toEqual(bundle.publicPackage)
+  expect(privateCopy).toEqual(bundle.privatePackage)
+  expect(publicCopy).not.toBe(bundle.publicPackage)
+  expect(privateCopy).not.toBe(bundle.privatePackage)
+})
+
+test('keyPackageBytes rejects non-key-package bytes', () => {
+  expect(() => keyPackageBytes(new Uint8Array([1, 2, 3]))).toThrow()
+})
+
+test('public bytes are RFC 9420', async () => {
+  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  expect(Array.from(bundle.publicPackage.subarray(0, 4))).toEqual([0, 1, 0, 1])
+})
+
+test('readKeyPackageInfo reads the leaf lifetime', async () => {
+  for (const [create, days] of [
+    [createKeyPackageBundle, 30],
+    [createLastResortKeyPackageBundle, 90],
+  ] as const) {
+    const bundle = await create({ identity: randomIdentity(), now: () => 1_700_000_000_000 })
+    expect(readKeyPackageInfo(bundle.publicPackage).notAfter).toBe(
+      BigInt(1_700_000_000 + days * 86_400),
+    )
+  }
+})
+
+async function joinFixture() {
+  const alice = randomIdentity()
+  const bob = randomIdentity()
+  const tokens = new Map<string, string>()
+  const resolveLedgerEntries = async (ids: Array<string>) =>
+    ids.map((id) => {
+      const token = tokens.get(id)
+      if (token == null) throw new Error('Missing ledger entry')
+      return token
+    })
+  const bundle = await createKeyPackageBundle({ identity: bob, now: Date.now })
+  const { group } = await createGroup({
+    identity: alice,
+    now: Date.now,
+    groupID: 'group:byte-copy',
+    resolveLedgerEntries,
+  })
+  const { invite } = await createInvite({
+    group,
+    identity: alice,
+    recipientDID: bob.id,
+    permission: 'member',
+  })
+  for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
+  const added = await commitInvite({
+    now: Date.now,
+    group,
+    invite,
+    keyPackage: keyPackageBytes(Uint8Array.from(bundle.publicPackage)),
+  })
+  return {
+    identity: bob,
+    invite,
+    welcome: added.welcomeMessage,
+    keyPackageBundle: {
+      ...bundle,
+      publicPackage: keyPackageBytes(Uint8Array.from(bundle.publicPackage)),
+      privatePackage: privateKeyPackageBytes(Buffer.from(bundle.privatePackage)),
+    },
+    options: { resolveLedgerEntries },
+  }
+}
+
+test('a bundle survives a byte copy', async () => {
+  const params = await joinFixture()
+  const { group } = await processWelcome(params)
+  expect(group.findMemberLeafIndex(params.identity.id)).not.toBeNull()
+})
+
+test('an unknown-engine private package is refused', async () => {
+  const params = await joinFixture()
+  new DataView(params.keyPackageBundle.privatePackage.buffer).setUint16(1, 2)
+  await expect(processWelcome(params)).rejects.toBeInstanceOf(UnsupportedEngineError)
+})
+
+test('byte constructors reject truncated and trailing payloads', async () => {
+  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  for (const [bytes, brandBytes] of [
+    [bundle.publicPackage, keyPackageBytes],
+    [bundle.privatePackage, privateKeyPackageBytes],
+  ] as const) {
+    expect(() => brandBytes(bytes.subarray(0, bytes.length - 1))).toThrow()
+    expect(() => brandBytes(new Uint8Array([...bytes, 0]))).toThrow()
+  }
+})
+
+test('key package refs survive copies and use canonical base64', async () => {
+  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const other = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const ref = await keyPackageRef({ keyPackage: bundle.publicPackage })
+  expect(
+    await keyPackageRef({ keyPackage: keyPackageBytes(Uint8Array.from(bundle.publicPackage)) }),
+  ).toBe(ref)
+  expect(await keyPackageRef({ keyPackage: other.publicPackage })).not.toBe(ref)
+  expect(Buffer.from(ref, 'base64')).toHaveLength(32)
+  expect(Buffer.from(ref, 'base64').toString('base64')).toBe(ref)
+})
+
+test('private envelopes distinguish unsupported versions and formats', async () => {
+  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const bytes = Uint8Array.from(bundle.privatePackage)
+  expect(Array.from(bytes.subarray(0, 5))).toEqual([1, 0, 1, 0, 1])
+  expect(new DataView(bytes.buffer).getUint32(5)).toBe(bytes.length - 9)
+  bytes[0] = 2
+  expect(() => privateKeyPackageBytes(bytes)).toThrow(UnsupportedStateVersionError)
+  bytes[0] = 1
+  new DataView(bytes.buffer).setUint16(3, 2)
+  expect(() => privateKeyPackageBytes(bytes)).toThrow(UnsupportedEngineError)
+})

@@ -2,12 +2,12 @@ import type { OwnIdentity } from '@kokuin/token'
 import type { HubClient } from '@kumiai/hub-client'
 import {
   createKeyPackageBundle,
-  encodeKeyPackage,
-  encodePrivateKeyPackage,
   type GroupOptions,
   type KeyPackageBundle,
   keyPackageRef,
+  readKeyPackageInfo,
 } from '@kumiai/mls'
+import { toB64 } from '@sozai/codec'
 import { AsyncResult, Result } from '@sozai/result'
 import type { Now } from '@sozai/runtime'
 
@@ -118,9 +118,9 @@ export function createKeyPackagePool(params: KeyPackagePoolParams): KeyPackagePo
     const record: KeyPackageRecord = {
       kind: 'ordinary',
       ref: await keyPackageRef({ keyPackage: bundle.publicPackage, ...options }),
-      keyPackage: encodeKeyPackage(bundle.publicPackage),
-      privatePackage: encodePrivateKeyPackage(bundle.privatePackage),
-      notAfter: Number(bundle.publicPackage.leafNode.lifetime.notAfter),
+      keyPackage: toB64(bundle.publicPackage),
+      privatePackage: toB64(bundle.privatePackage),
+      notAfter: Number(readKeyPackageInfo(bundle.publicPackage).notAfter),
     }
     // Durable before the upload. The reverse order has a crash window in which the hub serves a
     // package whose private half was never written down, and every Welcome built from it fails at

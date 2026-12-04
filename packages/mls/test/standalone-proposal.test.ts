@@ -27,6 +27,7 @@ import {
   decodeEngine,
   encodeEngine,
   engineContext,
+  engineKeyPackage,
   engineState,
   restoreFromState,
 } from './fixtures/engine.js'
@@ -71,7 +72,10 @@ async function proposal(group: GroupHandle, kind: 'add' | 'update', wireAsPublic
     context: engineContext(group),
     state: engineState(group),
     wireAsPublicMessage,
-    proposal: { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
+    proposal: {
+      proposalType: defaultProposalTypes.add,
+      add: { keyPackage: engineKeyPackage(bundle.publicPackage) },
+    },
   })
 }
 

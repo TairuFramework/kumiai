@@ -52,7 +52,7 @@ import {
 import { denyEffects, revokeChain, snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { joinBoundDevice } from './fixtures/device-harness.js'
-import { engineContext, engineState } from './fixtures/engine.js'
+import { engineContext, engineState, publicPackageBytes } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -985,7 +985,7 @@ describe('consensus history and composition', () => {
         identity: deviceIdentity,
         device: target.id,
         controller: profile,
-        keyPackage: bundle.bundle.publicPackage,
+        keyPackage: publicPackageBytes(bundle.bundle.publicPackage),
         capability,
       }),
     ).rejects.toMatchObject({ reason: 'controller-mismatch' })

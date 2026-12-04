@@ -17,7 +17,7 @@ import {
   joinBoundDevice,
   publishTokens,
 } from './fixtures/device-harness.js'
-import { engineContext, engineState } from './fixtures/engine.js'
+import { engineContext, engineKeyPackage, engineState } from './fixtures/engine.js'
 import { buildManagementCapability } from './fixtures/management-capability.js'
 
 async function inviteFixture() {
@@ -113,7 +113,7 @@ test('refuses an Add commit without the ratchet-tree extension', async () => {
       extraProposals: [
         {
           proposalType: defaultProposalTypes.add,
-          add: { keyPackage: keyPackageBundle.publicPackage },
+          add: { keyPackage: engineKeyPackage(keyPackageBundle.publicPackage) },
         },
       ],
       enacted: [],
@@ -130,7 +130,7 @@ test('processWelcome rejects a Welcome that carries no tree', async () => {
     extraProposals: [
       {
         proposalType: defaultProposalTypes.add,
-        add: { keyPackage: keyPackageBundle.publicPackage },
+        add: { keyPackage: engineKeyPackage(keyPackageBundle.publicPackage) },
       },
     ],
     ratchetTreeExtension: false,

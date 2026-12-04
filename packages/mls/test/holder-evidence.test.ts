@@ -27,6 +27,7 @@ import {
 import { registryForLog, registrySeed } from '../src/registry.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { publicPackageBytes } from './fixtures/engine.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 import { controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import {
@@ -81,7 +82,7 @@ test.each(['build', 'receipt', 'Welcome'] as const)(
         commitInvite({
           now: Date.now,
           group: f.group,
-          keyPackage: bundle.publicPackage,
+          keyPackage: publicPackageBytes(bundle.publicPackage),
           invite,
         }).then(() => undefined),
       ).rejects.toMatchObject({
@@ -202,7 +203,12 @@ test('deniedHolderGrantRefused', async () => {
   const bundle = await rawBundle(group, f.device, f.evidenced)
   const { invite } = await createInvite({ group, identity: f.identity, recipientDID: f.device.id })
   await expect(
-    commitInvite({ now: Date.now, group, keyPackage: bundle.publicPackage, invite }),
+    commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
+      invite,
+    }),
   ).rejects.toMatchObject({
     reason: 'denied-id',
   })
@@ -292,7 +298,7 @@ test('external replacement refuses missing evidence', async () => {
   const { newGroup: author } = await commitInvite({
     now: Date.now,
     group: f.group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const replacement = await timedBinding({
@@ -345,7 +351,7 @@ test.each(
       commitInvite({
         now: Date.now,
         group: f.group,
-        keyPackage: bundle.publicPackage,
+        keyPackage: publicPackageBytes(bundle.publicPackage),
         invite,
       }).then(() => undefined),
     ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
@@ -465,7 +471,7 @@ test('expired holder grant refused on external replacement', async () => {
   const { newGroup: author } = await commitInvite({
     now: Date.now,
     group: f.group,
-    keyPackage: bundle.publicPackage,
+    keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
   const grant = await timedBinding({ identity: f.identity, iat: 10, exp: 50 })

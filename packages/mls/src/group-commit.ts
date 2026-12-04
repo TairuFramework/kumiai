@@ -11,7 +11,6 @@ import {
   type GroupContextExtension,
   isDefaultCredential,
   isDefaultProposal,
-  type KeyPackage,
   type LeafIndex,
   mlsMessageEncoder,
   nodeTypes,
@@ -24,6 +23,7 @@ import { batchAuthService } from './authentication.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
 import { toEngineExtensions } from './engine/extensions.js'
+import { decodePublicPackage, type KeyPackageBytes } from './engine/key-package-codec.js'
 import { encodeControlEnvelope } from './envelope.js'
 import { foldEnvelope } from './envelope-fold.js'
 import type { FoldInput } from './fold.js'
@@ -603,7 +603,7 @@ export type CommitInviteParams = YieldOptions & {
   /** Clock for the author-time check of the invitee's binding, read once. */
   now: Now
   group: GroupHandle
-  keyPackage: KeyPackage
+  keyPackage: KeyPackageBytes
   invite: Invite
 }
 
@@ -632,10 +632,11 @@ export type CommitInviteParams = YieldOptions & {
 export async function commitInvite({
   now,
   group,
-  keyPackage,
+  keyPackage: keyPackageInput,
   invite,
   ...options
 }: CommitInviteParams): Promise<CommitInviteResult> {
+  const keyPackage = decodePublicPackage(keyPackageInput)
   return mutexFor(group).run(async () => {
     if (invite.groupID !== group.groupID) {
       throw new Error(`commitInvite: invite is for group ${invite.groupID}, not ${group.groupID}`)
