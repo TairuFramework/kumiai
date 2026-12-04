@@ -43,7 +43,6 @@ export type ConformanceGroupStateStore = {
 
 export type GroupStateStoreConformanceParams = {
   label: string
-  /** A fresh, empty store for one device. */
   createStore(): ConformanceGroupStateStore | Promise<ConformanceGroupStateStore>
 }
 

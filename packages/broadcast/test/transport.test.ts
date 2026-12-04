@@ -9,7 +9,6 @@ function makeMessage(prc: string, data: Record<string, unknown>): BroadcastMessa
   return { payload: { typ: 'event', prc, data } }
 }
 
-/** The losing arm of a `Promise.race` against a read: a sentinel, and its own type. */
 const TIMEOUT = 'timeout' as const
 
 describe('createBroadcastTransport', () => {
@@ -54,20 +53,16 @@ describe('createBroadcastTransport', () => {
       bus,
     })
 
-    // Park a read before any message arrives.
     const readPromise = transport.read()
 
-    // Let the microtask queue settle so the read is truly parked.
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-    // dispose() → writer.close() → in the fixed code → readable controller.close()
     await transport.dispose()
     const result = await Promise.race([
       readPromise,
       new Promise<typeof TIMEOUT>((resolve) => setTimeout(() => resolve(TIMEOUT), 500)),
     ])
 
-    // If the readable was never closed, the 500 ms timeout fires first — test failure.
     expect(result).not.toBe(TIMEOUT)
     expect((result as ReadableStreamReadResult<BroadcastMessage>).done).toBe(true)
   })
@@ -87,7 +82,6 @@ describe('createBroadcastTransport', () => {
     const bus = createMemoryBus()
     const transport = createBroadcastTransport({ topicID: 'topic-x', bus })
 
-    // A normal event write resolves without error.
     await expect(transport.write(makeMessage('ok', {}))).resolves.toBeUndefined()
 
     await transport.dispose()
@@ -97,13 +91,10 @@ describe('createBroadcastTransport', () => {
     const bus = createMemoryBus()
     const receiver = createBroadcastTransport({ topicID: 'topic-x', bus })
 
-    // Inject raw bytes that cannot be decoded as JSON.
     bus.publish({ topicID: 'topic-x', payload: fromUTF('this-is-not-valid-json{{{{') })
 
-    // Let the microtask queue settle so the failing decode runs and is discarded.
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-    // Now publish a well-formed event — the subscription must still be alive.
     const sender = createBroadcastTransport({ topicID: 'topic-x', bus })
     await sender.write(makeMessage('hello', { n: 1 }))
     const result = await Promise.race([
@@ -111,7 +102,6 @@ describe('createBroadcastTransport', () => {
       new Promise<typeof TIMEOUT>((resolve) => setTimeout(() => resolve(TIMEOUT), 500)),
     ])
 
-    // If the readable was killed, the timeout fires and this assertion fails.
     expect(result).not.toBe(TIMEOUT)
     expect((result as ReadableStreamReadResult<BroadcastMessage>).value).toEqual(
       makeMessage('hello', { n: 1 }),
@@ -123,7 +113,6 @@ describe('createBroadcastTransport', () => {
 
   test('applies wrap on write and unwrap on read (round-trip)', async () => {
     const bus = createMemoryBus()
-    // XOR transform proves the bytes pass through wrap/unwrap, not raw JSON.
     const mask = (bytes: Uint8Array) => bytes.map((byte) => byte ^ 0x5a)
     const sender = createBroadcastTransport({ topicID: 't', bus, wrap: mask })
     const receiver = createBroadcastTransport({ topicID: 't', bus, unwrap: mask })
@@ -150,7 +139,6 @@ describe('createBroadcastTransport', () => {
   })
 
   test('decodeFrame refuses a frame from an older wire version', () => {
-    // A hand-built v1 frame: the version stamp this build no longer speaks.
     const v1 = fromUTF(JSON.stringify({ payload: { typ: 'event', prc: 'x', data: {} }, v: 1 }))
     expect(() => decodeFrame(v1)).toThrow(/version/i)
   })

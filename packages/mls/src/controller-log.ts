@@ -38,7 +38,6 @@ export async function foldControllerLog(
   log: ControllerLog,
   options?: CryptoOptions & YieldOptions,
 ): Promise<FoldResult> {
-  // Kokuin 0.2 skips unsigned crit:false events, but a chain rev must never fold.
   if (hasChainRevoke(log.chain)) {
     const index = log.chain.findIndex((signed) => hasChainRevoke([signed]))
     return { ok: false, reason: CHAIN_REVOKE_REFUSED, index }
@@ -88,7 +87,6 @@ export async function memberDropIndices({
   return indices
 }
 
-/** Same-generation `rot` indices whose snapshot newly carries `add` as `member`'s removed incarnation. */
 export async function memberTombstoneIndices(
   did: string,
   chain: ReadonlyArray<SignedEvent>,
@@ -128,7 +126,6 @@ export async function closureOf(
 
   const needed = new Set(targets)
   const events: ControllerLog['events'] = []
-  // Applied copies are topologically ordered and closed under ancestry in an unsaturated epoch.
   const pruned = await pruneLog({ ...options, did: did, input: log })
   for (const signed of pruned.events.toReversed()) {
     if (!needed.has(digestOf(signed.event))) continue

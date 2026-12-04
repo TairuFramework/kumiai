@@ -47,7 +47,6 @@ describe('deriveTopicID', () => {
   })
 
   test('label/scope boundary is unambiguous', () => {
-    // 'ab' + '' must not collide with 'a' + 'b'
     expect(deriveTopicID({ secret, epoch: 1, label: 'ab', scope: '' })).not.toBe(
       deriveTopicID({ secret, epoch: 1, label: 'a', scope: 'b' }),
     )

@@ -21,7 +21,6 @@ type HostMembers<TValue extends object> = {
     : 'data' | 'port'
 }
 
-// New recovery methods must be classified alongside the existing acceptance callback.
 export const pendingRecoveryHostMembers = {
   epoch: 'data',
   markBindingUnusable: 'host',
@@ -181,7 +180,6 @@ export function createHostBoundary(): HostBoundary {
         apply: (target, receiver, args) => invoke(target as Callable, receiver, args),
       })
     } else {
-      // A separate target avoids frozen-property proxy invariants on host ports.
       view = new Proxy(
         {},
         {
@@ -324,8 +322,6 @@ export function wrapPeerHost<TParams extends object>(
   return view
 }
 
-// Nested publisher callbacks, including serializeJournal, drain with the build invocation.
-// Journal bytes must restore the derived handle and its ledger through adoptJournalled.
 export const commitBuildHostMembers = { build: 'host' } as const satisfies HostMembers<{
   build: () => Promise<PendingCommit>
 }>
@@ -337,8 +333,6 @@ export function wrapCommitBuild(
   return selectHostMembers(boundary, { build }, commitBuildHostMembers).build
 }
 
-// Invoked inside the wrapped build; the whole serializer promise belongs to that host call.
-// Its bytes must let adoptJournalled restore the derived state INCLUDING its ledger.
 export const journalSerializationHostMembers = {
   serializeJournal: 'host',
 } as const satisfies HostMembers<{

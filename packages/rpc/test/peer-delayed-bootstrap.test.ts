@@ -208,7 +208,6 @@ describe('delayed ledger bootstrap', () => {
       }
       return save(anchor)
     })
-    // Her own unmerged commit establishes the strand gate without stranding the responder.
     await publishCommit({
       hub: state.hub,
       senderDID: 'alice',

@@ -8,9 +8,6 @@ import { type BroadcastMessage, createBroadcastTransport, type Unwrap } from '..
 
 const TOPIC = 'topic:sender'
 
-// Toy "MLS": wrap frames [didLen][did][payload]; unwrap recovers both. Models a
-// sender authenticated from inside the ciphertext. Every member uses it, so all
-// messages (requests AND replies) are framed.
 function stampWrap(did: string) {
   return (bytes: Uint8Array): Uint8Array => {
     const d = fromUTF(did)

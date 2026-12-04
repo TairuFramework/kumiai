@@ -5,33 +5,18 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes, randomBytes } from '@noble/hashes/utils.js'
 import { fromB64U } from '@sozai/codec'
 
-/** The hint schema version, carried INSIDE the sealed JSON as `v`. */
 export const WAKE_HINT_VERSION = 1
 
-/**
- * The aes128gcm record size, carried as the header's `rs`. Every sealed body is padded to it, so
- * its length says nothing about the topic or the count. A body is 597 bytes at this size — far
- * under Web Push's 4096 limit.
- *
- * Not the plaintext capacity: that is `WAKE_RECORD_SIZE - 17` (16-byte GCM tag, 1-byte record
- * delimiter — see `sealWakeHint`), unexported since nothing outside this module needs to size a
- * buffer from it.
- */
 export const WAKE_RECORD_SIZE = 512
 
-/** What the device learns from a wake, once it has opened it. */
 export type WakeHint = {
-  /** The topic the frame landed on. The device maps it to a group locally; that map never leaves. */
   topicID: string
   sequenceID: string
-  /** Frames seen for this device since its LAST wake ping — not its total backlog. */
   count: number
 }
 
 export type WakeRecipient = {
-  /** Raw uncompressed P-256 point, 65 bytes. */
   publicKey: Uint8Array
-  /** 16 bytes. */
   authSecret: Uint8Array
 }
 
@@ -40,23 +25,6 @@ export type WakeOpener = {
   authSecret: Uint8Array
 }
 
-/**
- * Why a device's registered RFC 8291 key material cannot be sealed to, or `null` when it can.
- *
- * Lives here rather than in the hub, for two reasons: the sizes and the curve are RFC 8291's, next
- * to the code that uses them; and a caller gets the whole rule without taking a curve dependency
- * of its own.
- *
- * The bytes are checked all the way onto the curve, not merely counted. A 65-byte value that is
- * not a P-256 point fails inside `sealWakeHint` exactly as a 33-byte compressed one does — and
- * that failure is silent in the worst way, since a seal that cannot happen is not a dead endpoint:
- * nothing deletes the registration, so the device believes it is reachable and is never woken.
- *
- * Returns a message rather than throwing, so one call covers every way the material can be wrong —
- * detection, not reporting: checks run in a fixed order and this returns the first failure found,
- * so material wrong in more than one way (e.g. an off-curve publicKey with a short authSecret)
- * reports only the first. The caller decides what a refusal looks like on its own wire.
- */
 export function wakeRecipientKeyProblem(keys: {
   publicKey: string
   authSecret: string
@@ -88,8 +56,6 @@ const CEK_INFO = new TextEncoder().encode('Content-Encoding: aes128gcm\0')
 const NONCE_INFO = new TextEncoder().encode('Content-Encoding: nonce\0')
 const RECORD_DELIMITER = 2
 
-// RFC 8291 section 3.4 then RFC 8188 section 2.2: the auth secret salts the ECDH extract, and the
-// resulting IKM is what the content-encoding's own salt then extracts over.
 function deriveKeys(
   sharedSecret: Uint8Array,
   authSecret: Uint8Array,
@@ -107,16 +73,6 @@ function deriveKeys(
   }
 }
 
-/**
- * Seal an already-built RFC 8188 record — content followed by its delimiter octet, padded or not
- * — under `recipient`'s RFC 8291 `aes128gcm` scheme: ECDH P-256, HKDF-SHA256, then AES-128-GCM.
- * `recordSize` is carried in the header's `rs` field; it need not equal `record.length` (the RFC's
- * own worked example declares 4096 while sealing an unpadded, much shorter record).
- *
- * `sealWakeHint` is the only production caller. Test code reaches this directly to reproduce RFC
- * 8291 section 5's worked example without going through wake-hint padding, and every field here
- * is a public-key operation on caller-supplied bytes — there is no wake-specific bypass to guard.
- */
 export function sealRecord(
   record: Uint8Array,
   recordSize: number,
@@ -126,7 +82,6 @@ export function sealRecord(
   const senderPrivate = overrides.senderPrivateKey ?? p256.utils.randomSecretKey()
   const senderPublic = p256.getPublicKey(senderPrivate, false)
   const salt = overrides.salt ?? randomBytes(16)
-  // getSharedSecret returns a point with a 1-byte prefix; RFC 8291 uses the X coordinate alone.
   const shared = p256.getSharedSecret(senderPrivate, recipient.publicKey, false).slice(1, 33)
   const { cek, nonce } = deriveKeys(
     shared,
@@ -147,25 +102,9 @@ export type SealWakeHintParams = {
   recipient: WakeRecipient
 }
 
-/**
- * Seal a hint for one device, RFC 8291 `aes128gcm`.
- *
- * The scheme is not a free choice: a browser refuses a Web Push body that does not decrypt this
- * way, and one implementation then serves web, Expo, and any later direct-APNs path.
- *
- * Takes no overrides ON PURPOSE. The sender keypair and the salt are the GCM key and nonce; a
- * caller that could pin either — and an object literal contextually types against a parameter, so
- * an unexported options type is no barrier at all — would reuse a key/nonce pair across devices,
- * which is catastrophic for GCM. Tests that need a fixed derivation call `sealRecord`, where every
- * input is already caller-supplied and nothing is defaulted.
- */
 export function sealWakeHint({ hint, recipient }: SealWakeHintParams): Uint8Array {
-  // RFC 8291 section 4: `rs` MUST be GREATER than plaintext + delimiter + padding + tag. The
-  // record IS plaintext + delimiter + padding, so subtracting the 16-byte tag alone would make
-  // them equal; the seventeenth byte is what makes the inequality strict.
   const recordLength = WAKE_RECORD_SIZE - 17
 
-  // Pad to a fixed length so the body's SIZE carries no information about the hint's contents.
   const plaintext = new TextEncoder().encode(JSON.stringify({ v: WAKE_HINT_VERSION, ...hint }))
   if (plaintext.length + 1 > recordLength) {
     throw new Error(`Wake hint too large: ${plaintext.length + 1} > ${recordLength}`)
@@ -182,7 +121,6 @@ export type OpenWakeHintParams = {
   opener: WakeOpener
 }
 
-/** Open a sealed wake body. Throws on a bad key, a corrupt body, or an unknown hint version. */
 export function openWakeHint({ body, opener }: OpenWakeHintParams): WakeHint {
   const salt = body.subarray(0, 16)
   const keyIDLength = body[20]
@@ -209,7 +147,6 @@ export function openWakeHint({ body, opener }: OpenWakeHintParams): WakeHint {
     count?: number
   }
   if (parsed.v !== WAKE_HINT_VERSION) {
-    // Rejected rather than best-effort parsed, following TUNNEL_ENVELOPE_VERSION's precedent.
     throw new Error(`Unsupported wake hint version: ${String(parsed.v)}`)
   }
   if (

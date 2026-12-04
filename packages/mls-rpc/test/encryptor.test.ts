@@ -30,7 +30,6 @@ class FailingHub extends FakeHub {
   }
 }
 
-/** Alice's registry holds her live handle. Bob seals straight from his, at whatever epoch it is. */
 async function aliceDialer(groupID: string) {
   const parties = await encryptorGroup(groupID)
   const registry = new EncryptorTestRegistry()
@@ -171,7 +170,6 @@ describe('MLSEncryptor across epochs', () => {
       role: 'listener',
     })
     const dispose = vi.fn(async () => {})
-    // Watching after the removal epoch: only the opened frame can reveal it.
     const unwatch = listener.watchPeerRemoval(dispose)
     await expect(listener.decrypt(staleFrame)).rejects.toThrow(
       'MLS peer is no longer a group member',
@@ -206,7 +204,6 @@ describe('MLSEncryptor across epochs', () => {
     await expect(dialer.decrypt(wrongReply)).rejects.toThrow(STALE)
     expect(await dialer.decrypt(oldEpochReply)).toEqual(reply)
     expect(await dialer.decrypt(oldEpochError)).toEqual(errorReply)
-    // A result or error settles its request: nothing later answers it.
     await expect(dialer.decrypt(lateAwaited)).rejects.toThrow(STALE)
     await expect(dialer.decrypt(lateError)).rejects.toThrow(STALE)
   })
@@ -254,10 +251,8 @@ describe('MLSEncryptor across epochs', () => {
     const failedReply = await bobSeal(reply('failed', 'failed-rid'))
     await registry.applyCommits(groupID, [await buildRealCommit(group)])
 
-    // A stale end frame cannot open, yet it still ends the session it names.
     await expect(dialer.decrypt(lateEnd)).rejects.toThrow(STALE)
     await expect(dialer.decrypt(lateEndedReply)).rejects.toThrow(STALE)
-    // A failed publish of an already answered request leaves its reissued twin outstanding.
     await expect(publish(completedCiphertext)).rejects.toBe(publishFailure)
     expect(await dialer.decrypt(reusedReply)).toEqual(reply('completed', 'reused-rid'))
     await expect(dialer.decrypt(abortedReply)).rejects.toThrow(STALE)

@@ -5,18 +5,7 @@ import type { Encryptor } from '../../src/encryptor.js'
 const DEFAULT_KEY = new Uint8Array([0x42, 0x13, 0x37, 0x99])
 const TAG_LENGTH = 4
 
-/**
- * WHY: the tag is derived from the key, so a ciphertext produced under a DIFFERENT key fails the
- * check — the way an AEAD refuses a foreign key rather than handing back garbage plaintext. A
- * key-independent constant made the fake MORE permissive than the port it stands in for, which let
- * cross-group isolation tests pass against a cipher that does not actually authenticate.
- *
- * Not a MAC: it covers the key only, not the ciphertext. That is enough for the fixture, because
- * tamper is simulated by flipping a tag byte (see `corruptNextCiphertexts`), and being stricter
- * than the port is safe where being more permissive is not.
- */
 function deriveTag(key: Uint8Array): Uint8Array {
-  // FNV-1a over the key bytes.
   let hash = 0x811c9dc5
   for (const byte of key) {
     hash = Math.imul(hash ^ byte, 0x01000193) >>> 0
@@ -62,7 +51,6 @@ export class FakeEncryptor implements Encryptor {
 
     if (this.#pendingCorruptions > 0) {
       this.#pendingCorruptions--
-      // WHY: flip a tag byte to simulate wire tamper that decrypt's tag check catches deterministically
       out[out.length - 1] = (out[out.length - 1] ?? 0) ^ 0xff
     }
 

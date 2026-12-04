@@ -25,8 +25,6 @@ describe('the commit frame', () => {
   })
 
   test('the commit half is read from a frame whose blob is bytes nobody can open', () => {
-    // The load-bearing property: the peer that cannot open the blob is not the peer that
-    // cannot read the commit. Every peer walking the log meets frames like this one.
     const commit = Uint8Array.from([7, 7])
     const unopenable = Uint8Array.from([0xde, 0xad, 0xbe, 0xef])
     const frame = decodeCommitFrame(encodeCommitFrame({ commit, sealedEntries: unopenable }))
@@ -42,7 +40,6 @@ describe('the commit frame', () => {
 
   test('bytes that are not a frame are rejected', () => {
     expect(() => decodeCommitFrame(Uint8Array.from([1, 2]))).toThrow(/too short/)
-    // A length that runs past the end: truncated, not a frame.
     const truncated = encodeCommitFrame({
       commit: Uint8Array.from([1, 2, 3, 4]),
       sealedEntries: new Uint8Array(),
@@ -59,11 +56,6 @@ describe('the commit frame', () => {
   })
 
   test('a version this build does not know is refused, and NAMED', () => {
-    // The failure this byte exists to stop, and it is worse than any other in this file: without
-    // it a later frame carrying a third section decodes here SUCCESSFULLY, the new section
-    // silently swallowed into `sealedEntries`. The assertion is the named refusal, never
-    // falsiness — a decoder that merely returned nothing would be indistinguishable from an
-    // empty frame.
     const frame = encodeCommitFrame({
       commit: Uint8Array.from([1, 2]),
       sealedEntries: Uint8Array.from([3]),
@@ -74,10 +66,6 @@ describe('the commit frame', () => {
   })
 
   test('an unknown version is DISTINGUISHABLE from bytes that are not a frame', () => {
-    // The lane branches on this: an unknown version heals (the group moved to a format this build
-    // cannot read), while "not a frame" is dropped. Proving only that both throw — which is all
-    // this file did while the lane dropped both — is how that distinction went missing for a
-    // whole release. `peer-unknown-commit-frame-version.test.ts` proves the lane end of it.
     const unknownVersion = encodeCommitFrame({
       commit: Uint8Array.from([1, 2]),
       sealedEntries: new Uint8Array(),
@@ -85,8 +73,6 @@ describe('the commit frame', () => {
     unknownVersion[0] = COMMIT_FRAME_VERSION + 1
     expect(isUnsupportedCommitFrameVersion(caught(unknownVersion))).toBe(true)
 
-    // Too short to hold the header, and a commit length running past the end: genuinely not a
-    // frame, and nothing a future build would have written.
     expect(
       isUnsupportedCommitFrameVersion(caught(Uint8Array.from([COMMIT_FRAME_VERSION, 0]))),
     ).toBe(false)
@@ -98,7 +84,6 @@ describe('the commit frame', () => {
   })
 })
 
-/** The error `decodeCommitFrame` threw, so the predicate can be asked about it. */
 function caught(frame: Uint8Array): unknown {
   try {
     decodeCommitFrame(frame)
@@ -120,9 +105,6 @@ describe('the sealed ledger-entry blob', () => {
   })
 
   test('a version this build does not know is refused, and NAMED', () => {
-    // Unversioned, this blob degraded tolerably only by accident — the resolver's `catch` turned
-    // a mis-parse into poison. An accident is not a contract, and a named error is the whole
-    // value here: diagnosis, not compatibility.
     const blob = encodeLedgerEntries(['a-token'])
     blob[0] = LEDGER_ENTRIES_VERSION + 1
     expect(() => decodeLedgerEntries(blob)).toThrow(/unsupported ledger entry blob version: 2/)
@@ -139,9 +121,6 @@ describe('the sealed ledger-entry blob', () => {
   })
 
   test('the resolver may be called twice and answers the same both times', async () => {
-    // The property the derived key buys, and the reason the blob is not an application message:
-    // the MLS port calls this from inside the apply of the commit that carries it, so an open
-    // that consumed a ratchet generation would be unsound however it was scheduled.
     const crypto = createFakeCrypto({ epoch: 3, localDID: 'alice' })
     const { sealed } = await crypto.sealEntries(encodeLedgerEntries(['a-token']))
     const resolve = createLedgerEntryResolver({
@@ -155,8 +134,6 @@ describe('the sealed ledger-entry blob', () => {
   test('a blob this member cannot open yields no entries, and no error', async () => {
     const admin = createFakeCrypto({ epoch: 3, localDID: 'alice' })
     const { sealed } = await admin.sealEntries(encodeLedgerEntries(['a-token']))
-    // A member at another epoch derives a different key. The frame is history it cannot open,
-    // not corruption: it answers with nothing rather than raising.
     const behind = createFakeCrypto({ epoch: 1, localDID: 'dave' })
     const resolve = createLedgerEntryResolver({
       sealedEntries: sealed,

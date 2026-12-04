@@ -88,9 +88,7 @@ export const echoHandlers: ProcedureHandlers<EchoProtocol> = {
       reader.releaseLock()
       try {
         await writer.close()
-      } catch {
-        // writer may already be closed if the channel was aborted
-      }
+      } catch {}
       writer.releaseLock()
     }
     return { count }

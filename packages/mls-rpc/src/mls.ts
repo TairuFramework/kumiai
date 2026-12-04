@@ -43,35 +43,10 @@ export const groupHandleAccess = new WeakMap<GroupMLS, HandleAccess>()
 
 const utf8 = new TextEncoder()
 
-/**
- * The label the non-rotating recovery secret is derived under. This secret is the root of
- * BOTH the commit topic and the rendezvous topic — everything downstream of it depends on
- * this one label.
- *
- * **This secret is NOT epoch-bound and must never be used for anything that a removed
- * member has to be cut off from.** The port asks for exactly that — a value stable for the
- * group's whole life, so a peer stranded at any epoch can still name the topic it heals on —
- * and a removed member keeps it for life by design.
- */
 export const RECOVERY_LABEL = 'kumiai/recovery/v1'
 
-/**
- * A per-commit ledger-entry resolver, installed at handle-construction time and swapped
- * per commit.
- *
- * WHY THIS EXISTS, and it is a seam rather than a nicety: {@link GroupMLS.processCommit}
- * is handed a `resolveLedgerEntries` scoped to ONE commit's frame — the bodies ride that
- * frame and nowhere else — but `@kumiai/mls`'s `GroupHandle` takes its resolver once, in
- * `GroupOptions`, and offers no way to change it afterwards. So a host cannot honour the
- * per-commit contract with a plain handle: it must install this indirection when it BUILDS
- * the group (createGroup / processWelcome / restoreGroup) and hand the same slot to the
- * ports. Passing anything else means a commit resolves entries against whatever resolver
- * the handle happened to be born with.
- */
 export type LedgerEntrySlot = {
-  /** Pass as `GroupOptions.resolveLedgerEntries` wherever the handle is built. */
   resolve: (ids: Array<string>) => Promise<Array<string>>
-  /** Install the resolver riding one commit's frame, for that commit's duration. */
   install: (resolver: ((ids: Array<string>) => Promise<Array<string>>) | undefined) => void
 }
 
@@ -80,8 +55,6 @@ export function createLedgerEntrySlot(): LedgerEntrySlot {
   return {
     resolve: async (ids) => {
       if (current == null) {
-        // No frame is being applied, or the frame carried no resolver. The handle's
-        // pre-pass reads this as "the bodies are not reachable", which is the truth.
         throw new MissingLedgerEntriesError(ids)
       }
       return await current(ids)
@@ -95,35 +68,20 @@ export function createLedgerEntrySlot(): LedgerEntrySlot {
 export type GroupMLSParams = YieldOptions & {
   runtime?: Runtime
   access: HandleAccess
-  /** This member's signing identity: recovery requests and attestations are signed with it. */
   identity: OwnIdentity
-  /** The slot the handle was built with. See {@link LedgerEntrySlot}. */
   entrySlot: LedgerEntrySlot
-  /**
-   * The group's recovery secret, read under `access.read`. Defaults to
-   * {@link deriveRecoverySecret}. A host whose groups already use another derivation passes it
-   * here for every restore of that group: the commit and rendezvous topics follow the choice.
-   */
   recoverySecret?: (handle: GroupHandle) => Promise<Uint8Array>
-  /** Fresh own-leaf binding, at most once per attempt. Return null without waiting on the user. */
   recoveryBinding?: RecoveryBinding
 }
 
-/** Below this a topic secret is guessable; the default derives 32 bytes. */
 const MIN_RECOVERY_SECRET_BYTES = 16
 
-/** The private half of a recovery request, retained until the reply opens or the TTL passes. */
 type PendingRequest = {
   ephemeralPrivateKey: Uint8Array
   expiresAt: number
   timer: ReturnType<typeof setTimeout>
 }
 
-/**
- * How long a minted recovery request's private half is kept. The port makes retention the
- * implementation's problem — the lane has no release hook and drops its `requestID` on
- * timeout without saying so — so this bounds it off the mint time.
- */
 const REQUEST_TTL_MS = 120_000
 
 export type RecoveryPendingPutParams = {
@@ -195,31 +153,6 @@ export async function deriveRecoverySecret(handle: GroupHandle): Promise<Uint8Ar
   )
 }
 
-/**
- * {@link GroupMLS} over a live {@link GroupHandle} — the real lifecycle port.
- *
- * ## Where this diverges from the memory double in `@kumiai/rpc`'s fixtures
- *
- * 1. **`processCommit` advances the handle IN PLACE for a received commit.** ts-mls's
- *    `processMessage` replaces the handle's own state, so there is nothing to adopt: the
- *    double models a commit as a value that is adopted separately, which is only true for a
- *    commit this member AUTHORED (those really do produce a fresh handle, and the peer
- *    adopts it in `onAccepted`). A host that treated every commit as adopt-later would
- *    double-apply received ones.
- *
- * 2. **`rosterEntries` reads the ratchet tree, so a leaf with an unparsable credential is
- *    simply absent** rather than present-with-a-placeholder. The double's roster is a set of
- *    strings it was handed.
- *
- * 3. **`exportRecoverySecret` is derived from the group's GENESIS ANCHOR, which is public.**
- *    MLS has no lifelong group secret — every key schedule secret rotates with the epoch, and
- *    a member who joined at epoch 5 never held epoch 0's — so there is nothing secret and
- *    epoch-independent to derive it from. The double returns an opaque secret handed to it,
- *    which reads as though the value were confidential. It is not: anyone who has seen a
- *    GroupInfo for this group can compute the rendezvous topic. That is tolerable for what the
- *    topic is for (a stranded peer must be able to name it, and so must a removed one) but a
- *    host must not put anything on it that confidentiality depends on.
- */
 export function createGroupMLS(params: GroupMLSParams): GroupMLS {
   const { access, identity, entrySlot } = params
   const runtime = createRuntime(params.runtime)
@@ -332,7 +265,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
       try {
         return await access.mutate(async (group, persist) => {
           if (group.epoch !== frameEpoch) {
-            // Moved while entries resolved: the caller re-classifies against the epoch it names.
             refusedEpoch = Number(group.epoch)
             throw ignored
           }
@@ -350,7 +282,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
             ownDID: identity.id,
             persist,
           })
-          // Thrown so the adapter does not save a handle the commit left untouched.
           if (!result.applied) {
             refusedEpoch = result.epochBefore
             refusal = result.refusal
@@ -391,8 +322,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
     },
 
     async sealGroupInfo(request: Uint8Array): Promise<Uint8Array> {
-      // Throws for a request this member refuses — a removed requester holds no leaf in
-      // this member's tree — and the peer stays silent. Roster-intrinsic, not a check here.
       return await access.read((group) =>
         sealGroupInfo({
           group,
@@ -416,8 +345,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
           }),
         )
       } catch {
-        // Bytes this peer cannot open OR cannot trust: a forged reply that merely decrypts
-        // fails the membership attestation, and both are `null`.
         return null
       }
       const candidate = await access.read(async (group) => {
@@ -489,8 +416,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
       const held = pending.get(requestID)
       if (held == null) return null
       try {
-        // The key is NOT consumed: every responder answers, and the requester must open the
-        // next reply after dropping one.
         return await access.read((group) =>
           openSealedLedger({
             group,
@@ -505,8 +430,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
     },
 
     async bootstrapLedger(tokens: Array<string>): Promise<void> {
-      // Throws for a list whose recomputed head does not match the authenticated one — a
-      // lying responder can withhold, never rewrite.
       await access.mutate(async (group, persist) => {
         let persisted = false
         try {
@@ -518,17 +441,12 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
             },
           })
         } catch (error) {
-          // A host callback after the write: the stored ledger is complete, so the adapter must
-          // still publish this handle.
           if (!persisted) throw error
         }
       })
     },
 
     async exportRecoverySecret(): Promise<Uint8Array> {
-      // Epoch-INDEPENDENT by construction: the genesis anchor never changes, so a peer
-      // stranded at any epoch derives the same rendezvous. See the class doc — this is not
-      // a confidential value.
       const secret = await access.read(params.recoverySecret ?? deriveRecoverySecret)
       if (!(secret instanceof Uint8Array) || secret.length < MIN_RECOVERY_SECRET_BYTES) {
         throw new Error(

@@ -3,8 +3,6 @@ import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { adaptBusHandlers } from '../src/handlers.js'
 
-// A minimal protocol: one request with an integer `param`, one event with an
-// object `data` requiring a string `id`.
 const protocol = {
   compute: {
     type: 'request',
@@ -17,8 +15,6 @@ const protocol = {
   },
 } as const
 
-// The base protocol plus a `stream` and a `channel` procedure, neither of which
-// `adaptBusHandlers` should ever turn into a request or event handler.
 const protocolWithStreamChannel = {
   ...protocol,
   streamProc: {
@@ -64,7 +60,7 @@ describe('adaptBusHandlers', () => {
     })
     const handler = vi.fn()
     const { events } = adaptBusHandlers(protocol as never, { notify: handler })
-    await events.emit('notify', { data: { id: 123 }, senderDID: 'did:x' }) // id must be a string
+    await events.emit('notify', { data: { id: 123 }, senderDID: 'did:x' })
     expect(handler).not.toHaveBeenCalled()
   })
 

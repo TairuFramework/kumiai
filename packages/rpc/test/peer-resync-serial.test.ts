@@ -35,8 +35,6 @@ describe('resync() takes the commit mutex', () => {
     })
     await flush()
 
-    // The commit holds `commitTail`. An unlocked `resync()` would have torn down and rebuilt the
-    // epoch here, concurrently with the commit's own rebuild, over shared runtimes/secret/epoch.
     expect(order).toEqual(['build-start'])
 
     releaseBuild?.()

@@ -14,7 +14,6 @@ const { FakeHub } = (await import(
   new URL('../../../packages/rpc/test/fixtures/fake-hub.ts', import.meta.url).href
 )) as { FakeHub: new () => GapLog }
 
-/** Real MLS peers over the gap-capable retained-log fixture. */
 export function createGapHub(): WireHub & { log: GapLog } {
   const log = new FakeHub()
   return {

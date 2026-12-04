@@ -48,12 +48,6 @@ import type { WireHub } from './log-hub-over-wire.js'
 
 export { createMemoryAppOutbox }
 
-/**
- * The app protocol under test: one logged procedure, one ephemeral one beside it, and one
- * REQUEST — the directed lane's, which runs over the members' inbox topics rather than the app
- * topic. A member supplies a handler only for what it answers, so adding this costs the
- * event-lane tests nothing.
- */
 export const chat = {
   'chat/changed': { type: 'event', data: { type: 'object' } },
   'chat/posted': { type: 'event', retain: 'log', data: { type: 'object' } },
@@ -61,12 +55,6 @@ export const chat = {
 } as const satisfies GroupProtocolDefinition
 
 export type Protocols = { chat: typeof chat }
-
-// ---------------------------------------------------------------------------
-// Host-side durable stores. These are the HOST's storage, not doubles of any
-// component under test: the peer, the hub, the MLS handles and the crypto are
-// all real, and a host has to put its anchor, cursor and journal somewhere.
-// ---------------------------------------------------------------------------
 
 export function createMemoryAnchorStore(): AnchorStore & { stored: () => Anchor | null } {
   let slot: AnchorSlot | null = null
@@ -87,8 +75,6 @@ export function createMemoryAppCursorStore(): AppCursorStore & {
     load: async (topicID: string) => positions.get(topicID) ?? null,
     save: async ({ topicID, position }) => {
       const held = positions.get(topicID)
-      // A read position only ever moves forward. The rule lives in the peer, so the store
-      // is the only thing in a position to catch a regression that wrote one backwards.
       if (held != null && position < held) {
         throw new Error(`app cursor for ${topicID} may not move back from ${held} to ${position}`)
       }
@@ -126,10 +112,6 @@ export function createMemoryCommitJournal(): CommitJournal & { slot: () => Journ
   }
 }
 
-/**
- * The host's durable MLS state, in memory: the serialized ClientState plus the ledger
- * tokens needed to rebuild the roster. A restart is `restoreGroup` over exactly this.
- */
 export type StateStore = {
   save: (handle: GroupHandle) => void
   saveOpened: (state: Uint8Array, ledger: Array<string>) => void
@@ -149,10 +131,6 @@ export function createMemoryStateStore(): StateStore {
   }
 }
 
-// ---------------------------------------------------------------------------
-// A member: real MLS handle, real ports, real peer, real hub connection.
-// ---------------------------------------------------------------------------
-
 export type Member = {
   identity: OwnIdentity
   mls: GroupMLS
@@ -166,15 +144,6 @@ export type Member = {
   stateStore: StateStore
   pendingStore?: Map<string, PendingAppFrame>
   entrySlot: LedgerEntrySlot
-  /**
-   * Drop this member's hub connection — the other half of a process dying. Disposing the peer
-   * stops the peer; it does not take the socket down.
-   *
-   * A restart no longer NEEDS this: the hub still binds one receive writer per DID, but the
-   * newest channel takes the lane rather than being refused it (see `HubClientRegistry`), which
-   * is what a real reconnect after a dropped connection depends on. Dropping the socket is still
-   * the honest way to model a dead process, and `directed-lane`/`app-lane` use it for that.
-   */
   disconnect: () => Promise<void>
 }
 
@@ -184,7 +153,6 @@ export type MakeMemberParams = {
   group: GroupHandle
   entrySlot: LedgerEntrySlot
   handlers?: Record<string, unknown>
-  /** Carry a dead member's durable state forward — this is what a restart IS. */
   restartOf?: Member
   beforeAdopt?: (next: GroupHandle) => void | Promise<void>
   durablePending?: boolean
@@ -255,9 +223,6 @@ export function makeMember(params: MakeMemberParams): Member {
     protocols: { chat },
     handlers: { chat: params.handlers ?? {} } as never,
     adoptJournalled: async (blob: Uint8Array) => {
-      // The journalled blob is the serialized POST-commit handle. Adopting it is
-      // idempotent, as the contract demands: a handle already past that commit's epoch
-      // has adopted it, and a repeat is a no-op.
       const journal = JSON.parse(new TextDecoder().decode(blob)) as {
         state: Array<number>
         ledger: Array<string>
@@ -292,7 +257,6 @@ export function makeMember(params: MakeMemberParams): Member {
   }
 }
 
-/** Restore a member's handle from what its dead process persisted. */
 export async function restoreMemberHandle(
   member: Member,
   entrySlot: LedgerEntrySlot,
@@ -308,11 +272,6 @@ export async function restoreMemberHandle(
   })
 }
 
-// ---------------------------------------------------------------------------
-// Group construction — real invites, real Welcomes, real commits.
-// ---------------------------------------------------------------------------
-
-/** The shared entry-body store every member resolves a commit's named entries against. */
 export function createEntryBodies() {
   const tokens = new Map<string, string>()
   return {
@@ -362,11 +321,6 @@ export async function mintInvite(params: {
   return { invite, bundle }
 }
 
-/**
- * A host's `build()` for an invite commit: produce the commit against the CURRENT handle
- * and adopt NOTHING until the hub accepts it. The Welcome rides `onAccepted`, since a
- * Welcome for a commit that lost the compare-and-set names an epoch that never existed.
- */
 export function buildInviteCommit(
   member: Member,
   material: InviteMaterial,
@@ -392,7 +346,6 @@ export function buildInviteCommit(
   }
 }
 
-/** A host's `build()` for a remove. The eviction happens only when the host adopts. */
 export function buildRemoveCommit(member: Member, victimDID: string): () => Promise<PendingCommit> {
   return async () => {
     const leafIndex = member.handle().findMemberLeafIndex(victimDID)
@@ -410,21 +363,6 @@ export function buildRemoveCommit(member: Member, victimDID: string): () => Prom
   }
 }
 
-/**
- * A host's `build()` for a commit that is NEUTRAL FOR THE APP-LANE ANCHOR: it carries a genuine
- * `kumiai.role` entry — granting or demoting `subject`'s permission — but adds or removes no MLS
- * leaf, so the app-lane anchor, which rotates only on membership change, does not move and the
- * group stays on one topic across it.
- *
- * That is what makes it the right advance for the drain scenarios below. A commit that added or
- * removed a member would rotate the anchor, and a frame published mid-walk would land on a
- * different topic from the one the walk had already pulled — which is a different scenario, and
- * not the one where the log GROWS under a walk that has already read it.
- *
- * It also carries real ledger bodies, so the entry seal is exercised on the way: the commit's
- * blob is sealed under the epoch it is framed at and opened from inside the applying peer's own
- * apply of it.
- */
 export function buildLedgerCommit(
   member: Member,
   identity: OwnIdentity,

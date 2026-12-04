@@ -168,30 +168,7 @@ test('the app-lane invite build publishes its preservation clock and delivers th
   }
 })
 
-/**
- * The branch's thesis, end to end, with nothing substituted: the real `hub-server` reached
- * over the real Enkaku wire, real `@kumiai/mls` handles doing real MLS, and the real
- * `GroupCrypto` / `GroupMLS` from `@kumiai/mls-rpc`.
- *
- * Every other test of this behaviour in the repo runs against a fake crypto whose
- * `exportSecret` is an XOR of a fixed base — a value any member can compute at any epoch. The
- * one claim that fake structurally could not carry is the one that matters most: that a
- * removed member cannot NAME the group's next topic. Here it can be real.
- */
 describe('app-lane delivery across a roster rotation, end to end', () => {
-  /**
-   * The whole thesis in one scenario: a member is away while the group both talks and changes
-   * its roster twice — an add AND a remove, so the anchor rotates for both reasons — and comes
-   * back to find every message it missed, in order, exactly once, across the rotation.
-   *
-   * Two invariants carry it here that no fake can express, and both are about opening:
-   *
-   * - A live frame is opened ONCE. Opening consumes the frame's ratchet key on a real handle,
-   *   so the two consumers this lane puts on one topic share a single open.
-   * - A commit's entry blob is opened with a DERIVED key, not as an application message. The MLS
-   *   port opens it from inside the apply of the very commit that carries it, where an open that
-   *   spends a ratchet generation or touches handle state is unsound however it is scheduled.
-   */
   test('an absent member returns and receives every message it missed, in order, exactly once', async () => {
     const hub = createWireHub()
     const bodies = createEntryBodies()
@@ -201,9 +178,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     const carolID = newIdentity()
     const daveID = newIdentity()
 
-    // --- The founding group, built out of band: three members at epoch 2. -----------------
-    // These commits predate the peers, so the hub's commit log starts empty and every frame
-    // on it below is one a peer actually published.
     const aliceSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
     const bobSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
     const carolSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
@@ -270,7 +244,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     expect(bobHandle.epoch).toBe(2n)
     expect(carolHandle.epoch).toBe(2n)
 
-    // --- Peers. Carol's is NOT started: she is the member who is away. ---------------------
     const alicePosted: Array<unknown> = []
     const bobPosted: Array<unknown> = []
     const alice = makeMember({
@@ -289,16 +262,12 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     })
     await flush()
 
-    // --- Messages on the first segment. ----------------------------------------------------
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'one' } })
     await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'two' } })
     await flush()
 
     const anchorBefore = alice.peer.anchorEpoch()
 
-    // --- The roster changes twice: an ADD and a REMOVE. Both rotate the anchor, for
-    //     different reasons — the add because the member set grew, the remove because a leaf
-    //     was dropped and the evicted member must not follow the group onto its next topic.
     const daveMaterial = await mintInvite({
       admin: alice.handle(),
       adminIdentity: aliceID,
@@ -311,7 +280,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
         daveWelcome = welcome
       }),
     })
-    // `lost` is how the lane reports a commit that did not land. Absent means accepted.
     expect(addResult.lost).toBeUndefined()
     await flush()
 
@@ -322,19 +290,15 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     expect(alice.handle().epoch).toBe(4n)
     expect(daveWelcome).toBeDefined()
 
-    // The anchor moved: the group is on a different topic than it was.
     const anchorAfter = alice.peer.anchorEpoch()
     expect(anchorAfter).not.toBe(anchorBefore)
 
-    // --- Messages on the new segment. ------------------------------------------------------
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'three' } })
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'four' } })
     await flush()
 
-    // Nothing reached Carol: she was never online, and a subscription back-fills nothing.
     const carolPosted: Array<unknown> = []
 
-    // --- Carol comes back. Her handle is still at epoch 2. ---------------------------------
     expect(carolHandle.epoch).toBe(2n)
     const carol = makeMember({
       hub,
@@ -345,10 +309,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     })
     await flush(400)
 
-    // She walked the commit log to the head...
     expect(carol.handle().epoch).toBe(4n)
-    // ...and every message she missed arrived, in order, exactly once — across the rotation,
-    // each opened at the epoch it was sealed at.
     expect(carolPosted).toEqual([
       { text: 'one' },
       { text: 'two' },
@@ -362,13 +323,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await hub.dispose()
   })
 
-  /**
-   * The claim the XOR fake structurally could not carry. Bob was removed at epoch 4. He keeps,
-   * for life, every exporter secret he ever held and every topic he ever derived from them —
-   * and epoch numbers are a counter he can enumerate. The group's protection is that the
-   * post-removal epoch's exporter secret is not among them and cannot be reached from what he
-   * holds, which is true only against real MLS.
-   */
   test('a removed member cannot derive the group topic the group rotated onto', async () => {
     const hub = createWireHub()
     const bodies = createEntryBodies()
@@ -416,8 +370,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     const bob = makeMember({ hub, identity: bobID, group: bobHandle, entrySlot: bobSlot })
     await flush()
 
-    // Everything Bob holds while he is still a member — including the exact topic the group
-    // is on, which he can name because he is on it.
     const bobSecretAsMember = await bob
       .handle()
       .exportSecret({ label: APP_TOPIC_LABEL, context: new Uint8Array() })
@@ -432,7 +384,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await flush()
     expect(alice.handle().epoch).toBe(2n)
 
-    // The group's topic after the rotation.
     const groupSecret = await alice
       .handle()
       .exportSecret({ label: APP_TOPIC_LABEL, context: new Uint8Array() })
@@ -443,12 +394,8 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     })
     expect(groupTopic).not.toBe(topicAsMember)
 
-    // Bob's handle never advanced — the remove commit's UpdatePath excludes his leaf, so
-    // there is no message that could have carried him forward.
     expect(bob.handle().epoch).toBe(1n)
 
-    // Nothing Bob holds names the group's new topic. Not his own secret, at any epoch number
-    // he cares to try — and enumerating them is free.
     const bobsGuesses = new Set<string>()
     const bobSecret = await bob
       .handle()
@@ -457,7 +404,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       bobsGuesses.add(protocolTopic({ secret: bobSecret, epoch, protocol: 'chat' }))
       bobsGuesses.add(protocolTopic({ secret: bobSecretAsMember, epoch, protocol: 'chat' }))
     }
-    // ...nor the lifelong recovery secret, which really is his for life.
     const recovery = await (async () => {
       const { createGroupMLS, simpleHandleAccess } = await import('@kumiai/mls-rpc')
       return await createGroupMLS({
@@ -470,21 +416,14 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       bobsGuesses.add(protocolTopic({ secret: recovery, epoch, protocol: 'chat' }))
     }
 
-    expect(bobsGuesses.has(topicAsMember)).toBe(true) // the enumeration is real: it finds the old one
-    expect(bobsGuesses.has(groupTopic)).toBe(false) // and it cannot reach the new one
+    expect(bobsGuesses.has(topicAsMember)).toBe(true)
+    expect(bobsGuesses.has(groupTopic)).toBe(false)
 
     await alice.peer.dispose()
     await bob.peer.dispose()
     await hub.dispose()
   })
 
-  /**
-   * The durable cursor survives a restart: nothing lost, nothing duplicated.
-   *
-   * No roster change here, so nothing rotates: what is under test is the read position alone,
-   * and the two deliverers that write it — the pull that hands over the backlog and the live
-   * push that resumes behind it — agreeing about where the member had got to.
-   */
   test('a peer restarted mid-history loses nothing and duplicates nothing', async () => {
     const hub = createWireHub()
     const bodies = createEntryBodies()
@@ -545,10 +484,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await flush()
     expect(seen).toEqual([{ text: 'before restart' }])
 
-    // Bob's process dies and comes back over everything it persisted — its handle, its
-    // anchor store, its cursor store, its journal. The connection goes with the process: the
-    // hub holds one receive writer per member, so a restart onto a socket that never closed is
-    // refused its push channel and reads by pull alone.
     await bob.peer.dispose()
     await bob.disconnect()
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'while away' } })
@@ -565,11 +500,8 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     })
     await flush(300)
 
-    // The message sent while he was gone arrived; the one he had already read did not
-    // arrive twice. That second half is the durable cursor, and nothing else.
     expect(seen).toEqual([{ text: 'before restart' }, { text: 'while away' }])
 
-    // And a frame published after he is back is delivered live.
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'after restart' } })
     await flush()
     expect(seen).toEqual([
@@ -583,23 +515,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await hub.dispose()
   })
 
-  /**
-   * A frame published while a returning peer is INSIDE its commit walk, over real MLS and a real
-   * hub — the branch's load-bearing claim that had only ever run against the fakes.
-   *
-   * The walk pulls the app segment once and then dispenses it epoch by epoch as it ratchets. A
-   * frame that reaches the log AFTER that pull is one no later read of the same pull asks for, and
-   * here it is also one the live push is racing to deliver: both deliverers see it, and there is
-   * ONE durable read position between them. The publish is hung off the delivery of the first
-   * frame, so it lands strictly after the pull and strictly before the walk ends — a timer would
-   * race the walk and pass by luck.
-   *
-   * Roster-neutral commits throughout, so the anchor never moves and there is one app topic for
-   * the whole run: what separates the mid-walk frame from the others is WHEN it was published,
-   * never which segment it landed on. And it is sealed at the epoch alice is at when she sends it,
-   * which is an epoch bob has not reached at the moment it arrives — so it can only be opened once
-   * his walk gets there, which is the whole ordering under test.
-   */
   test('a frame published while a peer is mid-walk is delivered, in order, exactly once', async () => {
     const hub = createWireHub()
     const bodies = createEntryBodies()
@@ -646,8 +561,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     const alice = makeMember({ hub, identity: aliceID, group: aliceHandle, entrySlot: aliceSlot })
     await flush()
 
-    // Bob is away. One frame at epoch 1, then a roster-neutral commit carrying the group to
-    // epoch 2 — the anchor does not move, so both frames live on one topic.
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at epoch one' } })
     const advanced = await alice.peer.commit({
       build: buildLedgerCommit(alice, aliceID, `did:key:subject-${Date.now()}`, 'member'),
@@ -668,8 +581,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
           seen.push(ctx.data)
           if (injected) return
           injected = true
-          // Bob's walk has pulled the segment and has not yet applied the commit that leaves
-          // epoch 1. Alice publishes at epoch 2 — an epoch bob is not at yet.
           await alice.peer
             .protocol('chat')
             .dispatch('chat/posted', { data: { text: 'mid-walk, at two' } })
@@ -686,17 +597,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await hub.dispose()
   })
 
-  /**
-   * A RESTART MID-WALK, over real MLS and a real hub: the process dies partway through the walk
-   * that is catching it up, and comes back over everything it persisted.
-   *
-   * The death is hung off the delivery of the first frame rather than a timer, so it lands with
-   * the walk genuinely in flight — the segment pulled, the backlog part-delivered, and commits
-   * still to apply. What must survive it is the pair the whole lane rests on: the durable read
-   * position, so the frame already handed to the host is not handed over again, and the persisted
-   * MLS state, so the second process resumes the walk rather than restarting it. Neither has ever
-   * been exercised against a real ratchet, where a frame already opened CANNOT be opened again.
-   */
   test('a peer that dies mid-walk resumes over its persisted state and loses nothing', async () => {
     const hub = createWireHub()
     const bodies = createEntryBodies()
@@ -743,8 +643,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     const alice = makeMember({ hub, identity: aliceID, group: aliceHandle, entrySlot: aliceSlot })
     await flush()
 
-    // A backlog spanning three epochs, with no roster change: one topic, three seal epochs, and
-    // a walk that has to ratchet twice to read all of it.
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at epoch one' } })
     for (const [index, value] of [['a', 'member'] as const, ['b', 'member'] as const].entries()) {
       const result = await alice.peer.commit({
@@ -767,9 +665,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
         seen.push(ctx.data)
         const process = dying
         if (process == null) return
-        // The process dies HERE: the peer stops and the socket goes with it, which is what a
-        // process death is. The hub binds one receive writer per DID and is right to refuse a
-        // second, so a restart onto a connection that never closed gets no push lane.
         dying = undefined
         await process.peer.dispose()
         await process.disconnect()
@@ -786,11 +681,9 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       durablePending: true,
     })
     dying = bob
-    // Polled, not a fixed wait: CI runs this file several times slower than a laptop.
     await vi.waitFor(() => expect(died).toBe(true), { timeout: 15_000 })
     await flush()
 
-    // It died partway: the first frame reached the host and the walk did not finish.
     expect(seen).toEqual([{ text: 'at epoch one' }])
 
     const restoredHandle = await restoreMemberHandle(bob, bobSlot)
@@ -809,13 +702,8 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       },
       { timeout: 15_000 },
     )
-    // Room for a duplicate to show up before the exact check below.
     await flush()
 
-    // The second process finished the walk, in order, and lost nothing.
-    //
-    // The first process persisted the opened record with the consumed ratchet state, then died
-    // inside its handler. The restart replays that record because the cursor was not advanced.
     expect(bob.handle().epoch).toBe(3n)
     expect(seen).toEqual([
       { text: 'at epoch one' },
@@ -829,21 +717,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await hub.dispose()
   }, 30_000)
 
-  /**
-   * A RESTARTED member that AUTHORS, over real MLS: the admin dies, comes back over its persisted
-   * state, and the first thing the second process does is commit — rather than only catching up on
-   * somebody else's commits, which is every other restart test in this file.
-   *
-   * The distinction is not cosmetic. A received commit is applied by `processMessage`, which
-   * mutates the handle IN PLACE; an authored one produces a NEW handle object that the peer swaps
-   * in from `onAccepted`. Only the second path replaces the reference `createGroupCrypto` reads,
-   * which is the event the shared access instance must survive. Nothing else in the
-   * repo reaches it against a real ratchet.
-   *
-   * A LEDGER commit, so the roster does not change and the app-lane anchor does not rotate: the
-   * group stays on one topic across the epoch change, and what is under test is the seal, not the
-   * topic derivation (which `peer-anchor-*` already covers).
-   */
   test('a restarted admin authors its own commit and seals at the epoch it adopted', async () => {
     const hub = createWireHub()
     const bodies = createEntryBodies()
@@ -888,8 +761,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     })
 
     const seen: Array<unknown> = []
-    // Event-driven rather than a fixed sleep: the exposed wait below must cover Bob applying the
-    // commit AND opening the frame, and on slow CI a fixed sleep's failure mode is `seen` empty.
     let deliverSeen = () => {}
     const delivered = new Promise<void>((resolve) => {
       deliverSeen = resolve
@@ -915,7 +786,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await flush()
     expect(alice.handle().epoch).toBe(1n)
 
-    // The process dies: the peer stops and the socket goes with it.
     await alice.peer.dispose()
     await alice.disconnect()
 
@@ -930,8 +800,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await flush()
     expect(alice.handle().epoch).toBe(1n)
 
-    // Captured BEFORE the commit — a ledger commit does not rotate the anchor, but it does
-    // rotate the live exporter secret, so this must be read at epoch 1.
     const anchorSecret = await alice
       .handle()
       .exportSecret({ label: APP_TOPIC_LABEL, context: new Uint8Array() })
@@ -941,7 +809,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       protocol: 'chat',
     })
 
-    // The second process's FIRST act is to author, not to catch up.
     const result = await alice.peer.commit({
       build: buildLedgerCommit(alice, aliceID, 'did:key:subject-after-restart', 'member'),
     })
@@ -949,24 +816,13 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await flush()
     expect(alice.handle().epoch).toBe(2n)
 
-    // Dispatch resolves after the durable outbox put. The delivery worker publishes afterwards,
-    // so the observer waits for the frame before checking its sealing epoch.
     await alice.peer
       .protocol('chat')
       .dispatch('chat/posted', { data: { text: 'authored after a restart' } })
 
-    // The test's name promises the seal landed at the epoch the commit adopted, not merely that
-    // a frame arrived: read the epoch off the frame as it sits on the wire, in the clear, from an
-    // observer that never touched the group's crypto — the anchor did not rotate (a ledger commit
-    // adds/removes no leaf), so the topic is still `appTopic`, but the live exporter secret did,
-    // and that is what the frame's cleartext epoch must show.
     const { readMessageEpoch } = await import('@kumiai/mls')
     const observerID = newIdentity()
     const observer = hub.connect(observerID)
-    // `fetchTopic` requires a subscription — the store refuses a non-subscriber outright — so the
-    // observer joins first. It still reads the frame published before it joined: `fetchTopic`
-    // serves the topic's retained LOG (`chat/posted` is `retain: 'log'`, see the `chat` protocol
-    // definition in `app-lane-e2e.ts`), which subscribing does not gate.
     await observer.subscribe({ subscriberDID: observerID.id, topicID: appTopic })
     const observed = await vi.waitFor(
       async () => {
@@ -981,9 +837,8 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     )
     expect(observed.messages.map((message) => readMessageEpoch(message.payload))).toEqual([2n])
 
-    // And Bob, who applied the same commit, actually opens it.
     await Promise.race([delivered, flush(3000)])
-    await flush(50) // let a duplicate, if any, land before the exact toEqual
+    await flush(50)
 
     expect(bob.handle().epoch).toBe(2n)
     expect(seen).toEqual([{ text: 'authored after a restart' }])

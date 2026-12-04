@@ -63,7 +63,6 @@ test('assertNewerBinding orders a membership binding against a capability bindin
   )
 })
 
-/** An own-agents group of A, a stale leaf for B whose handle is lost, and a live C. */
 async function staleGroup(bobIssuedAt = 100) {
   const setup = await pipelineGroup()
   const bob = agent(51)
@@ -106,7 +105,6 @@ function replacement(staleIndex: number, keyPackage: KeyPackage): Array<DefaultP
   ]
 }
 
-/** A key package naming `holder` and `binding`, signed by `signer`. */
 async function packageFor(
   group: GroupHandle,
   holder: OwnIdentity,
@@ -241,7 +239,6 @@ test("a replacement brings a fresh admission; the re-added member's own path onl
   })
   await carolGroup.processMessage({ message: result.commitMessage })
 
-  // The DID set did not move; the fresh KeyPackage leaf is what says a leaf was Added.
   for (const group of [result.newGroup, carolGroup]) {
     expect(new Set(group.listMembers().map(({ id }) => normalizeDID(id)))).toEqual(
       new Set(carolGroup.listMembers().map(({ id }) => normalizeDID(id))),
@@ -251,7 +248,6 @@ test("a replacement brings a fresh admission; the re-added member's own path onl
     expect(leavesOf(group, bob.id)[0]?.admission).toBe(fresh[0])
   }
 
-  // Bob's first commit is a path, not an Add: his admission leaves the tree and none enters it.
   const { group: bobGroup } = await processWelcome({
     identity: bob,
     invite,

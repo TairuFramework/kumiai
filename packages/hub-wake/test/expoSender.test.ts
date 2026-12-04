@@ -51,11 +51,6 @@ describe('createExpoSender', () => {
     expect(Buffer.from(sent.data.w, 'base64url')).toHaveLength(body.length)
   })
 
-  // The exact key set, not a list of expected values. The blindness test below greps for the
-  // literal DID and the substring `topic`, which a new field carrying `registration.kind` (or a
-  // per-group channel, or anything else derived from the registration) sails straight past — and
-  // the whole point of this sender is that Expo learns nothing but the token and a constant-size
-  // ciphertext. Anything added here has to be added here first.
   test('sends exactly these five fields and nothing else', async () => {
     const { calls, fetchImpl } = jsonFetch({ data: [{ status: 'ok', id: '1' }] })
     const sender = createExpoSender({ runtime: createRuntime({ fetch: fetchImpl }) })
@@ -135,10 +130,6 @@ describe('createExpoSender', () => {
     await expect(sender.send({ registration, body })).resolves.toBe('retry')
   })
 
-  // The catch-all's verdict, which nothing exercised. `gone` is one word away from `retry` here,
-  // and it is the destructive one: the dispatcher DELETES the registration on `gone`, so a network
-  // blip or a malformed-JSON throw would silently unsubscribe a live device forever. The Web Push
-  // sender has had this test since it was written; this one had none.
   test('a thrown network error is retry, not gone and not an exception', async () => {
     const sender = createExpoSender({
       runtime: createRuntime({

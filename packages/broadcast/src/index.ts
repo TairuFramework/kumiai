@@ -1,9 +1,3 @@
-/**
- * Generic fan-out broadcast primitives for Enkaku RPC.
- *
- * @module broadcast
- */
-
 export type { BroadcastBusPublishParams, BroadcastBusSubscribeParams } from './bus.js'
 export { type BroadcastBus, createMemoryBus } from './bus.js'
 export type {

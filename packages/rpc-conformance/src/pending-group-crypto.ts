@@ -38,15 +38,11 @@ export type PendingCryptoFixture = {
   senderDID: string
   sender: ConformanceGroupCrypto
   receiver: PendingCrypto
-  /** Construct a new port over the saved state and the same pending-record store. */
   restore(): Promise<PendingCrypto>
   failPersist(yes: boolean): void
   saveHandle(): Promise<void>
-  /** Make an otherwise valid frame resolve without an authenticated sender. */
   unnamedSender(): () => void
-  /** Verify that staging did not replace the receiver's live context owner. */
   liveContextOwned(): boolean
-  /** Snapshot the live handle state to check a rejected staged open leaves it untouched. */
   liveState(): Uint8Array
   persistCalls(): number
   advance(): Promise<void>
@@ -67,7 +63,6 @@ const frame = (id: string, segment = 1, position = '1'): ConformanceAppFrameRef 
   position,
 })
 
-/** Ports may refuse a frame synchronously or through a rejected promise. */
 async function refuses(call: () => unknown): Promise<void> {
   await expect((async () => await call())()).rejects.toThrow()
 }

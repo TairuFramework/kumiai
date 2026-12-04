@@ -8,19 +8,15 @@ import { rateLimitPlugin } from '@teikyo/rate-limit'
 import { type HubPluginParams, hubPlugin, KUMIAI_HUB, type KumiaiHub } from './plugin.js'
 
 export type CreateHubServerParams = HubPluginParams & {
-  /** HTTP server constructor used by this composition. */
   serverFactory?: typeof createServer
   db: HozonDBInput
   tablePrefix?: string
-  /** Extra plugins composed after the hub plugin. */
   plugins?: Array<AnyHTTPPlugin>
-  /** Per-IP HTTP rate limit. Defaults to 600 requests per minute. */
   rateLimit?: { windowMs: number; limit: number } | false
 } & Omit<CreateServerParams, 'plugins'>
 
 export type HubServerComposition = { server: HTTPServer; hub: KumiaiHub }
 
-/** Composes the hub HTTP server and returns the hub beside it, leaving the server unmodified. */
 export async function composeHubServer(
   params: CreateHubServerParams,
 ): Promise<HubServerComposition> {
@@ -43,7 +39,6 @@ export async function composeHubServer(
     ...hubParams
   } = params
   const { bodyBytes, requestTimeoutMs, ...hubLimits } = limits ?? {}
-  // Validate the hub options before createServer starts setting up plugins.
   const hub = hubPlugin({ ...hubParams, limits: limits == null ? undefined : hubLimits })
   const plugins: Array<AnyHTTPPlugin> = [hozonDBPlugin({ db, tablePrefix })]
   if (params.access?.grants != null)
@@ -91,7 +86,6 @@ export async function composeHubServer(
   return { server, hub: value }
 }
 
-/** @deprecated Use `composeHubServer`, which returns the hub beside the server instead of assigning it onto the server. */
 export async function createHubServer(
   params: CreateHubServerParams,
 ): Promise<HTTPServer & { hub: KumiaiHub }> {

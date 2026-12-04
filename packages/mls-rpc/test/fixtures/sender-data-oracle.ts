@@ -6,7 +6,6 @@ export type SenderData = {
   reuseGuard: Uint8Array
 }
 
-// RFC 9420 §2.1.2: opaque<V> uses a 1-, 2-, or 4-byte length header.
 function opaque(value: Uint8Array): Uint8Array {
   const length = value.length
   if (length >= 2 ** 30) throw new RangeError('MLS vector too long')
@@ -25,7 +24,6 @@ type ReadSenderDataParams = {
   cipherSuite: CiphersuiteImpl
 }
 
-// Independent RFC 9420 §6.3.2 oracle; only the suite's KDF and AEAD are delegated.
 export async function readSenderData({
   message,
   senderDataSecret,
@@ -36,7 +34,6 @@ export async function readSenderData({
   const expandWithLabel = (label: string, length: number): Promise<Uint8Array> => {
     const size = new Uint8Array(2)
     new DataView(size.buffer).setUint16(0, length)
-    // RFC 9420 §8 KDFLabel: length, prefixed label<V>, context<V>.
     const info = new Uint8Array([
       ...size,
       ...opaque(new TextEncoder().encode(`MLS 1.0 ${label}`)),

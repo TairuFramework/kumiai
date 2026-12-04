@@ -10,24 +10,16 @@ import {
 import { ClientStateReservationError } from './errors.js'
 import { assertNoPendingLeafProposals } from './pending-proposals.js'
 
-/** Local reservation evidence travels with every durable MLS checkpoint. */
 export type ClientState = MLSClientState & {
   handshakeReservation?: { epoch: bigint; generation: number; consumed: boolean }
 }
 
-/** v3: flags, optional reservation, then length-prefixed ts-mls body.
- * Reservation fields are epoch (uint64), generation (uint32), consumed (uint8).
- * Body length is uint32. All integers are big-endian.
- * This is the only supported client-state format.
- */
 const CLIENT_STATE_VERSION = 3
 const RESERVATION_BYTES = 13
-// Match ts-mls decode()'s default input limit, even though we call the decoder directly.
 const MAX_BODY_BYTES = 64_000_000
 
 export function decodeClientState(encoded: Uint8Array): ClientState | undefined {
   if (encoded.length === 0) return undefined
-  // Unsupported versions remain distinguishable from malformed storage.
   if (encoded[0] !== CLIENT_STATE_VERSION) {
     throw new Error(`decodeClientState: unsupported client-state version ${encoded[0]}`)
   }
@@ -60,7 +52,6 @@ export function decodeClientState(encoded: Uint8Array): ClientState | undefined 
   ) {
     return undefined
   }
-  // ts-mls secrets are views. Even Buffer inputs must be copied before ratcheting zeroes them.
   const bodyCopy = new Uint8Array(encoded.subarray(offset, offset + bodyLength))
   offset += bodyLength
   try {
@@ -68,7 +59,6 @@ export function decodeClientState(encoded: Uint8Array): ClientState | undefined 
     if (result === undefined || result[1] !== bodyCopy.length) return undefined
     const state: ClientState = result[0]
     assertNoPendingLeafProposals(state.unappliedProposals)
-    // Reject lossy upstream decoding, such as duplicate record keys.
     const canonicalBody = encode(clientStateEncoder, state)
     if (!equalBytes(canonicalBody, bodyCopy)) {
       return undefined

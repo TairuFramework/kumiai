@@ -23,8 +23,6 @@ describe('recovery lifecycle', { concurrent: false }, () => {
   ] as const)(
     'a silent rendezvous emits $reason once',
     async ({ timeoutMs, deadlineMs, reason }) => {
-      // Keep the absolute deadline fixed while the real rendezvous timer runs.
-      // A stalled runner cannot turn a per-request timeout into a deadline timeout.
       const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
       try {
         const hub = new FakeHub()
@@ -110,7 +108,6 @@ describe('recovery lifecycle', { concurrent: false }, () => {
       },
     })
     const count = (phase: RecoveryEvent['phase']) => eventsOf(events).filter((p) => p === phase)
-    // Small slices past each deadline overshoot the armed backoff by one slice at most.
     const stepUntil = async (done: () => boolean, description: string) => {
       const startedAt = performance.now()
       while (!done()) {

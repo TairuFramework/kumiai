@@ -63,9 +63,7 @@ describe('createHubTunnelTransport backpressure', () => {
     } finally {
       try {
         await transport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
     }
   })

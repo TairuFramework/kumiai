@@ -10,10 +10,6 @@ import { createWireHub } from './log-hub-over-wire.js'
 
 const flush = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms))
 
-// ---------------------------------------------------------------------------
-// Protocol
-// ---------------------------------------------------------------------------
-
 const protocol = {
   echo: {
     type: 'request',
@@ -33,10 +29,6 @@ const protocol = {
 } as const satisfies ProtocolDefinition
 
 type Protocol = typeof protocol
-
-// ---------------------------------------------------------------------------
-// Test
-// ---------------------------------------------------------------------------
 
 describe('hub-tunnel echo', () => {
   test('client → server round-trip via the real hub wire', async () => {
@@ -75,7 +67,6 @@ describe('hub-tunnel echo', () => {
 
     const server = serve<Protocol>({ handlers, requireAuth: false, transport: serverTransport })
     const client = new Client<Protocol>({ transport: clientTransport })
-    // A mailbox subscriber only sees later publishes, and `write` gates on its own subscribe only.
     await flush()
 
     try {

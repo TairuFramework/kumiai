@@ -15,12 +15,6 @@ async function createSigner() {
   return await createIdentity({ keys: [{ purpose: 'sig', alg: 'EdDSA' }], didMethod: 'key' })
 }
 
-/**
- * A three-line stand-in for the fold's group filter: keep only the entries whose
- * `groupID` matches the group being folded. `@kumiai/mls` does not ship the fold
- * here — this local helper is only present to exercise the property `groupID`
- * enables.
- */
 function keepForGroup<TValue>(
   entries: Array<VerifiedLedgerEntry<TValue>>,
   groupID: string,
@@ -44,7 +38,6 @@ describe('signLedgerEntry / verifyLedgerEntry', () => {
     expect(verified).not.toBeNull()
     expect(verified?.issuer).toBe(normalizeDID(signer.id))
     expect(verified?.entry).toEqual(entry)
-    // `ord` was never signed, so it must not appear on the recovered entry.
     expect(verified?.entry).not.toHaveProperty('ord')
   })
 
@@ -69,7 +62,6 @@ describe('signLedgerEntry / verifyLedgerEntry', () => {
 
   test('the replay drop: a group-A entry is dropped when folding group B, kept for A', async () => {
     const mallory = await createSigner()
-    // A well-formed, correctly signed grant of admin in group A.
     const entry: LedgerEntry<string> = {
       type: 'kumiai.role',
       groupID: 'A',
@@ -79,19 +71,14 @@ describe('signLedgerEntry / verifyLedgerEntry', () => {
 
     const token = await signLedgerEntry({ identity: mallory, entry })
 
-    // It parses fine in both groups — verification is not the defence.
     const verifiedForA = await verifyLedgerEntry<string>({ token })
     const verifiedForB = await verifyLedgerEntry<string>({ token })
     expect(verifiedForA).not.toBeNull()
     expect(verifiedForB).not.toBeNull()
     if (verifiedForA == null || verifiedForB == null) throw new Error('expected verified entries')
 
-    // Content-addressing is no defence: identical bytes replayed into group B
-    // carry the identical id. The digest cannot tell A's grant from B's replay.
     expect(ledgerEntryDigest(token)).toBe(ledgerEntryDigest(token))
 
-    // The signed `groupID` is what lets the fold drop the replay: folding group B
-    // discards the entry, folding group A keeps it.
     expect(keepForGroup([verifiedForB], 'B')).toHaveLength(0)
     expect(keepForGroup([verifiedForA], 'A')).toEqual([verifiedForA])
   })
@@ -101,8 +88,6 @@ describe('signLedgerEntry / verifyLedgerEntry', () => {
   })
 
   test('returns null, never throws, on an alg:none forged token', async () => {
-    // An unsigned token lets an attacker place an arbitrary `iss`; the signature
-    // was never checked. It must never verify.
     const forged = stringifyToken(
       createUnsignedToken({
         payload: {
@@ -114,13 +99,8 @@ describe('signLedgerEntry / verifyLedgerEntry', () => {
         },
       }),
     )
-    // The stringified unsigned token has two segments, so it is rejected at the
-    // JWT format check before the header is even read.
     await expect(verifyLedgerEntry({ token: forged })).resolves.toBeNull()
 
-    // A well-formed three-segment alg:none token (a trailing signature segment
-    // appended) does reach the header: `verifyToken` returns it without checking
-    // a signature, and `isVerifiedToken` is the guard that then rejects it.
     const wellFormedAlgNone = `${forged}.QQ`
     await expect(verifyLedgerEntry({ token: wellFormedAlgNone })).resolves.toBeNull()
   })
@@ -184,12 +164,6 @@ describe('signLedgerEntry / verifyLedgerEntry', () => {
       },
     })
 
-    // Flip a character inside the signature segment (the third JWT part), but
-    // NOT its last one: an Ed25519 signature is 64 bytes = 512 bits, which
-    // base64url encodes in 86 characters = 516 bits, so the final character
-    // carries 4 padding bits. A flip landing only in the padding decodes to the
-    // identical signature bytes and verification legitimately succeeds. Every
-    // other character carries 6 significant bits.
     const signatureStart = token.lastIndexOf('.') + 1
     const original = token[signatureStart]
     const flipped = `${token.slice(0, signatureStart)}${original === 'A' ? 'B' : 'A'}${token.slice(signatureStart + 1)}`

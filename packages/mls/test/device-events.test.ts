@@ -134,7 +134,6 @@ test('lifecycle adoption emits the listed revocation and cascade once with their
   const child = agent(61)
   const first = await lowLevelWelcome(group, issuer, await bindingFor(issuer))
   const parent = await trustedGrant(issuer)
-  // Only a child without its holder's evidence cascades.
   const fixture = await belowGateWelcome(
     first.author,
     child,
@@ -278,24 +277,15 @@ test('an adopted reset reports its reason and proof reference only once', async 
   ])
 })
 
-// Reachability (Step 7): prove the Slice-3 write API and its supporting types resolve from the
-// public entry point, not just the internal module.
 void (_pub satisfies typeof announceControllerBeacon)
 type _ReachabilityCheck = _CB extends { logLength: number; headDigest: string } ? true : false
 type _ReachabilityCheck2 = _GHE extends { deviceRevoked: unknown } ? true : false
 
-// Fix 4: prove the previously-omitted names resolve from the public entry point.
 void (_barrelBeaconOf satisfies typeof beaconOf)
 type _ReachabilityBinding = _CBind extends { id: string; capability: string } ? true : false
 void (_LEAF_ACT satisfies string)
 void (_LEAF_RES satisfies string)
 
-/**
- * The EventEmitter surface (Task 4): revokedDevices() as a folded-state accessor, and
- * deviceRevoked firing on the receive path (an existing member's processMessage of a revoke
- * commit). The write side's own local fire (deriveGroup + emitControlEvents on the sender's
- * derived handle) is Task 5's — not exercised here.
- */
 describe('device events', () => {
   test('revokedDevices() lists a revoked binding with its controller', async () => {
     const g = await twoDeviceProfileGroup()
@@ -473,8 +463,6 @@ describe('device events', () => {
   })
 
   test('a receiver processing a self-register commit fires no deviceRevoked', async () => {
-    // Distinct from the label-op guard above: op-filter mutation coverage for 'register'
-    // specifically (emitControlEvents' revoke branch keys on `value.op === 'revoke'` alone).
     const g = await twoDeviceProfileGroup()
     const seen: Array<Array<{ device: string; controller: string }>> = []
     g.creatorGroup.events.on('deviceRevoked', (batch) => {
@@ -494,14 +482,6 @@ describe('device events', () => {
   })
 
   test('a fresh fold of prior history is silent — no replayed events, but the state is visible', async () => {
-    // There is no fresh-join helper in the Slice 2 harness (see device-harness.ts), so this
-    // drives the SAME silent path a fresh join actually takes: `processWelcome` folds a
-    // joiner's starting ledger via `applyLedgerEntries` (group-welcome.ts), and that method
-    // never calls emitControlEvents — only the commit path, bootstrapLedger, and the local
-    // write APIs do (see GroupHandle.emitControlEvents's doc comment). So a brand-new handle,
-    // seeded from a live member's MLS state but with an EMPTY ledger, that then folds the
-    // group's whole ledger (including a revoke and a beacon) via one applyLedgerEntries call is
-    // exactly what a joiner's welcome-fold does, and is honest about exercising that path.
     const g = await twoDeviceProfileGroup()
     const r1 = await revokeDevice({
       group: g.managerGroup,
@@ -517,8 +497,6 @@ describe('device events', () => {
       headDigest: 'zH5',
     })
 
-    // A fresh handle: same MLS state/credential as an existing member, but constructed with
-    // no ledger tokens, so its registry starts empty — it has not folded the revoke or beacon.
     const fresh = await restoreGroup({
       state: g.creatorGroup.state,
       credential: g.creatorGroup.credential,
@@ -531,8 +509,6 @@ describe('device events', () => {
       fired++
     })
 
-    // Fold the WHOLE ledger (genesis through the revoke and beacon above) in one
-    // applyLedgerEntries call — the same shape processWelcome's bulk fold takes.
     await fresh.applyLedgerEntries(r2.newGroup.ledgerTokens)
 
     expect(fired).toBe(0)
@@ -548,8 +524,6 @@ describe('controller beacon', () => {
   test('announceControllerBeacon folds the beacon, surfaces it on the member view, and fires locally', async () => {
     const g = await twoDeviceProfileGroup()
     let beaconEvent: { controller: string; logLength: number; headDigest: string } | undefined
-    // The fire lands on the derived handle's SHARED emitter, so a listener registered on the
-    // pre-write handle still sees it.
     g.managerGroup.events.on('controllerBeaconChanged', (e) => {
       beaconEvent = e
     })

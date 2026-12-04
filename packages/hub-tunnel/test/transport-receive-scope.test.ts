@@ -11,9 +11,6 @@ describe('the tunnel scopes its receive', () => {
   test('the tunnel tells the hub which topic it reads', async () => {
     const fakeHub = new FakeHub()
     const scopes: Array<string | undefined> = []
-    // Delegating explicitly, not spreading: `FakeHub` is a class, and `{...instance}` copies own
-    // enumerable properties only — every prototype method would be lost. Same shape as
-    // `transport-reconnect.test.ts:125`.
     const recordingHub: MailboxHub = {
       publish: (params) => fakeHub.publish(params),
       subscribe: ({ subscriberDID, topicID, ...options }) =>
@@ -33,8 +30,6 @@ describe('the tunnel scopes its receive', () => {
       receiveTopicID: 'topic:in',
     })
 
-    // A hub that knows the scope can refcount an ack against the consumers that will actually
-    // handle a frame. Without it every sink is a candidate holder for every message.
     expect(scopes).toEqual(['topic:in'])
 
     await transport.dispose()

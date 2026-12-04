@@ -1,9 +1,3 @@
-/**
- * Hub protocol for blind pub/sub messaging over opaque topic IDs.
- *
- * @module hub-protocol
- */
-
 export { keyPackageDigest } from './digest.js'
 export type { HubErrorFromCodeParams } from './errors.js'
 export {

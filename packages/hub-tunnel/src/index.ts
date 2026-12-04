@@ -1,4 +1,3 @@
-// @kumiai/hub-tunnel — peer-to-peer Enkaku transport over the hub relay
 export {
   createEncryptedHubTunnelTransport,
   type EncryptedHubTunnelTransportParams,

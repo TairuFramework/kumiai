@@ -51,13 +51,11 @@ describe('directed-tag codec', () => {
   })
 
   test('decoder rejects a length that overruns the buffer', () => {
-    // VERSION, len=10, but only 2 name bytes follow
     const bad = new Uint8Array([DIRECTED_TAG_VERSION, 0, 10, 65, 66])
     expect(() => decodeDirectedPayload(bad)).toThrow()
   })
 
   test('decoder rejects a non-well-formed-UTF-8 protocol slice', () => {
-    // VERSION, len=1, 0xff is not valid UTF-8
     const bad = new Uint8Array([DIRECTED_TAG_VERSION, 0, 1, 0xff, 42])
     expect(() => decodeDirectedPayload(bad)).toThrow()
   })

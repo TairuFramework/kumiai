@@ -786,11 +786,8 @@ describe('recovery ordering', { concurrent: false }, () => {
     hub.detach('bob')
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 2 })
     hub.trim(commitTopic(secret), '999999999999')
-    // Recovery deadlines advance only on request, so a slow host cannot fail the retried attempt.
     controlRecoveryClock()
     await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'retry' } })
-    // Step past the deadline in small slices, so a slow host overshoots the retry backoff by
-    // one slice at most once the attempt fails.
     const failed = () => events.some((event) => event.phase === 'failed')
     const startedAt = performance.now()
     while (!failed()) {
@@ -1193,8 +1190,6 @@ describe('recovery ordering', { concurrent: false }, () => {
     'later entries preserve per-epoch order when a ratchet lands during %s (%s floor)',
     async (during, coverage) => {
       const hub = new DurableFakeHub()
-      // A trimmed history prefix leaves a fresh joiner's floor uncovered, so it re-seals at the
-      // new epoch instead of certifying the earlier publication.
       const base = coverage === 'uncovered' ? 2 : 1
       if (coverage === 'uncovered') {
         await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 1 })
@@ -1257,9 +1252,6 @@ describe('recovery ordering', { concurrent: false }, () => {
         .map((frame) => sealed.get(Array.from(frame.payload).join(',')))
       const next = base + 1
       if (during === 'seal' && coverage === 'covered') {
-        // Its own commit lands after the first publication, and a covered floor certifies that
-        // publication, so nothing is re-sealed or delivered twice. A missed commit (catch-up) or
-        // an uncovered floor still re-seals at the new epoch.
         expect(published).toEqual([
           { epoch: base, seq: 0 },
           { epoch: next, seq: 1 },

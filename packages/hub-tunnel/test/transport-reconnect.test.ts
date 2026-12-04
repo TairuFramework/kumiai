@@ -69,9 +69,7 @@ describe('createHubTunnelTransport reconnect', () => {
     } finally {
       try {
         await transport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
     }
   })
@@ -107,9 +105,7 @@ describe('createHubTunnelTransport reconnect', () => {
     } finally {
       try {
         await transport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(localDID)
     }
   })
@@ -147,9 +143,7 @@ describe('createHubTunnelTransport reconnect', () => {
     } finally {
       try {
         await transport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       fakeHub.disconnect(localDID)
     }
   })

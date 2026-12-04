@@ -15,12 +15,10 @@ type HubTransports = DirectTransports<
 export type TestHub = {
   client: HubClient
   identity: OwnIdentity
-  /** The hub's own store, for asserting what actually reached the slot. */
   hubStore: ReturnType<typeof createMemoryStore>
   dispose: () => Promise<void>
 }
 
-/** A real hub over in-process transports, plus one authenticated client for `identity`. */
 export function createTestHub(
   identity: OwnIdentity = randomIdentity(),
   authorize?: AuthorizeHook,

@@ -3,7 +3,6 @@ import type { DecryptError, EnvelopeDecodeError, ExpiredFrameError } from './err
 export type FrameDroppedReason =
   | 'envelope-decode'
   | 'decrypt'
-  /** Meant for this reader, but its key is gone: see `ExpiredFrameError`. */
   | 'expired'
   | 'group-mismatch'
   | 'topic-mismatch'

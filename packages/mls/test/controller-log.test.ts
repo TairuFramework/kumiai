@@ -231,7 +231,6 @@ test.each([false, true])(
       alg: 'EdDSA',
     })
     const { scalar, pointBytes } = ed25519.utils.getExtendedPublicKey(privateKey)
-    // A different signing nonce gives a second valid signature for the same body.
     const nonce = 1n
     const point = ed25519.Point.BASE.multiply(nonce).toBytes()
     const challenge = bytesToNumberLE(

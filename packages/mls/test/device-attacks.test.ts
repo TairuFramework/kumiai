@@ -47,22 +47,11 @@ import {
   rawEnact,
 } from './fixtures/lifecycle-ledger.js'
 
-/**
- * The did:kokuin device write path's attack matrix: each case is independently built through the
- * REAL write API (registerDevice/addDevice/revokeDevice/commitLedgerEntries), and asserts the
- * WHOLE commit is rejected — a thrown error on the authoring path (commitWithEntries's proof gate
- * runs before a commit is ever produced) or CommitRejectedError on a second member's receive path.
- * One case (stolen manager, within `exp`) is a pinned ACCEPT: the named Slice-2 boundary, not a bug.
- */
-
 describe('attack: thief holds only an authenticate capability', () => {
   test('a bound device presenting its OWN leaf-authenticate capability cannot revoke another device', async () => {
     const { managerGroup, managerIdentity, controllerID, targetDeviceID, capability } =
       await twoDeviceProfileGroup()
 
-    // Build thief-A: a genuine bound co-device of the SAME profile P (so bindingOfDID(A) resolves
-    // and controller===authorizedProfile matches) — added by the legitimate manager D, using D's
-    // real management capability. A itself is never granted a management capability.
     const attackerSeed = new Uint8Array(32).fill(71)
     const attackerLeaf = await buildBoundLeaf({ deviceSeed: attackerSeed })
     const attackerBundle = await buildBoundKeyPackageBundle(attackerLeaf, attackerSeed)
@@ -78,8 +67,6 @@ describe('attack: thief holds only an authenticate capability', () => {
       capability,
     })
 
-    // A's OWN leaf-embedded grant: act: 'authenticate', res: 'kumiai/mls-leaf' — the Slice 1
-    // capability every bound leaf carries for its own MLS validation, NOT a management capability.
     const attackerAuthCap = parseMLSCredentialIdentity(attackerLeaf.identity).controller?.capability
     if (attackerAuthCap == null) {
       throw new Error('test setup: expected a bound leaf carrying an authenticate capability')
@@ -112,10 +99,6 @@ describe('attack: forged register', () => {
 
 describe('attack: stolen manager (named, accepted limitation)', () => {
   test('an unexpired management capability is honored regardless of who holds it', async () => {
-    // The gate checks only the capability's own signature/exp/cnf — a thief holding a still-valid
-    // grant is indistinguishable from the legitimate manager. This is the accepted Slice-2
-    // boundary (expiry and revoking the MANAGER's own device are the only closes), not a defect:
-    // pinned here as a passing ACCEPT, not treated as something to fix.
     const { managerGroup, managerIdentity, targetDeviceID, capability } =
       await twoDeviceProfileGroup()
     const { newGroup } = await revokeDevice({
@@ -140,8 +123,6 @@ describe('attack: admin-as-controller', () => {
     } = await twoDeviceProfileGroup()
     let creatorGroup = creatorGroup0
 
-    // D self-registers: authority(D) must read the REGISTRY, never the leaf's own embedded
-    // controller — this is what lets a device act with its profile's authority at all.
     const selfReg = await registerDevice({
       group: managerGroup,
       identity: managerIdentity,
@@ -152,7 +133,6 @@ describe('attack: admin-as-controller', () => {
     publishTokens(tokens, deviceGroup)
     await creatorGroup.processMessage({ message: selfReg.commitMessage })
 
-    // The creator grants the PROFILE P — not the device — admin.
     const roleToken = await signLedgerEntry({
       identity: creatorIdentity,
       entry: {
@@ -167,7 +147,6 @@ describe('attack: admin-as-controller', () => {
     publishTokens(tokens, creatorGroup)
     await deviceGroup.processMessage({ message: grant.commitMessage })
 
-    // D, a device of the now-admin profile, authors a further admin grant via commitLedgerEntries.
     const grantToken = await signLedgerEntry({
       identity: managerIdentity,
       entry: {
@@ -188,7 +167,6 @@ describe('attack: admin-as-controller', () => {
 
   test('a device of a NON-admin profile cannot author a role entry — rejected', async () => {
     const { deviceGroup, deviceIdentity, controllerID } = await joinBoundDevice()
-    // P is never granted admin in this group — only the creator is.
     const selfReg = await registerDevice({
       group: deviceGroup,
       identity: deviceIdentity,
@@ -213,10 +191,6 @@ describe('attack: admin-as-controller', () => {
 describe('attack: beacon for a controller the issuer is not a device of', () => {
   test('a bound device of controller P is rejected announcing a beacon for a different controller Q', async () => {
     const g = await twoDeviceProfileGroup()
-    // managerIdentity is a bound device of g.controllerID (P); announce a beacon naming an
-    // unrelated controller DID (Q). The device-proof gate's beacon branch (verifyDeviceEntry,
-    // device-proof.ts) requires normalizeDID(binding.controller) === subject, where subject is
-    // the announced controller — P !== Q, so the entry is unauthorized.
     await expect(
       announceControllerBeacon({
         group: g.managerGroup,
@@ -226,31 +200,13 @@ describe('attack: beacon for a controller the issuer is not a device of', () => 
         headDigest: 'zX',
       }),
     ).rejects.toThrow(/proof verification failed/)
-
-    // No receive-path variant: commitWithEntries (group-commit.ts) runs the SAME
-    // verifyDeviceEntry gate on the AUTHORING side, against the author's OWN group state,
-    // before a commit is ever produced — every real write API that could enact a
-    // kumiai.device beacon entry (announceControllerBeacon, or a hand-signed token through
-    // commitLedgerEntries) routes through it. There is no honest way to get a signed commit
-    // carrying a mismatched-controller beacon out of this codebase for a receiver to reject;
-    // the authoring throw above IS the whole-commit rejection, one step earlier. The pure
-    // fold-level case (a receiver's foldEnvelope/verifyDeviceEntry pipeline given a
-    // hand-crafted VerifiedLedgerEntry) is pinned directly in device-proof.test.ts (Task 3).
   })
 })
 
 describe('attack: cross-profile device rebind (Fix 1)', () => {
-  // The load-bearing rejection coverage for the cross-profile hijack lives in device-proof.test.ts
-  // ('cross-profile rebind guard'), which drives the exact verifyDeviceEntry gate the write path
-  // (commitWithEntries) runs. A genuine second profile Q with its own bound device folded into the
-  // SAME group would require multi-member cross-group MLS choreography the single-profile harness
-  // does not provide; the fold-level unit test is the honest, load-bearing coverage. This e2e pins
-  // the no-false-positive half through the REAL write API: a manager re-registering a device to its
-  // OWN existing controller must NOT be blocked by the new guard.
   test('re-registering a device to its OWN existing controller through the real write path is accepted', async () => {
     const { managerGroup, managerIdentity, controllerID, targetDeviceID, capability } =
       await twoDeviceProfileGroup()
-    // targetDeviceID is already bound to controllerID (P) via addDevice — same-controller re-register.
     await expect(
       registerDevice({
         group: managerGroup,

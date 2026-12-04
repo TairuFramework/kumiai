@@ -85,13 +85,11 @@ describe('per-target-DID key-package consumption quota', () => {
     for (let i = 0; i < 20; i++)
       await store.storeKeyPackage({ ownerDID: TARGET, keyPackage: `kp-${i}` })
 
-    // Four distinct requester DIDs each consume 1 — total 4, exactly the budget.
     for (let i = 0; i < 4; i++) {
       await (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }, `did:key:r${i}`),
       )
     }
-    // A fifth requester is refused: the target's budget is spent regardless of who is asking.
     await expect(
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }, 'did:key:r5'),
@@ -169,10 +167,6 @@ describe('keypackage/fetch ordering: authorize -> per-requester -> per-target', 
       ),
     ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
 
-    // The per-target budget (1) is still whole: an allowed requester's fetch (count 1) still
-    // resolves. Had the denied call above charged the per-target window, this budget (1) would
-    // already be spent and the fetch below would reject with keyPackageFetchLimit instead. Its
-    // success proves the authz-refused call charged nothing to the per-target window.
     await expect(
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }),
@@ -187,33 +181,24 @@ describe('keypackage/fetch ordering: authorize -> per-requester -> per-target', 
     for (let i = 0; i < 5; i++)
       await store.storeKeyPackage({ ownerDID: TARGET, keyPackage: `kp-${i}` })
 
-    // r1's first fetch: within both the per-requester window (maxRequests: 1) and the per-target
-    // budget (per-requester=1, per-target=1).
     await expect(
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }, 'did:key:r1'),
       ),
     ).resolves.toMatchObject({ keyPackages: ['kp-0'] })
 
-    // r1's second fetch: throttled by the per-requester window. This call must not charge the
-    // per-target window.
     await expect(
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }, 'did:key:r1'),
       ),
     ).rejects.toMatchObject({ code: HUB_ERROR_CODES.keyPackageFetchLimit })
 
-    // r2's fetch: the per-target budget (2) still has room (1 -> 2), so this resolves. Had r1's
-    // throttled call above charged the per-target window, the budget (2) would already be spent
-    // and this would reject instead. Its success proves the throttled call charged nothing.
     await expect(
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }, 'did:key:r2'),
       ),
     ).resolves.toMatchObject({ keyPackages: ['kp-1'] })
 
-    // r3's fetch: the per-target budget (2) is now spent by r1 + r2's two successful fetches,
-    // confirming the per-target cap is real and enforced.
     await expect(
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }, 'did:key:r3'),
@@ -250,7 +235,6 @@ describe('last-resort key package upload', () => {
     )
     expect(result.stored).toBe(1)
     expect(await store.fetchLastResortKeyPackage({ ownerDID: TARGET })).toBe('kp-lr')
-    // Nothing leaked into the destructive pool.
     expect(await store.fetchKeyPackages({ ownerDID: TARGET, count: 1 })).toEqual([])
   })
 
@@ -265,9 +249,6 @@ describe('last-resort key package upload', () => {
 
   test('a last-resort upload carrying more than one package is refused before charging anyone', async () => {
     const seen: Array<AuthorizeRequest> = []
-    // burst: 1 makes the per-DID budget observable: if the guard ran after tryConsume, the
-    // malformed request would spend the only token and the valid follow-up below would be
-    // refused with HUB_RATE_LIMITED instead of succeeding.
     const { store, handlers } = setup({
       authorize: (req) => {
         seen.push(req)
@@ -280,12 +261,9 @@ describe('last-resort key package upload', () => {
         reqCtx('hub/v1/keypackage/upload', { keyPackages: ['a', 'b'], lastResort: true }, TARGET),
       ),
     ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidPayload })
-    // Refused whole: neither package was stored anywhere.
     expect(await store.fetchLastResortKeyPackage({ ownerDID: TARGET })).toBeNull()
     expect(await store.fetchKeyPackages({ ownerDID: TARGET, count: 2 })).toEqual([])
-    // Refused before authorize ran at all.
     expect(seen).toEqual([])
-    // Refused before the rate limiter was charged: the single-token budget is still intact.
     await expect(
       (handlers['hub/v1/keypackage/upload'] as any)(
         reqCtx('hub/v1/keypackage/upload', { keyPackages: ['ok'] }, TARGET),
@@ -308,13 +286,10 @@ describe('last-resort key package upload', () => {
     ).rejects.toMatchObject({ code: HUB_ERROR_CODES.authorizationDenied })
     expect(seen[0]).toMatchObject({ action: 'keypackage/upload', lastResort: true, count: 1 })
 
-    // The same hook lets an ordinary upload through — the refusal was specific to the slot.
     await (handlers['hub/v1/keypackage/upload'] as any)(
       reqCtx('hub/v1/keypackage/upload', { keyPackages: ['kp-0'] }, TARGET),
     )
     expect(await store.fetchKeyPackages({ ownerDID: TARGET, count: 1 })).toEqual(['kp-0'])
-    // The ordinary call's authorize request must OMIT the key entirely — not carry it as `false`
-    // or an explicit `undefined`, either of which a host policy could misread as an opt-out.
     expect(seen[1]).not.toHaveProperty('lastResort')
   })
 
@@ -350,8 +325,6 @@ describe('last-resort key package fetch', () => {
     const result = await (handlers['hub/v1/keypackage/fetch'] as any)(
       reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 5 }),
     )
-    // Short of the 5 asked for, and padded by ONE copy — never to `count`. Two Adds sharing one
-    // init key in a single commit is the reuse this feature must not introduce.
     expect(result.keyPackages).toEqual(['kp-0', 'kp-lr'])
 
     const second = await (handlers['hub/v1/keypackage/fetch'] as any)(
@@ -391,13 +364,10 @@ describe('last-resort key package fetch', () => {
     await (handlers['hub/v1/keypackage/fetch'] as any)(
       reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }),
     )
-    // Budget spent. Serving the slot consumes nothing, so it charges nothing — this is the whole
-    // point of the feature: the drain bound must not sit on top of the availability floor.
     const result = await (handlers['hub/v1/keypackage/fetch'] as any)(
       reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }),
     )
     expect(result.keyPackages).toEqual(['kp-lr'])
-    // And the quota still did its job: the second ordinary package was NOT drained.
     expect(await store.fetchKeyPackages({ ownerDID: TARGET, count: 1 })).toEqual(['kp-1'])
   })
 
@@ -425,8 +395,6 @@ describe('last-resort key package fetch', () => {
     await (handlers['hub/v1/keypackage/fetch'] as any)(
       reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }),
     )
-    // The requester's own budget is a separate bound and the slot must not be a way around it,
-    // or one requester could hammer the hub for free.
     await expect(
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }),
@@ -446,8 +414,6 @@ describe('last-resort key package fetch', () => {
 })
 
 describe('store errors on the key-package fetch path keep their wire code', () => {
-  /** A store whose ordinary-pool read fails. The specific error is arbitrary — what matters is
-   * that it is one of the hub's NAMED errors, so a client can tell it from a transport failure. */
   function storeThatFailsOn(
     method: 'fetchKeyPackages' | 'fetchLastResortKeyPackage',
     error: Error,
@@ -479,8 +445,6 @@ describe('store errors on the key-package fetch path keep their wire code', () =
       'fetchLastResortKeyPackage',
       new KeyPackageQuotaExceededError('store unavailable'),
     )
-    // The pool is EMPTY, so the short answer consumed nothing and the failing top-up read is the
-    // only thing standing between the caller and an answer. Surfacing it loses nothing.
     const { handlers } = setup({ store: store as never })
     await expect(
       (handlers['hub/v1/keypackage/fetch'] as any)(
@@ -489,13 +453,6 @@ describe('store errors on the key-package fetch path keep their wire code', () =
     ).rejects.toMatchObject({ code: HUB_ERROR_CODES.keyPackageQuota })
   })
 
-  /**
-   * `fetchKeyPackages` is DESTRUCTIVE. Once it returns, those packages are out of the store for
-   * good, and a throw from the bonus top-up read would destroy packages nobody ever received —
-   * with every retry burning the next batch. The concrete trigger is a store that has not
-   * implemented the slot yet (`fetchLastResortKeyPackage is not a function`), which would make
-   * every fetch against it silently drain the target: the exact drain this feature exists to close.
-   */
   test('a broken slot read does not discard packages the pool already gave up', async () => {
     const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {})
     onTestFinished(() => {
@@ -526,7 +483,6 @@ describe('store errors on the key-package fetch path keep their wire code', () =
       'fetchLastResortKeyPackage',
       new KeyPackageQuotaExceededError('store unavailable'),
     )
-    // The ordinary pool answered short, so `kp-0` is already spliced out. The client gets it.
     await store.storeKeyPackage({ ownerDID: TARGET, keyPackage: 'kp-0' })
     const { handlers } = setup({ store: store as never })
     const result = await (handlers['hub/v1/keypackage/fetch'] as any)(
@@ -539,7 +495,6 @@ describe('store errors on the key-package fetch path keep their wire code', () =
     const { handlers } = setup({
       store: storeThatFailsOn('fetchKeyPackages', new Error('disk on fire')) as never,
     })
-    // Not ours to classify: a bare Error must not be dressed up in a hub code it never earned.
     await expect(
       (handlers['hub/v1/keypackage/fetch'] as any)(
         reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }),
@@ -547,12 +502,6 @@ describe('store errors on the key-package fetch path keep their wire code', () =
     ).rejects.toThrow('disk on fire')
   })
 
-  /**
-   * On the fallback path the request was ALREADY being refused — the target's drain budget is
-   * spent, and the slot was the only thing that could have rescued it. So a store failure there
-   * must not replace a retryable coded refusal with an opaque error: the client's correct move is
-   * unchanged, and the store error rides along as `cause` for the operator.
-   */
   test('a store failure on the spent-budget fallback still refuses with the quota code', async () => {
     const store = storeThatFailsOn('fetchLastResortKeyPackage', new Error('store unavailable'))
     await store.storeKeyPackage({ ownerDID: TARGET, keyPackage: 'kp-0' })
@@ -568,7 +517,6 @@ describe('store errors on the key-package fetch path keep their wire code', () =
       reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 1 }),
     ).catch((error: unknown) => error)
     expect(refusal).toMatchObject({ code: HUB_ERROR_CODES.keyPackageFetchLimit })
-    // Swallowing it would leave an operator blind to a broken store behind a plausible refusal.
     expect((refusal as { cause?: unknown }).cause).toBeInstanceOf(Error)
     expect(((refusal as { cause?: Error }).cause as Error).message).toBe('store unavailable')
   })
@@ -619,9 +567,6 @@ describe('hub/v1/keypackage/status', () => {
     await store.storeKeyPackage({ ownerDID: REQUESTER, keyPackage: 'kp-requester' })
     await store.storeKeyPackage({ ownerDID: REQUESTER, keyPackage: 'kp-requester-2' })
 
-    // REQUESTER is the authenticated caller (reqCtx's default `did`); a `did` field naming TARGET
-    // must not redirect the answer to TARGET's inventory — that would let a caller learn exactly
-    // when a drain against someone else's DID succeeded.
     const result = await (handlers['hub/v1/keypackage/status'] as any)(
       reqCtx('hub/v1/keypackage/status', { did: TARGET }),
     )
@@ -633,8 +578,6 @@ describe('hub/v1/keypackage/status', () => {
 describe('hub/v1/keypackage/upload notAfter', () => {
   test('carries the batch expiry into the store', async () => {
     const { store, handlers } = setup()
-    // A PAST notAfter, not a future one: an entry stored with no expiry at all also counts 1, so a
-    // future notAfter can't tell "threaded" from "dropped". Past + count 0 can, and does.
     const past = Math.floor(Date.now() / 1000) - 60
     await (handlers['hub/v1/keypackage/upload'] as any)(
       reqCtx('hub/v1/keypackage/upload', { keyPackages: ['kp-a'], notAfter: past }, TARGET),
@@ -657,12 +600,6 @@ describe('hub/v1/keypackage/upload notAfter', () => {
   })
 })
 
-/**
- * `unsubscribe` was the one HubStore call in the file with no try/catch, so a named store error
- * crossed the wire uncoded — and a named store error has to stay tellable from an unreachable hub.
- * `HubStore.unsubscribe` declares no named error today, so this is defence against a store that
- * raises one anyway, not a port change.
- */
 describe('a store failure during unsubscribe crosses the wire coded', () => {
   function unsubscribeFails(error: Error): HubStore {
     const store = createMemoryStore()

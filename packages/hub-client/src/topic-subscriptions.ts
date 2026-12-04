@@ -16,7 +16,6 @@ export type TopicSubscriptionsParams = {
   logger?: Logger
 }
 
-/** The device's hub topics: holders, in-flight subscribes, generation fences, deferred releases. */
 export class TopicSubscriptions {
   #pacer: RequestPacer
   #signal: AbortSignal
@@ -24,17 +23,13 @@ export class TopicSubscriptions {
   #isDisposed: () => boolean
   #logger?: Logger
 
-  // Refcounted: several holders share a topic, and the first unsubscribe must not deafen the rest.
   #activeTopics = new Map<string, number>()
-  // Failed or offline releases retry once on the next recovery.
   #pendingRemovals = new Map<
     string,
     { generation?: string; failedClient?: Client<HubProtocol>; error?: unknown }
   >()
   #topicGenerations = new Map<string, string>()
-  // Per-topic FIFO; a failed operation does not block the next.
   #topicOperations = createKeyedQueue<string>()
-  // Unanswered subscribes, not yet counted: a release must not unsubscribe a topic one is taking.
   #subscribingTopics = new Map<string, number>()
 
   constructor(params: TopicSubscriptionsParams) {
@@ -57,7 +52,6 @@ export class TopicSubscriptions {
     this.#activeTopics.delete(topicID)
   }
 
-  /** `onAttempt` runs only if the topic is still registered when its turn comes. */
   resubscribe(topicID: string, onAttempt?: (topicID: string) => void): Promise<void> {
     return this.#topicOperations.run(topicID, () =>
       pacedRequest(this.#pacer, this.#signal, async () => {
@@ -69,11 +63,9 @@ export class TopicSubscriptions {
     )
   }
 
-  /** True once accepted; false on a transport failure, leaving the topic armed; rejects on a refusal. */
   async subscribe(topicID: string, options?: HubSubscribeOptions): Promise<boolean> {
     this.#subscribingTopics.set(topicID, (this.#subscribingTopics.get(topicID) ?? 0) + 1)
     try {
-      // A queued removal must see this newer subscribe.
       this.#pendingRemovals.delete(topicID)
       await this.#topicOperations.run(topicID, () =>
         pacedRequest(this.#pacer, this.#signal, async () => {
@@ -83,8 +75,6 @@ export class TopicSubscriptions {
         }),
       )
     } catch (error) {
-      // A transient failure stays registered so the reconnect re-issues it; a permanent refusal
-      // must not, or every reconnect asks again. Classified on the REBUILT error (code to class).
       const hubError = asHubError(error)
       if (!(error instanceof RequestError)) {
         this.#armTopic(topicID)
@@ -95,8 +85,6 @@ export class TopicSubscriptions {
         return false
       }
       if (!isPermanentSubscribeFailure(hubError)) {
-        // Armed, NOT retained: a caller told it failed will never unsubscribe, so counting it
-        // leaves a count no unsubscribe drains and the hub is never told.
         this.#armTopic(topicID)
       }
       throw hubError
@@ -112,7 +100,6 @@ export class TopicSubscriptions {
     return true
   }
 
-  /** True when the last holder left and `remove` must tell the hub. */
   release(topicID: string): boolean {
     const remaining = (this.#activeTopics.get(topicID) ?? 0) - 1
     if (remaining > 0) {
@@ -120,7 +107,6 @@ export class TopicSubscriptions {
       return false
     }
     this.#activeTopics.delete(topicID)
-    // The hub applies requests in order: an unsubscribe now would deafen an unanswered subscribe.
     if (this.#subscribingTopics.has(topicID)) return false
     this.#pendingRemovals.set(topicID, { generation: this.#topicGenerations.get(topicID) })
     return true
@@ -133,17 +119,14 @@ export class TopicSubscriptions {
       const removal = this.#pendingRemovals.get(topicID)
       if (removal == null) return
       let client = this.#topicClient()
-      // Foreground and recovery cleanup may both have queued this release.
       if (removal.failedClient === client) throw removal.error
       this.#pendingRemovals.delete(topicID)
       try {
         if (removal.generation == null) {
-          // Claim inherited membership first, so the unsubscribe carries a fence.
           const { generation } = await client.request('hub/v1/subscribe', { param: { topicID } })
           removal.generation = generation
           this.#topicGenerations.set(topicID, generation)
           if (!(await this.#acquire())) return
-          // The refresh fence remains valid even if pacing spans a connection change.
           client = this.#topicClient()
         }
         await client.request('hub/v1/unsubscribe', {
@@ -172,7 +155,6 @@ export class TopicSubscriptions {
 
   flushRemovals(): void {
     if (this.#getClient() == null || this.#isDisposed()) return
-    // Fixed snapshot; failures retry next recovery without holding other topics or the gate.
     for (const topicID of [...this.#pendingRemovals.keys()]) {
       void this.remove(topicID).catch((reason) => {
         this.#logger?.warn('hub-like deferred unsubscribe failed', {
@@ -194,7 +176,6 @@ export class TopicSubscriptions {
     this.#topicGenerations.clear()
   }
 
-  /** Register for re-issue without counting a holder; the first `unsubscribe` releases it. */
   #armTopic(topicID: string): void {
     this.#pendingRemovals.delete(topicID)
     if (!this.#activeTopics.has(topicID)) {
@@ -202,7 +183,6 @@ export class TopicSubscriptions {
     }
   }
 
-  /** False when disposed while queued: a release cut short by dispose has not failed. */
   #acquire(): Promise<boolean> {
     return this.#pacer.acquire(1, this.#signal).then(
       () => true,
@@ -228,7 +208,6 @@ export class TopicSubscriptions {
     })
     this.#topicGenerations.set(topicID, generation)
     const removal = this.#pendingRemovals.get(topicID)
-    // A release DURING this request owns its result. A release before it keeps its old fence.
     if (removal != null && removal !== before) removal.generation = generation
     if (this.#getClient() !== client)
       throw new Error('hub-like connection replaced during subscribe')

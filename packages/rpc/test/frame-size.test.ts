@@ -1,4 +1,3 @@
-// Set KUMIAI_PROBE_REPORT=1 to print measurement tables.
 import { expect, test, vi } from 'vitest'
 
 import { encodeCommitFrame } from '../src/commit-frame.js'

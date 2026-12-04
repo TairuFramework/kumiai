@@ -104,7 +104,6 @@ async function twoMemberGroup(groupID: string) {
   return { aliceGroup: added.newGroup, bobGroup }
 }
 
-/** An independent handle over a byte-for-byte copy of `group`'s persisted state. */
 async function reload(group: GroupHandle, clientConfig?: ClientConfig): Promise<GroupHandle> {
   const state = decodeClientState(encodeClientState(group.state))
   if (state == null) throw new Error('state did not round-trip')
@@ -140,18 +139,15 @@ test('test contexts and restored handles use an isolated supplied client configu
   expect(restored.context.clientConfig?.keyRetentionConfig.maximumForwardRatchetSteps).toBe(200)
 })
 
-/** This member's own application ratchet, or undefined before its leaf secret is derived. */
 function ownApplication(group: GroupHandle): GenerationSecret | undefined {
   const node = Number(group.state.privatePath.leafIndex) * 2
   return group.state.secretTree.leafNodes[node]?.application
 }
 
-/** The generation the next encrypt will use — the reading kubun's lease keeps. */
 function senderGeneration(group: GroupHandle): number {
   return ownApplication(group)?.generation ?? 0
 }
 
-/** A sender whose leaf binding expired before the tree's clock — the lapse `encrypt` refuses. */
 async function lapsedSender(): Promise<GroupHandle> {
   vi.spyOn(Date, 'now').mockReturnValue(100_000)
   const { group } = await pipelineGroup()
@@ -180,7 +176,6 @@ async function rejection(promise: Promise<unknown>): Promise<Error> {
   return error
 }
 
-/** Wraps the noble provider so a test can make `kdf.expand` throw at a chosen call. */
 function faultyProvider() {
   const control = { failAt: -1, calls: 0, derived: [] as Array<Uint8Array> }
   const provider: CryptoProvider = {
@@ -217,7 +212,6 @@ describe('GroupHandle.advanceSenderGeneration', () => {
     { label: 'a leaf whose secret is not yet derived', warmup: 0 },
   ])('matches the same number of empty encrypts from $label', async ({ warmup }) => {
     const { aliceGroup, bobGroup } = await twoMemberGroup(`advance-equivalence-${warmup}`)
-    // Bob is the sender: as a fresh joiner he has never derived his own leaf secret.
     await emptyEncrypts(bobGroup, warmup)
     if (warmup === 0) expect(ownApplication(bobGroup)).toBeUndefined()
     const start = senderGeneration(bobGroup)
@@ -231,14 +225,10 @@ describe('GroupHandle.advanceSenderGeneration', () => {
     await emptyEncrypts(encrypted, target - start)
 
     expect(senderGeneration(advanced)).toBe(target)
-    // The whole persisted state, not only the ratchet: nothing else moved, and the chain
-    // secret plus its retained-key map are exactly what the encrypts left behind.
     expect(encodeClientState(advanced.state)).toEqual(encodeClientState(encrypted.state))
     expect(advanced.epoch).toBe(bobGroup.epoch)
-    // The spent chain secret is wiped, as encrypt wipes it.
     if (replaced != null) expect(replaced.every((byte) => byte === 0)).toBe(true)
 
-    // Both now send at `target`, and a receiver at the pre-advance position opens each.
     const receiverA = await reload(aliceGroup)
     const receiverB = await reload(aliceGroup)
     const fromAdvanced = await receiverA.decrypt({
@@ -254,7 +244,6 @@ describe('GroupHandle.advanceSenderGeneration', () => {
 
   test('is a no-op at or below the current generation', async () => {
     const { bobGroup } = await twoMemberGroup('advance-noop')
-    // Not derived yet: advancing to 0 must not derive it.
     await bobGroup.advanceSenderGeneration({ target: 0 })
     expect(ownApplication(bobGroup)).toBeUndefined()
 
@@ -277,7 +266,6 @@ describe('GroupHandle.advanceSenderGeneration', () => {
 
   test('maxSteps refuses a longer advance before taking any step', async () => {
     const { bobGroup } = await twoMemberGroup('advance-max-steps')
-    // Underived leaf: the distance is measured from generation 0.
     await expect(bobGroup.advanceSenderGeneration({ target: 201, maxSteps: 200 })).rejects.toThrow(
       RangeError,
     )
@@ -297,7 +285,6 @@ describe('GroupHandle.advanceSenderGeneration', () => {
 
     await bobGroup.advanceSenderGeneration({ target: 203, maxSteps: 200 })
     expect(senderGeneration(bobGroup)).toBe(203)
-    // No default cap: a stored high-water mark may sit far past every receiver.
     await bobGroup.advanceSenderGeneration({ target: 1203 })
     expect(senderGeneration(bobGroup)).toBe(1203)
   })
@@ -309,7 +296,6 @@ describe('GroupHandle.advanceSenderGeneration', () => {
       'before',
     )
 
-    // 150 skipped generations: inside ts-mls's default 200-step receive window.
     await bobGroup.advanceSenderGeneration({ target: senderGeneration(bobGroup) + 150 })
     expect(senderGeneration(bobGroup)).toBe(151)
     const after = await aliceGroup.decrypt({
@@ -383,7 +369,6 @@ describe('GroupHandle.advanceSenderGeneration', () => {
       const workspace: { catalog: Record<string, string> } = parse(
         readFileSync(new URL('../../../pnpm-workspace.yaml', import.meta.url), 'utf8'),
       )
-      // pnpm stores its package-manager lock in a separate YAML document.
       const documents = parseAllDocuments(
         readFileSync(new URL('../../../pnpm-lock.yaml', import.meta.url), 'utf8'),
       )
@@ -496,7 +481,6 @@ describe('GroupHandle.advanceSenderGeneration', () => {
     await emptyEncrypts(bobGroup, 1)
     const advanced = await reload(bobGroup)
     const encrypted = await reload(bobGroup)
-    // Warm both paths so neither pays first-call JIT cost inside the timed region.
     await advanced.advanceSenderGeneration({ target: senderGeneration(advanced) + 10 })
     await emptyEncrypts(encrypted, 10)
 
@@ -518,7 +502,6 @@ describe('GroupHandle.advanceSenderGeneration', () => {
   }, 60_000)
 })
 
-/** Read the encrypted wire sender-data independently of the handle's ratchet counter. */
 async function framedGeneration(group: GroupHandle, frame: Uint8Array): Promise<number> {
   const message = decode(mlsMessageDecoder, frame)
   if (message?.wireformat !== wireformats.mls_private_message) throw new Error('not private')
@@ -641,7 +624,6 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
         await current.consumeHandshakeReservation(async (handle) => {
           persisted = encodeClientState(handle.state)
         })
-        // Discard both the peer's pending commit and the live source handle.
         const state = decodeClientState(persisted)
         if (state == null) throw new Error('invalid state')
         current = await restoreGroup({
@@ -655,7 +637,6 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
       )
       expect(generations).toEqual([1, 2])
       expect(current.epoch).toBe(epoch)
-      // Skipping a failed attempt must still produce a commit a real receiver applies.
       await aliceGroup.processMessage({ message: frames[1] as Uint8Array })
       expect(aliceGroup.epoch).toBe(epoch + 1n)
     },
@@ -665,7 +646,6 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('receiver-forward-window')
     const otherReceiver = await reload(aliceGroup, defaultClientConfig)
     Object.freeze(otherReceiver.context.clientConfig)
-    // Pinned to ts-mls's defaults: a peer on a release before kumiai widened the window.
     const window = defaultKeyRetentionConfig.maximumForwardRatchetSteps
     expect(window).toBe(200)
     let state = bobGroup.state
@@ -680,7 +660,6 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
             'Desired generation too far in the future',
           )
       }
-      // Only the ratchet is retained. These local proposals never enter the receiver's log.
       const advanced = await createProposal({
         context: bobGroup.context,
         state,

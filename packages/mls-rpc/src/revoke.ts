@@ -11,7 +11,6 @@ import { guardedReplace } from './access.js'
 import { groupHandleAccess } from './mls.js'
 
 export type RevokeJournalOptions = {
-  /** Must restore the derived handle INCLUDING its ledger through the host's adoptJournalled. */
   serializeJournal: (derived: GroupHandle) => Promise<Uint8Array> | Uint8Array
 }
 

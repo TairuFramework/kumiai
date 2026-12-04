@@ -4,15 +4,12 @@ import { describe, expect, test } from 'vitest'
 import { createRequestPacer, HUB_REQUEST_PACE } from '../src/request-pacer.js'
 
 describe('createHubLike — request pacing', () => {
-  // The hub counts publishes, subscribes and unsubscribes against one per-DID bucket and
-  // refuses the excess; a device answering several sync sessions at once exceeds it.
   test('paces below the hub per-DID limit by default', () => {
     expect(HUB_REQUEST_PACE.rate).toBeLessThan(DEFAULT_RATE_LIMITS.perDID.rate)
     expect(HUB_REQUEST_PACE.burst).toBeLessThan(DEFAULT_RATE_LIMITS.perDID.burst)
   })
 })
 
-// A fake clock advanced only by the injected one-argument sleep.
 function createClock() {
   let at = 0
   const sleeps: Array<number> = []
@@ -35,7 +32,6 @@ describe('createRequestPacer', () => {
     }
     expect(clock.sleeps).toEqual([])
     await pacer.acquire()
-    // ceil(1000 / 18)
     expect(clock.sleeps).toEqual([56])
   })
 

@@ -36,7 +36,6 @@ export function prefixRelation({
   return prefix.some((signed) => digestOf(signed.event) === heldDigest) ? 'ahead' : 'forked'
 }
 
-/** Root keys come from the leaf prefix; member authority comes from the recorded epoch. */
 export function createRegistryControllerResolver(
   params: CryptoOptions &
     YieldOptions & {
@@ -69,7 +68,6 @@ export function createRegistryControllerResolver(
       resolveAgreementKey,
       async resolveDenySet(did: string): Promise<ReadonlySet<string>> {
         if (normalizeDID(did) !== controller) throw new Error(`Unknown DID: ${did}`)
-        // Check saturation before substituting the group-folded denials.
         await members.resolveDenySet?.(did)
         return denied
       },

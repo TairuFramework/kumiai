@@ -1,6 +1,5 @@
 import { fromUTF } from '@sozai/codec'
 
-/** Version 1 binds both destination topic and declared retention intent to an app seal. */
 export type AppAAD = { topicID: string; intent: 'ephemeral' | 'log' }
 
 export function encodeAppAAD({ topicID, intent }: AppAAD): Uint8Array {
@@ -16,7 +15,6 @@ export function encodeAppAAD({ topicID, intent }: AppAAD): Uint8Array {
   return encoded
 }
 
-/** Decode untrusted cleartext AAD. Its contents become authenticated only after the open. */
 export function decodeAppAAD(bytes: Uint8Array): AppAAD | null {
   if (bytes.length < 2 || bytes[0] !== 1 || (bytes[1] !== 0 && bytes[1] !== 1)) return null
   try {

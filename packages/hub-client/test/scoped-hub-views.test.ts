@@ -29,7 +29,6 @@ afterEach(async () => {
   }
 })
 
-// The hub pins `topicID` to `^[A-Za-z0-9_-]{43}$` (base64url of 32 bytes).
 function wireTopic(seed: string): string {
   return createHash('sha256').update(seed).digest('base64url')
 }
@@ -38,7 +37,6 @@ function text(message: StoredMessage | undefined): string | undefined {
   return message == null ? undefined : new TextDecoder().decode(message.payload)
 }
 
-/** A peer:4 identity whose short (`.id`) and long (`.longForm`) forms differ. */
 async function peer4() {
   return await createIdentity({
     didMethod: 'peer:4',
@@ -51,7 +49,6 @@ async function peer4() {
 
 type DeviceOptions = { embedLongForm?: boolean }
 
-/** A real `createHub` + `createMemoryStore` hub, reached by one `createHubLike` per device. */
 function startHub(): {
   device: (identity: OwnIdentity, options?: DeviceOptions) => ReconnectingDeviceHub
 } {
@@ -143,7 +140,6 @@ describe('createPeerScopedHubView', () => {
     const other = await peer4()
     const topicID = wireTopic('peer-scoped:long-form')
 
-    // The roster hands the view the SHORT form; the hub attests the signed (long-form) issuer.
     const view = createPeerScopedHubView({
       hub: hub.device(receiver),
       peerDID: normalizeDID(peer.id),
@@ -223,11 +219,9 @@ describe('createPeerScopedHubView', () => {
     await view.unsubscribe?.({ subscriberDID: receiver.id, topicID: first })
     expect(unsubscribe).not.toHaveBeenCalled()
 
-    // A later subscribe after the dropped unsubscribe is still a no-op for that topic.
     await view.subscribe({ subscriberDID: receiver.id, topicID: first })
     expect(subscribe).toHaveBeenCalledTimes(2)
 
-    // The hub subscription is still held: a frame on the topic still arrives.
     const iterator = view.receive({ subscriberDID: receiver.id })[Symbol.asyncIterator]()
     await publish(hub.device(peer), peer, first, 'after-unsubscribe')
     const delivered = await iterator.next()
@@ -291,7 +285,6 @@ describe('createSenderScopedHubView', () => {
     await settled
     expect(vi.getTimerCount()).toBe(0)
 
-    // A send that settles first clears the timer as well.
     await expect(publishWithin(Promise.resolve({ sequenceID: '1' }), 50, peerDID)).resolves.toEqual(
       { sequenceID: '1' },
     )

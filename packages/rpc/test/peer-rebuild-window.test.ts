@@ -10,13 +10,7 @@ const flush = () => new Promise((r) => setTimeout(r, 50))
 
 const MEMBERS = ['alice', 'bob', 'carol']
 
-/**
- * Holds ONE peer's epoch teardown open: its `BroadcastClient.dispose` waits on `release()`, every
- * other client disposes normally. That peer sits between `teardownEpoch` emptying its runtimes and
- * `buildEpoch` installing the next ones, while the other member rotates unimpeded.
- */
 async function holdTeardownOf(member: TestPeer) {
-  // The peer's own client, captured off a dispatch: nothing else names it from outside.
   let held: BroadcastClient | undefined
   const dispatchSpy = vi.spyOn(BroadcastClient.prototype, 'dispatch').mockImplementation(function (
     this: BroadcastClient,
@@ -45,10 +39,6 @@ async function holdTeardownOf(member: TestPeer) {
   return { release, entered: () => entered }
 }
 
-/**
- * One of each protocol call: ephemeral dispatch (`n: 1`), request (`n: 2`), gather (`n: 3`), `to`.
- * Separate statements: one tuple of all four surface calls overflows TS instantiation depth.
- */
 function callEach(member: TestPeer): Array<Promise<unknown>> {
   const chat = member.peer.protocol('chat')
   const dispatching: Promise<unknown> = chat.dispatch('chat/changed', { data: { n: 1 } })
@@ -70,11 +60,6 @@ afterEach(() => {
 })
 
 describe('calls landing mid-rebuild wait for the next epoch', () => {
-  /**
-   * `teardownEpoch` empties the runtimes before it awaits child disposal, and only `buildEpoch`
-   * fills them again. A call reaching `surfaceFor` in that window used to throw
-   * `Unknown protocol: chat` — for a live peer and a registered protocol.
-   */
   test('ephemeral dispatch, request, gather and to() are served on the new epoch', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xa4)

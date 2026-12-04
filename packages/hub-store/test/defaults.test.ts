@@ -74,7 +74,6 @@ describe.each(backends())('store defaults ($name)', (backend) => {
       expect(fetched.messages).toHaveLength(unbounded ? 1001 : 1000)
       expect(fetched.messages.some((message) => message.sequenceID === first)).toBe(unbounded)
     },
-    // 1001 sequential publishes: Postgres needs headroom when the whole suite runs in parallel.
     120_000,
   )
 })

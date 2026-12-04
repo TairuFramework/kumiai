@@ -6,7 +6,6 @@ import { type BroadcastMessage, createBroadcastTransport } from '../src/transpor
 
 const TOPIC = 'group-topic'
 
-// Minimal responder used only to exercise the client: replies to 'req' events.
 function startResponder(
   bus: ReturnType<typeof createMemoryBus>,
   from: string,
@@ -26,9 +25,6 @@ function startResponder(
           prc: msg.payload.prc,
           data: { kind: 'res', rid: data.rid, ...out },
         },
-        // No `unwrap` on this bus, so nothing authenticates the sender and the responder's own
-        // name is all there is — carried where an authenticating transport would put the
-        // recovered one, so the client reads a single field either way.
         senderDID: from,
       })
     }
@@ -94,11 +90,9 @@ describe('BroadcastClient.request', () => {
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     })
 
-    // Long timeout rules out natural expiry.
     const req = client.request({ prc: 'noop', prm: {}, timeoutMs: 30_000 })
     await client.dispose()
 
-    // Race: a 500 ms guard fires and fails the test if req doesn't settle promptly.
     await expect(
       Promise.race([
         req.catch((e: Error) => e.message),
@@ -151,15 +145,12 @@ describe('BroadcastClient.gather', () => {
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     })
 
-    // Quorum of 99 and long timeout so neither natural condition fires.
     const gatherPromise = client.gather({ prc: 'census', prm: {}, quorum: 99, timeoutMs: 30_000 })
 
-    // Allow peer-1 to reply before we dispose.
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     await client.dispose()
 
-    // Race: a 500 ms guard fires and fails the test if gather doesn't settle promptly.
     await expect(
       Promise.race([
         gatherPromise,
@@ -180,7 +171,6 @@ describe('BroadcastClient.dispatch', () => {
     const listenerTransport = createBroadcastTransport({ topicID: TOPIC, bus })
     const client = new BroadcastClient({ transport: clientTransport })
 
-    // Start listening before dispatch so the subscription is in place.
     const receivedPromise = (async (): Promise<unknown> => {
       for await (const msg of listenerTransport as AsyncIterable<BroadcastMessage>) {
         if (msg.payload.typ === 'event' && msg.payload.prc === 'test-event') {

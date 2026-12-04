@@ -17,7 +17,6 @@ import { createLastResortProvisioner } from '../src/provisioner.js'
 import { createMemoryLastResortStore, type LastResortRecord } from '../src/store.js'
 import { createTestHub, type TestHub } from './fixtures/hub.js'
 
-/** The ledger-entry plumbing every kumiai join needs, shared by the tests below. */
 function createLedger() {
   const tokens = new Map<string, string>()
   return {
@@ -72,20 +71,9 @@ describe('bundles', () => {
 
     expect(
       await Promise.all(bundles.map((b) => keyPackageRef({ keyPackage: b.publicPackage }))),
-    ).toEqual([
-      second.ref, // the rotation's package leads
-      first.ref, // the retired one follows
-    ])
+    ).toEqual([second.ref, first.ref])
   })
 
-  /**
-   * The tie-break half of the same comparator: two records sharing a `notAfter` must still resolve
-   * to one order, and it must be the SAME order `pickCandidate` uses to decide which record wins the
-   * hub's slot — otherwise `bundles()[0]` and "the package the hub is currently serving" could
-   * silently disagree. The expected leader is derived from a plain array sort over the two refs
-   * (an independent comparison from the hand-written ternaries in both `provisioner.ts` call
-   * sites), not asserted by construction.
-   */
   test('a notAfter tie breaks on ref, agreeing with which record holds the slot', async () => {
     const store = createMemoryLastResortStore()
     const provisioner = createLastResortProvisioner({
@@ -100,8 +88,6 @@ describe('bundles', () => {
     expect(first).toBeDefined()
     if (first == null) return
 
-    // A second, genuinely distinct last-resort bundle, forced to share `first`'s `notAfter` exactly
-    // so the ref tie-break — not the notAfter ordering — is what decides.
     const secondBundle = await createLastResortKeyPackageBundle({
       now: Date.now,
       identity: hub.identity,
@@ -125,17 +111,10 @@ describe('bundles', () => {
     const expectedLeader = [first.ref, secondRecord.ref].sort().at(-1)
     expect(leaderRef).toBe(expectedLeader)
 
-    // The same ref must be the one `ensureProvisioned` reports as the slot's occupant — the sort in
-    // `bundles()` and the tie-break in `pickCandidate` must agree, not just each be internally
-    // consistent.
     const settled = await provisioner.ensureProvisioned().value
     expect(settled.ref).toBe(expectedLeader)
   })
 
-  /**
-   * A store handing back bytes it did not round-trip is broken, and reporting that as "you appear to
-   * have no last-resort package" would recreate exactly the silent failure this feature removes.
-   */
   test('throws on a record whose private package will not decode', async () => {
     const store = createMemoryLastResortStore()
     const provisioner = createLastResortProvisioner({
@@ -191,11 +170,6 @@ describe('bundles', () => {
 })
 
 describe('a provisioned bundle against real MLS', () => {
-  /**
-   * THE CENTRAL CLAIM. The bundle used here came out of the store — encoded on the way in, decoded
-   * on the way out — so a lossy private-package codec fails here and nowhere else. The join is
-   * carried through `processWelcome` so the invitee actually derives the epoch secrets.
-   */
   test('joins a group using only what the store gave back', async () => {
     const store = createMemoryLastResortStore()
     const provisioner = createLastResortProvisioner({
@@ -244,11 +218,6 @@ describe('a provisioned bundle against real MLS', () => {
     expect(joined.findMemberLeafIndex(hub.identity.id)).not.toBeNull()
   })
 
-  /**
-   * Reusability, at this layer rather than in `@kumiai/mls`: the point of the slot is that ONE
-   * package serves join after join, so a round-tripped bundle must join two independent groups with
-   * two different inviters.
-   */
   test('the same provisioned bundle joins two different groups', async () => {
     const store = createMemoryLastResortStore()
     const provisioner = createLastResortProvisioner({

@@ -29,14 +29,10 @@ async function withEcho(fn: (client: Client<EchoProtocol>) => Promise<void>): Pr
   } finally {
     try {
       await client.dispose()
-    } catch {
-      // ignore
-    }
+    } catch {}
     try {
       await server.dispose()
-    } catch {
-      // ignore
-    }
+    } catch {}
     await transports.dispose()
   }
 }

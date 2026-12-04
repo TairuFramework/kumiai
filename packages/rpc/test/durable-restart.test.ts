@@ -33,7 +33,7 @@ describe('durable pending restoration', () => {
     const persist = vi.fn(async (state: Uint8Array, record: PendingAppFrame) => {
       database.state = state.slice()
       rows.set(record.frame.id, record)
-      void first.peer.dispose() // crash before the queued handler starts
+      void first.peer.dispose()
     })
     const complete = vi.fn(async (id: string) => {
       rows.delete(id)

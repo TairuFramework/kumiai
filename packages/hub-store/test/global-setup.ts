@@ -4,10 +4,6 @@ type PostgresServer = { url: string; stop: () => Promise<void> }
 
 let server: PostgresServer | null = null
 
-/**
- * `HOZON_POSTGRES_URL` when set, otherwise a testcontainers Postgres. Null (Postgres suites
- * skipped) when neither is available, except under `CI=true`, where Postgres is required.
- */
 async function startPostgres(): Promise<PostgresServer | null> {
   const url = process.env.HOZON_POSTGRES_URL?.trim()
   if (url) return { url, stop: async () => {} }

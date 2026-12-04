@@ -10,10 +10,6 @@ function makeFrame(prc: string, data: Record<string, unknown>): Uint8Array {
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 30))
 
-/**
- * A `BroadcastBus` fake that hands the test direct control over delivery and the `ack` it
- * carries — `createMemoryBus` never redelivers, so it has no ack to observe at all.
- */
 function createAckingBus(): {
   bus: BroadcastBus
   deliver: (payload: Uint8Array) => void
@@ -73,8 +69,6 @@ describe('createBroadcastTransport acks what it delivers', () => {
     deliver(new Uint8Array([9]))
     await flush()
 
-    // Ordinary on a shared topic — another group's or epoch's frame. Leaving it unacked would
-    // redeliver the same undecryptable bytes on every reconnect, forever.
     expect(acked).toEqual(['0'])
     await transport.dispose()
   })
@@ -92,23 +86,16 @@ describe('createBroadcastTransport acks what it delivers', () => {
       unwrap,
     })
 
-    // Park a read: `Transport.dispose()` only closes the writable (and so the readable) once
-    // something has read or written through it.
     const readPromise = transport.read()
     await flush()
 
     deliver(new Uint8Array([1]))
     await flush()
 
-    // Transport tears down while the async unwrap is still in flight.
     await transport.dispose()
     resolveUnwrap?.()
     await flush()
 
-    // `controller.enqueue` throws against the now-closed readable. The frame never reached a
-    // consumer, so it must not be told upstream as durably handled — the pre-fix behaviour acked
-    // it anyway, permanently losing it (`memoryStore.deliveries` is keyed by recipient DID, so an
-    // unacked frame redelivers on the next `receive`, but an acked one is gone for good).
     expect(acked).toEqual([])
 
     await readPromise.catch(() => {})

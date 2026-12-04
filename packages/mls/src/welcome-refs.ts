@@ -1,15 +1,6 @@
 import { toB64 } from '@sozai/codec'
 import { decode, mlsMessageDecoder, type Welcome, wireformats } from 'ts-mls'
 
-/**
- * The KeyPackageRefs a Welcome names, base64 — one per set of encrypted group secrets it carries.
- *
- * Same encoding as {@link keyPackageRef}, so a holder of several retained bundles can pick the one
- * this Welcome is for by comparison instead of trying each until one decrypts.
- *
- * Accepts framed `MLSMessage(Welcome)` bytes or a pre-decoded ts-mls Welcome, exactly as
- * `processWelcome` does — the same value reaches both.
- */
 export function welcomeKeyPackageRefs(welcome: Uint8Array | Welcome): Array<string> {
   let resolved: unknown = welcome
   if (welcome instanceof Uint8Array) {

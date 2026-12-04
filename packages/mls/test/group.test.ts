@@ -81,14 +81,12 @@ vi.mock('ts-mls', async (importOriginal) => {
   }
 })
 
-/** Serve an invite's signed ledger tokens to a receiver's resolver. */
 function publishInvite(tokens: Map<string, string>, invite: Invite): void {
   for (const token of invite.ledgerEntries) {
     tokens.set(ledgerEntryDigest(token), token)
   }
 }
 
-/** The invite's role entry naming the invitee: the group's ledger with that entry appended. */
 function roleToken(invite: Invite): string {
   const token = invite.ledgerEntries.at(-1)
   if (token == null) throw new Error('expected the invite to carry a role entry')
@@ -185,14 +183,12 @@ describe('GroupHandle lifecycle', () => {
       ratchetTree: updatedAliceGroup.state.ratchetTree,
     })
 
-    // Alice sends to Bob
     const message = await updatedAliceGroup.encrypt({
       plaintext: new TextEncoder().encode('hello bob'),
     })
     const decrypted = await bobGroup.processMessage({ message })
     expect(new TextDecoder().decode(decrypted as Uint8Array)).toBe('hello bob')
 
-    // Bob sends to Alice
     const replyMsg = await bobGroup.encrypt({ plaintext: new TextEncoder().encode('hello alice') })
     const decryptedReply = await updatedAliceGroup.processMessage({ message: replyMsg })
     expect(new TextDecoder().decode(decryptedReply as Uint8Array)).toBe('hello alice')
@@ -421,19 +417,16 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
     })
 
-    // Wire-ready bytes + epoch contract.
     expect(addBob.commitMessage).toBeInstanceOf(Uint8Array)
     expect(addBob.welcomeMessage).toBeInstanceOf(Uint8Array)
     expect(addBob.epoch).toBe(addBob.newGroup.epoch)
     expect(addBob.epoch).toBe(1n)
 
-    // Bytes decode back to framed MLSMessages of the expected wireformat.
     const decodedCommit = decode(mlsMessageDecoder, addBob.commitMessage)
     expect(decodedCommit?.wireformat).toBe(wireformats.mls_private_message)
     const decodedWelcome = decode(mlsMessageDecoder, addBob.welcomeMessage)
     expect(decodedWelcome?.wireformat).toBe(wireformats.mls_welcome)
 
-    // Bob joins using welcome BYTES (processWelcome decode path).
     const { group: bobGroup } = await processWelcome({
       identity: bob,
       invite: bobInvite,
@@ -444,7 +437,6 @@ describe('GroupHandle lifecycle', () => {
     })
     expect(bobGroup.epoch).toBe(1n)
 
-    // Alice adds Charlie; Bob applies the add commit as BYTES (processMessage decode path).
     const { invite: charlieInvite } = await createInvite({
       group: addBob.newGroup,
       identity: alice,
@@ -471,7 +463,6 @@ describe('GroupHandle lifecycle', () => {
     const bob = randomIdentity()
     const charlie = randomIdentity()
 
-    // alice + bob + charlie group, with bob joined so he can receive the remove commit.
     const tokens = new Map<string, string>()
     const { group: aliceGroup } = await createGroup({
       now: Date.now,
@@ -525,7 +516,7 @@ describe('GroupHandle lifecycle', () => {
 
     expect(removeRes.commitMessage).toBeInstanceOf(Uint8Array)
     expect(removeRes.epoch).toBe(removeRes.newGroup.epoch)
-    expect(removeRes.epoch).toBe(3n) // addBob (1) + addCharlie (2) + remove (3)
+    expect(removeRes.epoch).toBe(3n)
     const decoded = decode(mlsMessageDecoder, removeRes.commitMessage)
     expect(decoded?.wireformat).toBe(wireformats.mls_private_message)
 
@@ -535,11 +526,6 @@ describe('GroupHandle lifecycle', () => {
   })
 
   test('processWelcome rejects an invite whose role entry is signed by a non-admin', async () => {
-    // The join is authorized by the ledger, not by who hands over the invite. A role
-    // entry not issued by an admin is dead paper: it can never ride a real commit, so
-    // it never enters the authenticated ledger head, and the roster fold drops it. An
-    // invite carrying such an entry cannot reproduce the head the Welcome's GroupContext
-    // commits to, so processWelcome refuses the join.
     const alice = randomIdentity()
     const bob = randomIdentity()
     const mallory = randomIdentity()
@@ -563,8 +549,6 @@ describe('GroupHandle lifecycle', () => {
       invite,
     })
 
-    // Mallory (never an admin) forges a role entry granting Bob membership and swaps
-    // it in for the admin-signed entry the real invite carried.
     const forgedRole = await signLedgerEntry({
       identity: mallory,
       entry: {
@@ -581,10 +565,6 @@ describe('GroupHandle lifecycle', () => {
       ledgerEntries: [forgedRole],
     }
 
-    // The forged invite carries only the forged role entry, so the head recomputed
-    // from it can never reproduce the authenticated head the real commit installed
-    // (which extends over the admin-signed entry) — this is the same fail-closed
-    // path an incomplete or reordered ledger takes, not a distinct forgery check.
     await expect(
       processWelcome({
         identity: bob,
@@ -619,12 +599,6 @@ describe('GroupHandle lifecycle', () => {
       invite,
     })
 
-    // A Commit is FRAMED at the sender's epoch BEFORE it advances the group
-    // (RFC 9420 FramedContent.epoch). So the header epoch readMessageEpoch
-    // returns is the pre-commit / sending epoch (== result.epoch - 1n) — which
-    // is exactly the epoch a receiver must be at to process it, i.e. the value
-    // to compare against handle.epoch for drop/buffer ordering. It is NOT the
-    // post-commit newGroup.epoch carried in result.epoch.
     expect(addBob.epoch).toBe(1n)
     expect(readMessageEpoch(addBob.commitMessage)).toBe(0n)
     expect(readMessageEpoch(addBob.commitMessage)).toBe(addBob.epoch - 1n)
@@ -633,12 +607,8 @@ describe('GroupHandle lifecycle', () => {
     const removeRes = await removeMember({ group: addBob.newGroup, leafIndex: bobLeaf as number })
     expect(readMessageEpoch(removeRes.commitMessage)).toBe(removeRes.epoch - 1n)
 
-    // Garbage / non-message bytes yield undefined, not a throw.
     expect(readMessageEpoch(new Uint8Array([0, 1, 2, 3]))).toBeUndefined()
 
-    // Oversized input makes ts-mls decode throw (CodecError, >64M bytes); the
-    // advisory helper must still return undefined, never throw — it pre-filters
-    // bytes from an untrusted Delivery Service.
     expect(readMessageEpoch(new Uint8Array(64_000_001))).toBeUndefined()
   })
 
@@ -675,7 +645,6 @@ describe('GroupHandle lifecycle', () => {
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
-    // Alice produces an add commit advancing epoch 1->2 (the "stale" one Bob applies first).
     const { invite: charlieInvite } = await createInvite({
       group: addBob.newGroup,
       identity: alice,
@@ -691,17 +660,13 @@ describe('GroupHandle lifecycle', () => {
       invite: charlieInvite,
     })
 
-    // Bob applies it, advancing to epoch 2.
     await bobGroup.processMessage({ message: addCharlie.commitMessage })
     expect(bobGroup.epoch).toBe(2n)
 
-    // Re-applying the same epoch-1->2 commit bytes must be rejected (Bob is now at epoch 2).
     await expect(bobGroup.processMessage({ message: addCharlie.commitMessage })).rejects.toThrow()
   })
 })
 
-// Simulate JSON roundtrip effect: undefined array entries become null.
-// In practice this happens when ratchet trees are transported as JSON between
 describe('ratchet tree extension', () => {
   test('processWelcome joins without ratchetTree param (tree embedded in Welcome)', async () => {
     const alice = randomIdentity()
@@ -726,7 +691,6 @@ describe('ratchet tree extension', () => {
       invite,
     })
 
-    // No ratchetTree param — tree comes from the Welcome message
     const { group: bobGroup } = await processWelcome({
       identity: bob,
       invite,
@@ -799,10 +763,6 @@ describe('ratchet tree extension', () => {
   })
 })
 
-// Simulate JSON roundtrip effect: undefined array entries become null.
-// In practice this happens when ratchet trees are transported as JSON between
-// peers (e.g. Kubun's invite payloads use JSON.stringify with a custom replacer
-// that handles Uint8Array/BigInt but not undefined array entries).
 function nullifyTree(tree: ReadonlyArray<unknown>): Array<unknown> {
   return tree.map((entry) => (entry === undefined ? null : entry))
 }
@@ -841,7 +801,6 @@ describe('JSON serialization null safety', () => {
 
     expect(bobGroup.memberCount).toBe(2)
 
-    // Verify full participation — not just memberCount
     const message = await updatedAlice.encrypt({ plaintext: new TextEncoder().encode('hello bob') })
     const decrypted = await bobGroup.processMessage({ message })
     expect(new TextDecoder().decode(decrypted as Uint8Array)).toBe('hello bob')
@@ -858,7 +817,6 @@ describe('JSON serialization null safety', () => {
       groupID: 'null-3m',
     })
 
-    // Add Bob normally
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -880,7 +838,6 @@ describe('JSON serialization null safety', () => {
       ratchetTree: groupWithBob.state.ratchetTree,
     })
 
-    // Add Charlie with nullified tree — tree has blank parent nodes
     const { invite: charlieInvite } = await createInvite({
       group: groupWithBob,
       identity: alice,
@@ -896,7 +853,6 @@ describe('JSON serialization null safety', () => {
     })
 
     const nullified = nullifyTree(groupWith3.state.ratchetTree)
-    // Verify the tree actually has null entries (blank parent nodes)
     expect(nullified.some((entry) => entry === null)).toBe(true)
 
     const { group: charlieGroup } = await processWelcome({
@@ -926,7 +882,6 @@ describe('JSON serialization null safety', () => {
       groupID: 'null-remove',
     })
 
-    // Add Bob
     const { invite: bobInvite } = await createInvite({
       group: g1,
       identity: alice,
@@ -948,7 +903,6 @@ describe('JSON serialization null safety', () => {
       ratchetTree: g2.state.ratchetTree,
     })
 
-    // Add Charlie
     const { invite: charlieInvite } = await createInvite({
       group: g2,
       identity: alice,
@@ -963,11 +917,9 @@ describe('JSON serialization null safety', () => {
       invite: charlieInvite,
     })
 
-    // Remove Bob — creates blank leaf node in tree
     const { newGroup: g4 } = await removeMember({ group: g3, leafIndex: 1 })
     expect(g4.memberCount).toBe(2)
 
-    // Invite Dave — tree now has both blank leaf (from removal) and blank parents
     const { invite: daveInvite } = await createInvite({
       group: g4,
       identity: alice,
@@ -1031,8 +983,6 @@ describe('JSON serialization null safety', () => {
       ratchetTree: nullifyTree(updatedAlice.state.ratchetTree),
     })
 
-    // findMemberLeafIndex should work on the joined group
-    // (its internal tree was built by ts-mls from the sanitized input)
     expect(bobGroup.findMemberLeafIndex(bob.id)).toBe(1)
     expect(bobGroup.findMemberLeafIndex(alice.id)).toBe(0)
     expect(bobGroup.findMemberLeafIndex('did:key:unknown')).toBeUndefined()
@@ -1096,7 +1046,6 @@ describe('GroupHandle.listMembers', () => {
     const bob = randomIdentity()
     const charlie = randomIdentity()
 
-    // Alice creates, adds Bob. Bob joins via Welcome.
     const tokens = new Map<string, string>()
     const { group: aliceGroup } = await createGroup({
       now: Date.now,
@@ -1125,9 +1074,6 @@ describe('GroupHandle.listMembers', () => {
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
-    // --- ADD: Alice adds Charlie ONCE; Bob receives that same commit and diffs.
-    // Alice and Bob must advance along the SAME commit chain, so the add commit
-    // Bob processes is the one that produced Alice's aliceWith3 handle.
     const { invite: charlieInvite } = await createInvite({
       group: aliceWithBob,
       identity: alice,
@@ -1149,8 +1095,6 @@ describe('GroupHandle.listMembers', () => {
     const added = [...afterAdd].filter((id) => !beforeAdd.has(id))
     expect(added).toEqual([charlie.id])
 
-    // --- REMOVE: Alice removes Charlie from her epoch-2 handle (same chain Bob
-    // is now on); Bob receives that commit and diffs.
     const charlieLeaf = aliceWith3.findMemberLeafIndex(charlie.id)
     expect(charlieLeaf).toBeDefined()
     const { commitMessage: removeCommit } = await removeMember({
@@ -1190,14 +1134,12 @@ describe('GroupHandle.listMembers', () => {
 
     expect(groupWithBob.listMembers()).toHaveLength(2)
 
-    // Corrupt one leaf's credential identity to non-JSON bytes.
     const tree = groupWithBob.state.ratchetTree
     const leaf = tree.find((node) => node != null && node.nodeType === nodeTypes.leaf) as NodeLeaf
     const credential = leaf.leaf.credential
     if (!('identity' in credential)) throw new Error('expected a basic credential')
     credential.identity = new TextEncoder().encode('not-json-garbage')
 
-    // Enumeration tolerates the bad leaf: it is skipped, not thrown.
     const members = groupWithBob.listMembers()
     expect(members).toHaveLength(1)
     expect(() => groupWithBob.listMembers()).not.toThrow()
@@ -1294,7 +1236,6 @@ describe('peer4 MLS group end-to-end', () => {
       identity: alice,
       groupID: 'g-multisig-1',
     })
-    // group creation succeeds → auth service bound the primary sig key successfully.
     expect(aliceGroup.memberCount).toBe(1)
     expect(aliceGroup.findMemberLeafIndex(alice.id)).toBe(0)
   })
@@ -1335,7 +1276,6 @@ describe('peer4 MLS group end-to-end', () => {
   })
 })
 
-/** The creator leaf's advertised GroupContext extension types. */
 function creatorLeafExtensions(state: { ratchetTree: ReadonlyArray<unknown> }): Array<number> {
   const leaf = state.ratchetTree.find(
     (node) => node != null && (node as NodeLeaf).nodeType === nodeTypes.leaf,
@@ -1376,9 +1316,6 @@ describe('GroupHandle control state', () => {
     await group.applyLedgerEntries([token])
     expect(group.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
 
-    // The log records the second enactment at its own position — the roster is
-    // unchanged because re-applying the same claim is what it folds to, not because
-    // the entry was skipped.
     await group.applyLedgerEntries([token])
     expect(group.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
     expect(group.roster.roles.size).toBe(2)
@@ -1391,7 +1328,6 @@ describe('GroupHandle control state', () => {
     const charlie = randomIdentity()
     const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'defensive' })
 
-    // Signed for a different group — a replayed grant, dropped on the groupID guard.
     const crossGroup = await signLedgerEntry({
       identity: alice,
       entry: {
@@ -1401,7 +1337,6 @@ describe('GroupHandle control state', () => {
         value: 'admin',
       },
     })
-    // Signed by a non-admin — authority fails against the seeded roster.
     const memberSigned = await signLedgerEntry({
       identity: bob,
       entry: {
@@ -1456,7 +1391,6 @@ describe('GroupHandle control state', () => {
       invite,
     })
 
-    // The derived handle folds the parent's ledger, not the anchor alone.
     expect(newGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
     expect(newGroup.roster.roles.get(normalizeDID(alice.id))).toBe('admin')
   })
@@ -1469,9 +1403,6 @@ describe('GroupHandle control state', () => {
       groupID: 'strip-anchor',
     })
 
-    // Hand-strip the anchor extension from the restored state. Without a seed the
-    // roster cannot be established, so construction must throw rather than install
-    // a permissive policy.
     const stripped = {
       ...group.state,
       groupContext: {
@@ -1516,11 +1447,6 @@ describe('GroupHandle control state', () => {
   })
 })
 
-/**
- * Build an Alice(admin) + Bob(member) group at epoch 1, both handles live on the
- * same commit chain. `bobOptions`/`aliceOptions` seed each side's GroupHandle so a
- * test can install a resolver, an onLedgerEntries sink, or a caller commitPolicy.
- */
 async function twoMemberGroup(opts?: { aliceOptions?: GroupOptions; bobOptions?: GroupOptions }) {
   const alice = randomIdentity()
   const bob = randomIdentity()
@@ -1555,7 +1481,6 @@ async function twoMemberGroup(opts?: { aliceOptions?: GroupOptions; bobOptions?:
   return { alice, bob, aliceGroup, bobGroup, groupID }
 }
 
-/** Build a PrivateMessage commit (path-only key rotation) carrying `authenticatedData`. */
 async function pathCommitBytes(
   group: { context: unknown; state: unknown },
   authenticatedData?: Uint8Array,
@@ -1569,11 +1494,6 @@ async function pathCommitBytes(
   return encode(mlsMessageEncoder, result.commit)
 }
 
-/**
- * A commit enacting `tokens`: the envelope naming them plus the head move they imply.
- * Stands in for a client that skipped the write path's own fold — the receivers must
- * reject such a commit on the entries themselves, not on the committer's good behaviour.
- */
 async function entryCommitBytes(group: GroupHandle, tokens: Array<string>): Promise<Uint8Array> {
   const entryIDs = tokens.map(ledgerEntryDigest)
   const current = readLedgerHead(group)
@@ -1598,7 +1518,6 @@ async function entryCommitBytes(group: GroupHandle, tokens: Array<string>): Prom
   return encode(mlsMessageEncoder, result.commit)
 }
 
-/** A commit proposing an Add of `keyPackage`, optionally carrying an envelope. */
 async function addCommitBytes(
   group: { context: unknown; state: unknown },
   keyPackage: unknown,
@@ -1618,7 +1537,6 @@ async function addCommitBytes(
   return encode(mlsMessageEncoder, result.commit)
 }
 
-/** A commit carrying a group_context_extensions proposal, optionally with an envelope. */
 async function gceCommitBytes(
   group: { context: unknown; state: unknown },
   extensions: Array<GroupContextExtension>,
@@ -1638,17 +1556,14 @@ async function gceCommitBytes(
   return encode(mlsMessageEncoder, result.commit)
 }
 
-/** A resolver backed by a mutable token map the test fills after signing. */
 function mapResolver(tokens: Map<string, string>): GroupOptions['resolveLedgerEntries'] {
   return async (ids) => ids.map((id) => tokens.get(id)).filter((t): t is string => t != null)
 }
 
-/** The ordered entry ids a handle holds — the list its head must fold to. */
 function ledgerIDs(group: { ledgerTokens: Array<string> }): Array<string> {
   return group.ledgerTokens.map(ledgerEntryDigest)
 }
 
-/** The head a handle's GroupContext authenticates. */
 function head(group: Parameters<typeof readLedgerHead>[0]): Uint8Array {
   const value = readLedgerHead(group)
   if (value == null) throw new Error('expected the group to carry a ledger head')
@@ -1660,9 +1575,6 @@ describe('GroupHandle commit enforcement (default-on)', () => {
     const { bob, aliceGroup, bobGroup } = await twoMemberGroup()
     const carol = randomIdentity()
 
-    // Bob (member) commits an Add of Carol. commitInvite refuses to build it for a
-    // non-admin, so the raw commit stands in for a client that skipped that guard —
-    // the receiving side must reject it on its own.
     const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
     const bobCommit = await addCommitBytes(bobGroup, carolKP.publicPackage)
 
@@ -1673,7 +1585,6 @@ describe('GroupHandle commit enforcement (default-on)', () => {
     )
     expect(aliceGroup.epoch).toBe(epochBefore)
     expect([...aliceGroup.roster.roles.entries()]).toEqual(rosterBefore)
-    // Bob is still a member — nothing was applied.
     expect(aliceGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
   })
 
@@ -1709,10 +1620,6 @@ describe('GroupHandle commit enforcement (default-on)', () => {
     const dave = randomIdentity()
     const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
 
-    // Alice is admin here, so this clears the admin gate the two `CommitRejectedError` tests
-    // above (and below) stop at. Dave never appears in any roster entry, so this exercises the
-    // roster-binding rule itself — through a real receiver applying a real received commit, not
-    // a hand-fabricated proposal object.
     const bytes = await addCommitBytes(aliceGroup, daveKP.publicPackage)
 
     const epochBefore = carolGroup.epoch
@@ -1764,7 +1671,6 @@ describe('GroupHandle commit enforcement (default-on)', () => {
 
     expect(bobGroup.epoch).toBe(2n)
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
-    // Only the non-role entry surfaces to the consumer.
     expect(surfaced.map((e) => e.entry.type)).toEqual(['note'])
     expect(surfaced.map((e) => e.entry.value)).toEqual(['welcome'])
   })
@@ -1791,7 +1697,6 @@ describe('GroupHandle commit enforcement (default-on)', () => {
     })
     expect(bobGroup.epoch).toBe(epochBefore)
 
-    // Supply the body and re-process the same commit — now accepted.
     await bobGroup.applyLedgerEntries([roleToken])
     await bobGroup.processMessage({ message: commitMessage })
     expect(bobGroup.epoch).toBe(2n)
@@ -1810,8 +1715,6 @@ describe('GroupHandle commit enforcement (default-on)', () => {
   })
 
   test('rejects a commit carrying a member-signed ledger entry', async () => {
-    // Bob (a member) signs a role entry: the signature verifies, but the issuer is
-    // not an admin, so the envelope fold rejects and the commit is refused.
     const surfaced: Array<VerifiedLedgerEntry> = []
     const bobTokenBox: { token?: string } = {}
     const { bob, aliceGroup, bobGroup, groupID } = await twoMemberGroup({
@@ -1847,20 +1750,6 @@ describe('GroupHandle commit enforcement (default-on)', () => {
   })
 
   test('rejects a commit carrying an entry signed for a different group', async () => {
-    // Alice signs a role entry naming an entirely different groupID: the signature
-    // verifies and Alice is a genuine admin (of the receiving group, too) — only the
-    // entry's own groupID field is wrong. Built with entryCommitBytes so the commit
-    // carries a proper group-context-extensions proposal moving the head by this
-    // entry's id — a well-formed commit an admin could plausibly have authored,
-    // structurally indistinguishable from a legitimate one. That means the ONLY
-    // thing that can reject it is foldEnvelope's own cross-group check, run with
-    // `this.groupID` for the RECEIVING group threaded in from #prepareCommitPipeline
-    // — unlike a commit with no group-context-extensions proposal at all, which
-    // defaultCommitPolicy's separate "must carry a GCE proposal to enact entries"
-    // rule would reject regardless, masking a broken cross-group check. A wiring
-    // regression that dropped or mis-threaded that argument (e.g. compared the
-    // entry's own groupID against itself) would let this commit through and apply
-    // Bob's forged promotion.
     const surfaced: Array<VerifiedLedgerEntry> = []
     const bobTokenBox: { token?: string } = {}
     const { alice, bob, aliceGroup, bobGroup, groupID } = await twoMemberGroup({
@@ -1897,7 +1786,6 @@ describe('GroupHandle commit enforcement (default-on)', () => {
   test('application messages run no envelope work', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup({
       bobOptions: {
-        // If the pre-pass ran on an application message it would call this resolver.
         resolveLedgerEntries: async () => {
           throw new Error('resolver must not run for application messages')
         },
@@ -2004,8 +1892,6 @@ describe('GroupHandle commit enforcement (caller policy override)', () => {
   })
 
   test("an accept-all caller policy accepts a member's commit the default would reject", async () => {
-    // Alice receives with an accept-all policy; Bob (member) commits the Add as a
-    // raw commit, since commitInvite refuses to build one for a non-admin.
     const { aliceGroup, bobGroup } = await twoMemberGroup({
       aliceOptions: { commitPolicy: () => 'accept' },
     })
@@ -2055,10 +1941,6 @@ describe('GroupHandle authority is state-so-far, not post-commit', () => {
       aliceOptions: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
-    // Bob signs his own promotion to admin and rides it in his own commit. The
-    // entry resolves — so the rejection is the fold's authority rule, not a
-    // missing body: the issuer is judged against the state so far, where Bob is
-    // not an admin, so the whole commit is rejected. Bob cannot lift himself.
     const selfPromote = await signLedgerEntry({
       identity: bob,
       entry: {
@@ -2086,10 +1968,6 @@ describe('GroupHandle authority is state-so-far, not post-commit', () => {
       aliceOptions: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
-    // Alice (admin) validly promotes Bob, but the promotion rides a commit Bob
-    // himself authors to Add Carol. The entry folds (Alice is admin), so the
-    // candidate roster makes Bob admin — but the Add's sender authority is judged
-    // against the base roster, where Bob is still a member, so it is rejected.
     const promoteBob = await signLedgerEntry({
       identity: alice,
       entry: {
@@ -2114,7 +1992,6 @@ describe('GroupHandle authority is state-so-far, not post-commit', () => {
       CommitRejectedError,
     )
     expect(aliceGroup.epoch).toBe(epochBefore)
-    // The rejected commit applied nothing: Bob is still a member, Carol was not added.
     expect(aliceGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
   })
 
@@ -2142,8 +2019,6 @@ describe('GroupHandle authority is state-so-far, not post-commit', () => {
       recipientDID: carol.id,
       permission: 'member',
     })
-    // Alice — an admin in the base roster — commits the Add carrying the promotion:
-    // both entries ride the one commit, and the head advances by both.
     const withPromotion: Invite = {
       ...invite,
       ledgerEntries: [...invite.ledgerEntries.slice(0, -1), promoteBob, roleToken(invite)],
@@ -2202,7 +2077,6 @@ describe('an invite seeds the roster', () => {
       invite,
     })
 
-    // The commit carries the entry id; Bob resolves the body out of band and folds it.
     const outcome = await bobGroup.processMessage({ message: addCarol.commitMessage })
     expect(outcome).toBeNull()
     expect(bobGroup.roster.roles.get(normalizeDID(carol.id))).toBe('member')
@@ -2210,8 +2084,6 @@ describe('an invite seeds the roster', () => {
   })
 
   test('a receiver that cannot resolve the invitee role entry refuses the add commit', async () => {
-    // The envelope carries ids, not bodies: a receiver with no resolver and no local
-    // copy of the entry cannot fold the commit and stays at its pre-commit epoch.
     const { alice, aliceGroup, bobGroup } = await twoMemberGroup()
     const carol = randomIdentity()
 
@@ -2264,7 +2136,6 @@ describe('an invite seeds the roster', () => {
       groupID: 'wrong-invitee',
     })
 
-    // The Add is Bob's, but the invite handed to him names Carol.
     const { invite: carolInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -2273,8 +2144,6 @@ describe('an invite seeds the roster', () => {
     })
     const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
 
-    // The refusal is the inviter's now: the leaf that would join is not the identity the
-    // invite grants a role to, so the commit is never built.
     await expect(
       commitInvite({
         now: Date.now,
@@ -2295,7 +2164,6 @@ describe('an invite seeds the roster', () => {
       groupID: 'wrong-invite-at-joiner',
     })
 
-    // Bob's own, honest invite — this is the leg commitInvite's guard permits.
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -2310,9 +2178,6 @@ describe('an invite seeds the roster', () => {
       invite: bobInvite,
     })
 
-    // A second, unrelated invite that never named Bob. This is the joiner-side half of
-    // the same invariant: it protects a joiner when the inviter is the malicious party,
-    // handing them a genuine Welcome alongside an invite for someone else.
     const { invite: carolInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -2332,7 +2197,6 @@ describe('an invite seeds the roster', () => {
   })
 })
 
-/** A roster as a stable, comparable value. */
 function rosterEntries(group: { roster: { roles: ReadonlyMap<string, string> } }) {
   return [...group.roster.roles.entries()].sort(([a], [b]) => a.localeCompare(b))
 }
@@ -2383,16 +2247,12 @@ describe('an invite carries the group ledger', () => {
       ratchetTree: addCarol.newGroup.state.ratchetTree,
     })
 
-    // The invite carries the whole ledger, so a role change made before the invite
-    // still reaches the joiner: her roster cannot fork from the group's.
     expect(carolGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
     expect(carolGroup.roster.roles.get(normalizeDID(alice.id))).toBe('admin')
     expect(carolGroup.roster.roles.get(normalizeDID(carol.id))).toBe('member')
   })
 
   test('a joiner accepts a commit from an admin promoted before it joined', async () => {
-    // The fork's consequence: a joiner that never learned of Bob's promotion sees
-    // his commits as unauthorized and rejects every one of them, forever.
     const tokens = new Map<string, string>()
     const { alice, bob, aliceGroup, bobGroup, groupID } = await twoMemberGroup({
       bobOptions: { resolveLedgerEntries: mapResolver(tokens) },
@@ -2413,7 +2273,6 @@ describe('an invite carries the group ledger', () => {
     const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
     await bobGroup.processMessage({ message: promotion.commitMessage })
 
-    // Carol joins after the promotion.
     const { invite: carolInvite } = await createInvite({
       group: promotion.newGroup,
       identity: alice,
@@ -2438,7 +2297,6 @@ describe('an invite carries the group ledger', () => {
     })
     await bobGroup.processMessage({ message: addCarol.commitMessage })
 
-    // Bob — an admin the group agrees on — adds Dave, and Carol applies his commit.
     const { invite: daveInvite } = await createInvite({
       group: bobGroup,
       identity: bob,
@@ -2550,8 +2408,6 @@ describe('an invite carries the group ledger', () => {
       invite,
     })
 
-    // The tokens are the ledger's whole persistent form: replaying them re-verifies
-    // every entry and reproduces the roster, with no import path for the cache.
     const restored = await restoreGroup({
       state: newGroup.state,
       credential: newGroup.credential,
@@ -2568,8 +2424,6 @@ describe('an invite carries the group ledger', () => {
     const carol = randomIdentity()
     const dave = randomIdentity()
 
-    // Bob is only a member: his role entry verifies, but authority is rooted at the
-    // anchor and grows only through admins-so-far, so no fold will ever apply it.
     const bobPromotesCarol = await signLedgerEntry({
       identity: bob,
       entry: {
@@ -2591,9 +2445,6 @@ describe('an invite carries the group ledger', () => {
       ledgerEntries: [...invite.ledgerEntries.slice(0, -1), bobPromotesCarol, roleToken(invite)],
     }
 
-    // Alice is an honest admin, but the entries she would enact are not hers to vouch
-    // for: she folds them as her receivers would and refuses to author a commit they
-    // would reject. An entry the fold drops must never reach the head chain.
     const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
     await expect(
       commitInvite({
@@ -2646,7 +2497,6 @@ describe('an invite carries the group ledger', () => {
       recipientDID: carol.id,
       permission: 'member',
     })
-    // Order survives the wire, so the joiner folds the pair the same way round.
     expect(invite.ledgerEntries.slice(0, 2)).toEqual([promoteBob, demoteBob])
 
     const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
@@ -2668,10 +2518,6 @@ describe('an invite carries the group ledger', () => {
   })
 
   test('an invite after an admin rotation is accepted by an up-to-date receiver', async () => {
-    // The invite carries the whole history, but the commit envelope must name only the
-    // entries this commit enacts. Replaying the history would re-judge each past entry
-    // against the present roster, and a grant issued by a since-demoted admin would read
-    // as coming from a non-admin — freezing every group that ever rotated its admins.
     const alice = randomIdentity()
     const bob = randomIdentity()
     const carol = randomIdentity()
@@ -2725,9 +2571,6 @@ describe('an invite carries the group ledger', () => {
       options,
     })
 
-    // Bob, now an admin, demotes Alice. The demotion rides his commit, which Alice
-    // applies — so she is an up-to-date receiver rather than a stale one, the case that
-    // actually reproduces.
     const demoteAlice = await signLedgerEntry({
       identity: bob,
       entry: {
@@ -2743,7 +2586,6 @@ describe('an invite carries the group ledger', () => {
     expect(demotion.newGroup.roster.roles.get(normalizeDID(alice.id))).toBe('member')
     expect(addBob.newGroup.roster.roles.get(normalizeDID(alice.id))).toBe('member')
 
-    // Bob — the sole admin — invites Carol. Alice must still accept his commit.
     const { invite: carolInvite } = await createInvite({
       group: demotion.newGroup,
       identity: bob,
@@ -2766,10 +2608,6 @@ describe('an invite carries the group ledger', () => {
   })
 })
 
-/**
- * Alice (admin) + Bob (member) + Carol (member), all three handles on the same commit
- * chain at epoch 2, every handle resolving entry bodies out of one shared store.
- */
 async function threeMemberGroup() {
   const tokens = new Map<string, string>()
   const options: GroupOptions = { resolveLedgerEntries: mapResolver(tokens) }
@@ -2821,7 +2659,6 @@ describe("a non-creator admin's invite authority follows the roster", () => {
     })
     const carol = randomIdentity()
 
-    // Alice promotes Bob: he is now an admin the group agrees on, though not the creator.
     const promoteBob = await signLedgerEntry({
       identity: alice,
       entry: {
@@ -2835,8 +2672,6 @@ describe("a non-creator admin's invite authority follows the roster", () => {
     const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
     await bobGroup.processMessage({ message: promotion.commitMessage })
 
-    // Bob — not the creator — signs Carol's invite, and Carol joins through the Welcome
-    // path. Authority to invite rests on Bob's admin role, not on who opened the group.
     const { invite } = await createInvite({
       group: bobGroup,
       identity: bob,
@@ -2860,7 +2695,6 @@ describe("a non-creator admin's invite authority follows the roster", () => {
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
-    // Carol's roster, folded from the ledger Bob's invite carried, agrees with the group.
     expect(carolGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
     expect(carolGroup.roster.roles.get(normalizeDID(alice.id))).toBe('admin')
     expect(carolGroup.roster.roles.get(normalizeDID(carol.id))).toBe('member')
@@ -2900,9 +2734,6 @@ describe("a non-creator admin's invite authority follows the roster", () => {
     await bobGroup.processMessage({ message: demotion.commitMessage })
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
 
-    // Authority is the current roster, not Bob's past admin-ness or his stored credential:
-    // once demoted, his invite would sign a role entry every receiver's fold drops, so the
-    // honest-client guard refuses it locally.
     await expect(
       createInvite({
         group: bobGroup,
@@ -2938,11 +2769,9 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
     await bobGroup.processMessage({ message: commitMessage })
     await carolGroup.processMessage({ message: commitMessage })
 
-    // Committer and receivers agree on the new role...
     expect(newGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
     expect(carolGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
-    // ...and the head moved, in lockstep, to the fold over the whole ledger.
     expect(head(newGroup)).not.toEqual(before)
     expect(head(bobGroup)).toEqual(head(newGroup))
     expect(head(carolGroup)).toEqual(head(newGroup))
@@ -3027,8 +2856,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
     const { alice, bob, aliceGroup, groupID, tokens } = await threeMemberGroup()
     const dave = randomIdentity()
 
-    // The entry the inviter would rather the joiner never folded: without it Dave reads
-    // Bob as a plain member and refuses every commit Bob makes, forever.
     const promoteBob = await signLedgerEntry({
       identity: alice,
       entry: {
@@ -3108,8 +2935,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
       invite,
     })
 
-    // The same entries, one pair swapped: the head is order-sensitive, so it cannot
-    // be reproduced from a list whose order was rewritten.
     const entries = [...invite.ledgerEntries]
     const [first, second] = [entries[0] as string, entries[1] as string]
     entries[0] = second
@@ -3141,9 +2966,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
     })
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
 
-    // The envelope names the entry, but no group_context_extensions proposal carries the
-    // head forward — so the head would stop covering the ledger and an omission would
-    // become undetectable. Forged directly: commitLedgerEntries never builds this.
     const forged = await pathCommitBytes(
       aliceGroup,
       encodeControlEnvelope({ v: 1, entries: [ledgerEntryDigest(promoteBob)] }),
@@ -3169,8 +2991,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
     })
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
 
-    // The anchor is copied verbatim and the entry is legitimate, but the head is
-    // extended by an id the envelope never names.
     const anchor = readGroupAnchorExtension(aliceGroup)
     if (anchor == null) throw new Error('expected the group to carry an anchor')
     const forged = await gceCommitBytes(
@@ -3208,8 +3028,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
     await bobGroup.processMessage({ message: promotion.commitMessage })
     await carolGroup.processMessage({ message: promotion.commitMessage })
 
-    // Removal must demote: without the demotion entry the removal is refused by every
-    // receiver, because the target is still admin in the roster the commit folds to.
     const bobLeaf = promotion.newGroup.findMemberLeafIndex(bob.id)
     expect(bobLeaf).toBeDefined()
     const bare = await removeMember({ group: promotion.newGroup, leafIndex: bobLeaf as number })
@@ -3219,9 +3037,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
     )
     expect(bobGroup.epoch).toBe(epochBefore)
 
-    // With the demotion riding the same commit, the removal goes through — even though
-    // demoting Bob back to the role his invite granted him re-signs that very entry, so
-    // the log carries the same content id twice. The later position is what counts.
     const demoteBob = await signLedgerEntry({
       identity: alice,
       entry: {
@@ -3250,10 +3065,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
   })
 })
 
-/**
- * Alice (admin) alone, having granted Bob `member`, promoted him, then demoted him back
- * — three commits, so her log carries the same content id at two positions.
- */
 async function demotedThroughRepeat(groupID: string) {
   const alice = randomIdentity()
   const bob = randomIdentity()
@@ -3309,9 +3120,6 @@ describe('the ledger is an ordered log, not a set of claims', () => {
         value: 'member',
       },
     })
-    // Signing is deterministic, so the demotion is the byte-identical token the first
-    // grant was: the same claim at a later position, which is the only way a demotion
-    // back to a previously-held role can express itself.
     expect(demoteBob).toBe(grantMember)
 
     const granted = await commitLedgerEntries({ group, tokens: [grantMember] })
@@ -3323,7 +3131,6 @@ describe('the ledger is an ordered log, not a set of claims', () => {
     const demoted = await commitLedgerEntries({ group: promoted.newGroup, tokens: [demoteBob] })
     expect(demoted.newGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
 
-    // The log holds the repeated claim at both positions, and the head chains both.
     expect(demoted.newGroup.ledgerTokens).toEqual([grantMember, promoteBob, demoteBob])
     expect(head(demoted.newGroup)).toEqual(
       computeHead({ groupID: group.groupID, entryIDs: ledgerIDs(demoted.newGroup) }),
@@ -3349,8 +3156,6 @@ describe('the ledger is an ordered log, not a set of claims', () => {
     await carolGroup.processMessage({ message: promotion.commitMessage })
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
 
-    // Demoting Bob back to `member` re-signs the very entry his invite carried, so this
-    // commit enacts a content id every receiver already holds.
     const demoteBob = await signLedgerEntry({
       identity: alice,
       entry: {
@@ -3371,7 +3176,6 @@ describe('the ledger is an ordered log, not a set of claims', () => {
       expect(head(receiver)).toEqual(computeHead({ groupID, entryIDs: ledgerIDs(receiver) }))
     }
 
-    // The log and the head chain agree on a list holding one id twice.
     const ids = ledgerIDs(demotion.newGroup)
     expect(ids.at(-1)).toBe(ids[0])
     expect(new Set(ids).size).toBe(ids.length - 1)
@@ -3382,7 +3186,6 @@ describe('the ledger is an ordered log, not a set of claims', () => {
       await threeMemberGroup()
     const dave = randomIdentity()
 
-    // Alice signs a promotion of Dave while she is still an admin, and never commits it.
     const alicePromotesDave = await signLedgerEntry({
       identity: alice,
       entry: {
@@ -3423,17 +3226,11 @@ describe('the ledger is an ordered log, not a set of claims', () => {
     await promotion.newGroup.processMessage({ message: demotion.commitMessage })
     expect(carolGroup.roster.roles.get(normalizeDID(alice.id))).toBe('member')
 
-    // Bob is a current admin, so he may enact entries — but every entry is judged by its
-    // own issuer at its own position, and Alice is no longer an admin there. Her stale
-    // token is dead, whoever carries it. The write path folds before it commits, so it
-    // refuses to author a commit the group would reject rather than forking Bob off it.
     await expect(
       commitLedgerEntries({ group: demotion.newGroup, tokens: [alicePromotesDave] }),
     ).rejects.toThrow(/cannot enact ledger entry/)
     expect(demotion.newGroup.roster.roles.get(normalizeDID(dave.id))).toBeUndefined()
 
-    // And a client that skipped that guard gets nowhere: the receivers fold the entry
-    // themselves and reject the commit on its issuer, not on who carried it.
     const forged = await entryCommitBytes(demotion.newGroup, [alicePromotesDave])
     const epochBefore = carolGroup.epoch
     await expect(carolGroup.processMessage({ message: forged })).rejects.toThrow(
@@ -3457,10 +3254,6 @@ describe('the ledger is an ordered log, not a set of claims', () => {
     })
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
 
-    // Bob holds a genuine admin-signed promotion of himself. Enacting it means moving the
-    // head, which takes a group-context-extensions proposal a member may not make — so
-    // the best he can forge is a commit whose envelope names the entry and whose head
-    // stands still, and that is exactly what the receivers refuse.
     const forged = await pathCommitBytes(
       bobGroup,
       encodeControlEnvelope({ v: 1, entries: [ledgerEntryDigest(promoteBob)] }),
@@ -3511,8 +3304,6 @@ describe('the ledger is an ordered log, not a set of claims', () => {
       keyPackage: carolKP.publicPackage,
       invite,
     })
-    // The joiner recomputes the head over the invite's list; a repeat that did not
-    // reproduce it would throw LedgerIncompleteError here.
     const { group: carolGroup } = await processWelcome({
       identity: carol,
       invite,
@@ -3528,7 +3319,6 @@ describe('the ledger is an ordered log, not a set of claims', () => {
   })
 })
 
-/** Decode framed GroupInfo bytes to the ts-mls GroupInfo the external-join API takes. */
 function decodeGroupInfo(bytes: Uint8Array) {
   const message = decode(mlsMessageDecoder, bytes)
   if (message == null || message.wireformat !== wireformats.mls_group_info) {
@@ -3539,13 +3329,9 @@ function decodeGroupInfo(bytes: Uint8Array) {
 
 describe('GroupHandle external-join commit enforcement', () => {
   test('rejects a stranger external-joining with a leaked GroupInfo', async () => {
-    // Alice + Bob are the whole roster. Mallory is in no roster and holds no leaf.
     const { aliceGroup } = await twoMemberGroup()
     const mallory = randomIdentity()
 
-    // Mallory forges a plain external-join commit against a leaked GroupInfo: an
-    // external_init that adds her own leaf, with no self-remove (she has no stale
-    // leaf). This is the RFC join-via-external-commit flow a stranger would use.
     const { groupInfo } = await exportGroupInfo({ group: aliceGroup })
     const malloryKP = await createKeyPackageBundle({ now: Date.now, identity: mallory })
     const { commit } = await mlsJoinGroupExternal({
@@ -3562,16 +3348,12 @@ describe('GroupHandle external-join commit enforcement', () => {
     await expect(aliceGroup.processMessage({ message: commitBytes })).rejects.toThrow(
       CommitRejectedError,
     )
-    // Nothing moved: no epoch advance, no new member, roster unchanged.
     expect(aliceGroup.epoch).toBe(epochBefore)
     expect(aliceGroup.findMemberLeafIndex(mallory.id)).toBeUndefined()
     expect([...aliceGroup.roster.roles.entries()]).toEqual(rosterBefore)
   })
 
   test('accepts a legitimate member resync and keeps them in the roster', async () => {
-    // Alice (admin) creates the group; Bob joins through Welcome, then falls behind
-    // and external-rejoins. The rejoin proves control of Bob's roster DID and removes
-    // his stale leaf, so it is accepted and Bob stays in the roster.
     const alice = randomIdentity()
     const bob = randomIdentity()
     const carol = randomIdentity()
@@ -3602,7 +3384,6 @@ describe('GroupHandle external-join commit enforcement', () => {
       ratchetTree: aliceAfterBob.state.ratchetTree,
     })
 
-    // Advance the epoch while Bob is offline: add Carol, then remove her.
     const { invite: carolInvite } = await createInvite({
       group: aliceAfterBob,
       identity: alice,
@@ -3623,7 +3404,6 @@ describe('GroupHandle external-join commit enforcement', () => {
       leafIndex: carolLeaf,
     })
 
-    // Bob external-rejoins and Alice processes the commit: accepted, Bob still present.
     const { groupInfo } = await exportGroupInfo({ group: aliceAdvanced })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
       now: Date.now,
@@ -3647,9 +3427,6 @@ describe('a handle serializes its state mutations', () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup()
     const enc = new TextEncoder()
 
-    // Fired together, without awaiting between them: the pre-serialization code
-    // lets both read the same #state and clobber one advance, reusing a
-    // secret-tree generation so one ciphertext fails to decrypt on the peer.
     const [m1, m2] = await Promise.all([
       aliceGroup.encrypt({ plaintext: enc.encode('one') }),
       aliceGroup.encrypt({ plaintext: enc.encode('two') }),
@@ -3668,11 +3445,6 @@ describe('a handle serializes its state mutations', () => {
     const enc = new TextEncoder()
     const dec = new TextDecoder()
 
-    // Promote bob to admin and have both alice's and bob's own handles catch up,
-    // so bob's local roster (what commitWithEntries checks against) actually
-    // authorizes him to commit. Only then can bob hand alice real, independently
-    // authored commit bytes to race against her own encrypt — the more realistic
-    // interleaving of an incoming commit and a locally-authored application message.
     const promoteBob = await signLedgerEntry({
       identity: alice,
       entry: {
@@ -3686,33 +3458,20 @@ describe('a handle serializes its state mutations', () => {
     const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
     await bobGroup.processMessage({ message: promotion.commitMessage })
 
-    // Bob (now admin) removes carol — a real commit alice has not seen yet.
     const carolLeaf = bobGroup.findMemberLeafIndex(carol.id)
     const removal = await removeMember({ group: bobGroup, leafIndex: carolLeaf as number })
 
     const epochBefore = promotion.newGroup.epoch
 
-    // Fired together, without awaiting between them: without the mutex both read
-    // the same pre-commit #state, so the encrypt either rides the stale epoch's
-    // secret tree (undecryptable once the peer has advanced past the commit) or
-    // clobbers the commit's state advance outright (carol never actually removed).
     const [, ciphertext] = await Promise.all([
       promotion.newGroup.processMessage({ message: removal.commitMessage }),
       promotion.newGroup.encrypt({ plaintext: enc.encode('after the race') }),
     ])
 
-    // The commit applied on alice's handle: epoch advanced and carol is gone from
-    // her roster.
     expect(promotion.newGroup.epoch).toBe(epochBefore + 1n)
     expect(promotion.newGroup.findMemberLeafIndex(carol.id)).toBeUndefined()
-    // The ciphertext itself is framed at the post-commit epoch: proof the encrypt
-    // actually ran after the commit applied to #state, not against a stale snapshot
-    // read concurrently with it.
     expect(readMessageEpoch(ciphertext)).toBe(promotion.newGroup.epoch)
 
-    // Bob's own post-removal handle is already at the matching epoch (he authored
-    // the commit), so it decrypts alice's message only if her encrypt actually ran
-    // at the post-commit epoch — the serialization the mutex guarantees.
     const plaintext = await removal.newGroup.processMessage({ message: ciphertext })
     expect(dec.decode(plaintext as Uint8Array)).toBe('after the race')
   })
@@ -3723,10 +3482,6 @@ describe('a handle serializes its state mutations', () => {
     await aliceGroup.encrypt({ plaintext: new TextEncoder().encode('x') })
     const consumed = consumedCapture.last
     expect(consumed).not.toBeNull()
-    // TS narrows `consumedCapture.last` to its pre-`encrypt` literal `null` here — it
-    // cannot see the mutation the mocked createApplicationMessage makes through the
-    // closure — so the cast needs the two-step `unknown` bridge TS's own error
-    // message suggests, not a direct one.
     expect((consumed as unknown as Array<Uint8Array>).length).toBeGreaterThan(0)
     for (const buffer of consumed as unknown as Array<Uint8Array>) {
       expect(buffer.every((byte) => byte === 0)).toBe(true)
@@ -3736,7 +3491,6 @@ describe('a handle serializes its state mutations', () => {
 
 type AddProposal = Parameters<typeof createProposal>[0]['proposal']
 
-/** A standalone by-reference `add` proposal authored against `state`. */
 function addProposal(keyPackage: unknown): AddProposal {
   return {
     proposalType: defaultProposalTypes.add,
@@ -3759,7 +3513,6 @@ describe('standalone proposal admission', () => {
     await expect(aliceGroup.processMessage({ message: bobAddBytes })).rejects.toThrow(
       StandaloneProposalRefusedError,
     )
-    // Rejection leaves nothing in the pending set: the griefer's proposal never lands.
     expect(Object.keys(aliceGroup.state.unappliedProposals)).toHaveLength(0)
   })
 

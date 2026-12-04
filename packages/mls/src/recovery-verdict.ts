@@ -108,7 +108,6 @@ function isRecoveryVerdict(value: unknown): value is RecoveryVerdict {
 export type SealRecoveryVerdictParams = {
   group: GroupHandle
   identity: SigningIdentity
-  /** The signed recovery request token being answered. */
   request: string
   verdict: RecoveryVerdict
 }
@@ -128,7 +127,6 @@ export async function sealRecoveryVerdict(params: SealRecoveryVerdictParams): Pr
     payload: { ...verdict, type: VERDICT_TYPE },
     embedLongForm: true,
   })
-  // A refusal can answer an agent whose leaf the responder no longer holds.
   return await sealToRequest({
     kind: VERDICT_REPLY,
     group,
@@ -176,7 +174,6 @@ export type RecoverySignerEligibleParams = {
   group: GroupHandle
   registry: DeviceRegistry
   signer: string
-  /** Clock read once for the current time, epoch milliseconds. */
   now: Now
 }
 

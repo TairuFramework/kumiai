@@ -83,7 +83,6 @@ type ConnectedClient = {
 const availableBackends = backends()
 const postgresBackend = availableBackends.find(({ name }) => name === 'postgres')
 
-/** Error codes along an error's cause chain. */
 function causeCodes(error: unknown): Array<unknown> {
   const codes: Array<unknown> = []
   let current: unknown = error
@@ -185,7 +184,6 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
     clearTimeout(timer)
     expect(outcome.status).toBe('rejected')
     if (outcome.status === 'rejected') {
-      // The listener stops accepting connections as soon as shutdown starts.
       expect(causeCodes(outcome.error)).toContain('ECONNREFUSED')
     }
     await disposal

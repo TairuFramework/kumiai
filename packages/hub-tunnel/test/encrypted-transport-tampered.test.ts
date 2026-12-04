@@ -75,14 +75,10 @@ describe('createEncryptedHubTunnelTransport tampered ciphertext', () => {
     } finally {
       try {
         await aTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await bTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(aDID)
       hub.disconnect(bDID)
     }

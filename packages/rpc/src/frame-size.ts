@@ -6,7 +6,6 @@ export class FrameTooLargeError extends Error {
   }
 }
 
-/** Check the final sealed and framed bytes before persistence or publication. */
 export function assertFrameFits(payload: Uint8Array): void {
   if (4 * Math.ceil(payload.length / 3) > 1_048_576) {
     throw new FrameTooLargeError({ rawBytes: payload.length })

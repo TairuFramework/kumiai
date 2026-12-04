@@ -42,7 +42,6 @@ export type VerdictJudgeParams = {
 
 type BoundRecoveryCommit = { position: string; commitDigest: string; tag?: string }
 
-/** Retained with the speculative handle for subsequent signer judgement. */
 export type RecoveryCandidate = PendingRecovery & {
   group: GroupHandle
   sourceTree: ClientState['ratchetTree']

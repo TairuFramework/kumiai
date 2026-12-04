@@ -318,7 +318,6 @@ test('seeding from a settled log learns no removal from tombstones alone, as 0.1
       .get(f.did)
       ?.removedMembers.has(f.a.add),
   ).toBe(false)
-  // A pre-reset tombstone must not block claims at the new generation.
   const reset = {
     chain: [...log.chain, await createReset({ seed: f.seed, profile: 0, gen: 1 })],
     events: [],
@@ -418,7 +417,6 @@ test('revokeWithProof with retained removal evidence lands after a tombstone-dro
     agent(81),
     await timedBinding({ identity: agent(81), iat: 100, exp: 900 }),
   )
-  // Build on the same tree the observer joined.
   const received = built(await api.revokeWithProof({ group: observer.author, ...inputs }))
   f.publish(received.newGroup)
   await observer.joined.processMessage({ message: received.commitMessage })
@@ -465,7 +463,6 @@ test('losing a managing device is rmv only', async () => {
 test("removed member's earlier-signed leaf arriving after the removal is refused", async () => {
   const f = await fixture()
   const result = built(await f.build())
-  // Root can settle a concurrent view that still includes the removed incarnation.
   const published = await api.publishControllerLog({
     group: result.newGroup,
     log: await settle(f, f.log),

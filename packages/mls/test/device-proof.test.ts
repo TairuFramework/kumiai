@@ -120,8 +120,6 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
   })
 
   test('rejects a revoke by a device of a DIFFERENT profile (thief holds only authenticate)', async () => {
-    // `other` presents a grant issued by PROFILE but its OWN leaf binds to a different profile, so
-    // it is not a device of PROFILE — the binding->authorizedProfile check fails.
     const cap = await buildManagementCapability({
       managerDID: other.id,
       managerKey: other.publicKey,

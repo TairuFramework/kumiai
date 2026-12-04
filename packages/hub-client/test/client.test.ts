@@ -15,8 +15,6 @@ type HubTransports = DirectTransports<
   AnyClientMessageOf<HubProtocol>
 >
 
-// A schema-valid topicID: 43-char base64url, the shape the hub's enkaku server enforces — it
-// validates params against the protocol, which pins topicID to `^[A-Za-z0-9_-]{43}$`.
 const fixtureTopic = (label: string): string => {
   const bytes = new Uint8Array(32)
   bytes.set(fromUTF(label).subarray(0, 32))
@@ -222,7 +220,6 @@ describe('HubClient', () => {
     const result = await client.uploadLastResortKeyPackage({ keyPackage: 'kp-lr' })
     expect(result.stored).toBe(1)
 
-    // The ordinary pool is empty, yet a fetch still yields a package — and again after that.
     expect((await client.fetchKeyPackages({ did: identity.id, count: 1 })).keyPackages).toEqual([
       'kp-lr',
     ])

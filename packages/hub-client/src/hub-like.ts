@@ -47,20 +47,12 @@ export type {
 const DEFAULT_ACK_FLUSH_MS = 500
 const DEFAULT_ACK_FLUSH_MAX = 10
 const DEFAULT_BACKOFF_BASE_MS = 1000
-// The longest a device idles after its hub returns, often with someone watching: keep it short.
 const DEFAULT_BACKOFF_MAX_MS = 30000
 const DEFAULT_BACKOFF_JITTER = 0.25
-// How long an open waits for subscribes the previous client's dispose should abort. A client that
-// has not aborted them within one base delay never will.
 const INTERRUPTED_SUBSCRIBE_WAIT_MS = DEFAULT_BACKOFF_BASE_MS
 
 const DISPOSED_SENTINEL = Symbol('disposed')
 
-/**
- * One reconnecting hub per (device DID, hub URL), connecting lazily on first use. The hub delivers
- * each frame to a DID once, so a single `hub/receive` drain feeds every `receive()` sink; sinks
- * outlive reconnects and acks are deduped across them. Topic demux is the caller's.
- */
 class HubLikeAdapter {
   #createClient: (signal: AbortSignal) => Client<HubProtocol> | Promise<Client<HubProtocol>>
   #localDID: string
@@ -72,27 +64,19 @@ class HubLikeAdapter {
 
   #client: Client<HubProtocol> | null = null
   #channel: ReceiveChannel | null = null
-  // Why the current `hub/receive` call ended, when it ended by being refused.
   #channelFailure: unknown = null
   #receiveTask: Promise<void> | null = null
   #controller = new AbortController()
   #topics: TopicSubscriptions
-  // Unanswered subscribes. A dispose interrupts them; an open waits for that before reading topics.
   #pendingSubscribes = new Set<Promise<void>>()
   #reconnectAttempt = 0
-  // Up while a reconnect runs; operations wait on it.
   #reconnectGate: Promise<void> | null = null
   #recoveryClient: Client<HubProtocol> | null = null
-  // The exclusion #scheduleReconnect enforces: one #openInner at a time, on either path.
   #opening = false
-  // A reconnect asked for while one was already in flight, replayed once it ends.
   #reconnectPending = false
-  // Cuts the backoff sleep short; set only while the loop sleeps.
   #wakeReconnect: (() => void) | null = null
   #attemptWaiters: Array<(connected: boolean) => void> = []
   #opened = false
-  // The hub answered or delivered on this connection. An HTTP client does no I/O until it writes,
-  // so an open without proof must not reset the backoff, or a dead hub is redialled at base delay.
   #proven = false
   #openPromise: Promise<void> | null = null
   #disposed = false
@@ -112,7 +96,6 @@ class HubLikeAdapter {
     this.#backoffBaseMs = params.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS
     this.#backoffMaxMs = params.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS
     this.#backoffJitter = params.backoffJitter ?? DEFAULT_BACKOFF_JITTER
-    // Here, not first inside the reconnect loop.
     assertRetryBackoff({
       initialMs: this.#backoffBaseMs,
       maxMs: this.#backoffMaxMs,
@@ -142,7 +125,6 @@ class HubLikeAdapter {
     return this.#events
   }
 
-  // A throwing listener must never break the state machine.
   async #emit(event: MailboxHubEvent): Promise<void> {
     try {
       await this.#events.emit('status', event)
@@ -166,13 +148,10 @@ class HubLikeAdapter {
         this.#opened = true
         await this.#emit({ type: 'connected' })
         this.#topics.flushRemovals()
-        // This open's channel may have ended mid-open, asking while the exclusion held.
         this.#replayPendingReconnect()
       })
       .catch((error) => {
         this.#openPromise = null
-        // Without a drain nothing else retries a failed FIRST connect, and a device that never
-        // publishes would stay offline.
         this.#scheduleReconnect()
         throw error
       })
@@ -182,7 +161,6 @@ class HubLikeAdapter {
 
   async #openInner(): Promise<void> {
     this.#opening = true
-    // Earlier reconnect requests are answered by this attempt.
     this.#reconnectPending = false
     try {
       await this.#openConnection()
@@ -196,7 +174,6 @@ class HubLikeAdapter {
     this.#client = null
     this.#recoveryClient = null
     this.#proven = false
-    // Detach BEFORE the dispose, or the ending drain reads as current and schedules a reconnect.
     this.#channel = null
     if (previous != null) {
       try {
@@ -206,8 +183,6 @@ class HubLikeAdapter {
       }
     }
 
-    // An interrupted subscribe records its topic, read below, possibly turns after the dispose.
-    // Bounded, so a client that never aborts cannot hold the reconnect back.
     if (this.#pendingSubscribes.size > 0) {
       let timer: ReturnType<typeof setTimeout> | undefined
       await Promise.race([
@@ -221,7 +196,6 @@ class HubLikeAdapter {
 
     const client = await this.#createClient(this.#controller.signal)
     if (this.#disposed) {
-      // Disposed while the factory ran: nothing would ever close this client.
       await client.dispose().catch(() => {})
       throw new Error('hub-like adapter disposed')
     }
@@ -231,8 +205,6 @@ class HubLikeAdapter {
       signal: this.#controller.signal,
     }) as ReceiveChannel
     this.#channel = channel
-    // Keep the rejection: a refusal is visible ONLY here, the drain sees a clean end. It races the
-    // close, so `#handleChannelEnd` re-awaits the call.
     this.#channelFailure = null
     void channel.catch((error) => {
       this.#channelFailure = error
@@ -242,7 +214,6 @@ class HubLikeAdapter {
       this.#logger?.debug('hub-like receive task tail error', { error })
     })
 
-    // A fixed snapshot, then the declarations made during its await.
     const topics = this.#topics.topics()
     const attempted = new Set<string>()
     const results = await Promise.allSettled(
@@ -252,8 +223,6 @@ class HubLikeAdapter {
         }),
       ),
     )
-    // Cutover and the `declared` read must stay in one synchronous turn: later subscribes await
-    // their own acceptance on the fresh client and must not extend recovery's second snapshot.
     this.#recoveryClient =
       this.#reconnectGate != null && this.#channel === channel && !this.#disposed ? client : null
     const declared = this.#topics.topics().filter((topicID) => !attempted.has(topicID))
@@ -262,15 +231,11 @@ class HubLikeAdapter {
       ...(await Promise.allSettled(declared.map((topicID) => this.#topics.resubscribe(topicID)))),
     )
     if (topics.length === 0) return
-    // None reached the hub: reporting this open would cost a full connect cycle per base delay.
-    // A refusal is an answer: it counts as reaching the hub.
     if (!results.some(hubAnswered)) {
       const [first] = results as Array<PromiseRejectedResult>
-      // Debug, once: the reconnect reports the outage.
       this.#logger?.debug('hub-like open reached no hub', { topics: topics.length })
       throw first?.reason ?? new Error('hub did not answer any subscribe')
     }
-    // Only an accepted subscribe proves the device is back; refusals must not reset the backoff.
     if (results.some((result) => result.status === 'fulfilled')) {
       this.#proven = true
     }
@@ -286,7 +251,6 @@ class HubLikeAdapter {
       const error = asHubError(result.reason)
       this.#logger?.warn('hub-like re-subscribe failed', {
         topicID,
-        // React Native's AbortController has no `reason`: a torn-down client rejects `undefined`.
         error: error ?? 'aborted (no reason)',
       })
       if (isPermanentSubscribeFailure(error)) {
@@ -296,8 +260,6 @@ class HubLikeAdapter {
       }
     }
     if (failed.length > 0) {
-      // Otherwise deaf on these topics until the next drop. Retried on this connection, not by
-      // cycling it: operations wait on the reconnect gate, so cycling would wedge the device.
       void this.#retryTopics(client, failed)
     }
   }
@@ -312,7 +274,6 @@ class HubLikeAdapter {
     })
   }
 
-  /** Re-issue failed subscribes until they land or `client` is gone; a reconnect takes over then. */
   async #retryTopics(client: Client<HubProtocol>, topics: Array<string>): Promise<void> {
     let pending = topics
     let attempt = 0
@@ -339,7 +300,6 @@ class HubLikeAdapter {
         } else if (this.#topics.has(topicID)) {
           stillFailing.push(topicID)
         }
-        // Unsubscribed meanwhile: dropped.
       }
       pending = stillFailing
     }
@@ -368,8 +328,6 @@ class HubLikeAdapter {
           senderDID: value.senderDID,
           topicID: value.topicID,
           payload: fromB64(value.payload),
-          // Spread, never assigned: a present `undefined` key would move a consumer's durable
-          // cursor past every log frame.
           ...(value.logPosition != null ? { logPosition: value.logPosition } : {}),
         })
         this.#proven = true
@@ -381,23 +339,16 @@ class HubLikeAdapter {
     } finally {
       try {
         reader.releaseLock()
-      } catch {
-        // ignore
-      }
+      } catch {}
     }
-    // A superseded drain is not a disconnect; reporting it would loop reconnects forever.
-    // Unreachable under `#scheduleReconnect`'s exclusion, kept as the guard against that loop.
     const superseded = this.#channel !== channel
     if (!this.#controller.signal.aborted && !this.#disposed && !superseded) {
       this.#recoveryClient = null
-      // Gate before the first await: after a refusal, a publish would sign the refused audience.
-      // A gate already up belongs to an open in flight.
       const hold = this.#reconnectGate == null ? defer<void>() : null
       if (hold != null) this.#reconnectGate = hold.promise
       try {
         await this.#handleChannelEnd(channel, caughtError)
       } finally {
-        // Released and replaced in one turn, so a waiter resuming finds the loop's gate.
         if (hold != null && this.#reconnectGate === hold.promise) this.#reconnectGate = null
         hold?.resolve()
         this.#scheduleReconnect()
@@ -406,8 +357,6 @@ class HubLikeAdapter {
   }
 
   async #handleChannelEnd(channel: ReceiveChannel, caughtError: unknown): Promise<void> {
-    // The close can beat the rejection: await the call, or a refusal reads as a plain disconnect
-    // and `onAccessDenied` never fires.
     if (caughtError == null && this.#channelFailure == null) {
       await channel.catch(() => {})
     }
@@ -415,7 +364,6 @@ class HubLikeAdapter {
     const reason =
       refusal instanceof Error && refusal.message ? refusal.message : 'receive loop ended'
     this.#logger?.debug('hub-like receive loop ended, scheduling reconnect', { reason })
-    // Awaited before the reconnect: the handler may correct the next dial's audience.
     if (this.#onAccessDenied != null && isAccessDenied(refusal)) {
       try {
         await this.#onAccessDenied()
@@ -423,7 +371,6 @@ class HubLikeAdapter {
         this.#logger?.warn('hub-like access-denied handler failed', { error })
       }
     }
-    // Load-bearing: `disconnected` reaches subscribers before the loop's first `reconnecting`.
     await this.#emit({ type: 'disconnected' })
   }
 
@@ -431,8 +378,6 @@ class HubLikeAdapter {
     if (this.#disposed || this.#controller.signal.aborted) {
       return
     }
-    // One open at a time: overlapping opens dispose each other's clients, and the overlap sustains
-    // itself. Recorded, not dropped: the asker may be the drain of the connection being built.
     if (this.#reconnectGate != null || this.#opening) {
       this.#reconnectPending = true
       return
@@ -455,7 +400,6 @@ class HubLikeAdapter {
     try {
       while (!this.#controller.signal.aborted && !this.#disposed) {
         const delay = this.#backoff(this.#reconnectAttempt++)
-        // `retryNow` wakes it.
         const wake = defer<void>()
         this.#wakeReconnect = wake.resolve
         try {
@@ -474,18 +418,14 @@ class HubLikeAdapter {
           this.#acks.detach()
           this.#channel = null
           await this.#openInner()
-          // After a failed FIRST connect, or `#ensureOpen` would tear this connection down.
           this.#opened = true
-          // Unproven opens (no topics yet) leave the backoff climbing.
           if (this.#proven) {
             this.#reconnectAttempt = 0
           }
-          // Before the gate resolves, so `connected` precedes queued operations.
           await this.#emit({ type: 'connected' })
           return
         } catch (error) {
           this.#recoveryClient = null
-          // Warn once per outage; the rest is the backoff working.
           const context = { attempt: this.#reconnectAttempt, error }
           if (this.#reconnectAttempt === 1) {
             this.#logger?.warn('hub-like reconnect attempt failed', context)
@@ -500,17 +440,11 @@ class HubLikeAdapter {
       this.#reconnectGate = null
       gate.resolve()
       if (this.#opened) this.#topics.flushRemovals()
-      // Settled after the gate drops, or a caller told "connected" would be refused next publish.
-      // Also settles waiters parked past the loop's end.
       this.#settleAttempt(this.#opened && this.#client != null)
       this.#replayPendingReconnect()
     }
   }
 
-  /**
-   * Answer a reconnect asked for while an open held the exclusion. Deferred a turn: callers parked
-   * on the resolved gate must resume before the next loop takes a fresh one.
-   */
   #replayPendingReconnect(): void {
     if (!this.#reconnectPending || this.#disposed || this.#controller.signal.aborted) {
       return
@@ -520,12 +454,6 @@ class HubLikeAdapter {
     }, 0)
   }
 
-  /**
-   * The live client, never one opened alongside a running reconnect: that loop owns the paced
-   * dialling. While it runs, a previously connected adapter WAITS (a commit made offline lands on
-   * return; the invite lane relies on it), and a never-connected one fails fast rather than hang
-   * whoever is bringing a lane up.
-   */
   async #ready(): Promise<Client<HubProtocol>> {
     if (this.#disposed) {
       throw new Error('hub-like adapter disposed')
@@ -539,9 +467,7 @@ class HubLikeAdapter {
     if (this.#disposed) {
       throw new Error('hub-like adapter disposed')
     }
-    // Nothing else is retrying: this starts the first dial, and its loop paces later callers.
     await this.#ensureOpen()
-    // Bind to the fresh client, not one a reconnect started meanwhile is tearing down.
     while (this.#reconnectGate != null) {
       await this.#reconnectGate
     }
@@ -555,10 +481,6 @@ class HubLikeAdapter {
     return client
   }
 
-  /**
-   * Try the hub now and answer whether it connected. Resets the backoff, so a failed manual retry
-   * leaves the automatic ones starting small.
-   */
   retryNow = async (): Promise<boolean> => {
     if (this.#disposed) {
       throw new Error('hub-like adapter disposed')
@@ -570,7 +492,6 @@ class HubLikeAdapter {
     this.#attemptWaiters.push(attempt.resolve)
     this.#reconnectAttempt = 0
     if (this.#reconnectGate == null) {
-      // Nothing is retrying: start a loop, whose first sleep the wake below cuts short.
       this.#scheduleReconnect()
     }
     this.#wakeReconnect?.()
@@ -586,7 +507,6 @@ class HubLikeAdapter {
     publishID,
   }: HubPublishParams): Promise<{ sequenceID: string }> => {
     if (senderDID !== this.#localDID) {
-      // The hub takes the sender from the signed `iss`, so this is only a caller bug to surface.
       this.#logger?.warn('hub-like publish senderDID does not match localDID', {
         senderDID,
         localDID: this.#localDID,
@@ -606,7 +526,6 @@ class HubLikeAdapter {
     after,
     limit,
   }: HubFetchTopicParams): Promise<HubFetchTopicResult> => {
-    // The hub takes the caller from the signed `iss`: `subscriberDID` is never on the wire.
     const client = await this.#ready()
     const result = await pacedRequest(
       this.#pacer,
@@ -620,7 +539,6 @@ class HubLikeAdapter {
         senderDID: message.senderDID,
         topicID: message.topicID,
         payload: fromB64(message.payload),
-        // A topic log's sequenceID IS the log position.
         logPosition: message.sequenceID,
       })),
       head: result.head,
@@ -634,8 +552,6 @@ class HubLikeAdapter {
     topicID,
     ...options
   }: HubBaseSubscribeParams): Promise<void> => {
-    // A DECLARATION: every registered topic is re-issued on the next connection. Parking like a
-    // publish would hang a lane being set up for as long as the hub stays away.
     if (this.#reconnectGate != null && this.#recoveryClient == null) {
       this.#topics.retain(topicID)
       return
@@ -656,7 +572,6 @@ class HubLikeAdapter {
         this.#pendingSubscribes.delete(settled)
       }
       if (accepted) return
-      // A transport failure is not acceptance: wait for recovery.
       await connectionEnded
       await this.#ready()
     }
@@ -668,7 +583,6 @@ class HubLikeAdapter {
   }: HubBaseUnsubscribeParams): Promise<void> => {
     if (this.#disposed) throw new Error('hub-like adapter disposed')
     if (!this.#topics.release(topicID)) return
-    // Released synchronously, before readiness can park behind a reconnect.
     if (this.#reconnectGate != null) return
     await this.#ready()
     await this.#topics.remove(topicID).catch(rethrowHubError)
@@ -684,7 +598,6 @@ class HubLikeAdapter {
     const subscription = this.#fanout.open(options, (sequenceID) => {
       this.#acks.ack(sequenceID)
     })
-    // The sink is registered first, so a late subscriber misses no in-flight frame.
     void this.#ensureOpen().catch((error) => {
       this.#logger?.warn('hub-like open on receive failed', { error })
     })
@@ -705,8 +618,6 @@ class HubLikeAdapter {
     this.#disposed = true
     this.#recoveryClient = null
 
-    // Acks go BEFORE the abort, which fails every send. An unacked frame is redelivered and MLS
-    // cannot open it twice. Bounded, so a dead connection cannot hold the dispose.
     const draining = this.#acks.drainForDispose()
     if (draining != null) await draining
 
@@ -721,15 +632,10 @@ class HubLikeAdapter {
 
     this.#fanout.close()
 
-    // Before awaiting the receive task, so the reader unblocks.
     try {
       this.#channel?.close()
-    } catch {
-      // ignore
-    }
+    } catch {}
 
-    // Also before that await: a reconnect loop parked in an open waits on requests that settle
-    // only when this client is disposed.
     const client = this.#client
     this.#client = null
     if (client != null) {
@@ -742,9 +648,7 @@ class HubLikeAdapter {
 
     try {
       await this.#receiveTask
-    } catch {
-      // ignore
-    }
+    } catch {}
 
     this.#channel = null
     this.#receiveTask = null

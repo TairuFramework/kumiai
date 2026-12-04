@@ -77,14 +77,10 @@ describe('createHubTunnelTransport channel semantics', () => {
     } finally {
       try {
         await client.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await server.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(serverDID)
       hub.disconnect(clientDID)
     }

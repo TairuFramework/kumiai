@@ -1158,7 +1158,6 @@ test('a lifecycle external replacement is refused when its subject is denied', a
       },
     },
   })
-  // Seed a known revocation on the offered epoch to exercise admission independently of removal.
   await author.applyLedgerEntries([token])
   await expect(author.processMessage({ message })).rejects.toMatchObject({ reason: 'invalid' })
 })
@@ -1325,7 +1324,6 @@ test('delayed application frame gets the same verdict before and after a later r
     group: peer.author,
     binding: await timedBinding({ identity, iat: 1500, exp: 2500 }),
   })
-  // The frame must stay openable three commits later, past kumiai's one retained past epoch.
   const config = advanced.newGroup.context.clientConfig
   if (config == null) throw new Error('Missing client config')
   config.keyRetentionConfig.retainKeysForEpochs = 4

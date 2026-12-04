@@ -9,7 +9,6 @@ import {
 
 export const MAX_APP_ENTRY_BYTES = 524_288
 
-/** Encoded app plaintext and the latest prepared publication attempt. */
 export type AppOutboxEntry = {
   seq: number
   protocol: string
@@ -18,24 +17,12 @@ export type AppOutboxEntry = {
   lastAttempt: { epoch: number; floor: string | null; attempts: number } | null
 }
 
-/**
- * The last processed commit-log position at `epoch`. `stranded` records that the peer must rejoin:
- * the strand that raised it is otherwise memory-only, and a restart at the same epoch could not
- * rediscover a fork it already stepped past. `position` is null when no position is durable yet.
- */
 export type CommitCursor = { position: string | null; epoch: number; stranded?: true }
 
-/**
- * Owned by one live peer per group. Writes are durable before resolution.
- * Hosts encrypt plaintext at rest and clear it on leave/deletion, choosing physical erasure policy.
- */
 export type AppOutbox = {
   getCommitCursor(): Promise<CommitCursor | null>
-  /** Durable after the paired MLS state. Null discards an unusable cursor. */
   putCommitCursor(cursor: CommitCursor | null): Promise<void>
-  /** Atomic insert or replace by seq. A rejection leaves storage unchanged. */
   put(entry: AppOutboxEntry): Promise<void>
-  /** Ascending sequence order. */
   list(): Promise<Array<AppOutboxEntry>>
   remove(seq: number): Promise<void>
   clear(): Promise<void>
@@ -59,7 +46,6 @@ export type AppOutboxAcceptance = {
   close: () => void
 }
 
-/** Accepted entries below the unresolved fence are available to the delivery worker. */
 export function createAppOutboxAcceptance(params: AppOutboxAcceptanceParams): AppOutboxAcceptance {
   const accepted = new Map<number, AppOutboxEntry>()
   const reservations = new Set<number>()
@@ -85,7 +71,6 @@ export function createAppOutboxAcceptance(params: AppOutboxAcceptanceParams): Ap
       listed = true
       resolveReady()
     } catch {
-      // No allocation happens until the durable inventory is known.
       if (!closed)
         retry = setTimeout(() => {
           void load()
@@ -97,7 +82,6 @@ export function createAppOutboxAcceptance(params: AppOutboxAcceptanceParams): Ap
   const accept = async (
     input: Pick<AppOutboxEntry, 'protocol' | 'prc' | 'data'>,
   ): Promise<void> => {
-    // Later calls must join the handoff until earlier waiters have resumed.
     if (!listed || waiting > 0) {
       waiting++
       try {

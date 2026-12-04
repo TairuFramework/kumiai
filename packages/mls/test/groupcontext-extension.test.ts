@@ -22,10 +22,6 @@ import {
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 
-/**
- * An add commit names the invitee's role entry by content id, so a receiver needs
- * the body out of band. Serve the invites' tokens back from a map the test fills.
- */
 function inviteLedger() {
   const tokens = new Map<string, string>()
   return {
@@ -39,7 +35,6 @@ function inviteLedger() {
   }
 }
 
-// kubun's genesis-anchor extension type (custom, non-default).
 const ANCHOR_TYPE = 0xff00
 
 function anchorExtension(did: string) {
@@ -49,8 +44,6 @@ function anchorExtension(did: string) {
   })
 }
 
-// Every group is anchored at creation, so an invitee leaf must advertise the
-// control extension types alongside the group's own custom anchor type.
 function memberCapabilities() {
   const base = controlCapabilities()
   return { ...base, extensions: [...base.extensions, ANCHOR_TYPE] }
@@ -73,17 +66,14 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    // Creator bakes the anchor into the GroupContext.
     const { group: aliceGroup } = await createGroup({
       now: Date.now,
       identity: alice,
       groupID: 'anchored-group',
       extensions: [anchorExtension(alice.id)],
     })
-    // Creator can read its own anchor.
     expect(readAnchor(aliceGroup.state.groupContext.extensions)).toBe(alice.id)
 
-    // Invitee generates a KeyPackage advertising the anchor capability.
     const bobBundle = await createKeyPackageBundle({
       now: Date.now,
       identity: bob,
@@ -97,7 +87,6 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
       permission: 'member',
     })
 
-    // This previously threw: "Added leaf node that doesn't support extension in GroupContext".
     const { welcomeMessage, commitMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -112,7 +101,6 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
       welcome: welcomeMessage,
       keyPackageBundle: bobBundle,
     })
-    // Joiner reads the same anchor after processWelcome.
     expect(readAnchor(bobGroup.state.groupContext.extensions)).toBe(alice.id)
   })
 
@@ -147,8 +135,6 @@ describe('Gap 1 — custom GroupContext extension capabilities', () => {
   })
 })
 
-// Reject any commit that carries a group_context_extensions proposal touching
-// the anchor type — kubun's immutability policy, expressed as a raw callback.
 const rejectAnchorMutation: IncomingMessageCallback = (incoming) => {
   if (incoming.kind === 'commit') {
     for (const { proposal } of incoming.proposals) {
@@ -169,7 +155,6 @@ describe('Gap 2 — commit policy hook', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    // Alice creates the anchored group with the immutability policy seeded.
     const { group: aliceGroup } = await createGroup({
       now: Date.now,
       identity: alice,
@@ -194,7 +179,6 @@ describe('Gap 2 — commit policy hook', () => {
       keyPackage: bobBundle.publicPackage,
       invite,
     })
-    // Bob joins with the same policy seeded; both now at epoch 1.
     const { group: bobGroup } = await processWelcome({
       identity: bob,
       invite,
@@ -204,7 +188,6 @@ describe('Gap 2 — commit policy hook', () => {
     })
     const epochBefore = bobGroup.epoch
 
-    // Alice commits a group_context_extensions change rewriting the anchor.
     const mutation = await createCommit({
       context: aliceAfterBob.context,
       state: aliceAfterBob.state,
@@ -217,7 +200,6 @@ describe('Gap 2 — commit policy hook', () => {
     })
     const mutatingCommit = encode(mlsMessageEncoder, mutation.commit)
 
-    // Bob's policy rejects it; epoch unchanged.
     await expect(bobGroup.processMessage({ message: mutatingCommit })).rejects.toBeInstanceOf(
       CommitRejectedError,
     )
@@ -225,7 +207,6 @@ describe('Gap 2 — commit policy hook', () => {
   })
 
   test('normal Add commit is unaffected by the policy', async () => {
-    // A policy that rejects anchor mutations must not reject an ordinary add.
     const alice = randomIdentity()
     const bob = randomIdentity()
     const carol = randomIdentity()
@@ -260,7 +241,6 @@ describe('Gap 2 — commit policy hook', () => {
       },
     })
 
-    // Alice adds Carol; Bob applies the add commit cleanly under the policy.
     const carolBundle = await createKeyPackageBundle({ now: Date.now, identity: carol })
     const { invite: carolInvite } = await createInvite({
       group: aliceAfterBob,
@@ -284,7 +264,6 @@ describe('Gap 2 — commit policy hook', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const carol = randomIdentity()
-    // Bob's handle default accepts everything; the per-call policy rejects all.
     const acceptAll: IncomingMessageCallback = () => 'accept'
     const rejectAll: IncomingMessageCallback = () => 'reject'
 
@@ -316,7 +295,6 @@ describe('Gap 2 — commit policy hook', () => {
     })
     const epochBefore = bobGroup.epoch
 
-    // Alice adds Carol; Bob's per-call rejectAll overrides his accept default.
     const carolBundle = await createKeyPackageBundle({ now: Date.now, identity: carol })
     const { invite: carolInvite } = await createInvite({
       group: aliceAfterBob,
@@ -362,7 +340,6 @@ describe('Gap 2 — commit policy hook', () => {
       keyPackage: bobBundle.publicPackage,
       invite,
     })
-    // Derived handle retains the policy (previously dropped — review issue #1).
     expect(aliceAfterBob.commitPolicy).toBe(rejectAnchorMutation)
 
     const { newGroup: aliceAfterRemove } = await removeMember({

@@ -44,7 +44,6 @@ import type { YieldOptions } from './types.js'
 
 export { controllerLogSize, HISTORY_HORIZON } from './history.js'
 
-/** Derived from a proof and the pre-commit tree; proposal comparison belongs to the commit gate. */
 export type LifecycleProofEffects = {
   controller: string
   recordedLog: ControllerLog
@@ -61,7 +60,6 @@ type AuthenticatedProof = {
   resetRef?: { snapshot: number }
 }
 
-/** Keep controller merge limits inside the lifecycle proof error boundary. */
 export async function mergeLifecycleProofLogs(
   controller: string,
   first: ControllerLog,
@@ -78,7 +76,6 @@ export async function mergeLifecycleProofLogs(
   }
 }
 
-/** Reattach historical closures without reviving unapplied current-epoch events. */
 export async function lifecycleProofLog(
   controller: string,
   ingested: IngestedControllerLog,
@@ -96,7 +93,6 @@ export async function lifecycleProofLog(
   )
 }
 
-/** Authenticate replayable log data without reading any membership state. */
 export async function authenticateLifecycleProof(
   controllerID: string,
   verified: VerifiedLedgerEntry<DeviceValue>,
@@ -196,11 +192,6 @@ export async function authenticateLifecycleProof(
   }
 }
 
-/**
- * A leaf that stays when its issuer is denied: in a group whose anchor names a controller, a
- * chained leaf of that controller carrying its holder's own valid grant from it, for a holder that
- * is not denied. The cascade skips it and survivor checks keep it.
- */
 export function isEvidencedChild(
   group: GroupHandle,
   leaf: LeafNode,
@@ -229,13 +220,11 @@ export function isEvidencedChild(
   )
 }
 
-/** Whether the member at `leafIndex` is an evidenced child that a cascade leaves in place. */
 export function isExemptMember(group: GroupHandle, leafIndex: number): boolean {
   const node = group.state.ratchetTree[leafIndex * 2]
   return node?.nodeType === nodeTypes.leaf && isEvidencedChild(group, node.leaf)
 }
 
-/** The entry must declare exactly the derived effects, in derivation order. */
 function effectsMatch(
   declared: Array<RevokedEffect> | undefined,
   derived: Array<RevokedEffect>,
@@ -249,7 +238,6 @@ function effectsMatch(
   })
 }
 
-/** Verify live effects while all leaves still describe the epoch before the commit. */
 export async function lifecycleProofEffects(
   group: GroupHandle,
   verified: VerifiedLedgerEntry<DeviceValue>,

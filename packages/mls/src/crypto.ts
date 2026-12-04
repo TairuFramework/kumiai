@@ -1,15 +1,3 @@
-/**
- * Pure @noble/* CryptoProvider for ts-mls.
- *
- * Replaces @hpke/core (which requires crypto.subtle) with direct use of:
- * - @noble/curves for X25519 ECDH and Ed25519 key generation
- * - a kokuin provider for Ed25519 signing and verification
- * - @noble/hashes for SHA-256/384/512 and HKDF
- * - @noble/ciphers for AES-GCM and ChaCha20-Poly1305
- *
- * This enables ts-mls to run on Hermes (React Native) where crypto.subtle is unavailable.
- */
-
 import { type CryptoProvider as KokuinCryptoProvider, nobleCrypto } from '@kokuin/crypto'
 import { gcm } from '@noble/ciphers/aes.js'
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
@@ -29,12 +17,7 @@ import {
   type SignatureSchemeDescriptor,
 } from './suites.js'
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 function getHashFn(name: string): { hash: HashFn; size: number } {
-  // Normalize: ts-mls uses both "SHA-256" and "SHA256" (from HKDF-SHA256)
   const normalized = name.replace('-', '')
   switch (normalized) {
     case 'SHA256':
@@ -47,10 +30,6 @@ function getHashFn(name: string): { hash: HashFn; size: number } {
       throw new Error(`Unsupported hash: ${name}`)
   }
 }
-
-// ---------------------------------------------------------------------------
-// Hash
-// ---------------------------------------------------------------------------
 
 function makeHash(hashName: string): Hash {
   const { hash } = getHashFn(hashName)
@@ -68,10 +47,6 @@ function makeHash(hashName: string): Hash {
   }
 }
 
-// ---------------------------------------------------------------------------
-// KDF (HKDF)
-// ---------------------------------------------------------------------------
-
 function makeKdf(kdfName: string): Kdf {
   const { hash, size } = getHashFn(kdfName.replace('HKDF-', ''))
   return {
@@ -84,10 +59,6 @@ function makeKdf(kdfName: string): Kdf {
     size,
   }
 }
-
-// ---------------------------------------------------------------------------
-// Signature
-// ---------------------------------------------------------------------------
 
 type MakeSignatureParams = {
   scheme: SignatureSchemeDescriptor
@@ -117,10 +88,6 @@ function makeSignature({ scheme, crypto, rng }: MakeSignatureParams): Signature 
   }
 }
 
-// ---------------------------------------------------------------------------
-// RNG
-// ---------------------------------------------------------------------------
-
 function makeRng(runtime: Runtime, customRandomBytes?: (n: number) => Uint8Array): Rng {
   if (customRandomBytes != null) {
     return { randomBytes: customRandomBytes }
@@ -132,10 +99,6 @@ function makeRng(runtime: Runtime, customRandomBytes?: (n: number) => Uint8Array
   }
 }
 
-// ---------------------------------------------------------------------------
-// HPKE (RFC 9180)
-// ---------------------------------------------------------------------------
-
 type AEADCipher = (
   key: Uint8Array,
   nonce: Uint8Array,
@@ -145,12 +108,10 @@ type AEADCipher = (
   decrypt: (ciphertext: Uint8Array) => Uint8Array
 }
 
-/** ts-mls expects CryptoKey-like objects; these wrap raw bytes to satisfy that shape. */
 type NobleKey = { raw: Uint8Array; type: string }
 
 function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
   const { kem } = hpkeAlg
-  // AEAD parameters — dispatch on the suite's AEAD algorithm
   let aeadKeySize: number
   let createAEADCipher: AEADCipher
   switch (hpkeAlg.aead) {
@@ -171,7 +132,6 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
   }
   const aeadNonceSize = 12
 
-  // HPKE suite ID for the full suite (KDF + AEAD)
   const kdfID =
     hpkeAlg.kdf === 'HKDF-SHA256' ? 0x0001 : hpkeAlg.kdf === 'HKDF-SHA384' ? 0x0002 : 0x0003
   const aeadID =
@@ -200,14 +160,11 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
     return (key as NobleKey).raw
   }
 
-  /**
-   * KeySchedule (RFC 9180 §5.1)
-   */
   function keySchedule(
     sharedSecret: Uint8Array,
     info: Uint8Array,
   ): { key: Uint8Array; baseNonce: Uint8Array; exporterSecret: Uint8Array } {
-    const mode = 0 // mode_base
+    const mode = 0
     const pskIDHash = labeledExtract(
       kdfHash,
       new Uint8Array(0),
@@ -361,7 +318,6 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
     },
 
     async generateKeyPair(): Promise<{ privateKey: unknown; publicKey: unknown }> {
-      // Preserve raw RNG keys: DeriveKeyPair applies HKDF and would change recorded sessions.
       const privateKey = rng.randomBytes(kem.secretLength)
       const publicKey = x25519.getPublicKey(privateKey)
       return { privateKey: wrapPrivateKey(privateKey), publicKey: wrapPublicKey(publicKey) }
@@ -372,20 +328,10 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
   } as Hpke
 }
 
-// ---------------------------------------------------------------------------
-// CryptoProvider
-// ---------------------------------------------------------------------------
-
 export type NobleCryptoProviderOptions = {
   ciphersuites?: ReadonlyArray<CiphersuiteDescriptor>
-  /** Custom random bytes function. Defaults to runtime.getRandomValues. */
   randomBytes?: (n: number) => Uint8Array
-  /** Runtime providing platform primitives. Defaults to createRuntime(). */
   runtime?: Runtime
-  /**
-   * Signs and verifies Ed25519. Defaults to kokuin's strict noble provider, so every backend
-   * accepts the same signatures and members cannot split on a non-canonical one.
-   */
   crypto?: KokuinCryptoProvider
 }
 
@@ -414,5 +360,4 @@ export function createNobleCryptoProvider(options?: NobleCryptoProviderOptions):
   }
 }
 
-/** Default noble CryptoProvider using the default runtime for RNG. */
 export const nobleCryptoProvider: CryptoProvider = createNobleCryptoProvider()

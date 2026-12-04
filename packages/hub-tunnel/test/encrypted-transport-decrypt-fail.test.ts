@@ -23,9 +23,6 @@ describe('createEncryptedHubTunnelTransport decrypt failures', () => {
     const aEncryptor = new FakeEncryptor({ key: SHARED_KEY })
     const bEncryptor = new FakeEncryptor({ key: SHARED_KEY })
 
-    // WHY: pre-arming the receiver's encryptor before any send means the very first
-    // inbound ciphertext deterministically fails to decrypt, while subsequent frames
-    // succeed. Simpler than wrapping the encryptor with a one-shot interceptor.
     bEncryptor.failNextDecrypts(1)
 
     const events: Array<ObservabilityEvent> = []
@@ -78,14 +75,10 @@ describe('createEncryptedHubTunnelTransport decrypt failures', () => {
     } finally {
       try {
         await aTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       try {
         await bTransport.dispose()
-      } catch {
-        // ignore
-      }
+      } catch {}
       hub.disconnect(aDID)
       hub.disconnect(bDID)
     }

@@ -4,9 +4,6 @@ import { FrameDecodeError } from './errors.js'
 
 export const HUB_FRAME_VERSION = 1
 
-// Permissive envelope schema: validates {header: object, payload: {typ: string}}
-// without enforcing JWT-specific header constraints (e.g. typ:'JWT').
-// Payload-shape validation is left to the consumer's own protocol schema.
 const enkakuMessageSchema = {
   type: 'object',
   properties: {

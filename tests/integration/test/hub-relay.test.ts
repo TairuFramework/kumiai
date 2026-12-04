@@ -95,7 +95,6 @@ describe('Hub relay: multi-device delivery', () => {
     const laptopID = randomIdentity()
     const inbox = fixtureTopic(`inbox:${laptopID.id}`)
 
-    // Laptop subscribes once, then goes offline (no open receive channel).
     const { client: laptopSetup } = testHub.connect(laptopID)
     await laptopSetup.subscribe({ topicID: inbox })
 
@@ -105,7 +104,6 @@ describe('Hub relay: multi-device delivery', () => {
     })
     await delay(50)
 
-    // Laptop reconnects and drains its durable inbox.
     const { client: laptop } = testHub.connect(laptopID)
     const channel = laptop.receive()
     const reader = channel.readable.getReader()
@@ -206,8 +204,6 @@ describe('Hub store: pagination and acks', () => {
 })
 
 describe('Hub groups: authorized-DID pub/sub', () => {
-  // The hub gates a group topic on an authorized-DID set fed to its authorize hook.
-  // The set is the group's known members; this test drives the hook and fan-out.
   function groupTopic(groupID: string): string {
     return fixtureTopic(`group/${groupID}`)
   }
@@ -215,8 +211,6 @@ describe('Hub groups: authorized-DID pub/sub', () => {
   function setupGroupHub(groupID: string, memberDIDs: Array<string>) {
     const members = new Set(memberDIDs)
     const authorize: AuthorizeHook = (req) => {
-      // Only the topic-scoped actions carry a `topicID`; anything else (a keypackage
-      // request, or an action added later) is not this gate's business and passes.
       if (!('topicID' in req)) return true
       if (req.topicID === groupTopic(groupID)) return members.has(req.did)
       return true
