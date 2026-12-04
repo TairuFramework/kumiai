@@ -1,5 +1,6 @@
 import { audienceConfirmation, now } from '@kokuin/capability'
 import {
+  type AddEvent,
   type ControllerLog,
   createAdd,
   createControllerIdentity,
@@ -12,9 +13,18 @@ import {
   encodeKey,
   epochHeads,
   foldLog,
+  type InceptionEvent,
+  type KeyState,
   type SignedEvent,
 } from '@kokuin/controller'
-import { createFullIdentity, createIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
+import {
+  createFullIdentity,
+  createIdentity,
+  type DIDString,
+  type MultiKeyIdentity,
+  type OwnIdentity,
+  stringifyToken,
+} from '@kokuin/token'
 import { type ControllerBinding, mintLeafCapability, mintTrustedGrant } from '@kumiai/mls'
 
 const controllerSeed = new Uint8Array(32).fill(31)
@@ -25,6 +35,24 @@ export function agent(seedByte: number): OwnIdentity {
   return { ...createFullIdentity({ privateKey }), privateKey }
 }
 type BindingIssuer = { identity: OwnIdentity; parent: string }
+export type EpochMember = {
+  identity: MultiKeyIdentity
+  did: DIDString
+  privateKey: Uint8Array
+  add: string
+  event: SignedEvent<AddEvent>
+}
+export type Epoch = {
+  seed: Uint8Array
+  did: DIDString
+  inception: SignedEvent<InceptionEvent>
+  log: ControllerLog
+  genesis: ControllerLog
+  deltas: Array<ControllerLog>
+  members: Array<EpochMember>
+  head: KeyState
+  root: { root: { seed: Uint8Array; profile: number } }
+}
 export async function buildEpoch({
   members = 3,
   renewEvery = 0,
@@ -35,7 +63,7 @@ export async function buildEpoch({
   renewEvery?: number
   until?: number
   revokes?: number
-} = {}) {
+} = {}): Promise<Epoch> {
   const seed = new Uint8Array(32).fill(31)
   const inception = await createInception({ seed: seed, profile: 0 })
   const did = didFromInception(inception.event)
@@ -113,7 +141,7 @@ export async function buildEpoch({
 
 type GrantParams = {
   identity: OwnIdentity
-  pin?: Awaited<ReturnType<typeof buildEpoch>>['members'][number]
+  pin?: EpochMember
   iat?: number
 }
 

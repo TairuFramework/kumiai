@@ -1,4 +1,5 @@
-import type { StoredMessage } from '@kumiai/hub-protocol'
+import type { ProcedureHandlers } from '@enkaku/server'
+import type { HubProtocol, HubStore, StoredMessage } from '@kumiai/hub-protocol'
 import { reset, setup } from '@sozai/log'
 import { describe, expect, onTestFinished, test } from 'vitest'
 
@@ -22,7 +23,7 @@ function ackFeed() {
 }
 
 function open(params: {
-  handlers: ReturnType<typeof createHandlers>
+  handlers: ProcedureHandlers<HubProtocol>
   acks: ReadableStream<{ ack: Array<string> }>
   written: Array<Frame>
 }) {
@@ -45,7 +46,7 @@ function open(params: {
 }
 
 type SeedParams = {
-  store: ReturnType<typeof createMemoryStore>
+  store: HubStore
   count: number
   bytes?: number
 }

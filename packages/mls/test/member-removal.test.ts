@@ -13,9 +13,11 @@ import {
   MAX_EPOCH_EVENTS,
   MAX_LOG_EVENTS,
   pruneLog,
+  type RemoveEvent,
+  type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
-import { type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { type DIDString, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { toB64U } from '@sozai/codec'
 import { defaultProposalTypes, type LeafIndex } from 'ts-mls'
@@ -29,7 +31,7 @@ import { incomingFacts } from '../src/engine/incoming.js'
 import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { ownedLeaf } from '../src/engine/state-access.js'
 import { LeafBindingError, RevokeProofError } from '../src/errors.js'
-import { commitLedgerEntries } from '../src/group.js'
+import { commitLedgerEntries, type GroupHandle } from '../src/group.js'
 import { buildCommitPolicyContext } from '../src/group-handle.js'
 import * as api from '../src/group-lifecycle.js'
 import { processWelcome } from '../src/group-welcome.js'
@@ -41,7 +43,7 @@ import { authenticateLifecycleProof } from '../src/lifecycle-proof.js'
 import { claimsFor, effectiveAuthorityOf, effectOf } from '../src/member-root.js'
 import { recoverySignerEligible } from '../src/recovery-verdict.js'
 import { DEVICE_ENTRY_TYPE, denySetOf, registryForLog } from '../src/registry.js'
-import { buildEpoch } from './fixtures/controller-epoch.js'
+import { buildEpoch, type Epoch, type EpochMember } from './fixtures/controller-epoch.js'
 import { bundleBytes, engineState, restoreFromState, welcomeBytes } from './fixtures/engine.js'
 import {
   agent,
@@ -62,20 +64,38 @@ async function head(did: string, log: ControllerLog) {
   return folded.head
 }
 
+type GrantParams = {
+  pin: EpochMember
+  audience: OwnIdentity
+  extra?: Record<string, unknown>
+}
+
+type Fixture = Epoch & {
+  identity: OwnIdentity
+  tokens: Map<string, string>
+  group: GroupHandle
+  receiver: GroupHandle
+  device: OwnIdentity
+  binding: ControllerBinding
+  a: EpochMember
+  b: EpochMember
+  c: EpochMember
+  grant: (params: GrantParams) => Promise<string>
+  rmv: SignedEvent<RemoveEvent>
+  removedLog: ControllerLog
+  remove: Array<{ did: DIDString; add: string }>
+  publish: (group: GroupHandle) => void
+  build: (survivors?: Array<string>, log?: ControllerLog) => Promise<api.RevokeBuildResult>
+}
+
 async function fixture(
   kind: 'direct' | 'parent' | 'membership' | 'holder' | 'root-holder' = 'direct',
-) {
+): Promise<Fixture> {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const epoch = await buildEpoch({ members: 3, renewEvery: 2000 })
   const [a, b, c] = epoch.members
   if (a == null || b == null || c == null) throw new Error('Missing members')
   const setup = await pipelineGroup({ controllerLog: epoch.log })
-  type GrantParams = {
-    pin: typeof a
-    audience: OwnIdentity
-    extra?: Record<string, unknown>
-  }
-
   const grant = async ({ pin, audience, extra = {} }: GrantParams) =>
     stringifyToken(
       await pin.identity.signToken({
@@ -153,15 +173,15 @@ async function fixture(
   }
 }
 
-function built(result: Awaited<ReturnType<typeof api.revokeWithProof>>) {
+function built(result: api.RevokeBuildResult) {
   expect(result.status).toBe('built')
   if (result.status !== 'built') throw new Error(JSON.stringify(result))
   return result.result
 }
 
 type SettleParams = {
-  f: Awaited<ReturnType<typeof fixture>>
-  log?: Awaited<ReturnType<typeof fixture>>['removedLog']
+  f: Fixture
+  log?: ControllerLog
   drop?: Array<string>
 }
 

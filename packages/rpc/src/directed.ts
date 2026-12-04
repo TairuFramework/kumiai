@@ -409,7 +409,7 @@ export function createUnroutedTagResponder(params: UnroutedTagResponderParams): 
   let tail: Promise<void> = Promise.resolve()
   const unsubscribe = inbound((message) => {
     if (isRegistered(message.protocol)) return
-    let frame: ReturnType<typeof decodeFrame>
+    let frame: HubFrame
     try {
       frame = decodeFrame(message.payload)
     } catch {

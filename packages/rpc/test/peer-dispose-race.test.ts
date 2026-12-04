@@ -1003,7 +1003,7 @@ function countClientDisposes(): { count: () => number; restore: () => void } {
   let calls = 0
   const spy = vi.spyOn(BroadcastClient.prototype, 'dispose').mockImplementation(function (
     this: BroadcastClient,
-    ...args: Parameters<typeof original>
+    ...args: Parameters<BroadcastClient['dispose']>
   ) {
     calls++
     return original.apply(this, args)

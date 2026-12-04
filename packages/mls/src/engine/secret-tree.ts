@@ -86,14 +86,16 @@ export type AdvanceSendingRatchetParams = {
   target: number
 }
 
+export type AdvancedSendingRatchet = {
+  ratchet: GenerationSecret
+  consumed: Array<Uint8Array>
+}
+
 export async function advanceSendingRatchet({
   context,
   ratchet,
   target,
-}: AdvanceSendingRatchetParams): Promise<{
-  ratchet: GenerationSecret
-  consumed: Array<Uint8Array>
-}> {
+}: AdvanceSendingRatchetParams): Promise<AdvancedSendingRatchet> {
   const consumed: Array<Uint8Array> = []
   let { secret, generation } = ratchet
   try {

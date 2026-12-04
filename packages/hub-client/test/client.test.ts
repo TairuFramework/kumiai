@@ -2,9 +2,9 @@ import { Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
-import type { FetchTopicResult, HubProtocol } from '@kumiai/hub-protocol'
+import type { FetchTopicResult, HubProtocol, HubStore } from '@kumiai/hub-protocol'
 import { keyPackageDigest } from '@kumiai/hub-protocol'
-import { createHub, createMemoryStore } from '@kumiai/hub-server'
+import { createHub, createMemoryStore, type HubInstance } from '@kumiai/hub-server'
 import { fromUTF, toB64, toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
@@ -32,7 +32,9 @@ function encodePayload(value: string): string {
   return toB64(fromUTF(value))
 }
 
-function createTestHub() {
+type TestHub = { hub: HubInstance; hubID: string; store: HubStore; transports: HubTransports }
+
+function createTestHub(): TestHub {
   const store = createMemoryStore()
   const hubIdentity = randomIdentity()
   const transports: HubTransports = new DirectTransports()
@@ -44,7 +46,7 @@ function createTestHub() {
   return { hub, hubID: hubIdentity.id, store, transports }
 }
 
-function createTestClient(testHub: ReturnType<typeof createTestHub>, identity = randomIdentity()) {
+function createTestClient(testHub: TestHub, identity = randomIdentity()) {
   const transports: HubTransports = new DirectTransports()
   testHub.hub.server.handle(transports.server)
   const rawClient = new Client<HubProtocol>({

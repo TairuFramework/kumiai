@@ -8,6 +8,7 @@ import {
   type SignedPayload,
   type SigningIdentity,
   stringifyToken,
+  type Token,
   verifyToken,
 } from '@kokuin/token'
 
@@ -97,7 +98,7 @@ export async function verifyLedgerEntry<TValue = unknown>({
   token,
   ...options
 }: VerifyLedgerEntryParams): Promise<VerifiedLedgerEntry<TValue> | null> {
-  let verified: Awaited<ReturnType<typeof verifyToken<LedgerEntry<TValue>>>>
+  let verified: Token<LedgerEntry<TValue>>
   try {
     verified = await verifyToken<LedgerEntry<TValue>>({
       ...options,

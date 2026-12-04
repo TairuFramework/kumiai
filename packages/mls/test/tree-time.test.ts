@@ -15,17 +15,16 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { mintLeafCapability } from '../src/capability.js'
 import { foldControllerLog } from '../src/controller-log.js'
+import type { EngineLeaf } from '../src/engine/incoming.js'
 import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { ownedLeaf } from '../src/engine/state-access.js'
 import { attestedTreeTime, isLapsed, leafAt, treeTime } from '../src/lifecycle.js'
 import { registryForLog } from '../src/registry.js'
-import { buildEpoch } from './fixtures/controller-epoch.js'
+import { buildEpoch, type Epoch } from './fixtures/controller-epoch.js'
 import { reconstructGroup as deriveGroup, engineState, treeSnapshot } from './fixtures/engine.js'
 import { agent, pipelineGroup, rawBundle, timedBinding } from './fixtures/lifecycle-pipeline.js'
 
 afterEach(() => vi.restoreAllMocks())
-
-type Epoch = Awaited<ReturnType<typeof buildEpoch>>
 
 type MemberLeafParams = {
   f: Epoch
@@ -63,9 +62,7 @@ async function memberLeaf({ f, index, iat, options = {} }: MemberLeafParams) {
   ).publicPackage.leafNode
 }
 
-function tree(
-  ...leaves: Array<NonNullable<ReturnType<typeof leafAt>>>
-): ClientState['ratchetTree'] {
+function tree(...leaves: Array<EngineLeaf>): ClientState['ratchetTree'] {
   return leaves.flatMap((leaf, index) => [
     ...(index === 0 ? [] : [undefined]),
     { nodeType: nodeTypes.leaf, leaf } as const,

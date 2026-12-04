@@ -2,6 +2,7 @@ import { randomIdentity } from '@kokuin/token'
 import {
   createHubTunnelTransport,
   createSharedHub,
+  type HubBaseSubscribeParams,
   type HubFrameMessageBody,
 } from '@kumiai/hub-tunnel'
 import { commitInvite } from '@kumiai/mls'
@@ -199,7 +200,7 @@ test('traffic for a disposed peer stays durable without ending a surviving tunne
   const peerHub = {
     ...aliceWire,
     ...view,
-    subscribe: async (params: Parameters<typeof view.subscribe>[0]) => {
+    subscribe: async (params: HubBaseSubscribeParams) => {
       await view.subscribe(params)
       peerTopics.add(params.topicID)
     },

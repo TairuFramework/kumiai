@@ -8,7 +8,7 @@ import { HozonDB } from '@hozon/db'
 import { NodeSQLiteAdapter } from '@hozon/node-sqlite'
 import { PostgresAdapter } from '@hozon/postgres'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
-import { composeHubServer } from '@kumiai/hub-http'
+import { composeHubServer, type HubServerComposition } from '@kumiai/hub-http'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import { afterEach, beforeEach, describe, expect, inject, test } from 'vitest'
 
@@ -72,7 +72,7 @@ function backends(): Array<Backend> {
 }
 
 type RunningServer = {
-  server: Awaited<ReturnType<typeof composeHubServer>>['server']
+  server: HubServerComposition['server']
 }
 
 type ConnectedClient = {
@@ -205,7 +205,7 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
 })
 
 describe.skipIf(postgresBackend == null)('hub HTTP deployment (postgres)', () => {
-  const running: Array<Awaited<ReturnType<typeof composeHubServer>>['server']> = []
+  const running: Array<HubServerComposition['server']> = []
   const clients: Array<ConnectedClient> = []
 
   afterEach(async () => {

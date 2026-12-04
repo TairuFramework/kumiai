@@ -2,7 +2,7 @@ import { fromUTF } from '@sozai/codec'
 import { describe, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
-import type { AppDeliveryResumed, AppDeliveryStalled } from '../src/app-lane.js'
+import type { AppDeliveryResumed, AppDeliveryStalled, AppLane } from '../src/app-lane.js'
 import { createAppLane } from '../src/app-lane.js'
 import type { PendingAppFrame } from '../src/crypto.js'
 import { isAppFrameStorageError } from '../src/crypto.js'
@@ -10,7 +10,7 @@ import { adaptBusHandlers } from '../src/handlers.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
-import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
+import { createFakeCrypto, type FakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { buildLedgerCommit, chat, makeMLSPeer } from './fixtures/peer.js'
 
 const topicID = protocolTopic({
@@ -45,7 +45,7 @@ function pendingStore() {
 
 type PublishParams = {
   hub: DurableFakeHub
-  sender: ReturnType<typeof createFakeCrypto>
+  sender: FakeCrypto
   text: string
 }
 
@@ -375,7 +375,7 @@ describe('durable storage stall', () => {
     })
     const cursor = createMemoryAppCursorStore()
     const stalled = vi.fn()
-    let lane: ReturnType<typeof createAppLane>
+    let lane: AppLane
     const resumed = vi.fn(() => lane.reset())
     const fetchTopic = vi.fn(async ({ after }: { after?: string }) => {
       return {
@@ -440,7 +440,7 @@ describe('durable storage stall', () => {
     })
     const cursor = createMemoryAppCursorStore()
     const stalled = vi.fn()
-    let lane: ReturnType<typeof createAppLane>
+    let lane: AppLane
     const resumed = vi.fn(() => lane.reset())
     const fetchTopic = vi.fn(async ({ after }: { after?: string }) => {
       return {
@@ -552,7 +552,7 @@ describe('durable storage stall', () => {
     const stalled = vi.fn(() => {
       throw new Error('stall observer failed')
     })
-    let lane: ReturnType<typeof createAppLane>
+    let lane: AppLane
     const resumed = vi.fn(() => {
       if (resumed.mock.calls.length === 1) lane.reset()
       throw new Error('resume observer failed')

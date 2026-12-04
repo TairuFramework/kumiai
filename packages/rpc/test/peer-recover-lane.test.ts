@@ -13,7 +13,7 @@ import {
 import { decodeRecoveryReply, encodeRecoveryReply, encodeRecoveryRequest } from '../src/recovery.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit, publishedCommitDigest } from './fixtures/commits.js'
-import { createFakeCrypto } from './fixtures/fake-crypto.js'
+import { createFakeCrypto, type FakeCrypto } from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import {
   createMemoryGroupMLS,
@@ -648,7 +648,7 @@ async function starveBootstrap(
   rs: Uint8Array,
 ): Promise<{
   aliceMLS: MemoryGroupMLS
-  aliceCrypto: ReturnType<typeof createFakeCrypto>
+  aliceCrypto: FakeCrypto
   bob: TestPeer
 }> {
   const bobCrypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })

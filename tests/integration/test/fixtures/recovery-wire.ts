@@ -1,5 +1,10 @@
 import { encodeMultibase, normalizeDID, type OwnIdentity, stringifyToken } from '@kokuin/token'
-import { exportGroupInfo, type GroupHandle, verifyRecoveryRequest } from '@kumiai/mls'
+import {
+  exportGroupInfo,
+  type GroupHandle,
+  type VerifiedRecoveryRequest,
+  verifyRecoveryRequest,
+} from '@kumiai/mls'
 import { independentPeer } from '@kumiai/mls-rpc-testing'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@sozai/bytes'
@@ -46,7 +51,7 @@ export async function sealRecoveryGroupInfo(params: {
   ledgerTokens: Array<string>
   signer: OwnIdentity
   hpke: MlsContext['cipherSuite']['hpke']
-  request: Awaited<ReturnType<typeof verifyRecoveryRequest>>
+  request: VerifiedRecoveryRequest
 }) {
   const verified = params.request
   const message = decode(mlsMessageDecoder, params.groupInfo)

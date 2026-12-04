@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest'
 import { createEncryptedHubTunnelTransport } from '../src/encrypted-transport.js'
 import type { Encryptor } from '../src/encryptor.js'
 import { decodeEnvelope } from '../src/envelope.js'
-import { FakeHub } from './fixtures/fake-hub.js'
+import { FakeHub, type FakeHubPublishParams } from './fixtures/fake-hub.js'
 
 const identityEncryptor: Encryptor = {
   encrypt: async (plaintext) => plaintext,
@@ -30,7 +30,7 @@ describe('createEncryptedHubTunnelTransport', () => {
       events: hub.events,
     }
     const recordingHub = {
-      publish: async (params: Parameters<typeof observedHub.publish>[0]) => {
+      publish: async (params: FakeHubPublishParams) => {
         sentEnvelopes.push(params.payload)
         return await observedHub.publish(params)
       },

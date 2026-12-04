@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { OwnIdentity } from '@kokuin/token'
 import * as mls from '@kumiai/mls'
 import {
   type ControllerBinding,
@@ -14,6 +15,7 @@ import {
   type SerializedGroupState,
   serializeGroupState,
 } from '@kumiai/mls'
+import type { GroupMLS } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
@@ -27,7 +29,20 @@ import {
 import { createRealBoundRecovery } from './fixtures/bound-group.js'
 import * as fixture from './fixtures/controller.js'
 
-async function chainedRecovery() {
+type HeldBinding = ControllerBinding & { holderGrant: string }
+
+type ChainedRecovery = {
+  bob: OwnIdentity
+  binding: HeldBinding
+  refreshed: HeldBinding
+  member: () => GroupHandle
+  reload: (next: GroupHandle) => void
+  requester: (recoveryBinding?: RecoveryBinding) => GroupMLS
+  responder: GroupMLS
+  source: () => GroupHandle
+}
+
+async function chainedRecovery(): Promise<ChainedRecovery> {
   const alice = fixture.agent(41)
   const bob = fixture.agent(61)
   const now = Date.now()
@@ -157,8 +172,8 @@ test('the real recovery fixture delivers an input invite with its preservation c
 })
 
 type RecoverParams = {
-  fixture: Awaited<ReturnType<typeof chainedRecovery>>
-  requester: ReturnType<typeof createGroupMLS>
+  fixture: ChainedRecovery
+  requester: GroupMLS
   requestID: string
 }
 
@@ -175,10 +190,7 @@ async function recover({ fixture, requester, requestID }: RecoverParams) {
   return pending
 }
 
-async function acceptRecovery(
-  fixture: Awaited<ReturnType<typeof chainedRecovery>>,
-  requester: ReturnType<typeof createGroupMLS>,
-) {
+async function acceptRecovery(fixture: ChainedRecovery, requester: GroupMLS) {
   const pending = await recover({ fixture, requester, requestID: 'chained-recovery' })
   await expect(
     fixture.responder.processCommit({

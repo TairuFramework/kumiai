@@ -60,8 +60,8 @@ export function renewalTree(
   binding: ControllerBinding,
 ): {
   state: EngineState
-  original: ReturnType<typeof ownedLeaf>
-  own: ReturnType<typeof ownedLeaf>
+  original: OwnedLeaf
+  own: OwnedLeaf
 } {
   const index = nativeState(state).privatePath.leafIndex * 2
   const tree = nativeState(state).ratchetTree.slice()

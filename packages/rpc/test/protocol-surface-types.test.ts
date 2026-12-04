@@ -1,7 +1,7 @@
 import type { GatheredReply } from '@kumiai/broadcast'
 import { expectTypeOf, test } from 'vitest'
 
-import type { createGroupPeer, InternalSurface, ProtocolSurface } from '../src/peer.js'
+import type { GroupPeer, InternalSurface, ProtocolSurface } from '../src/peer.js'
 import { defineGroupProtocol } from '../src/protocol.js'
 
 test('protocol surface types (checked by tsc, not run)', () => {})
@@ -26,7 +26,7 @@ type Protocols = { chat: typeof chat }
 type _Forged = ProtocolSurface<typeof chat, never, never>
 
 // Never called at runtime; present only for `tsc` to check. Every `@ts-expect-error` fires only if
-async function _protocolSurfaceTypes(peer: ReturnType<typeof createGroupPeer<Protocols>>) {
+async function _protocolSurfaceTypes(peer: GroupPeer<Protocols>) {
   const chat = peer.protocol('chat')
 
   await chat.dispatch('chat/posted', { data: { text: 'hi' } })

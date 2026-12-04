@@ -13,7 +13,7 @@ import {
   epochHeads,
   snapshotOf,
 } from '@kokuin/controller'
-import { type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { type MultiKeyIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import { defaultProposalTypes, encode, joinGroup, mlsMessageEncoder, nodeTypes } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -27,6 +27,7 @@ import {
   nativeState,
 } from '../src/engine/native-state.js'
 import { ownedLeaf } from '../src/engine/state-access.js'
+import type { GroupHandle } from '../src/group.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { deviceDenyHolderFor, resolveMLSContext, withJudging } from '../src/group-context.js'
 import { createGroup } from '../src/group-create.js'
@@ -39,7 +40,7 @@ import { verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { DEVICE_ENTRY_TYPE, recordedLogOf } from '../src/registry.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { denyEffects } from './fixtures/controller-chain.js'
-import { buildEpoch } from './fixtures/controller-epoch.js'
+import { buildEpoch, type Epoch, type EpochMember } from './fixtures/controller-epoch.js'
 import {
   bundleBytes,
   constructFromEngine,
@@ -137,7 +138,15 @@ async function head(did: string, log: ControllerLog) {
   return folded.head
 }
 
-async function fixture({ members = 1, creatorMember = false } = {}) {
+type Fixture = Epoch & {
+  group: GroupHandle
+  identity: MultiKeyIdentity | OwnIdentity
+  binding: ControllerBinding
+  member: EpochMember
+  publish: (entries: Array<string>) => void
+}
+
+async function fixture({ members = 1, creatorMember = false } = {}): Promise<Fixture> {
   vi.spyOn(Date, 'now').mockReturnValue(150000)
   const epoch = await buildEpoch({ members })
   const member = epoch.members[0]
@@ -165,8 +174,6 @@ async function fixture({ members = 1, creatorMember = false } = {}) {
   }
   return { ...epoch, group, identity, binding, member, publish }
 }
-
-type Fixture = Awaited<ReturnType<typeof fixture>>
 
 type GrantParams = {
   f: Fixture

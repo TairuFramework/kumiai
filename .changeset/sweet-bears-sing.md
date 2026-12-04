@@ -4,6 +4,7 @@
 "@kumiai/mls-hub": minor
 "@kumiai/hub-client": minor
 "@kumiai/rpc-conformance": minor
+"@kumiai/rpc": minor
 ---
 
 For the upcoming coordinated 0.14 release, move the MLS implementation behind packages/mls/src/engine and replace public ts-mls types with kumiai-owned APIs. This intent supplements the existing 0.14 band intent; no release is published by this change.
@@ -33,3 +34,5 @@ Rename the ciphersuite descriptor types to the stack abbreviation casing: KemDes
 Functions with three or more parameters take one named parameters object. Changed public signatures:
 
 - `@kumiai/hub-client` publishWithin: `(sent, timeoutMs, peerDID, operation?)` -> `({ sent, timeoutMs, peerDID, operation? }: PublishWithinParams<T>)`, with PublishWithinParams exported.
+
+Export named type DecodedHandshakeFrame from @kumiai/rpc.

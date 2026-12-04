@@ -1,4 +1,4 @@
-import { randomIdentity } from '@kokuin/token'
+import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -40,7 +40,7 @@ async function threeMemberGroup(groupID: string) {
 
   const join = async (
     admin: GroupHandle,
-    identity: ReturnType<typeof randomIdentity>,
+    identity: OwnIdentity,
   ): Promise<{ adminGroup: GroupHandle; joined: GroupHandle; commit: Uint8Array }> => {
     const { invite } = await createInvite({
       group: admin,

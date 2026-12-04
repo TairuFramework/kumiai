@@ -16,7 +16,7 @@ import {
   HandshakeWindowError,
 } from '../errors.js'
 import { type NativeState, nativeContext, nativeState } from './native-state.js'
-import { advanceSendingRatchet } from './secret-tree.js'
+import { type AdvancedSendingRatchet, advanceSendingRatchet } from './secret-tree.js'
 import type { EngineContext, EngineState, HandshakeReservation } from './state.js'
 
 const HANDSHAKE_WINDOW_DIVISOR = 2
@@ -111,7 +111,7 @@ export async function advanceSenderGeneration({
   const secretTree = nativeState(base).secretTree
   const leaf = secretTree.leafNodes[node]
   if (leaf == null) throw new Error('unreachable: an encrypt derives the sender leaf')
-  let advanced: Awaited<ReturnType<typeof advanceSendingRatchet>>
+  let advanced: AdvancedSendingRatchet
   try {
     advanced = await advanceSendingRatchet({
       context: nativeContext(context),

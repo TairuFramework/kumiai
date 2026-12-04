@@ -10,7 +10,7 @@ import { decodeAppAAD } from '../src/app-aad.js'
 import type { GroupUnwrapResult } from '../src/crypto.js'
 import { createDirectedClient, createInboxAcceptor, createInboxPath } from '../src/directed.js'
 import { encodeDirectedPayload } from '../src/directed-tag.js'
-import { createHubMux } from '../src/hub-mux.js'
+import { createHubMux, type HubMux } from '../src/hub-mux.js'
 import { inboxTopic } from '../src/topic.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 
@@ -206,7 +206,7 @@ describe('directed RPC', () => {
     })
 
     type CallerEntry = {
-      mux: ReturnType<typeof createHubMux>
+      mux: HubMux
       client: Client<Protocol>
       dispose: () => Promise<void>
       n: number

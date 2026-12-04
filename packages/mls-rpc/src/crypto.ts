@@ -23,6 +23,13 @@ const ENTRY_NONCE_BYTES = 24
 
 const ENTRY_VERSION = 1
 
+type OpenedAppFrame = {
+  payload: Uint8Array
+  senderDID: string
+  aad: Uint8Array
+  epoch: number
+}
+
 export type DeriveEntryKeyParams = {
   handle: GroupHandle
   label?: string
@@ -138,7 +145,10 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
           }
         }
         let openError: unknown
-        const open = async (group: GroupHandle, persistStaged: typeof persistOpened) => {
+        const open = async (
+          group: GroupHandle,
+          persistStaged: typeof persistOpened,
+        ): Promise<OpenedAppFrame> => {
           const epoch = Number(group.epoch)
           const frameEpoch = readMessageEpoch(bytes)
           if (frameEpoch != null && Number(frameEpoch) !== epoch) {
@@ -162,7 +172,7 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
           })
           return { ...result, epoch }
         }
-        let opened: Awaited<ReturnType<typeof open>>
+        let opened: OpenedAppFrame
         try {
           opened = await access.open({
             fn: async (group, persistStaged) => {

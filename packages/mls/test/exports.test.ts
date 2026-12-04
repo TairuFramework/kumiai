@@ -36,6 +36,7 @@ import {
   registryForLog,
   removalEvidence,
   SETTLE_PROMPT_EPOCH_EVENTS,
+  type SerializedGroupState,
   settleAdvisory,
   survivorTargets,
 } from '../src/index.js'
@@ -165,7 +166,6 @@ test('group state and proposal helpers are available through the package entry p
     sender,
   }
   expect(proposal.extensions).toEqual([extension])
-  const reader: (serialized: Parameters<typeof readGroupStateSummary>[0]) => GroupStateSummary =
-    readGroupStateSummary
+  const reader: (serialized: SerializedGroupState) => GroupStateSummary = readGroupStateSummary
   expect(reader).toEqual(expect.any(Function))
 })

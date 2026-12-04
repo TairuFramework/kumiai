@@ -5,7 +5,7 @@ import { encodeAppAAD } from '../src/app-aad.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
-import { makeMLSPeer } from './fixtures/peer.js'
+import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 import { createSingleConnectionHost, deferred } from './fixtures/single-connection-host.js'
 
 const topicID = protocolTopic({
@@ -71,7 +71,7 @@ describe('single-connection durable host contract', () => {
     const entered = deferred<void>()
     const release = deferred<void>()
     const applied: Array<string> = []
-    let peer: ReturnType<typeof makeMLSPeer>
+    let peer: TestPeer
     peer = makeMLSPeer({
       hub,
       localDID: 'bob',
@@ -111,7 +111,7 @@ describe('single-connection durable host contract', () => {
     const startAwait = deferred<void>()
     const abort = deferred<void>()
     const returned = deferred<void>()
-    let peer: ReturnType<typeof makeMLSPeer>
+    let peer: TestPeer
     peer = makeMLSPeer({
       hub,
       localDID: 'bob',

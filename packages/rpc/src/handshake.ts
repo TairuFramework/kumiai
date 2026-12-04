@@ -41,11 +41,13 @@ export function encodeHandshakeFrame({ kind, payload }: EncodeHandshakeFramePara
   return frame
 }
 
-export function decodeHandshakeFrame(frame: Uint8Array): {
+export type DecodedHandshakeFrame = {
   version: number
   kind: HandshakeKind
   payload: Uint8Array
-} {
+}
+
+export function decodeHandshakeFrame(frame: Uint8Array): DecodedHandshakeFrame {
   if (frame.length < HEADER_LENGTH) {
     throw new Error('handshake frame is too short')
   }

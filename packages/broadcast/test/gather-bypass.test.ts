@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
-import { createMemoryBus } from '../src/bus.js'
+import { type BroadcastBus, createMemoryBus } from '../src/bus.js'
 import { BroadcastClient } from '../src/client.js'
 import { createBroadcastResponder, suppressible } from '../src/responder.js'
 import { createBroadcastTransport } from '../src/transport.js'
@@ -8,7 +8,7 @@ import { createBroadcastTransport } from '../src/transport.js'
 const TOPIC = 'topic:gb'
 const flush = () => new Promise((r) => setTimeout(r, 50))
 
-function responder(bus: ReturnType<typeof createMemoryBus>, from: string) {
+function responder(bus: BroadcastBus, from: string) {
   return createBroadcastResponder({
     transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     from,

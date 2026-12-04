@@ -1,4 +1,4 @@
-import { randomIdentity } from '@kokuin/token'
+import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
   commitInvite,
   createGroup,
@@ -231,7 +231,7 @@ describe('a provisioned bundle against real MLS', () => {
     if (bundle == null) return
 
     const ledger = createLedger()
-    const join = async (inviter: ReturnType<typeof randomIdentity>, groupID: string) => {
+    const join = async (inviter: OwnIdentity, groupID: string) => {
       const { group } = await createGroup({
         now: Date.now,
         identity: inviter,

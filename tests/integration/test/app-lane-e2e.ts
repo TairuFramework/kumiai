@@ -57,7 +57,9 @@ export const chat = {
 
 export type Protocols = { chat: typeof chat }
 
-export function createMemoryAnchorStore(): AnchorStore & { stored: () => Anchor | null } {
+export type MemoryAnchorStore = AnchorStore & { stored: () => Anchor | null }
+
+export function createMemoryAnchorStore(): MemoryAnchorStore {
   let slot: AnchorSlot | null = null
   return {
     load: async () => slot,
@@ -68,9 +70,11 @@ export function createMemoryAnchorStore(): AnchorStore & { stored: () => Anchor 
   }
 }
 
-export function createMemoryAppCursorStore(): AppCursorStore & {
+export type MemoryAppCursorStore = AppCursorStore & {
   stored: (topicID: string) => string | null
-} {
+}
+
+export function createMemoryAppCursorStore(): MemoryAppCursorStore {
   const positions = new Map<string, string>()
   return {
     load: async (topicID: string) => positions.get(topicID) ?? null,
@@ -100,7 +104,9 @@ export function decodeJournal(bytes: Uint8Array): SerializedGroupState {
   return { ...serialized, mlsState: new Uint8Array(serialized.mlsState) }
 }
 
-export function createMemoryCommitJournal(): CommitJournal & { slot: () => JournalEntry | null } {
+export type MemoryCommitJournal = CommitJournal & { slot: () => JournalEntry | null }
+
+export function createMemoryCommitJournal(): MemoryCommitJournal {
   let entry: JournalEntry | null = null
   return {
     put: async (next: JournalEntry) => {
@@ -145,10 +151,10 @@ export type Member = {
   peer: GroupPeer<Protocols>
   handle: () => GroupHandle
   adopt: (handle: GroupHandle) => Promise<void>
-  anchorStore: ReturnType<typeof createMemoryAnchorStore>
+  anchorStore: MemoryAnchorStore
   appOutbox: AppOutbox
-  appCursorStore: ReturnType<typeof createMemoryAppCursorStore>
-  journal: ReturnType<typeof createMemoryCommitJournal>
+  appCursorStore: MemoryAppCursorStore
+  journal: MemoryCommitJournal
   stateStore: StateStore
   pendingStore?: Map<string, PendingAppFrame>
   entrySlot: LedgerEntrySlot
@@ -263,7 +269,13 @@ export async function restoreMemberHandle(
   return await restoreGroupState({ serialized: saved, resolveLedgerEntries: entrySlot.resolve })
 }
 
-export function createEntryBodies() {
+export type GroupBuilder = {
+  publish: (invite: Invite) => void
+  get: (id: string) => string | undefined
+  all: () => Array<string>
+}
+
+export function createEntryBodies(): GroupBuilder {
   const tokens = new Map<string, string>()
   return {
     publish: (invite: Invite) => {
@@ -273,8 +285,6 @@ export function createEntryBodies() {
     all: () => [...tokens.values()],
   }
 }
-
-export type GroupBuilder = ReturnType<typeof createEntryBodies>
 
 export type CreateFoundingGroupParams = {
   creator: OwnIdentity

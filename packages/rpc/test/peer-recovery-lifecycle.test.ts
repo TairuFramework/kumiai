@@ -9,7 +9,7 @@ import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
-import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
+import { buildLedgerCommit, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 
 const members = ['alice', 'bob', 'carol']
 const secret = (byte: number) => new Uint8Array(32).fill(byte)
@@ -306,7 +306,7 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     const rs = secret(0xcc)
     const events: Array<RecoveryEvent> = []
     let retry: Promise<{ advanced: boolean; reenact: Array<string> }> | undefined
-    let bob: ReturnType<typeof makeMLSPeer>
+    let bob: TestPeer
     bob = makeMLSPeer({
       hub,
       localDID: 'bob',
@@ -703,7 +703,7 @@ describe('recovery lifecycle', { concurrent: false }, () => {
         recovery: { getDelayMs: () => 20 },
       },
     })
-    let bob: ReturnType<typeof makeMLSPeer>
+    let bob: TestPeer
     const events: Array<RecoveryEvent> = []
     bob = makeMLSPeer({
       hub,
@@ -728,7 +728,7 @@ describe('recovery lifecycle', { concurrent: false }, () => {
   test('a strand observer that disposes the peer cannot change the walk result', async () => {
     const hub = new FakeHub()
     const rs = secret(0xbd)
-    let bob: ReturnType<typeof makeMLSPeer>
+    let bob: TestPeer
     const strands: Array<StrandObservation> = []
     bob = makeMLSPeer({
       hub,

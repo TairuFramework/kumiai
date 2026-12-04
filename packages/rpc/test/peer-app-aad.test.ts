@@ -1,7 +1,7 @@
 import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
-import { decodeAppAAD } from '../src/app-aad.js'
+import { type AppAAD, decodeAppAAD } from '../src/app-aad.js'
 import type { GroupCryptoUnwrapParams, GroupCryptoWrapParams } from '../src/crypto.js'
 import { createGroupPeer } from '../src/peer.js'
 import { defineGroupProtocol } from '../src/protocol.js'
@@ -14,7 +14,7 @@ const room = defineGroupProtocol({
 })
 
 type Protocols = { room: typeof room }
-type Aad = ReturnType<typeof decodeAppAAD>
+type Aad = AppAAD | null
 
 type PeerParams = {
   hub: FakeHub

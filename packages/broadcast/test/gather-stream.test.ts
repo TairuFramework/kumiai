@@ -1,14 +1,14 @@
 import { createRuntime } from '@sozai/runtime'
 import { describe, expect, test, vi } from 'vitest'
 
-import { createMemoryBus } from '../src/bus.js'
+import { type BroadcastBus, createMemoryBus } from '../src/bus.js'
 import { BroadcastClient, type GatheredReply } from '../src/client.js'
 import { type BroadcastMessage, createBroadcastTransport } from '../src/transport.js'
 
 const TOPIC = 'gather-stream'
 
 type StartResponderParams = {
-  bus: ReturnType<typeof createMemoryBus>
+  bus: BroadcastBus
   senderDID: string
   reply: () => { ok?: unknown; err?: string } | Promise<{ ok?: unknown; err?: string }>
 }

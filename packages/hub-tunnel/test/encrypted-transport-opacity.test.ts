@@ -4,7 +4,7 @@ import { describe, expect, test } from 'vitest'
 import { createEncryptedHubTunnelTransport } from '../src/encrypted-transport.js'
 import { decodeEnvelope } from '../src/envelope.js'
 import { FakeEncryptor } from './fixtures/fake-encryptor.js'
-import { FakeHub } from './fixtures/fake-hub.js'
+import { FakeHub, type FakeHubPublishParams } from './fixtures/fake-hub.js'
 
 const MARKER = 'SECRET-PAYLOAD-MARKER-XYZ123'
 const FORBIDDEN_FRAME_TOKENS = ['"sessionID"', '"kind"', '"seq"', '"correlationID"']
@@ -30,7 +30,7 @@ describe('createEncryptedHubTunnelTransport wire opacity', () => {
 
     const sentPayloads: Array<Uint8Array> = []
     const recordingHub = {
-      publish: async (params: Parameters<typeof hub.publish>[0]) => {
+      publish: async (params: FakeHubPublishParams) => {
         sentPayloads.push(params.payload)
         return await hub.publish(params)
       },

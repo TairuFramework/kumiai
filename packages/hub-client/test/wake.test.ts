@@ -4,7 +4,7 @@ import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
 import type { HubProtocol, WakeRegistry, WakeSender } from '@kumiai/hub-protocol'
 import { HUB_ERROR_CODES, openWakeHint, sealWakeHint } from '@kumiai/hub-protocol'
-import { createHub, createMemoryStore } from '@kumiai/hub-server'
+import { createHub, createMemoryStore, type HubInstance } from '@kumiai/hub-server'
 import { createMemoryWakeRegistry } from '@kumiai/hub-wake'
 import { fromB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
@@ -23,7 +23,9 @@ const NOOP_WAKE_SENDER: WakeSender = { send: async () => 'delivered' }
 
 const deviceKeys = createWakeKeys()
 
-function createTestHub(options: { wake?: { registry: WakeRegistry } } = {}) {
+type TestHub = { hub: HubInstance; hubID: string; transports: HubTransports }
+
+function createTestHub(options: { wake?: { registry: WakeRegistry } } = {}): TestHub {
   const store = createMemoryStore()
   const hubIdentity = randomIdentity()
   const transports: HubTransports = new DirectTransports()
@@ -39,7 +41,7 @@ function createTestHub(options: { wake?: { registry: WakeRegistry } } = {}) {
   return { hub, hubID: hubIdentity.id, transports }
 }
 
-function createTestClient(testHub: ReturnType<typeof createTestHub>, identity = randomIdentity()) {
+function createTestClient(testHub: TestHub, identity = randomIdentity()) {
   const transports: HubTransports = new DirectTransports()
   testHub.hub.server.handle(transports.server)
   const rawClient = new Client<HubProtocol>({

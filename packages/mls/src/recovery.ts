@@ -7,6 +7,7 @@ import {
   type SignedPayload,
   type SigningIdentity,
   stringifyToken,
+  type Token,
   verifyToken,
 } from '@kokuin/token'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -14,6 +15,7 @@ import { concatBytes, equalBytes } from '@sozai/bytes'
 
 import { readGroupAnchorExtension } from './anchor.js'
 import {
+  type CanonicalGroupInfo,
   decodeCanonicalGroupInfo,
   generateRecoveryKeyPair,
   isSignedBy,
@@ -240,7 +242,7 @@ export async function verifyRecoveryRequest({
   token,
   ...options
 }: VerifyRecoveryRequestParams): Promise<VerifiedRecoveryRequest> {
-  let verified: Awaited<ReturnType<typeof verifyToken<RecoveryRequest>>>
+  let verified: Token<RecoveryRequest>
   try {
     verified = await verifyToken<RecoveryRequest>({ ...options, token: token })
   } catch (cause) {
@@ -474,7 +476,7 @@ type AssertResponderIsMemberParams = {
 
 async function assertResponderIsMember(params: AssertResponderIsMemberParams): Promise<string> {
   const { attestation, group, requestID, groupInfo, signature, ledger } = params
-  let verified: Awaited<ReturnType<typeof verifyToken<ResponderAttestation>>>
+  let verified: Token<ResponderAttestation>
   try {
     verified = await verifyToken<ResponderAttestation>({
       crypto: group.crypto,
@@ -603,7 +605,7 @@ export async function openRecoveryGroupInfo(
     })
   }
 
-  let decoded: ReturnType<typeof decodeCanonicalGroupInfo>
+  let decoded: CanonicalGroupInfo
   try {
     decoded = decodeCanonicalGroupInfo(groupInfo)
   } catch (cause) {

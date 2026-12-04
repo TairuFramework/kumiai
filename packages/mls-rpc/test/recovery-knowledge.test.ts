@@ -19,7 +19,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
 import * as fixture from './fixtures/controller.js'
-import { buildEpoch } from './fixtures/controller.js'
+import { buildEpoch, type Epoch } from './fixtures/controller.js'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -141,10 +141,7 @@ test.each(['attestation', 'timeFloor', 'genFloor'] as const)(
   },
 )
 
-async function settle(
-  f: Awaited<ReturnType<typeof buildEpoch>>,
-  log = f.log,
-): Promise<ControllerLog> {
+async function settle(f: Epoch, log = f.log): Promise<ControllerLog> {
   const prior = log.chain.at(-1)
   if (prior == null) throw new Error('Missing chain head')
   const rotation = await createRotate({
@@ -422,7 +419,7 @@ test('unapplied event bytes confer no recovery knowledge', async () => {
   ).resolves.not.toThrow()
 })
 
-async function recoveryGroup(f: Awaited<ReturnType<typeof buildEpoch>>, log = f.log) {
+async function recoveryGroup(f: Epoch, log = f.log) {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const identity = fixture.agent(41)
   const signer = f.members[1]

@@ -6,7 +6,7 @@ import {
   didFromInception,
   type SignedEvent,
 } from '@kokuin/controller'
-import { stringifyToken } from '@kokuin/token'
+import { type OwnIdentity, stringifyToken } from '@kokuin/token'
 import { defaultProposalTypes } from 'ts-mls'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -332,7 +332,7 @@ test('cascadeRevokedDeviceStillRefused', async () => {
   ).toBe(false)
 })
 
-async function trustedGrant(identity: ReturnType<typeof agent>, prefix: Array<SignedEvent>) {
+async function trustedGrant(identity: OwnIdentity, prefix: Array<SignedEvent>) {
   return mintTrustedGrant({
     now: Date.now,
     signer: await createControllerIdentity({

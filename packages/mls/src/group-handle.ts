@@ -13,6 +13,7 @@ import { encodeGroupAnchor, type GroupAnchor, readGroupAnchor } from './anchor.j
 import {
   type GroupMember,
   type MemberCredential,
+  type MLSCredentialIdentity,
   parseMLSCredentialIdentity,
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
@@ -432,7 +433,7 @@ async function registryWithTreeBindings({
   const devices = new Map(registry.devices)
   for (const leaf of tree.leaves) {
     if (leaf?.identity == null) continue
-    let parsed: ReturnType<typeof parseMLSCredentialIdentity>
+    let parsed: MLSCredentialIdentity
     try {
       parsed = parseMLSCredentialIdentity(leaf.identity)
     } catch {
@@ -1040,7 +1041,7 @@ export class GroupHandle {
   *#iterateMembers(): Generator<GroupMember> {
     for (const { leafIndex, leaf } of stateLeaves(this.#checkpoint.state)) {
       if (leaf.identity != null) {
-        let parsed: ReturnType<typeof parseMLSCredentialIdentity>
+        let parsed: MLSCredentialIdentity
         try {
           parsed = parseMLSCredentialIdentity(leaf.identity)
         } catch {
@@ -1524,7 +1525,7 @@ export class GroupHandle {
     const target = normalizeDID(did)
     for (const { leaf } of stateLeaves(this.#checkpoint.state)) {
       if (leaf.identity == null) continue
-      let parsed: ReturnType<typeof parseMLSCredentialIdentity>
+      let parsed: MLSCredentialIdentity
       try {
         parsed = parseMLSCredentialIdentity(leaf.identity)
       } catch {

@@ -8,7 +8,7 @@ import {
 } from '@kumiai/hub-protocol'
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 
-import type { AuthorizeRequest } from '../src/handlers.js'
+import type { AuthorizeRequest, CreateHandlersParams } from '../src/handlers.js'
 import { createHandlers } from '../src/handlers.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 import { HubClientRegistry } from '../src/registry.js'
@@ -29,7 +29,7 @@ function reqCtx({ prc, param, did = REQUESTER }: ReqCtxParams) {
   } as never
 }
 
-function setup(overrides: Partial<Parameters<typeof createHandlers>[0]> = {}) {
+function setup(overrides: Partial<CreateHandlersParams> = {}) {
   const store = createMemoryStore()
   const registry = new HubClientRegistry()
   const handlers = createHandlers({ store, registry, ...overrides })

@@ -7,9 +7,10 @@ import {
   createRotate,
   digestOf,
   epochHeads,
+  type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
-import { normalizeDID, type SigningIdentity, stringifyToken } from '@kokuin/token'
+import { type DIDString, normalizeDID, type SigningIdentity, stringifyToken } from '@kokuin/token'
 import { beforeAll, expect, test } from 'vitest'
 
 import { foldControllerLog } from '../src/controller-log.js'
@@ -23,8 +24,13 @@ import {
   registryForLog,
   registrySeed,
 } from '../src/registry.js'
-import { buildEpoch, saturatedLog } from './fixtures/controller-epoch.js'
-import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
+import {
+  buildEpoch,
+  type Epoch,
+  type EpochMember,
+  saturatedLog,
+} from './fixtures/controller-epoch.js'
+import { type LeafCapabilityFixture, leafCapabilityFixture } from './fixtures/leaf-capability.js'
 
 test('memberRootsOf reads direct, parent, holder, membership and root roots', async () => {
   const f = await leafCapabilityFixture()
@@ -84,18 +90,32 @@ async function head(did: string, log: ControllerLog) {
   return folded.head
 }
 
-async function authorityFixture() {
+type GrantParams = {
+  signer: SigningIdentity
+  audience: SigningIdentity
+  add: string
+  extra?: Record<string, unknown>
+}
+
+type AuthorityFixture = Epoch & {
+  a: EpochMember
+  b: EpochMember
+  tokens: LeafCapabilityFixture
+  grant: (params: GrantParams) => Promise<string>
+  direct: string
+  holder: string
+  leaf: LeafRef
+  binding: { id: DIDString; prefix: Array<SignedEvent> }
+  removedLog: ControllerLog
+  before: DeviceRegistry
+  after: DeviceRegistry
+}
+
+async function authorityFixture(): Promise<AuthorityFixture> {
   const f = await buildEpoch({ members: 2, renewEvery: 1000, until: 1000 })
   const [a, b] = f.members
   if (a == null || b == null) throw new Error('Missing members')
   const tokens = await leafCapabilityFixture()
-  type GrantParams = {
-    signer: SigningIdentity
-    audience: SigningIdentity
-    add: string
-    extra?: Record<string, unknown>
-  }
-
   const grant = async ({ signer, audience, add, extra = {} }: GrantParams) =>
     stringifyToken(
       await signer.signToken({
@@ -139,7 +159,7 @@ async function authorityFixture() {
   return { ...f, a, b, tokens, grant, direct, holder, leaf, binding, removedLog, before, after }
 }
 
-let f: Awaited<ReturnType<typeof authorityFixture>>
+let f: AuthorityFixture
 let saturated: ControllerLog
 beforeAll(async () => {
   f = await authorityFixture()

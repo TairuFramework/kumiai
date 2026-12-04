@@ -1,7 +1,7 @@
 import { fromUTF, toUTF } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
-import { createMemoryBus } from '../src/bus.js'
+import { type BroadcastBus, createMemoryBus } from '../src/bus.js'
 import { BroadcastClient } from '../src/client.js'
 import { createBroadcastResponder } from '../src/responder.js'
 import {
@@ -31,7 +31,7 @@ const recoverUnwrap: Unwrap = (bytes) => {
   return { payload: bytes.subarray(2 + len), senderDID: toUTF(bytes.subarray(2, 2 + len)) }
 }
 
-function memberTransport(bus: ReturnType<typeof createMemoryBus>, did: string) {
+function memberTransport(bus: BroadcastBus, did: string) {
   return createBroadcastTransport<BroadcastMessage, BroadcastMessage>({
     topicID: TOPIC,
     bus,
@@ -41,7 +41,7 @@ function memberTransport(bus: ReturnType<typeof createMemoryBus>, did: string) {
 }
 
 type ForgerParams = {
-  bus: ReturnType<typeof createMemoryBus>
+  bus: BroadcastBus
   did: string
   prc: string
   body: Record<string, unknown>

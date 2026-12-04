@@ -40,14 +40,18 @@ function proposalsForCommit(
   return result
 }
 
-export async function createEngineCommit(params: {
+export type CreateEngineCommitParams = {
   state: EngineState
   context: EngineContext
   proposals: Array<EngineProposal>
   extensions?: Array<GroupExtension>
   ratchetTreeExtension: boolean
   authenticatedData: Uint8Array
-}): Promise<{ state: EngineState; commit: Uint8Array; welcome?: Uint8Array }> {
+}
+
+export type EngineCommit = { state: EngineState; commit: Uint8Array; welcome?: Uint8Array }
+
+export async function createEngineCommit(params: CreateEngineCommitParams): Promise<EngineCommit> {
   const result = await createCommit({
     state: nativeState(params.state),
     context: nativeContext(params.context),

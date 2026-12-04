@@ -1,13 +1,13 @@
 import { describe, expect, test } from 'vitest'
 
-import { createMemoryBus } from '../src/bus.js'
+import { type BroadcastBus, createMemoryBus } from '../src/bus.js'
 import { BroadcastClient } from '../src/client.js'
 import { type BroadcastMessage, createBroadcastTransport } from '../src/transport.js'
 
 const TOPIC = 'group-topic'
 
 type StartResponderParams = {
-  bus: ReturnType<typeof createMemoryBus>
+  bus: BroadcastBus
   from: string
   reply: (prm: unknown) => { ok?: unknown; err?: string }
 }

@@ -9,7 +9,7 @@ import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
-import { buildLedgerCommit, chat, makeMLSPeer } from './fixtures/peer.js'
+import { buildLedgerCommit, chat, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 
 const topicID = protocolTopic({
   secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
@@ -273,7 +273,7 @@ describe('durable delivery queue', () => {
         },
       },
     })
-    let bob: ReturnType<typeof makeMLSPeer>
+    let bob: TestPeer
     const seen = vi.fn(async () => {
       await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
     })

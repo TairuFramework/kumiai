@@ -44,6 +44,7 @@ import { PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
 import { adaptBusHandlers, type BusHandlerMaps } from './handlers.js'
 import {
+  type DecodedHandshakeFrame,
   decodeHandshakeFrame,
   encodeHandshakeFrame,
   HANDSHAKE_KIND,
@@ -1083,7 +1084,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       }
       for (const message of result.messages) {
         const position = asLogPosition(message.sequenceID)
-        let frame: ReturnType<typeof decodeHandshakeFrame>
+        let frame: DecodedHandshakeFrame
         try {
           frame = decodeHandshakeFrame(message.payload)
         } catch {
@@ -1370,7 +1371,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   const onRendezvousMessage = (message: StoredMessage, ack: () => void): void => {
     ack()
     if (mls == null) return
-    let frame: ReturnType<typeof decodeHandshakeFrame>
+    let frame: DecodedHandshakeFrame
     try {
       frame = decodeHandshakeFrame(message.payload)
     } catch {

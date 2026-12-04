@@ -1,4 +1,4 @@
-import { randomIdentity } from '@kokuin/token'
+import { randomIdentity, type SigningIdentity } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
 import type { NativeState as EngineState } from '../src/engine/native-state.js'
@@ -106,10 +106,7 @@ function expectMismatch({ durable, volatile, field }: ExpectMismatchParams) {
   )
 }
 
-async function inviteAnother(
-  group: GroupHandle,
-  identity: Parameters<typeof createInvite>[0]['identity'],
-) {
+async function inviteAnother(group: GroupHandle, identity: SigningIdentity) {
   const recipient = randomIdentity()
   const { invite } = await createInvite({
     group,

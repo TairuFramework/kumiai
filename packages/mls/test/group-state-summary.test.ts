@@ -10,7 +10,11 @@ import {
   createKeyPackageBundle,
   processWelcome,
 } from '../src/group.js'
-import { readGroupStateSummary, serializeGroupState } from '../src/group-state.js'
+import {
+  type GroupStateSummary,
+  readGroupStateSummary,
+  serializeGroupState,
+} from '../src/group-state.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { encodeEngine, engineCheckpoint, engineState } from './fixtures/engine.js'
 
@@ -125,7 +129,7 @@ test('summary bytes are copies', async () => {
   const treeHash = bob.treeHash.slice()
 
   const decoder = vi.spyOn(codec, 'decodeEnvelope').mockReturnValueOnce(engineCheckpoint(bob))
-  let summary: ReturnType<typeof readGroupStateSummary>
+  let summary: GroupStateSummary
   try {
     summary = readGroupStateSummary(serialized)
   } finally {

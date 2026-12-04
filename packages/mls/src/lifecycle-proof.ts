@@ -16,7 +16,7 @@ import {
   ingestControllerLog,
 } from './controller-ingest.js'
 import { foldChain, foldControllerLog } from './controller-log.js'
-import { parseMLSCredentialIdentity } from './credential.js'
+import { type MLSCredentialIdentity, parseMLSCredentialIdentity } from './credential.js'
 import { createRegistryControllerResolver } from './embedded-resolver.js'
 import { hasHolderEvidence } from './engine/authentication.js'
 import { type LeafCredentialFacts, leafFacts } from './engine/incoming.js'
@@ -229,7 +229,7 @@ export function isEvidencedChild({
 }: IsEvidencedChildParams): boolean {
   const controller = group.anchor.controller
   if (controller == null || leaf.identity == null) return false
-  let parsed: ReturnType<typeof parseMLSCredentialIdentity>
+  let parsed: MLSCredentialIdentity
   try {
     parsed = parseMLSCredentialIdentity(leaf.identity)
   } catch {

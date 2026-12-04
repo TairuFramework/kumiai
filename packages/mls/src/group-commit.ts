@@ -10,6 +10,7 @@ import {
   commitFacts,
   commitPreview,
   createEngineCommit,
+  type EngineCommit,
   type EngineProposal,
   addProposal as engineAddProposal,
   isAddProposal,
@@ -199,7 +200,7 @@ export type CommitWithEntriesParams = YieldOptions & {
 
 export async function commitWithEntries(
   params: CommitWithEntriesParams,
-): Promise<Awaited<ReturnType<typeof createEngineCommit>> & { enacted: Array<string> }> {
+): Promise<EngineCommit & { enacted: Array<string> }> {
   const { group, proposals: extraProposals } = params
   if (extraProposals.some(isAddProposal) && !params.ratchetTreeExtension) {
     throw new Error('commitWithEntries: ratchet-tree extension is required for an Add')

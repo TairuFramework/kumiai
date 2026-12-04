@@ -1,3 +1,4 @@
+import type { OwnIdentity } from '@kokuin/token'
 import type * as Mls from 'ts-mls'
 import { defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
@@ -46,7 +47,7 @@ async function fixture() {
   const issuer = agent(51)
   const child = agent(61)
   const tokens = new Map<string, string>()
-  const binding = (identity: ReturnType<typeof agent>) =>
+  const binding = (identity: OwnIdentity) =>
     timedBinding({ identity, iat: now - 20, exp: now + 1000 })
   const { group } = await createGroup({
     now: Date.now,

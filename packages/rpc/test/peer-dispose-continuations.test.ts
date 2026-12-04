@@ -36,7 +36,7 @@ describe('work resumed after disposal', () => {
       .spyOn(BroadcastClient.prototype, 'dispose')
       .mockImplementation(function (
         this: BroadcastClient,
-        ...args: Parameters<typeof originalDispose>
+        ...args: Parameters<BroadcastClient['dispose']>
       ) {
         const result = originalDispose.apply(this, args)
         if (teardownStarted) return result
@@ -375,7 +375,7 @@ describe('work resumed after disposal', () => {
       .spyOn(BroadcastClient.prototype, 'dispose')
       .mockImplementation(function (
         this: BroadcastClient,
-        ...args: Parameters<typeof originalDispose>
+        ...args: Parameters<BroadcastClient['dispose']>
       ) {
         const result = originalDispose.apply(this, args)
         if (tearingDown) return result

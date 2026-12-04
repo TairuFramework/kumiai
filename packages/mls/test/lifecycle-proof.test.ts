@@ -21,6 +21,7 @@ import { beforeAll, describe, expect, test, vi } from 'vitest'
 import { readCapability } from '../src/capability.js'
 import * as controllerLogModule from '../src/controller-log.js'
 import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
+import type { ControllerBinding } from '../src/credential.js'
 import { verifyLeafCredential } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import type { NativeState as EngineState } from '../src/engine/native-state.js'
@@ -62,7 +63,7 @@ import { type RawAddParams, rawAdd, withoutHolderEvidence } from './fixtures/lif
 type AddUnevidencedParams = {
   group: RawAddParams['group']
   identity: RawAddParams['identity']
-  binding: Parameters<typeof withoutHolderEvidence>[0]
+  binding: ControllerBinding
 }
 
 async function addUnevidenced({ group, identity, binding }: AddUnevidencedParams) {

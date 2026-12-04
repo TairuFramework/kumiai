@@ -6,25 +6,33 @@ import {
   epochHeads,
   snapshotOf,
 } from '@kokuin/controller'
-import { type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { type MultiKeyIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { asControllerLog, foldControllerLog } from '../src/controller-log.js'
 import type { ControllerBinding } from '../src/credential.js'
 import { verifyLeafCredential } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import type { GroupHandle } from '../src/group.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { createGroup } from '../src/group-create.js'
 import * as api from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { recordedLogOf, registryForLog } from '../src/registry.js'
-import { buildEpoch } from './fixtures/controller-epoch.js'
+import { buildEpoch, type Epoch, type EpochMember } from './fixtures/controller-epoch.js'
 import { bundleBytes, publicPackageBytes } from './fixtures/engine.js'
 import { agent, rawBundle, timedBinding } from './fixtures/lifecycle-pipeline.js'
 
 afterEach(() => vi.restoreAllMocks())
 
-async function fixture(events = 33, creatorMember = false) {
+type Fixture = Epoch & {
+  member: EpochMember
+  identity: MultiKeyIdentity | OwnIdentity
+  group: GroupHandle
+  publish: (entries: Array<string>) => void
+}
+
+async function fixture(events = 33, creatorMember = false): Promise<Fixture> {
   vi.spyOn(Date, 'now').mockReturnValue(150000)
   const epoch = await buildEpoch({ members: 1, revokes: events - 1 })
   const member = epoch.members[0]
@@ -52,8 +60,6 @@ async function fixture(events = 33, creatorMember = false) {
   }
   return { ...epoch, member, identity, group, publish }
 }
-
-type Fixture = Awaited<ReturnType<typeof fixture>>
 
 async function grant(f: Fixture, identity: OwnIdentity): Promise<ControllerBinding> {
   return {
