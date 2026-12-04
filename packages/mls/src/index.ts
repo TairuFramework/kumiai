@@ -56,6 +56,19 @@ export {
   privateKeyPackageBytes,
   readKeyPackageInfo,
 } from './engine/key-package-codec.js'
+export {
+  CIPHERSUITES,
+  type CiphersuiteDescriptor,
+  DHKEM_X25519_HKDF_SHA256,
+  ED25519_SCHEME,
+  type KemDecapParams,
+  type KemDescriptor,
+  type KemEncapParams,
+  type KemEncapResult,
+  type KemKeyPair,
+  MLS_LEAF_KEY_ALGORITHM,
+  type SignatureSchemeDescriptor,
+} from './engine/suites.js'
 export type { TreeLeaf, TreeView } from './engine/tree.js'
 export { welcomeKeyPackageRefs } from './engine/welcome-refs.js'
 export {

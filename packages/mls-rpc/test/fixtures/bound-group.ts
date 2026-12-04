@@ -135,7 +135,6 @@ export async function createRealBoundRecovery(
     },
     buildManagementCommit: async (op: 'log' | 'deny' | 'deny-alias' | 'remove') => {
       if (op === 'remove' && bindingKind !== 'root') {
-        // Preserve a root-bound peer leaf so recovery reaches candidate validation after removal.
         const current = await access.read((handle) => handle)
         const renewed = await renewLeaf({
           now: Date.now,

@@ -54,7 +54,6 @@ function copyLeaf(leaf: TreeLeaf): TreeLeaf {
 }
 
 export function treeView(state: EngineState): TreeView {
-  // MLS pads its tree to a power of two. Exclude unused trailing capacity.
   let leafCount = Math.ceil(state.ratchetTree.length / 2)
   while (leafCount > 0 && state.ratchetTree[(leafCount - 1) * 2] == null) leafCount--
   const leaves = Array.from({ length: leafCount }, (_, index) => {

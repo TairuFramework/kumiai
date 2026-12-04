@@ -47,7 +47,7 @@ export async function independentPeer(identity: OwnIdentity, controller?: Contro
     capabilities: controlCapabilities(),
   })
   const payload = encode(privateKeyPackageEncoder, keys.privatePackage)
-  // The public private-package constructor validates the versioned envelope of our own keys.
+
   const header = new Uint8Array(9)
   const view = new DataView(header.buffer)
   header[0] = 1

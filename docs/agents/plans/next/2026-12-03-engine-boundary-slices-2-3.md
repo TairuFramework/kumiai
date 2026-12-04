@@ -8,7 +8,7 @@ Carried Slice 2 item from the Slice 1 reviews:
 
 - A group context extensions proposal with structured data (`required_capabilities`,
   `external_senders`) reports as `other` from `pendingProposals()`. Map it once the engine encodes
-  those extensions.
+  those extensions. Slice 2 now projects their encoded bytes.
 
 
 Status: revised after two Codex design reviews, 2 December 2026. Slice 1 merged on top
@@ -263,8 +263,7 @@ become engine-internal. `makeMLSCredential` returns identity bytes and `didFromC
 **Enforcement.** Review, with a manual grep of each package's emitted `lib/**/*.d.ts` for any `ts-mls`
 import or `import("ts-mls")`, including today's leak in `mls-rpc/lib/recovery.d.ts`. No build-time check:
 the user declined it on 4 December 2026. A grep cannot detect a copied
-interface shape, so the anti-goal on copied shapes is a review item, not a check. Where the check runs
-is a tooling change for user approval in the plan.
+interface shape, so the anti-goal on copied shapes remains a review item.
 
 ### 4. Persisted state envelope (codec v4)
 

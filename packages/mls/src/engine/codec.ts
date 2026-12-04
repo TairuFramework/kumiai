@@ -16,13 +16,13 @@ export const ENGINE_FORMAT_TS_MLS_2 = 1
 
 const CLIENT_STATE_VERSION = 4
 const RESERVATION_BYTES = 13
-// Match ts-mls decode()'s default input limit, even though we call the decoder directly.
+
 const MAX_BODY_BYTES = 64_000_000
 
 export function decodeEnvelope(encoded: Uint8Array): EngineCheckpoint | undefined {
   const version = encoded[0]
   if (version === undefined) return undefined
-  // Unsupported versions remain distinguishable from malformed storage.
+
   if (version !== CLIENT_STATE_VERSION) {
     throw new UnsupportedStateVersionError({ version })
   }
@@ -63,7 +63,7 @@ export function decodeEnvelope(encoded: Uint8Array): EngineCheckpoint | undefine
   ) {
     return undefined
   }
-  // ts-mls secrets are views. Even Buffer inputs must be copied before ratcheting zeroes them.
+
   const bodyCopy = new Uint8Array(encoded.subarray(offset, offset + bodyLength))
   offset += bodyLength
   try {
@@ -71,7 +71,7 @@ export function decodeEnvelope(encoded: Uint8Array): EngineCheckpoint | undefine
     if (result === undefined || result[1] !== bodyCopy.length) return undefined
     const state = result[0] as EngineState
     assertNoPendingLeafProposals(state.unappliedProposals)
-    // Reject lossy upstream decoding, such as duplicate record keys.
+
     const canonicalBody = encode(clientStateEncoder, state)
     if (!equalBytes(canonicalBody, bodyCopy)) {
       return undefined

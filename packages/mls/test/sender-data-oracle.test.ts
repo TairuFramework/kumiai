@@ -89,7 +89,7 @@ test('the sender-data oracle agrees with public ratchets on real frames', async 
     expect(observed.leafIndex).toBe(leafIndex)
     expect(observed.reuseGuard).toHaveLength(4)
     generations.push(observed.generation)
-    // An independent receiver authenticates each frame and advances its public handshake ratchet.
+
     await receiver.processMessage({ message: encode(mlsMessageEncoder, proposal.message) })
     expect(
       engineState(receiver).secretTree.leafNodes[Number(leafIndex) * 2]?.handshake.generation,

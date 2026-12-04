@@ -231,3 +231,31 @@ test('add and update proposals are reported as other', async () => {
     { kind: 'other', proposalType: 2, sender: { kind: 'nonMember' } },
   ])
 })
+
+test('a group context extensions proposal with mixed custom and structured data reports encoded bytes', () => {
+  const entry: ProposalWithSender = {
+    proposal: {
+      proposalType: 7,
+      groupContextExtensions: {
+        extensions: [
+          customExtension(),
+          {
+            extensionType: 3,
+            extensionData: { extensionTypes: [0xf1ff], proposalTypes: [3], credentialTypes: [1] },
+          },
+        ],
+      },
+    },
+    senderLeafIndex: 0,
+  }
+  expect(toPendingProposals({ ref: entry })).toEqual([
+    {
+      kind: 'groupContextExtensions',
+      extensions: [
+        { type: 0xf1ff, data: new Uint8Array([1, 2, 3]) },
+        { type: 3, data: new Uint8Array([2, 0xf1, 0xff, 2, 0, 3, 2, 0, 1]) },
+      ],
+      sender: { kind: 'member', leafIndex: 0 },
+    },
+  ])
+})

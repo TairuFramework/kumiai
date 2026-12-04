@@ -8,12 +8,6 @@ import type { EngineContext } from './state.js'
 const utf8 = new TextEncoder()
 const GROUP_INFO_TBS_LABEL = utf8.encode('MLS 1.0 GroupInfoTBS')
 
-/**
- * Decode a framed MLSMessage(GroupInfo), refusing any encoding but the canonical one.
- * ts-mls accepts nonminimal lengths and ignores trailing bytes; requiring the
- * re-encoding to equal the input makes the bytes the attestation digests the bytes
- * the signature covers.
- */
 export function decodeCanonicalGroupInfo(bytes: Uint8Array) {
   const message = decode(mlsMessageDecoder, bytes)
   if (message?.wireformat !== wireformats.mls_group_info) throw new Error('Invalid GroupInfo')
@@ -28,11 +22,6 @@ export function decodeCanonicalGroupInfo(bytes: Uint8Array) {
   }
 }
 
-/**
- * Whether `publicKey` signed this canonical framed GroupInfo (RFC 9420 §12.4.3).
- * ts-mls exports no GroupInfoTBS encoder; the TBS is the frame minus its 4-byte
- * MLSMessage header and trailing `signature<V>` field.
- */
 export async function isSignedBy(
   groupInfo: Uint8Array,
   signature: Uint8Array,

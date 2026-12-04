@@ -3,7 +3,6 @@ import type { GenerationSecret, KeyAndNonce, SecretTree } from 'ts-mls'
 import { expandWithLabel } from './sender-data.js'
 import type { EngineContext } from './state.js'
 
-/** Combine two same-epoch ratchets, retaining a skipped key only if neither side spent it. */
 function mergeGenerationSecrets(a: GenerationSecret, b: GenerationSecret): GenerationSecret {
   const [ahead, behind] = a.generation >= b.generation ? [a, b] : [b, a]
   const unusedGenerations: Record<number, KeyAndNonce> = {}
@@ -21,16 +20,10 @@ export type MergeReceiveSecretTreeParams = {
   source: SecretTree
 }
 
-/** Merge same-epoch trees without mutating inputs. The result takes `leafWidth` from `target`. */
 export function mergeReceiveSecretTree({
   target,
   source,
 }: MergeReceiveSecretTreeParams): SecretTree {
-  // Each side can expand a different part of the tree. Keep the most-expanded
-  // representation of every branch: an ancestor secret must disappear when
-  // either side has derived a descendant, or it could derive spent keys again.
-  // The descendants include sibling intermediate secrets needed for members
-  // who have not sent yet; simply intersecting node maps loses those keys.
   const intermediateNodes: SecretTree['intermediateNodes'] = {
     ...target.intermediateNodes,
     ...source.intermediateNodes,
@@ -64,7 +57,6 @@ export function mergeReceiveSecretTree({
   return { leafWidth: target.leafWidth, intermediateNodes, leafNodes }
 }
 
-/** RFC 9420 `DeriveTreeSecret(secret, "secret", generation, KDF.Nh)`: one sender-ratchet step. */
 function nextRatchetSecret(
   context: EngineContext,
   secret: Uint8Array,
@@ -75,14 +67,6 @@ function nextRatchetSecret(
   return expandWithLabel(context, secret, 'secret', encodedGeneration, context.cipherSuite.kdf.size)
 }
 
-/**
- * Step a member's OWN sending ratchet forward to `target`, the generation its next frame
- * uses, without encrypting anything. Each step is the one ts-mls's `consumeRatchet` takes
- * per sent frame: the secret advances, the generation increments, and `unusedGenerations`
- * is untouched (a sender keeps no skipped keys for itself). Non-mutating; the returned
- * `consumed` are the retired chain secrets, for the caller to zero once it adopts the result.
- * On a throw, the secrets derived so far are zeroed and the input ratchet is left intact.
- */
 export async function advanceSendingRatchet(
   context: EngineContext,
   ratchet: GenerationSecret,
@@ -97,8 +81,6 @@ export async function advanceSendingRatchet(
       generation++
     }
   } catch (error) {
-    // The input chain secret still belongs to the caller's state; everything derived from
-    // it is unreachable once this throws, so wipe it rather than leave it for GC.
     for (const derived of [...consumed.slice(1), secret]) {
       if (derived !== ratchet.secret) derived.fill(0)
     }

@@ -105,12 +105,9 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
       `Invalid groupInfo: expected wireformat mls_group_info, got ${String(message.wireformat)}`,
     )
   }
-  // Discriminated-union narrow via the literal wireformat tag — no cast needed.
+
   const { groupInfo } = message
 
-  // A resync must target the group this credential names. The returned handle reports
-  // `credential.groupID` whatever group it joins, so without this a caller steered onto
-  // a GroupInfo for another group would hold a handle that lies about its identity.
   const offeredGroupID = new TextDecoder().decode(groupInfo.groupContext.groupId)
   if (offeredGroupID !== credential.groupID) {
     throw new Error(
@@ -160,9 +157,6 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
     }),
   }
 
-  // The rejoining leaf must advertise every GroupContext extension the group uses, or
-  // ts-mls rejects the external join. Derive them from the GroupInfo being resynced
-  // against, honoring an explicit capabilities override.
   const keyPackage = await generateKeyPackageWithKey({
     lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity, controller }),
@@ -204,7 +198,7 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
       )
       if (own?.nodeType !== nodeTypes.leaf || previous == null)
         throw new LeafBindingError('identity-change')
-      // Only the replaced leaf's credential and key affect the lifecycle predicates.
+
       if (commit.publicMessage.content.contentType !== contentTypes.commit)
         throw new Error('Expected external commit')
       const proposals = commit.publicMessage.content.commit.proposals.map((proposal) => {

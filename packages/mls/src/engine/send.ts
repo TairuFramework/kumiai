@@ -18,14 +18,12 @@ import {
 import { advanceSendingRatchet } from './secret-tree.js'
 import type { EngineContext, EngineState, HandshakeReservation } from './state.js'
 
-/** Leave half the configured receiver window unused. */
 const HANDSHAKE_WINDOW_DIVISOR = 2
 
 function zeroAll(buffers: Array<Uint8Array>): void {
   for (const buffer of buffers) buffer.fill(0)
 }
 
-/** Zero the secrets `next` holds that `prior` does not: what a discarded derivation produced. */
 function zeroFreshTreeSecrets(
   prior: SecretTree,
   next: SecretTree,
@@ -48,8 +46,6 @@ function zeroFreshTreeSecrets(
   for (const secret of fresh) if (!held.has(secret)) secret.fill(0)
 }
 
-/** ts-mls's guard ahead of every application send, which its index does not export.
- *  Same checks, same errors, so a ratchet-only advance refuses exactly as encrypt does. */
 export function checkCanSendApplicationMessages(state: EngineState): void {
   if (Object.keys(state.unappliedProposals).length !== 0) {
     throw new UsageError('Cannot send application message with unapplied proposals')
@@ -99,11 +95,6 @@ export async function advanceSenderGeneration({
   let base = prior
   let retired: Array<Uint8Array> = []
   if (prior.secretTree.leafNodes[node] == null) {
-    // The leaf secret is still folded into an ancestor. Deriving it walks the tree
-    // (and seeds the handshake ratchet), so let ts-mls do it the one way it does:
-    // one empty encrypt, whose frame is discarded unsent. It consumes generation 0.
-    // Its retired secrets are still referenced by `prior`, so they are zeroed only
-    // once the advanced state is adopted.
     const { newState, consumed } = await createApplicationMessage({
       context,
       state: prior,
@@ -172,9 +163,7 @@ export async function reserveHandshake({
   ) {
     return { prior, next: prior, reservation, onPersisted() {}, onPersistFailed() {} }
   }
-  // Every accepted MLS handshake commit moves the epoch. Epoch start is therefore a
-  // conservative baseline, even when a receiver refused or missed earlier frames.
-  // Cap reservations at the upstream default forward window (200).
+
   const window =
     context.clientConfig?.keyRetentionConfig?.maximumForwardRatchetSteps ??
     defaultKeyRetentionConfig.maximumForwardRatchetSteps
@@ -188,8 +177,6 @@ export async function reserveHandshake({
   let tree: SecretTree
   let consumed: Array<Uint8Array>
   if (leaf == null) {
-    // ts-mls does not export leaf derivation. Discard an unsent proposal and retain
-    // only its advanced tree, without adding the proposal to the source state.
     const result = await createProposal({
       context,
       state: prior,

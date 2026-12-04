@@ -114,7 +114,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     count: number
     distribution: 'tree' | 'proof'
     consumer: boolean
-    /** Pad the last rotation so the tree history lands exactly on the horizon. */
+
     exactHorizon?: boolean
   }
   const cache = new Map<string, Measurement>()
@@ -326,7 +326,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       throw new Error('Recovery GroupInfo changed between exports')
     if (finalPlaintext.length - finalGroupInfoOffset - finalGroupInfoLength !== ledger.length + 1)
       throw new Error('Unexpected recovery ledger framing overhead')
-    // Base58 digest lengths vary, and JWT base64url rounding changes the byte delta.
+
     const provisionalPayload: Record<string, unknown> = JSON.parse(
       Buffer.from(attestation.split('.')[1] ?? '', 'base64url').toString(),
     )

@@ -34,7 +34,6 @@ function codepoints(values: Array<number>): Uint8Array {
   return vector(concatBytes(values.map(uint16)))
 }
 
-/** TLS extension_data, excluding the extension type and outer vector length. */
 export function encodeExtensionData(extension: GroupContextExtension): Uint8Array {
   const data = extension.extensionData
   if (data instanceof Uint8Array) return new Uint8Array(data)
@@ -112,7 +111,7 @@ export function toEngineExtensions(
       }
     } else {
       const senders = takeVector()
-      // Each sender combines a TLS key vector with the upstream credential codec.
+
       const extensionData: Array<ExternalSender> = []
       let senderOffset = 0
       while (senderOffset < senders.length) {

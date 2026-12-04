@@ -8,6 +8,7 @@
     "build": "pnpm run build:types && pnpm run build:js",
     "build:js": "turbo run build:js",
     "build:types": "turbo run build:types",
+    "check:comments": "kigu-check-comments check",
     "check:versions": "node scripts/check-versions.mjs",
     "format": "biome format --write .",
     "lint": "biome check --write ./packages ./scripts ./tests",
@@ -17,7 +18,7 @@
     "test:types": "turbo run test:types"
   },
   "devDependencies": {
-    "@kigu/dev": "^0.3.5"
+    "@kigu/dev": "^0.3.6"
   },
   "packageManager": "pnpm@12.26.0"
 }

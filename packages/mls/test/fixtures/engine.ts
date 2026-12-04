@@ -108,7 +108,6 @@ export function welcomeBytes(welcome: Welcome): Uint8Array {
 }
 
 export function treeSnapshot(tree: ClientState['ratchetTree']): TreeView {
-  // The projection reads only the public tree, so synthetic candidate trees need no secrets.
   return treeView({ ratchetTree: tree } as ClientState as EngineState)
 }
 

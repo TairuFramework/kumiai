@@ -16,34 +16,6 @@ import type { EngineContext } from './state.js'
 
 const EMPTY_DENY: ReadonlySet<string> = new Set()
 
-/**
- * The receive-side key retention every kumiai context carries, in place of ts-mls's
- * defaults (10 skipped keys, a 200-generation forward window).
- *
- * A member has ONE application sender ratchet per epoch, and a host can spend it across
- * several lanes a receiver drains independently (tunnel topics, a service lane, an app
- * log). After a reconnect one lane can hold a backlog of hundreds of frames while a single
- * newer frame on another lane opens first and moves the receiver's ratchet past them. Every
- * backlog frame whose skipped key was not retained can then never be opened: ts-mls throws
- * `Desired gen in the past`.
- *
- * - `retainGenerations: 256` — a sender that restores a persisted state advances
- *   past a lease of up to 64 generations it may have spent, which leaves that many skipped
- *   keys no frame will ever claim; the remaining 192 generations cover a cross-lane backlog.
- *   The window counts generations, not frames: in a group of three or more, a sender's
- *   frames to the other peers are generations this receiver skips and never claims, so they
- *   both fill the window and shorten the backlog it covers (one frame in `members - 1` is
- *   this receiver's). Each retained entry holds a suite-dependent key and nonce
- *   (16 and 12 bytes here), about 34 bytes encoded.
- * - `retainEpochs: 1` — the current epoch's tree and one past epoch's. A backlog
- *   sealed before the last commit is rare, and in a group of three or more every retained
- *   tree holds a full window per sender at steady state. Measured persisted receiver state
- *   in the three-member steady-state test is 38,619 bytes. That state is persisted on
- *   each receive advance, and ts-mls re-sorts a full window on every ratchet step.
- * - `maxForwardSteps: 512` — at least the retention, so the single newer frame
- *   that jumps past a full backlog still opens rather than being refused as too far ahead.
- *   A step is one KDF expansion, so the bound on a forged generation stays cheap.
- */
 export const KUMIAI_KEY_RETENTION_CONFIG: Readonly<{
   retainGenerations: number
   retainEpochs: number
@@ -54,11 +26,6 @@ export const KUMIAI_KEY_RETENTION_CONFIG: Readonly<{
   maxForwardSteps: 512,
 })
 
-/**
- * Whether a decrypt failed because the frame's generation fell out of the retained keys, or
- * the frame already opened once: no later state opens it either. ts-mls raises a bare
- * `ValidationError` with no code, so this matches the message.
- */
 export function isGenerationExpired(error: unknown): boolean {
   return (
     error instanceof Error &&
@@ -67,7 +34,6 @@ export function isGenerationExpired(error: unknown): boolean {
   )
 }
 
-/** A context's client config, with kumiai's key retention when none is given. */
 export function kumiaiClientConfig(): ClientConfig {
   return {
     keyRetentionConfig: {
@@ -81,7 +47,6 @@ export function kumiaiClientConfig(): ClientConfig {
   }
 }
 
-/** Copy a client config without sharing its mutable parts with the source context. */
 export function copyClientConfig(config: ClientConfig): ClientConfig {
   const equality = config.keyPackageEqualityConfig
   return {
@@ -95,7 +60,6 @@ export function copyClientConfig(config: ClientConfig): ClientConfig {
   }
 }
 
-/** Late-bound provider of a context's device deny set, pointed at the live handle after construction. */
 export type DeviceDenyHolder = CryptoOptions &
   YieldOptions & {
     provider: () => ReadonlySet<string>
@@ -106,12 +70,10 @@ export type DeviceDenyHolder = CryptoOptions &
 
 const DENY_HOLDERS = new WeakMap<EngineContext, DeviceDenyHolder>()
 
-/** The deny holder for an internally built context, or undefined for others. */
 export function deviceDenyHolderFor(context: EngineContext): DeviceDenyHolder | undefined {
   return DENY_HOLDERS.get(context)
 }
 
-/** Run with an isolated authentication service without changing the source context. */
 export async function withJudging<T>(
   context: EngineContext,
   judging: JudgingContext,
@@ -178,13 +140,6 @@ export function createMlsContext(
   return context
 }
 
-/**
- * Build the leaf-node capabilities for a member joining or creating a group. RFC
- * 9420 requires a leaf to advertise every non-default GroupContext extension type
- * the group uses; derive that set from the group's extensions so it cannot desync.
- * A leaf advertising only defaults is rejected by ts-mls ("client does not support
- * every extension in the GroupContext"). An explicit `override` wins verbatim.
- */
 export function buildLeafCapabilities(
   extensions: ReadonlyArray<GroupExtension>,
   override?: LeafCapabilities,
@@ -218,7 +173,7 @@ export function cloneEngineContext(
     deviceDenyHolderFor(source) == null
       ? {
           ...source,
-          // External authentication is caller-owned behaviour, like the cipher suite and callbacks.
+
           authService: {
             batchSize: source.authService.batchSize,
             validateCredentialBatch: source.authService.validateCredentialBatch.bind(

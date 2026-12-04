@@ -57,7 +57,7 @@ export function decodePrivatePackage(bytes: Uint8Array): PrivateKeyPackage {
     view.getUint32(5) !== bytes.length - 9
   )
     throw new Error('Invalid private KeyPackage envelope')
-  // Upstream decoders return views, so copy even Buffer inputs before handing secrets to MLS.
+
   const payload = new Uint8Array(bytes.subarray(9))
   try {
     const result = privateKeyPackageDecoder(payload, 0)

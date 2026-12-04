@@ -60,7 +60,7 @@ export async function boundAuthor(params: {
     }),
     buildLedgerHeadExtension(computeHead({ groupID, entryIDs: tokens.map(ledgerEntryDigest) })),
   ]
-  // These keys belong only to this stock peer; no kumiai snapshot is opened.
+
   await peer.create(groupID, extensions)
   const commit = async (
     proposals: Array<DefaultProposal>,

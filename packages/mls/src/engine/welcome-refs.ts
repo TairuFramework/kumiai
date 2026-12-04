@@ -1,7 +1,6 @@
 import { toB64 } from '@sozai/codec'
 import { mlsMessageDecoder, wireformats } from 'ts-mls'
 
-/** Canonical base64 KeyPackageRefs named by a framed MLSMessage(Welcome). */
 export function welcomeKeyPackageRefs(welcome: Uint8Array): Array<string> {
   const result = mlsMessageDecoder(welcome, 0)
   if (

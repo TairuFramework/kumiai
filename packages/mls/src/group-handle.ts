@@ -692,32 +692,26 @@ export class GroupHandle {
     return fromEngineExtensions(this.#checkpoint.state)
   }
 
-  /** Unapplied proposals as kumiai types, in a fresh array. */
   pendingProposals(): Array<PendingProposal> {
     return statePendingProposals(this.#checkpoint.state)
   }
 
-  /** This member's leaf index in the ratchet tree. */
   get ownLeafIndex(): number {
     return ownLeafIndex(this.#checkpoint.state)
   }
 
-  /** Next application generation for this member, zero before its ratchet exists. */
   senderGeneration(): number {
     return ownSenderGeneration(this.#checkpoint.state)
   }
 
-  /** Application generations by tree node index, including this member, as a fresh map. */
   receiveGenerations(): Map<number, number> {
     return receiveGenerations(this.#checkpoint.state)
   }
 
-  /** Unused application generations by tree node index, as fresh maps and sets. */
   receiveUnusedGenerations(): Map<number, Set<number>> {
     return receiveUnusedGenerations(this.#checkpoint.state)
   }
 
-  /** A lapsed leaf still reports true; advanceSenderGeneration throws LeafLapsedError for it. */
   get canAdvanceSender(): boolean {
     return canAdvanceSender(this.#checkpoint.state)
   }

@@ -26,20 +26,13 @@ export type RealMember = {
   slot: LedgerEntrySlot
 }
 
-/**
- * A real MLS group with a COMMITTER outside the member list.
- *
- * Every commit the conformance suites hand a port is authored here rather than by one of the
- * ports under test, which is what makes them all RECEIVED commits - the case `processCommit`'s
- * contract is about, and the case a double that models a commit as a value to adopt gets wrong.
- */
 export type RealGroup = {
   commits: Array<Uint8Array>
   committer: RealMember
   members: Array<RealMember>
-  /** Every ledger-entry body any commit in this group names, by digest. */
+
   bodies: Map<string, string>
-  /** What a `CommitContext` carries: the bodies riding a commit's own frame. */
+
   resolveLedgerEntries: (ids: Array<string>) => Promise<Array<string>>
 }
 
@@ -55,8 +48,7 @@ export function createRealGroupFactory(createLedgerEntrySlot: () => LedgerEntryS
 
     const makeSlot = (): LedgerEntrySlot => {
       const slot = createLedgerEntrySlot()
-      // Installed so joining and restoring resolve; `processCommit` swaps in the commit's own
-      // resolver for its duration and clears it again, which is the contract this slot exists for.
+
       slot.install(resolveLedgerEntries)
       return slot
     }
@@ -97,8 +89,7 @@ export function createRealGroupFactory(createLedgerEntrySlot: () => LedgerEntryS
       })
       commits.push(added.commitMessage)
       committer.handle = added.newGroup
-      // The members already in the group walk forward over the same commit the newcomer's
-      // Welcome describes, so the whole group ends at one epoch.
+
       for (const member of members) {
         await member.handle.processMessage({ message: added.commitMessage })
         if (member.peer != null) await member.peer.process(added.commitMessage)
@@ -118,7 +109,6 @@ export function createRealGroupFactory(createLedgerEntrySlot: () => LedgerEntryS
   }
 }
 
-/** A Commit the committer authors and adopts, framed at the epoch every member is still at. */
 export async function buildRealCommit(
   group: RealGroup,
   options: { removes?: number } = {},
@@ -132,9 +122,7 @@ export async function buildRealCommit(
     group.committer.handle = removed.newGroup
     return removed.commitMessage
   }
-  // A plain advance. MLS has no bare "move on" commit reachable from this surface, so the
-  // committer adds a throwaway member - a commit that changes the epoch and carries entries,
-  // which is also the shape a receiving port has to resolve bodies for.
+
   const newcomer = randomIdentity()
   const { invite } = await createInvite({
     group: group.committer.handle,
@@ -154,13 +142,6 @@ export async function buildRealCommit(
   return added.commitMessage
 }
 
-/**
- * A genuine external commit - `members[rejoining]` rejoining the group it is already in - and the
- * forgery of it a publisher holding no key can produce: the same frame with ONLY the UpdatePath
- * leaf's credential identity rewritten. The leaf's signature key is untouched, so the frame is
- * still a well-formed external commit at the same epoch whose signature no longer matches its
- * content.
- */
 export async function buildRealExternalCommit(
   group: RealGroup,
   params: { rejoining: number; forgeAs: string },
@@ -209,7 +190,6 @@ function rewriteExternalCommitIdentity(commit: Uint8Array, did: string): Uint8Ar
   } as never)
 }
 
-/** Seal a signed payload without the port's author-side shape guard. */
 export async function sealRealRecoveryVerdict(
   member: Pick<RealMember, 'identity' | 'handle' | 'peer'>,
   request: Uint8Array,

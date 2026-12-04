@@ -124,7 +124,7 @@ test('summary bytes are copies', async () => {
   const bytes = serialized.mlsState.slice()
   const groupID = engineState(bob).groupContext.groupId.slice()
   const treeHash = bob.treeHash.slice()
-  // Expose decoder-owned buffers so decoding allocations cannot hide a missing copy.
+
   const decoder = vi
     .spyOn(codec, 'decodeEnvelope')
     .mockReturnValueOnce(engineCheckpoint(bob) as EngineCheckpoint)

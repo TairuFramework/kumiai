@@ -2,17 +2,6 @@ import { concatBytes } from '@sozai/bytes'
 
 import type { EngineContext } from './state.js'
 
-/**
- * PrivateMessage sender-data decrypt, reimplemented from RFC 9420 §6.3.2.
- *
- * ts-mls ships `decryptSenderData` but does not re-export it (its `exports` map exposes
- * only `.`), so this package reproduces the derivation from primitives the live
- * `CiphersuiteImpl` does expose. Frozen wire format — see the backlog note
- * `ts-mls-upstream.md`: delete this module and delegate to ts-mls once stable
- * re-exports its own.
- */
-
-/** The PrivateMessage fields sender-data decrypt reads, narrowed off a decoded frame. */
 export type PrivateCommitFrame = {
   groupId: Uint8Array
   epoch: bigint
@@ -38,7 +27,6 @@ function uint64(n: bigint): Uint8Array {
   return out
 }
 
-/** RFC 9420 opaque<V>: QUIC-style variable-length prefix (RFC 9000 §16), then the bytes. */
 export function varLen(data: Uint8Array): Uint8Array {
   const len = data.length
   let prefix: Uint8Array
@@ -59,11 +47,6 @@ export function varLen(data: Uint8Array): Uint8Array {
   return concatBytes([prefix, data])
 }
 
-/**
- * MLS `ExpandWithLabel(Secret, Label, Context, Length)`: `KDF.Expand` over the KDFLabel
- * struct `{ uint16 length; opaque label<V> = "MLS 1.0 " + Label; opaque context<V> }`.
- * Shared with the sender ratchet advance in `secret-tree.ts`.
- */
 export function expandWithLabel(
   context: EngineContext,
   secret: Uint8Array,
@@ -79,17 +62,11 @@ export function expandWithLabel(
   return context.cipherSuite.kdf.expand(secret, kdfLabel, length)
 }
 
-/** The ciphertext sample the sender-data key/nonce derive from: the first `KDF.Nh` bytes. */
 function sample(context: EngineContext, ciphertext: Uint8Array): Uint8Array {
   const size = context.cipherSuite.kdf.size
   return ciphertext.length < size ? ciphertext : ciphertext.subarray(0, size)
 }
 
-/**
- * Decrypt a PrivateMessage's sender-data and return the committer's leaf index, or `null`
- * if the AEAD refuses the bytes or the plaintext is malformed. Non-mutating: the
- * sender-data secret is epoch-level and consumes no per-message ratchet key.
- */
 export async function readSenderLeafIndex(
   context: EngineContext,
   senderDataSecret: Uint8Array,
@@ -99,7 +76,7 @@ export async function readSenderLeafIndex(
   const sampled = sample(context, pm.ciphertext)
   const key = await expandWithLabel(context, senderDataSecret, 'key', sampled, hpke.keyLength)
   const nonce = await expandWithLabel(context, senderDataSecret, 'nonce', sampled, hpke.nonceLength)
-  // SenderDataAAD = { opaque group_id<V>; uint64 epoch; ContentType content_type (uint8) }.
+
   const aad = concatBytes([
     varLen(pm.groupId),
     uint64(pm.epoch),
@@ -111,7 +88,7 @@ export async function readSenderLeafIndex(
   } catch {
     return null
   }
-  // SenderData = { uint32 leaf_index; uint32 generation; opaque reuse_guard[4] }.
+
   if (plaintext.length < 4) return null
   return new DataView(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength).getUint32(0)
 }

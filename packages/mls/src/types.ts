@@ -87,7 +87,6 @@ export type LeafCapabilities = {
 }
 
 export type GroupExtension = { type: number; data: Uint8Array }
-// ts-mls keeps only a leaf index, or none, for a proposal's sender.
 export type ProposalSender = { kind: 'member'; leafIndex: number } | { kind: 'nonMember' }
 export type PendingProposal =
   | { kind: 'remove'; removed: number; sender: ProposalSender }

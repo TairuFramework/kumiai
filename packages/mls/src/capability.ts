@@ -11,6 +11,7 @@ import { equalBytes } from '@sozai/bytes'
 import { b64uToJSON } from '@sozai/json'
 import type { Now } from '@sozai/runtime'
 
+import { MLS_LEAF_KEY_ALGORITHM } from './engine/suites.js'
 import { LeafBindingError } from './errors.js'
 
 /** The action a device capability must grant for a leaf to authenticate as a kumiai MLS leaf. */
@@ -90,7 +91,8 @@ export function capabilityKey(payload: CapabilityPayload) {
     throw new LeafBindingError('confirmation-invalid')
   }
   const key = tryDecodeKey(cnf.kid)
-  if (key == null || key.alg !== 'EdDSA') throw new Error('Invalid capability confirmation key')
+  if (key == null || key.alg !== MLS_LEAF_KEY_ALGORITHM)
+    throw new Error('Invalid capability confirmation key')
   return key
 }
 
@@ -135,7 +137,7 @@ function issuingPayload(params: MintTrustedGrantParams, maximum: number) {
   }
   const iat = Math.floor(params.now() / 1000)
   assertCapabilityLifetime({ iat, exp: params.exp }, maximum)
-  const cnf = audienceConfirmation({ alg: 'EdDSA', publicKey: params.leafKey })
+  const cnf = audienceConfirmation({ alg: MLS_LEAF_KEY_ALGORITHM, publicKey: params.leafKey })
   capabilityKey({
     iss: params.signer.id,
     sub: params.controllerID,

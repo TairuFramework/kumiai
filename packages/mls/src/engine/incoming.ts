@@ -13,7 +13,6 @@ import { toPendingProposals } from './proposals.js'
 import type { EngineState } from './state.js'
 import { type TreeView, treeView } from './tree.js'
 
-// Only boundary adapters accept engine leaves; policy gates consume the copied facts.
 export type EngineLeaf = LeafNode
 export type LeafCredentialFacts = {
   identity: Uint8Array | null
@@ -100,7 +99,7 @@ export function incomingFacts(state: EngineState, change: unknown): IncomingFact
     entries,
     committer?.kind === 'member' ? committer.leafIndex : undefined,
   )
-  // Defer the view until gates have validated credential kinds.
+
   const snapshot = { ...state, ratchetTree: structuredClone(tree) }
   let view: TreeView | undefined
   const candidate = () => (view ??= treeView(snapshot))
@@ -140,7 +139,7 @@ export function toIncomingChange(facts: IncomingFacts): IncomingChange {
       committer: facts.committer == null ? null : { ...facts.committer },
       proposals: facts.proposals.map(project),
     }
-  // Standalone Add and Update are refused before caller policy dispatch.
+
   const proposal = project(facts.proposal)
   if (proposal.kind === 'add' || proposal.kind === 'update')
     throw new Error('Standalone leaf proposal')
@@ -153,7 +152,7 @@ export function proposedTree(
   committerIndex?: number,
 ): EngineState['ratchetTree'] {
   const tree = state.ratchetTree.slice()
-  // RFC 9420 section 12.4: Update, Remove, then Add into the leftmost blank.
+
   for (const type of [2, 3, 1]) {
     for (const [index, { proposal }] of entries.entries()) {
       if (!isDefaultProposal(proposal) || proposal.proposalType !== type) continue

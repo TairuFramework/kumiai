@@ -4,7 +4,6 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { createNobleCryptoProvider } from '../src/engine/crypto.js'
 
-// Observe real HKDF results without exposing engine internals or replacing cryptography.
 vi.mock('@noble/hashes/hkdf.js', async (importOriginal) => {
   const actual = await importOriginal<typeof HkdfModule>()
   return { ...actual, expand: vi.fn(actual.expand) }
@@ -22,7 +21,6 @@ function clampedPrivateKey(value: string): Uint8Array {
   return bytes
 }
 
-// Verbatim hex from https://www.rfc-editor.org/rfc/rfc9180.txt, A.1.1 and A.2.1.
 const vectors = [
   {
     suite: 1,

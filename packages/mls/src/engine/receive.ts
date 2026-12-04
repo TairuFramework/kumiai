@@ -120,12 +120,7 @@ export async function createSelfRemovalProposal(state: EngineState, context: Eng
   zeroAll(result.consumed)
   return { state: result.newState as EngineState, frame: encode(mlsMessageEncoder, result.message) }
 }
-/**
- * Read a PrivateMessage commit's cleartext `authenticatedData`, available before
- * any epoch secret. Returns undefined for anything that is not a PrivateMessage of
- * contentType commit (those keep the pre-envelope path). Narrows the `unknown`
- * frame structurally, not by cast.
- */
+
 export function readPrivateCommit(decoded: unknown): { authenticatedData: Uint8Array } | undefined {
   if (decoded == null || typeof decoded !== 'object') return undefined
   const frame = decoded as { wireformat?: unknown; privateMessage?: unknown }
@@ -138,14 +133,6 @@ export function readPrivateCommit(decoded: unknown): { authenticatedData: Uint8A
   return { authenticatedData: data instanceof Uint8Array ? data : new Uint8Array() }
 }
 
-/**
- * Narrow a decoded frame to the PrivateMessage fields sender-data decrypt reads, for one
- * content type. Returns undefined for anything that is not a PrivateMessage of that type.
- *
- * The sender-data derivation (RFC 9420 §6.3.2) is content-type-agnostic - the type is one
- * byte of the AAD - so the same read serves a commit's committer and an application
- * message's author.
- */
 export function readPrivateFrame(
   decoded: unknown,
   contentType: number,
@@ -183,20 +170,6 @@ export function readPrivateFrame(
   }
 }
 
-/**
- * Read the DID an external-join commit CLAIMS control of. An external join is a
- * PublicMessage from a joining non-member (senderType new_member_commit) carrying a
- * commit; the committer holds no pre-commit leaf, so its DID rides the commit's own
- * UpdatePath leaf credential. Returns undefined for anything else (keeps the
- * pre-envelope path). Returns `{ did: undefined }` when the UpdatePath is absent or
- * the leaf credential does not resolve to a basic-credential DID - cannot be a valid
- * resync, so the caller rejects it. Narrows structurally.
- *
- * CLAIMS, not proves: this reads the credential and checks no signature, and the
- * credential is a plain field any publisher can write. The DID it yields is the
- * frame's word until {@link GroupHandle.readCommitHeader} has authenticated it, and
- * a caller that reports it unauthenticated hands a forger the choice of committer.
- */
 export function readExternalCommit(decoded: unknown): { did: string | undefined } | undefined {
   if (decoded == null || typeof decoded !== 'object') return undefined
   const frame = decoded as { wireformat?: unknown; publicMessage?: unknown }
@@ -246,8 +219,7 @@ export async function externalCommitAuthenticates(
             },
             run,
           )
-    // Zeroed rather than assumed empty: the refusal path hands back nothing to retire today,
-    // and this must not become a way to leak retired key material if that ever changes.
+
     zeroAll(result.consumed)
     return result.kind === 'newState' && result.actionTaken === 'reject'
   } catch {
@@ -266,13 +238,11 @@ export async function decrypt(
 
   const pm = readPrivateFrame(decoded, contentTypes.application)
   if (pm == null) throw new Error('decrypt: not a PrivateMessage application frame')
-  // Pre-open: reject a wrong-topic frame from its CLEARTEXT authenticatedData before
-  // mlsProcessMessage consumes a ratchet generation. Same lane as the sender-leaf read below.
+
   if (opts?.expectedAAD != null && !equalBytes(pm.authenticatedData, opts.expectedAAD)) {
     throw new Error('decrypt: frame authenticated data does not match expected AAD')
   }
-  // Read the sender BEFORE opening: the sender-data secret is epoch-level and this
-  // consumes no ratchet key, so a frame that then fails to open has cost nothing.
+
   const historical = state.historicalReceiverData.get(pm.epoch)
   const epochTree = historical?.ratchetTree ?? state.ratchetTree
   const leafIndex = await readSenderLeafIndex(
@@ -367,35 +337,14 @@ export async function authenticatedCommitHeader(
   try {
     decoded = decode(mlsMessageDecoder, commit)
   } catch {
-    // ts-mls `decode` throws CodecError on malformed/truncated frames; the contract is
-    // "null for bytes that are not a Commit", and the lane treats null as poison (advance
-    // the cursor, never retry). An unguarded throw would instead wedge the commit lane on
-    // this frame forever. Mirrors readMessageEpoch, which guards this same decode.
     return null
   }
   if (decoded == null) return null
   const epoch = readCommitHeader(decoded as EngineFrame)?.epoch
   if (epoch == null) return null
 
-  // External-join commit: the committer holds no pre-commit leaf, so its DID rides the
-  // commit's own UpdatePath leaf. No tree lookup, no sender-data decrypt.
-  //
-  // `external: true` is reported, not just consumed to find the committer: a resync rejoin
-  // is invisible to every before/after diff a caller could run - it changes no member DID
-  // (the roster already held it); its leaf lands on the leftmost blank and may shift, but
-  // the DID set is unchanged. A caller that must know the group's membership shifted has no
-  // other way to see it, so the fact is surfaced here rather than discarded. Absent means a
-  // member commit.
   const external = readExternalCommit(decoded)
   if (external != null) {
-    // It IS a commit, so it gets a header even when the leaf credential will not parse to a
-    // DID and even when the signature will not verify - the epoch is readable and the
-    // caller's epoch rows are entitled to it. Only the committer goes missing.
-    //
-    // The signature is checkable only where this handle holds the GroupContext the commit's
-    // signature is bound to, which is the epoch this handle stands at. A commit framed
-    // anywhere else comes back with no committer - indistinguishable, from here, from a
-    // forgery, and treated as one.
     const authentic =
       external.did != null && (await externalCommitAuthenticates(state, context, decoded, opts))
     return {
@@ -406,14 +355,9 @@ export async function authenticatedCommitHeader(
   }
 
   const pm = readPrivateFrame(decoded, contentTypes.commit)
-  // The ONLY "not a Commit" verdict on this path, and the only thing `null` is for: the
-  // frame is not a PrivateMessage of contentType commit. Both of those fields are cleartext,
-  // so this verdict needs no key and is the same at every epoch.
+
   if (pm == null) return null
-  // From here the bytes ARE a commit, and every exit carries its epoch. The committer is
-  // what may be missing: sender-data is sealed under the epoch secret this handle holds
-  // right now, so a commit framed at any other epoch decrypts to nothing, and a leaf this
-  // tree does not hold resolves to nobody. Neither is a reason to call the frame garbage.
+
   const leafIndex = await readSenderLeafIndex(context, state.keySchedule.senderDataSecret, pm)
   if (leafIndex == null) return { epoch }
   const committerDID = didOfLeaf(leafIndex)
@@ -473,8 +417,6 @@ export async function processFrame({
   callback?: ReceiveCallback
   prejudge: (facts: IncomingFacts) => Promise<void>
 }): Promise<ProcessedFrame> {
-  // A rejected private frame advances the upstream ratchet; discard that returned state.
-  // Both passes must read the same state.
   if (readApplicationFrame(frame) == null && callback != null) {
     const facts = await prejudge({ state, context, frame })
     if (facts != null) await judge(facts)
