@@ -21,10 +21,10 @@ import {
 } from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE, readGroupAnchorExtension } from './anchor.js'
+import { varLen } from './engine/sender-data.js'
 import { exportGroupInfo, type GroupHandle, readGroupInfoBinding } from './group.js'
 import { assertHeadMatches, computeHead, decodeLedgerHead } from './head.js'
 import { ledgerEntryDigest } from './ledger.js'
-import { varLen } from './sender-data.js'
 
 const utf8 = new TextEncoder()
 

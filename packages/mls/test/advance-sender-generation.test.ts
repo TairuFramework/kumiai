@@ -23,6 +23,7 @@ import { parse, parseAllDocuments } from 'yaml'
 
 import { createEngineContext } from '../src/engine/context.js'
 import { nobleCryptoProvider } from '../src/engine/crypto.js'
+import { expandWithLabel } from '../src/engine/sender-data.js'
 import { HandshakeWindowError } from '../src/errors.js'
 import {
   commitInvite,
@@ -40,7 +41,6 @@ import {
   proposeSelfRemoval,
 } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
-import { expandWithLabel } from '../src/sender-data.js'
 import type { Invite } from '../src/types.js'
 import { createClientPolicyContext } from './fixtures/client-policy.js'
 import {
