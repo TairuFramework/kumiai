@@ -2,7 +2,14 @@ import { encodeMultibase, normalizeDID, type OwnIdentity, stringifyToken } from 
 import { exportGroupInfo, type GroupHandle, verifyRecoveryRequest } from '@kumiai/mls'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@sozai/bytes'
-import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
+import {
+  decode,
+  encode,
+  type MlsContext,
+  mlsMessageDecoder,
+  mlsMessageEncoder,
+  wireformats,
+} from 'ts-mls'
 
 import { independentPeer } from './independent-peer.js'
 
@@ -14,7 +21,24 @@ export async function attestPublicGroupInfo(
   const peer = await independentPeer(identity)
   const verified = await verifyRecoveryRequest({ token: new TextDecoder().decode(request) })
   const exported = await exportGroupInfo({ group })
-  const message = decode(mlsMessageDecoder, exported.groupInfo)
+  return sealRecoveryGroupInfo({
+    groupInfo: exported.groupInfo,
+    ledgerTokens: group.ledgerTokens,
+    signer: identity,
+    hpke: peer.context.cipherSuite.hpke,
+    request: verified,
+  })
+}
+
+export async function sealRecoveryGroupInfo(params: {
+  groupInfo: Uint8Array
+  ledgerTokens: Array<string>
+  signer: OwnIdentity
+  hpke: MlsContext['cipherSuite']['hpke']
+  request: Awaited<ReturnType<typeof verifyRecoveryRequest>>
+}) {
+  const verified = params.request
+  const message = decode(mlsMessageDecoder, params.groupInfo)
   if (message?.wireformat !== wireformats.mls_group_info) throw new Error('Missing GroupInfo')
   const groupInfo = encode(mlsMessageEncoder, message)
   const text = new TextEncoder()
@@ -24,12 +48,12 @@ export async function attestPublicGroupInfo(
     return bytes
   }
   const field = (bytes: Uint8Array) => concatBytes([uint32(bytes.length), bytes])
-  const tokens = group.ledgerTokens
+  const tokens = params.ledgerTokens
   const ledger = concatBytes([
     uint32(tokens.length),
     ...tokens.map((token) => field(text.encode(token))),
   ])
-  const signed = await identity.signToken({
+  const signed = await params.signer.signToken({
     payload: {
       type: 'kumiai.recovery-groupinfo',
       groupID: verified.groupID,
@@ -39,7 +63,7 @@ export async function attestPublicGroupInfo(
     },
     embedLongForm: true,
   })
-  const { hpke } = peer.context.cipherSuite
+  const { hpke } = params
   const { ct, enc } = await hpke.seal(
     await hpke.importPublicKey(verified.ephemeralPublicKey),
     concatBytes([field(text.encode(stringifyToken(signed))), field(groupInfo), ledger]),
