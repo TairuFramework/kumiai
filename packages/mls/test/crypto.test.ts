@@ -27,7 +27,7 @@ import {
   createNobleCryptoProvider,
   type NobleCryptoProviderOptions,
   nobleCryptoProvider,
-} from '../src/crypto.js'
+} from '../src/engine/crypto.js'
 
 const CIPHERSUITE_NAME = 'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519' as const
 const CHACHA_SUITE_NAME = 'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519' as const
@@ -448,13 +448,13 @@ describe('nobleCryptoProvider', () => {
   })
 
   test('rejects unsupported ciphersuite ID', async () => {
-    const { createNobleCryptoProvider } = await import('../src/crypto.js')
+    const { createNobleCryptoProvider } = await import('../src/engine/crypto.js')
     const provider = createNobleCryptoProvider()
     await expect(provider.getCiphersuiteImpl(99)).rejects.toThrow('Unsupported ciphersuite ID')
   })
 
   test('createNobleCryptoProvider uses custom randomBytes', async () => {
-    const { createNobleCryptoProvider } = await import('../src/crypto.js')
+    const { createNobleCryptoProvider } = await import('../src/engine/crypto.js')
     let callCount = 0
     const customRandom = (n: number): Uint8Array => {
       callCount++

@@ -1,25 +1,21 @@
 import type { CryptoOptions } from '@kokuin/token'
 import {
   type Capabilities,
-  type CiphersuiteName,
   type ClientConfig,
   defaultCapabilities,
   defaultKeyPackageEqualityConfig,
   defaultLifetimeConfig,
   defaultPaddingConfig,
   type GroupContextExtension,
-  getCiphersuiteImpl,
   type KeyRetentionConfig,
   type MlsContext,
 } from 'ts-mls'
 
 import type { GroupAnchor } from './anchor.js'
 import { createDIDAuthenticationService, type JudgingContext } from './authentication.js'
-import { createNobleCryptoProvider } from './crypto.js'
+import { createEngineContext } from './engine/context.js'
 import { denySetOf } from './registry.js'
 import type { GroupOptions, YieldOptions } from './types.js'
-
-const DEFAULT_CIPHERSUITE = 'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519' as const
 
 const EMPTY_DENY: ReadonlySet<string> = new Set()
 
@@ -150,12 +146,14 @@ export async function resolveMlsContext(
   options?: GroupOptions,
   anchor?: GroupAnchor,
 ): Promise<MlsContext> {
-  const name = (options?.ciphersuiteName ?? DEFAULT_CIPHERSUITE) as CiphersuiteName
-  const cipherSuite = await getCiphersuiteImpl(
-    name,
-    options?.cryptoProvider ?? createNobleCryptoProvider({ crypto: options?.crypto }),
-  )
-  return createMlsContext(cipherSuite, anchor, undefined, options)
+  const holder = createDenyHolder(anchor, options)
+  const context = await createEngineContext({
+    crypto: options?.crypto,
+    ciphersuiteName: options?.ciphersuiteName,
+    authService: authenticationFor(holder),
+  })
+  DENY_HOLDERS.set(context, holder)
+  return context
 }
 
 export function createMlsContext(
@@ -164,15 +162,7 @@ export function createMlsContext(
   clientConfig?: ClientConfig,
   options?: CryptoOptions,
 ): MlsContext {
-  // The deny set cannot be known here — the handle that folds it does not exist yet. Bind a mutable
-  // holder the auth service reads; the GroupHandle constructor points it at its own currentDenySet().
-  const holder: DeviceDenyHolder = {
-    crypto: options?.crypto,
-    provider: () => EMPTY_DENY,
-    leafLifetime: anchor?.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
-    trustedGrantLifetime:
-      anchor?.controller == null ? undefined : (anchor.trustedGrantLifetime ?? 2_592_000),
-  }
+  const holder = createDenyHolder(anchor, options)
   const authService = authenticationFor(holder)
   const context: MlsContext = {
     cipherSuite,
@@ -198,4 +188,14 @@ export function buildLeafCapabilities(
   const base = defaultCapabilities()
   const types = new Set<number>([...base.extensions, ...extensions.map((e) => e.extensionType)])
   return { ...base, extensions: [...types] }
+}
+
+function createDenyHolder(anchor?: GroupAnchor, options?: CryptoOptions): DeviceDenyHolder {
+  return {
+    crypto: options?.crypto,
+    provider: () => EMPTY_DENY,
+    leafLifetime: anchor?.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
+    trustedGrantLifetime:
+      anchor?.controller == null ? undefined : (anchor.trustedGrantLifetime ?? 2_592_000),
+  }
 }

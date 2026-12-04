@@ -2,7 +2,6 @@ import type { ControllerLog } from '@kokuin/controller'
 import type { CryptoProvider as KokuinCryptoProvider } from '@kokuin/crypto'
 import type {
   Capabilities,
-  CryptoProvider,
   GroupContextExtension,
   IncomingMessageCallback,
   KeyPackage,
@@ -23,9 +22,7 @@ export type GroupOptions = {
   leafLifetime?: number
   /** Lifecycle trusted grant lifetime in seconds. Defaults to 2,592,000; maximum 31,536,000. */
   trustedGrantLifetime?: number
-  /** Custom CryptoProvider for ts-mls. Defaults to a noble one that signs through `crypto`. */
-  cryptoProvider?: CryptoProvider
-  /** Kokuin provider for tokens, capabilities, controllers and, without `cryptoProvider`, MLS signatures. */
+  /** Kokuin provider for tokens, capabilities, controllers and MLS signatures. */
   crypto?: KokuinCryptoProvider
   /** Ciphersuite name. Defaults to MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519. */
   ciphersuiteName?: string

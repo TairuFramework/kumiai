@@ -21,7 +21,8 @@ import {
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { parse, parseAllDocuments } from 'yaml'
 
-import { nobleCryptoProvider } from '../src/crypto.js'
+import { createEngineContext } from '../src/engine/context.js'
+import { nobleCryptoProvider } from '../src/engine/crypto.js'
 import { HandshakeWindowError } from '../src/errors.js'
 import {
   commitInvite,
@@ -440,11 +441,14 @@ describe('GroupHandle.advanceSenderGeneration', () => {
       const { control, provider } = faultyProvider()
       const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(bobGroup)))
       if (checkpoint == null) throw new Error('state did not round-trip')
-      const group = await restoreFromState({
+      const group = await constructFromEngine({
         ...checkpoint,
         credential: bobGroup.credential,
-        ledgerEntries: bobGroup.ledgerTokens,
-        options: { cryptoProvider: provider },
+        ledger: bobGroup.ledger,
+        context: await createEngineContext({
+          engineProvider: provider,
+          authService: engineContext(bobGroup).authService,
+        }),
       })
       const chainSecret = ownApplication(group)?.secret.slice()
       const before = encodeEngine(engineCheckpoint(group))
@@ -470,20 +474,26 @@ describe('GroupHandle.advanceSenderGeneration', () => {
       const { control, provider } = faultyProvider()
       const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(bobGroup)))
       if (checkpoint == null) throw new Error('state did not round-trip')
-      const group = await restoreFromState({
+      const group = await constructFromEngine({
         ...checkpoint,
         credential: bobGroup.credential,
-        ledgerEntries: bobGroup.ledgerTokens,
-        options: { cryptoProvider: provider },
+        ledger: bobGroup.ledger,
+        context: await createEngineContext({
+          engineProvider: provider,
+          authService: engineContext(bobGroup).authService,
+        }),
       })
       const before = encodeEngine(engineCheckpoint(group))
 
       const counting = faultyProvider()
-      const twin = await restoreFromState({
+      const twin = await constructFromEngine({
         ...(decodeEngine(before) ?? checkpoint),
         credential: bobGroup.credential,
-        ledgerEntries: bobGroup.ledgerTokens,
-        options: { cryptoProvider: counting.provider },
+        ledger: bobGroup.ledger,
+        context: await createEngineContext({
+          engineProvider: counting.provider,
+          authService: engineContext(bobGroup).authService,
+        }),
       })
       counting.control.failAt = Number.POSITIVE_INFINITY
       await twin.encrypt({ plaintext: new Uint8Array() })
@@ -791,11 +801,14 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
     const counting = faultyProvider()
     const checkpoint = decodeEngine(encodeEngine(engineCheckpoint(bobGroup)))
     if (checkpoint == null) throw new Error('missing state')
-    const current = await restoreFromState({
+    const current = await constructFromEngine({
       ...checkpoint,
       credential: bobGroup.credential,
-      ledgerEntries: bobGroup.ledgerTokens,
-      options: { cryptoProvider: counting.provider },
+      ledger: bobGroup.ledger,
+      context: await createEngineContext({
+        engineProvider: counting.provider,
+        authService: engineContext(bobGroup).authService,
+      }),
     })
     counting.control.failAt = Number.MAX_SAFE_INTEGER
     const held = new Set(Object.values(engineState(current).secretTree.intermediateNodes))

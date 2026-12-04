@@ -57,11 +57,6 @@ export {
   type MLSCredentialIdentity,
   parseMLSCredentialIdentity,
 } from './credential.js'
-export {
-  createNobleCryptoProvider,
-  type NobleCryptoProviderOptions,
-  nobleCryptoProvider,
-} from './crypto.js'
 export type { LeafBinding } from './device-proof.js'
 export type { PrefixRelationParams } from './embedded-resolver.js'
 export { createRegistryControllerResolver, prefixRelation } from './embedded-resolver.js'

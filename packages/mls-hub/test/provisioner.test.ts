@@ -1,10 +1,6 @@
 import type { UploadLastResortKeyPackageParams } from '@kumiai/hub-client'
-import {
-  createLastResortKeyPackageBundle,
-  decodeKeyPackage,
-  LAST_RESORT_LIFETIME_DAYS,
-  nobleCryptoProvider,
-} from '@kumiai/mls'
+import { LAST_RESORT_LIFETIME_DAYS } from '@kumiai/mls'
+import { fromB64 } from '@sozai/codec'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { HubRefusedError, HubRetryableError } from '../src/errors.js'
@@ -681,78 +677,27 @@ describe('rotation and retention', () => {
   })
 })
 
-/**
- * The only non-default ciphersuite `@kumiai/mls`'s crypto provider actually implements:
- * `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`, IANA id 3, against the default's id 1.
- * `createNobleCryptoProvider` supports ids 1 and 3 and nothing else, so a suite with a different
- * HASH (which would have made the two mutations below separable by ref length) is not reachable —
- * both supported suites hash with SHA-256, and a ref derived under either is byte-identical.
- */
-const NON_DEFAULT_CIPHERSUITE = 'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519'
-/**
- * The IANA MLS ciphersuite id for the suite above (0x0003; the default is 0x0001). A literal rather
- * than an import, because this package must not depend on `ts-mls`; the registry value is fixed by
- * RFC 9420 and cannot drift.
- */
-const NON_DEFAULT_CIPHERSUITE_ID = 3
-
-/**
- * A `CryptoProvider` that records every ciphersuite resolution and delegates to the real one. It is
- * what makes the `keyPackageRef` half of the passthrough observable at all: the ref VALUE is the
- * same under both supported suites, but a `keyPackageRef` call that dropped `options` would resolve
- * its suite through the DEFAULT provider and never touch this one.
- */
-function probeProvider(calls: Array<number>) {
-  return {
-    getCiphersuiteImpl: async (id: number) => {
-      calls.push(id)
-      return await nobleCryptoProvider.getCiphersuiteImpl(id)
-    },
-  }
-}
-
 describe('the options passthrough', () => {
-  /**
-   * Without this, `options` is threaded but never exercised: deleting it from either call site in
-   * `mint` passes the rest of the suite. The mint mutation is the serious one — a host configured
-   * for a non-default suite would silently mint packages under the default suite, unusable by its
-   * own inviters, with the hub and the store both reporting success.
-   */
-  test('mints and refs under the configured ciphersuite rather than the default', async () => {
-    // Baseline: how many suite resolutions ONE mint costs, MEASURED rather than assumed, so the
-    // assertion below pins the extra resolution `keyPackageRef` makes without also pinning
-    // @kumiai/mls internals.
-    const mintCalls: Array<number> = []
-    await createLastResortKeyPackageBundle({
-      now: Date.now,
-      identity: hub.identity,
-      ciphersuiteName: NON_DEFAULT_CIPHERSUITE,
-      cryptoProvider: probeProvider(mintCalls),
-    })
-    expect(mintCalls.length).toBeGreaterThan(0)
-
-    const calls: Array<number> = []
+  test.each([
+    { ciphersuiteName: undefined, codepoint: 0x0001 },
+    { ciphersuiteName: 'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519', codepoint: 0x0003 },
+  ])('provisioner passes the ciphersuite through', async ({ ciphersuiteName, codepoint }) => {
     const store = createMemoryLastResortStore()
     const provisioner = createLastResortProvisioner({
       now: Date.now,
       identity: hub.identity,
       client: hub.client,
       store,
-      options: { ciphersuiteName: NON_DEFAULT_CIPHERSUITE, cryptoProvider: probeProvider(calls) },
+      options: { ciphersuiteName },
     })
-
     const result = await provisioner.ensureProvisioned().value
     const record = (await store.list(hub.identity.id))[0]
     expect(record).toBeDefined()
-    if (record == null) return
-
-    // `options` reached `createLastResortKeyPackageBundle`: the minted package carries the
-    // configured suite rather than the default.
-    expect(decodeKeyPackage(record.keyPackage)?.cipherSuite).toBe(NON_DEFAULT_CIPHERSUITE_ID)
-
-    // `options` reached `keyPackageRef`: exactly one resolution beyond what the mint alone needs,
-    // and it asked for the configured suite.
-    expect(calls).toEqual([...mintCalls, NON_DEFAULT_CIPHERSUITE_ID])
+    if (record == null) throw new Error('missing stored key package')
+    const bytes = fromB64(record.keyPackage)
+    expect(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(2)).toBe(
+      codepoint,
+    )
     expect(record.ref).toBe(result.ref)
   })
 })

@@ -4,16 +4,12 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  nobleCryptoProvider,
   processWelcome,
 } from '@kumiai/mls'
 import { useState } from 'react'
 import { Button, Text } from 'react-native'
 
 async function createGroupMessage(): Promise<string> {
-  // Use the noble CryptoProvider (pure @noble/* — works on Hermes)
-  const options = { cryptoProvider: nobleCryptoProvider }
-
   // Create two identities
   const alice = randomIdentity()
   const bob = randomIdentity()
@@ -23,7 +19,6 @@ async function createGroupMessage(): Promise<string> {
     now: Date.now,
     identity: alice,
     groupID: 'e2e-test',
-    ...options,
   })
 
   // Create invite for Bob
@@ -35,7 +30,7 @@ async function createGroupMessage(): Promise<string> {
   })
 
   // Bob generates a key package
-  const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob, ...options })
+  const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
 
   // Alice commits the invite
   const { welcomeMessage, newGroup } = await commitInvite({
@@ -51,7 +46,6 @@ async function createGroupMessage(): Promise<string> {
     invite,
     welcome: welcomeMessage,
     keyPackageBundle: bobKP,
-    options,
   })
 
   // Alice encrypts, Bob decrypts
