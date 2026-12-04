@@ -193,7 +193,7 @@
     "packages/mls/src/controller-ingest.ts": 2,
     "packages/mls/src/controller-log.ts": 3,
     "packages/mls/src/credential.ts": 19,
-    "packages/mls/src/crypto.ts": 48,
+    "packages/mls/src/crypto.ts": 33,
     "packages/mls/src/device-proof.ts": 9,
     "packages/mls/src/embedded-resolver.ts": 2,
     "packages/mls/src/envelope-fold.ts": 13,

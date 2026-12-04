@@ -450,7 +450,9 @@ describe('nobleCryptoProvider', () => {
   test('rejects unsupported ciphersuite ID', async () => {
     const { createNobleCryptoProvider } = await import('../src/crypto.js')
     const provider = createNobleCryptoProvider()
-    await expect(provider.getCiphersuiteImpl(99)).rejects.toThrow('Unsupported ciphersuite ID')
+    await expect(provider.getCiphersuiteImpl(99)).rejects.toThrow(
+      'Unsupported ciphersuite ID: 99. Only X25519+Ed25519 suites (IDs 1, 3) are supported.',
+    )
   })
 
   test('createNobleCryptoProvider uses custom randomBytes', async () => {

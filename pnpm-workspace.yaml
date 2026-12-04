@@ -24,11 +24,11 @@ catalog:
   '@enkaku/protocol': ^0.23.5
   '@enkaku/server': ^0.23.6
   '@enkaku/transport': ^0.23.3
-  '@kokuin/capability': ^0.7.3
-  '@kokuin/controller': ^0.7.3
-  '@kokuin/crypto': ^0.7.1
-  '@kokuin/crypto-napi': ^0.7.4
-  '@kokuin/token': ^0.8.1
+  '@kokuin/capability': ^0.7.4
+  '@kokuin/controller': ^0.7.4
+  '@kokuin/crypto': ^0.7.2
+  '@kokuin/crypto-napi': ^0.7.5
+  '@kokuin/token': ^0.8.2
   '@sozai/async': ^0.4.6
   '@sozai/bytes': ^0.1.0
   '@sozai/codec': ^0.5.0
@@ -53,8 +53,8 @@ catalog:
   '@hozon/node-sqlite': ^0.3.2
   '@hozon/postgres': ^0.3.0
   '@hozon/provider': ^0.3.2
-  '@teikyo/access': ^0.6.0
-  '@teikyo/enkaku': ^0.6.0
+  '@teikyo/access': ^0.6.1
+  '@teikyo/enkaku': ^0.6.1
   '@teikyo/hozon': ^0.4.0
   '@teikyo/rate-limit': ^0.3.1
   '@testcontainers/postgresql': ^12.2.2
@@ -78,8 +78,8 @@ minimumReleaseAgeExclude:
   - expo-constants@57.0.2 || 58.0.13
   - expo-modules-autolinking@57.0.2 || 58.0.14
   - expo@57.0.0 || 58.0.17
-  - '@teikyo/access@0.1.0 || 0.2.0 || 0.3.0 || 0.4.0 || 0.5.0 || 0.6.0'
-  - '@teikyo/enkaku@0.1.0 || 0.2.0 || 0.3.0 || 0.4.0 || 0.5.0 || 0.6.0'
+  - '@teikyo/access@0.1.0 || 0.2.0 || 0.3.0 || 0.4.0 || 0.5.0 || 0.6.0 || 0.6.1'
+  - '@teikyo/enkaku@0.1.0 || 0.2.0 || 0.3.0 || 0.4.0 || 0.5.0 || 0.6.0 || 0.6.1'
   - '@teikyo/hozon@0.1.0 || 0.2.0 || 0.3.0 || 0.4.0'
   - '@teikyo/rate-limit@0.1.0 || 0.2.0'
   - '@expo/config-plugins@58.0.10'

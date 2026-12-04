@@ -112,6 +112,7 @@ describe('makeMLSCredential', () => {
       didMethod: 'peer:4',
     })
     const identity: OwnIdentity = {
+      alg: generated.alg,
       id: generated.id,
       publicKey: generated.publicKey,
       privateKey: generated.privateKey,

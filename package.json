@@ -5,10 +5,10 @@
   "author": "Paul Le Cam",
   "type": "module",
   "scripts": {
-    "check:comments": "kigu-check-comments check",
     "build": "pnpm run build:types && pnpm run build:js",
     "build:js": "turbo run build:js",
     "build:types": "turbo run build:types",
+    "check:comments": "kigu-check-comments check",
     "check:versions": "node scripts/check-versions.mjs",
     "format": "biome format --write .",
     "lint": "biome check --write ./packages ./scripts ./tests",
