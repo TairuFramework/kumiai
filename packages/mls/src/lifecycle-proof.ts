@@ -1,7 +1,7 @@
 import { assertCapabilityToken, checkCapability } from '@kokuin/capability'
 import { type ControllerLog, isControllerLog, LOG_TOO_LARGE, mergeLogs } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID, verifyToken } from '@kokuin/token'
-import { defaultCredentialTypes, isDefaultCredential, type LeafNode, nodeTypes } from 'ts-mls'
+import { nodeTypes } from 'ts-mls'
 
 import { hasHolderEvidence } from './authentication.js'
 import {
@@ -20,6 +20,7 @@ import {
 import { foldChain, foldControllerLog } from './controller-log.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { createRegistryControllerResolver } from './embedded-resolver.js'
+import { type LeafCredentialFacts, leafFacts } from './engine/incoming.js'
 import { treeView } from './engine/tree.js'
 import { LeafBindingError, LeafLapsedError, RevokeProofError } from './errors.js'
 import type { GroupHandle } from './group-handle.js'
@@ -204,19 +205,14 @@ export async function authenticateLifecycleProof(
  */
 export function isEvidencedChild(
   group: GroupHandle,
-  leaf: LeafNode,
+  leaf: LeafCredentialFacts,
   denied: ReadonlySet<string> = denySetOf(group.registry),
 ): boolean {
   const controller = group.anchor.controller
-  if (
-    controller == null ||
-    !isDefaultCredential(leaf.credential) ||
-    leaf.credential.credentialType !== defaultCredentialTypes.basic
-  )
-    return false
+  if (controller == null || leaf.identity == null) return false
   let parsed: ReturnType<typeof parseMLSCredentialIdentity>
   try {
-    parsed = parseMLSCredentialIdentity(leaf.credential.identity)
+    parsed = parseMLSCredentialIdentity(leaf.identity)
   } catch {
     return false
   }
@@ -233,7 +229,7 @@ export function isEvidencedChild(
 /** Whether the member at `leafIndex` is an evidenced child that a cascade leaves in place. */
 export function isExemptMember(group: GroupHandle, leafIndex: number): boolean {
   const node = group.state.ratchetTree[leafIndex * 2]
-  return node?.nodeType === nodeTypes.leaf && isEvidencedChild(group, node.leaf)
+  return node?.nodeType === nodeTypes.leaf && isEvidencedChild(group, leafFacts(node.leaf))
 }
 
 /** The entry must declare exactly the derived effects, in derivation order. */

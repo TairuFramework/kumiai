@@ -12,6 +12,7 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { ControllerBinding } from '../src/credential.js'
+import { leafFacts } from '../src/engine/incoming.js'
 import {
   commitInvite,
   createGroup,
@@ -55,11 +56,11 @@ test('assertNewerBinding orders a membership binding against a capability bindin
   const next = { ...old, credential: makeMLSCredential({ identity, controller: membership }) }
   expect(bindingIssuedAt(capability)).toBe(100)
   expect(bindingIssuedAt(membership)).toBe(120)
-  expect(() => assertNewerBinding(next, old)).not.toThrow()
-  expect(() => assertNewerBinding(old, next)).toThrow(
+  expect(() => assertNewerBinding(leafFacts(next), leafFacts(old))).not.toThrow()
+  expect(() => assertNewerBinding(leafFacts(old), leafFacts(next))).toThrow(
     expect.objectContaining({ reason: 'renewal-order' }),
   )
-  expect(() => assertNewerBinding(next, next)).toThrow(
+  expect(() => assertNewerBinding(leafFacts(next), leafFacts(next))).toThrow(
     expect.objectContaining({ reason: 'renewal-order' }),
   )
 })

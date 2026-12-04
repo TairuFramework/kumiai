@@ -12,6 +12,7 @@ import {
 import { describe, expect, test } from 'vitest'
 
 import { incomingFacts, toIncomingChange } from '../src/engine/incoming.js'
+import { treeView } from '../src/engine/tree.js'
 import type { GroupHandle } from '../src/group.js'
 import {
   CommitRejectedError,
@@ -272,7 +273,11 @@ test('an inline Update projects its leaf and identity', async () => {
   })
   if (facts.kind !== 'commit' || facts.proposals[0]?.kind !== 'update')
     throw new Error('Missing update')
-  expect(facts.proposals[0].predecessor).toEqual(old.leaf)
+  expect(facts.proposals[0].predecessor).toMatchObject({
+    identity: old.leaf.credential.identity,
+    signaturePublicKey: old.leaf.signaturePublicKey,
+  })
+  expect(facts.proposals[0].leaf).not.toHaveProperty('credential')
   expect(facts.candidate.leaf(0)?.identity).toEqual(old.leaf.credential.identity)
 })
 
@@ -318,3 +323,51 @@ test('a commit without a sender reports a null committer', async () => {
     proposals: [{ kind: 'externalInit', sender: { kind: 'nonMember' } }],
   })
 })
+
+test.each([false, true])(
+  'an Add fills a hole and its candidate matches the committed tree (same commit: %s)',
+  async (sameCommit) => {
+    const { aliceGroup } = await twoMemberGroup('incoming-hole')
+    const bobPackage = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
+    const withBob = await createCommit({
+      context: engineContext(aliceGroup),
+      state: engineState(aliceGroup),
+      extraProposals: [
+        {
+          proposalType: defaultProposalTypes.add,
+          add: { keyPackage: engineKeyPackage(bobPackage.publicPackage) },
+        },
+      ],
+    })
+    const removed = await createCommit({
+      context: engineContext(aliceGroup),
+      state: withBob.newState,
+      extraProposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: 1 } }],
+    })
+    const carol = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
+    const proposal = {
+      proposalType: defaultProposalTypes.add,
+      add: { keyPackage: engineKeyPackage(carol.publicPackage) },
+    } as const
+    const state = sameCommit ? withBob.newState : removed.newState
+    const proposals = sameCommit
+      ? [proposal, { proposalType: defaultProposalTypes.remove, remove: { removed: 1 } } as const]
+      : [proposal]
+    const facts = incomingFacts(state, {
+      kind: 'commit',
+      senderLeafIndex: 0,
+      proposals: proposals.map((proposal) => ({ proposal, senderLeafIndex: 0 })),
+    })
+    const committed = await createCommit({
+      context: engineContext(aliceGroup),
+      state,
+      extraProposals: proposals,
+    })
+    const actual = treeView(committed.newState)
+    expect(facts.candidate.leafCount).toBe(3)
+    expect(facts.candidate.leaf(1)).toEqual(actual.leaf(1))
+    expect(
+      [...facts.candidate.leaves()].map(({ leafIndex, identity }) => ({ leafIndex, identity })),
+    ).toEqual([...actual.leaves()].map(({ leafIndex, identity }) => ({ leafIndex, identity })))
+  },
+)

@@ -10,11 +10,8 @@ import {
   encode,
   type GroupContextExtension,
   isDefaultCredential,
-  isDefaultProposal,
   type LeafIndex,
   mlsMessageEncoder,
-  nodeTypes,
-  type ProposalWithSender,
   type UnappliedProposals,
 } from 'ts-mls'
 
@@ -23,7 +20,7 @@ import { batchAuthService } from './authentication.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
 import { toEngineExtensions } from './engine/extensions.js'
-import { incomingFacts, toIncomingChange } from './engine/incoming.js'
+import { incomingFacts, leafFacts, proposedTree, toIncomingChange } from './engine/incoming.js'
 import { decodePublicPackage, type KeyPackageBytes } from './engine/key-package-codec.js'
 import { assertNoPendingLeafProposals } from './engine/pending-proposals.js'
 import { treeView } from './engine/tree.js'
@@ -206,29 +203,7 @@ function extensionsWithHead(
   )
 }
 
-export function proposedTree(
-  state: ClientState,
-  proposals: Array<ProposalWithSender>,
-): ClientState['ratchetTree'] {
-  const tree = state.ratchetTree.slice()
-  for (const { proposal, senderLeafIndex } of proposals) {
-    if (!isDefaultProposal(proposal)) continue
-    switch (proposal.proposalType) {
-      case defaultProposalTypes.add:
-        if (tree.length % 2 === 1) tree.push(undefined)
-        tree.push({ nodeType: nodeTypes.leaf, leaf: proposal.add.keyPackage.leafNode })
-        break
-      case defaultProposalTypes.update:
-        if (senderLeafIndex != null)
-          tree[senderLeafIndex * 2] = { nodeType: nodeTypes.leaf, leaf: proposal.update.leafNode }
-        break
-      case defaultProposalTypes.remove:
-        tree[proposal.remove.removed * 2] = undefined
-        break
-    }
-  }
-  return tree
-}
+export { proposedTree } from './engine/incoming.js'
 
 export type CommitWithEntriesParams = YieldOptions & {
   group: GroupHandle
@@ -711,7 +686,7 @@ export async function commitInvite({
     const stale =
       group.anchor.controller == null
         ? undefined
-        : staleLeafIndex(group.state.ratchetTree, keyPackage.leafNode)
+        : staleLeafIndex(group.state.ratchetTree, leafFacts(keyPackage.leafNode))
     const result = await commitWithEntries({
       yield: options.yield,
       now,
