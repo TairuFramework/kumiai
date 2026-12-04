@@ -45,7 +45,7 @@ describe('retained pushes precede later group opens', () => {
       },
     })
     const unwrap = crypto.unwrap.bind(crypto)
-    const secret = fakeEpochSecret(1, APP_TOPIC_LABEL)
+    const secret = fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL })
     const retainedTopic = protocolTopic({ secret, epoch: 1, protocol: 'chat' })
     const liveTopic = protocolTopic({ secret, epoch: 1, protocol: liveName })
     const alice = createFakeCrypto({ localDID: 'alice' })

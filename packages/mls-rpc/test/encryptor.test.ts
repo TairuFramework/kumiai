@@ -50,11 +50,15 @@ describe('MLSEncryptor', () => {
   let bobRegistry: EncryptorTestRegistry
 
   const framed = (bytes: Uint8Array, seq = 0) =>
-    messageFrame('encryptor-unit', seq, {
-      typ: 'request',
-      rid: `request-${seq}`,
-      prc: 'records/sync',
-      data: toB64(bytes),
+    messageFrame({
+      sessionID: 'encryptor-unit',
+      seq,
+      payload: {
+        typ: 'request',
+        rid: `request-${seq}`,
+        prc: 'records/sync',
+        data: toB64(bytes),
+      },
     })
   const pair = () => ({
     alice: new MLSEncryptor({
@@ -107,10 +111,14 @@ describe('MLSEncryptor', () => {
       peerDID: 'did:test:someone-else',
       role: 'listener',
     })
-    const frame = messageFrame('publisher-mismatch', 0, {
-      typ: 'request',
-      rid: 'rid',
-      prc: 'records/sync',
+    const frame = messageFrame({
+      sessionID: 'publisher-mismatch',
+      seq: 0,
+      payload: {
+        typ: 'request',
+        rid: 'rid',
+        prc: 'records/sync',
+      },
     })
     await expect(bobListener.decrypt(await alice.encrypt(frame))).rejects.toThrow(
       'MLS sender does not match hub publisher',
@@ -153,10 +161,14 @@ describe('MLSEncryptor across epochs', () => {
     const { group, alice, bob } = await encryptorGroup('removed-request')
     const groupID = group.committer.handle.groupID
     const staleFrame = await bob.handle.encrypt({
-      plaintext: messageFrame('removed-session', 0, {
-        typ: 'request',
-        rid: 'removed-rid',
-        prc: 'records/sync',
+      plaintext: messageFrame({
+        sessionID: 'removed-session',
+        seq: 0,
+        payload: {
+          typ: 'request',
+          rid: 'removed-rid',
+          prc: 'records/sync',
+        },
       }),
     })
     const registry = new EncryptorTestRegistry()
@@ -183,20 +195,40 @@ describe('MLSEncryptor across epochs', () => {
     const groupID = group.committer.handle.groupID
     const sessionID = 'outstanding-session'
     await dialer.encrypt(
-      messageFrame(sessionID, 0, { typ: 'request', rid: 'awaited-rid', prc: 'records/sync' }),
+      messageFrame({
+        sessionID,
+        seq: 0,
+        payload: { typ: 'request', rid: 'awaited-rid', prc: 'records/sync' },
+      }),
     )
     await dialer.encrypt(
-      messageFrame(sessionID, 1, { typ: 'request', rid: 'error-rid', prc: 'records/sync' }),
+      messageFrame({
+        sessionID,
+        seq: 1,
+        payload: { typ: 'request', rid: 'error-rid', prc: 'records/sync' },
+      }),
     )
-    const reply = messageFrame(sessionID, 0, { typ: 'result', rid: 'awaited-rid', val: {} })
+    const reply = messageFrame({
+      sessionID,
+      seq: 0,
+      payload: { typ: 'result', rid: 'awaited-rid', val: {} },
+    })
     const oldEpochReply = await bobSeal(reply)
     const wrongReply = await bobSeal(
-      messageFrame(sessionID, 1, { typ: 'result', rid: 'different-rid', val: {} }),
+      messageFrame({
+        sessionID,
+        seq: 1,
+        payload: { typ: 'result', rid: 'different-rid', val: {} },
+      }),
     )
-    const errorReply = messageFrame(sessionID, 2, { typ: 'error', rid: 'error-rid', code: 'test' })
+    const errorReply = messageFrame({
+      sessionID,
+      seq: 2,
+      payload: { typ: 'error', rid: 'error-rid', code: 'test' },
+    })
     const oldEpochError = await bobSeal(errorReply)
     const lateReceive = (seq: number, rid: string) =>
-      bobSeal(messageFrame(sessionID, seq, { typ: 'receive', rid, val: 'late' }))
+      bobSeal(messageFrame({ sessionID, seq, payload: { typ: 'receive', rid, val: 'late' } }))
     const lateAwaited = await lateReceive(2, 'awaited-rid')
     const lateError = await lateReceive(3, 'error-rid')
     await registry.applyCommits(groupID, [await buildRealCommit(group)])
@@ -212,9 +244,9 @@ describe('MLSEncryptor across epochs', () => {
     const { group, alice, registry, dialer, bobSeal } = await aliceDialer('cleared-replies')
     const groupID = group.committer.handle.groupID
     const request = (sessionID: string, rid: string) =>
-      messageFrame(sessionID, 0, { typ: 'channel', rid, prc: 'test/channel' })
+      messageFrame({ sessionID, seq: 0, payload: { typ: 'channel', rid, prc: 'test/channel' } })
     const reply = (sessionID: string, rid: string) =>
-      messageFrame(sessionID, 1, { typ: 'receive', rid, val: 'late' })
+      messageFrame({ sessionID, seq: 1, payload: { typ: 'receive', rid, val: 'late' } })
     const publishFailure = new Error('hub publish failed')
     const failingHub = dialer.trackPublish(new FailingHub(publishFailure))
     const publish = (ciphertext: Uint8Array) =>
@@ -225,7 +257,9 @@ describe('MLSEncryptor across epochs', () => {
       })
 
     expect((await dialer.encrypt(request('aborted', 'abort-rid'))).length).toBeGreaterThan(0)
-    await dialer.encrypt(messageFrame('aborted', 1, { typ: 'abort', rid: 'abort-rid' }))
+    await dialer.encrypt(
+      messageFrame({ sessionID: 'aborted', seq: 1, payload: { typ: 'abort', rid: 'abort-rid' } }),
+    )
     await dialer.encrypt(request('ended', 'end-rid'))
     await dialer.encrypt(endFrame('ended', 1))
     await dialer.encrypt(request('remote-ended', 'remote-end-rid'))
@@ -235,10 +269,14 @@ describe('MLSEncryptor across epochs', () => {
     const lateEnd = await bobSeal(endFrame('late-ended', 1))
     const lateEndedReply = await bobSeal(reply('late-ended', 'late-end-rid'))
     const completedCiphertext = await dialer.encrypt(request('completed', 'reused-rid'))
-    const completedResult = messageFrame('completed', 1, {
-      typ: 'result',
-      rid: 'reused-rid',
-      val: 'first',
+    const completedResult = messageFrame({
+      sessionID: 'completed',
+      seq: 1,
+      payload: {
+        typ: 'result',
+        rid: 'reused-rid',
+        val: 'first',
+      },
     })
     expect(await dialer.decrypt(await bobSeal(completedResult))).toEqual(completedResult)
     await dialer.encrypt(request('completed', 'reused-rid'))
@@ -272,17 +310,25 @@ describe('MLSEncryptor across epochs', () => {
     const dispose = vi.fn(async () => {})
     const unwatch = dialer.watchPeerRemoval(dispose)
     await dialer.encrypt(
-      messageFrame('removed-dialer', 0, {
-        typ: 'request',
-        rid: 'pending-rid',
-        prc: 'records/sync',
+      messageFrame({
+        sessionID: 'removed-dialer',
+        seq: 0,
+        payload: {
+          typ: 'request',
+          rid: 'pending-rid',
+          prc: 'records/sync',
+        },
       }),
     )
     await registry.applyCommits(groupID, [await buildRealCommit(group, { removes: 1 })])
     expect(dispose).toHaveBeenCalledOnce()
     await registry.applyCommits(groupID, [await readmit(group, bob)])
     const reply = await bobSeal(
-      messageFrame('removed-dialer', 1, { typ: 'result', rid: 'pending-rid', val: {} }),
+      messageFrame({
+        sessionID: 'removed-dialer',
+        seq: 1,
+        payload: { typ: 'result', rid: 'pending-rid', val: {} },
+      }),
     )
     await registry.applyCommits(groupID, [await buildRealCommit(group)])
     await expect(dialer.decrypt(reply)).rejects.toThrow(STALE)
@@ -296,13 +342,21 @@ describe('MLSEncryptor across epochs', () => {
     const dispose = vi.fn(async () => {})
     const unwatch = dialer.watchPeerRemoval(dispose)
     await dialer.encrypt(
-      messageFrame('jumped', 0, { typ: 'request', rid: 'pending-rid', prc: 'records/sync' }),
+      messageFrame({
+        sessionID: 'jumped',
+        seq: 0,
+        payload: { typ: 'request', rid: 'pending-rid', prc: 'records/sync' },
+      }),
     )
     const first = await buildRealCommit(group)
     const second = await buildRealCommit(group)
     await bob.handle.processMessage({ message: first })
     const reply = await bobSeal(
-      messageFrame('jumped', 1, { typ: 'result', rid: 'pending-rid', val: {} }),
+      messageFrame({
+        sessionID: 'jumped',
+        seq: 1,
+        payload: { typ: 'result', rid: 'pending-rid', val: {} },
+      }),
     )
     await registry.applyCommits(groupID, [first, second])
     expect(dispose).toHaveBeenCalledOnce()
@@ -316,9 +370,17 @@ describe('MLSEncryptor across epochs', () => {
     const dispose = vi.fn(async () => {})
     const unwatch = dialer.watchPeerRemoval(dispose)
     await dialer.encrypt(
-      messageFrame('stepped', 0, { typ: 'request', rid: 'pending-rid', prc: 'records/sync' }),
+      messageFrame({
+        sessionID: 'stepped',
+        seq: 0,
+        payload: { typ: 'request', rid: 'pending-rid', prc: 'records/sync' },
+      }),
     )
-    const reply = messageFrame('stepped', 1, { typ: 'result', rid: 'pending-rid', val: {} })
+    const reply = messageFrame({
+      sessionID: 'stepped',
+      seq: 1,
+      payload: { typ: 'result', rid: 'pending-rid', val: {} },
+    })
     const sealed = await bobSeal(reply)
     await registry.applyCommits(groupID, [await buildRealCommit(group)])
     expect(await dialer.decrypt(sealed)).toEqual(reply)
@@ -337,28 +399,40 @@ describe('MLSEncryptor across epochs', () => {
       peerDID: bob.identity.id,
       role: 'listener',
     })
-    const request = messageFrame('channel-session', 0, {
-      typ: 'channel',
-      rid: 'channel-rid',
-      prc: 'test/channel',
+    const request = messageFrame({
+      sessionID: 'channel-session',
+      seq: 0,
+      payload: {
+        typ: 'channel',
+        rid: 'channel-rid',
+        prc: 'test/channel',
+      },
     })
     expect(await listener.decrypt(await bob.handle.encrypt({ plaintext: request }))).toEqual(
       request,
     )
     const oldFrames = [
       await bob.handle.encrypt({
-        plaintext: messageFrame('channel-session', 1, {
-          typ: 'send',
-          rid: 'channel-rid',
-          val: 'late',
+        plaintext: messageFrame({
+          sessionID: 'channel-session',
+          seq: 1,
+          payload: {
+            typ: 'send',
+            rid: 'channel-rid',
+            val: 'late',
+          },
         }),
       }),
       await bob.handle.encrypt({ plaintext: endFrame('channel-session', 2) }),
       await bob.handle.encrypt({
-        plaintext: messageFrame('new-session', 0, {
-          typ: 'request',
-          rid: 'new-rid',
-          prc: 'records/sync',
+        plaintext: messageFrame({
+          sessionID: 'new-session',
+          seq: 0,
+          payload: {
+            typ: 'request',
+            rid: 'new-rid',
+            prc: 'records/sync',
+          },
         }),
       }),
     ]
@@ -373,7 +447,11 @@ describe('MLSEncryptor across epochs', () => {
     const { group, bob, registry, dialer, bobSeal } = await aliceDialer('future-epoch')
     const groupID = group.committer.handle.groupID
     await dialer.encrypt(
-      messageFrame('ending', 0, { typ: 'request', rid: 'pending-rid', prc: 'records/sync' }),
+      messageFrame({
+        sessionID: 'ending',
+        seq: 0,
+        payload: { typ: 'request', rid: 'pending-rid', prc: 'records/sync' },
+      }),
     )
     const commit = await buildRealCommit(group)
     await bob.handle.processMessage({ message: commit })

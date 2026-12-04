@@ -407,10 +407,10 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   try {
     await bob.resync()
     recovery = bob.recover()
-    await drainUntil(
-      () => s.bobGroup().epoch === source.peer.state.groupContext.epoch,
-      'recovered handle',
-    )
+    await drainUntil({
+      done: () => s.bobGroup().epoch === source.peer.state.groupContext.epoch,
+      description: 'recovered handle',
+    })
     const adopted = s.bobGroup()
     expect(adopted.ledgerTokens).toEqual(expected)
     expect(await adopted.isLedgerComplete()).toBe(true)

@@ -86,7 +86,7 @@ export async function controllerLogDelta({
     )
   )
     throw new RevokeProofError('wrong-controller')
-  const folded = await foldControllerLog(controller, log, options)
+  const folded = await foldControllerLog({ did: controller, log, options })
   if (!folded.ok)
     throw new RevokeProofError(
       isDetachedFoldReason(folded.reason) ? 'detached' : 'not-authority-signed',
@@ -186,7 +186,7 @@ export async function commitSelfRemovals(
       enacted: tokens,
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup(group, result.state, options)
+    const newGroup = await deriveGroup({ group, state: result.state, options })
     await newGroup.applyLedgerEntries(result.enacted, options)
     return {
       commitMessage: result.commit,
@@ -220,7 +220,12 @@ export async function preservationClock({
 }: PreservationClockParams): Promise<Array<string>> {
   const controller = group.anchor.controller
   if (controller == null) return []
-  const before = await treeTime(group, controller, group.registry, { yield: options.yield })
+  const before = await treeTime({
+    group,
+    controllerID: controller,
+    registry: group.registry,
+    options: { yield: options.yield },
+  })
   if (
     (await attestedTreeTime({
       tree: candidateTree,
@@ -261,12 +266,16 @@ export async function attestTreeTime({
     if (controller == null) return null
     const projection = group.registry.controllers.get(normalizeDID(controller))
     if (projection?.recordedLog == null) return null
-    const folded = await foldControllerLog(controller, projection.recordedLog, {
-      crypto: group.crypto,
-      yield: options.yield,
+    const folded = await foldControllerLog({
+      did: controller,
+      log: projection.recordedLog,
+      options: {
+        crypto: group.crypto,
+        yield: options.yield,
+      },
     })
     if (!folded.ok || folded.head.saturated) return null
-    const members = effectiveAttestingMembers(folded.head, projection, time).filter(
+    const members = effectiveAttestingMembers({ head: folded.head, projection, time }).filter(
       ([, member]) => normalizeDID(member.did) === normalizeDID(group.credential.id),
     )
     if (members.length === 0) return null
@@ -308,7 +317,7 @@ async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult
     previous: engineStateFor(group),
     renewed: commitState,
   })
-  const newGroup = await deriveGroup(group, result.state, params)
+  const newGroup = await deriveGroup({ group, state: result.state, options: params })
   await newGroup.applyLedgerEntries(result.enacted, params)
   return {
     commitMessage: result.commit,
@@ -381,11 +390,16 @@ export async function renewLeaf({
         tokens.push(token)
       }
     }
-    await validateEntry(group, own, original, {
-      yield: options.yield,
-      registry: candidate,
-      stage: 'full',
-      mode: 'admit',
+    await validateEntry({
+      group,
+      leaf: own,
+      previous: original,
+      judging: {
+        yield: options.yield,
+        registry: candidate,
+        stage: 'full',
+        mode: 'admit',
+      },
     })
     if (group.anchor.controller != null) {
       const entries = group.ledger.map(({ verified }) => verified)
@@ -420,7 +434,8 @@ export async function removeLapsedLeaves(
     const proposals: Array<EngineProposal> = []
     for (const member of group.listMembers()) {
       const leaf = stateLeaf(engineStateFor(group), member.leafIndex)
-      if (leaf == null || !(await isLapsed(group, leaf, group.registry, options))) continue
+      if (leaf == null || !(await isLapsed({ group, leaf, registry: group.registry, options })))
+        continue
       removed.push(member.id)
       proposals.push(removeProposal(member.leafIndex))
     }
@@ -467,7 +482,7 @@ export async function removalEvidence({
 }: RemovalEvidenceParams): Promise<RemovalEvidence | undefined> {
   const signed = log.events.find(({ event }) => digestOf(event) === rmv)
   if (signed?.event.t !== 'rmv') return undefined
-  const closure = await closureOf(controller, log, [rmv], options)
+  const closure = await closureOf({ did: controller, log, targets: [rmv], options })
   if (closure == null) return undefined
   return { controller: normalizeDID(controller), epoch: signed.event.e, closure }
 }
@@ -549,12 +564,15 @@ export async function revokeWithProof({
                 removals.some(({ add }) => event.add === add),
             ),
         )
-        const supplied = await mergeLifecycleProofLogs(
+        const supplied = await mergeLifecycleProofLogs({
           controller,
-          { chain: params.log.chain, events: proof.events },
-          { chain: params.log.chain, events: evidence.flatMap(({ closure }) => closure.events) },
+          first: { chain: params.log.chain, events: proof.events },
+          second: {
+            chain: params.log.chain,
+            events: evidence.flatMap(({ closure }) => closure.events),
+          },
           options,
-        )
+        })
         proof = { ...proof, events: supplied.events }
       }
       const ingested =
@@ -602,7 +620,7 @@ export async function revokeWithProof({
       const effects = await claimsFor({
         controller,
         recorded: projection?.recordedLog,
-        merged: await lifecycleProofLog(controller, ingested, proof, options),
+        merged: await lifecycleProofLog({ controller, ingested, proof, options }),
         genFloor: projection?.genFloor ?? 0,
         ...options,
       })
@@ -635,13 +653,23 @@ export async function revokeWithProof({
         issuer: group.credential.id,
         entry: { type: DEVICE_ENTRY_TYPE, groupID: group.groupID, subject: controller, value },
       }
-      await authenticateLifecycleProof(controller, verified, group.registry, options)
-      const derived = await lifecycleProofEffects(group, verified, group.registry, params)
+      await authenticateLifecycleProof({
+        controllerID: controller,
+        verified,
+        registry: group.registry,
+        options,
+      })
+      const derived = await lifecycleProofEffects({
+        group,
+        verified,
+        registry: group.registry,
+        policy: params,
+      })
       value.revoked = derived.revoked
       value.removed = derived.removed
       if (derived.removeLeafIndices.includes(group.ownLeafIndex))
         return { status: 'self-affected', subject: group.credential.id }
-      await verifyLifecycleProof(group, verified, group.registry, params)
+      await verifyLifecycleProof({ group, verified, registry: group.registry, policy: params })
       const proposals: Array<EngineProposal> = derived.removeLeafIndices.map(removeProposal)
       const tokens = [
         await signLedgerEntry({

@@ -353,7 +353,7 @@ describe('createRegistryControllerResolver', () => {
       prefix: [inception],
       registry,
     })
-    const folded = await foldChain(did, [inception])
+    const folded = await foldChain({ did, chain: [inception] })
     if (!folded.ok) throw new Error(folded.reason)
     const key = folded.head.keys[0]
     if (key == null) throw new Error('Missing root key')

@@ -3,13 +3,13 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { createInboxPath, type OpenedInbound } from '../src/directed.js'
 import { encodeDirectedPayload } from '../src/directed-tag.js'
-import type { HubMux, InboundListener } from '../src/hub-mux.js'
+import type { HubMux, InboundListener, OnInboundParams } from '../src/hub-mux.js'
 
 function fakeMux() {
   let handler: InboundListener | undefined
   return {
-    onInbound(_topicID: string, cb: InboundListener) {
-      handler = cb
+    onInbound({ listener }: OnInboundParams) {
+      handler = listener
       return () => {
         handler = undefined
       }

@@ -22,9 +22,14 @@ describe('recovery rendezvous outcomes', () => {
         throw error
       return publish(params)
     }
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 10, deadlineMs: 30 },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 10, deadlineMs: 30 },
+      },
     })
     await expect(bob.peer.recover()).rejects.toBe(error)
     await bob.peer.dispose()
@@ -33,9 +38,14 @@ describe('recovery rendezvous outcomes', () => {
   test('dispose while waiting for a reply rejects recover as disposed', async () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0xa2)
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 5000, deadlineMs: 10000 },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 5000, deadlineMs: 10000 },
+      },
     })
     const recovering = bob.peer.recover()
     await vi.waitFor(() =>
@@ -51,7 +61,12 @@ describe('recovery rendezvous outcomes', () => {
   ])('a silent rendezvous returns advanced false (%o)', async (recovery) => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0xa3)
-    const bob = makeMLSPeer(hub, 'bob', rs, { members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { members, recovery },
+    })
     await expect(bob.peer.recover()).resolves.toEqual({ advanced: false, reenact: [] })
     await bob.peer.dispose()
   })

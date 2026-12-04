@@ -60,11 +60,17 @@ export function assertKind<Record extends StoredRecord>(
   return records
 }
 
-export function toBundles<R extends StoredRecord>(
-  records: Array<R>,
-  ownerDID: string,
-  label: string,
-): Array<KeyPackageBundle> {
+export type ToBundlesParams<R extends StoredRecord> = {
+  records: Array<R>
+  ownerDID: string
+  label: string
+}
+
+export function toBundles<R extends StoredRecord>({
+  records,
+  ownerDID,
+  label,
+}: ToBundlesParams<R>): Array<KeyPackageBundle> {
   const ordered = [...records].sort((a, b) => {
     if (a.notAfter !== b.notAfter) return b.notAfter - a.notAfter
     return a.ref < b.ref ? 1 : a.ref > b.ref ? -1 : 0

@@ -15,7 +15,7 @@ for (const scenario of ['acknowledged', 'delayed', 'two epochs', 'expired'] as c
   test(`anchor-time subscription delivers within its bounds: ${scenario}`, async () => {
     const fake = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xb8)
-    const secret = fakeEpochSecret(2, APP_TOPIC_LABEL)
+    const secret = fakeEpochSecret({ epoch: 2, label: APP_TOPIC_LABEL })
     const topicID = protocolTopic({ secret, epoch: 2, protocol: 'chat' })
     const selfInbox = inboxTopic({ secret, epoch: 2, memberDID: 'bob' })
     let acknowledge = (): void => {}
@@ -57,13 +57,20 @@ for (const scenario of ['acknowledged', 'delayed', 'two epochs', 'expired'] as c
     const deliveries: Array<unknown> = []
     const members = ['alice', 'bob', 'carol']
     let clock = 0
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      runtime: createRuntime({ monotonicNow: () => clock }),
-      members,
-      anchorStore: store,
-      handlers: { 'chat/changed': (event: { data: unknown }) => void deliveries.push(event.data) },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        runtime: createRuntime({ monotonicNow: () => clock }),
+        members,
+        anchorStore: store,
+        handlers: {
+          'chat/changed': (event: { data: unknown }) => void deliveries.push(event.data),
+        },
+      },
     })
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { members } })
     try {
       await Promise.all([alice.peer.replay(), bob.peer.replay()])
       fake.detach('bob')

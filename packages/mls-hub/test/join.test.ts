@@ -349,8 +349,8 @@ describe('processWelcomeFromSources', () => {
 test('a bundle survives the hub record round trip', async () => {
   const bundle = await createKeyPackageBundle({ identity: hub.identity, now: Date.now })
   const ref = await keyPackageRef({ keyPackage: bundle.publicPackage })
-  const [loaded] = toBundles(
-    [
+  const [loaded] = toBundles({
+    records: [
       {
         kind: 'ordinary' as const,
         ref,
@@ -359,9 +359,9 @@ test('a bundle survives the hub record round trip', async () => {
         notAfter: Number(readKeyPackageInfo(bundle.publicPackage).notAfter),
       },
     ],
-    hub.identity.id,
-    'ordinary',
-  )
+    ownerDID: hub.identity.id,
+    label: 'ordinary',
+  })
   if (loaded == null) throw new Error('Missing stored bundle')
   const { welcome, invite } = await inviteWith(hub.identity.id, toB64(loaded.publicPackage))
   const { group } = await processWelcome({

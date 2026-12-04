@@ -95,11 +95,17 @@ export function toRetryableOrThrow(error: unknown, stage: HubCallStage): HubRetr
   return new HubRetryableError({ stage, code, cause: error })
 }
 
-export const attempt = async <T>(
-  stage: HubCallStage,
-  call: () => Promise<T>,
-  pruneNow: () => Promise<void>,
-): Promise<Result<T, HubRetryableError>> => {
+export type AttemptParams<T> = {
+  stage: HubCallStage
+  call: () => Promise<T>
+  pruneNow: () => Promise<void>
+}
+
+export const attempt = async <T>({
+  stage,
+  call,
+  pruneNow,
+}: AttemptParams<T>): Promise<Result<T, HubRetryableError>> => {
   try {
     return Result.ok(await call())
   } catch (error) {

@@ -49,7 +49,10 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
   const alice = await peer(41)
   const bob = await peer(51)
   const target = await peer(71)
-  const log = await buildLog(options?.logSize ?? (options?.onlyHorizon ? 900 : 2000), target.id)
+  const log = await buildLog({
+    count: options?.logSize ?? (options?.onlyHorizon ? 900 : 2000),
+    target: target.id,
+  })
   const sums = [0]
   for (const event of log) sums.push((sums.at(-1) ?? 0) + jsonBytes(event).length)
   const groupID = 'history-probe'

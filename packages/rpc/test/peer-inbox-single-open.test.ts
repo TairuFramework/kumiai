@@ -26,7 +26,13 @@ function countingCrypto(base: FakeCrypto): { crypto: FakeCrypto; opens: Array<st
   return { crypto, opens }
 }
 
-function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>) {
+type MakePeerParams = {
+  hub: FakeHub
+  localDID: string
+  handlers: Record<string, unknown>
+}
+
+function makePeer({ hub, localDID, handlers }: MakePeerParams) {
   const { crypto, opens } = countingCrypto(createFakeCrypto({ epoch: 1, localDID }))
   const peer = createGroupPeer<Protocols>({
     hub,
@@ -41,9 +47,13 @@ function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unkno
 describe('the inbox lane opens each frame once', () => {
   test('a directed round trip costs each side exactly one unwrap per frame', async () => {
     const hub = new FakeHub()
-    const alice = makePeer(hub, 'alice', {})
-    const bob = makePeer(hub, 'bob', {
-      'chat/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+    const alice = makePeer({ hub, localDID: 'alice', handlers: {} })
+    const bob = makePeer({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'chat/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+      },
     })
     await flush()
 
@@ -64,12 +74,20 @@ describe('the inbox lane opens each frame once', () => {
 
   test('a second directed client on the same inbox does not double-open the first one’s replies', async () => {
     const hub = new FakeHub()
-    const alice = makePeer(hub, 'alice', {})
-    const bob = makePeer(hub, 'bob', {
-      'chat/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+    const alice = makePeer({ hub, localDID: 'alice', handlers: {} })
+    const bob = makePeer({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'chat/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+      },
     })
-    const carol = makePeer(hub, 'carol', {
-      'chat/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 3 }),
+    const carol = makePeer({
+      hub,
+      localDID: 'carol',
+      handlers: {
+        'chat/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 3 }),
+      },
     })
     await flush()
 

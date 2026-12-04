@@ -36,7 +36,13 @@ function publishFutureFrame(hub: FakeHub, rs: Uint8Array): Promise<{ sequenceID:
   })
 }
 
-function healsBy(hub: FakeHub, rs: Uint8Array, did: string): Array<unknown> {
+type HealsByParams = {
+  hub: FakeHub
+  rs: Uint8Array
+  did: string
+}
+
+function healsBy({ hub, rs, did }: HealsByParams): Array<unknown> {
   const topic = rendezvousTopic(rs)
   return hub.published.filter((m) => {
     if (m.topicID !== topic || m.senderDID !== did) return false
@@ -73,8 +79,13 @@ describe('a frame whose handshake version this build does not know', () => {
     frame[HANDSHAKE_MAGIC.length + 1] = 0xee
     await hub.publish({ senderDID: 'zoe', topicID: commitTopic(rs), payload: frame, retain: 'log' })
 
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
-    await vi.waitFor(() => expect(healsBy(hub, rs, 'bob')).toHaveLength(1))
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
+    await vi.waitFor(() => expect(healsBy({ hub, rs, did: 'bob' })).toHaveLength(1))
     await bob.peer.dispose()
   })
 
@@ -84,15 +95,25 @@ describe('a frame whose handshake version this build does not know', () => {
 
     const { sequenceID } = await publishFutureFrame(hub, rs)
     hub.hideFrom('carol', sequenceID)
-    const carol = makeMLSPeer(hub, 'carol', rs, { epoch: 1, members, recovery })
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await carol.peer.replay()
     expect(carol.mls.epoch()).toBe(1)
 
     vi.useFakeTimers()
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     try {
       await vi.waitFor(() => {
-        expect(healsBy(hub, rs, 'bob')).toHaveLength(1)
+        expect(healsBy({ hub, rs, did: 'bob' })).toHaveLength(1)
         expect(bob.mls.epoch()).toBeGreaterThan(1)
         expect(bob.mls.epoch()).toBe(carol.mls.epoch())
       })
@@ -100,7 +121,7 @@ describe('a frame whose handshake version this build does not know', () => {
       vi.useRealTimers()
     }
 
-    expect(healsBy(hub, rs, 'bob')).toHaveLength(1)
+    expect(healsBy({ hub, rs, did: 'bob' })).toHaveLength(1)
     expect(bob.mls.epoch()).toBeGreaterThan(1)
     expect(bob.mls.epoch()).toBe(carol.mls.epoch())
 
@@ -113,14 +134,19 @@ describe('a frame whose handshake version this build does not know', () => {
     const rs = new Uint8Array(32).fill(0x72)
 
     await publishFutureFrame(hub, rs)
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
-    await vi.waitFor(() => expect(healsBy(hub, rs, 'bob')).toHaveLength(1))
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
+    await vi.waitFor(() => expect(healsBy({ hub, rs, did: 'bob' })).toHaveLength(1))
 
     const headBefore = hub.head(commitTopic(rs))
     const framesBefore = commitFrames(hub, rs)
 
     await expect(
-      bob.peer.commit({ build: buildLedgerCommit(bob, ['role:zoe=admin']) }),
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: ['role:zoe=admin'] }) }),
     ).rejects.toThrow(RecoveryRequiredError)
 
     expect(commitFrames(hub, rs)).toBe(framesBefore)
@@ -137,13 +163,18 @@ describe('a frame whose handshake version this build does not know', () => {
 
     await publishFutureFrame(hub, rs)
     vi.useFakeTimers()
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      epoch: 1,
-      members,
-      recovery: { timeoutMs: 5000, deadlineMs: 10000 },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members,
+        recovery: { timeoutMs: 5000, deadlineMs: 10000 },
+      },
     })
     try {
-      await vi.waitFor(() => expect(healsBy(hub, rs, 'bob')).toHaveLength(1))
+      await vi.waitFor(() => expect(healsBy({ hub, rs, did: 'bob' })).toHaveLength(1))
 
       const { requestID, request } = bobsRecoveryRequest(hub, rs)
 
@@ -165,7 +196,7 @@ describe('a frame whose handshake version this build does not know', () => {
 
       expect(bob.mls.epoch()).toBe(1)
       await expect(
-        bob.peer.commit({ build: buildLedgerCommit(bob, ['role:zoe=admin']) }),
+        bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: ['role:zoe=admin'] }) }),
       ).rejects.toThrow(RecoveryRequiredError)
     } finally {
       vi.useRealTimers()

@@ -151,7 +151,11 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
   const { access, identity, entrySlot } = params
   const runtime = createRuntime(params.runtime)
   const pending = createRecoveryPending({ monotonicNow: runtime.monotonicNow })
-  const recovery = createRecoveryBindingState(identity, params.recoveryBinding, runtime.now)
+  const recovery = createRecoveryBindingState({
+    identity,
+    host: params.recoveryBinding,
+    now: runtime.now,
+  })
 
   const port: GroupMLS = {
     async verifyRecoveryRequest(request: Uint8Array) {

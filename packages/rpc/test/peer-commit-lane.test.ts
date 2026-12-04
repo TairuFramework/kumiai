@@ -31,7 +31,7 @@ describe('the commit lane is pull-driven', () => {
     await publishCommit({ hub, senderDID: 'alice', recoverySecret, epoch: 1 })
     await publishCommit({ hub, senderDID: 'alice', recoverySecret, epoch: 2 })
 
-    const dave = makeMLSPeer(hub, 'dave', recoverySecret, { epoch: 1 })
+    const dave = makeMLSPeer({ hub, localDID: 'dave', recoverySecret, options: { epoch: 1 } })
     await flush()
 
     expect(dave.mls.epoch()).toBe(3)
@@ -40,12 +40,20 @@ describe('the commit lane is pull-driven', () => {
     expect(dave.peer.anchorEpoch()).toBe(1)
     expect(
       hub.subscriberCount(
-        protocolTopic({ secret: fakeEpochSecret(1, APP_TOPIC_LABEL), epoch: 1, protocol: 'chat' }),
+        protocolTopic({
+          secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
+          epoch: 1,
+          protocol: 'chat',
+        }),
       ),
     ).toBe(1)
     expect(
       hub.subscriberCount(
-        protocolTopic({ secret: fakeEpochSecret(3, APP_TOPIC_LABEL), epoch: 3, protocol: 'chat' }),
+        protocolTopic({
+          secret: fakeEpochSecret({ epoch: 3, label: APP_TOPIC_LABEL }),
+          epoch: 3,
+          protocol: 'chat',
+        }),
       ),
     ).toBe(0)
 
@@ -67,7 +75,7 @@ describe('the commit lane is pull-driven', () => {
 
     expect(hub.head(commitTopic(recoverySecret))).toBe(sequenceID)
 
-    const dave = makeMLSPeer(hub, 'dave', recoverySecret, { epoch: 1 })
+    const dave = makeMLSPeer({ hub, localDID: 'dave', recoverySecret, options: { epoch: 1 } })
     await flush()
     expect(dave.mls.commits()).toBe(2)
 
@@ -77,8 +85,8 @@ describe('the commit lane is pull-driven', () => {
   test('two peers online: one commit, one apply each', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x13)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret)
-    const carol = makeMLSPeer(hub, 'carol', recoverySecret)
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
+    const carol = makeMLSPeer({ hub, localDID: 'carol', recoverySecret })
     await flush()
 
     await publishCommit({ hub, senderDID: 'alice', recoverySecret, epoch: 1 })
@@ -96,11 +104,11 @@ describe('the commit lane is pull-driven', () => {
   test('a committer does not apply its own commit again when it reads the log back', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x14)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
     await flush()
 
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
     expect(alice.mls.commits()).toBe(0)
 
@@ -117,7 +125,7 @@ describe('the commit lane is pull-driven', () => {
   test('a frame the peer cannot use is dropped, and the cursor steps over it', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x15)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret)
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
     await flush()
 
     await hub.publish({

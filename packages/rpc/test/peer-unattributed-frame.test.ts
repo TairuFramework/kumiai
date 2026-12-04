@@ -15,12 +15,19 @@ const chat = {
 
 type Protocols = { chat: typeof chat }
 
-function makePeer(
-  hub: FakeHub,
-  localDID: string,
-  handlers: Record<string, unknown>,
-  crypto: GroupCrypto = createFakeCrypto({ epoch: 1, localDID }),
-) {
+type MakePeerParams = {
+  hub: FakeHub
+  localDID: string
+  handlers: Record<string, unknown>
+  crypto?: GroupCrypto
+}
+
+function makePeer({
+  hub,
+  localDID,
+  handlers,
+  crypto = createFakeCrypto({ epoch: 1, localDID }),
+}: MakePeerParams) {
   return createGroupPeer<Protocols>({
     hub,
     crypto,
@@ -45,13 +52,13 @@ describe('app lane refuses a frame it cannot attribute', () => {
   test('an event whose open recovered no sender is not delivered', async () => {
     const hub = new FakeHub()
     const seen: Array<unknown> = []
-    const alice = makePeer(
+    const alice = makePeer({
       hub,
-      'alice',
-      { 'chat/changed': (ctx: { data: unknown }) => void seen.push(ctx.data) },
-      senderStrippingCrypto('alice'),
-    )
-    const bob = makePeer(hub, 'bob', {})
+      localDID: 'alice',
+      handlers: { 'chat/changed': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      crypto: senderStrippingCrypto('alice'),
+    })
+    const bob = makePeer({ hub, localDID: 'bob', handlers: {} })
     await flush()
 
     await bob.protocol('chat').dispatch('chat/changed', { data: { text: 'hi' } })
@@ -66,10 +73,14 @@ describe('app lane refuses a frame it cannot attribute', () => {
   test('the same event IS delivered when the open keeps the sender', async () => {
     const hub = new FakeHub()
     const seen: Array<unknown> = []
-    const alice = makePeer(hub, 'alice', {
-      'chat/changed': (ctx: { data: unknown }) => void seen.push(ctx.data),
+    const alice = makePeer({
+      hub,
+      localDID: 'alice',
+      handlers: {
+        'chat/changed': (ctx: { data: unknown }) => void seen.push(ctx.data),
+      },
     })
-    const bob = makePeer(hub, 'bob', {})
+    const bob = makePeer({ hub, localDID: 'bob', handlers: {} })
     await flush()
 
     await bob.protocol('chat').dispatch('chat/changed', { data: { text: 'hi' } })

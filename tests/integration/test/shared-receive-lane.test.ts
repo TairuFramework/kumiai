@@ -53,7 +53,11 @@ test('one host connection keeps peers and directed tunnels live across rotation 
       }),
     )
   }
-  const group = await createFoundingGroup(aliceID, 'shared-host-receive', aliceSlot)
+  const group = await createFoundingGroup({
+    creator: aliceID,
+    groupID: 'shared-host-receive',
+    entrySlot: aliceSlot,
+  })
   const material = await mintInvite({
     admin: group,
     adminIdentity: aliceID,
@@ -143,7 +147,14 @@ test('one host connection keeps peers and directed tunnels live across rotation 
     await vi.waitFor(() => expect(received).toEqual([{ before: true }]), { timeout: 2000 })
     received.length = 0
     await within(
-      alice.peer.commit({ build: buildLedgerCommit(alice, aliceID, bobID.id, 'member') }),
+      alice.peer.commit({
+        build: buildLedgerCommit({
+          member: alice,
+          identity: aliceID,
+          subject: bobID.id,
+          value: 'member',
+        }),
+      }),
       'rotation',
     )
     await vi.waitFor(() => expect(bob.handle().epoch).toBe(alice.handle().epoch), { timeout: 2000 })
@@ -194,7 +205,11 @@ test('traffic for a disposed peer stays durable without ending a surviving tunne
     },
   }
   const entrySlot = createLedgerEntrySlot()
-  const group = await createFoundingGroup(aliceID, 'disposed-peer-tunnel', entrySlot)
+  const group = await createFoundingGroup({
+    creator: aliceID,
+    groupID: 'disposed-peer-tunnel',
+    entrySlot,
+  })
   const alice = makeMember({
     hub: { ...wire, connect: () => peerHub },
     identity: aliceID,

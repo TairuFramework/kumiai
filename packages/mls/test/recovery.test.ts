@@ -46,13 +46,21 @@ function createFixture(): Fixture {
   }
 }
 
-async function inviteMember(
-  fixture: Fixture,
-  admin: GroupHandle,
-  adminIdentity: OwnIdentity,
-  invitee: OwnIdentity,
-  others: Array<GroupHandle> = [],
-): Promise<{ admin: GroupHandle; group: GroupHandle }> {
+type InviteMemberParams = {
+  fixture: Fixture
+  admin: GroupHandle
+  adminIdentity: OwnIdentity
+  invitee: OwnIdentity
+  others?: Array<GroupHandle>
+}
+
+async function inviteMember({
+  fixture,
+  admin,
+  adminIdentity,
+  invitee,
+  others = [],
+}: InviteMemberParams): Promise<{ admin: GroupHandle; group: GroupHandle }> {
   const { invite } = await createInvite({
     group: admin,
     identity: adminIdentity,
@@ -92,8 +100,19 @@ async function threeMemberGroup(groupID: string) {
     groupID,
     resolveLedgerEntries: fixture.resolveLedgerEntries,
   })
-  const withBob = await inviteMember(fixture, created, alice, bob)
-  const withCarol = await inviteMember(fixture, withBob.admin, alice, carol, [withBob.group])
+  const withBob = await inviteMember({
+    fixture,
+    admin: created,
+    adminIdentity: alice,
+    invitee: bob,
+  })
+  const withCarol = await inviteMember({
+    fixture,
+    admin: withBob.admin,
+    adminIdentity: alice,
+    invitee: carol,
+    others: [withBob.group],
+  })
 
   return {
     fixture,
@@ -129,7 +148,13 @@ function tamperPayload(token: string, edit: (payload: Record<string, unknown>) =
   return [header, forged, signature].join('.')
 }
 
-function recoveryAAD(groupID: string, requesterDID: string, requestID: string): Uint8Array {
+type RecoveryAADParams = {
+  groupID: string
+  requesterDID: string
+  requestID: string
+}
+
+function recoveryAAD({ groupID, requesterDID, requestID }: RecoveryAADParams): Uint8Array {
   const utf8 = new TextEncoder()
   const parts = [utf8.encode('kumiai/mls/recovery-aad/v1')]
   for (const field of [groupID, requesterDID, requestID]) {
@@ -223,7 +248,7 @@ describe('sealed GroupInfo recovery', () => {
 
     const { hpke } = engineContext(aliceGroup).cipherSuite
     const info = new TextEncoder().encode('kumiai/mls/recovery/v1')
-    const aad = recoveryAAD(bobGroup.groupID, bob.id, 'req-1')
+    const aad = recoveryAAD({ groupID: bobGroup.groupID, requesterDID: bob.id, requestID: 'req-1' })
     const enc = sealed.slice(1, 33)
     const ct = sealed.slice(33)
     const hubKeyPair = await hpke.generateKeyPair()
@@ -499,7 +524,12 @@ describe('sealed GroupInfo recovery', () => {
       groupID: 'recovery-stranded',
       resolveLedgerEntries: fixture.resolveLedgerEntries,
     })
-    const { admin: aliceGroup, group: bobGroup } = await inviteMember(fixture, created, alice, bob)
+    const { admin: aliceGroup, group: bobGroup } = await inviteMember({
+      fixture,
+      admin: created,
+      adminIdentity: alice,
+      invitee: bob,
+    })
 
     const { invite } = await createInvite({
       group: aliceGroup,

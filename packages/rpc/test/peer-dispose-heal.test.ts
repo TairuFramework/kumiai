@@ -24,10 +24,15 @@ describe('dispose during an in-flight heal', () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x71)
 
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      epoch: 1,
-      members,
-      recovery: { timeoutMs: 5000, getDelayMs: () => 5, deadlineMs: 10000 },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members,
+        recovery: { timeoutMs: 5000, getDelayMs: () => 5, deadlineMs: 10000 },
+      },
     })
     await flush()
 
@@ -54,22 +59,32 @@ describe('dispose during an in-flight heal', () => {
       serveLedger: (ledger) => ledger.slice(0, ledger.length - 1),
       onAdvance: (e) => bobCrypto.setEpoch(e),
     })
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      mls: bobMLS,
-      crypto: bobCrypto,
-      members,
-      recovery: { timeoutMs: 300, getDelayMs: () => 5, deadlineMs: 800 },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        mls: bobMLS,
+        crypto: bobCrypto,
+        members,
+        recovery: { timeoutMs: 300, getDelayMs: () => 5, deadlineMs: 800 },
+      },
     })
     await flush()
     await bob.peer.commit({
-      build: buildLedgerCommit(bob, ['role:carol=admin', 'role:dave=admin']),
+      build: buildLedgerCommit({ member: bob, tokens: ['role:carol=admin', 'role:dave=admin'] }),
     })
     await flush()
 
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      epoch: 1,
-      members,
-      recovery: { timeoutMs: 300, getDelayMs: () => 5, deadlineMs: 800 },
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members,
+        recovery: { timeoutMs: 300, getDelayMs: () => 5, deadlineMs: 800 },
+      },
     })
     await flush()
     await alice.peer.recover()

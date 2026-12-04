@@ -41,25 +41,31 @@ const KEM_PRIVATE_KEY_LENGTH = 32
 
 const MIN_SEALED_LENGTH = 1 + KEM_OUTPUT_LENGTH + 16
 
+export type FailParams = {
+  reason: SealedReplyRejection
+  message: string
+  options?: ErrorOptions
+}
+
 export type SealedReplyKind = {
   hpkeInfo: Uint8Array
   aadDomain: Uint8Array
   version: number
-  fail: (reason: SealedReplyRejection, message: string, options?: ErrorOptions) => Error
+  fail: (params: FailParams) => Error
 }
 
 const GROUP_INFO_REPLY: SealedReplyKind = {
   hpkeInfo: utf8.encode('kumiai/mls/recovery/v1'),
   aadDomain: utf8.encode('kumiai/mls/recovery-aad/v1'),
   version: SEALED_GROUP_INFO_VERSION,
-  fail: (reason, message, options) => new SealedGroupInfoError({ reason, message, ...options }),
+  fail: ({ reason, message, options }) => new SealedGroupInfoError({ reason, message, ...options }),
 }
 
 const LEDGER_REPLY: SealedReplyKind = {
   hpkeInfo: utf8.encode('kumiai/mls/recovery-ledger/v1'),
   aadDomain: utf8.encode('kumiai/mls/recovery-ledger-aad/v1'),
   version: SEALED_LEDGER_VERSION,
-  fail: (reason, message, options) => new SealedLedgerError({ reason, message, ...options }),
+  fail: ({ reason, message, options }) => new SealedLedgerError({ reason, message, ...options }),
 }
 
 export type RecoveryRequest = {
@@ -161,11 +167,17 @@ type ResponderAttestation = {
   ledgerDigest?: string
 }
 
-function frameAttestedGroupInfo(
-  attestation: string,
-  groupInfo: Uint8Array,
-  ledger?: Uint8Array,
-): Uint8Array {
+type FrameAttestedGroupInfoParams = {
+  attestation: string
+  groupInfo: Uint8Array
+  ledger?: Uint8Array
+}
+
+function frameAttestedGroupInfo({
+  attestation,
+  groupInfo,
+  ledger,
+}: FrameAttestedGroupInfoParams): Uint8Array {
   const token = utf8.encode(attestation)
   if (ledger != null) {
     const out = new Uint8Array(8 + token.length + groupInfo.length + ledger.length)
@@ -204,12 +216,14 @@ function unframeAttestedGroupInfo(bytes: Uint8Array, lifecycle: boolean): Attest
   return { attestation, groupInfo: bytes.slice(8 + length, end), ledger: bytes.slice(end) }
 }
 
-function recoveryAAD(
-  kind: SealedReplyKind,
-  groupID: string,
-  requesterDID: string,
-  requestID: string,
-): Uint8Array {
+type RecoveryAADParams = {
+  kind: SealedReplyKind
+  groupID: string
+  requesterDID: string
+  requestID: string
+}
+
+function recoveryAAD({ kind, groupID, requesterDID, requestID }: RecoveryAADParams): Uint8Array {
   return concatBytes([
     kind.aadDomain,
     frameField(groupID),
@@ -342,7 +356,12 @@ export async function sealToRequest(params: SealToRequestParams): Promise<Uint8A
     })
   }
 
-  const aad = recoveryAAD(kind, group.groupID, verified.requesterDID, verified.requestID)
+  const aad = recoveryAAD({
+    kind,
+    groupID: group.groupID,
+    requesterDID: verified.requesterDID,
+    requestID: verified.requestID,
+  })
   const { ct, enc } = await sealRecovery({
     context: engineContextFor(group),
     publicKey: verified.ephemeralPublicKey,
@@ -361,12 +380,20 @@ export async function sealToRequest(params: SealToRequestParams): Promise<Uint8A
 export async function openSealedReply(params: OpenSealedReplyParams): Promise<Uint8Array> {
   const { kind, group, sealed, requestID, ephemeralPrivateKey } = params
   if (sealed.length < MIN_SEALED_LENGTH || sealed[0] !== kind.version) {
-    throw kind.fail('malformed', 'sealed reply frame is truncated or carries an unknown version')
+    throw kind.fail({
+      reason: 'malformed',
+      message: 'sealed reply frame is truncated or carries an unknown version',
+    })
   }
   const enc = sealed.slice(1, 1 + KEM_OUTPUT_LENGTH)
   const ct = sealed.slice(1 + KEM_OUTPUT_LENGTH)
 
-  const aad = recoveryAAD(kind, group.groupID, group.credential.id, requestID)
+  const aad = recoveryAAD({
+    kind,
+    groupID: group.groupID,
+    requesterDID: group.credential.id,
+    requestID,
+  })
 
   if (ephemeralPrivateKey.length !== KEM_PRIVATE_KEY_LENGTH) {
     throw new Error(
@@ -381,7 +408,11 @@ export async function openSealedReply(params: OpenSealedReplyParams): Promise<Ui
     info: kind.hpkeInfo,
     aad,
     fail: (cause) =>
-      kind.fail('not-for-me', 'sealed reply does not open for this member and request', { cause }),
+      kind.fail({
+        reason: 'not-for-me',
+        message: 'sealed reply does not open for this member and request',
+        options: { cause },
+      }),
   })
 }
 
@@ -415,7 +446,11 @@ export async function sealGroupInfo(params: SealGroupInfoParams): Promise<Uint8A
     embedLongForm: true,
   })
 
-  const plaintext = frameAttestedGroupInfo(stringifyToken(signed), groupInfo, ledger)
+  const plaintext = frameAttestedGroupInfo({
+    attestation: stringifyToken(signed),
+    groupInfo,
+    ledger,
+  })
   return await sealToRequest({ kind: GROUP_INFO_REPLY, group, request, plaintext })
 }
 

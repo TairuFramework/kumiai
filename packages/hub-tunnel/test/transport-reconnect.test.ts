@@ -13,15 +13,25 @@ type Msg = HubFrameMessageBody
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-const sendInboundFrame = async (
-  hub: FakeHub,
-  sessionID: string,
-  peerDID: string,
-  localDID: string,
-  receiveTopicID: string,
-  seq: number,
-  msg: string,
-): Promise<void> => {
+type SendInboundFrameParams = {
+  hub: FakeHub
+  sessionID: string
+  peerDID: string
+  localDID: string
+  receiveTopicID: string
+  seq: number
+  msg: string
+}
+
+const sendInboundFrame = async ({
+  hub,
+  sessionID,
+  peerDID,
+  localDID,
+  receiveTopicID,
+  seq,
+  msg,
+}: SendInboundFrameParams): Promise<void> => {
   const frame: HubFrame = {
     v: 1,
     sessionID,
@@ -58,7 +68,15 @@ describe('createHubTunnelTransport reconnect', () => {
     try {
       expect(hub.subscriberCount(localDID)).toBe(1)
 
-      await sendInboundFrame(hub, sessionID, peerDID, localDID, topicA, 0, 'hello')
+      await sendInboundFrame({
+        hub,
+        sessionID,
+        peerDID,
+        localDID,
+        receiveTopicID: topicA,
+        seq: 0,
+        msg: 'hello',
+      })
       const first = await transport.read()
       expect((first.value as Msg).payload.msg).toBe('hello')
 
@@ -99,7 +117,15 @@ describe('createHubTunnelTransport reconnect', () => {
 
       expect(hub.subscriberCount(localDID)).toBe(1)
 
-      await sendInboundFrame(hub, sessionID, peerDID, localDID, topicA, 0, 'after-reconnect')
+      await sendInboundFrame({
+        hub,
+        sessionID,
+        peerDID,
+        localDID,
+        receiveTopicID: topicA,
+        seq: 0,
+        msg: 'after-reconnect',
+      })
       const result = await transport.read()
       expect((result.value as Msg).payload.msg).toBe('after-reconnect')
     } finally {
@@ -137,7 +163,15 @@ describe('createHubTunnelTransport reconnect', () => {
       await sleep(100)
       expect(fakeHub.subscriberCount(localDID)).toBe(1)
 
-      await sendInboundFrame(fakeHub, sessionID, peerDID, localDID, topicA, 0, 'still-alive')
+      await sendInboundFrame({
+        hub: fakeHub,
+        sessionID,
+        peerDID,
+        localDID,
+        receiveTopicID: topicA,
+        seq: 0,
+        msg: 'still-alive',
+      })
       const result = await transport.read()
       expect((result.value as Msg).payload.msg).toBe('still-alive')
     } finally {

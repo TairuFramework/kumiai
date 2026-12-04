@@ -57,11 +57,13 @@ function collectMessages(iterable: AsyncIterable<StoredMessage>): {
   }
 }
 
-async function pollUntil(
-  predicate: () => boolean,
-  timeoutMs: number,
-  what?: string,
-): Promise<void> {
+type PollUntilParams = {
+  predicate: () => boolean
+  timeoutMs: number
+  what?: string
+}
+
+async function pollUntil({ predicate, timeoutMs, what }: PollUntilParams): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (predicate()) return
@@ -70,15 +72,21 @@ async function pollUntil(
   throw new Error(what == null ? 'pollUntil timed out' : `timed out waiting for ${what}`)
 }
 
-async function frameWithPayload(
-  messages: Array<StoredMessage>,
-  text: string,
-  what: string,
-): Promise<StoredMessage> {
+type FrameWithPayloadParams = {
+  messages: Array<StoredMessage>
+  text: string
+  what: string
+}
+
+async function frameWithPayload({
+  messages,
+  text,
+  what,
+}: FrameWithPayloadParams): Promise<StoredMessage> {
   const decoder = new TextDecoder()
   const find = (): StoredMessage | undefined =>
     messages.find((message) => decoder.decode(message.payload) === text)
-  await pollUntil(() => find() != null, 5000, what)
+  await pollUntil({ predicate: () => find() != null, timeoutMs: 5000, what })
   const found = find()
   if (found == null) {
     throw new Error(`no frame carrying ${text} arrived`)
@@ -169,10 +177,10 @@ describe('createHubLike — round-trip against a real relay', () => {
     const { sequenceID } = await hubAlice.publish({ senderDID: alice.id, topicID, payload })
     expect(typeof sequenceID).toBe('string')
 
-    await pollUntil(
-      () => bobStream.messages.some((message) => message.sequenceID === sequenceID),
-      5000,
-    )
+    await pollUntil({
+      predicate: () => bobStream.messages.some((message) => message.sequenceID === sequenceID),
+      timeoutMs: 5000,
+    })
     const received = req(bobStream.messages.find((message) => message.sequenceID === sequenceID))
     expect(received.topicID).toBe(topicID)
     expect(received.senderDID).toBe(alice.id)
@@ -260,7 +268,11 @@ describe('createHubLike — round-trip against a real relay', () => {
 
     try {
       await hubAlice.publish({ senderDID: alice.id, topicID, payload: encoder.encode('before') })
-      await frameWithPayload(bobStream.messages, 'before', 'the frame published before the failure')
+      await frameWithPayload({
+        messages: bobStream.messages,
+        text: 'before',
+        what: 'the frame published before the failure',
+      })
       expect(aliceClients).toHaveLength(1)
 
       failPublish = true
@@ -269,9 +281,17 @@ describe('createHubLike — round-trip against a real relay', () => {
       ).rejects.toThrow()
       expect(req(aliceClients[0]).signal.aborted).toBe(true)
 
-      await pollUntil(() => aliceClients.length >= 2, 5000, 'a fresh hub client')
+      await pollUntil({
+        predicate: () => aliceClients.length >= 2,
+        timeoutMs: 5000,
+        what: 'a fresh hub client',
+      })
       await hubAlice.publish({ senderDID: alice.id, topicID, payload: encoder.encode('after') })
-      await frameWithPayload(bobStream.messages, 'after', 'the frame published after it')
+      await frameWithPayload({
+        messages: bobStream.messages,
+        text: 'after',
+        what: 'the frame published after it',
+      })
       expect(req(aliceClients.at(-1)).signal.aborted).toBe(false)
     } finally {
       bobStream.stop()
@@ -322,11 +342,11 @@ describe('createHubLike — round-trip against a real relay', () => {
     })
     const bobStream = collectMessages(hubBob.receive({ subscriberDID: bob.id }))
 
-    const drained = await frameWithPayload(
-      bobStream.messages,
-      'queued',
-      'the queued log frame to reach the client when its receive channel opened',
-    )
+    const drained = await frameWithPayload({
+      messages: bobStream.messages,
+      text: 'queued',
+      what: 'the queued log frame to reach the client when its receive channel opened',
+    })
     if (drained.logPosition == null) {
       throw new Error(
         'the queued log frame crossed the wire without a log position: it arrived, so the ' +
@@ -342,11 +362,11 @@ describe('createHubLike — round-trip against a real relay', () => {
       payload: encoder.encode('pushed'),
       retain: 'log',
     })
-    const live = await frameWithPayload(
-      bobStream.messages,
-      'pushed',
-      'the live-pushed log frame to reach the client',
-    )
+    const live = await frameWithPayload({
+      messages: bobStream.messages,
+      text: 'pushed',
+      what: 'the live-pushed log frame to reach the client',
+    })
     if (live.logPosition == null) {
       throw new Error(
         'the live-pushed log frame crossed the wire without a log position: it arrived, so the ' +
@@ -360,11 +380,11 @@ describe('createHubLike — round-trip against a real relay', () => {
       topicID,
       payload: encoder.encode('mailbox'),
     })
-    const mailbox = await frameWithPayload(
-      bobStream.messages,
-      'mailbox',
-      'the live-pushed mailbox frame to reach the client',
-    )
+    const mailbox = await frameWithPayload({
+      messages: bobStream.messages,
+      text: 'mailbox',
+      what: 'the live-pushed mailbox frame to reach the client',
+    })
     expect('logPosition' in mailbox).toBe(false)
 
     const log = await hubBob.fetchTopic({ subscriberDID: bob.id, topicID })
@@ -757,8 +777,11 @@ describe('createHubLike — ack batching', () => {
     expect(req(fakes[0]).sends).toHaveLength(0)
 
     req(fakes[0]).endChannel()
-    await pollUntil(() => events.filter((e) => e.type === 'connected').length >= 2, 2000)
-    await pollUntil(() => (fakes[1]?.sends.length ?? 0) > 0, 1000)
+    await pollUntil({
+      predicate: () => events.filter((e) => e.type === 'connected').length >= 2,
+      timeoutMs: 2000,
+    })
+    await pollUntil({ predicate: () => (fakes[1]?.sends.length ?? 0) > 0, timeoutMs: 1000 })
     expect(req(fakes[1]).sends.map((send) => req(send).ack.sort())).toEqual([['s1', 's2']])
 
     await adapter.dispose()
@@ -811,18 +834,18 @@ describe('createHubLike — topic refcount', () => {
     collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
     await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-shared' })
     await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-shared' })
-    await pollUntil(() => fakes.length >= 1, 2000)
+    await pollUntil({ predicate: () => fakes.length >= 1, timeoutMs: 2000 })
 
     await adapter.unsubscribe?.({ subscriberDID: 'did:test:device', topicID: 'topic-shared' })
     expect(req(fakes[0]).requests.filter((r) => r.procedure === 'hub/v1/unsubscribe')).toEqual([])
 
     req(fakes[0]).endChannel()
-    await pollUntil(() => fakes.length >= 2, 2000)
-    await pollUntil(
-      () => req(fakes[1]).requests.some((r) => r.procedure === 'hub/v1/subscribe'),
-      2000,
-      'the reconnect to re-issue the still-held topic',
-    )
+    await pollUntil({ predicate: () => fakes.length >= 2, timeoutMs: 2000 })
+    await pollUntil({
+      predicate: () => req(fakes[1]).requests.some((r) => r.procedure === 'hub/v1/subscribe'),
+      timeoutMs: 2000,
+      what: 'the reconnect to re-issue the still-held topic',
+    })
 
     await adapter.unsubscribe?.({ subscriberDID: 'did:test:device', topicID: 'topic-shared' })
     expect(
@@ -887,11 +910,11 @@ describe('createHubLike — topic refcount', () => {
       answer = resolve
     })
     const next = adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-handover' })
-    await pollUntil(
-      () => fake.requests.filter((r) => r.procedure === 'hub/v1/subscribe').length === 2,
-      2000,
-      'the second subscribe to reach the hub',
-    )
+    await pollUntil({
+      predicate: () => fake.requests.filter((r) => r.procedure === 'hub/v1/subscribe').length === 2,
+      timeoutMs: 2000,
+      what: 'the second subscribe to reach the hub',
+    })
     await adapter.unsubscribe?.({ subscriberDID: 'did:test:device', topicID: 'topic-handover' })
     answer()
     await next
@@ -930,13 +953,19 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-a' })
     await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-b' })
 
-    await pollUntil(() => events.some((e) => e.type === 'connected'), 2000)
+    await pollUntil({
+      predicate: () => events.some((e) => e.type === 'connected'),
+      timeoutMs: 2000,
+    })
     expect(fakes).toHaveLength(1)
 
     req(fakes[0]).endChannel()
 
-    await pollUntil(() => fakes.length >= 2, 2000)
-    await pollUntil(() => events.filter((e) => e.type === 'connected').length >= 2, 2000)
+    await pollUntil({ predicate: () => fakes.length >= 2, timeoutMs: 2000 })
+    await pollUntil({
+      predicate: () => events.filter((e) => e.type === 'connected').length >= 2,
+      timeoutMs: 2000,
+    })
 
     const types = events.map((e) => e.type)
     const disconnectedIdx = types.indexOf('disconnected')
@@ -994,26 +1023,26 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
       subscriberDID: 'did:test:device',
       topicID: 'topic-dropped',
     })
-    await pollUntil(
-      () =>
+    await pollUntil({
+      predicate: () =>
         req(fakes[0]).requests.some(
           (r) =>
             r.procedure === 'hub/v1/subscribe' &&
             (r.param as { topicID: string }).topicID === 'topic-dropped',
         ),
-      2000,
-    )
-    await pollUntil(() => fakes.length >= 1, 2000)
+      timeoutMs: 2000,
+    })
+    await pollUntil({ predicate: () => fakes.length >= 1, timeoutMs: 2000 })
 
     req(fakes[0]).endChannel()
-    await pollUntil(() => fakes.length >= 2, 2000)
-    await pollUntil(
-      () =>
+    await pollUntil({ predicate: () => fakes.length >= 2, timeoutMs: 2000 })
+    await pollUntil({
+      predicate: () =>
         req(fakes[1]).requests.filter((request) => request.procedure === 'hub/v1/subscribe')
           .length >= 2,
-      2000,
-      'the reconnect to re-issue both registered subscribes',
-    )
+      timeoutMs: 2000,
+      what: 'the reconnect to re-issue both registered subscribes',
+    })
 
     await expect(subscribing).resolves.toBeUndefined()
     const reissued = req(fakes[1])
@@ -1044,7 +1073,7 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
 
     const stream = collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
     await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-a' })
-    await pollUntil(() => fakes.length >= 1, 2000)
+    await pollUntil({ predicate: () => fakes.length >= 1, timeoutMs: 2000 })
 
     req(fakes[0]).pushMessage({
       sequenceID: 'm1',
@@ -1052,10 +1081,10 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
       topicID: 'topic-a',
       payload: toB64(new TextEncoder().encode('before')),
     })
-    await pollUntil(() => stream.messages.length >= 1, 2000)
+    await pollUntil({ predicate: () => stream.messages.length >= 1, timeoutMs: 2000 })
 
     req(fakes[0]).endChannel()
-    await pollUntil(() => fakes.length >= 2, 2000)
+    await pollUntil({ predicate: () => fakes.length >= 2, timeoutMs: 2000 })
 
     req(fakes[1]).pushMessage({
       sequenceID: 'm2',
@@ -1063,7 +1092,7 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
       topicID: 'topic-a',
       payload: toB64(new TextEncoder().encode('after')),
     })
-    await pollUntil(() => stream.messages.length >= 2, 2000)
+    await pollUntil({ predicate: () => stream.messages.length >= 2, timeoutMs: 2000 })
 
     expect(stream.messages.map((m) => m.sequenceID)).toEqual(['m1', 'm2'])
     expect(new TextDecoder().decode(req(stream.messages[1]).payload)).toBe('after')
@@ -1106,18 +1135,25 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
     await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-a' })
     await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-b' })
-    await pollUntil(() => events.some((e) => e.type === 'connected'), 2000)
+    await pollUntil({
+      predicate: () => events.some((e) => e.type === 'connected'),
+      timeoutMs: 2000,
+    })
 
     req(fakes[0]).endChannel()
-    await pollUntil(() => fakes.length >= 2, 2000, 'the reconnect to build a client')
+    await pollUntil({
+      predicate: () => fakes.length >= 2,
+      timeoutMs: 2000,
+      what: 'the reconnect to build a client',
+    })
 
-    await pollUntil(
-      () =>
+    await pollUntil({
+      predicate: () =>
         req(fakes[1]).requests.filter((request) => request.procedure === 'hub/v1/subscribe')
           .length >= 3,
-      2000,
-      'the refused topic to be re-issued on the same connection',
-    )
+      timeoutMs: 2000,
+      what: 'the refused topic to be re-issued on the same connection',
+    })
     expect(refusedOnce).toEqual(new Set(['topic-a']))
     expect(fakes).toHaveLength(2)
 
@@ -1158,23 +1194,26 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     })
 
     collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
-    await pollUntil(() => events.some((e) => e.type === 'connected'), 2000)
+    await pollUntil({
+      predicate: () => events.some((e) => e.type === 'connected'),
+      timeoutMs: 2000,
+    })
     const subscribed = adapter.subscribe({
       subscriberDID: 'did:test:device',
       topicID: 'topic-late',
     })
-    await pollUntil(
-      () => req(fakes[0]).requests.some((r) => r.procedure === 'hub/v1/subscribe'),
-      2000,
-      'the subscribe to reach the first connection',
-    )
+    await pollUntil({
+      predicate: () => req(fakes[0]).requests.some((r) => r.procedure === 'hub/v1/subscribe'),
+      timeoutMs: 2000,
+      what: 'the subscribe to reach the first connection',
+    })
 
     req(fakes[0]).endChannel()
-    await pollUntil(
-      () => events.filter((e) => e.type === 'connected').length >= 2,
-      2000,
-      'the replacement connection to open',
-    )
+    await pollUntil({
+      predicate: () => events.filter((e) => e.type === 'connected').length >= 2,
+      timeoutMs: 2000,
+      what: 'the replacement connection to open',
+    })
     await expect(subscribed).resolves.toBeUndefined()
     expect(subscribedAtOpen[1]).toEqual(['topic-late'])
     expect(fakes).toHaveLength(2)
@@ -1219,22 +1258,25 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
 
     collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
     await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-a' })
-    await pollUntil(() => events.some((e) => e.type === 'connected'), 2000)
+    await pollUntil({
+      predicate: () => events.some((e) => e.type === 'connected'),
+      timeoutMs: 2000,
+    })
 
     req(fakes[0]).endChannel()
-    await pollUntil(
-      () => (fakes[1]?.requests ?? []).some((r) => r.procedure === 'hub/v1/subscribe'),
-      2000,
-      'the replacement connection to re-issue its registered topics',
-    )
+    await pollUntil({
+      predicate: () => (fakes[1]?.requests ?? []).some((r) => r.procedure === 'hub/v1/subscribe'),
+      timeoutMs: 2000,
+      what: 'the replacement connection to re-issue its registered topics',
+    })
     await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-late' })
 
     releaseSubscribes()
-    await pollUntil(
-      () => events.filter((e) => e.type === 'connected').length >= 2,
-      2000,
-      'the replacement connection to open',
-    )
+    await pollUntil({
+      predicate: () => events.filter((e) => e.type === 'connected').length >= 2,
+      timeoutMs: 2000,
+      what: 'the replacement connection to open',
+    })
     expect(subscribedAtOpen[1]).toEqual(['topic-a', 'topic-late'])
     expect(fakes).toHaveLength(2)
 
@@ -1276,12 +1318,19 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     })
 
     collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
-    await pollUntil(() => events.some((e) => e.type === 'connected'), 2000)
+    await pollUntil({
+      predicate: () => events.some((e) => e.type === 'connected'),
+      timeoutMs: 2000,
+    })
 
     req(fakes[0]).refuseChannel(
       new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Invalid audience' }),
     )
-    await pollUntil(() => refreshStarted, 2000, 'the refusal to reach its handler')
+    await pollUntil({
+      predicate: () => refreshStarted,
+      timeoutMs: 2000,
+      what: 'the refusal to reach its handler',
+    })
 
     const published = adapter.publish({
       senderDID: 'did:test:device',
@@ -1334,18 +1383,22 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
       adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-a' }),
     ).catch(() => {})
     for (let refused = 0; refused < 5; refused++) {
-      await pollUntil(() => fakes.length > refused, 3000, 'the next dial')
+      await pollUntil({
+        predicate: () => fakes.length > refused,
+        timeoutMs: 3000,
+        what: 'the next dial',
+      })
       const fake = req(fakes[refused])
-      await pollUntil(
-        () => fake.requests.some((r) => r.procedure === 'hub/v1/subscribe'),
-        3000,
-        'the dial to re-issue the held topic',
-      )
+      await pollUntil({
+        predicate: () => fake.requests.some((r) => r.procedure === 'hub/v1/subscribe'),
+        timeoutMs: 3000,
+        what: 'the dial to re-issue the held topic',
+      })
       fake.refuseChannel(
         new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Invalid audience' }),
       )
     }
-    await pollUntil(() => fakes.length >= 6, 5000, 'the sixth dial')
+    await pollUntil({ predicate: () => fakes.length >= 6, timeoutMs: 5000, what: 'the sixth dial' })
 
     const gaps = dialledAt.slice(1).map((at, i) => at - req(dialledAt[i]))
     expect(req(gaps[4])).toBeGreaterThanOrEqual(req(gaps[1]) * 4)
@@ -1380,20 +1433,23 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     })
 
     collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
-    await pollUntil(() => events.some((e) => e.type === 'connected'), 2000)
+    await pollUntil({
+      predicate: () => events.some((e) => e.type === 'connected'),
+      timeoutMs: 2000,
+    })
     void adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-stuck' })
-    await pollUntil(
-      () => req(fakes[0]).requests.some((r) => r.procedure === 'hub/v1/subscribe'),
-      2000,
-      'the subscribe to reach the first connection',
-    )
+    await pollUntil({
+      predicate: () => req(fakes[0]).requests.some((r) => r.procedure === 'hub/v1/subscribe'),
+      timeoutMs: 2000,
+      what: 'the subscribe to reach the first connection',
+    })
 
     req(fakes[0]).endChannel()
-    await pollUntil(
-      () => events.filter((e) => e.type === 'connected').length >= 2,
-      4000,
-      'the replacement connection to open',
-    )
+    await pollUntil({
+      predicate: () => events.filter((e) => e.type === 'connected').length >= 2,
+      timeoutMs: 4000,
+      what: 'the replacement connection to open',
+    })
     expect(fakes).toHaveLength(2)
 
     await adapter.dispose()
@@ -1428,17 +1484,31 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
     await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-a' })
     await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-b' })
-    await pollUntil(() => events.some((e) => e.type === 'connected'), 2000)
+    await pollUntil({
+      predicate: () => events.some((e) => e.type === 'connected'),
+      timeoutMs: 2000,
+    })
 
     req(fakes[0]).endChannel()
-    await pollUntil(() => fakes.length >= 2, 2000, 'the reconnect to build a client')
+    await pollUntil({
+      predicate: () => fakes.length >= 2,
+      timeoutMs: 2000,
+      what: 'the reconnect to build a client',
+    })
     req(fakes[1]).endChannel()
     await delay(60)
     expect(fakes).toHaveLength(2)
 
     releaseSubscribes()
-    await pollUntil(() => fakes.length >= 3, 2000, 'the dead connection to be retried')
-    await pollUntil(() => events.filter((e) => e.type === 'connected').length >= 2, 2000)
+    await pollUntil({
+      predicate: () => fakes.length >= 3,
+      timeoutMs: 2000,
+      what: 'the dead connection to be retried',
+    })
+    await pollUntil({
+      predicate: () => events.filter((e) => e.type === 'connected').length >= 2,
+      timeoutMs: 2000,
+    })
 
     await adapter.dispose()
   }, 10000)
@@ -1697,7 +1767,11 @@ describe('createHubLike — first connect', () => {
     })
 
     collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
-    await pollUntil(() => attempts >= 1, 2000, 'the first connect to fail')
+    await pollUntil({
+      predicate: () => attempts >= 1,
+      timeoutMs: 2000,
+      what: 'the first connect to fail',
+    })
 
     expect(await adapter.retryNow()).toBe(false)
 
@@ -1746,7 +1820,11 @@ describe('createHubLike — first connect', () => {
     const subscribing = Promise.resolve(
       adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-a' }),
     ).catch((error: unknown) => error)
-    await pollUntil(() => dials >= 2, 2000, 'the connect to be retried')
+    await pollUntil({
+      predicate: () => dials >= 2,
+      timeoutMs: 2000,
+      what: 'the connect to be retried',
+    })
     await delay(500)
 
     expect(events.filter((event) => event.type === 'connected').length).toBeLessThanOrEqual(1)
@@ -1773,16 +1851,21 @@ describe('createHubLike — request pacing', () => {
       acquire: () => new Promise<void>((resolve) => grants.push(resolve)),
     }
     const grant = async (procedure: string, fake: () => FakeClient | undefined) => {
-      await pollUntil(() => grants.length === 1, 2000, `${procedure} to ask for a token`)
+      await pollUntil({
+        predicate: () => grants.length === 1,
+        timeoutMs: 2000,
+        what: `${procedure} to ask for a token`,
+      })
       const before = fake()?.requests.filter((r) => r.procedure === procedure).length ?? 0
       await delay(20)
       expect(fake()?.requests.filter((r) => r.procedure === procedure).length ?? 0).toBe(before)
       grants.shift()?.()
-      await pollUntil(
-        () => (fake()?.requests.filter((r) => r.procedure === procedure).length ?? 0) > before,
-        2000,
-        `${procedure} to be sent once granted`,
-      )
+      await pollUntil({
+        predicate: () =>
+          (fake()?.requests.filter((r) => r.procedure === procedure).length ?? 0) > before,
+        timeoutMs: 2000,
+        what: `${procedure} to be sent once granted`,
+      })
     }
     const fakes: Array<FakeClient> = []
     const adapter = createHubLike({
@@ -1816,7 +1899,7 @@ describe('createHubLike — request pacing', () => {
     await published
 
     req(fakes[0]).endChannel()
-    await pollUntil(() => fakes.length >= 2, 2000, 'the reconnect')
+    await pollUntil({ predicate: () => fakes.length >= 2, timeoutMs: 2000, what: 'the reconnect' })
     await grant('hub/v1/subscribe', () => fakes[1])
 
     const unsubscribed = adapter.unsubscribe?.({
@@ -1918,7 +2001,11 @@ describe('createHubLike — request pacing', () => {
       subscriberDID: 'did:test:device',
       topicID: 'topic-ordered',
     })
-    await pollUntil(() => wakes.length === 1, 2000, 'the subscribe to wait for a token')
+    await pollUntil({
+      predicate: () => wakes.length === 1,
+      timeoutMs: 2000,
+      what: 'the subscribe to wait for a token',
+    })
     const fetched = adapter.fetchTopic?.({
       subscriberDID: 'did:test:device',
       topicID: 'topic-ordered',

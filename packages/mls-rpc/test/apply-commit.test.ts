@@ -47,7 +47,13 @@ async function noteCommit(group: RealGroup, values: Array<string>): Promise<Uint
   return authored.commitMessage
 }
 
-function context(group: RealGroup, self: RealMember, resolve = group.resolveLedgerEntries) {
+type ContextParams = {
+  group: RealGroup
+  self: RealMember
+  resolve?: (ids: Array<string>) => Promise<Array<string>>
+}
+
+function context({ group, self, resolve = group.resolveLedgerEntries }: ContextParams) {
   return {
     senderDID: group.committer.identity.id,
     resolveLedgerEntries: resolve,
@@ -67,7 +73,7 @@ test('an accepted commit reports rosters, ledger length, committer and surfaced 
   const result = await applyCommit({
     handle: self.handle,
     commit,
-    ...context(group, self),
+    ...context({ group, self }),
     persist,
   })
 
@@ -92,7 +98,7 @@ test('an Add reports the new roster and surfaces no control entries', async () =
   const self = member(group)
   const commit = await buildRealCommit(group)
 
-  const result = await applyCommit({ handle: self.handle, commit, ...context(group, self) })
+  const result = await applyCommit({ handle: self.handle, commit, ...context({ group, self }) })
 
   expect(result.advanced).toBe(true)
   expect(result.rosterAfter).toHaveLength(result.rosterBefore.length + 1)
@@ -116,7 +122,7 @@ test('non-Commit and wrong-epoch frames are refused before resolver or mutation'
     const result = await applyCommit({
       handle: self.handle,
       commit: bytes,
-      ...context(group, self, resolve),
+      ...context({ group, self, resolve }),
       persist,
     })
     expect(result).toMatchObject({
@@ -153,7 +159,7 @@ test('an own authenticated commit is refused and names its committer', async () 
   const result = await applyCommit({
     handle: self.handle,
     commit: own,
-    ...context(group, self, resolve),
+    ...context({ group, self, resolve }),
   })
 
   expect(result).toMatchObject({ advanced: false, committerDID: self.identity.id })
@@ -167,7 +173,7 @@ test('a commit that removes this member does not advance and reports the tree it
   const commit = await buildRealCommit(group, { removes: 0 })
   const before = self.handle.epoch
 
-  const result = await applyCommit({ handle: self.handle, commit, ...context(group, self) })
+  const result = await applyCommit({ handle: self.handle, commit, ...context({ group, self }) })
 
   expect(result).toMatchObject({ applied: true, advanced: false })
   expect(result.epochAfter).toBe(Number(before))
@@ -183,7 +189,7 @@ test('a failed persist propagates and leaves the handle at its epoch', async () 
     applyCommit({
       handle: self.handle,
       commit,
-      ...context(group, self),
+      ...context({ group, self }),
       persist: async () => {
         throw new Error('disk failed')
       },
@@ -205,7 +211,7 @@ test.each(['ledger', 'roster'])(
       applyCommit({
         handle: self.handle,
         commit,
-        ...context(group, self, async () => []),
+        ...context({ group, self, resolve: async () => [] }),
         persist,
       }),
     ).rejects.toBeInstanceOf(MissingLedgerEntriesError)
@@ -229,7 +235,7 @@ test('a host callback throwing after durable acceptance still reports the advanc
   const result = await applyCommit({
     handle: self.handle,
     commit,
-    ...context(group, self),
+    ...context({ group, self }),
     persist,
   })
   expect(result.advanced).toBe(true)
@@ -266,7 +272,7 @@ test('a self-removal a host callback threw after is still applied, with or witho
     const result = await applyCommit({
       handle,
       commit,
-      ...context(group, self),
+      ...context({ group, self }),
       persist: withPersist ? persist : undefined,
     })
 
@@ -287,7 +293,7 @@ test('state persisted before a throw is reported applied even when nothing visib
   const result = await applyCommit({
     handle,
     commit,
-    ...context(group, self),
+    ...context({ group, self }),
     persist: async () => {},
   })
 
@@ -303,14 +309,18 @@ test('a resolver fault propagates, and the same commit applies on retry', async 
     applyCommit({
       handle: self.handle,
       commit,
-      ...context(group, self, async () => {
-        throw new Error('network down')
+      ...context({
+        group,
+        self,
+        resolve: async () => {
+          throw new Error('network down')
+        },
       }),
     }),
   ).rejects.toThrow('network down')
   expect(self.handle.epoch).toBe(before)
 
-  const retry = await applyCommit({ handle: self.handle, commit, ...context(group, self) })
+  const retry = await applyCommit({ handle: self.handle, commit, ...context({ group, self }) })
   expect(retry).toMatchObject({ applied: true, advanced: true })
 })
 
@@ -338,7 +348,7 @@ test('a commit removing this member surfaces the entries it appended', async () 
   const result = await applyCommit({
     handle: self.handle,
     commit: removed.commitMessage,
-    ...context(group, self),
+    ...context({ group, self }),
   })
 
   expect(result).toMatchObject({ applied: true, advanced: false })
@@ -355,7 +365,12 @@ test.each(['applyCommit', 'processCommit'] as const)(
     const process = vi.spyOn(self.handle, 'processMessage')
     if (method === 'applyCommit') {
       expect(
-        await applyCommit({ handle: self.handle, commit, ...context(group, self), yield: false }),
+        await applyCommit({
+          handle: self.handle,
+          commit,
+          ...context({ group, self }),
+          yield: false,
+        }),
       ).toMatchObject({ advanced: true })
     } else {
       const port = createGroupMLS({

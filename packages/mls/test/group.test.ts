@@ -1500,11 +1500,17 @@ async function entryCommitBytes(group: GroupHandle, tokens: Array<string>): Prom
   return encode(mlsMessageEncoder, result.commit)
 }
 
-async function addCommitBytes(
-  group: GroupHandle,
-  keyPackage: KeyPackageBytes,
-  authenticatedData?: Uint8Array,
-): Promise<Uint8Array> {
+type AddCommitBytesParams = {
+  group: GroupHandle
+  keyPackage: KeyPackageBytes
+  authenticatedData?: Uint8Array
+}
+
+async function addCommitBytes({
+  group,
+  keyPackage,
+  authenticatedData,
+}: AddCommitBytesParams): Promise<Uint8Array> {
   const result = await createCommit({
     context: engineContext(group) as Parameters<typeof createCommit>[0]['context'],
     state: engineState(group) as Parameters<typeof createCommit>[0]['state'],
@@ -1519,11 +1525,17 @@ async function addCommitBytes(
   return encode(mlsMessageEncoder, result.commit)
 }
 
-async function gceCommitBytes(
-  group: GroupHandle,
-  extensions: Array<GroupExtension>,
-  authenticatedData?: Uint8Array,
-): Promise<Uint8Array> {
+type GceCommitBytesParams = {
+  group: GroupHandle
+  extensions: Array<GroupExtension>
+  authenticatedData?: Uint8Array
+}
+
+async function gceCommitBytes({
+  group,
+  extensions,
+  authenticatedData,
+}: GceCommitBytesParams): Promise<Uint8Array> {
   const result = await createCommit({
     context: engineContext(group) as Parameters<typeof createCommit>[0]['context'],
     state: engineState(group) as Parameters<typeof createCommit>[0]['state'],
@@ -1558,7 +1570,7 @@ describe('GroupHandle commit enforcement (default-on)', () => {
     const carol = randomIdentity()
 
     const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
-    const bobCommit = await addCommitBytes(bobGroup, carolKP.publicPackage)
+    const bobCommit = await addCommitBytes({ group: bobGroup, keyPackage: carolKP.publicPackage })
 
     const epochBefore = aliceGroup.epoch
     const rosterBefore = [...aliceGroup.roster.roles.entries()]
@@ -1602,7 +1614,7 @@ describe('GroupHandle commit enforcement (default-on)', () => {
     const dave = randomIdentity()
     const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
 
-    const bytes = await addCommitBytes(aliceGroup, daveKP.publicPackage)
+    const bytes = await addCommitBytes({ group: aliceGroup, keyPackage: daveKP.publicPackage })
 
     const epochBefore = carolGroup.epoch
     await expect(carolGroup.processMessage({ message: bytes })).rejects.toThrow(CommitRejectedError)
@@ -1880,7 +1892,7 @@ describe('GroupHandle commit enforcement (caller policy override)', () => {
     const carol = randomIdentity()
 
     const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
-    const bobCommit = await addCommitBytes(bobGroup, carolKP.publicPackage)
+    const bobCommit = await addCommitBytes({ group: bobGroup, keyPackage: carolKP.publicPackage })
 
     await aliceGroup.processMessage({ message: bobCommit })
     expect(aliceGroup.epoch).toBe(2n)
@@ -1963,11 +1975,11 @@ describe('GroupHandle authority is state-so-far, not post-commit', () => {
 
     const carol = randomIdentity()
     const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
-    const bobAddCommit = await addCommitBytes(
-      bobGroup,
-      carolKP.publicPackage,
-      encodeControlEnvelope({ v: 1, entries: [ledgerEntryDigest(promoteBob)] }),
-    )
+    const bobAddCommit = await addCommitBytes({
+      group: bobGroup,
+      keyPackage: carolKP.publicPackage,
+      authenticatedData: encodeControlEnvelope({ v: 1, entries: [ledgerEntryDigest(promoteBob)] }),
+    })
 
     const epochBefore = aliceGroup.epoch
     await expect(aliceGroup.processMessage({ message: bobAddCommit })).rejects.toThrow(
@@ -2964,16 +2976,16 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
 
     const anchor = readGroupAnchorExtension(aliceGroup)
     if (anchor == null) throw new Error('expected the group to carry an anchor')
-    const forged = await gceCommitBytes(
-      aliceGroup,
-      [
+    const forged = await gceCommitBytes({
+      group: aliceGroup,
+      extensions: [
         anchor,
         buildLedgerHeadExtension(
           extendHead({ head: head(aliceGroup), entryIDs: ['not-in-the-envelope'] }),
         ),
       ],
-      encodeControlEnvelope({ v: 1, entries: [ledgerEntryDigest(promoteBob)] }),
-    )
+      authenticatedData: encodeControlEnvelope({ v: 1, entries: [ledgerEntryDigest(promoteBob)] }),
+    })
 
     const epochBefore = bobGroup.epoch
     await expect(bobGroup.processMessage({ message: forged })).rejects.toThrow(CommitRejectedError)

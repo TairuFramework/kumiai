@@ -61,7 +61,6 @@ class HubLikeAdapter {
   #backoffBaseMs: number
   #backoffMaxMs: number
   #backoffJitter: number
-
   #client: Client<HubProtocol> | null = null
   #channel: ReceiveChannel | null = null
   #channelFailure: unknown = null
@@ -80,11 +79,9 @@ class HubLikeAdapter {
   #proven = false
   #openPromise: Promise<void> | null = null
   #disposed = false
-
   #fanout = new ReceiveFanout()
   #acks: AckLedger
   #pacer: RequestPacer
-
   #runtime: Runtime
 
   constructor(params: CreateHubLikeParams) {
@@ -497,7 +494,6 @@ class HubLikeAdapter {
     this.#wakeReconnect?.()
     return await attempt.promise
   }
-
   publish = async ({
     senderDID,
     topicID,
@@ -513,26 +509,28 @@ class HubLikeAdapter {
       })
     }
     const client = await this.#ready()
-    const result = await pacedRequest(this.#pacer, this.#controller.signal, () =>
-      client.request('hub/v1/publish', {
-        param: { topicID, payload: toB64(payload), retain, expectedHead, publishID },
-      }),
-    ).catch(rethrowHubError)
+    const result = await pacedRequest({
+      pacer: this.#pacer,
+      signal: this.#controller.signal,
+      request: () =>
+        client.request('hub/v1/publish', {
+          param: { topicID, payload: toB64(payload), retain, expectedHead, publishID },
+        }),
+    }).catch(rethrowHubError)
     return { sequenceID: result.sequenceID }
   }
-
   fetchTopic = async ({
     topicID,
     after,
     limit,
   }: HubFetchTopicParams): Promise<HubFetchTopicResult> => {
     const client = await this.#ready()
-    const result = await pacedRequest(
-      this.#pacer,
-      this.#controller.signal,
-      () => client.request('hub/v1/topic/fetch', { param: { topicID, after, limit } }),
-      0,
-    ).catch(rethrowHubError)
+    const result = await pacedRequest({
+      pacer: this.#pacer,
+      signal: this.#controller.signal,
+      request: () => client.request('hub/v1/topic/fetch', { param: { topicID, after, limit } }),
+      tokens: 0,
+    }).catch(rethrowHubError)
     return {
       messages: result.messages.map((message) => ({
         sequenceID: message.sequenceID,
@@ -546,7 +544,6 @@ class HubLikeAdapter {
       gap: result.gap,
     }
   }
-
   subscribe = async ({
     subscriberDID: _subscriberDID,
     topicID,
@@ -576,7 +573,6 @@ class HubLikeAdapter {
       await this.#ready()
     }
   }
-
   unsubscribe = async ({
     subscriberDID: _subscriberDID,
     topicID,
@@ -587,7 +583,6 @@ class HubLikeAdapter {
     await this.#ready()
     await this.#topics.remove(topicID).catch(rethrowHubError)
   }
-
   receive = ({
     subscriberDID: _subscriberDID,
     ...options

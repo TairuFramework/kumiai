@@ -27,11 +27,16 @@ describe('recovery lifecycle', { concurrent: false }, () => {
         const hub = new FakeHub()
         const rs = secret(reason === 'deadline' ? 0xb1 : 0xb2)
         const events: Array<RecoveryEvent> = []
-        const bob = makeMLSPeer(hub, 'bob', rs, {
-          members,
-          recovery: { timeoutMs, deadlineMs },
-          onRecovery: (e) => {
-            events.push(e)
+        const bob = makeMLSPeer({
+          hub,
+          localDID: 'bob',
+          recoverySecret: rs,
+          options: {
+            members,
+            recovery: { timeoutMs, deadlineMs },
+            onRecovery: (e) => {
+              events.push(e)
+            },
           },
         })
         expect(await bob.peer.recover()).toEqual({ advanced: false, reenact: [] })
@@ -53,11 +58,16 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     const hub = new FakeHub()
     const rs = secret(0xb3)
     const events: Array<RecoveryEvent> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 10, deadlineMs: 100 },
-      onRecovery: (e) => {
-        events.push(e)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 10, deadlineMs: 100 },
+        onRecovery: (e) => {
+          events.push(e)
+        },
       },
     })
     const first = bob.peer.recover()
@@ -74,17 +84,27 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     controlRecoveryClock(40)
     const hub = new FakeHub()
     const rs = secret(0xb4)
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      epoch: 2,
-      members,
-      recovery: { getDelayMs: () => 0 },
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        epoch: 2,
+        members,
+        recovery: { getDelayMs: () => 0 },
+      },
     })
     const events: Array<RecoveryEvent> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 100, deadlineMs: 300 },
-      onRecovery: (e) => {
-        events.push(e)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 100, deadlineMs: 300 },
+        onRecovery: (e) => {
+          events.push(e)
+        },
       },
     })
     expect((await bob.peer.recover()).advanced).toBe(true)
@@ -99,11 +119,16 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     const hub = new FakeHub()
     const rs = secret(0xb6)
     const events: Array<RecoveryEvent> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 10, deadlineMs: 100, getDelayMs: () => 0 },
-      onRecovery: (e) => {
-        events.push(e)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 10, deadlineMs: 100, getDelayMs: () => 0 },
+        onRecovery: (e) => {
+          events.push(e)
+        },
       },
     })
     const count = (phase: RecoveryEvent['phase']) => eventsOf(events).filter((p) => p === phase)
@@ -125,10 +150,15 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     expect(events.at(-1)).toMatchObject({ phase: 'started', trigger: 'automatic' })
 
     await stepUntil(() => count('failed').length === 2, 'second failure')
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      epoch: 2,
-      members,
-      recovery: { getDelayMs: () => 0 },
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        epoch: 2,
+        members,
+        recovery: { getDelayMs: () => 0 },
+      },
     })
     await vi.advanceTimersByTimeAsync(1900)
     expect(count('started')).toHaveLength(2)
@@ -155,21 +185,31 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     const rs = secret(0xb5)
     const first = await publishCommit({ hub, senderDID: 'zoe', recoverySecret: rs, epoch: 3 })
     hub.hideFrom('carol', first.sequenceID)
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      epoch: 3,
-      members,
-      recovery: { getDelayMs: () => 0 },
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        epoch: 3,
+        members,
+        recovery: { getDelayMs: () => 0 },
+      },
     })
     const events: Array<RecoveryEvent> = []
     const strands: Array<StrandObservation> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 100, deadlineMs: 300, getDelayMs: () => 0 },
-      onRecovery: (e) => {
-        events.push(e)
-      },
-      onStrand: (o) => {
-        strands.push(o)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 100, deadlineMs: 300, getDelayMs: () => 0 },
+        onRecovery: (e) => {
+          events.push(e)
+        },
+        onStrand: (o) => {
+          strands.push(o)
+        },
       },
     })
     await drainUntil({
@@ -206,10 +246,15 @@ describe('recovery lifecycle', { concurrent: false }, () => {
       return original(params)
     }
     const events: Array<RecoveryEvent> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      onRecovery: (e) => {
-        events.push(e)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        onRecovery: (e) => {
+          events.push(e)
+        },
       },
     })
     const first = bob.peer.recover()
@@ -226,8 +271,13 @@ describe('recovery lifecycle', { concurrent: false }, () => {
   test('a new ledger entry after a failed pre-adoption attempt is reenacted once', async () => {
     const hub = new FakeHub()
     const rs = secret(0xcb)
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 2, members })
-    const alice = makeMLSPeer(hub, 'alice', rs, { members })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 2, members },
+    })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: rs, options: { members } })
     const original = hub.publish.bind(hub)
     let failRejoin = true
     hub.publish = async (params) => {
@@ -244,7 +294,7 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     }
     await expect(alice.peer.recover()).rejects.toThrow('rejoin publish failed')
     const newer = 'circle:new=Alice'
-    await alice.peer.commit({ build: buildLedgerCommit(alice, [newer]) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [newer] }) })
     expect(await alice.peer.recover()).toEqual({ advanced: true, reenact: [newer] })
     expect(await alice.peer.replay()).toEqual({})
     await alice.peer.dispose()
@@ -257,12 +307,17 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     const events: Array<RecoveryEvent> = []
     let retry: Promise<{ advanced: boolean; reenact: Array<string> }> | undefined
     let bob: ReturnType<typeof makeMLSPeer>
-    bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 10, deadlineMs: 100 },
-      onRecovery: (event) => {
-        events.push(event)
-        if (event.phase === 'failed' && retry == null) retry = bob.peer.recover()
+    bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 10, deadlineMs: 100 },
+        onRecovery: (event) => {
+          events.push(event)
+          if (event.phase === 'failed' && retry == null) retry = bob.peer.recover()
+        },
       },
     })
     expect(await bob.peer.recover()).toEqual({ advanced: false, reenact: [] })
@@ -276,11 +331,16 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     const hub = new FakeHub()
     const rs = secret(0xb7)
     const events: Array<RecoveryEvent> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 5000, deadlineMs: 10000 },
-      onRecovery: (e) => {
-        events.push(e)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 5000, deadlineMs: 10000 },
+        onRecovery: (e) => {
+          events.push(e)
+        },
       },
     })
     const attempt = bob.peer.recover()
@@ -297,11 +357,16 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     const hub = new FakeHub()
     const rs = secret(0xcf)
     const events: Array<RecoveryEvent> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 5000, deadlineMs: 10000 },
-      onRecovery: (event) => {
-        events.push(event)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 5000, deadlineMs: 10000 },
+        onRecovery: (event) => {
+          events.push(event)
+        },
       },
     })
     const attempt = bob.peer.recover()
@@ -318,14 +383,24 @@ describe('recovery lifecycle', { concurrent: false }, () => {
   test('dispose after accepted recovery publish prevents adoption', async () => {
     const hub = new FakeHub()
     const rs = secret(0xd0)
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      epoch: 2,
-      members,
-      recovery: { getDelayMs: () => 0 },
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        epoch: 2,
+        members,
+        recovery: { getDelayMs: () => 0 },
+      },
     })
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 5000, deadlineMs: 10000 },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 5000, deadlineMs: 10000 },
+      },
     })
     const accepted = hub.publish.bind(hub)
     let release: () => void = () => {}
@@ -371,19 +446,31 @@ describe('recovery lifecycle', { concurrent: false }, () => {
       serveLedger: (ledger) => ledger.slice(0, ledger.length - 1),
       onAdvance: (epoch) => bobCrypto.setEpoch(epoch),
     })
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      mls: bobMLS,
-      crypto: bobCrypto,
-      members,
-      recovery: timing,
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        mls: bobMLS,
+        crypto: bobCrypto,
+        members,
+        recovery: timing,
+      },
     })
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:alice=admin']) })
+    await bob.peer.commit({
+      build: buildLedgerCommit({ member: bob, tokens: ['role:alice=admin'] }),
+    })
     const events: Array<RecoveryEvent> = []
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      members,
-      recovery: timing,
-      onRecovery: (event) => {
-        events.push(event)
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: timing,
+        onRecovery: (event) => {
+          events.push(event)
+        },
       },
     })
     const setTimer = vi.spyOn(globalThis, 'setTimeout')
@@ -428,11 +515,16 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     const rs = secret(0xb8)
     await publishCommit({ hub, senderDID: 'zoe', recoverySecret: rs, epoch: 3 })
     const events: Array<RecoveryEvent> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 100, deadlineMs: 200 },
-      onRecovery: (e) => {
-        events.push(e)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 100, deadlineMs: 200 },
+        onRecovery: (e) => {
+          events.push(e)
+        },
       },
     })
     await vi.waitFor(() =>
@@ -448,19 +540,29 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     controlRecoveryClock(40)
     const hub = new FakeHub()
     const rs = secret(0xb9)
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      epoch: 2,
-      members,
-      recovery: { getDelayMs: () => 0 },
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        epoch: 2,
+        members,
+        recovery: { getDelayMs: () => 0 },
+      },
     })
     const events: Array<RecoveryEvent> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 100, deadlineMs: 300 },
-      onRecovery: (e) => {
-        events.push(e)
-        if (e.phase === 'started') throw new Error('observer threw')
-        return Promise.reject(new Error('observer rejected'))
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 100, deadlineMs: 300 },
+        onRecovery: (e) => {
+          events.push(e)
+          if (e.phase === 'started') throw new Error('observer threw')
+          return Promise.reject(new Error('observer rejected'))
+        },
       },
     })
     expect((await bob.peer.recover()).advanced).toBe(true)
@@ -482,19 +584,31 @@ describe('recovery lifecycle', { concurrent: false }, () => {
       serveLedger: (ledger) => ledger.slice(0, ledger.length - 1),
       onAdvance: (epoch) => carolCrypto.setEpoch(epoch),
     })
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      mls: carolMLS,
-      crypto: carolCrypto,
-      members,
-      recovery: { timeoutMs: 30, deadlineMs: 100, getDelayMs: () => 0 },
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        mls: carolMLS,
+        crypto: carolCrypto,
+        members,
+        recovery: { timeoutMs: 30, deadlineMs: 100, getDelayMs: () => 0 },
+      },
     })
-    await carol.peer.commit({ build: buildLedgerCommit(carol, ['role:alice=admin']) })
+    await carol.peer.commit({
+      build: buildLedgerCommit({ member: carol, tokens: ['role:alice=admin'] }),
+    })
     const events: Array<RecoveryEvent> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 30, deadlineMs: 100, getDelayMs: () => 0 },
-      onRecovery: (e) => {
-        events.push(e)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 30, deadlineMs: 100, getDelayMs: () => 0 },
+        onRecovery: (e) => {
+          events.push(e)
+        },
       },
     })
     const opened = vi.spyOn(bob.mls, 'openSealedLedger')
@@ -512,9 +626,14 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     controlRecoveryClock(40)
     const hub = new FakeHub()
     const rs = secret(0xbb)
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      members,
-      recovery: { timeoutMs: 200, deadlineMs: 400, getDelayMs: () => 40 },
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 200, deadlineMs: 400, getDelayMs: () => 40 },
+      },
     })
     let releaseReply = () => {}
     const replyGate = new Promise<void>((resolve) => {
@@ -525,7 +644,9 @@ describe('recovery lifecycle', { concurrent: false }, () => {
       await replyGate
       return seal(...args)
     })
-    await carol.peer.commit({ build: buildLedgerCommit(carol, ['circle:x=Carol']) })
+    await carol.peer.commit({
+      build: buildLedgerCommit({ member: carol, tokens: ['circle:x=Carol'] }),
+    })
     const ahead = await publishCommit({ hub, senderDID: 'zoe', recoverySecret: rs, epoch: 3 })
     hub.hideFrom('carol', ahead.sequenceID)
 
@@ -539,13 +660,18 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     })
     bobMLS.adopt(bobMLS.buildCommit(['circle:x=Bob']))
     const events: Array<RecoveryEvent> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      mls: bobMLS,
-      crypto: bobCrypto,
-      members,
-      recovery: { timeoutMs: 200, deadlineMs: 400, getDelayMs: () => 40 },
-      onRecovery: (e) => {
-        events.push(e)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        mls: bobMLS,
+        crypto: bobCrypto,
+        members,
+        recovery: { timeoutMs: 200, deadlineMs: 400, getDelayMs: () => 40 },
+        onRecovery: (e) => {
+          events.push(e)
+        },
       },
     })
     await drainUntil({
@@ -567,19 +693,29 @@ describe('recovery lifecycle', { concurrent: false }, () => {
   test('started observer may dispose an attempt during rendezvous', async () => {
     const hub = new FakeHub()
     const rs = secret(0xbc)
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      epoch: 2,
-      members,
-      recovery: { getDelayMs: () => 20 },
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        epoch: 2,
+        members,
+        recovery: { getDelayMs: () => 20 },
+      },
     })
     let bob: ReturnType<typeof makeMLSPeer>
     const events: Array<RecoveryEvent> = []
-    bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 100, deadlineMs: 300 },
-      onRecovery: (event) => {
-        events.push(event)
-        if (event.phase === 'started') void bob.peer.dispose()
+    bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 100, deadlineMs: 300 },
+        onRecovery: (event) => {
+          events.push(event)
+          if (event.phase === 'started') void bob.peer.dispose()
+        },
       },
     })
     await expect(bob.peer.recover()).rejects.toBeInstanceOf(PeerDisposedError)
@@ -594,18 +730,23 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     const rs = secret(0xbd)
     let bob: ReturnType<typeof makeMLSPeer>
     const strands: Array<StrandObservation> = []
-    bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery: { timeoutMs: 10, deadlineMs: 30 },
-      onStrand: (observation) => {
-        strands.push(observation)
-        void bob.peer.dispose()
+    bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery: { timeoutMs: 10, deadlineMs: 30 },
+        onStrand: (observation) => {
+          strands.push(observation)
+          void bob.peer.dispose()
+        },
       },
     })
     await bob.peer.replay()
     await publishCommit({ hub, senderDID: 'bob', recoverySecret: rs, epoch: 3 })
     await expect(
-      bob.peer.commit({ build: buildLedgerCommit(bob, ['role:alice=admin']) }),
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: ['role:alice=admin'] }) }),
     ).rejects.toBeInstanceOf(RecoveryRequiredError)
     expect(strands).toHaveLength(1)
     await bob.peer.dispose()

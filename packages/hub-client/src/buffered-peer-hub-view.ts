@@ -84,7 +84,13 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
       reason,
     })
   }
-  const dropHeld = (drain: Drain, message: StoredMessage, reason: string) => {
+  type DropHeldParams = {
+    drain: Drain
+    message: StoredMessage
+    reason: string
+  }
+
+  const dropHeld = ({ drain, message, reason }: DropHeldParams) => {
     logDrop(message, reason)
     drain.queuedIDs.delete(message.sequenceID)
     try {
@@ -111,7 +117,7 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
         return true
       }
       if (frame.expiresAt != null && frame.expiresAt <= now) {
-        dropHeld(drain, frame.message, 'future-epoch-timeout')
+        dropHeld({ drain, message: frame.message, reason: 'future-epoch-timeout' })
         return false
       }
       return true
@@ -149,7 +155,7 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
         if (drain.timer != null) clearTimeout(drain.timer)
         for (const frame of drain.queue) {
           if (ready(frame.message)) carried.push({ message: frame.message })
-          else dropHeld(drain, frame.message, 'drain-replaced')
+          else dropHeld({ drain, message: frame.message, reason: 'drain-replaced' })
         }
         drains.delete(key)
         drain = undefined
@@ -173,7 +179,7 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
               const future = !ready(message)
               const held = current.queue.filter((frame) => frame.expiresAt != null).length
               if (future && held >= 16) {
-                dropHeld(current, message, 'future-epoch-capacity')
+                dropHeld({ drain: current, message, reason: 'future-epoch-capacity' })
                 continue
               }
               if (!future && current.queue.length - held >= 256) {

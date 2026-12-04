@@ -29,11 +29,17 @@ async function wakeLane(hub: FakeHub, rs: Uint8Array): Promise<void> {
   await flush(80)
 }
 
-async function replayCommitFrame(
-  hub: FakeHub,
-  rs: Uint8Array,
-  sequenceID: string,
-): Promise<string> {
+type ReplayCommitFrameParams = {
+  hub: FakeHub
+  rs: Uint8Array
+  sequenceID: string
+}
+
+async function replayCommitFrame({
+  hub,
+  rs,
+  sequenceID,
+}: ReplayCommitFrameParams): Promise<string> {
   const original = hub.published.find((m) => m.sequenceID === sequenceID)
   if (original == null) throw new Error(`no published frame at ${sequenceID}`)
   const result = await hub.publish({
@@ -50,10 +56,15 @@ describe('a genuine external commit re-published by the hub steers nothing', () 
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x81)
 
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      epoch: 1,
-      members: ['alice', 'bob'],
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob'],
+        recovery,
+      },
     })
     await flush()
 
@@ -72,7 +83,7 @@ describe('a genuine external commit re-published by the hub steers nothing', () 
     const anchorAfterRejoin = alice.peer.anchorEpoch()
     const seenAfterRejoin = alice.mls.seen()
 
-    const replayed = await replayCommitFrame(hub, rs, original)
+    const replayed = await replayCommitFrame({ hub, rs, sequenceID: original })
     expect(replayed > original).toBe(true)
     await flush(200)
 
@@ -120,12 +131,17 @@ describe('a genuine external commit re-published by the hub steers nothing', () 
       committerDID: 'bob',
       external: true,
     })
-    const replayed = await replayCommitFrame(hub, rs, original)
+    const replayed = await replayCommitFrame({ hub, rs, sequenceID: original })
 
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      epoch: 2,
-      members: ['alice', 'bob', 'carol'],
-      recovery,
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        epoch: 2,
+        members: ['alice', 'bob', 'carol'],
+        recovery,
+      },
     })
     await flush(200)
 
@@ -168,14 +184,19 @@ describe('a genuine external commit re-published by the hub steers nothing', () 
       committerDID: 'bob',
       external: true,
     })
-    const replayed = await replayCommitFrame(hub, rs, original)
+    const replayed = await replayCommitFrame({ hub, rs, sequenceID: original })
     expect(replayed > original).toBe(true)
 
     hub.hideFrom('alice', original)
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      epoch: 1,
-      members: ['alice', 'bob'],
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob'],
+        recovery,
+      },
     })
     await flush(200)
 
@@ -237,10 +258,15 @@ describe('a genuine external commit re-published by the hub steers nothing', () 
     expect(publishedCommitDigest(hub, winnerSeq)).not.toBe(publishedCommitDigest(hub, loserSeq))
 
     hub.hideFrom('alice', loserSeq)
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      epoch: 1,
-      members: ['alice', 'bob'],
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob'],
+        recovery,
+      },
     })
     await flush(200)
     expect(alice.mls.epoch()).toBe(2)
@@ -273,7 +299,12 @@ describe('a genuine external commit re-published by the hub steers nothing', () 
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x85)
 
-    const commit = encodeMemoryCommit(1, 'bob', [], { external: true })
+    const commit = encodeMemoryCommit({
+      epoch: 1,
+      committerDID: 'bob',
+      entryIDs: [],
+      options: { external: true },
+    })
     const { sequenceID: original } = await publishCommit({
       hub,
       senderDID: 'bob',
@@ -306,10 +337,15 @@ describe('a genuine external commit re-published by the hub steers nothing', () 
     expect(publishedCommitDigest(hub, original)).toBe(publishedCommitDigest(hub, resealed))
 
     hub.hideFrom('alice', original)
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      epoch: 1,
-      members: ['alice', 'bob'],
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob'],
+        recovery,
+      },
     })
     await flush(200)
 

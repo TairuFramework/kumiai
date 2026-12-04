@@ -24,11 +24,13 @@ export function testHubStorePurgeRaceConformance(params: HubStorePurgeRaceParams
         const { purger, publisher, reader, cut } = harness
         const topicID = 'topic:purge-race'
         const subscriberDID = 'did:test:reader'
-        const publish = async (
-          store: HubStore,
-          time: number,
-          retain: 'log' | 'mailbox' = 'log',
-        ) => {
+        type PublishParams = {
+          store: HubStore
+          time: number
+          retain?: 'log' | 'mailbox'
+        }
+
+        const publish = async ({ store, time, retain = 'log' }: PublishParams) => {
           params.setTime(time)
           return (
             await store.publish({
@@ -44,8 +46,8 @@ export function testHubStorePurgeRaceConformance(params: HubStorePurgeRaceParams
         try {
           params.setTime(1000)
           await reader.subscribe({ subscriberDID, topicID })
-          const prefix = hasTopicRow ? await publish(reader, 1000) : null
-          const mailbox = await publish(reader, 1000, 'mailbox')
+          const prefix = hasTopicRow ? await publish({ store: reader, time: 1000 }) : null
+          const mailbox = await publish({ store: reader, time: 1000, retain: 'mailbox' })
           const events: Array<HubStoreEvents['purge']> = []
           purger.events.on('purge', (event) => {
             events.push(event)
@@ -59,8 +61,8 @@ export function testHubStorePurgeRaceConformance(params: HubStorePurgeRaceParams
           })
           await expect.poll(() => cutReached, { timeout: 5000 }).toBe(true)
           publication = (async () => {
-            const retained = await publish(publisher, 10000)
-            const later = await publish(publisher, 1000)
+            const retained = await publish({ store: publisher, time: 10000 })
+            const later = await publish({ store: publisher, time: 1000 })
             return [retained, later]
           })()
           void publication.catch(() => {})

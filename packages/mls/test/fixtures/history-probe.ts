@@ -34,7 +34,13 @@ export async function peer(byte: number) {
   })
 }
 
-export async function buildLog(count: number, target: string, mixed = false) {
+export type BuildLogParams = {
+  count: number
+  target: string
+  mixed?: boolean
+}
+
+export async function buildLog({ count, target, mixed = false }: BuildLogParams) {
   const log: Array<SignedEvent> = [inception]
   let snapshot = await snapshotForChain(controllerID, log)
   for (let i = 1; i < count; i++) {
@@ -55,8 +61,8 @@ export async function logMeasurements() {
   const target = (await peer(71)).id
   const rows = []
   for (const mixed of [false, true]) {
-    const log = await buildLog(1000, target, mixed)
-    const folded = await foldChain(controllerID, log)
+    const log = await buildLog({ count: 1000, target, mixed })
+    const folded = await foldChain({ did: controllerID, chain: log })
     if (!folded.ok) throw new Error(folded.reason)
     for (const count of [10, 50, 100, 256]) {
       const bytes = historyBytes(log.slice(0, count))
@@ -103,13 +109,16 @@ export async function logMeasurements() {
   })
   printTable(rows)
   printTable(
-    [inception, (await buildLog(2, target))[1], (await buildLog(5, target, true))[4], reset].map(
-      (event) => ({
-        event: event?.event.t,
-        generation: event?.event.g,
-        bytes: jsonBytes(event).length,
-      }),
-    ),
+    [
+      inception,
+      (await buildLog({ count: 2, target }))[1],
+      (await buildLog({ count: 5, target, mixed: true }))[4],
+      reset,
+    ].map((event) => ({
+      event: event?.event.t,
+      generation: event?.event.g,
+      bytes: jsonBytes(event).length,
+    })),
   )
   return rows
 }

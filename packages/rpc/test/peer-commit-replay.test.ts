@@ -61,11 +61,11 @@ describe('restart replay closes the crash window', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x31)
     const journal = createMemoryCommitJournal()
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { journal })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { journal } })
     await flush()
 
     const token = 'signed-token: carol is an admin'
-    const build = buildLedgerCommit(alice, [token])
+    const build = buildLedgerCommit({ member: alice, tokens: [token] })
     await expect(
       alice.peer.commit({
         build: async () => {
@@ -85,9 +85,14 @@ describe('restart replay closes the crash window', () => {
     expect(alice.mls.epoch()).toBe(1)
     expect(journal.slot()).not.toBeNull()
 
-    const restarted = makeMLSPeer(hub, 'alice', recoverySecret, {
-      restartOf: alice,
-      journal,
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        restartOf: alice,
+        journal,
+      },
     })
     const result = await restarted.peer.replay()
 
@@ -111,20 +116,30 @@ describe('restart replay closes the crash window', () => {
         throw new Error('the process died here')
       },
     })
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 3, journal })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: { epoch: 3, journal },
+    })
     await flush()
 
     const token = 'signed-token: carol is an admin'
-    await expect(alice.peer.commit({ build: buildLedgerCommit(alice, [token]) })).rejects.toThrow(
-      'the process died here',
-    )
+    await expect(
+      alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [token] }) }),
+    ).rejects.toThrow('the process died here')
     await alice.peer.dispose()
     expect(journal.slot()?.acceptedAs).toBeUndefined()
     expect(alice.mls.epoch()).toBe(3)
 
-    const restarted = makeMLSPeer(hub, 'alice', recoverySecret, {
-      restartOf: alice,
-      journal,
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        restartOf: alice,
+        journal,
+      },
     })
     await flush()
 
@@ -140,11 +155,11 @@ describe('restart replay closes the crash window', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x32)
     const journal = createMemoryCommitJournal()
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { journal })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { journal } })
     await flush()
 
     const token = 'signed-token: carol is an admin'
-    const build = buildLedgerCommit(alice, [token])
+    const build = buildLedgerCommit({ member: alice, tokens: [token] })
     await expect(
       alice.peer.commit({
         build: async () => ({
@@ -157,9 +172,14 @@ describe('restart replay closes the crash window', () => {
     ).rejects.toThrow()
     await alice.peer.dispose()
 
-    const restarted = makeMLSPeer(hub, 'alice', recoverySecret, {
-      restartOf: alice,
-      journal,
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        restartOf: alice,
+        journal,
+      },
     })
     await restarted.peer.replay()
     await flush()
@@ -176,7 +196,7 @@ describe('restart replay closes the crash window', () => {
     const recoverySecret = new Uint8Array(32).fill(0x33)
     const token = 'signed-token: carol is an admin'
 
-    const seed = makeMLSPeer(hub, 'alice', recoverySecret)
+    const seed = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     const journal = await journalledButNeverPublished(seed, {
       expectedHead: null,
       kind: 'ledger',
@@ -184,9 +204,14 @@ describe('restart replay closes the crash window', () => {
     })
     await seed.peer.dispose()
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      restartOf: seed,
-      journal,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        restartOf: seed,
+        journal,
+      },
     })
     const result = await alice.peer.replay()
 
@@ -204,7 +229,7 @@ describe('restart replay closes the crash window', () => {
     const recoverySecret = new Uint8Array(32).fill(0x34)
     const token = 'signed-token: carol is an admin'
 
-    const seed = makeMLSPeer(hub, 'alice', recoverySecret)
+    const seed = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     const blob = new TextEncoder().encode('{"requestID":"req-promote-carol"}')
     const journal = await journalledButNeverPublished(seed, {
       expectedHead: null,
@@ -216,9 +241,14 @@ describe('restart replay closes the crash window', () => {
 
     await publishCommit({ hub, senderDID: 'zoe', recoverySecret, epoch: 1 })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      restartOf: seed,
-      journal,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        restartOf: seed,
+        journal,
+      },
     })
     const result = await alice.peer.replay()
 
@@ -234,7 +264,7 @@ describe('restart replay closes the crash window', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x35)
 
-    const seed = makeMLSPeer(hub, 'alice', recoverySecret)
+    const seed = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     const blob = new TextEncoder().encode('{"requestID":"req-invite-carol"}')
     const journal = await journalledButNeverPublished(seed, {
       expectedHead: null,
@@ -245,9 +275,14 @@ describe('restart replay closes the crash window', () => {
     await seed.peer.dispose()
     await publishCommit({ hub, senderDID: 'zoe', recoverySecret, epoch: 1 })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      restartOf: seed,
-      journal,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        restartOf: seed,
+        journal,
+      },
     })
     const result = await alice.peer.replay()
 
@@ -261,10 +296,15 @@ describe('restart replay closes the crash window', () => {
   test('a remove that lands evicts the member', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x3a)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'mallory'] })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: { members: ['alice', 'mallory'] },
+    })
     await flush()
 
-    await alice.peer.commit({ build: buildRemoveCommit(alice, 'mallory') })
+    await alice.peer.commit({ build: buildRemoveCommit({ member: alice, victimDID: 'mallory' }) })
 
     expect(alice.mls.leaves()).not.toContain('mallory')
     expect(alice.journal.slot()).toBeNull()
@@ -276,7 +316,12 @@ describe('restart replay closes the crash window', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x36)
 
-    const seed = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'mallory'] })
+    const seed = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: { members: ['alice', 'mallory'] },
+    })
     const journal = await journalledButNeverPublished(seed, {
       expectedHead: null,
       kind: 'remove',
@@ -285,12 +330,17 @@ describe('restart replay closes the crash window', () => {
     await seed.peer.dispose()
     await publishCommit({ hub, senderDID: 'zoe', recoverySecret, epoch: 1 })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      restartOf: seed,
-      journal,
-      adoptJournalled: (blob) => {
-        adoptJournalledBlob(seed.mls, blob)
-        seed.mls.evict('mallory')
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        restartOf: seed,
+        journal,
+        adoptJournalled: (blob) => {
+          adoptJournalledBlob(seed.mls, blob)
+          seed.mls.evict('mallory')
+        },
       },
     })
     const { lost } = await alice.peer.replay()
@@ -308,7 +358,7 @@ describe('restart replay closes the crash window', () => {
     const recoverySecret = new Uint8Array(32).fill(0x37)
     const token = 'signed-token: carol is an admin'
 
-    const seed = makeMLSPeer(hub, 'alice', recoverySecret)
+    const seed = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     const journal = await journalledButNeverPublished(seed, {
       expectedHead: null,
       kind: 'ledger',
@@ -317,15 +367,22 @@ describe('restart replay closes the crash window', () => {
     await seed.peer.dispose()
     await publishCommit({ hub, senderDID: 'zoe', recoverySecret, epoch: 1 })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      restartOf: seed,
-      journal,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        restartOf: seed,
+        journal,
+      },
     })
 
     const startup = async (): Promise<LostCommit | undefined> => {
       const { lost } = await alice.peer.replay()
       if (lost?.kind === 'ledger') {
-        await alice.peer.commit({ build: buildLedgerCommit(alice, lost.tokens) })
+        await alice.peer.commit({
+          build: buildLedgerCommit({ member: alice, tokens: lost.tokens }),
+        })
       }
       return lost
     }
@@ -355,16 +412,16 @@ describe('restart replay closes the crash window', () => {
     const token = 'signed-token: carol is an admin'
 
     let failing = true
-    const alice = makeMLSPeer(
-      faultyHub(hub, (params) => failing && params.publishID != null),
-      'alice',
+    const alice = makeMLSPeer({
+      hub: faultyHub(hub, (params) => failing && params.publishID != null),
+      localDID: 'alice',
       recoverySecret,
-    )
+    })
     await flush()
 
-    await expect(alice.peer.commit({ build: buildLedgerCommit(alice, [token]) })).rejects.toThrow(
-      'the hub went away',
-    )
+    await expect(
+      alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [token] }) }),
+    ).rejects.toThrow('the hub went away')
     expect(alice.journal.slot()).not.toBeNull()
     expect(commitFrames(hub, recoverySecret)).toHaveLength(0)
 
@@ -380,10 +437,10 @@ describe('restart replay closes the crash window', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x39)
     const journal = createMemoryCommitJournal()
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { journal })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { journal } })
     await flush()
 
-    const build = buildInviteCommit(alice, 'dave')
+    const build = buildInviteCommit({ member: alice, inviteeDID: 'dave' })
     await expect(
       alice.peer.commit({
         build: async () => {
@@ -402,12 +459,12 @@ describe('restart replay closes the crash window', () => {
     expect(alice.mls.epoch()).toBe(2)
     expect(journal.slot()?.acceptedAs).toBeDefined()
 
-    const restarted = makeMLSPeer(
-      faultyHub(hub, () => true),
-      'alice',
+    const restarted = makeMLSPeer({
+      hub: faultyHub(hub, () => true),
+      localDID: 'alice',
       recoverySecret,
-      { restartOf: alice, journal },
-    )
+      options: { restartOf: alice, journal },
+    })
     await restarted.peer.replay()
     await restarted.peer.replay()
 
@@ -429,13 +486,13 @@ describe('restart replay closes the crash window', () => {
         if (dead) throw new Error('the process died here')
       },
     })
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { journal })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { journal } })
     await flush()
 
     const token = 'signed-token: carol is an admin'
-    await expect(alice.peer.commit({ build: buildLedgerCommit(alice, [token]) })).rejects.toThrow(
-      'the process died here',
-    )
+    await expect(
+      alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [token] }) }),
+    ).rejects.toThrow('the process died here')
     await alice.peer.dispose()
 
     expect(commitFrames(hub, recoverySecret)).toHaveLength(1)
@@ -443,9 +500,14 @@ describe('restart replay closes the crash window', () => {
     expect(alice.mls.epoch()).toBe(1)
 
     dead = false
-    const restarted = makeMLSPeer(hub, 'alice', recoverySecret, {
-      restartOf: alice,
-      journal,
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        restartOf: alice,
+        journal,
+      },
     })
     expect(await restarted.peer.replay()).toEqual({})
 
@@ -463,7 +525,7 @@ describe('restart replay closes the crash window', () => {
     const recoverySecret = new Uint8Array(32).fill(0x3b)
     const poison = 'signed-token: carol is an admin'
 
-    const seed = makeMLSPeer(hub, 'alice', recoverySecret)
+    const seed = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     const journal = await journalledButNeverPublished(seed, {
       expectedHead: null,
       kind: 'ledger',
@@ -475,13 +537,18 @@ describe('restart replay closes the crash window', () => {
     expect(slot.epoch).toBe(1)
     expect(seed.mls.epoch()).toBe(2)
 
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret)
-    const carol = makeMLSPeer(hub, 'carol', recoverySecret)
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
+    const carol = makeMLSPeer({ hub, localDID: 'carol', recoverySecret })
     await flush()
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      restartOf: seed,
-      journal,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        restartOf: seed,
+        journal,
+      },
     })
 
     await expect(alice.peer.replay()).rejects.toThrow(JournalEpochError)
@@ -491,7 +558,9 @@ describe('restart replay closes the crash window', () => {
     expect(journal.slot()).not.toBeNull()
 
     const token = 'signed-token: dave is an admin'
-    await expect(bob.peer.commit({ build: buildLedgerCommit(bob, [token]) })).resolves.toEqual({})
+    await expect(
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [token] }) }),
+    ).resolves.toEqual({})
     await flush()
 
     expect(bob.mls.ledgerIDs()).toEqual([memoryEntryID(token)])

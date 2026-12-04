@@ -93,11 +93,17 @@ export type TransactionalAccess = {
   live(): GroupHandle
 }
 
-export async function createTransactionalAccess(
-  member: RealMember,
-  store: TransactionalStore,
-  callbacks: Pick<GroupOptions, 'onLedgerEntries'> = {},
-): Promise<TransactionalAccess> {
+export type CreateTransactionalAccessParams = {
+  member: RealMember
+  store: TransactionalStore
+  callbacks?: Pick<GroupOptions, 'onLedgerEntries'>
+}
+
+export async function createTransactionalAccess({
+  member,
+  store,
+  callbacks = {},
+}: CreateTransactionalAccessParams): Promise<TransactionalAccess> {
   const restore = async (row: StoredRow): Promise<GroupHandle> => {
     return await restoreGroupState({
       serialized: {

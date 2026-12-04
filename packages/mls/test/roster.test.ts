@@ -25,13 +25,21 @@ async function makeSigner(): Promise<Promise<OwnIdentity>> {
   return await createIdentity({ keys: [{ purpose: 'sig', alg: 'EdDSA' }], didMethod: 'key' })
 }
 
-function roleEntry(
-  issuer: string,
-  groupID: string,
-  subject: string,
-  value: RoleValue,
-  entryID: string,
-): FoldInput<RoleValue> {
+type RoleEntryParams = {
+  issuer: string
+  groupID: string
+  subject: string
+  value: RoleValue
+  entryID: string
+}
+
+function roleEntry({
+  issuer,
+  groupID,
+  subject,
+  value,
+  entryID,
+}: RoleEntryParams): FoldInput<RoleValue> {
   return {
     verified: {
       issuer: normalizeDID(issuer),
@@ -88,9 +96,27 @@ describe('foldRoster', () => {
 
     const roster = foldRoster({
       entries: [
-        roleEntry(alice.id, GROUP, bob.id, 'admin', 'e1'),
-        roleEntry(alice.id, GROUP, carol.id, 'admin', 'e2'),
-        roleEntry(bob.id, GROUP, carol.id, 'member', 'e3'),
+        roleEntry({
+          issuer: alice.id,
+          groupID: GROUP,
+          subject: bob.id,
+          value: 'admin',
+          entryID: 'e1',
+        }),
+        roleEntry({
+          issuer: alice.id,
+          groupID: GROUP,
+          subject: carol.id,
+          value: 'admin',
+          entryID: 'e2',
+        }),
+        roleEntry({
+          issuer: bob.id,
+          groupID: GROUP,
+          subject: carol.id,
+          value: 'member',
+          entryID: 'e3',
+        }),
       ],
       anchor,
       groupID: GROUP,
@@ -108,9 +134,27 @@ describe('foldRoster', () => {
 
     const roster = foldRoster({
       entries: [
-        roleEntry(alice.id, GROUP, bob.id, 'admin', 'e1'),
-        roleEntry(bob.id, GROUP, carol.id, 'admin', 'e2'),
-        roleEntry(alice.id, GROUP, bob.id, 'member', 'e3'),
+        roleEntry({
+          issuer: alice.id,
+          groupID: GROUP,
+          subject: bob.id,
+          value: 'admin',
+          entryID: 'e1',
+        }),
+        roleEntry({
+          issuer: bob.id,
+          groupID: GROUP,
+          subject: carol.id,
+          value: 'admin',
+          entryID: 'e2',
+        }),
+        roleEntry({
+          issuer: alice.id,
+          groupID: GROUP,
+          subject: bob.id,
+          value: 'member',
+          entryID: 'e3',
+        }),
       ],
       anchor,
       groupID: GROUP,
@@ -129,8 +173,20 @@ describe('foldRoster', () => {
     const drops: Array<FoldDrop> = []
     const roster = foldRoster({
       entries: [
-        roleEntry(alice.id, GROUP, bob.id, 'member', 'e1'),
-        roleEntry(bob.id, GROUP, carol.id, 'admin', 'e2'),
+        roleEntry({
+          issuer: alice.id,
+          groupID: GROUP,
+          subject: bob.id,
+          value: 'member',
+          entryID: 'e1',
+        }),
+        roleEntry({
+          issuer: bob.id,
+          groupID: GROUP,
+          subject: carol.id,
+          value: 'admin',
+          entryID: 'e2',
+        }),
       ],
       anchor,
       groupID: GROUP,
@@ -149,7 +205,15 @@ describe('foldRoster', () => {
 
     const drops: Array<FoldDrop> = []
     const roster = foldRoster({
-      entries: [roleEntry(alice.id, 'other-group', bob.id, 'admin', 'e1')],
+      entries: [
+        roleEntry({
+          issuer: alice.id,
+          groupID: 'other-group',
+          subject: bob.id,
+          value: 'admin',
+          entryID: 'e1',
+        }),
+      ],
       anchor,
       groupID: GROUP,
       onDrop: (drop) => drops.push(drop),
@@ -165,7 +229,15 @@ describe('foldRoster', () => {
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1 }
 
     const roster = foldRoster({
-      entries: [roleEntry(alice.id, GROUP, dave.id, 'admin', 'e1')],
+      entries: [
+        roleEntry({
+          issuer: alice.id,
+          groupID: GROUP,
+          subject: dave.id,
+          value: 'admin',
+          entryID: 'e1',
+        }),
+      ],
       anchor,
       groupID: GROUP,
     })
@@ -179,7 +251,15 @@ describe('foldRoster', () => {
 
     const drops: Array<FoldDrop> = []
     const roster = foldRoster({
-      entries: [roleEntry(alice.id, GROUP, alice.id, 'member', 'e1')],
+      entries: [
+        roleEntry({
+          issuer: alice.id,
+          groupID: GROUP,
+          subject: alice.id,
+          value: 'member',
+          entryID: 'e1',
+        }),
+      ],
       anchor,
       groupID: GROUP,
       onDrop: (drop) => drops.push(drop),
@@ -196,8 +276,20 @@ describe('foldRoster', () => {
 
     const roster = foldRoster({
       entries: [
-        roleEntry(alice.id, GROUP, bob.id, 'admin', 'e1'),
-        roleEntry(alice.id, GROUP, bob.id, 'member', 'e2'),
+        roleEntry({
+          issuer: alice.id,
+          groupID: GROUP,
+          subject: bob.id,
+          value: 'admin',
+          entryID: 'e1',
+        }),
+        roleEntry({
+          issuer: alice.id,
+          groupID: GROUP,
+          subject: bob.id,
+          value: 'member',
+          entryID: 'e2',
+        }),
       ],
       anchor,
       groupID: GROUP,
@@ -234,8 +326,26 @@ describe('foldAdminRoster', () => {
     const bob = await makeSigner()
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1 }
     const entries = [
-      positioned(roleEntry(alice.id, GROUP, bob.id, 'admin', 'e1'), 0),
-      positioned(roleEntry(alice.id, GROUP, bob.id, 'member', 'e2'), 1),
+      positioned(
+        roleEntry({
+          issuer: alice.id,
+          groupID: GROUP,
+          subject: bob.id,
+          value: 'admin',
+          entryID: 'e1',
+        }),
+        0,
+      ),
+      positioned(
+        roleEntry({
+          issuer: alice.id,
+          groupID: GROUP,
+          subject: bob.id,
+          value: 'member',
+          entryID: 'e2',
+        }),
+        1,
+      ),
     ]
 
     expect(foldAdminRoster({ entries, anchor, groupID: GROUP }).admins).toEqual(

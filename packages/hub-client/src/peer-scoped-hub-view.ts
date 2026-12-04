@@ -23,7 +23,6 @@ export function createPeerScopedHubView({ hub, peerDID }: PeerScopedHubViewParam
 
   const view: MailboxHub = {
     publish: (params: MailboxPublishParams) => hub.publish(params),
-
     subscribe: async ({ subscriberDID, topicID, ...options }): Promise<void> => {
       if (armed.has(topicID)) {
         return
@@ -36,9 +35,7 @@ export function createPeerScopedHubView({ hub, peerDID }: PeerScopedHubViewParam
         throw error
       }
     },
-
     unsubscribe: (): void => {},
-
     receive: ({ subscriberDID, ...options }): HubReceiveSubscription => {
       const inner = hub.receive({ subscriberDID, ...options })
       const innerIterator = inner[Symbol.asyncIterator]()

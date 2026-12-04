@@ -12,7 +12,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 test('the app-log drain never opens a frame the hub attributes to this member', async () => {
   const hub = new DurableFakeHub()
   const topicID = protocolTopic({
-    secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+    secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
     epoch: 1,
     protocol: 'chat',
   })
@@ -48,10 +48,15 @@ test('the app-log drain never opens a frame the hub attributes to this member', 
     forceUnnamedSender: () => base.forceUnnamedSender(),
   }
   const seen: Array<unknown> = []
-  const bob = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(0x77), {
-    epoch: 1,
-    crypto,
-    handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+  const bob = makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: new Uint8Array(32).fill(0x77),
+    options: {
+      epoch: 1,
+      crypto,
+      handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+    },
   })
   await flush()
 
@@ -59,9 +64,14 @@ test('the app-log drain never opens a frame the hub attributes to this member', 
   expect(opened).toEqual([carolSealed])
 
   await bob.peer.dispose()
-  const restarted = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(0x77), {
-    restartOf: bob,
-    handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+  const restarted = makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: new Uint8Array(32).fill(0x77),
+    options: {
+      restartOf: bob,
+      handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+    },
   })
   await flush()
   expect(seen).toEqual([{ text: 'from carol' }])

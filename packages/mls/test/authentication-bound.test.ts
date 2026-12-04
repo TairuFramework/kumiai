@@ -64,7 +64,13 @@ vi.mock('@kokuin/controller', async (importOriginal) => {
 const credentialOf = (identity: Uint8Array): Credential =>
   ({ credentialType: defaultCredentialTypes.basic, identity }) as Credential
 
-const validate = (identity: Uint8Array, key: Uint8Array, denySet?: () => ReadonlySet<string>) =>
+type ValidateParams = {
+  identity: Uint8Array
+  key: Uint8Array
+  denySet?: () => ReadonlySet<string>
+}
+
+const validate = ({ identity, key, denySet }: ValidateParams) =>
   createDIDAuthenticationService(
     denySet ? { deviceDenySet: denySet } : undefined,
   ).validateCredential(credentialOf(identity), key)
@@ -72,19 +78,19 @@ const validate = (identity: Uint8Array, key: Uint8Array, denySet?: () => Readonl
 describe('validateCredential — bound did:kokuin leaf', () => {
   test('A1: accepts a valid bound leaf', async () => {
     const leaf = await buildBoundLeaf()
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(true)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(true)
   })
 
   test('A2: accepts a valid bound leaf, did:peer:4 device with longForm', async () => {
     const leaf = await buildBoundLeaf({ deviceMethod: 'peer:4' })
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(true)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(true)
   })
 
   test('R1: rejects a controller.id that is not did:kokuin', async () => {
     const leaf = await buildBoundLeaf({
       mutate: (id, b) => ({ ...id, controller: { ...b, id: 'did:web:evil.example' } }),
     })
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(false)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(false)
   })
 
   test('R2: rejects a prefix whose inception hashes to another profile', async () => {
@@ -98,41 +104,41 @@ describe('validateCredential — bound did:kokuin leaf', () => {
         },
       }),
     })
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(false)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(false)
   })
 
   test('R3: rejects a tampered capability signature', async () => {
     const leaf = await buildBoundLeaf({
       mutate: (id, b) => ({ ...id, controller: { ...b, capability: `${b.capability}x` } }),
     })
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(false)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(false)
   })
 
   test('R4: rejects a capability whose aud is another device', async () => {
     const leaf = await buildBoundLeaf({ capabilityOverrides: { aud: 'did:key:zSomeoneElse' } })
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(false)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(false)
   })
 
   test('R5: rejects a capability lacking the mls-leaf grant', async () => {
     const leaf = await buildBoundLeaf({ capabilityOverrides: { act: 'read', res: 'other' } })
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(false)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(false)
   })
 
   test('rejects a capability whose expiry precedes issuance', async () => {
     const leaf = await buildBoundLeaf({ capabilityOverrides: { exp: now() - 10 } })
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(false)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(false)
   })
 
   test('R7: rejects a capability with no exp (device policy)', async () => {
     const leaf = await buildBoundLeaf({ capabilityOverrides: { exp: undefined } })
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(false)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(false)
   })
 
   test('R7: rejects a capability whose exp is beyond the device policy ceiling (30d > 7d max)', async () => {
     const leaf = await buildBoundLeaf({
       capabilityOverrides: { exp: now() + 30 * 24 * 60 * 60 },
     })
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(false)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(false)
   })
 
   test('R8: rejects when cnf pins a different key', async () => {
@@ -141,18 +147,18 @@ describe('validateCredential — bound did:kokuin leaf', () => {
         cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: new Uint8Array(32).fill(1) }),
       },
     })
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(false)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(false)
   })
 
   test('R9: rejects when the leaf key differs from the device id key', async () => {
     const leaf = await buildBoundLeaf()
-    expect(await validate(leaf.identity, new Uint8Array(32).fill(2))).toBe(false)
+    expect(await validate({ identity: leaf.identity, key: new Uint8Array(32).fill(2) })).toBe(false)
   })
 
   test('R11: rejects when the deny set contains the device id', async () => {
     const leaf = await buildBoundLeaf()
     const denySet = () => new Set([leaf.deviceID])
-    expect(await validate(leaf.identity, leaf.deviceKey, denySet)).toBe(false)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey, denySet })).toBe(false)
   })
 
   test('R12: a throwing deviceDenySet provider fails closed (never throws past the boundary)', async () => {
@@ -160,7 +166,9 @@ describe('validateCredential — bound did:kokuin leaf', () => {
     const throwingDenySet = () => {
       throw new Error('deny provider exploded')
     }
-    await expect(validate(leaf.identity, leaf.deviceKey, throwingDenySet)).resolves.toBe(false)
+    await expect(
+      validate({ identity: leaf.identity, key: leaf.deviceKey, denySet: throwingDenySet }),
+    ).resolves.toBe(false)
   })
 
   test('R10: rejects a prefix the sync fold cannot fold (authority-only violated)', async () => {
@@ -176,13 +184,13 @@ describe('validateCredential — bound did:kokuin leaf', () => {
         },
       }),
     })
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(false)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(false)
   })
 
   test('validation never queries a DID other than the embedded controller (zero-sidecar)', async () => {
     resolverCalls.dids.length = 0
     const leaf = await buildBoundLeaf()
-    expect(await validate(leaf.identity, leaf.deviceKey)).toBe(true)
+    expect(await validate({ identity: leaf.identity, key: leaf.deviceKey })).toBe(true)
     expect(resolverCalls.dids).toEqual([leaf.controllerID])
   })
 })
@@ -819,9 +827,9 @@ test('structural stage accepts an mbr leaf without a registry and refuses a tamp
 test('standard group refuses a member-rooted leaf and an mbr manage capability', async () => {
   const f = await memberLeafFixture()
   const { group } = await pipelineGroup({ standard: true })
-  const bundle = await rawBundle(group, agent(41), f.binding)
+  const bundle = await rawBundle({ group, identity: agent(41), binding: f.binding })
   await expect(
-    validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+    validateEntry({ group, leaf: ownedLeaf(bundle.publicPackage.leafNode) }),
   ).rejects.toMatchObject({
     reason: 'controller-mismatch',
   })
@@ -879,7 +887,9 @@ test('standard group root grants ignore lifecycle floors in the default judging 
       controller: { ...f.binding, capability },
     }),
   }
-  await expect(validateEntry(group, ownedLeaf(leaf), ownedLeaf(held.leaf))).resolves.toBeUndefined()
+  await expect(
+    validateEntry({ group, leaf: ownedLeaf(leaf), previous: ownedLeaf(held.leaf) }),
+  ).resolves.toBeUndefined()
 })
 
 test.each(['retain', 'rejudge'] as const)(
@@ -1276,9 +1286,9 @@ test('membership authority follows the judging mode when unavailable', async () 
 test('standard group refuses a membership binding', async () => {
   const f = await membershipFixture()
   const { group } = await pipelineGroup({ standard: true })
-  const bundle = await rawBundle(group, f.member.identity, f.binding)
+  const bundle = await rawBundle({ group, identity: f.member.identity, binding: f.binding })
   await expect(
-    validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+    validateEntry({ group, leaf: ownedLeaf(bundle.publicPackage.leafNode) }),
   ).rejects.toMatchObject({
     reason: 'controller-mismatch',
   })

@@ -107,11 +107,11 @@ describe('toRetryableOrThrow', () => {
 describe('attempt', () => {
   test('a refusal throws through rather than becoming an error Result', async () => {
     await expect(
-      attempt(
-        'upload',
-        () => Promise.reject(new AuthorizationDeniedError('denied')),
-        () => Promise.resolve(),
-      ),
+      attempt({
+        stage: 'upload',
+        call: () => Promise.reject(new AuthorizationDeniedError('denied')),
+        pruneNow: () => Promise.resolve(),
+      }),
     ).rejects.toBeInstanceOf(HubRefusedError)
   })
 })

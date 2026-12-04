@@ -37,7 +37,7 @@ testGroupCryptoConformance({
     let hintOffset = 0
     const hosts = await Promise.all(
       group.members.map((member) =>
-        createTransactionalAccess(member, createTransactionalStore(member.handle)),
+        createTransactionalAccess({ member, store: createTransactionalStore(member.handle) }),
       ),
     )
     const accesses = hosts.map((host) => hinted(host.access, () => hintOffset))
@@ -86,7 +86,7 @@ testPendingGroupCryptoConformance({
         await host.pending.persistOpened(state, record)
       },
     })
-    const host = await createTransactionalAccess(member, store)
+    const host = await createTransactionalAccess({ member, store })
     let unnamed = false
     const receiver = createGroupCrypto({
       access: {
@@ -125,7 +125,7 @@ testPendingGroupCryptoConformance({
       }),
       receiver,
       restore: async () => {
-        const restarted = await createTransactionalAccess(member, await store.fork())
+        const restarted = await createTransactionalAccess({ member, store: await store.fork() })
         return createGroupCrypto({ access: restarted.access, pending: counted(restarted) })
       },
       failPersist: (yes: boolean) => {
@@ -161,16 +161,19 @@ testPendingGroupCryptoConformance({
 testGroupMLSConformance({
   createBoundAdmission: (binding) =>
     createRealBoundAdmission(async (member) => {
-      const host = await createTransactionalAccess(member, createTransactionalStore(member.handle))
+      const host = await createTransactionalAccess({
+        member,
+        store: createTransactionalStore(member.handle),
+      })
       return host.access
     }, binding),
   createBoundRecovery: (binding) =>
     createRealBoundRecovery({
       makeAccess: async (member) => {
-        const host = await createTransactionalAccess(
+        const host = await createTransactionalAccess({
           member,
-          createTransactionalStore(member.handle),
-        )
+          store: createTransactionalStore(member.handle),
+        })
         return host.access
       },
       options: {},
@@ -182,7 +185,7 @@ testGroupMLSConformance({
     let hintOffset = 0
     const hosts = await Promise.all(
       group.members.map((member) =>
-        createTransactionalAccess(member, createTransactionalStore(member.handle)),
+        createTransactionalAccess({ member, store: createTransactionalStore(member.handle) }),
       ),
     )
     return {

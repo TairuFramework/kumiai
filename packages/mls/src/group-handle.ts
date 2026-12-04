@@ -161,7 +161,12 @@ async function computeAdmission(
   const epoch = Number(stateEpoch(view.state))
   return Object.freeze(
     leaf != null &&
-      (await isLapsed({ ...view, members: () => treeView(view.state) }, leaf, view.registry, view))
+      (await isLapsed({
+        group: { ...view, members: () => treeView(view.state) },
+        leaf,
+        registry: view.registry,
+        options: view,
+      }))
       ? { epoch, admissible: false, reason: 'lapsed' }
       : { epoch, admissible: true },
   )
@@ -196,9 +201,14 @@ export async function registryAt({
   }
   if (!headsMatch({ expected: held, actual: head })) throw new Error('Unknown epoch ledger head')
   const registry = (
-    await foldLedgerControl(group.ledger.slice(0, length), group.anchor, group.groupID, {
-      crypto: group.crypto,
-      yield: options?.yield,
+    await foldLedgerControl({
+      ledger: group.ledger.slice(0, length),
+      anchor: group.anchor,
+      groupID: group.groupID,
+      options: {
+        crypto: group.crypto,
+        yield: options?.yield,
+      },
     })
   ).registry
   cache.set(key, registry)
@@ -366,11 +376,13 @@ function cachedLedgerEntry(
   }
 }
 
-function cacheLedgerEntry(
-  token: string,
-  verified: VerifiedLedgerEntry,
-  options?: CryptoOptions,
-): void {
+type CacheLedgerEntryParams = {
+  token: string
+  verified: VerifiedLedgerEntry
+  options?: CryptoOptions
+}
+
+function cacheLedgerEntry({ token, verified, options }: CacheLedgerEntryParams): void {
   const cache = ledgerTokenCache(options)
   cache.delete(token)
   cache.set(token, structuredClone(verified))
@@ -387,26 +399,35 @@ async function verifyCachedLedgerEntry(
   const cached = cachedLedgerEntry(token, options)
   if (cached !== undefined) return cached
   const verified = await verifyLedgerEntry({ token, ...options })
-  if (verified != null) cacheLedgerEntry(token, verified, options)
+  if (verified != null) cacheLedgerEntry({ token, verified, options })
   return verified
 }
 
-function ledgerLogEntry(
-  entryID: string,
-  token: string,
-  verified: VerifiedLedgerEntry,
-): LedgerLogEntry {
+type LedgerLogEntryParams = {
+  entryID: string
+  token: string
+  verified: VerifiedLedgerEntry
+}
+
+function ledgerLogEntry({ entryID, token, verified }: LedgerLogEntryParams): LedgerLogEntry {
   const held = { entryID, token, verified }
   VERIFIED_LEDGER_ENTRIES.set(verified, { token, verified: structuredClone(verified) })
   return held
 }
 
-async function registryWithTreeBindings(
-  registry: DeviceRegistry,
-  tree: OwnedTree,
-  anchor: GroupAnchor,
-  options?: CryptoOptions & YieldOptions,
-): Promise<DeviceRegistry> {
+type RegistryWithTreeBindingsParams = {
+  registry: DeviceRegistry
+  tree: OwnedTree
+  anchor: GroupAnchor
+  options?: CryptoOptions & YieldOptions
+}
+
+async function registryWithTreeBindings({
+  registry,
+  tree,
+  anchor,
+  options,
+}: RegistryWithTreeBindingsParams): Promise<DeviceRegistry> {
   if (anchor.controller == null) return registry
   const devices = new Map(registry.devices)
   for (const leaf of tree.leaves) {
@@ -417,7 +438,7 @@ async function registryWithTreeBindings(
     } catch {
       continue
     }
-    if (!(await mayReadmitResetDevice(registry, parsed, options))) continue
+    if (!(await mayReadmitResetDevice({ registry, parsed, options }))) continue
     const did = normalizeDID(parsed.id)
     const record = devices.get(did)
     if (record == null) continue
@@ -430,12 +451,19 @@ async function registryWithTreeBindings(
   return { ...registry, devices }
 }
 
-async function foldLedgerControl(
-  ledger: ReadonlyArray<LedgerLogEntry>,
-  anchor: GroupAnchor,
-  groupID: string,
-  options?: CryptoOptions & YieldOptions,
-): Promise<{ roster: RosterState; registry: DeviceRegistry }> {
+type FoldLedgerControlParams = {
+  ledger: ReadonlyArray<LedgerLogEntry>
+  anchor: GroupAnchor
+  groupID: string
+  options?: CryptoOptions & YieldOptions
+}
+
+async function foldLedgerControl({
+  ledger,
+  anchor,
+  groupID,
+  options,
+}: FoldLedgerControlParams): Promise<{ roster: RosterState; registry: DeviceRegistry }> {
   const entries = ledger.map(({ verified, entryID }) => ({ verified, entryID }) as FoldInput)
   return await foldControl({ entries, anchor, groupID, ...options })
 }
@@ -846,22 +874,27 @@ export class GroupHandle {
         }
         if (verified == null || verified.entry.groupID !== this.groupID) continue
         const entryID = ledgerEntryDigest(token)
-        const entry = ledgerLogEntry(entryID, token, verified)
+        const entry = ledgerLogEntry({ entryID, token, verified })
         candidates.push(entry)
         nextMemo[index] = VERIFIED_LEDGER_ENTRIES.get(verified)
         appended.push(verified)
       }
       const ledger = [...this.#ledger, ...candidates]
-      const folded = await foldLedgerControl(ledger, this.#anchor, this.groupID, {
-        crypto: this.#crypto,
-        yield: options?.yield,
+      const folded = await foldLedgerControl({
+        ledger,
+        anchor: this.#anchor,
+        groupID: this.groupID,
+        options: {
+          crypto: this.#crypto,
+          yield: options?.yield,
+        },
       })
-      const registry = await registryWithTreeBindings(
-        folded.registry,
-        stateLeafTree(this.#checkpoint.state),
-        this.#anchor,
-        { crypto: this.#crypto, yield: options?.yield },
-      )
+      const registry = await registryWithTreeBindings({
+        registry: folded.registry,
+        tree: stateLeafTree(this.#checkpoint.state),
+        anchor: this.#anchor,
+        options: { crypto: this.#crypto, yield: options?.yield },
+      })
       const admission = await computeAdmission({
         state: this.#checkpoint.state,
         anchor: this.#anchor,
@@ -930,7 +963,7 @@ export class GroupHandle {
             'bootstrapLedger: the gathered ledger holds an unverifiable or cross-group entry',
           )
         }
-        log.push(ledgerLogEntry(entryIDs[index] as string, token, verified))
+        log.push(ledgerLogEntry({ entryID: entryIDs[index] as string, token, verified }))
       }
 
       const surfaced = log
@@ -955,16 +988,21 @@ export class GroupHandle {
         registry: this.#registry,
         admission: this.#admission,
       }
-      const folded = await foldLedgerControl(log, this.#anchor, this.groupID, {
-        crypto: this.#crypto,
-        yield: opts?.yield,
+      const folded = await foldLedgerControl({
+        ledger: log,
+        anchor: this.#anchor,
+        groupID: this.groupID,
+        options: {
+          crypto: this.#crypto,
+          yield: opts?.yield,
+        },
       })
-      const registry = await registryWithTreeBindings(
-        folded.registry,
-        stateLeafTree(this.#checkpoint.state),
-        this.#anchor,
-        { crypto: this.#crypto, yield: opts?.yield },
-      )
+      const registry = await registryWithTreeBindings({
+        registry: folded.registry,
+        tree: stateLeafTree(this.#checkpoint.state),
+        anchor: this.#anchor,
+        options: { crypto: this.#crypto, yield: opts?.yield },
+      })
       const admission = await computeAdmission({
         state: this.#checkpoint.state,
         anchor: this.#anchor,
@@ -1111,7 +1149,8 @@ export class GroupHandle {
   async encrypt({ plaintext, ...opts }: GroupHandleEncryptParams): Promise<Uint8Array> {
     return mutexFor(this).run(async () => {
       const own = ownLeaf(this.#checkpoint.state)
-      if (own != null && (await isLapsed(this, own))) throw new LeafLapsedError('lapsed')
+      if (own != null && (await isLapsed({ group: this, leaf: own })))
+        throw new LeafLapsedError('lapsed')
       const result = await encryptApplication({
         context: this.#context,
         state: this.#checkpoint.state,
@@ -1136,7 +1175,8 @@ export class GroupHandle {
     }
     return mutexFor(this).run(async () => {
       const own = ownLeaf(this.#checkpoint.state)
-      if (own != null && (await isLapsed(this, own))) throw new LeafLapsedError('lapsed')
+      if (own != null && (await isLapsed({ group: this, leaf: own })))
+        throw new LeafLapsedError('lapsed')
       checkCanSendApplicationMessages(this.#checkpoint.state)
       const current = ownSenderGeneration(this.#checkpoint.state)
       if (target <= current) return
@@ -1285,7 +1325,7 @@ export class GroupHandle {
                 yield: opts?.yield,
               })
               if (verified == null) continue
-              resolved.set(id, ledgerLogEntry(id, token, verified))
+              resolved.set(id, ledgerLogEntry({ entryID: id, token, verified }))
             }
             const stillMissing = missing.filter((id) => !resolved.has(id))
             if (stillMissing.length > 0) {
@@ -1334,11 +1374,11 @@ export class GroupHandle {
               ) {
                 continue
               }
-              const ok = await verifyDeviceEntry(
-                verified as VerifiedLedgerEntry<DeviceValue>,
-                proofCtx,
-                { crypto: this.#crypto, yield: opts?.yield },
-              )
+              const ok = await verifyDeviceEntry({
+                verified: verified as VerifiedLedgerEntry<DeviceValue>,
+                ctx: proofCtx,
+                options: { crypto: this.#crypto, yield: opts?.yield },
+              })
               if (!ok) {
                 precomputedReject = true
                 break
@@ -1420,16 +1460,21 @@ export class GroupHandle {
       for (const { token, verified, entryID } of acceptedEntries) {
         ledger.push({ entryID, token, verified })
       }
-      const folded = await foldLedgerControl(ledger, this.#anchor, this.groupID, {
-        crypto: this.#crypto,
-        yield: opts?.yield,
+      const folded = await foldLedgerControl({
+        ledger,
+        anchor: this.#anchor,
+        groupID: this.groupID,
+        options: {
+          crypto: this.#crypto,
+          yield: opts?.yield,
+        },
       })
-      const registry = await registryWithTreeBindings(
-        folded.registry,
-        stateLeafTree(this.#checkpoint.state),
-        this.#anchor,
-        { crypto: this.#crypto, yield: opts?.yield },
-      )
+      const registry = await registryWithTreeBindings({
+        registry: folded.registry,
+        tree: stateLeafTree(this.#checkpoint.state),
+        anchor: this.#anchor,
+        options: { crypto: this.#crypto, yield: opts?.yield },
+      })
       const admission = await computeAdmission({
         state: this.#checkpoint.state,
         anchor: this.#anchor,
@@ -1696,11 +1741,17 @@ export function buildCommitPolicyContext(
   }
 }
 
-export async function deriveGroup(
-  group: GroupHandle,
-  state: EngineState,
-  options?: YieldOptions,
-): Promise<GroupHandle> {
+export type DeriveGroupParams = {
+  group: GroupHandle
+  state: EngineState
+  options?: YieldOptions
+}
+
+export async function deriveGroup({
+  group,
+  state,
+  options,
+}: DeriveGroupParams): Promise<GroupHandle> {
   if (stateEpoch(state) <= group.epoch) throw new Error('Derived group epoch must advance')
   return await createGroupHandle({
     state: structuredClone(state),
@@ -1732,18 +1783,18 @@ export async function createGroupHandle(params: InternalHandleParams): Promise<G
     throw new Error('group has no anchor extension; cannot seed a control roster')
   }
   const crypto = params.crypto ?? deviceDenyHolderFor(params.context)?.crypto
-  const folded = await foldLedgerControl(
-    [...(params.ledger ?? [])],
+  const folded = await foldLedgerControl({
+    ledger: [...(params.ledger ?? [])],
     anchor,
-    params.credential.groupID,
-    { crypto, yield: params.yield },
-  )
-  const registry = await registryWithTreeBindings(
-    folded.registry,
-    stateLeafTree(params.state),
+    groupID: params.credential.groupID,
+    options: { crypto, yield: params.yield },
+  })
+  const registry = await registryWithTreeBindings({
+    registry: folded.registry,
+    tree: stateLeafTree(params.state),
     anchor,
-    { crypto, yield: params.yield },
-  )
+    options: { crypto, yield: params.yield },
+  })
   const admission = await computeAdmission({
     state: params.state,
     anchor,

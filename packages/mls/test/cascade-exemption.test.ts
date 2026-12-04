@@ -74,11 +74,13 @@ async function publishLedger(tokens: Map<string, string>, group: GroupHandle): P
   for (const held of group.ledger) tokens.set(held.entryID, held.token)
 }
 
-async function expectRejected(
-  pending: Promise<unknown>,
-  reason: string,
-  cause: string,
-): Promise<void> {
+type ExpectRejectedParams = {
+  pending: Promise<unknown>
+  reason: string
+  cause: string
+}
+
+async function expectRejected({ pending, reason, cause }: ExpectRejectedParams): Promise<void> {
   const error = await pending.then(
     () => undefined,
     (thrown: unknown) => thrown,
@@ -99,16 +101,16 @@ async function ownAgents(options: SetupOptions = {}) {
   const issuer = agent(51)
   const bystander = agent(71)
   const child = agent(61)
-  const withIssuer = await lowLevelWelcome(
+  const withIssuer = await lowLevelWelcome({
     group,
-    issuer,
-    await timedBinding({ identity: issuer, iat: 90, exp: 200 }),
-  )
-  const withBystander = await lowLevelWelcome(
-    withIssuer.author,
-    bystander,
-    await timedBinding({ identity: bystander, iat: 90, exp: 200 }),
-  )
+    identity: issuer,
+    binding: await timedBinding({ identity: issuer, iat: 90, exp: 200 }),
+  })
+  const withBystander = await lowLevelWelcome({
+    group: withIssuer.author,
+    identity: bystander,
+    binding: await timedBinding({ identity: bystander, iat: 90, exp: 200 }),
+  })
   const parent = await parentGrant(issuer, options.parentIat ?? 95)
   const childBinding = await timedBinding({
     identity: child,
@@ -119,9 +121,16 @@ async function ownAgents(options: SetupOptions = {}) {
   })
   const log = [inception, await revoke([inception], issuer.id)]
   if (options.unevidenced) {
-    const added = await rawAdd(withBystander.author, child, withoutHolderEvidence(childBinding))
+    const added = await rawAdd({
+      group: withBystander.author,
+      identity: child,
+      binding: withoutHolderEvidence(childBinding),
+    })
     return {
-      publisher: await deriveGroup(withBystander.author, added.result.newState as EngineState),
+      publisher: await deriveGroup({
+        group: withBystander.author,
+        state: added.result.newState as EngineState,
+      }),
       childHandle: undefined,
       bystanderHandle: withBystander.joined,
       identity,
@@ -133,7 +142,11 @@ async function ownAgents(options: SetupOptions = {}) {
       log,
     }
   }
-  const withChild = await lowLevelWelcome(withBystander.author, child, childBinding)
+  const withChild = await lowLevelWelcome({
+    group: withBystander.author,
+    identity: child,
+    binding: childBinding,
+  })
   return {
     publisher: withChild.author,
     childHandle: withChild.joined,
@@ -194,13 +207,16 @@ describe('revocation cascade', () => {
     ])
     expect(built.result.newGroup.findMemberLeafIndex(setup.child.id)).toBeUndefined()
     await expect(
-      verifyLifecycleProof(setup.publisher, {
-        ...entry,
-        entry: {
-          ...entry.entry,
-          value: { ...proofValue(entry), revoked: [{ did: setup.issuer.id }] },
-        },
-      } as VerifiedLedgerEntry<DeviceValue>),
+      verifyLifecycleProof({
+        group: setup.publisher,
+        verified: {
+          ...entry,
+          entry: {
+            ...entry.entry,
+            value: { ...proofValue(entry), revoked: [{ did: setup.issuer.id }] },
+          },
+        } as VerifiedLedgerEntry<DeviceValue>,
+      }),
     ).rejects.toMatchObject({ reason: 'effects-mismatch' })
   })
 
@@ -219,19 +235,22 @@ describe('revocation cascade', () => {
     expect(built.result.newGroup.findMemberLeafIndex(setup.issuer.id)).toBeUndefined()
     expect(built.result.newGroup.findMemberLeafIndex(setup.child.id)).toBeDefined()
     await expect(
-      verifyLifecycleProof(setup.publisher, {
-        ...entry,
-        entry: {
-          ...entry.entry,
-          value: {
-            ...proofValue(entry),
-            revoked: [
-              { did: setup.issuer.id },
-              { did: setup.child.id, cascadedFrom: setup.issuer.id },
-            ],
+      verifyLifecycleProof({
+        group: setup.publisher,
+        verified: {
+          ...entry,
+          entry: {
+            ...entry.entry,
+            value: {
+              ...proofValue(entry),
+              revoked: [
+                { did: setup.issuer.id },
+                { did: setup.child.id, cascadedFrom: setup.issuer.id },
+              ],
+            },
           },
-        },
-      } as VerifiedLedgerEntry<DeviceValue>),
+        } as VerifiedLedgerEntry<DeviceValue>,
+      }),
     ).rejects.toMatchObject({ reason: 'effects-mismatch' })
 
     await publishLedger(setup.tokens, built.result.newGroup)
@@ -244,11 +263,11 @@ describe('revocation cascade', () => {
     expect(child.findMemberLeafIndex(setup.issuer.id)).toBeUndefined()
 
     const joiner = agent(81)
-    const welcome = await welcomeBoundary(
-      built.result.newGroup,
-      joiner,
-      await timedBinding({ identity: joiner, iat: 100, exp: 200 }),
-    )
+    const welcome = await welcomeBoundary({
+      group: built.result.newGroup,
+      identity: joiner,
+      binding: await timedBinding({ identity: joiner, iat: 100, exp: 200 }),
+    })
     const joined = await welcome.process()
     expect(joined.group.findMemberLeafIndex(setup.child.id)).toBeDefined()
     expect(joined.group.registry.devices.get(setup.issuer.id)?.status).toBe('revoked')
@@ -286,16 +305,19 @@ describe('revocation cascade', () => {
       proposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: issuerIndex } }],
       tokens: [token],
     })
-    const forgedGroup = await deriveGroup(setup.publisher, forged.newState as EngineState)
+    const forgedGroup = await deriveGroup({
+      group: setup.publisher,
+      state: forged.newState as EngineState,
+    })
     await forgedGroup.applyLedgerEntries([token])
     expect(forgedGroup.registry.devices.get(setup.issuer.id)?.status).toBe('revoked')
     expect(forgedGroup.findMemberLeafIndex(setup.child.id)).toBeDefined()
     const joiner = agent(81)
-    const welcome = await welcomeBoundary(
-      forgedGroup,
-      joiner,
-      await timedBinding({ identity: joiner, iat: 100, exp: 200 }),
-    )
+    const welcome = await welcomeBoundary({
+      group: forgedGroup,
+      identity: joiner,
+      binding: await timedBinding({ identity: joiner, iat: 100, exp: 200 }),
+    })
     const error = await welcome.process().then(
       () => undefined,
       (thrown: unknown) => thrown,
@@ -367,11 +389,11 @@ describe('commit authentication of evidenced children', () => {
     const fresh = await timedBinding({ identity: child, iat: 120, exp: 200, issuer, parent })
     expect(fresh.holderGrant).toBeDefined()
     const commit = await rawCommit({ group: childHandle, binding: fresh })
-    await expectRejected(
-      publisher.processMessage({ message: encode(mlsMessageEncoder, commit.commit) }),
-      'binding',
-      'denied-issuer',
-    )
+    await expectRejected({
+      pending: publisher.processMessage({ message: encode(mlsMessageEncoder, commit.commit) }),
+      reason: 'binding',
+      cause: 'denied-issuer',
+    })
     expect(publisher.epoch).toBe(childHandle.epoch)
 
     const proof = await revokeWithProof({
@@ -391,11 +413,13 @@ describe('commit authentication of evidenced children', () => {
       ],
       tokens: proof.result.newGroup.ledgerTokens.slice(childHandle.ledgerTokens.length),
     })
-    await expectRejected(
-      publisher.processMessage({ message: encode(mlsMessageEncoder, proofWithFreshLeaf.commit) }),
-      'binding',
-      'denied-issuer',
-    )
+    await expectRejected({
+      pending: publisher.processMessage({
+        message: encode(mlsMessageEncoder, proofWithFreshLeaf.commit),
+      }),
+      reason: 'binding',
+      cause: 'denied-issuer',
+    })
     expect(publisher.findMemberLeafIndex(bystander.id)).toBeDefined()
   })
 
@@ -407,40 +431,40 @@ describe('commit authentication of evidenced children', () => {
     ).rejects.toMatchObject({
       reason: 'denied-issuer',
     })
-    await expectRejected(
-      publisher.processMessage({
+    await expectRejected({
+      pending: publisher.processMessage({
         message: encode(
           mlsMessageEncoder,
           (await rawCommit({ group: childHandle, binding: fresh })).commit,
         ),
       }),
-      'binding',
-      'denied-issuer',
-    )
+      reason: 'binding',
+      cause: 'denied-issuer',
+    })
     const newcomer = agent(91)
-    const bundle = await rawBundle(
-      childHandle,
-      newcomer,
-      await timedBinding({ identity: newcomer, iat: 120, exp: 200, issuer, parent }),
-    )
+    const bundle = await rawBundle({
+      group: childHandle,
+      identity: newcomer,
+      binding: await timedBinding({ identity: newcomer, iat: 120, exp: 200, issuer, parent }),
+    })
     const add = await rawCommit({
       group: childHandle,
       proposals: [
         { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
       ],
     })
-    await expectRejected(
-      publisher.processMessage({ message: encode(mlsMessageEncoder, add.commit) }),
-      'binding',
-      'denied-issuer',
-    )
-    await expectRejected(
-      publisher.processMessage({
+    await expectRejected({
+      pending: publisher.processMessage({ message: encode(mlsMessageEncoder, add.commit) }),
+      reason: 'binding',
+      cause: 'denied-issuer',
+    })
+    await expectRejected({
+      pending: publisher.processMessage({
         message: await lowLevelExternal({ group: publisher, identity: child, binding: fresh }),
       }),
-      'binding',
-      'denied-issuer',
-    )
+      reason: 'binding',
+      cause: 'denied-issuer',
+    })
     expect(publisher.findMemberLeafIndex(newcomer.id)).toBeUndefined()
     expect(publisher.epoch).toBe(childHandle.epoch)
   })
@@ -452,22 +476,22 @@ describe('groups whose anchor names no controller', () => {
     const manager = agent(52)
     const issuer = agent(51)
     const child = agent(61)
-    const withManager = await lowLevelWelcome(
+    const withManager = await lowLevelWelcome({
       group,
-      manager,
-      await timedBinding({ identity: manager, iat: 90, exp: 200 }),
-    )
-    const withIssuer = await lowLevelWelcome(
-      withManager.author,
-      issuer,
-      await timedBinding({ identity: issuer, iat: 90, exp: 200 }),
-    )
+      identity: manager,
+      binding: await timedBinding({ identity: manager, iat: 90, exp: 200 }),
+    })
+    const withIssuer = await lowLevelWelcome({
+      group: withManager.author,
+      identity: issuer,
+      binding: await timedBinding({ identity: issuer, iat: 90, exp: 200 }),
+    })
     const parent = await parentGrant(issuer, 95)
-    const withChild = await lowLevelWelcome(
-      withIssuer.author,
-      child,
-      await timedBinding({ identity: child, iat: 110, exp: 200, issuer, parent }),
-    )
+    const withChild = await lowLevelWelcome({
+      group: withIssuer.author,
+      identity: child,
+      binding: await timedBinding({ identity: child, iat: 110, exp: 200, issuer, parent }),
+    })
     const { capability } = await buildManagementCapability({
       managerDID: manager.id,
       managerKey: manager.publicKey,
@@ -487,10 +511,10 @@ describe('groups whose anchor names no controller', () => {
       enacted: [register],
       requireAdmin: false,
     })
-    const publisher = await deriveGroup(
-      withChild.author,
-      nativeState(nativeState(registered.state)),
-    )
+    const publisher = await deriveGroup({
+      group: withChild.author,
+      state: nativeState(nativeState(registered.state)),
+    })
     await publisher.applyLedgerEntries([register])
     await publishLedger(tokens, publisher)
     await withChild.joined.processMessage({ message: registered.commit })
@@ -523,7 +547,7 @@ describe('groups whose anchor names no controller', () => {
       proposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: issuerIndex } }],
       tokens: entries,
     })
-    const after = await deriveGroup(publisher, revoked.newState as EngineState)
+    const after = await deriveGroup({ group: publisher, state: revoked.newState as EngineState })
     await after.applyLedgerEntries(entries)
     const childAfter = await lowLevelApply(
       withChild.joined,
@@ -536,16 +560,16 @@ describe('groups whose anchor names no controller', () => {
     expect(childAfter.epoch).toBe(after.epoch)
 
     const unchanged = await rawCommit({ group: childAfter })
-    await expectRejected(
-      after.processMessage({ message: encode(mlsMessageEncoder, unchanged.commit) }),
-      'binding',
-      'denied-issuer',
-    )
-    const welcome = await welcomeBoundary(
-      after,
-      joiner,
-      await timedBinding({ identity: joiner, iat: 100, exp: 200 }),
-    )
+    await expectRejected({
+      pending: after.processMessage({ message: encode(mlsMessageEncoder, unchanged.commit) }),
+      reason: 'binding',
+      cause: 'denied-issuer',
+    })
+    const welcome = await welcomeBoundary({
+      group: after,
+      identity: joiner,
+      binding: await timedBinding({ identity: joiner, iat: 100, exp: 200 }),
+    })
     const error = await welcome.process().then(
       () => undefined,
       (thrown: unknown) => thrown,
@@ -584,16 +608,16 @@ describe('renewal order', () => {
     ).rejects.toMatchObject({
       reason: 'renewal-order',
     })
-    await expectRejected(
-      setup.publisher.processMessage({
+    await expectRejected({
+      pending: setup.publisher.processMessage({
         message: encode(
           mlsMessageEncoder,
           (await rawCommit({ group: childHandle, binding: direct })).commit,
         ),
       }),
-      'binding',
-      'renewal-order',
-    )
+      reason: 'binding',
+      cause: 'renewal-order',
+    })
     const afterRev = await timedBinding({
       identity: setup.child,
       iat: 105,
@@ -605,16 +629,16 @@ describe('renewal order', () => {
     ).rejects.toMatchObject({
       reason: 'renewal-order',
     })
-    await expectRejected(
-      setup.publisher.processMessage({
+    await expectRejected({
+      pending: setup.publisher.processMessage({
         message: encode(
           mlsMessageEncoder,
           (await rawCommit({ group: childHandle, binding: afterRev })).commit,
         ),
       }),
-      'binding',
-      'renewal-order',
-    )
+      reason: 'binding',
+      cause: 'renewal-order',
+    })
   })
 
   test('directCLeafReplacementKeepsOtherChecks', async () => {

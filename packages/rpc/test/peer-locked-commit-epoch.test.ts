@@ -54,16 +54,21 @@ async function runCase(kind: Case, offset: number) {
   const observations: Array<StrandObservation> = []
   const recoveries: Array<RecoveryEvent> = []
   const fetch = vi.spyOn(hub, 'fetchTopic')
-  const bob = makeMLSPeer(hub, 'bob', secret, {
-    crypto,
-    epoch: kind === 'past' ? 2 : kind === 'future' ? 1 : 2,
-    members: ['alice', 'bob', 'carol'],
-    recovery,
-    onStrand: (observation) => {
-      observations.push(observation)
-    },
-    onRecovery: (event) => {
-      recoveries.push(event)
+  const bob = makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: secret,
+    options: {
+      crypto,
+      epoch: kind === 'past' ? 2 : kind === 'future' ? 1 : 2,
+      members: ['alice', 'bob', 'carol'],
+      recovery,
+      onStrand: (observation) => {
+        observations.push(observation)
+      },
+      onRecovery: (event) => {
+        recoveries.push(event)
+      },
     },
   })
   await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
@@ -125,12 +130,17 @@ describe('commit decisions use the handle epoch', { concurrent: false }, () => {
       const actualEpoch = crypto.epoch
       crypto.epoch = () => actualEpoch() + offset
       const observations: Array<StrandObservation> = []
-      const bob = makeMLSPeer(hub, 'bob', secret, {
-        crypto,
-        recovery,
-        members: ['alice', 'bob', 'carol'],
-        onStrand: (observation) => {
-          observations.push(observation)
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: secret,
+        options: {
+          crypto,
+          recovery,
+          members: ['alice', 'bob', 'carol'],
+          onStrand: (observation) => {
+            observations.push(observation)
+          },
         },
       })
       await vi.waitFor(() => expect(bob.mls.epoch()).toBe(2))
@@ -184,12 +194,17 @@ describe('commit decisions use the handle epoch', { concurrent: false }, () => {
     }
     const observations: Array<StrandObservation> = []
     const fetch = vi.spyOn(hub, 'fetchTopic')
-    const bob = makeMLSPeer(hub, 'bob', secret, {
-      crypto,
-      mls,
-      members: ['alice', 'bob', 'carol'],
-      onStrand: (observation) => {
-        observations.push(observation)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: {
+        crypto,
+        mls,
+        members: ['alice', 'bob', 'carol'],
+        onStrand: (observation) => {
+          observations.push(observation)
+        },
       },
     })
     await bob.peer.replay()

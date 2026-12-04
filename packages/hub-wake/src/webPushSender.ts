@@ -22,7 +22,13 @@ function isHTTPSEndpoint(url: URL): boolean {
   return url.protocol === 'https:'
 }
 
-function vapidToken(vapid: VapidParams, audience: string, lifetime: number): string {
+type VapidTokenParams = {
+  vapid: VapidParams
+  audience: string
+  lifetime: number
+}
+
+function vapidToken({ vapid, audience, lifetime }: VapidTokenParams): string {
   const header = toB64U(new TextEncoder().encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })))
   const claims = toB64U(
     new TextEncoder().encode(
@@ -54,7 +60,7 @@ export function createWebPushSender(params: WebPushSenderParams): WakeSender {
         response = await fetchImpl(registration.endpoint, {
           method: 'POST',
           headers: {
-            authorization: `vapid t=${vapidToken(params.vapid, url.origin, jwtLifetime)}, k=${toB64U(params.vapid.publicKey)}`,
+            authorization: `vapid t=${vapidToken({ vapid: params.vapid, audience: url.origin, lifetime: jwtLifetime })}, k=${toB64U(params.vapid.publicKey)}`,
             'content-encoding': 'aes128gcm',
             'content-type': 'application/octet-stream',
             ttl: String(ttl),

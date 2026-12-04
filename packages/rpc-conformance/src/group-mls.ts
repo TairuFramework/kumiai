@@ -218,11 +218,13 @@ const NOT_A_COMMIT: Array<Uint8Array> = [
 export function testGroupMLSConformance(params: GroupMLSConformanceParams): void {
   const { label, createGroup } = params
 
-  const withGroup = async (
-    size: number,
-    id: string,
-    run: (group: ConformanceMLSGroup) => Promise<void>,
-  ): Promise<void> => {
+  type WithGroupParams = {
+    size: number
+    id: string
+    run: (group: ConformanceMLSGroup) => Promise<void>
+  }
+
+  const withGroup = async ({ size, id, run }: WithGroupParams): Promise<void> => {
     const group = await createGroup({ size, id })
     try {
       await run(group)
@@ -233,359 +235,426 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
 
   describe(`GroupMLS conformance — ${label}`, () => {
     test('commit build hooks are both present or both absent', async () => {
-      await withGroup(2, 'commit-build-hook-pair', async (group) => {
-        for (const { mls } of group.members) {
-          expect(typeof mls.prepareCommitBuild === 'function').toBe(
-            typeof mls.commitBuildFramed === 'function',
-          )
-        }
+      await withGroup({
+        size: 2,
+        id: 'commit-build-hook-pair',
+        run: async (group) => {
+          for (const { mls } of group.members) {
+            expect(typeof mls.prepareCommitBuild === 'function').toBe(
+              typeof mls.commitBuildFramed === 'function',
+            )
+          }
+        },
       })
     })
 
     test('commit preparation preserves epoch, admission, roster and ledger', async () => {
-      await withGroup(1, 'prepare-commit', async (group) => {
-        const member = group.members[0]
-        if (member == null) throw new Error('missing member')
-        const { mls } = member
-        const epoch = await mls.readEpoch()
-        const admission = mls.sendAdmission()
-        const roster = await mls.rosterEntries()
-        const ledger = await mls.getLedger()
-        if (mls.prepareCommitBuild == null) return
-        if (mls.commitBuildFramed == null) throw new Error('missing commitBuildFramed hook')
-        await expect(mls.prepareCommitBuild()).resolves.toBeUndefined()
-        await expect(mls.prepareCommitBuild()).resolves.toBeUndefined()
-        await expect(mls.commitBuildFramed()).resolves.toBeUndefined()
-        await expect(mls.prepareCommitBuild()).resolves.toBeUndefined()
-        expect(await mls.readEpoch()).toBe(epoch)
-        expect(mls.sendAdmission()).toEqual(admission)
-        expect(await mls.rosterEntries()).toEqual(roster)
-        expect(await mls.getLedger()).toEqual(ledger)
+      await withGroup({
+        size: 1,
+        id: 'prepare-commit',
+        run: async (group) => {
+          const member = group.members[0]
+          if (member == null) throw new Error('missing member')
+          const { mls } = member
+          const epoch = await mls.readEpoch()
+          const admission = mls.sendAdmission()
+          const roster = await mls.rosterEntries()
+          const ledger = await mls.getLedger()
+          if (mls.prepareCommitBuild == null) return
+          if (mls.commitBuildFramed == null) throw new Error('missing commitBuildFramed hook')
+          await expect(mls.prepareCommitBuild()).resolves.toBeUndefined()
+          await expect(mls.prepareCommitBuild()).resolves.toBeUndefined()
+          await expect(mls.commitBuildFramed()).resolves.toBeUndefined()
+          await expect(mls.prepareCommitBuild()).resolves.toBeUndefined()
+          expect(await mls.readEpoch()).toBe(epoch)
+          expect(mls.sendAdmission()).toEqual(admission)
+          expect(await mls.rosterEntries()).toEqual(roster)
+          expect(await mls.getLedger()).toEqual(ledger)
+        },
       })
     })
 
     test('send admission is synchronous and follows only accepted epoch advances', async () => {
-      await withGroup(1, 'send-admission', async (group) => {
-        const member = memberAt(group.members, 0)
-        const epoch = await member.mls.readEpoch()
-        group.setEpochHintOffset(1)
-        expect(member.mls.sendAdmission()).toEqual({ epoch, admissible: true })
-        const commit = await group.buildCommit()
-        expect(member.mls.sendAdmission()).toEqual({ epoch, admissible: true })
-        await member.mls.processCommit({ commit: commit.commit, context: commit.context })
-        expect(member.mls.sendAdmission()).toEqual({ epoch: epoch + 1, admissible: true })
-        await member.mls.processCommit({ commit: commit.commit, context: commit.context })
-        expect(member.mls.sendAdmission()).toEqual({ epoch: epoch + 1, admissible: true })
+      await withGroup({
+        size: 1,
+        id: 'send-admission',
+        run: async (group) => {
+          const member = memberAt(group.members, 0)
+          const epoch = await member.mls.readEpoch()
+          group.setEpochHintOffset(1)
+          expect(member.mls.sendAdmission()).toEqual({ epoch, admissible: true })
+          const commit = await group.buildCommit()
+          expect(member.mls.sendAdmission()).toEqual({ epoch, admissible: true })
+          await member.mls.processCommit({ commit: commit.commit, context: commit.context })
+          expect(member.mls.sendAdmission()).toEqual({ epoch: epoch + 1, admissible: true })
+          await member.mls.processCommit({ commit: commit.commit, context: commit.context })
+          expect(member.mls.sendAdmission()).toEqual({ epoch: epoch + 1, admissible: true })
+        },
       })
     })
     test('commit results and refusals ignore a lagging or leading epoch hint', async () => {
-      await withGroup(3, 'lying-epoch-hint', async (group) => {
-        const alice = memberAt(group.members, 0)
-        const first = await group.buildCommit()
-        const future = await group.buildCommit()
-        const epoch = (await alice.mls.readCommitHeader(first.commit))?.epoch
-        if (epoch == null) throw new Error('commit epoch unreadable')
-        for (const [index, offset] of [0, -1, 1].entries()) {
-          group.setEpochHintOffset(offset)
-          const member = memberAt(group.members, index)
-          expect(await member.mls.readEpoch()).toBe(epoch)
-          expect(
-            await member.mls.processCommit({ commit: future.commit, context: future.context }),
-          ).toEqual({
-            advanced: false,
-            epochBefore: epoch,
-            epochAfter: epoch,
-          })
-          expect(
-            await member.mls.processCommit({ commit: first.commit, context: first.context }),
-          ).toEqual({
-            advanced: true,
-            epochBefore: epoch,
-            epochAfter: epoch + 1,
-          })
-          expect(
-            await member.mls.processCommit({ commit: first.commit, context: first.context }),
-          ).toEqual({
-            advanced: false,
-            epochBefore: epoch + 1,
-            epochAfter: epoch + 1,
-          })
-          expect(
-            await member.mls.processCommit({ commit: new Uint8Array([0]), context: {} }),
-          ).toEqual({
-            advanced: false,
-            epochBefore: epoch + 1,
-            epochAfter: epoch + 1,
-          })
-        }
+      await withGroup({
+        size: 3,
+        id: 'lying-epoch-hint',
+        run: async (group) => {
+          const alice = memberAt(group.members, 0)
+          const first = await group.buildCommit()
+          const future = await group.buildCommit()
+          const epoch = (await alice.mls.readCommitHeader(first.commit))?.epoch
+          if (epoch == null) throw new Error('commit epoch unreadable')
+          for (const [index, offset] of [0, -1, 1].entries()) {
+            group.setEpochHintOffset(offset)
+            const member = memberAt(group.members, index)
+            expect(await member.mls.readEpoch()).toBe(epoch)
+            expect(
+              await member.mls.processCommit({ commit: future.commit, context: future.context }),
+            ).toEqual({
+              advanced: false,
+              epochBefore: epoch,
+              epochAfter: epoch,
+            })
+            expect(
+              await member.mls.processCommit({ commit: first.commit, context: first.context }),
+            ).toEqual({
+              advanced: true,
+              epochBefore: epoch,
+              epochAfter: epoch + 1,
+            })
+            expect(
+              await member.mls.processCommit({ commit: first.commit, context: first.context }),
+            ).toEqual({
+              advanced: false,
+              epochBefore: epoch + 1,
+              epochAfter: epoch + 1,
+            })
+            expect(
+              await member.mls.processCommit({ commit: new Uint8Array([0]), context: {} }),
+            ).toEqual({
+              advanced: false,
+              epochBefore: epoch + 1,
+              epochAfter: epoch + 1,
+            })
+          }
+        },
       })
     }, 30_000)
 
     describe('readCommitHeader', () => {
       test('returns the epoch for a commit framed at ANY epoch, and the committer only at this member own', async () => {
-        await withGroup(2, 'header-availability', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
+        await withGroup({
+          size: 2,
+          id: 'header-availability',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
 
-          const first = await group.buildCommit()
-          const atOwnEpoch = await alice.mls.readCommitHeader(first.commit)
-          expect(atOwnEpoch).not.toBeNull()
-          const firstEpoch = atOwnEpoch?.epoch as number
-          expect(typeof firstEpoch).toBe('number')
-          expect(atOwnEpoch?.committerDID).toBe(group.committerDID)
+            const first = await group.buildCommit()
+            const atOwnEpoch = await alice.mls.readCommitHeader(first.commit)
+            expect(atOwnEpoch).not.toBeNull()
+            const firstEpoch = atOwnEpoch?.epoch as number
+            expect(typeof firstEpoch).toBe('number')
+            expect(atOwnEpoch?.committerDID).toBe(group.committerDID)
 
-          expect(
-            await alice.mls.processCommit({ commit: first.commit, context: first.context }),
-          ).toMatchObject({
-            advanced: true,
-          })
+            expect(
+              await alice.mls.processCommit({ commit: first.commit, context: first.context }),
+            ).toMatchObject({
+              advanced: true,
+            })
 
-          const fromAbove = await alice.mls.readCommitHeader(first.commit)
-          expect(fromAbove).not.toBeNull()
-          expect(fromAbove?.epoch).toBe(firstEpoch)
-          expect(fromAbove?.committerDID).toBeUndefined()
+            const fromAbove = await alice.mls.readCommitHeader(first.commit)
+            expect(fromAbove).not.toBeNull()
+            expect(fromAbove?.epoch).toBe(firstEpoch)
+            expect(fromAbove?.committerDID).toBeUndefined()
 
-          const second = await group.buildCommit()
-          const fromBelow = await bob.mls.readCommitHeader(second.commit)
-          expect(fromBelow).not.toBeNull()
-          expect(fromBelow?.epoch).toBe(firstEpoch + 1)
-          expect(fromBelow?.committerDID).toBeUndefined()
+            const second = await group.buildCommit()
+            const fromBelow = await bob.mls.readCommitHeader(second.commit)
+            expect(fromBelow).not.toBeNull()
+            expect(fromBelow?.epoch).toBe(firstEpoch + 1)
+            expect(fromBelow?.committerDID).toBeUndefined()
+          },
         })
       })
 
       test('returns null ONLY for bytes that are not a commit', async () => {
-        await withGroup(1, 'header-null', async (group) => {
-          const alice = memberAt(group.members, 0)
-          for (const bytes of NOT_A_COMMIT) {
-            expect(await alice.mls.readCommitHeader(bytes)).toBeNull()
-          }
+        await withGroup({
+          size: 1,
+          id: 'header-null',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            for (const bytes of NOT_A_COMMIT) {
+              expect(await alice.mls.readCommitHeader(bytes)).toBeNull()
+            }
+          },
         })
       })
     })
 
     describe('processCommit', () => {
       test('advances IN PLACE for a received commit: the roster the same object reports has moved', async () => {
-        await withGroup(3, 'apply-in-place', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const carol = memberAt(group.members, 2)
-          expect(dids(await alice.mls.rosterEntries())).toContain(carol.did)
+        await withGroup({
+          size: 3,
+          id: 'apply-in-place',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const carol = memberAt(group.members, 2)
+            expect(dids(await alice.mls.rosterEntries())).toContain(carol.did)
 
-          const removal = await group.buildCommit({ removes: 2 })
-          expect(
-            await alice.mls.processCommit({ commit: removal.commit, context: removal.context }),
-          ).toMatchObject({
-            advanced: true,
-          })
-          expect(dids(await alice.mls.rosterEntries())).not.toContain(carol.did)
+            const removal = await group.buildCommit({ removes: 2 })
+            expect(
+              await alice.mls.processCommit({ commit: removal.commit, context: removal.context }),
+            ).toMatchObject({
+              advanced: true,
+            })
+            expect(dids(await alice.mls.rosterEntries())).not.toContain(carol.did)
+          },
         })
       })
 
       test('a commit removing the LOCAL member does not advance it, and does not throw', async () => {
-        await withGroup(3, 'apply-self-removal', async (group) => {
-          const bob = memberAt(group.members, 1)
-          const carol = memberAt(group.members, 2)
+        await withGroup({
+          size: 3,
+          id: 'apply-self-removal',
+          run: async (group) => {
+            const bob = memberAt(group.members, 1)
+            const carol = memberAt(group.members, 2)
 
-          const removal = await group.buildCommit({ removes: 2 })
-          expect(
-            await carol.mls.processCommit({ commit: removal.commit, context: removal.context }),
-          ).toMatchObject({
-            advanced: false,
-          })
+            const removal = await group.buildCommit({ removes: 2 })
+            expect(
+              await carol.mls.processCommit({ commit: removal.commit, context: removal.context }),
+            ).toMatchObject({
+              advanced: false,
+            })
 
-          expect(dids(await carol.mls.rosterEntries())).not.toContain(carol.did)
+            expect(dids(await carol.mls.rosterEntries())).not.toContain(carol.did)
 
-          expect(
-            await bob.mls.processCommit({ commit: removal.commit, context: removal.context }),
-          ).toMatchObject({
-            advanced: true,
-          })
+            expect(
+              await bob.mls.processCommit({ commit: removal.commit, context: removal.context }),
+            ).toMatchObject({
+              advanced: true,
+            })
+          },
         })
       })
 
       test('a commit framed at another epoch is { advanced: false } and never a throw, in both directions', async () => {
-        await withGroup(2, 'apply-other-epoch', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
+        await withGroup({
+          size: 2,
+          id: 'apply-other-epoch',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
 
-          const first = await group.buildCommit()
-          expect(
-            await alice.mls.processCommit({ commit: first.commit, context: first.context }),
-          ).toMatchObject({
-            advanced: true,
-          })
-          expect(
-            await alice.mls.processCommit({ commit: first.commit, context: first.context }),
-          ).toMatchObject({
-            advanced: false,
-          })
+            const first = await group.buildCommit()
+            expect(
+              await alice.mls.processCommit({ commit: first.commit, context: first.context }),
+            ).toMatchObject({
+              advanced: true,
+            })
+            expect(
+              await alice.mls.processCommit({ commit: first.commit, context: first.context }),
+            ).toMatchObject({
+              advanced: false,
+            })
 
-          const second = await group.buildCommit()
-          expect(
-            await bob.mls.processCommit({ commit: second.commit, context: second.context }),
-          ).toMatchObject({
-            advanced: false,
-          })
-          expect(
-            await bob.mls.processCommit({ commit: first.commit, context: first.context }),
-          ).toMatchObject({
-            advanced: true,
-          })
+            const second = await group.buildCommit()
+            expect(
+              await bob.mls.processCommit({ commit: second.commit, context: second.context }),
+            ).toMatchObject({
+              advanced: false,
+            })
+            expect(
+              await bob.mls.processCommit({ commit: first.commit, context: first.context }),
+            ).toMatchObject({
+              advanced: true,
+            })
+          },
         })
       })
 
       test('bytes that are not a commit are { advanced: false } and never a throw', async () => {
-        await withGroup(1, 'apply-garbage', async (group) => {
-          const alice = memberAt(group.members, 0)
-          for (const bytes of NOT_A_COMMIT) {
-            expect(await alice.mls.processCommit({ commit: bytes, context: {} })).toMatchObject({
-              advanced: false,
-            })
-          }
+        await withGroup({
+          size: 1,
+          id: 'apply-garbage',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            for (const bytes of NOT_A_COMMIT) {
+              expect(await alice.mls.processCommit({ commit: bytes, context: {} })).toMatchObject({
+                advanced: false,
+              })
+            }
+          },
         })
       })
     })
 
     describe('rosterEntries', () => {
       test('reflects an APPLIED roster change, and only an applied one', async () => {
-        await withGroup(3, 'roster-applied', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
-          const carol = memberAt(group.members, 2)
+        await withGroup({
+          size: 3,
+          id: 'roster-applied',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const carol = memberAt(group.members, 2)
 
-          const before = dids(await alice.mls.rosterEntries())
-          expect(before).toContain(carol.did)
-          expect(new Set(dids(await bob.mls.rosterEntries()))).toEqual(new Set(before))
+            const before = dids(await alice.mls.rosterEntries())
+            expect(before).toContain(carol.did)
+            expect(new Set(dids(await bob.mls.rosterEntries()))).toEqual(new Set(before))
 
-          const removal = await group.buildCommit({ removes: 2 })
-          expect(new Set(dids(await alice.mls.rosterEntries()))).toEqual(new Set(before))
+            const removal = await group.buildCommit({ removes: 2 })
+            expect(new Set(dids(await alice.mls.rosterEntries()))).toEqual(new Set(before))
 
-          await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
-          expect(dids(await alice.mls.rosterEntries())).not.toContain(carol.did)
-          expect(new Set(dids(await bob.mls.rosterEntries()))).toEqual(new Set(before))
+            await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
+            expect(dids(await alice.mls.rosterEntries())).not.toContain(carol.did)
+            expect(new Set(dids(await bob.mls.rosterEntries()))).toEqual(new Set(before))
+          },
         })
       })
 
       test('leafIndex is a dense 0..n-1 on a fresh group, unique, ascending, and stable for untouched members', async () => {
-        await withGroup(3, 'roster-leaf-identity', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const entries = await alice.mls.rosterEntries()
+        await withGroup({
+          size: 3,
+          id: 'roster-leaf-identity',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const entries = await alice.mls.rosterEntries()
 
-          expect(entries.map((e) => e.leafIndex).sort((a, b) => a - b)).toEqual(
-            Array.from({ length: entries.length }, (_, i) => i),
-          )
-          expect(new Set(entries.map((e) => e.leafIndex)).size).toBe(entries.length)
-          expect(entries.map((e) => e.leafIndex)).toEqual(
-            [...entries.map((e) => e.leafIndex)].sort((a, b) => a - b),
-          )
-          for (const e of entries) expect(e.longForm.length).toBeGreaterThan(0)
+            expect(entries.map((e) => e.leafIndex).sort((a, b) => a - b)).toEqual(
+              Array.from({ length: entries.length }, (_, i) => i),
+            )
+            expect(new Set(entries.map((e) => e.leafIndex)).size).toBe(entries.length)
+            expect(entries.map((e) => e.leafIndex)).toEqual(
+              [...entries.map((e) => e.leafIndex)].sort((a, b) => a - b),
+            )
+            for (const e of entries) expect(e.longForm.length).toBeGreaterThan(0)
 
-          const aliceEntry = entries.find((e) => e.did === alice.did)
-          if (aliceEntry == null) throw new Error('the harness reported no leaf for alice')
-          const alice0 = aliceEntry.leafIndex
-          const carol = memberAt(group.members, 2)
-          expect(dids(entries)).toContain(carol.did)
-          const removal = await group.buildCommit({ removes: 2 })
-          await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
-          const after = await alice.mls.rosterEntries()
-          const aliceAfter = after.find((e) => e.did === alice.did)
-          if (aliceAfter == null) {
-            throw new Error('alice lost her leaf after an unrelated member was removed')
-          }
-          expect(aliceAfter.leafIndex).toBe(alice0)
+            const aliceEntry = entries.find((e) => e.did === alice.did)
+            if (aliceEntry == null) throw new Error('the harness reported no leaf for alice')
+            const alice0 = aliceEntry.leafIndex
+            const carol = memberAt(group.members, 2)
+            expect(dids(entries)).toContain(carol.did)
+            const removal = await group.buildCommit({ removes: 2 })
+            await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
+            const after = await alice.mls.rosterEntries()
+            const aliceAfter = after.find((e) => e.did === alice.did)
+            if (aliceAfter == null) {
+              throw new Error('alice lost her leaf after an unrelated member was removed')
+            }
+            expect(aliceAfter.leafIndex).toBe(alice0)
+          },
         })
       })
 
       test('an add after two removals reuses the LEFTMOST freed leaf index, never a relocated existing member', async () => {
-        await withGroup(4, 'roster-leaf-reuse', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
-          const dave = memberAt(group.members, 3)
+        await withGroup({
+          size: 4,
+          id: 'roster-leaf-reuse',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const dave = memberAt(group.members, 3)
 
-          const before = await alice.mls.rosterEntries()
-          const beforeDIDs = dids(before)
-          const bobEntry = before.find((e) => e.did === bob.did)
-          if (bobEntry == null) throw new Error('the harness reported no leaf for bob')
-          const daveEntry = before.find((e) => e.did === dave.did)
-          if (daveEntry == null) throw new Error('the harness reported no leaf for dave')
-          const leftFreed = Math.min(bobEntry.leafIndex, daveEntry.leafIndex)
-          const rightFreed = Math.max(bobEntry.leafIndex, daveEntry.leafIndex)
+            const before = await alice.mls.rosterEntries()
+            const beforeDIDs = dids(before)
+            const bobEntry = before.find((e) => e.did === bob.did)
+            if (bobEntry == null) throw new Error('the harness reported no leaf for bob')
+            const daveEntry = before.find((e) => e.did === dave.did)
+            if (daveEntry == null) throw new Error('the harness reported no leaf for dave')
+            const leftFreed = Math.min(bobEntry.leafIndex, daveEntry.leafIndex)
+            const rightFreed = Math.max(bobEntry.leafIndex, daveEntry.leafIndex)
 
-          const removeBob = await group.buildCommit({ removes: 1 })
-          await alice.mls.processCommit({ commit: removeBob.commit, context: removeBob.context })
-          const removeDave = await group.buildCommit({ removes: 3 })
-          await alice.mls.processCommit({ commit: removeDave.commit, context: removeDave.context })
-          const add = await group.buildCommit({ adds: true })
-          await alice.mls.processCommit({ commit: add.commit, context: add.context })
+            const removeBob = await group.buildCommit({ removes: 1 })
+            await alice.mls.processCommit({ commit: removeBob.commit, context: removeBob.context })
+            const removeDave = await group.buildCommit({ removes: 3 })
+            await alice.mls.processCommit({
+              commit: removeDave.commit,
+              context: removeDave.context,
+            })
+            const add = await group.buildCommit({ adds: true })
+            await alice.mls.processCommit({ commit: add.commit, context: add.context })
 
-          const entries = await alice.mls.rosterEntries()
-          const newcomer = entries.find(
-            (e) => e.leafIndex === leftFreed && !beforeDIDs.includes(e.did),
-          )
-          expect(newcomer).toBeDefined()
-          expect(entries.find((e) => e.leafIndex === rightFreed)).toBeUndefined()
+            const entries = await alice.mls.rosterEntries()
+            const newcomer = entries.find(
+              (e) => e.leafIndex === leftFreed && !beforeDIDs.includes(e.did),
+            )
+            expect(newcomer).toBeDefined()
+            expect(entries.find((e) => e.leafIndex === rightFreed)).toBeUndefined()
+          },
         })
       })
 
       test('an Add brings a fresh admission on the arriving leaf; a Remove brings none', async () => {
-        await withGroup(3, 'roster-admission', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const admissions = (entries: Array<ConformanceRosterEntry>) =>
-            entries.flatMap((e) => (e.admission == null ? [] : [e.admission]))
+        await withGroup({
+          size: 3,
+          id: 'roster-admission',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const admissions = (entries: Array<ConformanceRosterEntry>) =>
+              entries.flatMap((e) => (e.admission == null ? [] : [e.admission]))
 
-          const before = await alice.mls.rosterEntries()
-          const add = await group.buildCommit({ adds: true })
-          await alice.mls.processCommit({ commit: add.commit, context: add.context })
-          const added = await alice.mls.rosterEntries()
-          const newcomer = added.find((e) => !dids(before).includes(e.did))
-          if (newcomer == null) throw new Error('the harness reported no arriving leaf')
-          expect(newcomer.admission).toBeDefined()
-          expect(admissions(before)).not.toContain(newcomer.admission)
+            const before = await alice.mls.rosterEntries()
+            const add = await group.buildCommit({ adds: true })
+            await alice.mls.processCommit({ commit: add.commit, context: add.context })
+            const added = await alice.mls.rosterEntries()
+            const newcomer = added.find((e) => !dids(before).includes(e.did))
+            if (newcomer == null) throw new Error('the harness reported no arriving leaf')
+            expect(newcomer.admission).toBeDefined()
+            expect(admissions(before)).not.toContain(newcomer.admission)
 
-          const removal = await group.buildCommit({ removes: 2 })
-          await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
-          const removed = await alice.mls.rosterEntries()
-          expect(admissions(removed).filter((a) => !admissions(added).includes(a))).toEqual([])
+            const removal = await group.buildCommit({ removes: 2 })
+            await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
+            const removed = await alice.mls.rosterEntries()
+            expect(admissions(removed).filter((a) => !admissions(added).includes(a))).toEqual([])
+          },
         })
       })
 
       test('a plain commit brings no admission beyond an arriving leaf', async () => {
-        await withGroup(2, 'roster-admission-plain', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const admissions = (entries: Array<ConformanceRosterEntry>) =>
-            entries.flatMap((e) => (e.admission == null ? [] : [e.admission]))
+        await withGroup({
+          size: 2,
+          id: 'roster-admission-plain',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const admissions = (entries: Array<ConformanceRosterEntry>) =>
+              entries.flatMap((e) => (e.admission == null ? [] : [e.admission]))
 
-          const before = await alice.mls.rosterEntries()
-          const plain = await group.buildCommit()
-          expect(
-            await alice.mls.processCommit({ commit: plain.commit, context: plain.context }),
-          ).toMatchObject({
-            advanced: true,
-          })
-          const after = await alice.mls.rosterEntries()
-          const fresh = after.filter(
-            (e) => e.admission != null && !admissions(before).includes(e.admission),
-          )
-          for (const entry of fresh) expect(dids(before)).not.toContain(entry.did)
-          expect(fresh.length).toBe(after.length - before.length)
+            const before = await alice.mls.rosterEntries()
+            const plain = await group.buildCommit()
+            expect(
+              await alice.mls.processCommit({ commit: plain.commit, context: plain.context }),
+            ).toMatchObject({
+              advanced: true,
+            })
+            const after = await alice.mls.rosterEntries()
+            const fresh = after.filter(
+              (e) => e.admission != null && !admissions(before).includes(e.admission),
+            )
+            for (const entry of fresh) expect(dids(before)).not.toContain(entry.did)
+            expect(fresh.length).toBe(after.length - before.length)
+          },
         })
       })
     })
 
     describe('exportRecoverySecret', () => {
       test('is stable across an epoch change and agreed between members', async () => {
-        await withGroup(3, 'recovery-secret', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
-          const before = await alice.mls.exportRecoverySecret()
-          expect(before.length).toBeGreaterThan(0)
-          expect(await bob.mls.exportRecoverySecret()).toEqual(before)
+        await withGroup({
+          size: 3,
+          id: 'recovery-secret',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const before = await alice.mls.exportRecoverySecret()
+            expect(before.length).toBeGreaterThan(0)
+            expect(await bob.mls.exportRecoverySecret()).toEqual(before)
 
-          const removal = await group.buildCommit({ removes: 2 })
-          await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
-          await bob.mls.processCommit({ commit: removal.commit, context: removal.context })
+            const removal = await group.buildCommit({ removes: 2 })
+            await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
+            await bob.mls.processCommit({ commit: removal.commit, context: removal.context })
 
-          expect(await alice.mls.exportRecoverySecret()).toEqual(before)
-          expect(await bob.mls.exportRecoverySecret()).toEqual(before)
+            expect(await alice.mls.exportRecoverySecret()).toEqual(before)
+            expect(await bob.mls.exportRecoverySecret()).toEqual(before)
+          },
         })
       })
     })
@@ -594,48 +663,58 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       test('report the rejoiner ONLY when the signature verifies, and the flag either way', async ({
         skip,
       }) => {
-        await withGroup(2, 'external-forgery', async (group) => {
-          if (group.buildExternalCommit == null) {
-            skip('the harness cannot build an external commit for this implementation')
-            return
-          }
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
-          const { genuine, forged } = await group.buildExternalCommit({
-            rejoining: 1,
-            forgeAs: alice.did,
-          })
+        await withGroup({
+          size: 2,
+          id: 'external-forgery',
+          run: async (group) => {
+            if (group.buildExternalCommit == null) {
+              skip('the harness cannot build an external commit for this implementation')
+              return
+            }
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const { genuine, forged } = await group.buildExternalCommit({
+              rejoining: 1,
+              forgeAs: alice.did,
+            })
 
-          const real = await alice.mls.readCommitHeader(genuine)
-          expect(real?.external).toBe(true)
-          expect(real?.committerDID).toBe(bob.did)
+            const real = await alice.mls.readCommitHeader(genuine)
+            expect(real?.external).toBe(true)
+            expect(real?.committerDID).toBe(bob.did)
 
-          const fake = await alice.mls.readCommitHeader(forged)
-          expect(fake).not.toBeNull()
-          expect(fake?.external).toBe(true)
-          expect(fake?.epoch).toBe(real?.epoch)
-          expect(fake?.committerDID).toBeUndefined()
-          const receiver = memberAt(group.members, 1)
-          expect(await receiver.mls.processCommit({ commit: forged, context: {} })).toMatchObject({
-            advanced: false,
-            refusal: 'invalid',
-          })
+            const fake = await alice.mls.readCommitHeader(forged)
+            expect(fake).not.toBeNull()
+            expect(fake?.external).toBe(true)
+            expect(fake?.epoch).toBe(real?.epoch)
+            expect(fake?.committerDID).toBeUndefined()
+            const receiver = memberAt(group.members, 1)
+            expect(await receiver.mls.processCommit({ commit: forged, context: {} })).toMatchObject(
+              {
+                advanced: false,
+                refusal: 'invalid',
+              },
+            )
+          },
         })
       })
     })
 
     describe('the recovery round trip', () => {
       test('verified requests name their signed identity, group and request without disclosing a private key', async () => {
-        await withGroup(2, 'verify-recovery-request', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
-          const request = await bob.mls.createRecoveryRequest({ requestID: 'verified-ask' })
-          expect(await alice.mls.verifyRecoveryRequest(request)).toEqual({
-            groupID: group.groupID,
-            requestID: 'verified-ask',
-            requesterDID: bob.did,
-          })
-          expect(await alice.mls.verifyRecoveryRequest(new Uint8Array([0]))).toBeNull()
+        await withGroup({
+          size: 2,
+          id: 'verify-recovery-request',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const request = await bob.mls.createRecoveryRequest({ requestID: 'verified-ask' })
+            expect(await alice.mls.verifyRecoveryRequest(request)).toEqual({
+              groupID: group.groupID,
+              requestID: 'verified-ask',
+              requesterDID: bob.did,
+            })
+            expect(await alice.mls.verifyRecoveryRequest(new Uint8Array([0]))).toBeNull()
+          },
         })
       })
       test.each(['root', 'mbr', 'membership'] as const)(
@@ -879,83 +958,95 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         },
       )
       test('pending exporter agrees with survivors without adopting, and acceptance is idempotent', async () => {
-        await withGroup(2, 'confirmation-exporter', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
-          const before = await bob.mls.readEpoch()
-          const request = await bob.mls.createRecoveryRequest({ requestID: 'confirm' })
-          const pending = await bob.mls.applyRecovery({
-            sealed: await alice.mls.sealGroupInfo(request),
-            requestID: 'confirm',
-          })
-          if (pending == null || 'renewalRequired' in pending)
-            throw new Error('No pending recovery')
-          const deriving = pending.confirmationKey({ position: 'position', commitDigest: 'digest' })
-          pending.markBindingUnusable()
-          expect(await bob.mls.prepareRecovery()).toBe('ready')
-          await expect(
-            pending.confirmationKey({ position: 'other', commitDigest: 'digest' }),
-          ).rejects.toThrow()
-          const key = await deriving
-          expect(key).toHaveLength(32)
-          expect(await bob.mls.readEpoch()).toBe(before)
-          expect(pending.epoch).toBe((await alice.mls.readEpoch()) + 1)
-          const result = await alice.mls.processCommit({ commit: pending.commit, context: {} })
-          expect(result.advanced).toBe(true)
-          expect(
-            await alice.mls.confirmationKey({ position: 'position', commitDigest: 'digest' }),
-          ).toEqual({
-            epoch: pending.epoch,
-            key,
-          })
-          expect(
-            (await alice.mls.confirmationKey({ position: 'position', commitDigest: 'other' })).key,
-          ).not.toEqual(key)
-          expect(
-            (await alice.mls.confirmationKey({ position: 'other', commitDigest: 'digest' })).key,
-          ).not.toEqual(key)
-          await pending.onAccepted()
-          await pending.onAccepted()
-          expect(await bob.mls.readEpoch()).toBe(pending.epoch)
+        await withGroup({
+          size: 2,
+          id: 'confirmation-exporter',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const before = await bob.mls.readEpoch()
+            const request = await bob.mls.createRecoveryRequest({ requestID: 'confirm' })
+            const pending = await bob.mls.applyRecovery({
+              sealed: await alice.mls.sealGroupInfo(request),
+              requestID: 'confirm',
+            })
+            if (pending == null || 'renewalRequired' in pending)
+              throw new Error('No pending recovery')
+            const deriving = pending.confirmationKey({
+              position: 'position',
+              commitDigest: 'digest',
+            })
+            pending.markBindingUnusable()
+            expect(await bob.mls.prepareRecovery()).toBe('ready')
+            await expect(
+              pending.confirmationKey({ position: 'other', commitDigest: 'digest' }),
+            ).rejects.toThrow()
+            const key = await deriving
+            expect(key).toHaveLength(32)
+            expect(await bob.mls.readEpoch()).toBe(before)
+            expect(pending.epoch).toBe((await alice.mls.readEpoch()) + 1)
+            const result = await alice.mls.processCommit({ commit: pending.commit, context: {} })
+            expect(result.advanced).toBe(true)
+            expect(
+              await alice.mls.confirmationKey({ position: 'position', commitDigest: 'digest' }),
+            ).toEqual({
+              epoch: pending.epoch,
+              key,
+            })
+            expect(
+              (await alice.mls.confirmationKey({ position: 'position', commitDigest: 'other' }))
+                .key,
+            ).not.toEqual(key)
+            expect(
+              (await alice.mls.confirmationKey({ position: 'other', commitDigest: 'digest' })).key,
+            ).not.toEqual(key)
+            await pending.onAccepted()
+            await pending.onAccepted()
+            expect(await bob.mls.readEpoch()).toBe(pending.epoch)
+          },
         })
       })
       test('sealed verdicts retain request keys, separate domains and bind the complete tuple', async () => {
-        await withGroup(2, 'verdict-contract', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
-          const request = await bob.mls.createRecoveryRequest({ requestID: 'verdict' })
-          const reply = await alice.mls.sealGroupInfo(request)
-          const pending = await bob.mls.applyRecovery({ sealed: reply, requestID: 'verdict' })
-          if (pending == null || 'renewalRequired' in pending)
-            throw new Error('No pending recovery')
-          await pending.confirmationKey({ position: 'position', commitDigest: 'digest' })
-          const verdict: ConformanceRecoveryVerdict = {
-            groupID: group.groupID,
-            requestID: 'verdict',
-            position: 'position',
-            commitDigest: 'digest',
-            verdict: 'refused',
-            reason: 'policy',
-          }
-          const sealed = await alice.mls.sealRecoveryVerdict({ request, verdict })
-          const opened = await bob.mls.openRecoveryVerdict({ sealed, requestID: 'verdict' })
-          expect(opened).toEqual({ signer: alice.did, verdict })
-          expect(await bob.mls.openRecoveryVerdict({ sealed, requestID: 'verdict' })).toEqual(
-            opened,
-          )
-          expect(await bob.mls.openRecoveryVerdict({ sealed, requestID: 'other' })).toBeNull()
-          expect(
-            await bob.mls.openRecoveryVerdict({ sealed: reply, requestID: 'verdict' }),
-          ).toBeNull()
-          expect(await bob.mls.openSealedLedger({ sealed, requestID: 'verdict' })).toBeNull()
-          if (opened == null) throw new Error('No opened verdict')
-          expect(await pending.judgeVerdict(opened)).toBe('authoritative')
-          expect(await pending.judgeVerdict({ ...opened, signer: 'did:peer:unknown' })).toBe(
-            'advisory',
-          )
-          expect(
-            await pending.judgeVerdict({ ...opened, verdict: { ...verdict, position: 'other' } }),
-          ).toBe('advisory')
+        await withGroup({
+          size: 2,
+          id: 'verdict-contract',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const request = await bob.mls.createRecoveryRequest({ requestID: 'verdict' })
+            const reply = await alice.mls.sealGroupInfo(request)
+            const pending = await bob.mls.applyRecovery({ sealed: reply, requestID: 'verdict' })
+            if (pending == null || 'renewalRequired' in pending)
+              throw new Error('No pending recovery')
+            await pending.confirmationKey({ position: 'position', commitDigest: 'digest' })
+            const verdict: ConformanceRecoveryVerdict = {
+              groupID: group.groupID,
+              requestID: 'verdict',
+              position: 'position',
+              commitDigest: 'digest',
+              verdict: 'refused',
+              reason: 'policy',
+            }
+            const sealed = await alice.mls.sealRecoveryVerdict({ request, verdict })
+            const opened = await bob.mls.openRecoveryVerdict({ sealed, requestID: 'verdict' })
+            expect(opened).toEqual({ signer: alice.did, verdict })
+            expect(await bob.mls.openRecoveryVerdict({ sealed, requestID: 'verdict' })).toEqual(
+              opened,
+            )
+            expect(await bob.mls.openRecoveryVerdict({ sealed, requestID: 'other' })).toBeNull()
+            expect(
+              await bob.mls.openRecoveryVerdict({ sealed: reply, requestID: 'verdict' }),
+            ).toBeNull()
+            expect(await bob.mls.openSealedLedger({ sealed, requestID: 'verdict' })).toBeNull()
+            if (opened == null) throw new Error('No opened verdict')
+            expect(await pending.judgeVerdict(opened)).toBe('authoritative')
+            expect(await pending.judgeVerdict({ ...opened, signer: 'did:peer:unknown' })).toBe(
+              'advisory',
+            )
+            expect(
+              await pending.judgeVerdict({ ...opened, verdict: { ...verdict, position: 'other' } }),
+            ).toBe('advisory')
+          },
         })
       })
 
@@ -969,171 +1060,215 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         { verdict: 'superseded', position: '' },
         { verdict: 'superseded', commitDigest: 42 },
       ])('malformed sealed verdicts are refused: %j', async (change) => {
-        await withGroup(2, 'malformed-verdict', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
-          const request = await bob.mls.createRecoveryRequest({ requestID: 'malformed' })
-          const verdict = {
-            groupID: group.groupID,
-            requestID: 'malformed',
-            position: 'position',
-            commitDigest: 'digest',
-            ...change,
-          }
-          const sealed = await group.sealVerdictPayload({ member: 0, request, verdict })
-          expect(await bob.mls.openRecoveryVerdict({ sealed, requestID: 'malformed' })).toBeNull()
-          await expect(
-            alice.mls.sealRecoveryVerdict({
-              request,
-              verdict: verdict as ConformanceRecoveryVerdict,
-            }),
-          ).rejects.toThrow()
+        await withGroup({
+          size: 2,
+          id: 'malformed-verdict',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const request = await bob.mls.createRecoveryRequest({ requestID: 'malformed' })
+            const verdict = {
+              groupID: group.groupID,
+              requestID: 'malformed',
+              position: 'position',
+              commitDigest: 'digest',
+              ...change,
+            }
+            const sealed = await group.sealVerdictPayload({ member: 0, request, verdict })
+            expect(await bob.mls.openRecoveryVerdict({ sealed, requestID: 'malformed' })).toBeNull()
+            await expect(
+              alice.mls.sealRecoveryVerdict({
+                request,
+                verdict: verdict as ConformanceRecoveryVerdict,
+              }),
+            ).rejects.toThrow()
+          },
         })
       })
 
       test('a member answers another member, and the reply rebuilds a rejoin', async () => {
-        await withGroup(2, 'recovery-round-trip', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
+        await withGroup({
+          size: 2,
+          id: 'recovery-round-trip',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
 
-          const epochBefore = await bob.mls.readEpoch()
-          expect(await bob.mls.prepareRecovery()).toBe('ready')
-          expect(await bob.mls.readEpoch()).toBe(epochBefore)
-          const request = await bob.mls.createRecoveryRequest({ requestID: 'req-1' })
-          const sealed = await alice.mls.sealGroupInfo(request)
-          const pending = await bob.mls.applyRecovery({ sealed, requestID: 'req-1' })
+            const epochBefore = await bob.mls.readEpoch()
+            expect(await bob.mls.prepareRecovery()).toBe('ready')
+            expect(await bob.mls.readEpoch()).toBe(epochBefore)
+            const request = await bob.mls.createRecoveryRequest({ requestID: 'req-1' })
+            const sealed = await alice.mls.sealGroupInfo(request)
+            const pending = await bob.mls.applyRecovery({ sealed, requestID: 'req-1' })
 
-          if (pending == null || 'renewalRequired' in pending)
-            throw new Error('applyRecovery returned no pending commit')
-          expect(pending.commit).toBeInstanceOf(Uint8Array)
-          expect(pending.commit.length).toBeGreaterThan(0)
+            if (pending == null || 'renewalRequired' in pending)
+              throw new Error('applyRecovery returned no pending commit')
+            expect(pending.commit).toBeInstanceOf(Uint8Array)
+            expect(pending.commit.length).toBeGreaterThan(0)
+          },
         })
       })
 
       test('a responder that has applied a removal refuses the removed member', async () => {
-        await withGroup(2, 'recovery-refuses-removed', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
+        await withGroup({
+          size: 2,
+          id: 'recovery-refuses-removed',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
 
-          const removal = await group.buildCommit({ removes: 1 })
-          expect(
-            await alice.mls.processCommit({ commit: removal.commit, context: removal.context }),
-          ).toMatchObject({
-            advanced: true,
-          })
-          expect(dids(await alice.mls.rosterEntries())).not.toContain(bob.did)
+            const removal = await group.buildCommit({ removes: 1 })
+            expect(
+              await alice.mls.processCommit({ commit: removal.commit, context: removal.context }),
+            ).toMatchObject({
+              advanced: true,
+            })
+            expect(dids(await alice.mls.rosterEntries())).not.toContain(bob.did)
 
-          const request = await bob.mls.createRecoveryRequest({ requestID: 'req-removed' })
-          await expect(alice.mls.sealGroupInfo(request)).rejects.toThrow()
+            const request = await bob.mls.createRecoveryRequest({ requestID: 'req-removed' })
+            await expect(alice.mls.sealGroupInfo(request)).rejects.toThrow()
+          },
         })
       })
 
       test('a reply minted for another request does not open', async () => {
-        await withGroup(2, 'recovery-wrong-request', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
+        await withGroup({
+          size: 2,
+          id: 'recovery-wrong-request',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
 
-          const request = await bob.mls.createRecoveryRequest({ requestID: 'req-a' })
-          const sealed = await alice.mls.sealGroupInfo(request)
+            const request = await bob.mls.createRecoveryRequest({ requestID: 'req-a' })
+            const sealed = await alice.mls.sealGroupInfo(request)
 
-          await expect(
-            bob.mls.applyRecovery({ sealed, requestID: 'req-b' }).catch(() => null),
-          ).resolves.toBeNull()
+            await expect(
+              bob.mls.applyRecovery({ sealed, requestID: 'req-b' }).catch(() => null),
+            ).resolves.toBeNull()
+          },
         })
       })
 
       test('the recovery secret does not move with the epoch', async () => {
-        await withGroup(2, 'recovery-secret-stable', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const before = await alice.mls.exportRecoverySecret()
-          const commit = await group.buildCommit()
-          await alice.mls.processCommit({ commit: commit.commit, context: commit.context })
-          expect(await alice.mls.exportRecoverySecret()).toEqual(before)
+        await withGroup({
+          size: 2,
+          id: 'recovery-secret-stable',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const before = await alice.mls.exportRecoverySecret()
+            const commit = await group.buildCommit()
+            await alice.mls.processCommit({ commit: commit.commit, context: commit.context })
+            expect(await alice.mls.exportRecoverySecret()).toEqual(before)
+          },
         })
       })
     })
 
     describe('the ledger gather', () => {
       test('a member seals its whole ordered ledger to another member, who opens it', async () => {
-        await withGroup(2, 'ledger-round-trip', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
+        await withGroup({
+          size: 2,
+          id: 'ledger-round-trip',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
 
-          const request = await bob.mls.createRecoveryRequest({ requestID: 'gather-1' })
-          const sealed = await alice.mls.sealLedger(request)
-          const opened = await bob.mls.openSealedLedger({ sealed, requestID: 'gather-1' })
+            const request = await bob.mls.createRecoveryRequest({ requestID: 'gather-1' })
+            const sealed = await alice.mls.sealLedger(request)
+            const opened = await bob.mls.openSealedLedger({ sealed, requestID: 'gather-1' })
 
-          expect(opened).toEqual(await alice.mls.getLedger())
+            expect(opened).toEqual(await alice.mls.getLedger())
+          },
         })
       })
 
       test('a responder that has applied a removal refuses to seal its ledger', async () => {
-        await withGroup(2, 'ledger-refuses-removed', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
+        await withGroup({
+          size: 2,
+          id: 'ledger-refuses-removed',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
 
-          const removal = await group.buildCommit({ removes: 1 })
-          await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
+            const removal = await group.buildCommit({ removes: 1 })
+            await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
 
-          const request = await bob.mls.createRecoveryRequest({ requestID: 'gather-removed' })
-          await expect(alice.mls.sealLedger(request)).rejects.toThrow()
+            const request = await bob.mls.createRecoveryRequest({ requestID: 'gather-removed' })
+            await expect(alice.mls.sealLedger(request)).rejects.toThrow()
+          },
         })
       })
 
       test('opening one reply does not prevent opening the next', async () => {
-        await withGroup(3, 'ledger-two-replies', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
-          const carol = memberAt(group.members, 2)
+        await withGroup({
+          size: 3,
+          id: 'ledger-two-replies',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const carol = memberAt(group.members, 2)
 
-          const request = await carol.mls.createRecoveryRequest({ requestID: 'gather-many' })
-          const fromAlice = await alice.mls.sealLedger(request)
-          const fromBob = await bob.mls.sealLedger(request)
+            const request = await carol.mls.createRecoveryRequest({ requestID: 'gather-many' })
+            const fromAlice = await alice.mls.sealLedger(request)
+            const fromBob = await bob.mls.sealLedger(request)
 
-          expect(
-            await carol.mls.openSealedLedger({ sealed: fromAlice, requestID: 'gather-many' }),
-          ).not.toBeNull()
-          expect(
-            await carol.mls.openSealedLedger({ sealed: fromBob, requestID: 'gather-many' }),
-          ).not.toBeNull()
+            expect(
+              await carol.mls.openSealedLedger({ sealed: fromAlice, requestID: 'gather-many' }),
+            ).not.toBeNull()
+            expect(
+              await carol.mls.openSealedLedger({ sealed: fromBob, requestID: 'gather-many' }),
+            ).not.toBeNull()
+          },
         })
       })
 
       test('a reply sealed for another request does not open', async () => {
-        await withGroup(2, 'ledger-wrong-request', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
+        await withGroup({
+          size: 2,
+          id: 'ledger-wrong-request',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
 
-          const request = await bob.mls.createRecoveryRequest({ requestID: 'gather-a' })
-          const sealed = await alice.mls.sealLedger(request)
-          await expect(
-            bob.mls.openSealedLedger({ sealed, requestID: 'gather-b' }).catch(() => null),
-          ).resolves.toBeNull()
+            const request = await bob.mls.createRecoveryRequest({ requestID: 'gather-a' })
+            const sealed = await alice.mls.sealLedger(request)
+            await expect(
+              bob.mls.openSealedLedger({ sealed, requestID: 'gather-b' }).catch(() => null),
+            ).resolves.toBeNull()
+          },
         })
       })
 
       test('bootstrapLedger refuses a ledger that does not fold to the head this handle attests to', async () => {
-        await withGroup(2, 'ledger-head-check', async (group) => {
-          const alice = memberAt(group.members, 0)
-          const bob = memberAt(group.members, 1)
+        await withGroup({
+          size: 2,
+          id: 'ledger-head-check',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
 
-          const honest = await alice.mls.getLedger()
-          if (honest.length === 0) {
-            expect(await bob.mls.getLedger()).toEqual([])
-            return
-          }
+            const honest = await alice.mls.getLedger()
+            if (honest.length === 0) {
+              expect(await bob.mls.getLedger()).toEqual([])
+              return
+            }
 
-          await expect(bob.mls.bootstrapLedger(honest.slice(0, -1))).rejects.toThrow()
+            await expect(bob.mls.bootstrapLedger(honest.slice(0, -1))).rejects.toThrow()
 
-          await expect(bob.mls.bootstrapLedger(honest)).resolves.toBeUndefined()
-          expect(await bob.mls.getLedger()).toEqual(honest)
+            await expect(bob.mls.bootstrapLedger(honest)).resolves.toBeUndefined()
+            expect(await bob.mls.getLedger()).toEqual(honest)
+          },
         })
       })
 
       test('reports completeness against the head the handle carries', async () => {
-        await withGroup(2, 'ledger-complete', async (group) => {
-          const alice = memberAt(group.members, 0)
-          expect(await alice.mls.isLedgerComplete()).toBe(true)
+        await withGroup({
+          size: 2,
+          id: 'ledger-complete',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            expect(await alice.mls.isLedgerComplete()).toBe(true)
+          },
         })
       })
     })

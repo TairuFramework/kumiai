@@ -66,10 +66,14 @@ test('cold survivor proof verification preserves the per-call yield policy and b
           embedLongForm: true,
         }),
       )
-    const joined = await belowGateWelcome(setup.group, device, {
-      id: epoch.did,
-      prefix: epoch.log.chain,
-      capability: await grant(removed),
+    const joined = await belowGateWelcome({
+      group: setup.group,
+      identity: device,
+      binding: {
+        id: epoch.did,
+        prefix: epoch.log.chain,
+        capability: await grant(removed),
+      },
     })
     const removal = await createRemove({
       did: epoch.did,
@@ -332,7 +336,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       iat: now - 1,
       exp: now + 100,
     })
-    const added = await rawAdd(group, recipient, recipientBinding)
+    const added = await rawAdd({ group, identity: recipient, binding: recipientBinding })
     if (added.result.welcome == null) throw new Error('Missing Welcome')
     timers.mockClear()
     const joined = await processWelcome({
@@ -351,7 +355,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     expect(joined.group.listMembers()).toHaveLength(2)
     expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
     const incoming = await rawCommit({
-      group: await deriveGroup(group, added.result.newState as EngineState),
+      group: await deriveGroup({ group, state: added.result.newState as EngineState }),
       tokens: [token],
     })
     const receiver = await restoreFromState({

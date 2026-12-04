@@ -7,7 +7,7 @@ import { ClientTransport } from '@enkaku/http-fetch'
 import { HozonDB } from '@hozon/db'
 import { NodeSQLiteAdapter } from '@hozon/node-sqlite'
 import { PostgresAdapter } from '@hozon/postgres'
-import { randomIdentity } from '@kokuin/token'
+import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { composeHubServer } from '@kumiai/hub-http'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import { afterEach, beforeEach, describe, expect, inject, test } from 'vitest'
@@ -124,11 +124,17 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
     return { server, identity }
   }
 
-  function connect(
-    url: string,
-    serverID: string,
+  type ConnectParams = {
+    url: string
+    serverID: string
+    identity?: OwnIdentity
+  }
+
+  function connect({
+    url,
+    serverID,
     identity = randomIdentity(),
-  ): Client<HubProtocol> {
+  }: ConnectParams): Client<HubProtocol> {
     const transport = new ClientTransport<HubProtocol>({ url: `${url}/hub` })
     const client = new Client<HubProtocol>({
       transport,
@@ -147,9 +153,13 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
   test('messages survive a server restart', async () => {
     const db1 = open()
     const { server: server1, identity } = await start(db1)
-    const sender = connect(server1.url, identity.id)
+    const sender = connect({ url: server1.url, serverID: identity.id })
     const recipientIdentity = randomIdentity()
-    const recipient = connect(server1.url, identity.id, recipientIdentity)
+    const recipient = connect({
+      url: server1.url,
+      serverID: identity.id,
+      identity: recipientIdentity,
+    })
     await sender.request('hub/v1/subscribe', { param: { topicID: TOPIC_ID } })
     await recipient.request('hub/v1/subscribe', { param: { topicID: TOPIC_ID } })
     await sender.request('hub/v1/publish', {
@@ -160,7 +170,11 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
     await db1.close()
     const db2 = open()
     const { server: server2 } = await start(db2, identity)
-    const reconnectedRecipient = connect(server2.url, identity.id, recipientIdentity)
+    const reconnectedRecipient = connect({
+      url: server2.url,
+      serverID: identity.id,
+      identity: recipientIdentity,
+    })
     await reconnectedRecipient.request('hub/v1/subscribe', { param: { topicID: TOPIC_ID } })
     await expect(fetchMessage(reconnectedRecipient)).resolves.toMatchObject({ payload: PAYLOAD })
   })
@@ -168,7 +182,7 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
   test('reconnects fail fast during shutdown', async () => {
     const db = open()
     const { server, identity } = await start(db)
-    const client = connect(server.url, identity.id)
+    const client = connect({ url: server.url, serverID: identity.id })
     const disposal = server.dispose()
     const request = client.request('hub/v1/subscribe', { param: { topicID: TOPIC_ID } })
     let timer: ReturnType<typeof setTimeout> | undefined

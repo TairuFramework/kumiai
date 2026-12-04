@@ -84,11 +84,17 @@ export function evaluateGroupContextExtensions(
   return 'accept'
 }
 
-function evaluateProposal(
-  proposal: IncomingProposal,
-  effectiveSender: number | undefined,
-  context: CommitPolicyContext,
-): 'accept' | 'reject' {
+type EvaluateProposalParams = {
+  proposal: IncomingProposal
+  effectiveSender: number | undefined
+  context: CommitPolicyContext
+}
+
+function evaluateProposal({
+  proposal,
+  effectiveSender,
+  context,
+}: EvaluateProposalParams): 'accept' | 'reject' {
   switch (proposal.kind) {
     case 'add': {
       const addedDID = didFromCredential({ credentialType: 1, identity: proposal.identity })
@@ -177,11 +183,11 @@ export function defaultCommitPolicy({
 }: DefaultCommitPolicyParams): 'accept' | 'reject' {
   if (incoming.kind === 'proposal') {
     const proposal = incoming.proposal
-    return evaluateProposal(
+    return evaluateProposal({
       proposal,
-      proposal.sender.kind === 'member' ? proposal.sender.leafIndex : undefined,
+      effectiveSender: proposal.sender.kind === 'member' ? proposal.sender.leafIndex : undefined,
       context,
-    )
+    })
   }
 
   const { proposals, committer } = incoming
@@ -201,7 +207,7 @@ export function defaultCommitPolicy({
   for (const proposal of proposals) {
     const proposalSender = proposal.sender.kind === 'member' ? proposal.sender.leafIndex : undefined
     const effectiveSender = proposalSender ?? senderLeafIndex
-    if (evaluateProposal(proposal, effectiveSender, context) === 'reject') {
+    if (evaluateProposal({ proposal, effectiveSender, context }) === 'reject') {
       return 'reject'
     }
   }

@@ -22,7 +22,6 @@ export class TopicSubscriptions {
   #getClient: () => Client<HubProtocol> | null
   #isDisposed: () => boolean
   #logger?: Logger
-
   #activeTopics = new Map<string, number>()
   #pendingRemovals = new Map<
     string,
@@ -54,11 +53,15 @@ export class TopicSubscriptions {
 
   resubscribe(topicID: string, onAttempt?: (topicID: string) => void): Promise<void> {
     return this.#topicOperations.run(topicID, () =>
-      pacedRequest(this.#pacer, this.#signal, async () => {
-        if (this.#activeTopics.has(topicID)) {
-          onAttempt?.(topicID)
-          await this.#subscribeTopic(topicID)
-        }
+      pacedRequest({
+        pacer: this.#pacer,
+        signal: this.#signal,
+        request: async () => {
+          if (this.#activeTopics.has(topicID)) {
+            onAttempt?.(topicID)
+            await this.#subscribeTopic(topicID)
+          }
+        },
       }),
     )
   }
@@ -68,10 +71,14 @@ export class TopicSubscriptions {
     try {
       this.#pendingRemovals.delete(topicID)
       await this.#topicOperations.run(topicID, () =>
-        pacedRequest(this.#pacer, this.#signal, async () => {
-          if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
-            await this.#subscribeTopic(topicID, options)
-          }
+        pacedRequest({
+          pacer: this.#pacer,
+          signal: this.#signal,
+          request: async () => {
+            if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
+              await this.#subscribeTopic(topicID, options)
+            }
+          },
         }),
       )
     } catch (error) {

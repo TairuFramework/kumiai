@@ -398,7 +398,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
 
       return { sequenceID }
     }) as RequestHandler<HubProtocol, 'hub/v1/publish'>,
-
     'hub/v1/subscribe': (async (ctx) => {
       const { topicID, retention } = ctx.param
       const clientDID = getClientDID(ctx)
@@ -424,7 +423,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         rethrowAsHandlerError(error)
       }
     }) as RequestHandler<HubProtocol, 'hub/v1/subscribe'>,
-
     'hub/v1/topic/fetch': (async (ctx) => {
       const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       const subscriberDID = getClientDID(ctx)
@@ -454,7 +452,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         rethrowAsHandlerError(error)
       }
     }) as RequestHandler<HubProtocol, 'hub/v1/topic/fetch'>,
-
     'hub/v1/unsubscribe': (async (ctx) => {
       const { topicID, expectedGeneration } = ctx.param
       const clientDID = getClientDID(ctx)
@@ -475,7 +472,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         rethrowAsHandlerError(error)
       }
     }) as RequestHandler<HubProtocol, 'hub/v1/unsubscribe'>,
-
     'hub/v1/receive': (async (ctx) => {
       const clientDID = getClientDID(ctx)
       const { after } = ctx.param ?? {}
@@ -734,7 +730,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
 
       return done
     }) as ChannelHandler<HubProtocol, 'hub/v1/receive'>,
-
     'hub/v1/keypackage/upload': (async (ctx) => {
       const { keyPackages, lastResort, notAfter } = ctx.param
       const clientDID = getClientDID(ctx)
@@ -793,7 +788,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       }
       return { stored: keyPackages.length }
     }) as RequestHandler<HubProtocol, 'hub/v1/keypackage/upload'>,
-
     'hub/v1/keypackage/fetch': (async (ctx) => {
       const requesterDID = getClientDID(ctx)
       const { did: targetDID, count } = ctx.param
@@ -857,7 +851,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       }
       return { keyPackages: lastResort == null ? consumed : [...consumed, lastResort] }
     }) as RequestHandler<HubProtocol, 'hub/v1/keypackage/fetch'>,
-
     'hub/v1/keypackage/status': (async (ctx) => {
       const clientDID = getClientDID(ctx)
       const decision = normalizeAuthorizeDecision(
@@ -887,7 +880,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       }
       return { count, lastResort: stored == null ? null : keyPackageDigest(stored) }
     }) as RequestHandler<HubProtocol, 'hub/v1/keypackage/status'>,
-
     'hub/v1/wake/register': (async (ctx) => {
       const clientDID = getClientDID(ctx)
       const wake = params.wake
@@ -941,7 +933,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       }
       return { registered: true }
     }) as RequestHandler<HubProtocol, 'hub/v1/wake/register'>,
-
     'hub/v1/wake/unregister': (async (ctx) => {
       const clientDID = getClientDID(ctx)
       const wake = params.wake

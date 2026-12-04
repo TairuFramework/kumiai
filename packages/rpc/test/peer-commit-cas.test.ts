@@ -62,34 +62,40 @@ describe('the commit loop converges, serializes and journals', () => {
       bobBuilt = resolve
     })
 
-    const alice = makeMLSPeer(
-      gatedHub(hub, async (params) => {
+    const alice = makeMLSPeer({
+      hub: gatedHub(hub, async (params) => {
         if (params.publishID != null) await bobHasBuilt
       }),
-      'alice',
+      localDID: 'alice',
       recoverySecret,
-    )
-    const bob = makeMLSPeer(
-      gatedHub(hub, async (params) => {
+    })
+    const bob = makeMLSPeer({
+      hub: gatedHub(hub, async (params) => {
         if (params.publishID == null) return
         bobPublishes += 1
         if (bobPublishes === 1) await aliceLanded
       }),
-      'bob',
+      localDID: 'bob',
       recoverySecret,
-    )
+    })
     await flush()
 
     const aliceToken = 'signed-token: carol is an admin'
     const bobToken = 'signed-token: dave is an admin'
     const bobFramedAt: Array<number> = []
 
-    const aliceCommit = alice.peer.commit({ build: buildLedgerCommit(alice, [aliceToken]) })
+    const aliceCommit = alice.peer.commit({
+      build: buildLedgerCommit({ member: alice, tokens: [aliceToken] }),
+    })
     const bobCommit = bob.peer.commit({
-      build: buildLedgerCommit(bob, [bobToken], {
-        framedAt: bobFramedAt,
-        onBuild: () => {
-          bobBuilt?.()
+      build: buildLedgerCommit({
+        member: bob,
+        tokens: [bobToken],
+        options: {
+          framedAt: bobFramedAt,
+          onBuild: () => {
+            bobBuilt?.()
+          },
         },
       }),
     })
@@ -122,8 +128,8 @@ describe('the commit loop converges, serializes and journals', () => {
       const hub = new FakeHub()
       const recoverySecret = new Uint8Array(32).fill(0x2a)
       let publishes = 0
-      const alice = makeMLSPeer(
-        gatedHub(hub, async (params) => {
+      const alice = makeMLSPeer({
+        hub: gatedHub(hub, async (params) => {
           if (params.publishID == null) return
           if (++publishes === 1) {
             await publishCommit({
@@ -135,12 +141,12 @@ describe('the commit loop converges, serializes and journals', () => {
             })
           }
         }),
-        'alice',
+        localDID: 'alice',
         recoverySecret,
-        { acceptsCommitter: (did) => did !== 'zoe' },
-      )
+        options: { acceptsCommitter: (did) => did !== 'zoe' },
+      })
       const attempts: Array<{ epoch: number; generation: number | undefined }> = []
-      const build = buildLedgerCommit(alice, [])
+      const build = buildLedgerCommit({ member: alice, tokens: [] })
       try {
         await expect(
           alice.peer.commit({
@@ -178,18 +184,18 @@ describe('the commit loop converges, serializes and journals', () => {
           savedGeneration = generation
         },
       })
-    const alice = makeMLSPeer(
-      gatedHub(hub, async (params) => {
+    const alice = makeMLSPeer({
+      hub: gatedHub(hub, async (params) => {
         if (params.publishID != null) {
           await publishCommit({ hub, senderDID: 'zoe', recoverySecret, epoch: 0 })
         }
       }),
-      'alice',
+      localDID: 'alice',
       recoverySecret,
-      { mls: makeHandle(), commitDeadlineMs: 0 },
-    )
+      options: { mls: makeHandle(), commitDeadlineMs: 0 },
+    })
     const attempts: Array<number | undefined> = []
-    const first = buildLedgerCommit(alice, [])
+    const first = buildLedgerCommit({ member: alice, tokens: [] })
     await expect(
       alice.peer.commit({
         build: async () => {
@@ -200,11 +206,16 @@ describe('the commit loop converges, serializes and journals', () => {
       }),
     ).rejects.toThrow(CommitDeadlineError)
     await alice.peer.dispose()
-    const bob = makeMLSPeer(hub, 'alice', recoverySecret, {
-      restartOf: alice,
-      mls: makeHandle(),
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        restartOf: alice,
+        mls: makeHandle(),
+      },
     })
-    const retry = buildLedgerCommit(bob, [])
+    const retry = buildLedgerCommit({ member: bob, tokens: [] })
     try {
       await bob.peer.commit({
         build: async () => {
@@ -224,7 +235,7 @@ describe('the commit loop converges, serializes and journals', () => {
   test('two commits on ONE device serialize: neither builds against a superseded handle', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x22)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     await flush()
 
     const first = 'signed-token: carol is an admin'
@@ -232,8 +243,12 @@ describe('the commit loop converges, serializes and journals', () => {
     const framedAt: Array<number> = []
 
     await Promise.all([
-      alice.peer.commit({ build: buildLedgerCommit(alice, [first], { framedAt }) }),
-      alice.peer.commit({ build: buildLedgerCommit(alice, [second], { framedAt }) }),
+      alice.peer.commit({
+        build: buildLedgerCommit({ member: alice, tokens: [first], options: { framedAt } }),
+      }),
+      alice.peer.commit({
+        build: buildLedgerCommit({ member: alice, tokens: [second], options: { framedAt } }),
+      }),
     ])
     await flush()
 
@@ -263,11 +278,16 @@ describe('the commit loop converges, serializes and journals', () => {
       }
       trace.push('hub.publish')
     })
-    const alice = makeMLSPeer(hubView, 'alice', recoverySecret, { journal })
+    const alice = makeMLSPeer({
+      hub: hubView,
+      localDID: 'alice',
+      recoverySecret,
+      options: { journal },
+    })
     await flush()
 
     const token = 'signed-token: carol is an admin'
-    await alice.peer.commit({ build: buildLedgerCommit(alice, [token]) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [token] }) })
 
     expect(trace.map((step) => step.split(':')[0])).toEqual([
       'journal.put',
@@ -296,13 +316,15 @@ describe('the commit loop converges, serializes and journals', () => {
         await publishCommit({ hub, senderDID: 'zoe', recoverySecret, epoch: attempts })
       }
     })
-    const alice = makeMLSPeer(hubView, 'alice', recoverySecret)
+    const alice = makeMLSPeer({ hub: hubView, localDID: 'alice', recoverySecret })
     await flush()
 
     const token = 'signed-token: carol is an admin'
     const framedAt: Array<number> = []
     await expect(
-      alice.peer.commit({ build: buildLedgerCommit(alice, [token], { framedAt }) }),
+      alice.peer.commit({
+        build: buildLedgerCommit({ member: alice, tokens: [token], options: { framedAt } }),
+      }),
     ).resolves.toEqual({})
     await flush()
 
@@ -325,13 +347,22 @@ describe('the commit loop converges, serializes and journals', () => {
       attempts += 1
       await publishCommit({ hub, senderDID: 'zoe', recoverySecret, epoch: attempts })
     })
-    const alice = makeMLSPeer(hubView, 'alice', recoverySecret, { commitDeadlineMs: 0 })
+    const alice = makeMLSPeer({
+      hub: hubView,
+      localDID: 'alice',
+      recoverySecret,
+      options: { commitDeadlineMs: 0 },
+    })
     await flush()
 
     const framedAt: Array<number> = []
     await expect(
       alice.peer.commit({
-        build: buildLedgerCommit(alice, ['signed-token: carol is an admin'], { framedAt }),
+        build: buildLedgerCommit({
+          member: alice,
+          tokens: ['signed-token: carol is an admin'],
+          options: { framedAt },
+        }),
       }),
     ).rejects.toThrow(CommitDeadlineError)
 
@@ -344,10 +375,10 @@ describe('the commit loop converges, serializes and journals', () => {
   test("an invite's Welcome is delivered by onAccepted, and by nothing else", async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x26)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     await flush()
 
-    await alice.peer.commit({ build: buildInviteCommit(alice, 'dave') })
+    await alice.peer.commit({ build: buildInviteCommit({ member: alice, inviteeDID: 'dave' }) })
     await flush()
 
     expect(alice.welcomes).toEqual(['dave'])
@@ -361,8 +392,18 @@ describe('the commit loop converges, serializes and journals', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x27)
     const topicID = commitTopic(recoverySecret)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { commitDeadlineMs: 0 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { commitDeadlineMs: 0 })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: { commitDeadlineMs: 0 },
+    })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { commitDeadlineMs: 0 },
+    })
     await flush()
 
     await hub.publish({
@@ -374,9 +415,9 @@ describe('the commit loop converges, serializes and journals', () => {
     await flush()
 
     const token = 'signed-token: carol is an admin'
-    await expect(alice.peer.commit({ build: buildLedgerCommit(alice, [token]) })).resolves.toEqual(
-      {},
-    )
+    await expect(
+      alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [token] }) }),
+    ).resolves.toEqual({})
     await flush()
 
     expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(token)])
@@ -399,13 +440,18 @@ describe('the commit loop converges, serializes and journals', () => {
     hub.trim(topicID, '999999999999')
     expect(hub.head(topicID)).toBe(zoe.sequenceID)
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 2, commitDeadlineMs: 0 })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: { epoch: 2, commitDeadlineMs: 0 },
+    })
     await flush()
 
     const token = 'signed-token: carol is an admin'
-    await expect(alice.peer.commit({ build: buildLedgerCommit(alice, [token]) })).resolves.toEqual(
-      {},
-    )
+    await expect(
+      alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [token] }) }),
+    ).resolves.toEqual({})
     await flush()
 
     expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(token)])

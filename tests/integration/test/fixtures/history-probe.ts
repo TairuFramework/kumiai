@@ -31,7 +31,13 @@ export async function peer(byte: number) {
   })
 }
 
-export async function buildLog(count: number, target: string, mixed = false) {
+export type BuildLogParams = {
+  count: number
+  target: string
+  mixed?: boolean
+}
+
+export async function buildLog({ count, target, mixed = false }: BuildLogParams) {
   const log: Array<SignedEvent> = [inception]
   let snapshot = await snapshotForChain(controllerID, log)
   for (let i = 1; i < count; i++) {

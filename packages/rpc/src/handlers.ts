@@ -39,11 +39,17 @@ type LooseHandler = (context: {
   frame?: AppFrameRef
 }) => unknown
 
-export function adaptBusHandlers(
-  protocol: ProtocolDefinition,
-  handlers: Record<string, unknown>,
-  suppress: SuppressConfig = {},
-): BusHandlerMaps {
+export type AdaptBusHandlersParams = {
+  protocol: ProtocolDefinition
+  handlers: Record<string, unknown>
+  suppress?: SuppressConfig
+}
+
+export function adaptBusHandlers({
+  protocol,
+  handlers,
+  suppress = {},
+}: AdaptBusHandlersParams): BusHandlerMaps {
   const events = new EventEmitter<BusEvents>()
   const requestHandlers: BusHandlerMaps['requestHandlers'] = {}
 

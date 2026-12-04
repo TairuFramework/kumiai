@@ -33,14 +33,19 @@ export async function publishCommit(params: PublishCommitParams): Promise<{ sequ
   const entryIDs = entries.map(memoryEntryID)
   const commit =
     params.commit ??
-    encodeMemoryCommit(epoch, committerDID, entryIDs, {
-      ...(entryIDs.length > 0
-        ? { head: memoryLedgerHead([...ledgerBefore.map(memoryEntryID), ...entryIDs]) }
-        : {}),
-      ...(params.adds != null ? { adds: params.adds } : {}),
-      ...(params.removes != null ? { removes: params.removes } : {}),
-      ...(params.external === true ? { external: true } : {}),
-      ...(params.signerDID != null ? { signerDID: params.signerDID } : {}),
+    encodeMemoryCommit({
+      epoch,
+      committerDID,
+      entryIDs,
+      options: {
+        ...(entryIDs.length > 0
+          ? { head: memoryLedgerHead([...ledgerBefore.map(memoryEntryID), ...entryIDs]) }
+          : {}),
+        ...(params.adds != null ? { adds: params.adds } : {}),
+        ...(params.removes != null ? { removes: params.removes } : {}),
+        ...(params.external === true ? { external: true } : {}),
+        ...(params.signerDID != null ? { signerDID: params.signerDID } : {}),
+      },
     })
   const { sealed } = await crypto.sealEntries(encodeLedgerEntries(entries))
   return hub.publish({

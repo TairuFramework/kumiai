@@ -11,7 +11,7 @@ import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 
 const topicID = protocolTopic({
-  secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+  secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
   epoch: 1,
   protocol: 'chat',
 })
@@ -59,7 +59,12 @@ async function setup(hub = new DurableFakeHub(), handlers: Record<string, unknow
   const store = pendingStore()
   const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port })
   const unwrap = vi.spyOn(crypto, 'unwrap')
-  const bob = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(0x91), { crypto, handlers })
+  const bob = makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: new Uint8Array(32).fill(0x91),
+    options: { crypto, handlers },
+  })
   await bob.peer.protocol('chat').to('alice')
   const alice = createFakeCrypto({ epoch: 1, localDID: 'alice' })
   const publish = async (text: string, retain: 'log' | 'ephemeral' = 'log') =>
@@ -148,9 +153,9 @@ describe('durable live app delivery', () => {
     hub.detach('bob')
     await publish('before commit')
     vi.spyOn(store.port, 'persistOpened').mockRejectedValueOnce(new Error('transient storage'))
-    await expect(bob.peer.commit({ build: buildLedgerCommit(bob, []) })).rejects.toThrow(
-      'failed to persist opened app frame',
-    )
+    await expect(
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
+    ).rejects.toThrow('failed to persist opened app frame')
     await vi.waitFor(() => expect(store.opened).toHaveLength(1), { timeout: 2500 })
     await bob.peer.dispose()
   })
@@ -187,7 +192,11 @@ describe('durable live app delivery', () => {
         seen.push(context.data)
       },
     })
-    const alice = makeMLSPeer(hub, 'alice', new Uint8Array(32).fill(0x91))
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: new Uint8Array(32).fill(0x91),
+    })
     await alice.peer.protocol('chat').dispatch('chat/changed', { data: { text: 'live' } })
     await vi.waitFor(() => expect(seen).toEqual([{ text: 'live' }]))
     expect(store.records.size).toBe(0)

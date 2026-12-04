@@ -45,11 +45,17 @@ export function agent(seedByte: number): OwnIdentity {
 
 export type BindingIssuer = { identity: OwnIdentity; parent: string }
 
-export async function bindingFor(
-  identity: OwnIdentity,
-  prefix: Array<SignedEvent> = [inception],
-  issuer?: BindingIssuer,
-): Promise<ControllerBinding> {
+export type BindingForParams = {
+  identity: OwnIdentity
+  prefix?: Array<SignedEvent>
+  issuer?: BindingIssuer
+}
+
+export async function bindingFor({
+  identity,
+  prefix = [inception],
+  issuer,
+}: BindingForParams): Promise<ControllerBinding> {
   const signer =
     issuer?.identity ??
     (await createControllerIdentity({
@@ -103,7 +109,7 @@ export async function lifecycleGroup(
     now: Date.now,
     identity,
     groupID: 'lifecycle-ledger',
-    controller: await bindingFor(identity, prefix),
+    controller: await bindingFor({ identity, prefix }),
     controllerLog,
     commitPolicy: () => 'accept',
     resolveLedgerEntries: async (ids) =>
@@ -116,11 +122,13 @@ export async function lifecycleGroup(
   return { group, identity, tokens }
 }
 
-export async function addMember(
-  group: GroupHandle,
-  identity: OwnIdentity,
-  binding: ControllerBinding,
-) {
+export type AddMemberParams = {
+  group: GroupHandle
+  identity: OwnIdentity
+  binding: ControllerBinding
+}
+
+export async function addMember({ group, identity, binding }: AddMemberParams) {
   const bundle = await createKeyPackageBundle({ now: Date.now, identity, controller: binding })
   const result = await createCommit({
     context: engineContext(group),
@@ -149,7 +157,7 @@ export async function addMember(
     resolveLedgerEntries: group.resolveLedgerEntries,
   })
   await joined.bootstrapLedger({ tokens: group.ledgerTokens })
-  return { group: await deriveGroup(group, result.newState as EngineState), joined }
+  return { group: await deriveGroup({ group, state: result.newState as EngineState }), joined }
 }
 
 export async function enact(group: GroupHandle, tokens: Array<string>) {
@@ -159,7 +167,7 @@ export async function enact(group: GroupHandle, tokens: Array<string>) {
     enacted: tokens,
     requireAdmin: false,
   })
-  const derived = await deriveGroup(group, nativeState(nativeState(result.state)))
+  const derived = await deriveGroup({ group, state: nativeState(nativeState(result.state)) })
   await derived.applyLedgerEntries(result.enacted)
   return { group: derived, message: result.commit }
 }

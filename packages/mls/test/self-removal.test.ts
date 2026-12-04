@@ -20,11 +20,11 @@ afterEach(() => vi.restoreAllMocks())
 async function pair(peerIat = 100) {
   const setup = await pipelineGroup()
   const peer = agent(51)
-  const fixture = await lowLevelWelcome(
-    setup.group,
-    peer,
-    await timedBinding({ identity: peer, iat: peerIat, exp: 200 }),
-  )
+  const fixture = await lowLevelWelcome({
+    group: setup.group,
+    identity: peer,
+    binding: await timedBinding({ identity: peer, iat: peerIat, exp: 200 }),
+  })
   return { ...fixture, identity: setup.identity, peer, tokens: setup.tokens }
 }
 
@@ -232,11 +232,11 @@ test('staleEpochProposalIgnored', async () => {
 test('twoSelfRemovalsOneCommit', async () => {
   const first = await pair()
   const third = agent(61)
-  const second = await lowLevelWelcome(
-    first.author,
-    third,
-    await timedBinding({ identity: third, iat: 100, exp: 200 }),
-  )
+  const second = await lowLevelWelcome({
+    group: first.author,
+    identity: third,
+    binding: await timedBinding({ identity: third, iat: 100, exp: 200 }),
+  })
   await first.joined.processMessage({ message: second.message })
   const epoch = second.author.epoch
   const proposals = await Promise.all([

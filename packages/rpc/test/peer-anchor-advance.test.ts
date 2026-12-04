@@ -20,7 +20,11 @@ const flush = () => new Promise((r) => setTimeout(r, 50))
 const MEMBERS = ['alice', 'bob', 'carol']
 
 const chatTopic = (epoch: number): string =>
-  protocolTopic({ secret: fakeEpochSecret(epoch, APP_TOPIC_LABEL), epoch, protocol: 'chat' })
+  protocolTopic({
+    secret: fakeEpochSecret({ epoch, label: APP_TOPIC_LABEL }),
+    epoch,
+    protocol: 'chat',
+  })
 
 describe('the member that authors a roster change rotates with the members that apply it', () => {
   test('a Remove this peer authors lands it on the anchor every applying member reaches', async () => {
@@ -29,21 +33,31 @@ describe('the member that authors a roster change rotates with the members that 
     const aliceSaw: Array<unknown> = []
     const bobSaw: Array<unknown> = []
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      epoch: 1,
-      members: MEMBERS,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data) },
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data) },
+      },
     })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      members: MEMBERS,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data) },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data) },
+      },
     })
     await flush()
     expect(alice.peer.anchorEpoch()).toBe(1)
     expect(bob.peer.anchorEpoch()).toBe(1)
 
-    await alice.peer.commit({ build: buildRemoveCommit(alice, 'carol') })
+    await alice.peer.commit({ build: buildRemoveCommit({ member: alice, victimDID: 'carol' }) })
     await flush()
 
     expect(alice.mls.leaves()).not.toContain('carol')
@@ -78,19 +92,29 @@ describe('the member that authors a roster change rotates with the members that 
     const aliceSaw: Array<unknown> = []
     const bobSaw: Array<unknown> = []
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      epoch: 1,
-      members: MEMBERS,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data) },
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data) },
+      },
     })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      members: MEMBERS,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data) },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data) },
+      },
     })
     await flush()
 
-    await alice.peer.commit({ build: buildInviteCommit(alice, 'dave') })
+    await alice.peer.commit({ build: buildInviteCommit({ member: alice, inviteeDID: 'dave' }) })
     await flush()
 
     expect(alice.welcomes).toEqual(['dave'])
@@ -125,19 +149,29 @@ describe('a same-DID leaf replacement rotates the anchor its Welcome joiner seed
     const bobSaw: Array<unknown> = []
     const carolSaw: Array<unknown> = []
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      epoch: 1,
-      members: MEMBERS,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data) },
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data) },
+      },
     })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      members: MEMBERS,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data) },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data) },
+      },
     })
     await flush()
 
-    await alice.peer.commit({ build: buildReplaceCommit(alice, 'carol') })
+    await alice.peer.commit({ build: buildReplaceCommit({ member: alice, inviteeDID: 'carol' }) })
     await flush()
 
     expect(alice.welcomes).toEqual(['carol'])
@@ -146,10 +180,15 @@ describe('a same-DID leaf replacement rotates the anchor its Welcome joiner seed
     expect(alice.mls.epoch()).toBe(2)
     expect(bob.mls.epoch()).toBe(2)
 
-    const carol = makeMLSPeer(hub, 'carol', recoverySecret, {
-      epoch: 2,
-      members: MEMBERS,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void carolSaw.push(ctx.data) },
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret,
+      options: {
+        epoch: 2,
+        members: MEMBERS,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void carolSaw.push(ctx.data) },
+      },
     })
     await flush()
 
@@ -180,10 +219,15 @@ describe('a peer that adopts a journalled roster change reads its backlog and ro
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
 
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, members: MEMBERS, handlers })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, members: MEMBERS, handlers },
+    })
     await flush()
 
-    const build = buildRemoveCommit(bob, 'carol')
+    const build = buildRemoveCommit({ member: bob, victimDID: 'carol' })
     await expect(
       bob.peer.commit({
         build: async () => ({
@@ -212,7 +256,12 @@ describe('a peer that adopts a journalled roster change reads its backlog and ro
       }),
     })
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     hub.reattach('bob')
     await flush()
 
@@ -244,10 +293,15 @@ describe('an ephemeral dispatch lands on the segment that contains its seal epoc
       },
     }
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      epoch: 1,
-      members: MEMBERS,
-      anchorStore,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        anchorStore,
+      },
     })
     await flush()
 
@@ -289,12 +343,22 @@ describe('a logged dispatch lands on the segment that contains its seal epoch', 
       },
     }
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      epoch: 1,
-      members: MEMBERS,
-      anchorStore,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        anchorStore,
+      },
     })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, members: MEMBERS, handlers })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, members: MEMBERS, handlers },
+    })
     await flush()
 
     await bob.peer.dispose()
@@ -316,7 +380,12 @@ describe('a logged dispatch lands on the segment that contains its seal epoch', 
     const abandoned = await hub.fetchTopic({ subscriberDID: 'alice', topicID: chatTopic(1) })
     expect(abandoned.messages).toHaveLength(0)
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     hub.reattach('bob')
     await vi.waitFor(() => expect(seen).toEqual([{ text: 'mid-rotation' }]))
 
@@ -333,12 +402,22 @@ describe('a failed epoch teardown still leaves a lane at the new anchor', () => 
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x9a)
     const aliceSaw: Array<unknown> = []
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      epoch: 1,
-      members: MEMBERS,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data) },
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data) },
+      },
     })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, members: MEMBERS })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, members: MEMBERS },
+    })
     await flush()
 
     let rejected = 0

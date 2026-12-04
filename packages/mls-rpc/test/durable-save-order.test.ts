@@ -44,7 +44,13 @@ describe('real MLS durable host save ordering', () => {
         next.resolve()
       }
     }
-    const saveHandle = async (state: Uint8Array, version: number, wait?: Promise<void>) => {
+    type SaveHandleParams = {
+      state: Uint8Array
+      version: number
+      wait?: Promise<void>
+    }
+
+    const saveHandle = async ({ state, version, wait }: SaveHandleParams) => {
       return serialized(async () => {
         entered.resolve()
         await wait
@@ -87,7 +93,7 @@ describe('real MLS durable host save ordering', () => {
       position: '1',
     }
 
-    const earlierSave = saveHandle(before, 1, gate.promise)
+    const earlierSave = saveHandle({ state: before, version: 1, wait: gate.promise })
     await entered.promise
     const opening = receiverPort.unwrap({ bytes: sealed, expectedAAD: aad, frame })
     await persistEntered.promise
@@ -103,7 +109,7 @@ describe('real MLS durable host save ordering', () => {
     expect(savedState).toEqual(serializeGroupState(receiver.handle).mlsState)
     expect(await pending.list()).toHaveLength(1)
 
-    expect(await saveHandle(before, 1)).toBe(false)
+    expect(await saveHandle({ state: before, version: 1 })).toBe(false)
     expect(savedState).toEqual(serializeGroupState(receiver.handle).mlsState)
     const restored = await restoreGroupState({
       serialized: { ...serializeGroupState(receiver.handle), mlsState: savedState },

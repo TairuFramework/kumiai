@@ -132,7 +132,7 @@ export const gatherHostMembers = {
 } as const satisfies HostMembers<GatherOptions>
 
 export function wrapGatherOptions(boundary: HostBoundary, options: GatherOptions): GatherOptions {
-  return selectHostMembers(boundary, options, gatherHostMembers)
+  return selectHostMembers({ boundary, value: options, members: gatherHostMembers })
 }
 
 export function createHostBoundary(): HostBoundary {
@@ -150,7 +150,13 @@ export function createHostBoundary(): HostBoundary {
     }
   }
 
-  const invoke = (callback: Callable, receiver: unknown, args: Array<unknown>): unknown => {
+  type InvokeParams = {
+    callback: Callable
+    receiver: unknown
+    args: Array<unknown>
+  }
+
+  const invoke = ({ callback, receiver, args }: InvokeParams): unknown => {
     if (closed) throw new PeerDisposedError('Host boundary is closed')
     active++
     try {
@@ -177,7 +183,7 @@ export function createHostBoundary(): HostBoundary {
     let view: object
     if (typeof value === 'function') {
       view = new Proxy(value, {
-        apply: (target, receiver, args) => invoke(target as Callable, receiver, args),
+        apply: (target, receiver, args) => invoke({ callback: target as Callable, receiver, args }),
       })
     } else {
       view = new Proxy(
@@ -193,7 +199,7 @@ export function createHostBoundary(): HostBoundary {
             const member =
               descriptor?.get == null
                 ? Reflect.get(value, key, value)
-                : invoke(descriptor.get as Callable, value, [])
+                : invoke({ callback: descriptor.get as Callable, receiver: value, args: [] })
             if (typeof member !== 'function') return member
             let methods = receivers.get(value)
             if (methods == null) {
@@ -206,7 +212,7 @@ export function createHostBoundary(): HostBoundary {
             const method: Callable =
               views.get(callback) === callback
                 ? (...args) => Reflect.apply(callback, value, args)
-                : (...args) => invoke(callback, value, args)
+                : (...args) => invoke({ callback, receiver: value, args })
             methods.set(callback, method)
             views.set(method, method)
             return method
@@ -243,11 +249,17 @@ export function createHostBoundary(): HostBoundary {
   }
 }
 
-function selectHostMembers<TValue extends object>(
-  boundary: HostBoundary,
-  value: TValue,
-  members: Record<keyof TValue, MemberKind>,
-): TValue {
+type SelectHostMembersParams<TValue extends object> = {
+  boundary: HostBoundary
+  value: TValue
+  members: Record<keyof TValue, MemberKind>
+}
+
+function selectHostMembers<TValue extends object>({
+  boundary,
+  value,
+  members,
+}: SelectHostMembersParams<TValue>): TValue {
   const wrapped = boundary.wrap(value)
   const view = {}
   for (const [key, kind] of Object.entries(members)) {
@@ -261,14 +273,14 @@ function selectHostMembers<TValue extends object>(
 }
 
 export function wrapPendingCommit(boundary: HostBoundary, value: PendingCommit): PendingCommit {
-  return selectHostMembers(boundary, value, pendingCommitHostMembers)
+  return selectHostMembers({ boundary, value, members: pendingCommitHostMembers })
 }
 
 export function wrapPendingRecovery(
   boundary: HostBoundary,
   value: PendingRecovery,
 ): PendingRecovery {
-  return selectHostMembers(boundary, value, pendingRecoveryHostMembers)
+  return selectHostMembers({ boundary, value, members: pendingRecoveryHostMembers })
 }
 
 export function wrapPeerHost<TParams extends object>(
@@ -290,16 +302,24 @@ export function wrapPeerHost<TParams extends object>(
     let selected: unknown
     if (kind === 'crypto') {
       const crypto = value as GroupCrypto
-      selected = selectHostMembers(boundary, crypto, cryptoHostMembers)
+      selected = selectHostMembers({ boundary, value: crypto, members: cryptoHostMembers })
       Object.defineProperty(selected, 'pending', {
         enumerable: true,
         value:
           crypto.pending == null
             ? undefined
-            : selectHostMembers(boundary, crypto.pending, pendingFrameHostMembers),
+            : selectHostMembers({
+                boundary,
+                value: crypto.pending,
+                members: pendingFrameHostMembers,
+              }),
       })
     } else if (key === 'anchorStore')
-      selected = selectHostMembers(boundary, value as AnchorStore, anchorStoreHostMembers)
+      selected = selectHostMembers({
+        boundary,
+        value: value as AnchorStore,
+        members: anchorStoreHostMembers,
+      })
     else if (kind === 'mls') {
       const mls = value as GroupMLS
       if (
@@ -308,7 +328,7 @@ export function wrapPeerHost<TParams extends object>(
       ) {
         throw new CommitBuildHooksError()
       }
-      selected = selectHostMembers(boundary, mls, mlsHostMembers)
+      selected = selectHostMembers({ boundary, value: mls, members: mlsHostMembers })
     } else if (kind === 'handlers') {
       selected = Object.fromEntries(
         Object.entries(value as Record<string, object>).map(([name, handlers]) => [
@@ -330,7 +350,7 @@ export function wrapCommitBuild(
   boundary: HostBoundary,
   build: () => Promise<PendingCommit>,
 ): () => Promise<PendingCommit> {
-  return selectHostMembers(boundary, { build }, commitBuildHostMembers).build
+  return selectHostMembers({ boundary, value: { build }, members: commitBuildHostMembers }).build
 }
 
 export const journalSerializationHostMembers = {

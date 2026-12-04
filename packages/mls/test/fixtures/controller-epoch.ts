@@ -39,7 +39,7 @@ export async function buildEpoch({
   const log: ControllerLog = { chain: [inception], events: [] }
   const root = { root: { seed, profile: 0 } }
   const headOf = async () => {
-    const folded = await foldControllerLog(did, log)
+    const folded = await foldControllerLog({ did, log })
     if (!folded.ok) throw new Error(folded.reason)
     return folded.head
   }

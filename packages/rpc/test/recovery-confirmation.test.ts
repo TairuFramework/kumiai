@@ -17,8 +17,9 @@ describe('recovery ordering', { concurrent: false }, () => {
     let time = 0
     const cache = createRecoveryCache(release, () => time)
     const first = new Uint8Array([1])
-    cache.set('0', first, 100)
-    for (let index = 1; index <= 1024; index++) cache.set(String(index), new Uint8Array([1]), 100)
+    cache.set({ key: '0', value: first, expiresAt: 100 })
+    for (let index = 1; index <= 1024; index++)
+      cache.set({ key: String(index), value: new Uint8Array([1]), expiresAt: 100 })
     expect(cache.get('0')).toBeUndefined()
     expect(first).toEqual(new Uint8Array([0]))
     expect(cache.get('1024')).toBeDefined()
@@ -98,7 +99,7 @@ test('injected clock expires cached secrets without advancing global time', () =
     () => monotonicTime,
   )
   try {
-    cache.set('clock', secret, 200)
+    cache.set({ key: 'clock', value: secret, expiresAt: 200 })
     expect(cache.get('clock')?.value).toBe(secret)
     monotonicTime = 201
     expect(cache.get('clock')).toBeUndefined()

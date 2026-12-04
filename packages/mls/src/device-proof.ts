@@ -21,11 +21,17 @@ export type DeviceProofContext = {
   controllerOf: (deviceDID: string) => string | undefined
 }
 
-export async function verifyDeviceEntry(
-  verified: VerifiedLedgerEntry<DeviceValue>,
-  ctx: DeviceProofContext,
-  options?: CryptoOptions & YieldOptions,
-): Promise<boolean> {
+export type VerifyDeviceEntryParams = {
+  verified: VerifiedLedgerEntry<DeviceValue>
+  ctx: DeviceProofContext
+  options?: CryptoOptions & YieldOptions
+}
+
+export async function verifyDeviceEntry({
+  verified,
+  ctx,
+  options,
+}: VerifyDeviceEntryParams): Promise<boolean> {
   const issuer = normalizeDID(verified.issuer)
   const subject = normalizeDID(verified.entry.subject)
   const value = verified.entry.value

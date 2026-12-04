@@ -31,7 +31,7 @@ describe('createHubMux', () => {
     const hub = new FakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
     const a = mux.bus.subscribe({ topicID: 'topic:y', onMessage: () => {} })
-    const b = mux.onInbound('topic:y', () => {})
+    const b = mux.onInbound({ topicID: 'topic:y', listener: () => {} })
     expect(hub.subscriberCount('topic:y')).toBe(1)
     a()
     b()
@@ -53,9 +53,12 @@ describe('createHubMux', () => {
     const mux = createHubMux({ hub, localDID: 'bob' })
     const order: Array<string> = []
     const senders: Array<string> = []
-    mux.onInbound('topic:z', (msg: StoredMessage) => {
-      order.push('onInbound')
-      senders.push(msg.senderDID)
+    mux.onInbound({
+      topicID: 'topic:z',
+      listener: (msg: StoredMessage) => {
+        order.push('onInbound')
+        senders.push(msg.senderDID)
+      },
     })
     const sub = mux.mailbox.receive({ subscriberDID: 'bob' })
     void (async () => {
@@ -76,8 +79,11 @@ describe('createHubMux', () => {
     const mux = createHubMux({ hub, localDID: 'bob' })
     const other = createHubMux({ hub, localDID: 'carol' })
     let seen: StoredMessage | undefined
-    other.onInbound('topic:p', (msg) => {
-      seen = msg
+    other.onInbound({
+      topicID: 'topic:p',
+      listener: (msg) => {
+        seen = msg
+      },
     })
     await mux.mailbox.publish({ senderDID: 'bob', topicID: 'topic:p', payload: fromUTF('hey') })
     await flush()
@@ -108,13 +114,16 @@ describe('createHubMux', () => {
     const mux = createHubMux({ hub, localDID: 'bob' })
     const got: Array<string> = []
     let started = false
-    mux.onInbound('topic:lazy', () => {
-      if (started) return
-      started = true
-      const sub = mux.mailbox.receive({ subscriberDID: 'bob' })
-      void (async () => {
-        for await (const msg of sub) got.push(toUTF(msg.payload))
-      })()
+    mux.onInbound({
+      topicID: 'topic:lazy',
+      listener: () => {
+        if (started) return
+        started = true
+        const sub = mux.mailbox.receive({ subscriberDID: 'bob' })
+        void (async () => {
+          for await (const msg of sub) got.push(toUTF(msg.payload))
+        })()
+      },
     })
 
     await hub.publish({ senderDID: 'alice', topicID: 'topic:lazy', payload: fromUTF('first') })

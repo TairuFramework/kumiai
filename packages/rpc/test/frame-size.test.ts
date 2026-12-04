@@ -33,10 +33,14 @@ test('measures final base64 at the hub boundary', () => {
 test('frameCapBeforeSideEffects', async () => {
   for (const rawFrameBytes of [786_432, 786_433]) {
     const hub = new FakeHub()
-    const member = makeMLSPeer(hub, 'did:key:alice', new Uint8Array(32).fill(31))
+    const member = makeMLSPeer({
+      hub,
+      localDID: 'did:key:alice',
+      recoverySecret: new Uint8Array(32).fill(31),
+    })
     try {
       await member.peer.replay()
-      const pending = await buildLedgerCommit(member, [])()
+      const pending = await buildLedgerCommit({ member, tokens: [] })()
       member.crypto.sealEntries = async () => ({
         sealed: new Uint8Array(rawFrameBytes - pending.commit.length - 9),
         epoch: member.mls.epoch(),
@@ -82,7 +86,11 @@ test('all publishing routes reject oversized final payloads', async () => {
 
 test('app sizing uses the sealed payload', async () => {
   const hub = new FakeHub()
-  const member = makeMLSPeer(hub, 'did:key:alice', new Uint8Array(32).fill(31))
+  const member = makeMLSPeer({
+    hub,
+    localDID: 'did:key:alice',
+    recoverySecret: new Uint8Array(32).fill(31),
+  })
   try {
     await member.peer.replay()
     const wrap = vi.spyOn(member.crypto, 'wrap').mockResolvedValue(new Uint8Array(786_433))

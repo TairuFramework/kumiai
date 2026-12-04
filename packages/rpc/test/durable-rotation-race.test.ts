@@ -13,8 +13,13 @@ describe('durable app rotation', () => {
   test('a failed anchor export holds an accepted new-epoch dispatch', async () => {
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x94)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      members: ['alice', 'bob', 'carol'],
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        members: ['alice', 'bob', 'carol'],
+      },
     })
     await bob.peer.protocol('chat').to('alice')
     hub.detach('bob')
@@ -26,9 +31,9 @@ describe('durable app rotation', () => {
       return originalExport({ label, length })
     })
     await publishCommit({ hub, senderDID: 'admin', recoverySecret, epoch: 1, removes: ['carol'] })
-    await expect(bob.peer.commit({ build: buildLedgerCommit(bob, []) })).rejects.toThrow(
-      'export failed',
-    )
+    await expect(
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
+    ).rejects.toThrow('export failed')
     const before = hub.published.length
     await bob.peer.protocol('chat').dispatch('chat/posted', {
       data: { text: 'must not leave' },
@@ -43,8 +48,13 @@ describe('durable app rotation', () => {
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x93)
     const seen = vi.fn()
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      members: ['alice', 'bob', 'carol'],
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        members: ['alice', 'bob', 'carol'],
+      },
     })
     await bob.peer.protocol('chat').to('alice')
     hub.detach('bob')
@@ -66,12 +76,12 @@ describe('durable app rotation', () => {
     })
     await publishCommit({ hub, senderDID: 'admin', recoverySecret, epoch: 1, removes: ['carol'] })
     const oldTopic = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
     const newTopic = protocolTopic({
-      secret: fakeEpochSecret(2, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 2, label: APP_TOPIC_LABEL }),
       epoch: 2,
       protocol: 'chat',
     })
@@ -122,9 +132,11 @@ describe('durable app rotation', () => {
       }),
       localDID: 'alice',
       protocols: { chat },
-      eventHandlers: new Map([['chat', adaptBusHandlers(chat, { 'chat/posted': seen }).events]]),
+      eventHandlers: new Map([
+        ['chat', adaptBusHandlers({ protocol: chat, handlers: { 'chat/posted': seen } }).events],
+      ]),
       retentionSeconds: 60,
-      anchor: () => ({ epoch: 2, secret: fakeEpochSecret(2, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 2, secret: fakeEpochSecret({ epoch: 2, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await lane.deliver()

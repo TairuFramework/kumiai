@@ -17,11 +17,13 @@ const beta = {
 
 type Protocols = { alpha: typeof alpha; beta: typeof beta }
 
-function makePeer(
-  hub: FakeHub,
-  localDID: string,
-  handlers: Partial<Record<'alpha' | 'beta', Record<string, unknown>>>,
-) {
+type MakePeerParams = {
+  hub: FakeHub
+  localDID: string
+  handlers: Partial<Record<'alpha' | 'beta', Record<string, unknown>>>
+}
+
+function makePeer({ hub, localDID, handlers }: MakePeerParams) {
   const crypto = createFakeCrypto({ epoch: 1, localDID })
   return createGroupPeer<Protocols>({
     hub,
@@ -36,18 +38,22 @@ describe('directed frames route to only the addressed protocol', () => {
   test('a call on alpha runs only alpha’s handler, and the caller sees only alpha’s reply', async () => {
     const hub = new FakeHub()
     const counts = { alpha: 0, beta: 0 }
-    const a = makePeer(hub, 'a', {})
-    const b = makePeer(hub, 'b', {
-      alpha: {
-        ping: () => {
-          counts.alpha++
-          return { from: 'alpha' }
+    const a = makePeer({ hub, localDID: 'a', handlers: {} })
+    const b = makePeer({
+      hub,
+      localDID: 'b',
+      handlers: {
+        alpha: {
+          ping: () => {
+            counts.alpha++
+            return { from: 'alpha' }
+          },
         },
-      },
-      beta: {
-        ping: () => {
-          counts.beta++
-          return { from: 'beta' }
+        beta: {
+          ping: () => {
+            counts.beta++
+            return { from: 'beta' }
+          },
         },
       },
     })
@@ -67,18 +73,22 @@ describe('directed frames route to only the addressed protocol', () => {
   test('two clients from the same caller to the same member each get only their own protocol’s reply', async () => {
     const hub = new FakeHub()
     const counts = { alpha: 0, beta: 0 }
-    const a = makePeer(hub, 'a', {})
-    const b = makePeer(hub, 'b', {
-      alpha: {
-        ping: () => {
-          counts.alpha++
-          return { from: 'alpha' }
+    const a = makePeer({ hub, localDID: 'a', handlers: {} })
+    const b = makePeer({
+      hub,
+      localDID: 'b',
+      handlers: {
+        alpha: {
+          ping: () => {
+            counts.alpha++
+            return { from: 'alpha' }
+          },
         },
-      },
-      beta: {
-        ping: () => {
-          counts.beta++
-          return { from: 'beta' }
+        beta: {
+          ping: () => {
+            counts.beta++
+            return { from: 'beta' }
+          },
         },
       },
     })

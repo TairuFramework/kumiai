@@ -59,7 +59,7 @@ export async function registerDevice({
       enacted: [token],
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup(group, result.state, params)
+    const newGroup = await deriveGroup({ group, state: result.state, options: params })
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
       commitMessage: result.commit,
@@ -98,7 +98,7 @@ export async function labelDevice({
       enacted: [token],
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup(group, result.state, params)
+    const newGroup = await deriveGroup({ group, state: result.state, options: params })
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
       commitMessage: result.commit,
@@ -159,7 +159,7 @@ export async function addDevice({
     if (result.welcome == null) {
       throw new Error('addDevice: expected a Welcome message for the add proposal')
     }
-    const newGroup = await deriveGroup(group, result.state, params)
+    const newGroup = await deriveGroup({ group, state: result.state, options: params })
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
       commitMessage: result.commit,
@@ -201,7 +201,7 @@ export async function revokeDevice({
       enacted: [token],
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup(group, result.state, params)
+    const newGroup = await deriveGroup({ group, state: result.state, options: params })
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
       commitMessage: result.commit,
@@ -240,7 +240,7 @@ export async function announceControllerBeacon({
       enacted: [token],
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup(group, result.state, params)
+    const newGroup = await deriveGroup({ group, state: result.state, options: params })
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
       commitMessage: result.commit,

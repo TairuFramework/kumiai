@@ -2,6 +2,7 @@
 "@kumiai/mls": minor
 "@kumiai/mls-rpc": minor
 "@kumiai/mls-hub": minor
+"@kumiai/hub-client": minor
 "@kumiai/rpc-conformance": minor
 ---
 
@@ -28,3 +29,7 @@ RPC conformance hosts must provide createBoundAdmission separately from createBo
 Self-removal proposal authoring requires a persist callback. It durably reserves and consumes its handshake generation before returning the frame.
 
 Rename the ciphersuite descriptor types to the stack abbreviation casing: KemDescriptor, KemKeyPair, KemEncapParams, KemEncapResult and KemDecapParams become KEMDescriptor, KEMKeyPair, KEMEncapParams, KEMEncapResult and KEMDecapParams.
+
+Functions with three or more parameters take one named parameters object. Changed public signatures:
+
+- `@kumiai/hub-client` publishWithin: `(sent, timeoutMs, peerDID, operation?)` -> `({ sent, timeoutMs, peerDID, operation? }: PublishWithinParams<T>)`, with PublishWithinParams exported.

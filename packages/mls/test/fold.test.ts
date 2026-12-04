@@ -34,12 +34,14 @@ const DAVE = 'did:dave'
 
 const anchor: GroupAnchor = { creatorDID: ALICE, version: 1 }
 
-function op(
-  issuer: string,
-  target: string,
-  action: 'grant' | 'revoke',
-  entryID: string,
-): FoldInput<AdminOp> {
+type OpParams = {
+  issuer: string
+  target: string
+  action: 'grant' | 'revoke'
+  entryID: string
+}
+
+function op({ issuer, target, action, entryID }: OpParams): FoldInput<AdminOp> {
   return {
     entryID,
     verified: {
@@ -49,17 +51,32 @@ function op(
   }
 }
 
-function grant(issuer: string, target: string, entryID: string): FoldInput<AdminOp> {
-  return op(issuer, target, 'grant', entryID)
+type GrantParams = {
+  issuer: string
+  target: string
+  entryID: string
 }
 
-function revoke(issuer: string, target: string, entryID: string): FoldInput<AdminOp> {
-  return op(issuer, target, 'revoke', entryID)
+function grant({ issuer, target, entryID }: GrantParams): FoldInput<AdminOp> {
+  return op({ issuer, target, action: 'grant', entryID })
+}
+
+type RevokeParams = {
+  issuer: string
+  target: string
+  entryID: string
+}
+
+function revoke({ issuer, target, entryID }: RevokeParams): FoldInput<AdminOp> {
+  return op({ issuer, target, action: 'revoke', entryID })
 }
 
 describe('foldLedger', () => {
   test('a caller defines a reducer, folds a list, and reads the projection', () => {
-    const entries: Array<FoldInput<AdminOp>> = [grant(ALICE, BOB, '1'), grant(BOB, CAROL, '2')]
+    const entries: Array<FoldInput<AdminOp>> = [
+      grant({ issuer: ALICE, target: BOB, entryID: '1' }),
+      grant({ issuer: BOB, target: CAROL, entryID: '2' }),
+    ]
 
     const state = foldLedger({ entries, anchor, reducer: adminReducer })
 
@@ -67,8 +84,14 @@ describe('foldLedger', () => {
   })
 
   test('folds in caller order, imposing no order of its own', () => {
-    const forward: Array<FoldInput<AdminOp>> = [grant(ALICE, BOB, '1'), revoke(ALICE, BOB, '2')]
-    const reversed: Array<FoldInput<AdminOp>> = [revoke(ALICE, BOB, '2'), grant(ALICE, BOB, '1')]
+    const forward: Array<FoldInput<AdminOp>> = [
+      grant({ issuer: ALICE, target: BOB, entryID: '1' }),
+      revoke({ issuer: ALICE, target: BOB, entryID: '2' }),
+    ]
+    const reversed: Array<FoldInput<AdminOp>> = [
+      revoke({ issuer: ALICE, target: BOB, entryID: '2' }),
+      grant({ issuer: ALICE, target: BOB, entryID: '1' }),
+    ]
 
     const forwardState = foldLedger({ entries: forward, anchor, reducer: adminReducer })
     const reversedState = foldLedger({ entries: reversed, anchor, reducer: adminReducer })
@@ -79,7 +102,11 @@ describe('foldLedger', () => {
   })
 
   test('same entries in the same order, built two ways, fold to equal state', () => {
-    const built = [grant(ALICE, BOB, '1'), grant(BOB, CAROL, '2'), revoke(ALICE, BOB, '3')]
+    const built = [
+      grant({ issuer: ALICE, target: BOB, entryID: '1' }),
+      grant({ issuer: BOB, target: CAROL, entryID: '2' }),
+      revoke({ issuer: ALICE, target: BOB, entryID: '3' }),
+    ]
     const spread: Array<FoldInput<AdminOp>> = [...built]
     const pushed: Array<FoldInput<AdminOp>> = []
     for (const entry of built) {
@@ -94,9 +121,9 @@ describe('foldLedger', () => {
 
   test('authority is checked against state-so-far, so rotation is sound', () => {
     const entries: Array<FoldInput<AdminOp>> = [
-      grant(ALICE, BOB, '1'),
-      grant(BOB, CAROL, '2'),
-      revoke(ALICE, BOB, '3'),
+      grant({ issuer: ALICE, target: BOB, entryID: '1' }),
+      grant({ issuer: BOB, target: CAROL, entryID: '2' }),
+      revoke({ issuer: ALICE, target: BOB, entryID: '3' }),
     ]
 
     const state = foldLedger({ entries, anchor, reducer: adminReducer })
@@ -131,9 +158,9 @@ describe('foldLedger', () => {
 
   test('an unauthorized issuer is dropped; the fold runs on and a now-authorized issuer applies', () => {
     const entries: Array<FoldInput<AdminOp>> = [
-      grant(BOB, CAROL, '1'),
-      grant(ALICE, BOB, '2'),
-      grant(BOB, DAVE, '3'),
+      grant({ issuer: BOB, target: CAROL, entryID: '1' }),
+      grant({ issuer: ALICE, target: BOB, entryID: '2' }),
+      grant({ issuer: BOB, target: DAVE, entryID: '3' }),
     ]
     const drops: Array<FoldDrop> = []
 
@@ -154,8 +181,8 @@ describe('foldLedger', () => {
 
   test('a frozen input array is neither mutated nor a source of error', () => {
     const entries = Object.freeze([
-      grant(ALICE, BOB, '1'),
-      grant(BOB, CAROL, '2'),
+      grant({ issuer: ALICE, target: BOB, entryID: '1' }),
+      grant({ issuer: BOB, target: CAROL, entryID: '2' }),
     ]) as ReadonlyArray<FoldInput<AdminOp>>
     const before = [...entries]
 

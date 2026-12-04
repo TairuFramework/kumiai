@@ -34,13 +34,18 @@ describe('the drain retains future claims and passes no epoch it failed to read'
     const pruned: Array<AppWindowPruned> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
     await bob.peer.dispose()
     hub.detach('bob')
@@ -58,10 +63,15 @@ describe('the drain retains future claims and passes no epoch it failed to read'
     })
     await flush()
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, {
-      restartOf: bob,
-      handlers,
-      onAppWindowPruned: (event) => void pruned.push(event),
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        restartOf: bob,
+        handlers,
+        onAppWindowPruned: (event) => void pruned.push(event),
+      },
     })
     hub.reattach('bob')
     await flush()
@@ -83,22 +93,27 @@ describe('the drain retains future claims and passes no epoch it failed to read'
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
     await bob.peer.dispose()
     hub.detach('bob')
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at epoch one' } })
     await flush()
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
     expect(alice.mls.epoch()).toBe(3)
     expect(alice.peer.anchorEpoch()).toBe(1)
@@ -106,7 +121,12 @@ describe('the drain retains future claims and passes no epoch it failed to read'
     await flush()
     await flush()
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     hub.reattach('bob')
     await flush()
 
@@ -130,13 +150,18 @@ describe('the drain retains future claims and passes no epoch it failed to read'
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
     await bob.peer.dispose()
     hub.detach('bob')
@@ -149,14 +174,19 @@ describe('the drain retains future claims and passes no epoch it failed to read'
       retain: 'log',
       payload: new Uint8Array([0x03, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
     })
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
     expect(alice.mls.epoch()).toBe(3)
     expect(alice.peer.anchorEpoch()).toBe(1)
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     hub.reattach('bob')
     await flush()
 
@@ -177,20 +207,25 @@ describe('the drain retains future claims and passes no epoch it failed to read'
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
     await bob.peer.dispose()
     hub.detach('bob')
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at epoch one' } })
     await flush()
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at epoch two' } })
     await flush()
@@ -198,7 +233,12 @@ describe('the drain retains future claims and passes no epoch it failed to read'
     expect(alice.mls.epoch()).toBe(2)
 
     hub.failNextFetch(topicID)
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     hub.reattach('bob')
     await flush()
 
@@ -206,7 +246,7 @@ describe('the drain retains future claims and passes no epoch it failed to read'
     expect(restarted.mls.epoch()).toBe(1)
     expect(bob.appCursorStore.stored(topicID)).toBeNull()
 
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
 
     expect(seen).toEqual([{ text: 'at epoch one' }, { text: 'at epoch two' }])
@@ -221,20 +261,20 @@ describe('the drain retains future claims and passes no epoch it failed to read'
     const recoverySecret = new Uint8Array(32).fill(0x94)
     const seen: Array<unknown> = []
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1 })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret, options: { epoch: 1 } })
     await flush()
     await bob.peer.dispose()
     hub.detach('bob')
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at epoch one' } })
     await flush()
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
     expect(alice.mls.epoch()).toBe(2)
 
@@ -259,7 +299,12 @@ describe('the drain retains future claims and passes no epoch it failed to read'
       },
     }
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     hub.reattach('bob')
     await flush()
 
@@ -286,13 +331,18 @@ describe('the drain delivers only what the live lane would', () => {
       'chat/changed': (ctx: { data: unknown }) => void changed.push(ctx.data),
     }
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
     await bob.peer.dispose()
     hub.detach('bob')
@@ -312,7 +362,12 @@ describe('the drain delivers only what the live lane would', () => {
     })
     await flush()
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     hub.reattach('bob')
     await flush()
 
@@ -333,13 +388,18 @@ describe('the drain delivers only what the live lane would', () => {
     const posted: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void posted.push(ctx.data) }
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
     await bob.peer.dispose()
     hub.detach('bob')
@@ -356,7 +416,12 @@ describe('the drain delivers only what the live lane would', () => {
     })
     await flush()
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     hub.reattach('bob')
     await flush()
 
@@ -376,13 +441,18 @@ describe('the drain delivers only what the live lane would', () => {
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
 
     await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'bob said this' } })
@@ -397,7 +467,12 @@ describe('the drain delivers only what the live lane would', () => {
     await flush()
     await flush()
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     hub.reattach('bob')
     await flush()
 

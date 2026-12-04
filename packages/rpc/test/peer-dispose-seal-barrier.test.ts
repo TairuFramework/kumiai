@@ -28,10 +28,14 @@ test('dispose releases seal waiters while drained still waits for an accepted ho
     })
   }
   const runtime = vi.spyOn(observed, 'createEpochRuntime').mockImplementation(observe)
-  const alice = makeMLSPeer(new FakeHub(), 'alice', new Uint8Array(32).fill(0xc1))
+  const alice = makeMLSPeer({
+    hub: new FakeHub(),
+    localDID: 'alice',
+    recoverySecret: new Uint8Array(32).fill(0xc1),
+  })
   try {
     await alice.peer.replay()
-    const build = buildLedgerCommit(alice, ['role:alice=admin'])
+    const build = buildLedgerCommit({ member: alice, tokens: ['role:alice=admin'] })
     const committing = alice.peer
       .commit({
         build: async () => {
@@ -74,7 +78,11 @@ test('dispose releases seal waiters while drained still waits for an accepted ho
 }, 2000)
 
 test('dispose waits for a transport write already inside host crypto', async () => {
-  const alice = makeMLSPeer(new FakeHub(), 'alice', new Uint8Array(32).fill(0xc2))
+  const alice = makeMLSPeer({
+    hub: new FakeHub(),
+    localDID: 'alice',
+    recoverySecret: new Uint8Array(32).fill(0xc2),
+  })
   await alice.peer.replay()
   const sealing = gate()
   const sealed = gate()
@@ -92,7 +100,7 @@ test('dispose waits for a transport write already inside host crypto', async () 
       .dispatch('chat/changed', { data: {} })
       .catch((error: unknown) => error)
     await sealing.promise
-    const build = buildLedgerCommit(alice, ['role:alice=admin'])
+    const build = buildLedgerCommit({ member: alice, tokens: ['role:alice=admin'] })
     const committing = alice.peer
       .commit({
         build: async () => {

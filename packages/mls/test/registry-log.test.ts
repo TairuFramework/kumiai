@@ -31,11 +31,13 @@ const groupID = 'registry-log'
 
 afterEach(() => vi.restoreAllMocks())
 
-function entry(
-  did: string,
-  op: 'seed' | 'log',
-  proof: ControllerLog,
-): FoldInput<registry.DeviceValue> {
+type EntryParams = {
+  did: string
+  op: 'seed' | 'log'
+  proof: ControllerLog
+}
+
+function entry({ did, op, proof }: EntryParams): FoldInput<registry.DeviceValue> {
   return {
     entryID: digestOf({ op, proof }),
     verified: {
@@ -57,14 +59,14 @@ async function replay(did: string, entries: Array<FoldInput>) {
 }
 
 async function folded(did: string, log: ControllerLog) {
-  const result = await foldControllerLog(did, log)
+  const result = await foldControllerLog({ did, log })
   if (!result.ok) throw new Error(result.reason)
   return result
 }
 
 test('seed entry at position 0 seeds the recorded log', async () => {
   const { did, log, members } = await buildEpoch({ members: 1 })
-  const result = await replay(did, [entry(did, 'seed', log)])
+  const result = await replay(did, [entry({ did, op: 'seed', proof: log })])
   expect(result.drops).toEqual([])
   const recorded = registry.recordedLogOf({ registry: result.registry, controller: did })
   const [member] = members
@@ -116,11 +118,15 @@ test.each(['re-added', 'concurrent'] as const)(
     expect(members.get(digestOf(add.event))).toMatchObject({ effective: true, key })
     expect(new Set([...members.values()].map((value) => value.key))).toEqual(new Set([key]))
     const setup = await pipelineGroup({ controllerLog: log })
-    const { author: group } = await belowGateWelcome(setup.group, member.identity, {
-      id: f.did,
-      prefix: log.chain,
-      member: { add: digestOf(add.event), g: 0 },
-      iat: 100,
+    const { author: group } = await belowGateWelcome({
+      group: setup.group,
+      identity: member.identity,
+      binding: {
+        id: f.did,
+        prefix: log.chain,
+        member: { add: digestOf(add.event), g: 0 },
+        iat: 100,
+      },
     })
     const clock = {
       issuer: member.identity.id,
@@ -131,8 +137,14 @@ test.each(['re-added', 'concurrent'] as const)(
         value: { op: 'clock', time: 1050, attest: true } as const,
       },
     }
-    await expect(verifyLifecycleProof(group, clock)).resolves.toMatchObject({ timeFloor: 0 })
-    const applied = await registry.registryApply(clock, group.registry, f.did)
+    await expect(verifyLifecycleProof({ group, verified: clock })).resolves.toMatchObject({
+      timeFloor: 0,
+    })
+    const applied = await registry.registryApply({
+      verified: clock,
+      state: group.registry,
+      controllerID: f.did,
+    })
     expect(applied.controllers.get(f.did)?.attestations).toEqual(new Map([[key, 1050]]))
     expect(applied.controllers.get(f.did)?.timeFloor).toBe(0)
   },
@@ -155,7 +167,7 @@ test('the recorded log refuses another pin for the same member DID', async () =>
     },
   })
   const result = await replay(f.did, [
-    entry(f.did, 'seed', { ...f.log, events: [...f.log.events, add] }),
+    entry({ did: f.did, op: 'seed', proof: { ...f.log, events: [...f.log.events, add] } }),
   ])
   expect(result.drops).toEqual([])
   const recorded = registry.recordedLogOf({ registry: result.registry, controller: f.did })
@@ -181,11 +193,15 @@ test('attest clock is refused when the issuer has no effective incarnation', asy
   const setup = await pipelineGroup({
     controllerLog: { chain: f.log.chain, events: [...f.log.events, removal] },
   })
-  const { author: group } = await belowGateWelcome(setup.group, member.identity, {
-    id: f.did,
-    prefix: f.log.chain,
-    member: { add: member.add, g: 0 },
-    iat: 100,
+  const { author: group } = await belowGateWelcome({
+    group: setup.group,
+    identity: member.identity,
+    binding: {
+      id: f.did,
+      prefix: f.log.chain,
+      member: { add: member.add, g: 0 },
+      iat: 100,
+    },
   })
   const clock = {
     issuer: member.identity.id,
@@ -196,11 +212,12 @@ test('attest clock is refused when the issuer has no effective incarnation', asy
       value: { op: 'clock', time: 200, attest: true } as const,
     },
   }
-  await expect(verifyLifecycleProof(group, clock)).rejects.toMatchObject({
+  await expect(verifyLifecycleProof({ group, verified: clock })).rejects.toMatchObject({
     reason: 'effects-mismatch',
   })
   await expect(
-    async () => await registry.registryApply(clock, group.registry, f.did),
+    async () =>
+      await registry.registryApply({ verified: clock, state: group.registry, controllerID: f.did }),
   ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))
 })
 
@@ -218,20 +235,25 @@ test('seed at a later position, or into a recorded log, is refused', async () =>
       },
     },
   }
-  for (const prefix of [beacon, entry(did, 'seed', log)]) {
-    const result = await replay(did, [prefix, entry(did, 'seed', log)])
+  for (const prefix of [beacon, entry({ did, op: 'seed', proof: log })]) {
+    const result = await replay(did, [prefix, entry({ did, op: 'seed', proof: log })])
     expect(result.drops).toHaveLength(1)
     expect(result.drops[0]?.reason).toBe('invalid lifecycle proof')
   }
   const state = await registry.registryForLog({ controller: did, log })
   await expect(
-    async () => await registry.registryApply(entry(did, 'seed', log).verified, state, did),
+    async () =>
+      await registry.registryApply({
+        verified: entry({ did, op: 'seed', proof: log }).verified,
+        state,
+        controllerID: did,
+      }),
   ).rejects.toThrow()
 })
 
 test('log entry into an empty projection is refused', async () => {
   const { did, log } = await buildEpoch({ members: 1 })
-  const result = await replay(did, [entry(did, 'log', log)])
+  const result = await replay(did, [entry({ did, op: 'log', proof: log })])
   expect(result.drops.map(({ reason }) => reason)).toEqual(['invalid lifecycle proof'])
   expect(registry.recordedLogOf({ registry: result.registry, controller: did })).toBeUndefined()
 })
@@ -249,8 +271,8 @@ test('foldControl keeps an authenticated renewal log entry in a lifecycle group'
     lease: 2000,
   })
   const result = await replay(f.did, [
-    entry(f.did, 'seed', f.log),
-    entry(f.did, 'log', { chain: [], events: [renewal] }),
+    entry({ did: f.did, op: 'seed', proof: f.log }),
+    entry({ did: f.did, op: 'log', proof: { chain: [], events: [renewal] } }),
   ])
   expect(result.drops).toEqual([])
   expect(registry.recordedLogOf({ registry: result.registry, controller: f.did })?.events).toEqual([
@@ -269,8 +291,8 @@ test('log entry with a chain suffix settles without a revoke', async () => {
     snapshot: snapshotOf({ state: head }),
   })
   const result = await replay(did, [
-    entry(did, 'seed', log),
-    entry(did, 'log', { chain: [rotation], events: [] }),
+    entry({ did, op: 'seed', proof: log }),
+    entry({ did, op: 'log', proof: { chain: [rotation], events: [] } }),
   ])
   expect(result.drops).toEqual([])
   expect(registry.recordedLogOf({ registry: result.registry, controller: did })).toEqual({
@@ -286,8 +308,8 @@ test('log entry renewing a member extends the recorded lease', async () => {
     until: 1000,
   })
   const result = await replay(did, [
-    entry(did, 'seed', genesis),
-    ...deltas.map((proof) => entry(did, 'log', proof)),
+    entry({ did, op: 'seed', proof: genesis }),
+    ...deltas.map((proof) => entry({ did, op: 'log', proof })),
   ])
   expect(result.drops).toEqual([])
   const log = registry.recordedLogOf({ registry: result.registry, controller: did })
@@ -335,8 +357,8 @@ for (const descendant of [false, true]) {
           await ingestControllerLog({ controller: did, recorded, proof: { chain: [], events } }),
       ).rejects.toThrow(expect.objectContaining({ reason: 'not-endorsed' }))
       const result = await replay(did, [
-        entry(did, 'seed', recorded),
-        entry(did, 'log', { chain: [], events }),
+        entry({ did, op: 'seed', proof: recorded }),
+        entry({ did, op: 'log', proof: { chain: [], events } }),
       ])
       expect(result.drops.map(({ reason }) => reason)).toEqual(['invalid lifecycle proof'])
       expect(registry.recordedLogOf({ registry: result.registry, controller: did })).toEqual(before)
@@ -491,11 +513,19 @@ test.each([
   if (kind === 'generation') proof.chain.unshift(inception)
   const state = await registry.registryForLog({ controller: did, log })
   await expect(
-    async () => await authenticateLifecycleProof(did, entry(did, 'log', proof).verified, state),
+    async () =>
+      await authenticateLifecycleProof({
+        controllerID: did,
+        verified: entry({ did, op: 'log', proof }).verified,
+        registry: state,
+      }),
   ).rejects.toThrow(
     expect.objectContaining({ reason: kind === 'generation' ? 'needs-reset' : 'effects-mismatch' }),
   )
-  const result = await replay(did, [entry(did, 'seed', log), entry(did, 'log', proof)])
+  const result = await replay(did, [
+    entry({ did, op: 'seed', proof: log }),
+    entry({ did, op: 'log', proof }),
+  ])
   expect(result.drops.map(({ reason }) => reason)).toEqual(['invalid lifecycle proof'])
   expect(registry.recordedLogOf({ registry: result.registry, controller: did })).toEqual(log)
 })
@@ -507,8 +537,8 @@ test('forged copy beside the genuine one stores the genuine copy', async () => {
   if (genuine == null || add == null) throw new Error('Missing events')
   const forged = { ...genuine, sigs: add.sigs }
   const result = await replay(did, [
-    entry(did, 'seed', genesis),
-    entry(did, 'log', { chain: [], events: [forged, genuine] }),
+    entry({ did, op: 'seed', proof: genesis }),
+    entry({ did, op: 'log', proof: { chain: [], events: [forged, genuine] } }),
   ])
   expect(result.drops).toEqual([])
   const stored = registry
@@ -539,8 +569,8 @@ test('chain fork is refused and the prior log is kept', async () => {
       }),
   ).rejects.toThrow(expect.objectContaining({ reason: 'detached' }))
   const result = await replay(did, [
-    entry(did, 'seed', prior),
-    entry(did, 'log', { chain: [...log.chain, right], events: [] }),
+    entry({ did, op: 'seed', proof: prior }),
+    entry({ did, op: 'log', proof: { chain: [...log.chain, right], events: [] } }),
   ])
   expect(result.drops).toHaveLength(1)
   expect(registry.recordedLogOf({ registry: result.registry, controller: did })).toEqual(prior)
@@ -559,8 +589,8 @@ test('a log carrying only a pending event is refused', async () => {
     lease: 2000,
   })
   const result = await replay(did, [
-    entry(did, 'seed', log),
-    entry(did, 'log', { chain: [], events: [renew] }),
+    entry({ did, op: 'seed', proof: log }),
+    entry({ did, op: 'log', proof: { chain: [], events: [renew] } }),
   ])
   expect(result.drops).toHaveLength(1)
   expect(registry.recordedLogOf({ registry: result.registry, controller: did })).toEqual(log)
@@ -604,11 +634,11 @@ test('seed from [icp, reset(snapshot with a denial)] installs the denial with a 
     ],
     events: [],
   }
-  const state = await registry.registryApply(
-    entry(f.did, 'seed', log).verified,
-    registry.registrySeed(),
-    f.did,
-  )
+  const state = await registry.registryApply({
+    verified: entry({ did: f.did, op: 'seed', proof: log }).verified,
+    state: registry.registrySeed(),
+    controllerID: f.did,
+  })
   expect(state.devices.get('did:key:edge')).toEqual({
     controller: f.did,
     status: 'revoked',
@@ -641,8 +671,12 @@ test('genesis seed with an effective creator and a prior denial installs both at
     add: removed.add,
   })
   const log = { ...f.log, events: [...f.log.events, rmv] }
-  const seed = entry(f.did, 'seed', log)
-  const state = await registry.registryApply(seed.verified, registry.registrySeed(), f.did)
+  const seed = entry({ did: f.did, op: 'seed', proof: log })
+  const state = await registry.registryApply({
+    verified: seed.verified,
+    state: registry.registrySeed(),
+    controllerID: f.did,
+  })
   expect(
     await memberRootStatus({
       registry: state,
@@ -691,11 +725,11 @@ test('seed tombstones a member dropped by settlement without denying its DID', a
     snapshot: { members: [], deny: [] },
   })
   const log = { chain: [f.inception, snapshot, drop], events: [] }
-  const state = await registry.registryApply(
-    entry(f.did, 'seed', log).verified,
-    registry.registrySeed(),
-    f.did,
-  )
+  const state = await registry.registryApply({
+    verified: entry({ did: f.did, op: 'seed', proof: log }).verified,
+    state: registry.registrySeed(),
+    controllerID: f.did,
+  })
   expect(state.controllers.get(f.did)?.removedMembers.get(member.add)).toEqual({
     did: member.identity.id,
     gen: 0,
@@ -706,18 +740,18 @@ test('seed tombstones a member dropped by settlement without denying its DID', a
 
 test('empty log entries introduce no authenticated data and are refused', async () => {
   const f = await buildEpoch({ members: 1 })
-  const seed = entry(f.did, 'seed', f.log)
-  const empty = entry(f.did, 'log', { chain: [], events: [] })
+  const seed = entry({ did: f.did, op: 'seed', proof: f.log })
+  const empty = entry({ did: f.did, op: 'log', proof: { chain: [], events: [] } })
   const result = await replay(f.did, [seed, empty])
   expect(result.drops).toHaveLength(1)
   expect(registry.recordedLogOf({ registry: result.registry, controller: f.did })).toEqual(f.log)
   await expect(
     async () =>
-      await authenticateLifecycleProof(
-        f.did,
-        empty.verified,
-        await registry.registryForLog({ controller: f.did, log: f.log }),
-      ),
+      await authenticateLifecycleProof({
+        controllerID: f.did,
+        verified: empty.verified,
+        registry: await registry.registryForLog({ controller: f.did, log: f.log }),
+      }),
   ).rejects.toThrow()
 })
 
@@ -725,12 +759,12 @@ test('sixteen renewal entries replay with linear authenticated event folding', a
   const count = 16
   const f = await buildEpoch({ members: 1, renewEvery: 100, until: count * 100 })
   const entries = [
-    entry(f.did, 'seed', f.genesis),
-    ...f.deltas.map((delta) => entry(f.did, 'log', delta)),
+    entry({ did: f.did, op: 'seed', proof: f.genesis }),
+    ...f.deltas.map((delta) => entry({ did: f.did, op: 'log', proof: delta })),
   ]
   const fold = vi.spyOn(controllerLogModule, 'foldControllerLog')
   const result = await replay(f.did, entries)
-  const checks = fold.mock.calls.reduce((count, [, log]) => count + log.events.length, 0)
+  const checks = fold.mock.calls.reduce((count, [{ log }]) => count + log.events.length, 0)
   expect(result.drops).toEqual([])
   expect(checks).toBeGreaterThan(0)
   expect(checks).toBeLessThanOrEqual(2 * count + 2)
@@ -745,11 +779,15 @@ test('attestTreeTime does not author a clock beyond the member lease', async () 
   const member = f.members[0]
   if (member == null) throw new Error('Missing member')
   const setup = await pipelineGroup({ controllerLog: f.log })
-  const { joined } = await belowGateWelcome(setup.group, member.identity, {
-    id: f.did,
-    prefix: f.log.chain,
-    member: { add: member.add, g: 0 },
-    iat: 100,
+  const { joined } = await belowGateWelcome({
+    group: setup.group,
+    identity: member.identity,
+    binding: {
+      id: f.did,
+      prefix: f.log.chain,
+      member: { add: member.add, g: 0 },
+      iat: 100,
+    },
   })
   const state = engineState(joined)
   const ledger = joined.ledgerTokens

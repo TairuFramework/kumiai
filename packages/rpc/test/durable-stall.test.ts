@@ -14,7 +14,7 @@ import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { buildLedgerCommit, chat, makeMLSPeer } from './fixtures/peer.js'
 
 const topicID = protocolTopic({
-  secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+  secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
   epoch: 1,
   protocol: 'chat',
 })
@@ -43,11 +43,13 @@ function pendingStore() {
   }
 }
 
-async function publish(
-  hub: DurableFakeHub,
-  sender: ReturnType<typeof createFakeCrypto>,
-  text: string,
-) {
+type PublishParams = {
+  hub: DurableFakeHub
+  sender: ReturnType<typeof createFakeCrypto>
+  text: string
+}
+
+async function publish({ hub, sender, text }: PublishParams) {
   return hub.publish({
     topicID,
     senderDID: 'alice',
@@ -68,20 +70,34 @@ describe('durable storage stall', () => {
     const stalled = vi.fn()
     const resumed = vi.fn()
     const handler = vi.fn()
-    const alice = makeMLSPeer(hub, 'alice', secret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', secret, {
-      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port }),
-      handlers: { 'chat/posted': handler },
-      onAppDeliveryStalled: stalled,
-      onAppDeliveryResumed: resumed,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: secret,
+      options: { epoch: 1 },
+    })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: {
+        crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port }),
+        handlers: { 'chat/posted': handler },
+        onAppDeliveryStalled: stalled,
+        onAppDeliveryResumed: resumed,
+      },
     })
     await bob.peer.protocol('chat').to('alice')
     hub.detach('bob')
-    const frame = await publish(hub, createFakeCrypto({ epoch: 1, localDID: 'alice' }), 'retry')
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
-    await expect(bob.peer.commit({ build: buildLedgerCommit(bob, []) })).rejects.toSatisfy(
-      isAppFrameStorageError,
-    )
+    const frame = await publish({
+      hub,
+      sender: createFakeCrypto({ epoch: 1, localDID: 'alice' }),
+      text: 'retry',
+    })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
+    await expect(
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
+    ).rejects.toSatisfy(isAppFrameStorageError)
     expect(stalled).toHaveBeenCalledTimes(1)
     store.setFail(false)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -114,7 +130,7 @@ describe('durable storage stall', () => {
   })
 
   test('reports each blocked protocol once across repeated drains', async () => {
-    const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
+    const anchor = { epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }
     const topics = ['chat', 'other'].map((name) =>
       protocolTopic({ secret: anchor.secret, epoch: 1, protocol: name }),
     )
@@ -270,7 +286,7 @@ describe('durable storage stall', () => {
       },
       onAppDeliveryStalled: stalled,
       onAppDeliveryResumed: resumed,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await lane.deliver()
@@ -334,7 +350,7 @@ describe('durable storage stall', () => {
       },
       onAppDeliveryStalled: stalled,
       onAppDeliveryResumed: resumed,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await lane.deliver()
@@ -391,7 +407,7 @@ describe('durable storage stall', () => {
       appCursorStore: cursor,
       onAppDeliveryStalled: stalled,
       onAppDeliveryResumed: resumed,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await lane.deliver()
@@ -446,7 +462,7 @@ describe('durable storage stall', () => {
       appCursorStore: cursor,
       onAppDeliveryStalled: stalled,
       onAppDeliveryResumed: resumed,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await lane.deliver()
@@ -513,7 +529,7 @@ describe('durable storage stall', () => {
       },
       onAppDeliveryStalled: stalled,
       onAppDeliveryResumed: resumed,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await lane.deliver()
@@ -570,7 +586,7 @@ describe('durable storage stall', () => {
       appCursorStore: createMemoryAppCursorStore(),
       onAppDeliveryStalled: stalled,
       onAppDeliveryResumed: resumed,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await lane.deliver()
@@ -623,7 +639,7 @@ describe('durable storage stall', () => {
       retentionSeconds: 60,
       onAppDeliveryStalled: stalled,
       onAppDeliveryResumed: resumed,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await lane.deliver()
@@ -671,7 +687,7 @@ describe('durable storage stall', () => {
       appCursorStore: cursor,
       onAppDeliveryStalled: notices,
       onAppDeliveryResumed: resumed,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     lane.reset()
@@ -733,7 +749,7 @@ describe('durable storage stall', () => {
       retentionSeconds: 60,
       onAppDeliveryStalled: stalled,
       onAppDeliveryResumed: resumed,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await lane.deliver()
@@ -786,7 +802,7 @@ describe('durable storage stall', () => {
       retentionSeconds: 60,
       onAppDeliveryStalled: stalled,
       onAppDeliveryResumed: resumed,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await lane.restore([frame])
@@ -837,13 +853,16 @@ describe('durable storage stall', () => {
       retentionSeconds: 60,
       onAppDeliveryStalled: stalled,
       onAppDeliveryResumed: resumed,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await lane.restore([record])
     expect(stalled).toHaveBeenCalledTimes(1)
     protocols.missing = chat
-    events.set('missing', adaptBusHandlers(chat, { 'chat/posted': handler }).events)
+    events.set(
+      'missing',
+      adaptBusHandlers({ protocol: chat, handlers: { 'chat/posted': handler } }).events,
+    )
     await lane.deliver()
     await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1))
     await vi.waitFor(() =>
@@ -866,24 +885,34 @@ describe('durable storage stall', () => {
     const resumed = vi.fn((_event: AppDeliveryResumed) => {
       throw new Error('observer failed')
     })
-    const alice = makeMLSPeer(hub, 'alice', secret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', secret, {
-      epoch: 1,
-      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port }),
-      onAppDeliveryStalled: notices,
-      onAppDeliveryResumed: resumed,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: secret,
+      options: { epoch: 1 },
+    })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: {
+        epoch: 1,
+        crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port }),
+        onAppDeliveryStalled: notices,
+        onAppDeliveryResumed: resumed,
+      },
     })
     await bob.peer.protocol('chat').to('alice')
     hub.detach('bob')
     const sender = createFakeCrypto({ epoch: 1, localDID: 'alice' })
-    const first = await publish(hub, sender, 'first')
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
-    await expect(bob.peer.commit({ build: buildLedgerCommit(bob, []) })).rejects.toSatisfy(
-      isAppFrameStorageError,
-    )
-    await expect(bob.peer.commit({ build: buildLedgerCommit(bob, []) })).rejects.toSatisfy(
-      isAppFrameStorageError,
-    )
+    const first = await publish({ hub, sender, text: 'first' })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
+    await expect(
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
+    ).rejects.toSatisfy(isAppFrameStorageError)
+    await expect(
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
+    ).rejects.toSatisfy(isAppFrameStorageError)
     expect(notices).toHaveBeenCalledTimes(1)
     expect(notices).toHaveBeenCalledWith({
       groupID: expect.any(String),
@@ -908,10 +937,14 @@ describe('durable storage stall', () => {
       position: first.sequenceID,
     })
 
-    const second = await publish(hub, createFakeCrypto({ epoch: 2, localDID: 'alice' }), 'second')
-    await expect(bob.peer.commit({ build: buildLedgerCommit(bob, []) })).rejects.toSatisfy(
-      isAppFrameStorageError,
-    )
+    const second = await publish({
+      hub,
+      sender: createFakeCrypto({ epoch: 2, localDID: 'alice' }),
+      text: 'second',
+    })
+    await expect(
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
+    ).rejects.toSatisfy(isAppFrameStorageError)
     expect(notices).toHaveBeenCalledTimes(2)
     expect(notices.mock.calls[1]?.[0]).toMatchObject({ position: second.sequenceID })
     await alice.peer.dispose()
@@ -921,13 +954,22 @@ describe('durable storage stall', () => {
   test('does not deliver an outbox stall notice after peer disposal', async () => {
     const hub = new DurableFakeHub()
     const stalled = vi.fn()
-    const bob = makeMLSPeer(hub, 'bob', secret, {
-      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: pendingStore().port }),
-      onAppDeliveryStalled: stalled,
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: {
+        crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: pendingStore().port }),
+        onAppDeliveryStalled: stalled,
+      },
     })
     await bob.peer.protocol('chat').to('alice')
     hub.detach('bob')
-    await publish(hub, createFakeCrypto({ epoch: 65535, localDID: 'alice' }), 'future')
+    await publish({
+      hub,
+      sender: createFakeCrypto({ epoch: 65535, localDID: 'alice' }),
+      text: 'future',
+    })
 
     let enterBuild: (() => void) | undefined
     const building = new Promise<void>((resolve) => {
@@ -965,20 +1007,34 @@ describe('durable storage stall', () => {
       releaseHandler = resolve
     })
     const handler = vi.fn(async () => held)
-    const alice = makeMLSPeer(hub, 'alice', secret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', secret, {
-      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port }),
-      handlers: { 'chat/posted': handler },
-      onAppDeliveryStalled: stalled,
-      onAppDeliveryResumed: resumed,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: secret,
+      options: { epoch: 1 },
+    })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: {
+        crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port }),
+        handlers: { 'chat/posted': handler },
+        onAppDeliveryStalled: stalled,
+        onAppDeliveryResumed: resumed,
+      },
     })
     await bob.peer.protocol('chat').to('alice')
     hub.detach('bob')
-    await publish(hub, createFakeCrypto({ epoch: 1, localDID: 'alice' }), 'resume')
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
-    await expect(bob.peer.commit({ build: buildLedgerCommit(bob, []) })).rejects.toSatisfy(
-      isAppFrameStorageError,
-    )
+    await publish({
+      hub,
+      sender: createFakeCrypto({ epoch: 1, localDID: 'alice' }),
+      text: 'resume',
+    })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
+    await expect(
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
+    ).rejects.toSatisfy(isAppFrameStorageError)
     expect(stalled).toHaveBeenCalledTimes(1)
 
     store.setFail(false)
@@ -1017,13 +1073,18 @@ describe('durable storage stall', () => {
       release = resolve
     })
     const handler = vi.fn(async () => held)
-    const bob = makeMLSPeer(hub, 'bob', secret, {
-      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port }),
-      handlers: { 'chat/posted': handler },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: {
+        crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port }),
+        handlers: { 'chat/posted': handler },
+      },
     })
     await bob.peer.protocol('chat').to('alice')
     const sender = createFakeCrypto({ epoch: 1, localDID: 'alice' })
-    const frame = await publish(hub, sender, 'held')
+    const frame = await publish({ hub, sender, text: 'held' })
     await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1))
     await expect(
       bob.peer.dropAppFrame({ topicID: 'another topic', position: frame.sequenceID }),
@@ -1032,10 +1093,10 @@ describe('durable storage stall', () => {
       /pending/,
     )
     store.setFail(true)
-    const behind = await publish(hub, sender, 'behind')
-    await expect(bob.peer.commit({ build: buildLedgerCommit(bob, []) })).rejects.toSatisfy(
-      isAppFrameStorageError,
-    )
+    const behind = await publish({ hub, sender, text: 'behind' })
+    await expect(
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
+    ).rejects.toSatisfy(isAppFrameStorageError)
     await expect(bob.peer.dropAppFrame({ topicID, position: behind.sequenceID })).rejects.toThrow(
       /earlier.*pending/,
     )

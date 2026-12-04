@@ -55,8 +55,13 @@ describe('peer host drain', { concurrent: false }, () => {
         if (disposed) hostCallsAfterDispose++
         return clear(id)
       }
-      const member = makeMLSPeer(new FakeHub(), 'alice', new Uint8Array(32).fill(0x73), { journal })
-      const build = buildLedgerCommit(member, ['role:alice=member'])
+      const member = makeMLSPeer({
+        hub: new FakeHub(),
+        localDID: 'alice',
+        recoverySecret: new Uint8Array(32).fill(0x73),
+        options: { journal },
+      })
+      const build = buildLedgerCommit({ member, tokens: ['role:alice=member'] })
       const operation = member.peer.commit({
         build: async () => {
           if (path === 'build') {
@@ -110,7 +115,12 @@ describe('peer host drain', { concurrent: false }, () => {
       },
     }
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice', pending })
-    const member = makeMLSPeer(new FakeHub(), 'alice', new Uint8Array(32).fill(0x71), { crypto })
+    const member = makeMLSPeer({
+      hub: new FakeHub(),
+      localDID: 'alice',
+      recoverySecret: new Uint8Array(32).fill(0x71),
+      options: { crypto },
+    })
     await vi.waitFor(() => expect(entered).toBe(true))
     disposed = true
     await member.peer.dispose()
@@ -149,9 +159,14 @@ describe('peer host drain', { concurrent: false }, () => {
           return exportSecret(...args)
         }
       }
-      const member = makeMLSPeer(new FakeHub(), 'alice', new Uint8Array(32).fill(0x72), {
-        crypto,
-        anchorStore,
+      const member = makeMLSPeer({
+        hub: new FakeHub(),
+        localDID: 'alice',
+        recoverySecret: new Uint8Array(32).fill(0x72),
+        options: {
+          crypto,
+          anchorStore,
+        },
       })
       await vi.waitFor(() => expect(entered).toBe(true))
       await member.peer.dispose()
@@ -177,15 +192,20 @@ describe('peer host drain', { concurrent: false }, () => {
       await pause.promise
       return save(...args)
     }
-    const bob = makeMLSPeer(hub, 'bob', secret, {
-      appCursorStore,
-      handlers: {
-        'chat/posted': () => {
-          delivered++
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: {
+        appCursorStore,
+        handlers: {
+          'chat/posted': () => {
+            delivered++
+          },
         },
       },
     })
-    const alice = makeMLSPeer(hub, 'alice', secret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret })
     try {
       await alice.peer
         .protocol('chat')
@@ -211,8 +231,15 @@ describe('peer host drain', { concurrent: false }, () => {
     const secret = new Uint8Array(32).fill(0x74)
     const members = ['alice', 'bob']
     const recovery = { timeoutMs: 1000, getDelayMs: () => 0, deadlineMs: 3000 }
-    const bob = makeMLSPeer(hub, 'bob', secret, { members, recovery })
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:bob=member']) })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: { members, recovery },
+    })
+    await bob.peer.commit({
+      build: buildLedgerCommit({ member: bob, tokens: ['role:bob=member'] }),
+    })
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const mls = createMemoryGroupMLS({
       recoverySecret: secret,
@@ -228,7 +255,12 @@ describe('peer host drain', { concurrent: false }, () => {
       await pause.promise
       return open(...args)
     }
-    const alice = makeMLSPeer(hub, 'alice', secret, { crypto, mls, members, recovery })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: secret,
+      options: { crypto, mls, members, recovery },
+    })
     const recovering = alice.peer.recover().catch(() => {})
     await vi.waitFor(() => expect(entered).toBe(true), { timeout: recovery.deadlineMs })
     await alice.peer.dispose()
@@ -245,8 +277,18 @@ describe('peer host drain', { concurrent: false }, () => {
     const pause = gate()
     const members = ['alice', 'bob']
     const recovery = { timeoutMs: 60, deadlineMs: 600, getDelayMs: () => 0 }
-    const alice = makeMLSPeer(hub, 'alice', secret, { members, recovery })
-    const bob = makeMLSPeer(hub, 'bob', secret, { members, recovery })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: secret,
+      options: { members, recovery },
+    })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: { members, recovery },
+    })
     const apply = bob.mls.applyRecovery.bind(bob.mls)
     let accepting = false
     bob.mls.applyRecovery = async (...args) => {
@@ -380,9 +422,14 @@ describe('peer host drain', { concurrent: false }, () => {
       await pause.promise
       return markAccepted(...args)
     }
-    const member = makeMLSPeer(hub, 'alice', new Uint8Array(32).fill(0x76), { journal })
+    const member = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: new Uint8Array(32).fill(0x76),
+      options: { journal },
+    })
     const readEpoch = vi.spyOn(member.mls, 'readEpoch')
-    const pending = await buildLedgerCommit(member, ['role:alice=member'])()
+    const pending = await buildLedgerCommit({ member, tokens: ['role:alice=member'] })()
     const onAccepted = vi.spyOn(pending, 'onAccepted')
     const operation = member.peer.commit({ build: async () => pending })
     const owned = operation.catch(() => {})
@@ -397,8 +444,13 @@ describe('peer host drain', { concurrent: false }, () => {
     expect(readEpoch).toHaveBeenCalledTimes(readsBeforeDispose)
     expect(onAccepted).not.toHaveBeenCalled()
     expect(journal.slot()).not.toBeNull()
-    const replacement = makeMLSPeer(hub, 'alice', new Uint8Array(32).fill(0x76), {
-      restartOf: member,
+    const replacement = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: new Uint8Array(32).fill(0x76),
+      options: {
+        restartOf: member,
+      },
     })
     await replacement.peer.replay()
     expect(journal.slot()).toBeNull()
@@ -420,10 +472,15 @@ describe('peer host drain', { concurrent: false }, () => {
       await pause.promise
       return markAccepted(...args)
     }
-    const member = makeMLSPeer(hub, 'alice', secret, { journal })
+    const member = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: secret,
+      options: { journal },
+    })
     await member.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'survived' } })
     const operation = member.peer.commit({
-      build: buildLedgerCommit(member, ['proof']),
+      build: buildLedgerCommit({ member, tokens: ['proof'] }),
       holdLogSends: true,
     })
     const observed = operation.catch(() => {})
@@ -436,7 +493,12 @@ describe('peer host drain', { concurrent: false }, () => {
     await drain.promise
     expect(await member.appOutbox.list()).toHaveLength(1)
     expect(journal.slot()?.holdsLogSends).toBe(true)
-    const replacement = makeMLSPeer(hub, 'alice', secret, { restartOf: member })
+    const replacement = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: secret,
+      options: { restartOf: member },
+    })
     try {
       await replacement.peer.replay()
       await vi.waitFor(async () => expect(await replacement.appOutbox.list()).toEqual([]))
@@ -452,9 +514,14 @@ describe('peer host drain', { concurrent: false }, () => {
   test('a reply timer firing after disposal invokes no host port', async () => {
     const hub = new FakeHub()
     const secret = new Uint8Array(32).fill(0x77)
-    const member = makeMLSPeer(hub, 'bob', secret, {
-      members: ['alice', 'bob'],
-      recovery: { getDelayMs: () => 60000 },
+    const member = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: {
+        members: ['alice', 'bob'],
+        recovery: { getDelayMs: () => 60000 },
+      },
     })
     await member.peer.replay()
     const callbacks: Array<() => void> = []
@@ -514,14 +581,19 @@ describe('peer host drain', { concurrent: false }, () => {
       onAdvance: (epoch) => crypto.setEpoch(epoch),
     })
     mls.prepareRecovery = async () => 'renewal-required'
-    const member = makeMLSPeer(new FakeHub(), 'alice', new Uint8Array(32).fill(0x7a), {
-      crypto,
-      mls,
-      onRecovery: async () => {
-        notices++
-        entered = true
-        await pause.promise
-        throw new Error('observer failure')
+    const member = makeMLSPeer({
+      hub: new FakeHub(),
+      localDID: 'alice',
+      recoverySecret: new Uint8Array(32).fill(0x7a),
+      options: {
+        crypto,
+        mls,
+        onRecovery: async () => {
+          notices++
+          entered = true
+          await pause.promise
+          throw new Error('observer failure')
+        },
       },
     })
     expect(await member.peer.recover()).toEqual({ advanced: false, reenact: [] })
@@ -536,10 +608,14 @@ describe('peer host drain', { concurrent: false }, () => {
   })
 
   test('drainedBeforeDisposeRejects', async () => {
-    const member = makeMLSPeer(new FakeHub(), 'alice', new Uint8Array(32).fill(0x78))
+    const member = makeMLSPeer({
+      hub: new FakeHub(),
+      localDID: 'alice',
+      recoverySecret: new Uint8Array(32).fill(0x78),
+    })
     await expect(member.peer.drained()).rejects.toThrow('dispose')
     await expect(
-      member.peer.commit({ build: buildLedgerCommit(member, ['role:alice=member']) }),
+      member.peer.commit({ build: buildLedgerCommit({ member, tokens: ['role:alice=member'] }) }),
     ).resolves.toMatchObject({})
     expect(member.mls.epoch()).toBe(2)
     await member.peer.dispose()
@@ -549,8 +625,8 @@ describe('peer host drain', { concurrent: false }, () => {
   test('drain resolves after a rejected teardown without hiding the dispose rejection', async () => {
     const error = new Error('transport close failed')
     const fake = new FakeHub()
-    const member = makeMLSPeer(
-      {
+    const member = makeMLSPeer({
+      hub: {
         publish: (params) => fake.publish(params),
         subscribe: ({ subscriberDID: did, topicID: topic, ...options }) =>
           fake.subscribe({ subscriberDID: did, topicID: topic, ...options }),
@@ -570,9 +646,9 @@ describe('peer host drain', { concurrent: false }, () => {
           }
         },
       },
-      'alice',
-      new Uint8Array(32).fill(0x79),
-    )
+      localDID: 'alice',
+      recoverySecret: new Uint8Array(32).fill(0x79),
+    })
     await member.peer.replay()
     await expect(member.peer.dispose()).rejects.toBe(error)
     await expect(member.peer.drained()).resolves.toBeUndefined()

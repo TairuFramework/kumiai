@@ -6,11 +6,13 @@ import { type BroadcastMessage, createBroadcastTransport } from '../src/transpor
 
 const TOPIC = 'group-topic'
 
-function startResponder(
-  bus: ReturnType<typeof createMemoryBus>,
-  from: string,
-  reply: (prm: unknown) => { ok?: unknown; err?: string },
-): TransportTypeHandle {
+type StartResponderParams = {
+  bus: ReturnType<typeof createMemoryBus>
+  from: string
+  reply: (prm: unknown) => { ok?: unknown; err?: string }
+}
+
+function startResponder({ bus, from, reply }: StartResponderParams): TransportTypeHandle {
   const transport = createBroadcastTransport({ topicID: TOPIC, bus })
   let running = true
   ;(async () => {
@@ -42,7 +44,7 @@ type TransportTypeHandle = { dispose: () => Promise<void> }
 describe('BroadcastClient.request', () => {
   test('resolves with the first non-error reply', async () => {
     const bus = createMemoryBus()
-    const r1 = startResponder(bus, 'peer-1', () => ({ ok: { value: 'from-1' } }))
+    const r1 = startResponder({ bus, from: 'peer-1', reply: () => ({ ok: { value: 'from-1' } }) })
     const client = new BroadcastClient({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     })
@@ -56,8 +58,8 @@ describe('BroadcastClient.request', () => {
 
   test('rejects after errorThreshold error replies', async () => {
     const bus = createMemoryBus()
-    const r1 = startResponder(bus, 'peer-1', () => ({ err: 'nope' }))
-    const r2 = startResponder(bus, 'peer-2', () => ({ err: 'nope' }))
+    const r1 = startResponder({ bus, from: 'peer-1', reply: () => ({ err: 'nope' }) })
+    const r2 = startResponder({ bus, from: 'peer-2', reply: () => ({ err: 'nope' }) })
     const client = new BroadcastClient({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     })
@@ -107,9 +109,9 @@ describe('BroadcastClient.request', () => {
 describe('BroadcastClient.gather', () => {
   test('collects distinct replies up to quorum', async () => {
     const bus = createMemoryBus()
-    const r1 = startResponder(bus, 'peer-1', () => ({ ok: 1 }))
-    const r2 = startResponder(bus, 'peer-2', () => ({ ok: 2 }))
-    const r3 = startResponder(bus, 'peer-3', () => ({ ok: 3 }))
+    const r1 = startResponder({ bus, from: 'peer-1', reply: () => ({ ok: 1 }) })
+    const r2 = startResponder({ bus, from: 'peer-2', reply: () => ({ ok: 2 }) })
+    const r3 = startResponder({ bus, from: 'peer-3', reply: () => ({ ok: 3 }) })
     const client = new BroadcastClient({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     })
@@ -126,7 +128,7 @@ describe('BroadcastClient.gather', () => {
 
   test('returns whatever arrived before timeout when quorum not reached', async () => {
     const bus = createMemoryBus()
-    const r1 = startResponder(bus, 'peer-1', () => ({ ok: 'a' }))
+    const r1 = startResponder({ bus, from: 'peer-1', reply: () => ({ ok: 'a' }) })
     const client = new BroadcastClient({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     })
@@ -140,7 +142,7 @@ describe('BroadcastClient.gather', () => {
 
   test('pending gather resolves with partial replies when client is disposed', async () => {
     const bus = createMemoryBus()
-    const r1 = startResponder(bus, 'peer-1', () => ({ ok: 'partial' }))
+    const r1 = startResponder({ bus, from: 'peer-1', reply: () => ({ ok: 'partial' }) })
     const client = new BroadcastClient({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     })

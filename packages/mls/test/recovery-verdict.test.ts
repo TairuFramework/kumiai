@@ -220,11 +220,11 @@ test('external replacement reports denied subjects as invalid and tree-time regr
   const { signLedgerEntry } = await import('../src/ledger.js')
   const initial = await pipelineGroup()
   const bob = agent(61)
-  const { author } = await lowLevelWelcome(
-    initial.group,
-    bob,
-    await timedBinding({ identity: bob, iat: 110, exp: 200 }),
-  )
+  const { author } = await lowLevelWelcome({
+    group: initial.group,
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 110, exp: 200 }),
+  })
   const issuer = agent(81)
   const parent = (await timedBinding({ identity: issuer, iat: 100, exp: 200 })).capability
   const regression = await lowLevelExternal({
@@ -276,7 +276,7 @@ test('opening checks signature, token kind and signed bindings even inside a val
     hpkeInfo: new TextEncoder().encode('kumiai/mls/recovery-verdict/v1'),
     aadDomain: new TextEncoder().encode('kumiai/mls/recovery-verdict-aad/v1'),
     version: 1,
-    fail: (_reason: unknown, message: string) => new Error(message),
+    fail: ({ message }: { message: string }) => new Error(message),
   }
   const base = {
     type: 'kumiai.recovery-verdict',
@@ -369,11 +369,11 @@ test('retained revocation knowledge rejects a signer without changing its tree o
   const { agent, timedBinding, lowLevelWelcome } = await import('./fixtures/lifecycle-pipeline.js')
   const { group } = await pipelineGroup()
   const bob = agent(61)
-  const { author } = await lowLevelWelcome(
+  const { author } = await lowLevelWelcome({
     group,
-    bob,
-    await timedBinding({ identity: bob, iat: 100, exp: 200 }),
-  )
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 100, exp: 200 }),
+  })
   const controller = author.anchor.controller
   if (controller == null) throw new Error('Missing controller')
   const tree = structuredClone(engineState(author).ratchetTree)

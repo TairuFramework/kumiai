@@ -25,19 +25,27 @@ export function hasChainRevoke(chain: ReadonlyArray<unknown>): boolean {
   })
 }
 
-export async function foldChain(
-  did: string,
-  chain: ReadonlyArray<SignedEvent>,
-  options?: CryptoOptions & YieldOptions,
-): Promise<FoldResult> {
-  return foldControllerLog(did, asControllerLog(chain), options)
+export type FoldChainParams = {
+  did: string
+  chain: ReadonlyArray<SignedEvent>
+  options?: CryptoOptions & YieldOptions
 }
 
-export async function foldControllerLog(
-  did: string,
-  log: ControllerLog,
-  options?: CryptoOptions & YieldOptions,
-): Promise<FoldResult> {
+export async function foldChain({ did, chain, options }: FoldChainParams): Promise<FoldResult> {
+  return foldControllerLog({ did, log: asControllerLog(chain), options })
+}
+
+export type FoldControllerLogParams = {
+  did: string
+  log: ControllerLog
+  options?: CryptoOptions & YieldOptions
+}
+
+export async function foldControllerLog({
+  did,
+  log,
+  options,
+}: FoldControllerLogParams): Promise<FoldResult> {
   if (hasChainRevoke(log.chain)) {
     const index = log.chain.findIndex((signed) => hasChainRevoke([signed]))
     return { ok: false, reason: CHAIN_REVOKE_REFUSED, index }
@@ -45,12 +53,19 @@ export async function foldControllerLog(
   return foldLog({ ...options, did: did, input: log })
 }
 
-export async function revokeIndices(
-  did: string,
-  chain: ReadonlyArray<SignedEvent>,
-  subject: string,
-  options?: CryptoOptions & YieldOptions,
-): Promise<Array<number>> {
+export type RevokeIndicesParams = {
+  did: string
+  chain: ReadonlyArray<SignedEvent>
+  subject: string
+  options?: CryptoOptions & YieldOptions
+}
+
+export async function revokeIndices({
+  did,
+  chain,
+  subject,
+  options,
+}: RevokeIndicesParams): Promise<Array<number>> {
   return deviceRevokeIndices({ ...options, did: did, chain: [...chain], subject: subject })
 }
 
@@ -67,7 +82,7 @@ export async function memberDropIndices({
   add,
   ...options
 }: MemberDropIndicesParams): Promise<Array<number>> {
-  const folded = await foldChain(did, chain, options)
+  const folded = await foldChain({ did, chain, options })
   if (!folded.ok) return []
   const indices: Array<number> = []
   for (let index = 1; index < chain.length; index++) {
@@ -87,14 +102,22 @@ export async function memberDropIndices({
   return indices
 }
 
-export async function memberTombstoneIndices(
-  did: string,
-  chain: ReadonlyArray<SignedEvent>,
-  add: string,
-  member: string,
-  options?: CryptoOptions & YieldOptions,
-): Promise<Array<number>> {
-  const folded = await foldChain(did, chain, options)
+export type MemberTombstoneIndicesParams = {
+  did: string
+  chain: ReadonlyArray<SignedEvent>
+  add: string
+  member: string
+  options?: CryptoOptions & YieldOptions
+}
+
+export async function memberTombstoneIndices({
+  did,
+  chain,
+  add,
+  member,
+  options,
+}: MemberTombstoneIndicesParams): Promise<Array<number>> {
+  const folded = await foldChain({ did, chain, options })
   if (!folded.ok) return []
   const indices: Array<number> = []
   for (let index = 1; index < chain.length; index++) {
@@ -113,13 +136,20 @@ export async function memberTombstoneIndices(
   return indices
 }
 
-export async function closureOf(
-  did: string,
-  log: ControllerLog,
-  targets: ReadonlyArray<string>,
-  options?: CryptoOptions & YieldOptions,
-): Promise<ControllerLog | undefined> {
-  const folded = await foldControllerLog(did, log, options)
+export type ClosureOfParams = {
+  did: string
+  log: ControllerLog
+  targets: ReadonlyArray<string>
+  options?: CryptoOptions & YieldOptions
+}
+
+export async function closureOf({
+  did,
+  log,
+  targets,
+  options,
+}: ClosureOfParams): Promise<ControllerLog | undefined> {
+  const folded = await foldControllerLog({ did, log, options })
   if (!folded.ok || folded.head.saturated) return undefined
   const applied = new Set(folded.applied)
   if (targets.some((digest) => !applied.has(digest))) return undefined

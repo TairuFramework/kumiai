@@ -276,11 +276,17 @@ export function createEntryBodies() {
 
 export type GroupBuilder = ReturnType<typeof createEntryBodies>
 
-export async function createFoundingGroup(
-  creator: OwnIdentity,
-  groupID: string,
-  entrySlot: LedgerEntrySlot,
-): Promise<GroupHandle> {
+export type CreateFoundingGroupParams = {
+  creator: OwnIdentity
+  groupID: string
+  entrySlot: LedgerEntrySlot
+}
+
+export async function createFoundingGroup({
+  creator,
+  groupID,
+  entrySlot,
+}: CreateFoundingGroupParams): Promise<GroupHandle> {
   const { group } = await createGroup({
     now: Date.now,
     identity: creator,
@@ -312,11 +318,17 @@ export async function mintInvite(params: {
   return { invite, bundle }
 }
 
-export function buildInviteCommit(
-  member: Member,
-  material: InviteMaterial,
-  deliverWelcome: (welcome: Uint8Array) => void,
-): () => Promise<PendingCommit> {
+export type BuildInviteCommitParams = {
+  member: Member
+  material: InviteMaterial
+  deliverWelcome: (welcome: Uint8Array) => void
+}
+
+export function buildInviteCommit({
+  member,
+  material,
+  deliverWelcome,
+}: BuildInviteCommitParams): () => Promise<PendingCommit> {
   return async () => {
     const committed = await commitInvite({
       now: Date.now,
@@ -354,12 +366,19 @@ export function buildRemoveCommit(member: Member, victimDID: string): () => Prom
   }
 }
 
-export function buildLedgerCommit(
-  member: Member,
-  identity: OwnIdentity,
-  subject: string,
-  value: string,
-): () => Promise<PendingCommit> {
+export type BuildLedgerCommitParams = {
+  member: Member
+  identity: OwnIdentity
+  subject: string
+  value: string
+}
+
+export function buildLedgerCommit({
+  member,
+  identity,
+  subject,
+  value,
+}: BuildLedgerCommitParams): () => Promise<PendingCommit> {
   return async () => {
     const token = await signLedgerEntry({
       identity,

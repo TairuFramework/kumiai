@@ -13,12 +13,14 @@ const chat = {
 } as const satisfies ProtocolDefinition
 type Protocols = { chat: typeof chat }
 
-function makePeer(
-  hub: FakeHub,
-  localDID: string,
-  handlers: Record<string, unknown> = {},
-  crypto?: FakeCrypto,
-) {
+type MakePeerParams = {
+  hub: FakeHub
+  localDID: string
+  handlers?: Record<string, unknown>
+  crypto?: FakeCrypto
+}
+
+function makePeer({ hub, localDID, handlers = {}, crypto }: MakePeerParams) {
   return createGroupPeer<Protocols>({
     hub,
     crypto: crypto ?? createFakeCrypto({ epoch: 1, localDID }),
@@ -57,7 +59,7 @@ function stalledPeer(hub: FakeHub) {
       return base.exportSecret({ label, length })
     },
   }
-  return { peer: makePeer(hub, 'alice', {}, crypto), release }
+  return { peer: makePeer({ hub, localDID: 'alice', handlers: {}, crypto }), release }
 }
 
 const deadline = () =>
@@ -68,8 +70,8 @@ const deadline = () =>
 describe('protocol gather streaming', () => {
   test('forwards onReply and signal, with the normalized sender DID', async () => {
     const hub = new FakeHub()
-    const alice = makePeer(hub, 'alice')
-    const bob = makePeer(hub, LONG_BOB, { 'chat/echo': () => 'hello' })
+    const alice = makePeer({ hub, localDID: 'alice' })
+    const bob = makePeer({ hub, localDID: LONG_BOB, handlers: { 'chat/echo': () => 'hello' } })
     await new Promise((resolve) => setTimeout(resolve, 30))
     const controller = new AbortController()
     const seen: Array<{ senderDID: string; value: string }> = []
@@ -131,7 +133,7 @@ describe('protocol gather streaming', () => {
 
   test('ready winning removes its abort listener', async () => {
     const hub = new FakeHub()
-    const peer = makePeer(hub, 'alice')
+    const peer = makePeer({ hub, localDID: 'alice' })
     const controller = new AbortController()
     const add = vi.spyOn(controller.signal, 'addEventListener')
     const remove = vi.spyOn(controller.signal, 'removeEventListener')
@@ -162,7 +164,7 @@ describe('protocol gather streaming', () => {
         throw error
       },
     }
-    const peer = makePeer(hub, 'alice', {}, crypto)
+    const peer = makePeer({ hub, localDID: 'alice', handlers: {}, crypto })
     const controller = new AbortController()
     const listeners = countAbortListeners(controller.signal)
     await expect(

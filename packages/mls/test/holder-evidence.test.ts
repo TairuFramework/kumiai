@@ -72,7 +72,7 @@ test.each(['build', 'receipt', 'Welcome'] as const)(
   async (path) => {
     const f = await fixture()
     if (path === 'build') {
-      const bundle = await rawBundle(f.group, f.device, f.binding)
+      const bundle = await rawBundle({ group: f.group, identity: f.device, binding: f.binding })
       const { invite } = await createInvite({
         group: f.group,
         identity: f.identity,
@@ -89,14 +89,18 @@ test.each(['build', 'receipt', 'Welcome'] as const)(
         reason: 'missing-holder-evidence',
       })
     } else if (path === 'receipt') {
-      const forged = await rawAdd(f.group, f.device, f.binding)
+      const forged = await rawAdd({ group: f.group, identity: f.device, binding: f.binding })
       await expect(f.group.processMessage({ message: forged.message })).rejects.toMatchObject({
         reason: 'binding',
         cause: { reason: 'missing-holder-evidence' },
       })
       expect(f.group.listMembers()).toHaveLength(1)
     } else {
-      const boundary = await welcomeBoundary(f.group, f.device, f.binding)
+      const boundary = await welcomeBoundary({
+        group: f.group,
+        identity: f.device,
+        binding: f.binding,
+      })
       await expect(boundary.process()).rejects.toMatchObject({ reason: 'missing-holder-evidence' })
     }
   },
@@ -203,7 +207,7 @@ test('deniedHolderGrantRefused', async () => {
   const group = revoked.result.newGroup
   expect(group.currentDenySet().has(f.device.id)).toBe(true)
   expect(group.currentDenySet().has(f.holder.id)).toBe(false)
-  const bundle = await rawBundle(group, f.device, f.evidenced)
+  const bundle = await rawBundle({ group, identity: f.device, binding: f.evidenced })
   const { invite } = await createInvite({ group, identity: f.identity, recipientDID: f.device.id })
   await expect(
     commitInvite({
@@ -297,7 +301,7 @@ test('public key package builder refuses missing evidence', async () => {
 
 test('external replacement refuses missing evidence', async () => {
   const f = await fixture()
-  const bundle = await rawBundle(f.group, f.device, f.evidenced)
+  const bundle = await rawBundle({ group: f.group, identity: f.device, binding: f.evidenced })
   const { invite } = await createInvite({
     group: f.group,
     identity: f.identity,
@@ -349,7 +353,7 @@ test.each(
       ),
     ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
   } else if (path === 'Add build') {
-    const bundle = await rawBundle(f.group, f.device, binding)
+    const bundle = await rawBundle({ group: f.group, identity: f.device, binding })
     const { invite } = await createInvite({
       group: f.group,
       identity: f.identity,
@@ -364,7 +368,7 @@ test.each(
       }).then(() => undefined),
     ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
   } else if (path === 'Add receipt') {
-    const forged = await rawAdd(f.group, f.device, binding)
+    const forged = await rawAdd({ group: f.group, identity: f.device, binding })
     const processing = f.group.processMessage({ message: forged.message })
     await expect(processing).rejects.toMatchObject({
       reason: 'binding',
@@ -373,7 +377,7 @@ test.each(
     await expect(processing).rejects.toHaveProperty('cause', expect.any(LeafBindingError))
     expect(f.group.listMembers()).toHaveLength(1)
   } else {
-    const boundary = await welcomeBoundary(f.group, f.device, binding)
+    const boundary = await welcomeBoundary({ group: f.group, identity: f.device, binding })
     await expect(boundary.process()).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
   }
 })
@@ -430,7 +434,7 @@ test.each(['key-package build', 'Add receipt'] as const)(
         cause: { reason: 'holder-evidence-mismatch' },
       })
     } else {
-      const forged = await rawAdd(f.group, f.device, binding)
+      const forged = await rawAdd({ group: f.group, identity: f.device, binding })
       const processing = f.group.processMessage({ message: forged.message })
       await expect(processing).rejects.toBeInstanceOf(CommitRejectedError)
       await expect(processing).rejects.toMatchObject({
@@ -469,7 +473,7 @@ test('expired holder grant refused on renewal', async () => {
 
 test('expired holder grant refused on external replacement', async () => {
   const f = await fixture()
-  const bundle = await rawBundle(f.group, f.device, f.evidenced)
+  const bundle = await rawBundle({ group: f.group, identity: f.device, binding: f.evidenced })
   const { invite } = await createInvite({
     group: f.group,
     identity: f.identity,

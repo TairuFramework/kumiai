@@ -50,13 +50,21 @@ import { buildManagementCapability } from './fixtures/management-capability.js'
 test('discarding a trusted-issuer revoke leaves live authentication and subscribers untouched', async () => {
   const { group: initial, tokens } = await lifecycleGroup()
   const peer = agent(71)
-  const fixture = await lowLevelWelcome(initial, peer, await bindingFor(peer))
+  const fixture = await lowLevelWelcome({
+    group: initial,
+    identity: peer,
+    binding: await bindingFor({ identity: peer }),
+  })
   const group = fixture.author
   group.confirmAdopted()
   const issuer = agent(51)
   const child = agent(61)
   const parent = await trustedGrant(issuer)
-  const binding = await bindingFor(child, [inception], { identity: issuer, parent })
+  const binding = await bindingFor({
+    identity: child,
+    prefix: [inception],
+    issuer: { identity: issuer, parent },
+  })
   const credential = makeMLSCredential({ identity: child, controller: binding })
   expect(
     await acceptsCredential(engineContext(group).authService, {
@@ -131,7 +139,11 @@ test.each(['leafLifetime', 'trustedGrantLifetime'] as const)(
     const issuer = agent(51)
     const child = agent(61)
     const parent = await trustedGrant(issuer)
-    const binding = await bindingFor(child, [inception], { identity: issuer, parent })
+    const binding = await bindingFor({
+      identity: child,
+      prefix: [inception],
+      issuer: { identity: issuer, parent },
+    })
     const credential = makeMLSCredential({ identity: child, controller: binding })
     const holder = deviceDenyHolderFor(engineContext(candidate) as EngineContext)
     if (holder == null) throw new Error('Missing candidate auth holder')

@@ -15,8 +15,13 @@ describe('work resumed after disposal', () => {
   test('a blocked rebuild does not register a new epoch after disposal returns', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xb1)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      members: ['alice', 'bob', 'carol'],
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        members: ['alice', 'bob', 'carol'],
+      },
     })
     await bob.peer.replay()
 
@@ -71,7 +76,7 @@ describe('work resumed after disposal', () => {
   test('journal replay paused in an epoch read does not adopt after disposal returns', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xb2)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret)
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
     await bob.peer.replay()
 
     const commit = bob.mls.buildCommit([])
@@ -117,7 +122,7 @@ describe('work resumed after disposal', () => {
   test('a commit build resuming after disposal does not write a journal slot', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xb3)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     await alice.peer.replay()
     let releaseBuild = (): void => {}
     const buildGate = new Promise<void>((resolve) => {
@@ -125,7 +130,7 @@ describe('work resumed after disposal', () => {
     })
     let building = false
     try {
-      const build = buildLedgerCommit(alice, ['late=commit'])
+      const build = buildLedgerCommit({ member: alice, tokens: ['late=commit'] })
       const committing = alice.peer.commit({
         build: async () => {
           building = true
@@ -150,7 +155,7 @@ describe('work resumed after disposal', () => {
   test('a commit waiting for ledger completeness reports disposal', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xb7)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     await alice.peer.replay()
     const isLedgerComplete = alice.mls.isLedgerComplete.bind(alice.mls)
     let releaseCheck = (): void => {}
@@ -164,7 +169,9 @@ describe('work resumed after disposal', () => {
       return isLedgerComplete()
     })
     try {
-      const committing = alice.peer.commit({ build: buildLedgerCommit(alice, ['late=ledger']) })
+      const committing = alice.peer.commit({
+        build: buildLedgerCommit({ member: alice, tokens: ['late=ledger'] }),
+      })
       await vi.waitFor(() => expect(checking).toBe(true))
       await alice.peer.dispose()
       releaseCheck()
@@ -179,7 +186,7 @@ describe('work resumed after disposal', () => {
   test('a commit publish resolving after disposal leaves acceptance for replay', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xb4)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     await alice.peer.replay()
     const publish = hub.publish.bind(hub)
     let releasePublish = (): void => {}
@@ -193,7 +200,9 @@ describe('work resumed after disposal', () => {
       return publish(params)
     })
     try {
-      const committing = alice.peer.commit({ build: buildLedgerCommit(alice, ['late=acceptance']) })
+      const committing = alice.peer.commit({
+        build: buildLedgerCommit({ member: alice, tokens: ['late=acceptance'] }),
+      })
       await vi.waitFor(() => expect(publishing).toBe(true))
       await alice.peer.dispose()
       releasePublish()
@@ -210,7 +219,7 @@ describe('work resumed after disposal', () => {
   test('an accepted commit paused in a roster read does not adopt after disposal', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xb5)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     await alice.peer.replay()
     const rosterEntries = alice.mls.rosterEntries.bind(alice.mls)
     let releaseRead = (): void => {}
@@ -224,7 +233,9 @@ describe('work resumed after disposal', () => {
       return rosterEntries()
     })
     try {
-      const committing = alice.peer.commit({ build: buildLedgerCommit(alice, ['late=adoption']) })
+      const committing = alice.peer.commit({
+        build: buildLedgerCommit({ member: alice, tokens: ['late=adoption'] }),
+      })
       await vi.waitFor(() => expect(readStarted).toBe(true))
       await alice.peer.dispose()
       releaseRead()
@@ -240,7 +251,7 @@ describe('work resumed after disposal', () => {
   test('a queued drop does not enter app delivery after disposal', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xb6)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     await alice.peer.replay()
     let releaseBuild = (): void => {}
     const buildGate = new Promise<void>((resolve) => {
@@ -248,7 +259,7 @@ describe('work resumed after disposal', () => {
     })
     let building = false
     try {
-      const build = buildLedgerCommit(alice, [])
+      const build = buildLedgerCommit({ member: alice, tokens: [] })
       const committing = alice.peer.commit({
         build: async () => {
           building = true
@@ -276,7 +287,7 @@ describe('work resumed after disposal', () => {
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xb8)
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
@@ -296,7 +307,7 @@ describe('work resumed after disposal', () => {
         },
       },
     })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { crypto })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret, options: { crypto } })
     await bob.peer.protocol('chat').to('alice')
     await bob.peer.dispose()
     hub.detach('bob')
@@ -311,9 +322,14 @@ describe('work resumed after disposal', () => {
       }),
     })
     const notices = vi.fn()
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, {
-      restartOf: bob,
-      onAppDeliveryStalled: notices,
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        restartOf: bob,
+        onAppDeliveryStalled: notices,
+      },
     })
     await restarted.peer.protocol('chat').to('alice')
     await restarted.peer.replay()
@@ -347,7 +363,7 @@ describe('work resumed after disposal', () => {
   test('a resync waiting for epoch teardown reports disposal', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xb9)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     await alice.peer.replay()
     const originalDispose = BroadcastClient.prototype.dispose
     let releaseTeardown = (): void => {}

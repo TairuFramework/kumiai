@@ -20,7 +20,12 @@ describe('dispose against an establishing directed session', { concurrent: false
   test('to() queued behind init does not hand back a client after dispose', async () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x81)
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members },
+    })
 
     const pending = alice.peer.protocol('chat').to('bob')
     await alice.peer.dispose()
@@ -31,7 +36,12 @@ describe('dispose against an establishing directed session', { concurrent: false
   test('a call made after dispose names the disposal, not a missing protocol', async () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x82)
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members },
+    })
     await flush()
     await alice.peer.dispose()
 
@@ -43,7 +53,12 @@ describe('dispose against an establishing directed session', { concurrent: false
   test('resync() after dispose refuses rather than rebuilding onto a disposed mux', async () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x83)
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members },
+    })
     await flush()
     await alice.peer.dispose()
 
@@ -84,19 +99,29 @@ describe('dispose against an in-flight subscribe', { concurrent: false }, () => 
       fetchTopic: (params) => fake.fetchTopic(params),
     }
 
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members: threeMembers })
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      epoch: 1,
-      members: threeMembers,
-      onSubscribeFailed: (failure) => {
-        if (disposeReturned) failures.push(failure)
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members: threeMembers },
+    })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members: threeMembers,
+        onSubscribeFailed: (failure) => {
+          if (disposeReturned) failures.push(failure)
+        },
       },
     })
     await flush()
     capturingInitial = false
 
     const aliceCommit = alice.peer
-      .commit({ build: buildRemoveCommit(alice, 'carol') })
+      .commit({ build: buildRemoveCommit({ member: alice, victimDID: 'carol' }) })
       .catch(() => {})
     await flush()
 
@@ -149,12 +174,19 @@ describe('dispose against a commit made afterwards', { concurrent: false }, () =
       },
     }
 
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members },
+    })
     await flush()
     await alice.peer.dispose()
     recording = true
 
-    const op = alice.peer.commit({ build: buildLedgerCommit(alice, ['post-dispose']) })
+    const op = alice.peer.commit({
+      build: buildLedgerCommit({ member: alice, tokens: ['post-dispose'] }),
+    })
     const owned = op.catch(() => {})
     await flush()
 
@@ -182,22 +214,32 @@ describe('dispose against a replay made afterwards', { concurrent: false }, () =
       serveLedger: (ledger) => ledger.slice(0, ledger.length - 1),
       onAdvance: (e) => bobCrypto.setEpoch(e),
     })
-    const bob = makeMLSPeer(fake, 'bob', rs, {
-      mls: bobMLS,
-      crypto: bobCrypto,
-      members: healMembers,
-      recovery: { timeoutMs: 100, getDelayMs: () => 5, deadlineMs: 400 },
+    const bob = makeMLSPeer({
+      hub: fake,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        mls: bobMLS,
+        crypto: bobCrypto,
+        members: healMembers,
+        recovery: { timeoutMs: 100, getDelayMs: () => 5, deadlineMs: 400 },
+      },
     })
     await bob.peer.resync()
     await bob.peer.commit({
-      build: buildLedgerCommit(bob, ['role:carol=admin', 'role:dave=admin']),
+      build: buildLedgerCommit({ member: bob, tokens: ['role:carol=admin', 'role:dave=admin'] }),
     })
     await bob.peer.resync()
 
-    const alice = makeMLSPeer(recorder.hub, 'alice', rs, {
-      epoch: 1,
-      members: healMembers,
-      recovery: { timeoutMs: 100, getDelayMs: () => 5, deadlineMs: 400 },
+    const alice = makeMLSPeer({
+      hub: recorder.hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members: healMembers,
+        recovery: { timeoutMs: 100, getDelayMs: () => 5, deadlineMs: 400 },
+      },
     })
     await alice.peer.resync()
     const open = vi.spyOn(alice.mls, 'openSealedLedger')
@@ -232,10 +274,15 @@ describe('dispose against a recover made afterwards', { concurrent: false }, () 
 
     const recorder = createRecordingHub(fake)
 
-    const alice = makeMLSPeer(recorder.hub, 'alice', rs, {
-      epoch: 1,
-      members,
-      recovery: { timeoutMs: 50, getDelayMs: () => 5, deadlineMs: 200 },
+    const alice = makeMLSPeer({
+      hub: recorder.hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members,
+        recovery: { timeoutMs: 50, getDelayMs: () => 5, deadlineMs: 200 },
+      },
     })
     await flush()
     await alice.peer.dispose()
@@ -277,8 +324,18 @@ describe('dispose against a commit delivery queued behind a lane operation', {
       },
     }
 
-    const alice = makeMLSPeer(fake, 'alice', rs, { epoch: 1, members })
-    const bob = makeMLSPeer(recorder.hub, 'bob', rs, { epoch: 1, members, journal })
+    const alice = makeMLSPeer({
+      hub: fake,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members },
+    })
+    const bob = makeMLSPeer({
+      hub: recorder.hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, journal },
+    })
     await flush()
 
     gateArmed = true
@@ -286,7 +343,9 @@ describe('dispose against a commit delivery queued behind a lane operation', {
     const holderRejected = expect(holder).rejects.toBeInstanceOf(PeerDisposedError)
     await flush()
 
-    await alice.peer.commit({ build: buildLedgerCommit(alice, ['queued-behind-the-lane']) })
+    await alice.peer.commit({
+      build: buildLedgerCommit({ member: alice, tokens: ['queued-behind-the-lane'] }),
+    })
     await flush()
 
     await bob.peer.dispose()
@@ -335,20 +394,30 @@ describe('dispose against a ledger reply whose timer already fired', { concurren
       },
     }
 
-    const bob = makeMLSPeer(recorder.hub, 'bob', rs, {
-      mls: bobMLS,
-      crypto: bobCrypto,
-      members,
-      recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+    const bob = makeMLSPeer({
+      hub: recorder.hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        mls: bobMLS,
+        crypto: bobCrypto,
+        members,
+        recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+      },
     })
     await bob.peer.resync()
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['circle:x=Bob']) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: ['circle:x=Bob'] }) })
     await bob.peer.resync()
 
-    const alice = makeMLSPeer(fake, 'alice', rs, {
-      epoch: 1,
-      members,
-      recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+    const alice = makeMLSPeer({
+      hub: fake,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members,
+        recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+      },
     })
     await alice.peer.resync()
 
@@ -408,18 +477,28 @@ describe('dispose against a recovery reply whose timer already fired', {
       },
     }
 
-    const bob = makeMLSPeer(recorder.hub, 'bob', rs, {
-      mls: bobMLS,
-      crypto: bobCrypto,
-      members,
-      recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+    const bob = makeMLSPeer({
+      hub: recorder.hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        mls: bobMLS,
+        crypto: bobCrypto,
+        members,
+        recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+      },
     })
     await flush()
 
-    const alice = makeMLSPeer(fake, 'alice', rs, {
-      epoch: 1,
-      members,
-      recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+    const alice = makeMLSPeer({
+      hub: fake,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members,
+        recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+      },
     })
     await flush()
 
@@ -481,20 +560,30 @@ describe('dispose against a requester ledger reply already in its IIFE', {
       },
     }
 
-    const bob = makeMLSPeer(fake, 'bob', rs, {
-      epoch: 1,
-      members,
-      recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+    const bob = makeMLSPeer({
+      hub: fake,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members,
+        recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+      },
     })
     await bob.peer.resync()
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['circle:x=Bob']) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: ['circle:x=Bob'] }) })
     await bob.peer.resync()
 
-    const alice = makeMLSPeer(fake, 'alice', rs, {
-      mls: aliceMLS,
-      crypto: aliceCrypto,
-      members,
-      recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+    const alice = makeMLSPeer({
+      hub: fake,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        mls: aliceMLS,
+        crypto: aliceCrypto,
+        members,
+        recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+      },
     })
     await alice.peer.resync()
 
@@ -655,20 +744,30 @@ describe('dispose against a ledger reply delivered inside the dispose window', {
       },
     }
 
-    const bob = makeMLSPeer(fake, 'bob', rs, {
-      epoch: 1,
-      members,
-      recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+    const bob = makeMLSPeer({
+      hub: fake,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members,
+        recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+      },
     })
     await flush()
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['circle:x=Bob']) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: ['circle:x=Bob'] }) })
     await flush()
 
-    const alice = makeMLSPeer(held.hub, 'alice', rs, {
-      mls: aliceMLS,
-      crypto: aliceCrypto,
-      members,
-      recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+    const alice = makeMLSPeer({
+      hub: held.hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        mls: aliceMLS,
+        crypto: aliceCrypto,
+        members,
+        recovery: { timeoutMs: 120, getDelayMs: () => 0, deadlineMs: 600 },
+      },
     })
     await flush()
 
@@ -702,14 +801,23 @@ describe('dispose against a lane op already inside the commit mutex', { concurre
       releaseBuild = resolve
     })
 
-    const alice = makeMLSPeer(recorder.hub, 'alice', rs, { epoch: 1, members })
+    const alice = makeMLSPeer({
+      hub: recorder.hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members },
+    })
     await flush()
 
     const op = alice.peer.commit({
-      build: buildLedgerCommit(alice, ['post-dispose'], {
-        onBuild: async () => {
-          buildEntered = true
-          await buildGate
+      build: buildLedgerCommit({
+        member: alice,
+        tokens: ['post-dispose'],
+        options: {
+          onBuild: async () => {
+            buildEntered = true
+            await buildGate
+          },
         },
       }),
     })
@@ -756,10 +864,15 @@ describe('dispose against a lane op parked before the mux bus-publish route', {
       },
     }
 
-    const alice = makeMLSPeer(recorder.hub, 'alice', rs, {
-      crypto: gatedCrypto,
-      epoch: 1,
-      members,
+    const alice = makeMLSPeer({
+      hub: recorder.hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        crypto: gatedCrypto,
+        epoch: 1,
+        members,
+      },
     })
     await flush()
 
@@ -810,10 +923,15 @@ describe('dispose against a lane op parked before the mux mailbox-publish route'
       },
     }
 
-    const alice = makeMLSPeer(recorder.hub, 'alice', rs, {
-      crypto: gatedCrypto,
-      epoch: 1,
-      members,
+    const alice = makeMLSPeer({
+      hub: recorder.hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        crypto: gatedCrypto,
+        epoch: 1,
+        members,
+      },
     })
     await flush()
 
@@ -897,7 +1015,12 @@ describe('dispose reaches mux teardown and is idempotent', { concurrent: false }
   test('a child dispose failure still reaches mux teardown (Slice 1)', async () => {
     const { hub, returnCalls } = controllableReceiveHub()
     const rs = new Uint8Array(32).fill(0x90)
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members },
+    })
     await flush()
 
     const childError = new Error('client dispose failed')
@@ -923,7 +1046,12 @@ describe('dispose reaches mux teardown and is idempotent', { concurrent: false }
     const muxError = new Error('mux dispose failed')
     const { hub, returnCalls } = controllableReceiveHub(Promise.resolve(), muxError)
     const rs = new Uint8Array(32).fill(0x91)
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members },
+    })
     await flush()
 
     const childError = new Error('client dispose failed')
@@ -948,7 +1076,12 @@ describe('dispose reaches mux teardown and is idempotent', { concurrent: false }
   test('dispose completes cleanly on a started peer and clears inboxLane (Slice 3)', async () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x92)
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members },
+    })
     await flush()
 
     await expect(alice.peer.dispose()).resolves.toBeUndefined()
@@ -959,7 +1092,12 @@ describe('dispose reaches mux teardown and is idempotent', { concurrent: false }
   test('concurrent dispose calls share one promise and run the body once (Slice 4/C)', async () => {
     const { hub, returnCalls } = controllableReceiveHub()
     const rs = new Uint8Array(32).fill(0x93)
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members },
+    })
     await flush()
 
     const { count, restore } = countClientDisposes()

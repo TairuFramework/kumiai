@@ -149,7 +149,6 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
 
   return {
     events,
-
     async publish(params: PublishParams): Promise<PublishResult> {
       const retain: RetentionClass = params.retain ?? 'mailbox'
 

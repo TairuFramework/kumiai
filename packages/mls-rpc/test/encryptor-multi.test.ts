@@ -11,7 +11,11 @@ describe('MLSEncryptor multi-message', () => {
   let bobRegistry: EncryptorTestRegistry
 
   const framed = (text: string, seq: number) =>
-    messageFrame('multi-test', seq, { typ: 'request', rid: text, prc: 'records/sync' })
+    messageFrame({
+      sessionID: 'multi-test',
+      seq,
+      payload: { typ: 'request', rid: text, prc: 'records/sync' },
+    })
   const textOf = (bytes: Uint8Array) => {
     const frame = decodeFrame(bytes)
     if (frame.kind !== 'message') throw new Error('expected message frame')

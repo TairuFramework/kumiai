@@ -13,12 +13,12 @@ import { chat, makeMLSPeer } from './fixtures/peer.js'
 
 const recoverySecret = new Uint8Array(32).fill(0x91)
 const oldTopic = protocolTopic({
-  secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+  secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
   epoch: 1,
   protocol: 'chat',
 })
 const newTopic = protocolTopic({
-  secret: fakeEpochSecret(2, APP_TOPIC_LABEL),
+  secret: fakeEpochSecret({ epoch: 2, label: APP_TOPIC_LABEL }),
   epoch: 2,
   protocol: 'chat',
 })
@@ -39,9 +39,14 @@ describe('durable pending restoration', () => {
       rows.delete(id)
     })
     const pending = { persistOpened: persist, list: async () => [...rows.values()], complete }
-    const first = makeMLSPeer(hub, 'bob', recoverySecret, {
-      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending }),
-      handlers: { 'chat/posted': vi.fn() },
+    const first = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending }),
+        handlers: { 'chat/posted': vi.fn() },
+      },
     })
     await first.peer.protocol('chat').to('alice')
     const alice = createFakeCrypto({ epoch: 1, localDID: 'alice' })
@@ -66,19 +71,24 @@ describe('durable pending restoration', () => {
     const firstApplied = new Promise<void>((resolve) => {
       releaseFirst = resolve
     })
-    const second = makeMLSPeer(hub, 'bob', recoverySecret, {
-      restartOf: first,
-      crypto: createFakeCrypto({ localDID: 'bob', state: database.state, pending }),
-      handlers: {
-        'chat/posted': async ({
-          data,
-          frame,
-        }: {
-          data: { text: string }
-          frame: PendingAppFrame['frame']
-        }) => {
-          seen.push({ text: data.text, id: frame.id })
-          if (data.text === 'first') await firstApplied
+    const second = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        restartOf: first,
+        crypto: createFakeCrypto({ localDID: 'bob', state: database.state, pending }),
+        handlers: {
+          'chat/posted': async ({
+            data,
+            frame,
+          }: {
+            data: { text: string }
+            frame: PendingAppFrame['frame']
+          }) => {
+            seen.push({ text: data.text, id: frame.id })
+            if (data.text === 'first') await firstApplied
+          },
         },
       },
     })
@@ -111,23 +121,28 @@ describe('durable pending restoration', () => {
     let lists = 0
     const persist = vi.fn(async (_state: Uint8Array, _record: PendingAppFrame) => {})
     const seen = vi.fn()
-    const peer = makeMLSPeer(hub, 'bob', recoverySecret, {
-      crypto: createFakeCrypto({
-        epoch: 1,
-        localDID: 'bob',
-        pending: {
-          async persistOpened(state, record) {
-            await persist(state, record)
+    const peer = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        crypto: createFakeCrypto({
+          epoch: 1,
+          localDID: 'bob',
+          pending: {
+            async persistOpened(state, record) {
+              await persist(state, record)
+            },
+            async list() {
+              lists += 1
+              if (lists === 1) throw new Error('transient list failure')
+              return []
+            },
+            async complete() {},
           },
-          async list() {
-            lists += 1
-            if (lists === 1) throw new Error('transient list failure')
-            return []
-          },
-          async complete() {},
-        },
-      }),
-      handlers: { 'chat/posted': seen },
+        }),
+        handlers: { 'chat/posted': seen },
+      },
     })
     await vi.waitFor(() => expect(lists).toBe(1))
     expect(persist).not.toHaveBeenCalled()
@@ -166,7 +181,7 @@ describe('durable pending restoration', () => {
     })
     const seen = vi.fn()
     const notices = vi.fn()
-    const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
+    const anchor = { epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }
     const lane = createAppLane({
       mux: {
         retainTopic() {},
@@ -194,7 +209,9 @@ describe('durable pending restoration', () => {
       }),
       localDID: 'bob',
       protocols: { chat },
-      eventHandlers: new Map([['chat', adaptBusHandlers(chat, { 'chat/posted': seen }).events]]),
+      eventHandlers: new Map([
+        ['chat', adaptBusHandlers({ protocol: chat, handlers: { 'chat/posted': seen } }).events],
+      ]),
       retentionSeconds: 60,
       appCursorStore: cursor,
       anchor: () => anchor,
@@ -210,7 +227,7 @@ describe('durable pending restoration', () => {
       expect.objectContaining({ protocol: 'unserved', reason: 'unknown-protocol' }),
     )
     anchor.epoch = 2
-    anchor.secret = fakeEpochSecret(2, APP_TOPIC_LABEL)
+    anchor.secret = fakeEpochSecret({ epoch: 2, label: APP_TOPIC_LABEL })
     lane.reset()
     await lane.deliver()
     await vi.waitFor(() => expect(seen).toHaveBeenCalledTimes(1))
@@ -262,10 +279,15 @@ describe('durable pending restoration', () => {
         localDID: 'bob',
         protocols: registered ? { later: chat } : {},
         eventHandlers: registered
-          ? new Map([['later', adaptBusHandlers(chat, { 'chat/posted': seen }).events]])
+          ? new Map([
+              [
+                'later',
+                adaptBusHandlers({ protocol: chat, handlers: { 'chat/posted': seen } }).events,
+              ],
+            ])
           : new Map(),
         retentionSeconds: 60,
-        anchor: () => ({ epoch: 2, secret: fakeEpochSecret(2, APP_TOPIC_LABEL) }),
+        anchor: () => ({ epoch: 2, secret: fakeEpochSecret({ epoch: 2, label: APP_TOPIC_LABEL }) }),
         groupID: () => 'group',
         onAppDeliveryStalled: notices,
       })
@@ -298,20 +320,25 @@ describe('durable pending restoration', () => {
     }
     const rows = new Map([[record.frame.id, record]])
     const notices = vi.fn()
-    const bob = makeMLSPeer(new DurableFakeHub(), 'bob', recoverySecret, {
-      crypto: createFakeCrypto({
-        localDID: 'bob',
-        pending: {
-          async persistOpened() {},
-          async list() {
-            return [...rows.values()]
+    const bob = makeMLSPeer({
+      hub: new DurableFakeHub(),
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        crypto: createFakeCrypto({
+          localDID: 'bob',
+          pending: {
+            async persistOpened() {},
+            async list() {
+              return [...rows.values()]
+            },
+            async complete(id) {
+              rows.delete(id)
+            },
           },
-          async complete(id) {
-            rows.delete(id)
-          },
-        },
-      }),
-      onAppDeliveryStalled: notices,
+        }),
+        onAppDeliveryStalled: notices,
+      },
     })
     await bob.peer.protocol('chat').to('alice')
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1))
@@ -327,11 +354,16 @@ describe('durable pending restoration', () => {
     const list = vi.fn(async (): Promise<Array<PendingAppFrame>> => {
       throw new Error('store unavailable')
     })
-    const peer = makeMLSPeer(hub, 'bob', recoverySecret, {
-      crypto: createFakeCrypto({
-        localDID: 'bob',
-        pending: { async persistOpened() {}, list, async complete() {} },
-      }),
+    const peer = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        crypto: createFakeCrypto({
+          localDID: 'bob',
+          pending: { async persistOpened() {}, list, async complete() {} },
+        }),
+      },
     })
     await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1))
     await Promise.race([

@@ -94,7 +94,13 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<vo
   }
 }
 
-async function expectStaysAt(read: () => number, value: number, forMs: number): Promise<void> {
+type ExpectStaysAtParams = {
+  read: () => number
+  value: number
+  forMs: number
+}
+
+async function expectStaysAt({ read, value, forMs }: ExpectStaysAtParams): Promise<void> {
   const deadline = Date.now() + forMs
   while (Date.now() < deadline) {
     expect(read()).toBe(value)
@@ -604,7 +610,7 @@ describe('wake on publish', () => {
     await bringOnline()
 
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
-    await expectStaysAt(() => sent.length, 0, 300)
+    await expectStaysAt({ read: () => sent.length, value: 0, forMs: 300 })
     await dispose()
   })
 
@@ -643,7 +649,7 @@ describe('wake on publish', () => {
     })
 
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
-    await expectStaysAt(() => sent.length, 0, 300)
+    await expectStaysAt({ read: () => sent.length, value: 0, forMs: 300 })
     await dispose()
   })
 
@@ -666,7 +672,7 @@ describe('wake on publish', () => {
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
 
     await bringOnline()
-    await expectStaysAt(() => sent.length, 1, 1500)
+    await expectStaysAt({ read: () => sent.length, value: 1, forMs: 1500 })
     await dispose()
   })
 
@@ -742,7 +748,7 @@ describe('createHub wake wiring', () => {
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
     await dispose()
 
-    await expectStaysAt(() => sent.length, 1, 1500)
+    await expectStaysAt({ read: () => sent.length, value: 1, forMs: 1500 })
   })
 })
 

@@ -88,11 +88,13 @@ function validCheckpoint(
   return { ...serialized, mlsState: encodeEngine(checkpoint) }
 }
 
-function expectMismatch(
-  durable: SerializedGroupState,
-  volatile: Uint8Array,
-  field: GroupStateMismatchField,
-) {
+type ExpectMismatchParams = {
+  durable: SerializedGroupState
+  volatile: Uint8Array
+  field: GroupStateMismatchField
+}
+
+function expectMismatch({ durable, volatile, field }: ExpectMismatchParams) {
   expect(() => mergeReceiveState(durable, volatile)).toThrow(GroupStateMismatchError)
   expect(() => mergeReceiveState(durable, volatile)).toThrow(
     expect.objectContaining({
@@ -265,11 +267,11 @@ test('a reservation ahead of its own ratchet is refused', async () => {
 
 test('states of different members are refused', async () => {
   const { aliceGroup, bobGroup } = await twoMemberGroup('merge-members')
-  expectMismatch(
-    serializeGroupState(aliceGroup),
-    serializeGroupState(bobGroup).mlsState,
-    'leafIndex',
-  )
+  expectMismatch({
+    durable: serializeGroupState(aliceGroup),
+    volatile: serializeGroupState(bobGroup).mlsState,
+    field: 'leafIndex',
+  })
 })
 
 test('states of different epochs are refused', async () => {
@@ -278,13 +280,21 @@ test('states of different epochs are refused', async () => {
   const commit = await inviteAnother(aliceGroup, aliceIdentity)
   for (const token of commit.invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
   await bobGroup.processMessage({ message: commit.commitMessage })
-  expectMismatch(before, serializeGroupState(bobGroup).mlsState, 'epoch')
+  expectMismatch({
+    durable: before,
+    volatile: serializeGroupState(bobGroup).mlsState,
+    field: 'epoch',
+  })
 })
 
 test('states of different groups are refused', async () => {
   const alice = await soloGroup('merge-group-a')
   const bob = await soloGroup('merge-group-b')
-  expectMismatch(serializeGroupState(alice), serializeGroupState(bob).mlsState, 'groupID')
+  expectMismatch({
+    durable: serializeGroupState(alice),
+    volatile: serializeGroupState(bob).mlsState,
+    field: 'groupID',
+  })
 })
 
 test('forked states of the same epoch are refused', async () => {
@@ -296,11 +306,11 @@ test('forked states of the same epoch are refused', async () => {
   expect(engineState(left.newGroup).groupContext.treeHash).not.toEqual(
     engineState(right.newGroup).groupContext.treeHash,
   )
-  expectMismatch(
-    serializeGroupState(left.newGroup),
-    serializeGroupState(right.newGroup).mlsState,
-    'treeHash',
-  )
+  expectMismatch({
+    durable: serializeGroupState(left.newGroup),
+    volatile: serializeGroupState(right.newGroup).mlsState,
+    field: 'treeHash',
+  })
 })
 
 function patchEnvelope(serialized: SerializedGroupState, patch: (view: DataView) => void) {
@@ -311,7 +321,7 @@ function patchEnvelope(serialized: SerializedGroupState, patch: (view: DataView)
 
 test.each([2 ** 53, 1])('mergeReceiveState checks the durable epoch column: %s', async (epoch) => {
   const base = serializeGroupState(await soloGroup('merge-column'))
-  expectMismatch({ ...base, epoch }, base.mlsState, 'serializedEpoch')
+  expectMismatch({ durable: { ...base, epoch }, volatile: base.mlsState, field: 'serializedEpoch' })
 })
 
 test('mergeReceiveState refuses a malformed volatile envelope', async () => {

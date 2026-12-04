@@ -49,6 +49,7 @@ export {
 } from './request-pacer.js'
 export {
   createSenderScopedHubView,
+  type PublishWithinParams,
   publishWithin,
   type SenderScopedHubViewParams,
 } from './sender-scoped-hub-view.js'

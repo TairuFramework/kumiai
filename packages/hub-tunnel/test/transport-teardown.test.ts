@@ -138,13 +138,21 @@ function controllableHub(): ControllableRecorder {
   }
 }
 
-const publishSessionEnd = async (
-  hub: MailboxHub,
-  sessionID: string,
-  peerDID: string,
-  receiveTopicID: string,
+type PublishSessionEndParams = {
+  hub: MailboxHub
+  sessionID: string
+  peerDID: string
+  receiveTopicID: string
+  seq?: number
+}
+
+const publishSessionEnd = async ({
+  hub,
+  sessionID,
+  peerDID,
+  receiveTopicID,
   seq = 0,
-): Promise<void> => {
+}: PublishSessionEndParams): Promise<void> => {
   const frame: HubFrame = { v: 1, sessionID, kind: 'session-end', seq }
   await hub.publish({
     senderDID: peerDID,
@@ -304,7 +312,12 @@ describe('createHubTunnelTransport teardown', () => {
       })
       await flush()
 
-      await publishSessionEnd(hub, 'teardown-session-end', 'did:key:remote', 'topic:in')
+      await publishSessionEnd({
+        hub,
+        sessionID: 'teardown-session-end',
+        peerDID: 'did:key:remote',
+        receiveTopicID: 'topic:in',
+      })
       await flush()
 
       await transport.dispose().catch(() => {})
@@ -405,7 +418,13 @@ describe('createHubTunnelTransport teardown', () => {
     })
     await flush()
 
-    await publishSessionEnd(hub, 'teardown-ack-order', 'did:key:remote', 'topic:in', 0)
+    await publishSessionEnd({
+      hub,
+      sessionID: 'teardown-ack-order',
+      peerDID: 'did:key:remote',
+      receiveTopicID: 'topic:in',
+      seq: 0,
+    })
 
     await flush(15)
     expect(acked).toHaveLength(1)
@@ -446,7 +465,12 @@ describe('createHubTunnelTransport teardown', () => {
       })
       await flush()
 
-      await publishSessionEnd(hub, 'teardown-drain-session-end', 'did:key:remote', 'topic:in')
+      await publishSessionEnd({
+        hub,
+        sessionID: 'teardown-drain-session-end',
+        peerDID: 'did:key:remote',
+        receiveTopicID: 'topic:in',
+      })
       await flush(10)
       expect(returnCallCount()).toBe(1)
 

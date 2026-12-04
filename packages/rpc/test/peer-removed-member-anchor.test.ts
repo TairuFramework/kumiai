@@ -15,15 +15,25 @@ describe('a member removed by a commit it applies keeps its anchor', () => {
     const anchorStore = createMemoryAnchorStore()
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      epoch: 1,
-      members: ['alice', 'bob'],
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob'],
+      },
     })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      members: ['alice', 'bob'],
-      anchorStore,
-      handlers,
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob'],
+        anchorStore,
+        handlers,
+      },
     })
     await flush()
 
@@ -39,10 +49,15 @@ describe('a member removed by a commit it applies keeps its anchor', () => {
     await publishCommit({ hub, senderDID: 'alice', recoverySecret, epoch: 1, removes: ['bob'] })
     await flush()
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, {
-      restartOf: bob,
-      members: ['alice', 'bob'],
-      handlers,
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        restartOf: bob,
+        members: ['alice', 'bob'],
+        handlers,
+      },
     })
     hub.reattach('bob')
     await flush()

@@ -57,7 +57,7 @@ export async function ingestControllerLog({
       cached.crypto === options?.crypto &&
       cached.digest === digestOf(recorded)
         ? structuredClone(cached.folded)
-        : await foldControllerLog(did, recorded, options)
+        : await foldControllerLog({ did, log: recorded, options })
     if (!folded.ok) throw new RevokeProofError('not-authority-signed')
     before = folded
   }
@@ -79,7 +79,7 @@ export async function ingestControllerLog({
       throw new RevokeProofError('not-authority-signed')
   }
   const joined = { chain, events: proof.events }
-  const folded = await foldControllerLog(did, { chain, events: [] }, options)
+  const folded = await foldControllerLog({ did, log: { chain, events: [] }, options })
   if (!folded.ok) {
     throw new RevokeProofError(
       isDetachedFoldReason(folded.reason) ? 'detached' : 'not-authority-signed',

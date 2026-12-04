@@ -16,7 +16,13 @@ const room = defineGroupProtocol({
 type Protocols = { room: typeof room }
 type Aad = ReturnType<typeof decodeAppAAD>
 
-function peer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>) {
+type PeerParams = {
+  hub: FakeHub
+  localDID: string
+  handlers: Record<string, unknown>
+}
+
+function peer({ hub, localDID, handlers }: PeerParams) {
   const base = createFakeCrypto({ epoch: 1, localDID })
   const sealed: Array<Aad> = []
   const opened: Array<Aad> = []
@@ -50,11 +56,15 @@ describe('versioned AAD through app and directed lanes', () => {
   test('publisher intent, live and retained opens, and directed requests/replies agree', async () => {
     const hub = new FakeHub()
     const seen: Array<string> = []
-    const alice = peer(hub, 'alice', {})
-    const bob = peer(hub, 'bob', {
-      'room/posted': () => seen.push('posted'),
-      'room/typing': () => seen.push('typing'),
-      'room/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+    const alice = peer({ hub, localDID: 'alice', handlers: {} })
+    const bob = peer({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'room/posted': () => seen.push('posted'),
+        'room/typing': () => seen.push('typing'),
+        'room/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+      },
     })
     await flush()
 

@@ -95,7 +95,6 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
 
   return {
     epoch: () => access.epoch(),
-
     exportSecret: ({ label, length = SECRET_LENGTH }) => {
       if (label === entryLabel) {
         throw new Error(`exportSecret: label '${label}' is reserved for the ledger-entry seal`)
@@ -105,10 +104,8 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
         epoch: Number(group.epoch),
       }))
     },
-
     wrap: ({ bytes, ...opts }) =>
       access.mutate((group) => group.encrypt({ plaintext: bytes, ...opts })),
-
     sealEntries: async (bytes) => {
       const { key, epoch } = await access.read(async (group) => ({
         key: await deriveEntryKey({ handle: group, label: entryLabel }),
@@ -120,7 +117,6 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
         key.fill(0)
       }
     },
-
     openEntries: async (sealed) => {
       assertSealedEntryBlob(sealed)
       const key = await access.read((group) => deriveEntryKey({ handle: group, label: entryLabel }))
@@ -130,7 +126,6 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
         key.fill(0)
       }
     },
-
     unwrap: async ({ bytes, ...opts }) => {
       if (opts?.frame != null) {
         if (pending == null) throw new Error('unwrap: pending store required for durable open')
@@ -202,7 +197,6 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
       }
       return { payload, senderDID, epoch }
     },
-
     frameEpoch: (bytes) => {
       const epoch = readMessageEpoch(bytes)
       return epoch == null ? null : Number(epoch)

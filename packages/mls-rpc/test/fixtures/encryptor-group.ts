@@ -51,11 +51,13 @@ export async function readmit(group: RealGroup, member: RealMember): Promise<Uin
   return added.commitMessage
 }
 
-export function messageFrame(
-  sessionID: string,
-  seq: number,
-  payload: HubFrameMessageBody['payload'],
-): Uint8Array {
+export type MessageFrameParams = {
+  sessionID: string
+  seq: number
+  payload: HubFrameMessageBody['payload']
+}
+
+export function messageFrame({ sessionID, seq, payload }: MessageFrameParams): Uint8Array {
   return encodeFrame({ v: 1, sessionID, seq, kind: 'message', body: { header: {}, payload } })
 }
 

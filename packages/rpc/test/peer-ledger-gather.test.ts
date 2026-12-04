@@ -28,7 +28,13 @@ function leakedBody(hub: FakeHub, token: string): boolean {
   })
 }
 
-function ledgerReplies(hub: FakeHub, rs: Uint8Array, requestID?: string): Array<Uint8Array> {
+type LedgerRepliesParams = {
+  hub: FakeHub
+  rs: Uint8Array
+  requestID?: string
+}
+
+function ledgerReplies({ hub, rs, requestID }: LedgerRepliesParams): Array<Uint8Array> {
   const topic = rendezvousTopic(rs)
   return hub.published.flatMap((m) => {
     if (m.topicID !== topic) return []
@@ -44,13 +50,21 @@ function ledgerReplies(hub: FakeHub, rs: Uint8Array, requestID?: string): Array<
   })
 }
 
-async function askForTheLedger(
-  hub: FakeHub,
-  rs: Uint8Array,
-  senderDID: string,
-  requestID: string,
-  request: Uint8Array,
-): Promise<void> {
+type AskForTheLedgerParams = {
+  hub: FakeHub
+  rs: Uint8Array
+  senderDID: string
+  requestID: string
+  request: Uint8Array
+}
+
+async function askForTheLedger({
+  hub,
+  rs,
+  senderDID,
+  requestID,
+  request,
+}: AskForTheLedgerParams): Promise<void> {
   await hub.publish({
     senderDID,
     topicID: rendezvousTopic(rs),
@@ -66,9 +80,21 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x65)
     const timing = { timeoutMs: 5000, getDelayMs: () => 0, deadlineMs: 10000 }
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery: timing })
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:carol=admin']) })
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members, recovery: timing })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery: timing },
+    })
+    await bob.peer.commit({
+      build: buildLedgerCommit({ member: bob, tokens: ['role:carol=admin'] }),
+    })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery: timing },
+    })
     let releaseOpen: () => void = () => {}
     const openGate = new Promise<void>((resolve) => {
       releaseOpen = resolve
@@ -131,8 +157,15 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x66)
     const timing = { timeoutMs: 80, getDelayMs: () => 0, deadlineMs: 250 }
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery: timing })
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:carol=admin']) })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery: timing },
+    })
+    await bob.peer.commit({
+      build: buildLedgerCommit({ member: bob, tokens: ['role:carol=admin'] }),
+    })
     const owed = 'circle:x=Alice'
     const aliceCrypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const aliceMLS = createMemoryGroupMLS({
@@ -144,13 +177,18 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     })
     aliceMLS.adopt(aliceMLS.buildCommit([owed]))
     const events: Array<RecoveryEvent> = []
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      mls: aliceMLS,
-      crypto: aliceCrypto,
-      members,
-      recovery: timing,
-      onRecovery: (event) => {
-        events.push(event)
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        mls: aliceMLS,
+        crypto: aliceCrypto,
+        members,
+        recovery: timing,
+        onRecovery: (event) => {
+          events.push(event)
+        },
       },
     })
     let releaseBootstrap: () => void = () => {}
@@ -190,15 +228,27 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x6a)
     const timing = { timeoutMs: 5000, getDelayMs: () => 0, deadlineMs: 10000 }
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery: timing })
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:carol=admin']) })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery: timing },
+    })
+    await bob.peer.commit({
+      build: buildLedgerCommit({ member: bob, tokens: ['role:carol=admin'] }),
+    })
     const events: Array<RecoveryEvent> = []
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      epoch: 1,
-      members,
-      recovery: timing,
-      onRecovery: (event) => {
-        events.push(event)
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members,
+        recovery: timing,
+        onRecovery: (event) => {
+          events.push(event)
+        },
       },
     })
     let releasePersist: () => void = () => {}
@@ -234,15 +284,27 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x67)
     const timing = { timeoutMs: 5000, getDelayMs: () => 0, deadlineMs: 10000 }
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery: timing })
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:carol=admin']) })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery: timing },
+    })
+    await bob.peer.commit({
+      build: buildLedgerCommit({ member: bob, tokens: ['role:carol=admin'] }),
+    })
     const events: Array<RecoveryEvent> = []
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      epoch: 1,
-      members,
-      recovery: timing,
-      onRecovery: (event) => {
-        events.push(event)
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members,
+        recovery: timing,
+        onRecovery: (event) => {
+          events.push(event)
+        },
       },
     })
     let releaseRequest: () => void = () => {}
@@ -288,9 +350,21 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
   test('a completed ledger gather releases its dispose finish', async () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x68)
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:carol=admin']) })
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
+    await bob.peer.commit({
+      build: buildLedgerCommit({ member: bob, tokens: ['role:carol=admin'] }),
+    })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     const add = Set.prototype.add
     let gatherFinishes: Set<unknown> | undefined
     Set.prototype.add = function <TValue>(this: Set<TValue>, value: TValue): Set<TValue> {
@@ -314,11 +388,21 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x61)
 
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     const role = 'role:carol=admin'
-    await bob.peer.commit({ build: buildLedgerCommit(bob, [role]) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [role] }) })
 
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members, recovery })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
 
     const result = await alice.peer.recover()
     expect(result.advanced).toBe(true)
@@ -326,7 +410,7 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(role)])
     expect(alice.mls.fold().get('role:carol')).toBe('admin')
 
-    expect(ledgerReplies(hub, rs)).toHaveLength(1)
+    expect(ledgerReplies({ hub, rs })).toHaveLength(1)
     expect(leakedBody(hub, role)).toBe(false)
 
     await alice.peer.dispose()
@@ -337,38 +421,59 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x62)
 
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
-    const carol = makeMLSPeer(hub, 'carol', rs, { epoch: 1, members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await carol.peer.replay()
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:carol=admin']) })
+    await bob.peer.commit({
+      build: buildLedgerCommit({ member: bob, tokens: ['role:carol=admin'] }),
+    })
 
-    await askForTheLedger(hub, rs, 'mallory', 'anon-1', new Uint8Array())
+    await askForTheLedger({
+      hub,
+      rs,
+      senderDID: 'mallory',
+      requestID: 'anon-1',
+      request: new Uint8Array(),
+    })
     await flush(120)
-    expect(ledgerReplies(hub, rs, 'anon-1')).toHaveLength(0)
+    expect(ledgerReplies({ hub, rs, requestID: 'anon-1' })).toHaveLength(0)
 
     const mallory = createMemoryGroupMLS({ recoverySecret: rs, localDID: 'mallory' })
-    await askForTheLedger(
+    await askForTheLedger({
       hub,
       rs,
-      'mallory',
-      'anon-2',
-      await mallory.createRecoveryRequest({ requestID: 'anon-2' }),
-    )
+      senderDID: 'mallory',
+      requestID: 'anon-2',
+      request: await mallory.createRecoveryRequest({ requestID: 'anon-2' }),
+    })
     await flush(120)
-    expect(ledgerReplies(hub, rs, 'anon-2')).toHaveLength(0)
+    expect(ledgerReplies({ hub, rs, requestID: 'anon-2' })).toHaveLength(0)
 
     const aliceMLS = createMemoryGroupMLS({ recoverySecret: rs, localDID: 'alice' })
-    await askForTheLedger(
+    await askForTheLedger({
       hub,
       rs,
-      'alice',
-      'member-1',
-      await aliceMLS.createRecoveryRequest({ requestID: 'member-1' }),
-    )
-    await vi.waitFor(() => expect(ledgerReplies(hub, rs, 'member-1')).toHaveLength(2), {
-      timeout: 10_000,
-      interval: 10,
+      senderDID: 'alice',
+      requestID: 'member-1',
+      request: await aliceMLS.createRecoveryRequest({ requestID: 'member-1' }),
     })
+    await vi.waitFor(
+      () => expect(ledgerReplies({ hub, rs, requestID: 'member-1' })).toHaveLength(2),
+      {
+        timeout: 10_000,
+        interval: 10,
+      },
+    )
 
     await bob.peer.dispose()
     await carol.peer.dispose()
@@ -378,34 +483,44 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x63)
 
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:carol=admin']) })
-
-    const carol = createMemoryGroupMLS({ recoverySecret: rs, localDID: 'carol' })
-    await askForTheLedger(
+    const bob = makeMLSPeer({
       hub,
-      rs,
-      'carol',
-      'carol-1',
-      await carol.createRecoveryRequest({ requestID: 'carol-1' }),
-    )
-    await vi.waitFor(() => expect(ledgerReplies(hub, rs, 'carol-1')).toHaveLength(1), {
-      timeout: 10_000,
-      interval: 10,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
+    await bob.peer.commit({
+      build: buildLedgerCommit({ member: bob, tokens: ['role:carol=admin'] }),
     })
 
-    await bob.peer.commit({ build: buildRemoveCommit(bob, 'carol') })
-    expect(bob.mls.leaves()).not.toContain('carol')
-
-    await askForTheLedger(
+    const carol = createMemoryGroupMLS({ recoverySecret: rs, localDID: 'carol' })
+    await askForTheLedger({
       hub,
       rs,
-      'carol',
-      'carol-2',
-      await carol.createRecoveryRequest({ requestID: 'carol-2' }),
+      senderDID: 'carol',
+      requestID: 'carol-1',
+      request: await carol.createRecoveryRequest({ requestID: 'carol-1' }),
+    })
+    await vi.waitFor(
+      () => expect(ledgerReplies({ hub, rs, requestID: 'carol-1' })).toHaveLength(1),
+      {
+        timeout: 10_000,
+        interval: 10,
+      },
     )
+
+    await bob.peer.commit({ build: buildRemoveCommit({ member: bob, victimDID: 'carol' }) })
+    expect(bob.mls.leaves()).not.toContain('carol')
+
+    await askForTheLedger({
+      hub,
+      rs,
+      senderDID: 'carol',
+      requestID: 'carol-2',
+      request: await carol.createRecoveryRequest({ requestID: 'carol-2' }),
+    })
     await flush(120)
-    expect(ledgerReplies(hub, rs, 'carol-2')).toHaveLength(0)
+    expect(ledgerReplies({ hub, rs, requestID: 'carol-2' })).toHaveLength(0)
 
     await bob.peer.dispose()
   })
@@ -429,9 +544,14 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       },
       onAdvance: (e) => bobCrypto.setEpoch(e),
     })
-    const bob = makeMLSPeer(hub, 'bob', rs, { mls: bobMLS, crypto: bobCrypto, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { mls: bobMLS, crypto: bobCrypto, recovery },
+    })
     const role = 'role:carol=admin'
-    await bob.peer.commit({ build: buildLedgerCommit(bob, [role]) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [role] }) })
 
     const aliceCrypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const aliceMLS = createMemoryGroupMLS({
@@ -441,10 +561,15 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       members: pair,
       onAdvance: (e) => aliceCrypto.setEpoch(e),
     })
-    const stranded = makeMLSPeer(hub, 'alice', rs, {
-      mls: aliceMLS,
-      crypto: aliceCrypto,
-      recovery,
+    const stranded = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        mls: aliceMLS,
+        crypto: aliceCrypto,
+        recovery,
+      },
     })
 
     expect(await stranded.peer.recover()).toEqual({ advanced: false, reenact: [] })
@@ -453,21 +578,26 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     await stranded.peer.dispose()
 
     serving = true
-    await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
-    await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
     expect(bobMLS.epoch()).toBeGreaterThan(strandedAt)
 
     let aliceEpochAtBootstrap = -1
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      mls: {
-        ...aliceMLS,
-        bootstrapLedger: async (tokens) => {
-          aliceEpochAtBootstrap = aliceMLS.epoch()
-          await aliceMLS.bootstrapLedger(tokens)
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        mls: {
+          ...aliceMLS,
+          bootstrapLedger: async (tokens) => {
+            aliceEpochAtBootstrap = aliceMLS.epoch()
+            await aliceMLS.bootstrapLedger(tokens)
+          },
         },
+        crypto: aliceCrypto,
+        recovery,
       },
-      crypto: aliceCrypto,
-      recovery,
     })
     await vi.waitFor(async () => expect(await aliceMLS.isLedgerComplete()).toBe(true), {
       timeout: 10_000,
@@ -497,31 +627,46 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       serveLedger: (ledger) => ledger.slice(0, ledger.length - 1),
       onAdvance: (e) => bobCrypto.setEpoch(e),
     })
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      mls: bobMLS,
-      crypto: bobCrypto,
-      recovery: { ...recovery, getDelayMs: () => 5 },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        mls: bobMLS,
+        crypto: bobCrypto,
+        recovery: { ...recovery, getDelayMs: () => 5 },
+      },
     })
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      epoch: 1,
-      members,
-      recovery: { ...recovery, getDelayMs: () => 60 },
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members,
+        recovery: { ...recovery, getDelayMs: () => 60 },
+      },
     })
     await carol.peer.replay()
 
     const entries = ['role:carol=admin', 'role:dave=member', 'role:carol=member']
-    await bob.peer.commit({ build: buildLedgerCommit(bob, entries) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: entries }) })
 
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members, recovery })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     controlRecoveryClock(60)
     const attempt = alice.peer.recover()
     await drainUntil({
-      done: () => ledgerReplies(hub, rs).length === 2,
+      done: () => ledgerReplies({ hub, rs }).length === 2,
       description: 'two ledger replies',
     })
     const result = await attempt
 
-    expect(ledgerReplies(hub, rs)).toHaveLength(2)
+    expect(ledgerReplies({ hub, rs })).toHaveLength(2)
     expect(result.advanced).toBe(true)
     expect(await alice.mls.isLedgerComplete()).toBe(true)
     expect(alice.mls.ledgerIDs()).toEqual(entries.map(memoryEntryID))

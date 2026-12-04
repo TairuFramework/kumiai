@@ -31,8 +31,19 @@ describe('recovery ordering', { concurrent: false }, () => {
     vi.restoreAllMocks()
   })
   const flush = () => new Promise((resolve) => setTimeout(resolve, 60))
-  function member(hub: FakeHub | DurableFakeHub, did: string, options: MakeMLSPeerOptions = {}) {
-    const result = makeMLSPeer(hub, did, secret, { members: ['alice', 'bob', 'carol'], ...options })
+  type MemberParams = {
+    hub: FakeHub | DurableFakeHub
+    did: string
+    options?: MakeMLSPeerOptions
+  }
+
+  function member({ hub, did, options = {} }: MemberParams) {
+    const result = makeMLSPeer({
+      hub,
+      localDID: did,
+      recoverySecret: secret,
+      options: { members: ['alice', 'bob', 'carol'], ...options },
+    })
     cleanup.push(result)
     return result
   }
@@ -42,10 +53,14 @@ describe('recovery ordering', { concurrent: false }, () => {
     async (roster) => {
       const hub = new DurableFakeHub()
       const received: Array<unknown> = []
-      const alice = member(hub, 'alice', {
-        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+      const alice = member({
+        hub,
+        did: 'alice',
+        options: {
+          handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+        },
       })
-      const bob = member(hub, 'bob')
+      const bob = member({ hub, did: 'bob' })
       await flush()
       hub.detach('bob')
       await publishCommit({
@@ -68,10 +83,14 @@ describe('recovery ordering', { concurrent: false }, () => {
   test('safe publication is acknowledged once and frees durable capacity', async () => {
     const hub = new FakeHub()
     const received: Array<unknown> = []
-    member(hub, 'alice', {
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+    member({
+      hub,
+      did: 'alice',
+      options: {
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+      },
     })
-    const bob = member(hub, 'bob', { appOutboxLimit: 1 })
+    const bob = member({ hub, did: 'bob', options: { appOutboxLimit: 1 } })
     await flush()
     await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'first' } })
     await flush()
@@ -85,7 +104,7 @@ describe('recovery ordering', { concurrent: false }, () => {
 
   test('two commits in one catch-up never publish at the intermediate epoch', async () => {
     const hub = new DurableFakeHub()
-    const bob = member(hub, 'bob')
+    const bob = member({ hub, did: 'bob' })
     await flush()
     hub.detach('bob')
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 1 })
@@ -106,12 +125,16 @@ describe('recovery ordering', { concurrent: false }, () => {
     const hub = new FakeHub()
     const store = createMemoryAppOutbox()
     let removals = 0
-    const bob = member(hub, 'bob', {
-      appOutbox: {
-        ...store,
-        remove: async (seq) => {
-          if (++removals === 1) throw new Error('disk unavailable')
-          await store.remove(seq)
+    const bob = member({
+      hub,
+      did: 'bob',
+      options: {
+        appOutbox: {
+          ...store,
+          remove: async (seq) => {
+            if (++removals === 1) throw new Error('disk unavailable')
+            await store.remove(seq)
+          },
         },
       },
     })
@@ -130,7 +153,7 @@ describe('recovery ordering', { concurrent: false }, () => {
     const hub = new FakeHub()
     const gate = deferred<void>()
     const entered = deferred<void>()
-    const bob = member(hub, 'bob')
+    const bob = member({ hub, did: 'bob' })
     await flush()
     const original = bob.journal.markAccepted.bind(bob.journal)
     vi.spyOn(bob.journal, 'markAccepted').mockImplementation(async (...args) => {
@@ -138,7 +161,7 @@ describe('recovery ordering', { concurrent: false }, () => {
       entered.resolve()
       await gate.promise
     })
-    const committing = bob.peer.commit({ build: buildLedgerCommit(bob, []) })
+    const committing = bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
     await entered.promise
     await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'window' } })
     await flush()
@@ -193,21 +216,29 @@ describe('recovery ordering', { concurrent: false }, () => {
       const hub = new FakeHub()
       const store = createMemoryAppOutbox()
       let failed = false
-      const bob = member(hub, 'bob', {
-        appOutbox: {
-          ...store,
-          put: async (row) => {
-            if (failure === 'put' && row.lastAttempt != null && !failed) {
-              failed = true
-              throw new Error('prepared write failed')
-            }
-            await store.put(row)
+      const bob = member({
+        hub,
+        did: 'bob',
+        options: {
+          appOutbox: {
+            ...store,
+            put: async (row) => {
+              if (failure === 'put' && row.lastAttempt != null && !failed) {
+                failed = true
+                throw new Error('prepared write failed')
+              }
+              await store.put(row)
+            },
           },
         },
       })
       const received: Array<unknown> = []
-      member(hub, 'alice', {
-        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+      member({
+        hub,
+        did: 'alice',
+        options: {
+          handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+        },
       })
       await flush()
       if (failure === 'probe') {
@@ -253,7 +284,7 @@ describe('recovery ordering', { concurrent: false }, () => {
 
   test('covered poison walk certifies an acknowledged publication without resealing', async () => {
     const hub = new DurableFakeHub()
-    const bob = member(hub, 'bob')
+    const bob = member({ hub, did: 'bob' })
     await flush()
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 1 })
     await bob.peer.replay()
@@ -291,21 +322,29 @@ describe('recovery ordering', { concurrent: false }, () => {
       const hub = new DurableFakeHub()
       const received: Array<unknown> = []
       const notices: Array<StrandObservation> = []
-      const alice = member(hub, 'alice', {
-        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
-        recovery: { timeoutMs: 30, deadlineMs: 500, getDelayMs: () => 0 },
+      const alice = member({
+        hub,
+        did: 'alice',
+        options: {
+          handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+          recovery: { timeoutMs: 30, deadlineMs: 500, getDelayMs: () => 0 },
+        },
       })
-      const bob = member(hub, 'bob', {
-        onStrand: (notice) => {
-          notices.push(notice)
+      const bob = member({
+        hub,
+        did: 'bob',
+        options: {
+          onStrand: (notice) => {
+            notices.push(notice)
+          },
+          onRecovery: (event) => {
+            if (event.phase === 'started') hub.reattach('bob')
+          },
+          recovery: { timeoutMs: 30, deadlineMs: 500, getDelayMs: () => 0 },
         },
-        onRecovery: (event) => {
-          if (event.phase === 'started') hub.reattach('bob')
-        },
-        recovery: { timeoutMs: 30, deadlineMs: 500, getDelayMs: () => 0 },
       })
       await Promise.all([alice.peer.resync(), bob.peer.resync()])
-      await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+      await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
       await bob.peer.replay()
       hub.detach('bob')
       const publish = hub.publish.bind(hub)
@@ -318,7 +357,7 @@ describe('recovery ordering', { concurrent: false }, () => {
           !injected
         ) {
           injected = true
-          await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+          await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
           if (tail)
             await publish({
               senderDID: 'mallory',
@@ -355,15 +394,19 @@ describe('recovery ordering', { concurrent: false }, () => {
     const store = createMemoryAppOutbox()
     const gate = deferred<void>()
     const entered = deferred<void>()
-    const bob = member(hub, 'bob', {
-      appOutbox: {
-        ...store,
-        put: async (row) => {
-          if (row.lastAttempt == null) {
-            entered.resolve()
-            await gate.promise
-          }
-          await store.put(row)
+    const bob = member({
+      hub,
+      did: 'bob',
+      options: {
+        appOutbox: {
+          ...store,
+          put: async (row) => {
+            if (row.lastAttempt == null) {
+              entered.resolve()
+              await gate.promise
+            }
+            await store.put(row)
+          },
         },
       },
     })
@@ -391,9 +434,13 @@ describe('recovery ordering', { concurrent: false }, () => {
   test('applied local removal durably clears accepted entries and reports their sequences', async () => {
     const hub = new DurableFakeHub()
     const notices: Array<AppOutboxCleared> = []
-    const bob = member(hub, 'bob', {
-      onAppOutboxCleared: (notice) => {
-        notices.push(notice)
+    const bob = member({
+      hub,
+      did: 'bob',
+      options: {
+        onAppOutboxCleared: (notice) => {
+          notices.push(notice)
+        },
       },
     })
     await flush()
@@ -418,16 +465,20 @@ describe('recovery ordering', { concurrent: false }, () => {
     const gate = deferred<void>()
     const entered = deferred<void>()
     const notices: Array<AppOutboxCleared> = []
-    const bob = member(hub, 'bob', {
-      onAppOutboxCleared: (notice) => {
-        notices.push(notice)
-      },
-      appOutbox: {
-        ...store,
-        clear: async () => {
-          entered.resolve()
-          await gate.promise
-          await store.clear()
+    const bob = member({
+      hub,
+      did: 'bob',
+      options: {
+        onAppOutboxCleared: (notice) => {
+          notices.push(notice)
+        },
+        appOutbox: {
+          ...store,
+          clear: async () => {
+            entered.resolve()
+            await gate.promise
+            await store.clear()
+          },
         },
       },
     })
@@ -453,10 +504,14 @@ describe('recovery ordering', { concurrent: false }, () => {
     await draining
     expect(await store.list()).toEqual([])
     expect(notices).toEqual([])
-    const replacement = member(hub, 'bob', {
-      restartOf: bob,
-      onAppOutboxCleared: (notice) => {
-        notices.push(notice)
+    const replacement = member({
+      hub,
+      did: 'bob',
+      options: {
+        restartOf: bob,
+        onAppOutboxCleared: (notice) => {
+          notices.push(notice)
+        },
       },
     })
     await replacement.peer.replay()
@@ -469,20 +524,28 @@ describe('recovery ordering', { concurrent: false }, () => {
     async (reject) => {
       const hub = new FakeHub()
       const received: Array<unknown> = []
-      member(hub, 'alice', {
-        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+      member({
+        hub,
+        did: 'alice',
+        options: {
+          handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+        },
       })
       const store = createMemoryAppOutbox()
       const gate = deferred<void>()
-      const bob = member(hub, 'bob', {
-        appOutbox: {
-          ...store,
-          put: async (row) => {
-            if (row.seq === 0 && row.lastAttempt == null) {
-              await gate.promise
-              if (reject) throw new Error('insert rejected')
-            }
-            await store.put(row)
+      const bob = member({
+        hub,
+        did: 'bob',
+        options: {
+          appOutbox: {
+            ...store,
+            put: async (row) => {
+              if (row.seq === 0 && row.lastAttempt == null) {
+                await gate.promise
+                if (reject) throw new Error('insert rejected')
+              }
+              await store.put(row)
+            },
           },
         },
       })
@@ -511,12 +574,16 @@ describe('recovery ordering', { concurrent: false }, () => {
     const hub = new FakeHub()
     const attempts: Array<{ epoch: number; floor: string | null }> = []
     const store = createMemoryAppOutbox()
-    const bob = member(hub, 'bob', {
-      appOutbox: {
-        ...store,
-        put: async (row) => {
-          if (row.lastAttempt != null) attempts.push(row.lastAttempt)
-          await store.put(row)
+    const bob = member({
+      hub,
+      did: 'bob',
+      options: {
+        appOutbox: {
+          ...store,
+          put: async (row) => {
+            if (row.lastAttempt != null) attempts.push(row.lastAttempt)
+            await store.put(row)
+          },
         },
       },
     })
@@ -527,7 +594,7 @@ describe('recovery ordering', { concurrent: false }, () => {
       const sealed = await wrap(...args)
       if (!injected) {
         injected = true
-        await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
+        await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
       }
       return sealed
     })
@@ -552,15 +619,23 @@ describe('recovery ordering', { concurrent: false }, () => {
     async (published) => {
       const hub = new FakeHub()
       const received: Array<unknown> = []
-      member(hub, 'alice', {
-        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+      member({
+        hub,
+        did: 'alice',
+        options: {
+          handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+        },
       })
       const store = createMemoryAppOutbox()
-      const bob = member(hub, 'bob', {
-        appOutbox: {
-          ...store,
-          remove: async () => {
-            throw new Error('retain across crash')
+      const bob = member({
+        hub,
+        did: 'bob',
+        options: {
+          appOutbox: {
+            ...store,
+            remove: async () => {
+              throw new Error('retain across crash')
+            },
           },
         },
       })
@@ -573,7 +648,7 @@ describe('recovery ordering', { concurrent: false }, () => {
       await bob.peer.dispose()
       await bob.peer.drained()
       vi.restoreAllMocks()
-      const replacement = member(hub, 'bob', { restartOf: bob, appOutbox: store })
+      const replacement = member({ hub, did: 'bob', options: { restartOf: bob, appOutbox: store } })
       await vi.waitFor(async () => expect(await replacement.appOutbox.list()).toEqual([]))
       expect(received).toEqual(
         published ? [{ text: 'restored' }, { text: 'restored' }] : [{ text: 'restored' }],
@@ -585,7 +660,7 @@ describe('recovery ordering', { concurrent: false }, () => {
     'missing or non-boolean gap cannot certify or publish (%s)',
     async (gap) => {
       const hub = new FakeHub()
-      const bob = member(hub, 'bob')
+      const bob = member({ hub, did: 'bob' })
       await flush()
       const fetch = hub.fetchTopic.bind(hub)
       const spy = vi.spyOn(hub, 'fetchTopic').mockImplementation(async (params) => {
@@ -609,10 +684,14 @@ describe('recovery ordering', { concurrent: false }, () => {
   test('removed sender behind a gap durably holds rather than guessing its membership', async () => {
     const hub = new DurableFakeHub()
     const events: Array<RecoveryEvent> = []
-    const bob = member(hub, 'bob', {
-      recovery: { timeoutMs: 20, deadlineMs: 60, getDelayMs: () => 0 },
-      onRecovery: (event) => {
-        events.push(event)
+    const bob = member({
+      hub,
+      did: 'bob',
+      options: {
+        recovery: { timeoutMs: 20, deadlineMs: 60, getDelayMs: () => 0 },
+        onRecovery: (event) => {
+          events.push(event)
+        },
       },
     })
     await flush()
@@ -652,10 +731,14 @@ describe('recovery ordering', { concurrent: false }, () => {
     })
     hub.trim(commitTopic(secret), '999999999999')
     const events: Array<RecoveryEvent> = []
-    member(hub, 'bob', {
-      epoch: 2,
-      onRecovery: (event) => {
-        events.push(event)
+    member({
+      hub,
+      did: 'bob',
+      options: {
+        epoch: 2,
+        onRecovery: (event) => {
+          events.push(event)
+        },
       },
     })
     await flush()
@@ -668,10 +751,14 @@ describe('recovery ordering', { concurrent: false }, () => {
     async (changes) => {
       const hub = new FakeHub()
       const received: Array<unknown> = []
-      member(hub, 'alice', {
-        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+      member({
+        hub,
+        did: 'alice',
+        options: {
+          handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+        },
       })
-      const bob = member(hub, 'bob')
+      const bob = member({ hub, did: 'bob' })
       await flush()
       const publish = hub.publish.bind(hub)
       let injected = 0
@@ -683,7 +770,7 @@ describe('recovery ordering', { concurrent: false }, () => {
           injected < changes
         ) {
           injected++
-          await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
+          await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
           await flush()
         }
         return publish(params)
@@ -711,22 +798,30 @@ describe('recovery ordering', { concurrent: false }, () => {
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 1 })
     hub.trim(commitTopic(secret), '999999999999')
     const received: Array<unknown> = []
-    member(hub, 'alice', {
-      epoch: 2,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
-      recovery: { timeoutMs: 25, deadlineMs: 400, getDelayMs: () => 0 },
+    member({
+      hub,
+      did: 'alice',
+      options: {
+        epoch: 2,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+        recovery: { timeoutMs: 25, deadlineMs: 400, getDelayMs: () => 0 },
+      },
     })
     const events: Array<RecoveryEvent> = []
     const strands: Array<StrandObservation> = []
-    const bob = member(hub, 'bob', {
-      epoch: 2,
-      onRecovery: (event) => {
-        events.push(event)
+    const bob = member({
+      hub,
+      did: 'bob',
+      options: {
+        epoch: 2,
+        onRecovery: (event) => {
+          events.push(event)
+        },
+        onStrand: (notice) => {
+          strands.push(notice)
+        },
+        recovery: { timeoutMs: 25, deadlineMs: 400, getDelayMs: () => 0 },
       },
-      onStrand: (notice) => {
-        strands.push(notice)
-      },
-      recovery: { timeoutMs: 25, deadlineMs: 400, getDelayMs: () => 0 },
     })
     await flush()
     expect(events).toEqual([])
@@ -741,22 +836,30 @@ describe('recovery ordering', { concurrent: false }, () => {
     const hub = new FakeHub()
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 1 })
     const received: Array<unknown> = []
-    member(hub, 'alice', {
-      epoch: 2,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
-      recovery: { timeoutMs: 25, deadlineMs: 400, getDelayMs: () => 0 },
+    member({
+      hub,
+      did: 'alice',
+      options: {
+        epoch: 2,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+        recovery: { timeoutMs: 25, deadlineMs: 400, getDelayMs: () => 0 },
+      },
     })
     const events: Array<RecoveryEvent> = []
     const strands: Array<StrandObservation> = []
-    const bob = member(hub, 'bob', {
-      epoch: 2,
-      onRecovery: (event) => {
-        events.push(event)
+    const bob = member({
+      hub,
+      did: 'bob',
+      options: {
+        epoch: 2,
+        onRecovery: (event) => {
+          events.push(event)
+        },
+        onStrand: (notice) => {
+          strands.push(notice)
+        },
+        recovery: { timeoutMs: 25, deadlineMs: 400, getDelayMs: () => 0 },
       },
-      onStrand: (notice) => {
-        strands.push(notice)
-      },
-      recovery: { timeoutMs: 25, deadlineMs: 400, getDelayMs: () => 0 },
     })
     await flush()
     const head = hub.head(commitTopic(secret))
@@ -772,12 +875,16 @@ describe('recovery ordering', { concurrent: false }, () => {
   test('failed gap recovery retries on backoff and delivers when a responder returns', async () => {
     const hub = new DurableFakeHub()
     const events: Array<RecoveryEvent> = []
-    const bob = member(hub, 'bob', {
-      onRecovery: (event) => {
-        events.push(event)
-        if (event.phase === 'started') hub.reattach('bob')
+    const bob = member({
+      hub,
+      did: 'bob',
+      options: {
+        onRecovery: (event) => {
+          events.push(event)
+          if (event.phase === 'started') hub.reattach('bob')
+        },
+        recovery: { timeoutMs: 20, deadlineMs: 100, getDelayMs: () => 0 },
       },
-      recovery: { timeoutMs: 20, deadlineMs: 100, getDelayMs: () => 0 },
     })
     await flush()
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 1 })
@@ -795,10 +902,14 @@ describe('recovery ordering', { concurrent: false }, () => {
     }
     expect(await bob.appOutbox.list()).toMatchObject([{ lastAttempt: null }])
     const received: Array<unknown> = []
-    member(hub, 'alice', {
-      epoch: 3,
-      recovery: { timeoutMs: 20, deadlineMs: 100, getDelayMs: () => 0 },
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+    member({
+      hub,
+      did: 'alice',
+      options: {
+        epoch: 3,
+        recovery: { timeoutMs: 20, deadlineMs: 100, getDelayMs: () => 0 },
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+      },
     })
     await drainUntil({ done: () => true, description: 'responder start' })
     expect(received).toEqual([])
@@ -814,14 +925,18 @@ describe('recovery ordering', { concurrent: false }, () => {
   test('a removed member cannot open the replacement on the new segment topic', async () => {
     const hub = new DurableFakeHub()
     const received: Array<unknown> = []
-    const alice = member(hub, 'alice', {
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+    const alice = member({
+      hub,
+      did: 'alice',
+      options: {
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+      },
     })
-    const bob = member(hub, 'bob')
-    const carol = member(hub, 'carol')
+    const bob = member({ hub, did: 'bob' })
+    const carol = member({ hub, did: 'carol' })
     await flush()
     hub.detach('bob')
-    await alice.peer.commit({ build: buildRemoveCommit(alice, 'carol') })
+    await alice.peer.commit({ build: buildRemoveCommit({ member: alice, victimDID: 'carol' }) })
     await alice.peer.replay()
     await flush()
     await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'survivors' } })
@@ -861,7 +976,7 @@ describe('recovery ordering', { concurrent: false }, () => {
       if (++count === 64) setTimeout(() => yielded.resolve(count), 0)
       return result
     })
-    const bob = member(hub, 'bob', { appOutbox: store })
+    const bob = member({ hub, did: 'bob', options: { appOutbox: store } })
     expect(await yielded.promise).toBe(64)
     await vi.waitFor(async () => expect(await bob.appOutbox.list()).toEqual([]), { timeout: 1200 })
     expect(hub.published).toHaveLength(100)
@@ -871,9 +986,9 @@ describe('recovery ordering', { concurrent: false }, () => {
     const hub = new FakeHub()
     const gate = deferred<void>()
     const entered = deferred<void>()
-    const bob = member(hub, 'bob')
+    const bob = member({ hub, did: 'bob' })
     await flush()
-    await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
     const publish = hub.publish.bind(hub)
     vi.spyOn(hub, 'publish').mockImplementation(async (params) => {
       if (params.senderDID === 'bob' && params.topicID !== commitTopic(secret)) {
@@ -897,7 +1012,7 @@ describe('recovery ordering', { concurrent: false }, () => {
   test('failures back off exponentially from one second to the sixty-second cap', async () => {
     vi.useFakeTimers()
     const hub = new FakeHub()
-    const bob = member(hub, 'bob')
+    const bob = member({ hub, did: 'bob' })
     try {
       await bob.peer.resync()
       const wrap = bob.crypto.wrap.bind(bob.crypto)
@@ -928,13 +1043,17 @@ describe('recovery ordering', { concurrent: false }, () => {
   test('cursor-only pruning and unrelated positions do not strand a covered floor', async () => {
     const hub = new FakeHub()
     const events: Array<RecoveryEvent> = []
-    const bob = member(hub, 'bob', {
-      onRecovery: (event) => {
-        events.push(event)
+    const bob = member({
+      hub,
+      did: 'bob',
+      options: {
+        onRecovery: (event) => {
+          events.push(event)
+        },
       },
     })
     await flush()
-    await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
     const own = hub.head(commitTopic(secret))
     if (own == null) throw new Error('Missing own commit')
     await hub.publish({
@@ -970,19 +1089,23 @@ describe('recovery ordering', { concurrent: false }, () => {
     const gate = deferred<void>()
     const notices: Array<AppOutboxCleared> = []
     let clears = 0
-    const bob = member(hub, 'bob', {
-      onAppOutboxCleared: (notice) => {
-        notices.push(notice)
-      },
-      appOutbox: {
-        ...store,
-        put: async (entry) => {
-          if (entry.seq === 0 && entry.lastAttempt == null) await gate.promise
-          await store.put(entry)
+    const bob = member({
+      hub,
+      did: 'bob',
+      options: {
+        onAppOutboxCleared: (notice) => {
+          notices.push(notice)
         },
-        clear: async () => {
-          clears++
-          await store.clear()
+        appOutbox: {
+          ...store,
+          put: async (entry) => {
+            if (entry.seq === 0 && entry.lastAttempt == null) await gate.promise
+            await store.put(entry)
+          },
+          clear: async () => {
+            clears++
+            await store.clear()
+          },
         },
       },
     })
@@ -1015,15 +1138,19 @@ describe('recovery ordering', { concurrent: false }, () => {
     const store = createMemoryAppOutbox()
     const notices: Array<AppOutboxCleared> = []
     let clears = 0
-    const bob = member(hub, 'bob', {
-      onAppOutboxCleared: (notice) => {
-        notices.push(notice)
-      },
-      appOutbox: {
-        ...store,
-        clear: async () => {
-          if (++clears === 1) throw new Error('clear unavailable')
-          await store.clear()
+    const bob = member({
+      hub,
+      did: 'bob',
+      options: {
+        onAppOutboxCleared: (notice) => {
+          notices.push(notice)
+        },
+        appOutbox: {
+          ...store,
+          clear: async () => {
+            if (++clears === 1) throw new Error('clear unavailable')
+            await store.clear()
+          },
         },
       },
     })
@@ -1052,10 +1179,14 @@ describe('recovery ordering', { concurrent: false }, () => {
     const hub = new FakeHub()
     const received: Array<unknown> = []
     let withholding = true
-    const alice = member(hub, 'alice')
-    const bob = member(hub, 'bob')
-    const carol = member(hub, 'carol', {
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+    const alice = member({ hub, did: 'alice' })
+    const bob = member({ hub, did: 'bob' })
+    const carol = member({
+      hub,
+      did: 'carol',
+      options: {
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+      },
     })
     await flush()
     const fetch = hub.fetchTopic.bind(hub)
@@ -1075,7 +1206,7 @@ describe('recovery ordering', { concurrent: false }, () => {
         params.retain === 'log'
       ) {
         injected = true
-        await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+        await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
       }
       return publish(params)
     })
@@ -1097,11 +1228,15 @@ describe('recovery ordering', { concurrent: false }, () => {
     controlRecoveryClock()
     const hub = new FakeHub()
     const received: Array<unknown> = []
-    const alice = member(hub, 'alice', {
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+    const alice = member({
+      hub,
+      did: 'alice',
+      options: {
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+      },
     })
     const store = createMemoryAppOutbox()
-    const bob = member(hub, 'bob', { appOutbox: store })
+    const bob = member({ hub, did: 'bob', options: { appOutbox: store } })
     await Promise.all([alice.peer.resync(), bob.peer.resync()])
     const old = bob.anchorStore.stored()
     if (old == null) throw new Error('Missing original anchor')
@@ -1110,7 +1245,7 @@ describe('recovery ordering', { concurrent: false }, () => {
     const release = deferred<void>()
     const publishSpy = vi.spyOn(hub, 'publish').mockImplementation(async (params) => {
       if (params.senderDID === 'bob' && params.topicID !== commitTopic(secret)) {
-        await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+        await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
         const result = await publish(params)
         acknowledged.resolve()
         await release.promise
@@ -1126,7 +1261,7 @@ describe('recovery ordering', { concurrent: false }, () => {
     expect(received).toEqual([])
     expect(await store.list()).toHaveLength(1)
     publishSpy.mockRestore()
-    const replacement = member(hub, 'bob', { restartOf: bob, appOutbox: store })
+    const replacement = member({ hub, did: 'bob', options: { restartOf: bob, appOutbox: store } })
     await drainUntil({
       done: async () => (await replacement.appOutbox.list()).length === 0,
       description: 'restart delivery',
@@ -1146,10 +1281,14 @@ describe('recovery ordering', { concurrent: false }, () => {
   test('retrying confirmed adoption repairs the floor after the host adopted then threw', async () => {
     const hub = new FakeHub()
     const received: Array<unknown> = []
-    member(hub, 'alice', {
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+    member({
+      hub,
+      did: 'alice',
+      options: {
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
+      },
     })
-    const bob = member(hub, 'bob')
+    const bob = member({ hub, did: 'bob' })
     await flush()
     const apply = bob.mls.applyRecovery.bind(bob.mls)
     let failed = false
@@ -1198,15 +1337,19 @@ describe('recovery ordering', { concurrent: false }, () => {
         hub.trim(commitTopic(secret), '999999999999')
       }
       const received: Array<{ epoch: number; seq: number }> = []
-      const alice = member(hub, 'alice', {
-        epoch: base,
-        handlers: {
-          'chat/posted': (ctx: { data: { seq: number } }) => {
-            received.push({ epoch: alice.mls.epoch(), seq: ctx.data.seq })
+      const alice = member({
+        hub,
+        did: 'alice',
+        options: {
+          epoch: base,
+          handlers: {
+            'chat/posted': (ctx: { data: { seq: number } }) => {
+              received.push({ epoch: alice.mls.epoch(), seq: ctx.data.seq })
+            },
           },
         },
       })
-      const bob = member(hub, 'bob', { epoch: base })
+      const bob = member({ hub, did: 'bob', options: { epoch: base } })
       await flush()
       const anchor = bob.anchorStore.stored()
       if (anchor == null) throw new Error('Missing anchor')
@@ -1220,7 +1363,7 @@ describe('recovery ordering', { concurrent: false }, () => {
       let seals = 0
       vi.spyOn(bob.crypto, 'wrap').mockImplementation(async (...args) => {
         if (++seals === 2 && during === 'seal') {
-          await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
+          await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
           await flush()
         }
         const payload = await wrap(...args)
@@ -1239,7 +1382,7 @@ describe('recovery ordering', { concurrent: false }, () => {
           const result = await publish(params)
           if (!injected && params.senderDID === 'bob' && params.topicID === appTopic) {
             injected = true
-            await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+            await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
           }
           return result
         })

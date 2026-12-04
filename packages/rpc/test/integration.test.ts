@@ -27,7 +27,13 @@ const app = {
 
 type Protocols = { app: typeof app }
 
-function peer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>) {
+type PeerParams = {
+  hub: FakeHub
+  localDID: string
+  handlers: Record<string, unknown>
+}
+
+function peer({ hub, localDID, handlers }: PeerParams) {
   return createGroupPeer<Protocols>({
     hub,
     crypto: createFakeCrypto({ epoch: 1, localDID }),
@@ -42,7 +48,7 @@ describe('group-rpc end-to-end (3 members over one hub)', () => {
     const hub = new FakeHub()
     const pings: Array<unknown> = []
 
-    const alice = peer(hub, 'alice', {})
+    const alice = peer({ hub, localDID: 'alice', handlers: {} })
     const bobHandlers = {
       'app/ping': (ctx: { data: unknown }) => void pings.push(ctx.data),
       'app/who': () => ({ id: 'bob' }),
@@ -75,10 +81,14 @@ describe('group-rpc end-to-end (3 members over one hub)', () => {
         return { ok: true }
       },
     }
-    peer(hub, 'bob', bobHandlers)
-    peer(hub, 'carol', {
-      'app/ping': (ctx: { data: unknown }) => void pings.push(ctx.data),
-      'app/who': () => ({ id: 'carol' }),
+    peer({ hub, localDID: 'bob', handlers: bobHandlers })
+    peer({
+      hub,
+      localDID: 'carol',
+      handlers: {
+        'app/ping': (ctx: { data: unknown }) => void pings.push(ctx.data),
+        'app/who': () => ({ id: 'carol' }),
+      },
     })
     await flush()
 

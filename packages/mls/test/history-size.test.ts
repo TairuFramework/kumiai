@@ -28,7 +28,10 @@ import {
 } from './fixtures/lifecycle-ledger.js'
 
 test('mixed history gains a distinct denial every fourth event', async () => {
-  const folded = await foldChain(controllerID, await buildLog(13, agent(71).id, true))
+  const folded = await foldChain({
+    did: controllerID,
+    chain: await buildLog({ count: 13, target: agent(71).id, mixed: true }),
+  })
   expect(folded.ok).toBe(true)
   if (!folded.ok) throw new Error(folded.reason)
   expect(folded.states.map((state) => state.deny.size)).toEqual([
@@ -54,7 +57,11 @@ test('historyCountsUtf8AndEveryCopy', async () => {
   const prefix = [inception, rotation]
   const alice = agent(41)
   const initial = await lifecycleGroup(prefix)
-  const added = await addMember(initial.group, agent(51), await bindingFor(agent(51), prefix))
+  const added = await addMember({
+    group: initial.group,
+    identity: agent(51),
+    binding: await bindingFor({ identity: agent(51), prefix }),
+  })
   const revoke = await revokeChain({
     seed: controllerSeed,
     profile: 0,
@@ -98,11 +105,11 @@ test('historyCountsUtf8AndEveryCopy', async () => {
     historyBytes(prefix) * 2 + proofUtf8Bytes,
   )
   const resetGroup = await lifecycleGroup(resetPrefix)
-  const renewed = await addMember(
-    resetGroup.group,
-    agent(51),
-    await bindingFor(agent(51), resetPrefix),
-  )
+  const renewed = await addMember({
+    group: resetGroup.group,
+    identity: agent(51),
+    binding: await bindingFor({ identity: agent(51), prefix: resetPrefix }),
+  })
   const revoked = await enact(renewed.group, [tokens[0] as string])
   const recorded = await enact(revoked.group, [tokens[1] as string])
   expect(recorded.group.ledgerTokens).toEqual([...renewed.group.ledgerTokens, ...tokens])
@@ -139,11 +146,13 @@ test('history shares the UTF-8 log size primitive with proof accounting', async 
   expect(history.controllerLogSize([inception])).toBe(historyBytes([inception]))
 })
 
-function logEntry(
-  controller: string,
-  op: 'seed' | 'log',
-  proof: ControllerLog,
-): VerifiedLedgerEntry {
+type LogEntryParams = {
+  controller: string
+  op: 'seed' | 'log'
+  proof: ControllerLog
+}
+
+function logEntry({ controller, op, proof }: LogEntryParams): VerifiedLedgerEntry {
   return {
     issuer: controller,
     entry: {
@@ -158,7 +167,10 @@ function logEntry(
 test('history counts every proof copy', async () => {
   const { did, log } = await buildEpoch({ members: 1 })
   const repeated = { chain: [], events: log.events }
-  const entries = [logEntry(did, 'seed', log), logEntry(did, 'log', repeated)]
+  const entries = [
+    logEntry({ controller: did, op: 'seed', proof: log }),
+    logEntry({ controller: did, op: 'log', proof: repeated }),
+  ]
   const each = history.controllerLogSize(log.chain) + history.controllerLogSize(log.events)
   expect(history.proofSize(log)).toBe(each)
   expect(history.historySize({ tree: treeSnapshot([]), entries })).toBe(
@@ -172,7 +184,7 @@ test('history counts every proof copy', async () => {
 
 test('history does not shrink after a settlement', async () => {
   const { seed, did, log, head, inception } = await buildEpoch({ members: 1 })
-  const seedEntry = logEntry(did, 'seed', log)
+  const seedEntry = logEntry({ controller: did, op: 'seed', proof: log })
   const rotate = await createRotate({
     seed,
     profile: 0,
@@ -185,7 +197,10 @@ test('history does not shrink after a settlement', async () => {
       deny: [...head.deny],
     },
   })
-  const entries = [seedEntry, logEntry(did, 'log', { chain: [rotate], events: [] })]
+  const entries = [
+    seedEntry,
+    logEntry({ controller: did, op: 'log', proof: { chain: [rotate], events: [] } }),
+  ]
   const state = await foldControl({
     entries: entries.map((verified, index) => ({ verified, entryID: String(index) })),
     anchor: { creatorDID: did, controller: did, version: 1 },
@@ -208,8 +223,8 @@ test('P2 workload fits the horizon held once', async () => {
     revokes: 4,
   })
   const entries = [
-    logEntry(did, 'seed', genesis),
-    ...deltas.map((proof) => logEntry(did, 'log', proof)),
+    logEntry({ controller: did, op: 'seed', proof: genesis }),
+    ...deltas.map((proof) => logEntry({ controller: did, op: 'log', proof })),
   ]
   const drops: Array<FoldDrop> = []
   const state = await foldControl({
@@ -227,7 +242,7 @@ test('P2 workload fits the horizon held once', async () => {
     const bundle = await createKeyPackageBundle({
       now: Date.now,
       identity,
-      controller: await bindingFor(identity, log.chain),
+      controller: await bindingFor({ identity, prefix: log.chain }),
     })
     if (index > 0) tree.push(undefined)
     tree.push({ nodeType: nodeTypes.leaf, leaf: engineKeyPackage(bundle.publicPackage).leafNode })

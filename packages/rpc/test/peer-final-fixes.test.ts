@@ -28,7 +28,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 function member(hub: FakeHub, options: MakeMLSPeerOptions = {}) {
-  const peer = makeMLSPeer(hub, 'bob', secret, options)
+  const peer = makeMLSPeer({ hub, localDID: 'bob', recoverySecret: secret, options })
   peers.push(peer)
   return peer
 }
@@ -155,7 +155,12 @@ test('a rejoin that lands on the stranded epoch number clears the strand', async
   const hub = new FakeHub()
   const members = ['alice', 'bob', 'carol']
   const recovery = { timeoutMs: 60, deadlineMs: 250, getDelayMs: () => 5 }
-  const carol = makeMLSPeer(hub, 'carol', secret, { epoch: 2, members, recovery })
+  const carol = makeMLSPeer({
+    hub,
+    localDID: 'carol',
+    recoverySecret: secret,
+    options: { epoch: 2, members, recovery },
+  })
   peers.push(carol)
   await carol.peer.resync()
   const store = createMemoryAppOutbox()
@@ -176,7 +181,7 @@ test('a rejoin that lands on the stranded epoch number clears the strand', async
   })
   expect(await bob.mls.readEpoch()).toBe(3)
   expect((await store.getCommitCursor())?.stranded).toBeUndefined()
-  await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
+  await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
   expect(await bob.mls.readEpoch()).toBe(4)
 })
 
@@ -185,7 +190,12 @@ test('a rejoin that lands on the same epoch number captures a new app anchor', a
   const hub = new FakeHub()
   const members = ['alice', 'bob', 'carol']
   const recovery = { timeoutMs: 60, deadlineMs: 250, getDelayMs: () => 5 }
-  const carol = makeMLSPeer(hub, 'carol', secret, { epoch: 2, members, recovery })
+  const carol = makeMLSPeer({
+    hub,
+    localDID: 'carol',
+    recoverySecret: secret,
+    options: { epoch: 2, members, recovery },
+  })
   peers.push(carol)
   await carol.peer.resync()
   const bob = member(hub, { epoch: 3, members, recovery })
@@ -230,9 +240,9 @@ test('an ambiguous same-number anchor record found at startup asks for confirmed
     done: () => events.some((event) => event.phase === 'started'),
     description: 'recovery start',
   })
-  await expect(again.peer.commit({ build: buildLedgerCommit(again, []) })).rejects.toThrow(
-    'app anchor requires confirmed recovery',
-  )
+  await expect(
+    again.peer.commit({ build: buildLedgerCommit({ member: again, tokens: [] }) }),
+  ).rejects.toThrow('app anchor requires confirmed recovery')
 })
 
 test('incomplete ledgers skip commit processing and later wakeups can retry', async () => {

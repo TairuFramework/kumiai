@@ -56,13 +56,18 @@ const CEK_INFO = new TextEncoder().encode('Content-Encoding: aes128gcm\0')
 const NONCE_INFO = new TextEncoder().encode('Content-Encoding: nonce\0')
 const RECORD_DELIMITER = 2
 
-function deriveKeys(
-  sharedSecret: Uint8Array,
-  authSecret: Uint8Array,
-  uaPublic: Uint8Array,
-  asPublic: Uint8Array,
-  salt: Uint8Array,
-): { cek: Uint8Array; nonce: Uint8Array } {
+type DeriveKeysParams = {
+  sharedSecret: Uint8Array
+  authSecret: Uint8Array
+  uaPublic: Uint8Array
+  asPublic: Uint8Array
+  salt: Uint8Array
+}
+
+function deriveKeys({ sharedSecret, authSecret, uaPublic, asPublic, salt }: DeriveKeysParams): {
+  cek: Uint8Array
+  nonce: Uint8Array
+} {
   const prkKey = extract(sha256, sharedSecret, authSecret)
   const keyInfo = concatBytes(KEY_INFO_PREFIX, new Uint8Array([0]), uaPublic, asPublic)
   const ikm = expand(sha256, prkKey, keyInfo, 32)
@@ -73,23 +78,30 @@ function deriveKeys(
   }
 }
 
-export function sealRecord(
-  record: Uint8Array,
-  recordSize: number,
-  recipient: WakeRecipient,
-  overrides: { senderPrivateKey?: Uint8Array; salt?: Uint8Array } = {},
-): Uint8Array {
+export type SealRecordParams = {
+  record: Uint8Array
+  recordSize: number
+  recipient: WakeRecipient
+  overrides?: { senderPrivateKey?: Uint8Array; salt?: Uint8Array }
+}
+
+export function sealRecord({
+  record,
+  recordSize,
+  recipient,
+  overrides = {},
+}: SealRecordParams): Uint8Array {
   const senderPrivate = overrides.senderPrivateKey ?? p256.utils.randomSecretKey()
   const senderPublic = p256.getPublicKey(senderPrivate, false)
   const salt = overrides.salt ?? randomBytes(16)
   const shared = p256.getSharedSecret(senderPrivate, recipient.publicKey, false).slice(1, 33)
-  const { cek, nonce } = deriveKeys(
-    shared,
-    recipient.authSecret,
-    recipient.publicKey,
-    senderPublic,
+  const { cek, nonce } = deriveKeys({
+    sharedSecret: shared,
+    authSecret: recipient.authSecret,
+    uaPublic: recipient.publicKey,
+    asPublic: senderPublic,
     salt,
-  )
+  })
 
   const rs = new Uint8Array(4)
   new DataView(rs.buffer).setUint32(0, recordSize)
@@ -113,7 +125,7 @@ export function sealWakeHint({ hint, recipient }: SealWakeHintParams): Uint8Arra
   record.set(plaintext, 0)
   record[plaintext.length] = RECORD_DELIMITER
 
-  return sealRecord(record, WAKE_RECORD_SIZE, recipient)
+  return sealRecord({ record, recordSize: WAKE_RECORD_SIZE, recipient })
 }
 
 export type OpenWakeHintParams = {
@@ -132,7 +144,13 @@ export function openWakeHint({ body, opener }: OpenWakeHintParams): WakeHint {
 
   const uaPublic = p256.getPublicKey(opener.privateKey, false)
   const shared = p256.getSharedSecret(opener.privateKey, senderPublic, false).slice(1, 33)
-  const { cek, nonce } = deriveKeys(shared, opener.authSecret, uaPublic, senderPublic, salt)
+  const { cek, nonce } = deriveKeys({
+    sharedSecret: shared,
+    authSecret: opener.authSecret,
+    uaPublic,
+    asPublic: senderPublic,
+    salt,
+  })
   const record = gcm(cek, nonce).decrypt(ciphertext)
 
   let end = record.length

@@ -156,11 +156,13 @@ test('the real recovery fixture delivers an input invite with its preservation c
   }
 })
 
-async function recover(
-  fixture: Awaited<ReturnType<typeof chainedRecovery>>,
-  requester: ReturnType<typeof createGroupMLS>,
-  requestID: string,
-) {
+type RecoverParams = {
+  fixture: Awaited<ReturnType<typeof chainedRecovery>>
+  requester: ReturnType<typeof createGroupMLS>
+  requestID: string
+}
+
+async function recover({ fixture, requester, requestID }: RecoverParams) {
   const request = await requester.createRecoveryRequest({ requestID })
   const reply = await fixture.responder.sealGroupInfo(request)
   const pending = await requester.applyRecovery({ sealed: reply, requestID })
@@ -177,7 +179,7 @@ async function acceptRecovery(
   fixture: Awaited<ReturnType<typeof chainedRecovery>>,
   requester: ReturnType<typeof createGroupMLS>,
 ) {
-  const pending = await recover(fixture, requester, 'chained-recovery')
+  const pending = await recover({ fixture, requester, requestID: 'chained-recovery' })
   await expect(
     fixture.responder.processCommit({
       commit: pending.commit,
@@ -211,7 +213,7 @@ test('evidenceRefreshMakesNewBindingID', async () => {
   let offered = fixture.binding
   const host = vi.fn(async (_request: RecoveryBindingRequest) => offered)
   const requester = fixture.requester(host)
-  const first = await recover(fixture, requester, 'unusable-binding')
+  const first = await recover({ fixture, requester, requestID: 'unusable-binding' })
   first.markBindingUnusable()
   await expect(requester.prepareRecovery()).resolves.toBe('renewal-required')
   expect(host.mock.calls.at(-1)?.[0]).toMatchObject({
@@ -221,7 +223,7 @@ test('evidenceRefreshMakesNewBindingID', async () => {
   expect(offered.capability).toBe(fixture.binding.capability)
   expect(offered.holderGrant).not.toBe(fixture.binding.holderGrant)
   await expect(requester.prepareRecovery()).resolves.toBe('ready')
-  const refreshed = await recover(fixture, requester, 'refreshed-evidence')
+  const refreshed = await recover({ fixture, requester, requestID: 'refreshed-evidence' })
   await expect(
     fixture.responder.processCommit({
       commit: refreshed.commit,
@@ -289,7 +291,7 @@ test('recovery binding state carries a membership binding', async () => {
     sourceRegistry: group.registry,
   })
   try {
-    const state = createRecoveryBindingState(identity, host, Date.now)
+    const state = createRecoveryBindingState({ identity, host, now: Date.now })
     await expect(state.prepare(group)).resolves.toBe('ready')
     expect(validation).toHaveBeenLastCalledWith({
       now: Date.now,

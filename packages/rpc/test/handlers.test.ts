@@ -34,8 +34,11 @@ const protocolWithStreamChannel = {
 
 describe('adaptBusHandlers', () => {
   test('rejects a request whose param fails schema validation', async () => {
-    const { requestHandlers } = adaptBusHandlers(protocol as never, {
-      compute: ({ param }: { param: number }) => param + 1,
+    const { requestHandlers } = adaptBusHandlers({
+      protocol: protocol as never,
+      handlers: {
+        compute: ({ param }: { param: number }) => param + 1,
+      },
     })
     const { compute } = requestHandlers
     if (compute === undefined) throw new Error('compute handler missing')
@@ -43,8 +46,11 @@ describe('adaptBusHandlers', () => {
   })
 
   test('accepts a request whose param passes validation', async () => {
-    const { requestHandlers } = adaptBusHandlers(protocol as never, {
-      compute: ({ param }: { param: number }) => param + 1,
+    const { requestHandlers } = adaptBusHandlers({
+      protocol: protocol as never,
+      handlers: {
+        compute: ({ param }: { param: number }) => param + 1,
+      },
     })
     const { compute } = requestHandlers
     if (compute === undefined) throw new Error('compute handler missing')
@@ -59,16 +65,22 @@ describe('adaptBusHandlers', () => {
       expect(calls.length).toBeGreaterThan(0)
     })
     const handler = vi.fn()
-    const { events } = adaptBusHandlers(protocol as never, { notify: handler })
+    const { events } = adaptBusHandlers({
+      protocol: protocol as never,
+      handlers: { notify: handler },
+    })
     await events.emit('notify', { data: { id: 123 }, senderDID: 'did:x' })
     expect(handler).not.toHaveBeenCalled()
   })
 
   test('delivers a valid event to the handler with the authenticated sender', async () => {
     const seen: Array<unknown> = []
-    const { events } = adaptBusHandlers(protocol as never, {
-      notify: (ctx: { data?: unknown; message: { payload: { iss?: string } } }) => {
-        seen.push({ data: ctx.data, iss: ctx.message.payload.iss })
+    const { events } = adaptBusHandlers({
+      protocol: protocol as never,
+      handlers: {
+        notify: (ctx: { data?: unknown; message: { payload: { iss?: string } } }) => {
+          seen.push({ data: ctx.data, iss: ctx.message.payload.iss })
+        },
       },
     })
     await events.emit('notify', { data: { id: 'abc' }, senderDID: 'did:sender' })
@@ -78,10 +90,13 @@ describe('adaptBusHandlers', () => {
   test('forwards the responder-supplied signal into the request handler', async () => {
     const controller = new AbortController()
     let seen: AbortSignal | undefined
-    const { requestHandlers } = adaptBusHandlers(protocol as never, {
-      compute: ({ signal }: { signal?: AbortSignal }) => {
-        seen = signal
-        return 0
+    const { requestHandlers } = adaptBusHandlers({
+      protocol: protocol as never,
+      handlers: {
+        compute: ({ signal }: { signal?: AbortSignal }) => {
+          seen = signal
+          return 0
+        },
       },
     })
     const { compute } = requestHandlers
@@ -91,25 +106,28 @@ describe('adaptBusHandlers', () => {
   })
 
   test('events is an EventEmitter', () => {
-    const { events } = adaptBusHandlers(protocol as never, {})
+    const { events } = adaptBusHandlers({ protocol: protocol as never, handlers: {} })
     expect(events).toBeInstanceOf(EventEmitter)
   })
 
   test('omits stream and channel procedures from requestHandlers and eventHandlers', () => {
-    const { requestHandlers } = adaptBusHandlers(protocolWithStreamChannel as never, {
-      streamProc: () => {},
-      channelProc: () => {},
+    const { requestHandlers } = adaptBusHandlers({
+      protocol: protocolWithStreamChannel as never,
+      handlers: {
+        streamProc: () => {},
+        channelProc: () => {},
+      },
     })
     expect(Object.keys(requestHandlers)).not.toContain('streamProc')
     expect(Object.keys(requestHandlers)).not.toContain('channelProc')
   })
 
   test('tags request handlers suppressible when a suppress config is given', () => {
-    const { requestHandlers } = adaptBusHandlers(
-      protocol as never,
-      { compute: ({ param }: { param: number }) => param },
-      { jitterMs: 50 },
-    )
+    const { requestHandlers } = adaptBusHandlers({
+      protocol: protocol as never,
+      handlers: { compute: ({ param }: { param: number }) => param },
+      suppress: { jitterMs: 50 },
+    })
     expect((requestHandlers.compute as { suppress?: unknown }).suppress).toBeDefined()
   })
 })

@@ -3,11 +3,13 @@ import { vi } from 'vitest'
 
 const wallNow = performance.now.bind(performance)
 
-export async function drainUntil(
-  done: () => boolean | Promise<boolean>,
-  description: string,
-  timeoutMs = 8000,
-) {
+export type DrainUntilParams = {
+  done: () => boolean | Promise<boolean>
+  description: string
+  timeoutMs?: number
+}
+
+export async function drainUntil({ done, description, timeoutMs = 8000 }: DrainUntilParams) {
   const startedAt = wallNow()
   while (!(await done())) {
     if (wallNow() - startedAt >= timeoutMs) {

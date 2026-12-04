@@ -98,12 +98,14 @@ function startHub(): {
   }
 }
 
-async function publish(
-  device: ReconnectingDeviceHub,
-  sender: OwnIdentity,
-  topicID: string,
-  payload: string,
-): Promise<void> {
+type PublishParams = {
+  device: ReconnectingDeviceHub
+  sender: OwnIdentity
+  topicID: string
+  payload: string
+}
+
+async function publish({ device, sender, topicID, payload }: PublishParams): Promise<void> {
   await device.publish({
     senderDID: sender.id,
     topicID,
@@ -123,8 +125,8 @@ describe('createPeerScopedHubView', () => {
     await view.subscribe({ subscriberDID: receiver.id, topicID })
     const iterator = view.receive({ subscriberDID: receiver.id })[Symbol.asyncIterator]()
 
-    await publish(hub.device(other), other, topicID, 'from-other')
-    await publish(hub.device(peer), peer, topicID, 'from-peer')
+    await publish({ device: hub.device(other), sender: other, topicID, payload: 'from-other' })
+    await publish({ device: hub.device(peer), sender: peer, topicID, payload: 'from-peer' })
 
     const first = await iterator.next()
     expect(first.done).toBe(false)
@@ -147,8 +149,18 @@ describe('createPeerScopedHubView', () => {
     await view.subscribe({ subscriberDID: receiver.id, topicID })
     const iterator = view.receive({ subscriberDID: receiver.id })[Symbol.asyncIterator]()
 
-    await publish(hub.device(other, { embedLongForm: true }), other, topicID, 'from-other')
-    await publish(hub.device(peer, { embedLongForm: true }), peer, topicID, 'from-peer')
+    await publish({
+      device: hub.device(other, { embedLongForm: true }),
+      sender: other,
+      topicID,
+      payload: 'from-other',
+    })
+    await publish({
+      device: hub.device(peer, { embedLongForm: true }),
+      sender: peer,
+      topicID,
+      payload: 'from-peer',
+    })
 
     const first = await iterator.next()
     expect(first.done).toBe(false)
@@ -223,7 +235,12 @@ describe('createPeerScopedHubView', () => {
     expect(subscribe).toHaveBeenCalledTimes(2)
 
     const iterator = view.receive({ subscriberDID: receiver.id })[Symbol.asyncIterator]()
-    await publish(hub.device(peer), peer, first, 'after-unsubscribe')
+    await publish({
+      device: hub.device(peer),
+      sender: peer,
+      topicID: first,
+      payload: 'after-unsubscribe',
+    })
     const delivered = await iterator.next()
     expect(delivered.value?.topicID).toBe(first)
     expect(text(delivered.value)).toBe('after-unsubscribe')
@@ -255,9 +272,24 @@ describe('createSenderScopedHubView', () => {
       senderDID: peer.id,
     })
 
-    await publish(hub.device(other), other, wanted, 'other-on-wanted')
-    await publish(hub.device(peer), peer, elsewhere, 'peer-on-elsewhere')
-    await publish(hub.device(peer), peer, wanted, 'peer-on-wanted')
+    await publish({
+      device: hub.device(other),
+      sender: other,
+      topicID: wanted,
+      payload: 'other-on-wanted',
+    })
+    await publish({
+      device: hub.device(peer),
+      sender: peer,
+      topicID: elsewhere,
+      payload: 'peer-on-elsewhere',
+    })
+    await publish({
+      device: hub.device(peer),
+      sender: peer,
+      topicID: wanted,
+      payload: 'peer-on-wanted',
+    })
 
     const first = await iterator.next()
     expect(first.done).toBe(false)
@@ -271,7 +303,7 @@ describe('createSenderScopedHubView', () => {
     vi.useFakeTimers()
     const peerDID = 'did:key:peer'
 
-    const pending = publishWithin(new Promise<never>(() => {}), 50, peerDID)
+    const pending = publishWithin({ sent: new Promise<never>(() => {}), timeoutMs: 50, peerDID })
     const settled = Promise.all([
       expect(pending).rejects.toBeInstanceOf(TimeoutInterruption),
       expect(pending).rejects.toThrow(
@@ -285,9 +317,9 @@ describe('createSenderScopedHubView', () => {
     await settled
     expect(vi.getTimerCount()).toBe(0)
 
-    await expect(publishWithin(Promise.resolve({ sequenceID: '1' }), 50, peerDID)).resolves.toEqual(
-      { sequenceID: '1' },
-    )
+    await expect(
+      publishWithin({ sent: Promise.resolve({ sequenceID: '1' }), timeoutMs: 50, peerDID }),
+    ).resolves.toEqual({ sequenceID: '1' })
     expect(vi.getTimerCount()).toBe(0)
   })
 })

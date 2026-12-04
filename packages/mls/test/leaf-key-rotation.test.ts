@@ -38,20 +38,32 @@ function ownLeafPrivateKey(state: ClientState): Uint8Array {
 
 type Sealed = { ct: Uint8Array; enc: Uint8Array }
 
-async function sealToLeafKey(
-  group: GroupHandle,
-  publicKey: Uint8Array,
-  plaintext: Uint8Array,
-): Promise<Sealed> {
+type SealToLeafKeyParams = {
+  group: GroupHandle
+  publicKey: Uint8Array
+  plaintext: Uint8Array
+}
+
+async function sealToLeafKey({
+  group,
+  publicKey,
+  plaintext,
+}: SealToLeafKeyParams): Promise<Sealed> {
   const { hpke } = engineContext(group).cipherSuite
   return await hpke.seal(await hpke.importPublicKey(publicKey), plaintext, INFO)
 }
 
-async function openWithLeafKey(
-  group: GroupHandle,
-  privateKey: Uint8Array,
-  sealed: Sealed,
-): Promise<Uint8Array> {
+type OpenWithLeafKeyParams = {
+  group: GroupHandle
+  privateKey: Uint8Array
+  sealed: Sealed
+}
+
+async function openWithLeafKey({
+  group,
+  privateKey,
+  sealed,
+}: OpenWithLeafKeyParams): Promise<Uint8Array> {
   const { hpke } = engineContext(group).cipherSuite
   return await hpke.open(await hpke.importPrivateKey(privateKey), sealed.enc, sealed.ct, INFO)
 }
@@ -131,14 +143,20 @@ describe('leaf HPKE key rotation on commit', () => {
     expect(postCommitPublicKey).not.toEqual(preCommitPublicKey)
 
     const plaintext = new TextEncoder().encode('sealed to the committer leaf')
-    const sealed = await sealToLeafKey(bobGroup, postCommitPublicKey, plaintext)
-    await expect(openWithLeafKey(aliceGroup, preCommitPrivateKey, sealed)).rejects.toThrow()
+    const sealed = await sealToLeafKey({
+      group: bobGroup,
+      publicKey: postCommitPublicKey,
+      plaintext,
+    })
+    await expect(
+      openWithLeafKey({ group: aliceGroup, privateKey: preCommitPrivateKey, sealed }),
+    ).rejects.toThrow()
 
     const postCommitPrivateKey = ownLeafPrivateKey(engineState(commit.newGroup))
     expect(postCommitPrivateKey).not.toEqual(preCommitPrivateKey)
-    await expect(openWithLeafKey(aliceGroup, postCommitPrivateKey, sealed)).resolves.toEqual(
-      plaintext,
-    )
+    await expect(
+      openWithLeafKey({ group: aliceGroup, privateKey: postCommitPrivateKey, sealed }),
+    ).resolves.toEqual(plaintext)
 
     await expect(aliceGroup.processMessage({ message: commit.commitMessage })).rejects.toThrow(
       'No overlap between provided private keys and update path',
@@ -174,9 +192,13 @@ describe('leaf HPKE key rotation on commit', () => {
     expect(bobPostCommitPublicKey).toEqual(bobPreCommitPublicKey)
 
     const plaintext = new TextEncoder().encode('sealed to a bystander leaf')
-    const sealed = await sealToLeafKey(commit.newGroup, bobPostCommitPublicKey, plaintext)
-    await expect(openWithLeafKey(bobGroup, bobPreCommitPrivateKey, sealed)).resolves.toEqual(
+    const sealed = await sealToLeafKey({
+      group: commit.newGroup,
+      publicKey: bobPostCommitPublicKey,
       plaintext,
-    )
+    })
+    await expect(
+      openWithLeafKey({ group: bobGroup, privateKey: bobPreCommitPrivateKey, sealed }),
+    ).resolves.toEqual(plaintext)
   })
 })

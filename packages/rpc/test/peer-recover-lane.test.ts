@@ -47,7 +47,8 @@ function recoveryRequests(hub: FakeHub, rs: Uint8Array): Array<unknown> {
 }
 
 async function reenactFrom(member: TestPeer, reenact: Array<string>): Promise<void> {
-  if (reenact.length > 0) await member.peer.commit({ build: buildLedgerCommit(member, reenact) })
+  if (reenact.length > 0)
+    await member.peer.commit({ build: buildLedgerCommit({ member, tokens: reenact }) })
 }
 
 async function wakeLane(hub: FakeHub, rs: Uint8Array): Promise<void> {
@@ -65,7 +66,12 @@ describe('a heal re-enacts by ledger membership', { concurrent: false }, () => {
     const rs = new Uint8Array(32).fill(0x51)
 
     const gap = 'role:carol=admin'
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, bodies: [gap], recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, bodies: [gap], recovery },
+    })
 
     let dying = true
     const journal = createMemoryCommitJournal({
@@ -75,11 +81,16 @@ describe('a heal re-enacts by ledger membership', { concurrent: false }, () => {
         throw new Error('the process died between the hub answering and the durable write')
       },
     })
-    const dead = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members, journal, recovery })
+    const dead = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members, journal, recovery },
+    })
     await bob.peer.resync()
 
     await expect(
-      dead.peer.commit({ build: buildLedgerCommit(dead, ['circle:x=Foo']) }),
+      dead.peer.commit({ build: buildLedgerCommit({ member: dead, tokens: ['circle:x=Foo'] }) }),
     ).rejects.toThrow(/the process died/)
     await bob.peer.resync()
     expect(bob.mls.fold().get('circle:x')).toBe('Foo')
@@ -91,22 +102,32 @@ describe('a heal re-enacts by ledger membership', { concurrent: false }, () => {
       senderDID: 'zoe',
       recoverySecret: rs,
       epoch: 2,
-      commit: encodeMemoryCommit(2, 'zoe', [memoryEntryID(gap)], {
-        head: memoryLedgerHead([memoryEntryID('circle:x=Foo'), memoryEntryID(gap)]),
+      commit: encodeMemoryCommit({
+        epoch: 2,
+        committerDID: 'zoe',
+        entryIDs: [memoryEntryID(gap)],
+        options: {
+          head: memoryLedgerHead([memoryEntryID('circle:x=Foo'), memoryEntryID(gap)]),
+        },
       }),
     })
     await bob.peer.resync()
     expect(bob.mls.epoch()).toBe(3)
 
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['circle:x=Bar']) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: ['circle:x=Bar'] }) })
     await bob.peer.resync()
     expect(bob.mls.fold().get('circle:x')).toBe('Bar')
 
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      restartOf: dead,
-      journal,
-      members,
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        restartOf: dead,
+        journal,
+        members,
+        recovery,
+      },
     })
     await drainUntil({
       done: () => alice.mls.epoch() === 5 && alice.mls.ledgerIDs().length === 3,
@@ -144,16 +165,26 @@ describe('a heal re-enacts by ledger membership', { concurrent: false }, () => {
     })
     aliceMLS.adopt(aliceMLS.buildCommit(['circle:x=Alice']))
 
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await bob.peer.resync()
-    await bob.peer.commit({ build: buildLedgerCommit(bob, ['circle:x=Bob']) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: ['circle:x=Bob'] }) })
     await bob.peer.resync()
 
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      mls: aliceMLS,
-      crypto: aliceCrypto,
-      members,
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        mls: aliceMLS,
+        crypto: aliceCrypto,
+        members,
+        recovery,
+      },
     })
     await bob.peer.resync()
 
@@ -215,8 +246,18 @@ describe('a hub that forked the log', { concurrent: false }, () => {
     const rs = new Uint8Array(32).fill(0x58)
     const { winner, loser, winnerSeq } = await setUpFork(hub, rs)
 
-    const carol = makeMLSPeer(hub, 'carol', rs, { epoch: 1, members, recovery })
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await drainUntil({
       done: () => carol.mls.epoch() === 2 && bob.mls.epoch() === 2,
       description: 'each branch applies its commit',
@@ -265,7 +306,12 @@ describe('a hub that forked the log', { concurrent: false }, () => {
     const rs = new Uint8Array(32).fill(0x59)
     const { winner, winnerSeq, loserSeq } = await setUpFork(hub, rs)
 
-    const carol = makeMLSPeer(hub, 'carol', rs, { epoch: 1, members, recovery })
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await flush(80)
     expect(carol.mls.epoch()).toBe(2)
 
@@ -303,7 +349,12 @@ describe('recover() is a compare-and-set loop of its own', { concurrent: false }
     controlRecoveryClock(5)
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x53)
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 2, members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 2, members, recovery },
+    })
     await bob.peer.resync()
 
     let raced = false
@@ -317,13 +368,20 @@ describe('recover() is a compare-and-set loop of its own', { concurrent: false }
       publish: async (params: HubPublishParams) => {
         if (!raced && params.topicID === commitTopic(rs) && params.retain === 'log') {
           raced = true
-          await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:carol=admin']) })
+          await bob.peer.commit({
+            build: buildLedgerCommit({ member: bob, tokens: ['role:carol=admin'] }),
+          })
           await bob.peer.resync()
         }
         return hub.publish(params)
       },
     }
-    const alice = makeMLSPeer(racingHub, 'alice', rs, { epoch: 1, members, recovery })
+    const alice = makeMLSPeer({
+      hub: racingHub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await bob.peer.resync()
 
     const { advanced } = await alice.peer.recover()
@@ -344,7 +402,12 @@ describe('recover() is a compare-and-set loop of its own', { concurrent: false }
     controlRecoveryClock(5)
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x54)
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 2, members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 2, members, recovery },
+    })
 
     const strand = (did: string, token: string): TestPeer => {
       const crypto = createFakeCrypto({ epoch: 1, localDID: did })
@@ -356,7 +419,12 @@ describe('recover() is a compare-and-set loop of its own', { concurrent: false }
         onAdvance: (e) => crypto.setEpoch(e),
       })
       mls.adopt(mls.buildCommit([token]))
-      return makeMLSPeer(hub, did, rs, { mls, crypto, members, recovery })
+      return makeMLSPeer({
+        hub,
+        localDID: did,
+        recoverySecret: rs,
+        options: { mls, crypto, members, recovery },
+      })
     }
     const alice = strand('alice', 'role:alice=admin')
     const dave = strand('dave', 'role:dave=admin')
@@ -394,12 +462,24 @@ describe('the lane is never re-entered', { concurrent: false }, () => {
     const rs = new Uint8Array(32).fill(0x55)
 
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await bob.peer.resync()
 
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members, recovery })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await expect(
-      alice.peer.commit({ build: buildLedgerCommit(alice, ['circle:x=Alice']) }),
+      alice.peer.commit({
+        build: buildLedgerCommit({ member: alice, tokens: ['circle:x=Alice'] }),
+      }),
     ).rejects.toThrow(RecoveryRequiredError)
     await drainUntil({
       done: () =>
@@ -411,7 +491,9 @@ describe('the lane is never re-entered', { concurrent: false }, () => {
     expect(alice.mls.epoch()).toBe(bob.mls.epoch())
     expect(bob.mls.leaves().filter((did) => did === 'alice')).toHaveLength(1)
 
-    await alice.peer.commit({ build: buildLedgerCommit(alice, ['circle:x=Alice']) })
+    await alice.peer.commit({
+      build: buildLedgerCommit({ member: alice, tokens: ['circle:x=Alice'] }),
+    })
     await bob.peer.resync()
     expect(bob.mls.fold().get('circle:x')).toBe('Alice')
 
@@ -427,7 +509,12 @@ describe("a crash in recover()'s own acceptance window", { concurrent: false }, 
     const rs = new Uint8Array(32).fill(0x56)
 
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await bob.peer.resync()
 
     const aliceCrypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
@@ -440,13 +527,18 @@ describe("a crash in recover()'s own acceptance window", { concurrent: false }, 
     })
     aliceMLS.failNextRecoveryAdopt()
     let died = false
-    const dead = makeMLSPeer(hub, 'alice', rs, {
-      mls: aliceMLS,
-      crypto: aliceCrypto,
-      members,
-      recovery,
-      onRecovery: (event) => {
-        if (event.phase === 'failed') died = true
+    const dead = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        mls: aliceMLS,
+        crypto: aliceCrypto,
+        members,
+        recovery,
+        onRecovery: (event) => {
+          if (event.phase === 'failed') died = true
+        },
       },
     })
     await drainUntil({
@@ -462,11 +554,16 @@ describe("a crash in recover()'s own acceptance window", { concurrent: false }, 
     expect(aliceMLS.epoch()).toBe(1)
     await dead.peer.dispose()
 
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      mls: aliceMLS,
-      crypto: aliceCrypto,
-      members,
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        mls: aliceMLS,
+        crypto: aliceCrypto,
+        members,
+        recovery,
+      },
     })
     await drainUntil({
       done: () =>
@@ -500,19 +597,29 @@ describe('a bootstrap that cannot complete is a degraded state, not a heal', {
       serveLedger: (ledger) => (lying ? ledger.slice(0, ledger.length - 1) : ledger),
       onAdvance: (e) => bobCrypto.setEpoch(e),
     })
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      mls: bobMLS,
-      crypto: bobCrypto,
-      members,
-      recovery,
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        mls: bobMLS,
+        crypto: bobCrypto,
+        members,
+        recovery,
+      },
     })
     await flush()
     await bob.peer.commit({
-      build: buildLedgerCommit(bob, ['role:carol=admin', 'role:dave=admin']),
+      build: buildLedgerCommit({ member: bob, tokens: ['role:carol=admin', 'role:dave=admin'] }),
     })
     await flush()
 
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members, recovery })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await flush()
 
     const result = await alice.peer.recover()
@@ -553,9 +660,16 @@ async function starveBootstrap(
     serveLedger: (ledger) => ledger.slice(0, ledger.length - 1),
     onAdvance: (e) => bobCrypto.setEpoch(e),
   })
-  const bob = makeMLSPeer(hub, 'bob', rs, { mls: bobMLS, crypto: bobCrypto, members, recovery })
+  const bob = makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: rs,
+    options: { mls: bobMLS, crypto: bobCrypto, members, recovery },
+  })
   await flush()
-  await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:carol=admin', 'role:dave=admin']) })
+  await bob.peer.commit({
+    build: buildLedgerCommit({ member: bob, tokens: ['role:carol=admin', 'role:dave=admin'] }),
+  })
   await flush()
 
   const aliceCrypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
@@ -566,11 +680,16 @@ async function starveBootstrap(
     members,
     onAdvance: (e) => aliceCrypto.setEpoch(e),
   })
-  const dead = makeMLSPeer(hub, 'alice', rs, {
-    mls: aliceMLS,
-    crypto: aliceCrypto,
-    members,
-    recovery,
+  const dead = makeMLSPeer({
+    hub,
+    localDID: 'alice',
+    recoverySecret: rs,
+    options: {
+      mls: aliceMLS,
+      crypto: aliceCrypto,
+      members,
+      recovery,
+    },
   })
   await flush()
   const recovered = await dead.peer.recover()
@@ -588,11 +707,16 @@ describe('commit() refuses on an incomplete ledger', { concurrent: false }, () =
     const rs = new Uint8Array(32).fill(0x5a)
     const { aliceMLS, aliceCrypto, bob } = await starveBootstrap(hub, rs)
 
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      mls: aliceMLS,
-      crypto: aliceCrypto,
-      members,
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        mls: aliceMLS,
+        crypto: aliceCrypto,
+        members,
+        recovery,
+      },
     })
     await flush(200)
     expect(await alice.mls.isLedgerComplete()).toBe(false)
@@ -602,7 +726,13 @@ describe('commit() refuses on an incomplete ledger', { concurrent: false }, () =
 
     const framedAt: Array<number> = []
     await expect(
-      alice.peer.commit({ build: buildLedgerCommit(alice, ['role:eve=admin'], { framedAt }) }),
+      alice.peer.commit({
+        build: buildLedgerCommit({
+          member: alice,
+          tokens: ['role:eve=admin'],
+          options: { framedAt },
+        }),
+      }),
     ).rejects.toThrow(RecoveryRequiredError)
     await flush(200)
 
@@ -622,11 +752,16 @@ describe('replay() on an incomplete ledger', { concurrent: false }, () => {
     const rs = new Uint8Array(32).fill(0x5b)
     const { aliceMLS, aliceCrypto, bob } = await starveBootstrap(hub, rs)
 
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      mls: aliceMLS,
-      crypto: aliceCrypto,
-      members,
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        mls: aliceMLS,
+        crypto: aliceCrypto,
+        members,
+        recovery,
+      },
     })
     await flush(200)
     expect(await alice.mls.isLedgerComplete()).toBe(false)
@@ -648,7 +783,12 @@ describe('the storm-collapse suppression set is bounded', { concurrent: false },
   test('a flood of distinct-id replies evicts stale suppressions, and a re-delivered request is answered again', async () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x60)
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     const requester = createMemoryGroupMLS({
       recoverySecret: rs,
       epoch: 1,

@@ -212,7 +212,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
         },
       }),
     ).resolves.toBeUndefined()
-    const bundle = await rawBundle(f.group, identity, binding)
+    const bundle = await rawBundle({ group: f.group, identity, binding })
     const { invite } = await api.createInvite({
       group: f.group,
       identity: f.identity,
@@ -234,11 +234,11 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
 test('root-issued Add accepted at 33 events', async () => {
   const f = await fixture()
   const identity = agent(62)
-  const bundle = await rawBundle(
-    f.group,
+  const bundle = await rawBundle({
+    group: f.group,
     identity,
-    await timedBinding({ identity, iat: 100, exp: 900 }),
-  )
+    binding: await timedBinding({ identity, iat: 100, exp: 900 }),
+  })
   const { invite } = await api.createInvite({
     group: f.group,
     identity: f.identity,
@@ -266,7 +266,7 @@ test('admission cap reads the candidate registry when a log entry crosses 32 eve
       },
     }),
   ).resolves.toBeUndefined()
-  const bundle = await rawBundle(f.group, identity, binding)
+  const bundle = await rawBundle({ group: f.group, identity, binding })
   const { invite } = await api.createInvite({
     group: f.group,
     identity: f.identity,
@@ -288,11 +288,11 @@ test('admission cap reads the candidate registry when a log entry crosses 32 eve
 test('unchanged member-rooted committer still commits at 33 events', async () => {
   const f = await fixture(32, true)
   const identity = agent(62)
-  const bundle = await rawBundle(
-    f.group,
+  const bundle = await rawBundle({
+    group: f.group,
     identity,
-    await timedBinding({ identity, iat: 100, exp: 900 }),
-  )
+    binding: await timedBinding({ identity, iat: 100, exp: 900 }),
+  })
   const { invite } = await api.createInvite({
     group: f.group,
     identity: f.identity,
@@ -329,11 +329,11 @@ test('Welcome with member-rooted tree leaves joins at 33 events', async () => {
   const grown = await api.publishControllerLog({ group: f.group, log: await renewed(f) })
   if (grown == null) throw new Error('Missing log commit')
   const identity = agent(62)
-  const bundle = await rawBundle(
-    grown.newGroup,
+  const bundle = await rawBundle({
+    group: grown.newGroup,
     identity,
-    await timedBinding({ identity, iat: 100, exp: 900 }),
-  )
+    binding: await timedBinding({ identity, iat: 100, exp: 900 }),
+  })
   const { invite } = await api.createInvite({
     group: grown.newGroup,
     identity: f.identity,
@@ -384,7 +384,7 @@ test('after a root settlement the refused Add is accepted', async () => {
   const f = await fixture()
   const identity = agent(62)
   const binding = await grant(f, identity)
-  const bundle = await rawBundle(f.group, identity, binding)
+  const bundle = await rawBundle({ group: f.group, identity, binding })
   const { invite } = await api.createInvite({
     group: f.group,
     identity: f.identity,
@@ -415,7 +415,7 @@ test('after a root settlement the refused Add is accepted', async () => {
   expect(accepted.newGroup.findMemberLeafIndex(identity.id)).toBeDefined()
   const recorded = recordedLogOf({ registry: accepted.newGroup.registry, controller: f.did })
   if (recorded == null) throw new Error('Missing log')
-  const folded = await foldControllerLog(f.did, recorded)
+  const folded = await foldControllerLog({ did: f.did, log: recorded })
   expect(folded.ok && folded.applied.length).toBe(0)
   const registry = await registryForLog({ controller: f.did, log: recorded })
   await expect(

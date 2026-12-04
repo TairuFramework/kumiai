@@ -40,7 +40,14 @@ export function createWakeDispatcher(params: WakeDispatcherParams): WakeDispatch
     } catch {}
   }
 
-  function send(did: string, topicID: string, sequenceID: string, count: number): void {
+  type SendParams = {
+    did: string
+    topicID: string
+    sequenceID: string
+    count: number
+  }
+
+  function send({ did, topicID, sequenceID, count }: SendParams): void {
     const task = (async () => {
       try {
         const registration = await params.registry.get(did)
@@ -79,7 +86,12 @@ export function createWakeDispatcher(params: WakeDispatcherParams): WakeDispatch
         const current = pending.get(did)
         pending.delete(did)
         if (current?.latest == null) return
-        send(did, current.latest.topicID, current.latest.sequenceID, current.count)
+        send({
+          did,
+          topicID: current.latest.topicID,
+          sequenceID: current.latest.sequenceID,
+          count: current.count,
+        })
         pending.set(did, openWindow(did))
       }, debounceMs),
       latest: null,
@@ -95,7 +107,7 @@ export function createWakeDispatcher(params: WakeDispatcherParams): WakeDispatch
       const entry = pending.get(did)
       if (entry == null) {
         pending.set(did, openWindow(did))
-        send(did, topicID, sequenceID, 1)
+        send({ did, topicID, sequenceID, count: 1 })
         return
       }
       entry.latest = { topicID, sequenceID }

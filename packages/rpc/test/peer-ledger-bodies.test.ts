@@ -32,13 +32,13 @@ describe('the bodies ride the commit', () => {
   test('a member that has never seen a body applies the commit that enacts it, first time, with no gather', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x21)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret)
-    const carol = makeMLSPeer(hub, 'carol', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
+    const carol = makeMLSPeer({ hub, localDID: 'carol', recoverySecret })
     await flush()
 
     const token = 'signed-token: carol is an admin'
-    await alice.peer.commit({ build: buildLedgerCommit(alice, [token]) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [token] }) })
     await flush()
 
     const entryID = memoryEntryID(token)
@@ -78,7 +78,12 @@ describe('the bodies ride the commit', () => {
       entries: [laterEntry],
     })
 
-    const dave = makeMLSPeer(hub, 'dave', recoverySecret, { epoch: 1, bodies: [daveRole] })
+    const dave = makeMLSPeer({
+      hub,
+      localDID: 'dave',
+      recoverySecret,
+      options: { epoch: 1, bodies: [daveRole] },
+    })
     await flush()
 
     expect(dave.mls.seen()).toBe(1)
@@ -94,7 +99,12 @@ describe('the bodies ride the commit', () => {
   test('a commit whose bodies are not in its frame is dropped, and never retried', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x23)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { recovery: { timeoutMs: 50 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { recovery: { timeoutMs: 50 } },
+    })
     await flush()
 
     const orphan = memoryEntryID('a body nobody delivered')
@@ -103,7 +113,7 @@ describe('the bodies ride the commit', () => {
       senderDID: 'alice',
       recoverySecret,
       epoch: 1,
-      commit: encodeMemoryCommit(1, 'alice', [orphan]),
+      commit: encodeMemoryCommit({ epoch: 1, committerDID: 'alice', entryIDs: [orphan] }),
     })
     await flush(80)
 
@@ -122,11 +132,11 @@ describe('the bodies ride the commit', () => {
   test('the hub is handed a frame it cannot read, and a peer is handed one it can', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x24)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     await flush()
 
     const token = 'signed-token: a body'
-    await alice.peer.commit({ build: buildLedgerCommit(alice, [token]) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [token] }) })
     await flush()
 
     const published = hub.published.filter((m) => m.topicID === commitTopic(recoverySecret))
@@ -144,7 +154,7 @@ describe('the bodies ride the commit', () => {
   test('a build() that adopts cannot seal the bodies, and is told so', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x25)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     await flush()
 
     const token = 'signed-token: a body'

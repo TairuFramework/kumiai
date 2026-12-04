@@ -42,7 +42,7 @@ describe('hub log paging', () => {
       protocols: { chat },
       eventHandlers: new Map(),
       retentionSeconds: 60,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await expect(lane.deliver()).rejects.toThrow(/non-increasing log positions/)
@@ -66,12 +66,12 @@ describe('hub log paging', () => {
       }
     }
     const hub = new RepeatingHub()
-    const bob = makeMLSPeer(hub, 'bob', secret)
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret: secret })
     await bob.peer.protocol('chat').to('alice')
     hub.armed = true
-    await expect(bob.peer.commit({ build: buildLedgerCommit(bob, []) })).rejects.toThrow(
-      /non-increasing log positions/,
-    )
+    await expect(
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
+    ).rejects.toThrow(/non-increasing log positions/)
     expect(hub.fetches).toBe(2)
     await bob.peer.dispose()
   })

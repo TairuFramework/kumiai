@@ -25,14 +25,18 @@ async function close(member: TestPeer) {
 
 test('hold starts while queued, covers build and resumes ordered log sends after adoption', async () => {
   const hub = new FakeHub()
-  const member = makeMLSPeer(hub, 'alice', secret)
+  const member = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret })
   const pause = gate()
   let entered = false
   const earlier = member.peer.commit({
-    build: buildLedgerCommit(member, ['earlier'], {
-      onBuild: async () => {
-        entered = true
-        await pause.promise
+    build: buildLedgerCommit({
+      member,
+      tokens: ['earlier'],
+      options: {
+        onBuild: async () => {
+          entered = true
+          await pause.promise
+        },
       },
     }),
   })
@@ -40,7 +44,7 @@ test('hold starts while queued, covers build and resumes ordered log sends after
   const fetched = vi.spyOn(hub, 'fetchTopic')
   const seals = vi.spyOn(member.crypto, 'wrap')
   const held = member.peer.commit({
-    build: buildLedgerCommit(member, ['proof']),
+    build: buildLedgerCommit({ member, tokens: ['proof'] }),
     holdLogSends: true,
   })
   try {
@@ -66,7 +70,7 @@ test('hold starts while queued, covers build and resumes ordered log sends after
 
 test('a prepared attempt whose durable write finishes during a hold is resealed after landing', async () => {
   const hub = new FakeHub()
-  const member = makeMLSPeer(hub, 'alice', secret)
+  const member = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret })
   await member.peer.replay()
   const putPause = gate()
   const buildPause = gate()
@@ -83,10 +87,14 @@ test('a prepared attempt whose durable write finishes during a hold is resealed 
   await member.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'queued' } })
   await vi.waitFor(() => expect(putEntered).toBe(true))
   const operation = member.peer.commit({
-    build: buildLedgerCommit(member, ['proof'], {
-      onBuild: async () => {
-        buildEntered = true
-        await buildPause.promise
+    build: buildLedgerCommit({
+      member,
+      tokens: ['proof'],
+      options: {
+        onBuild: async () => {
+          buildEntered = true
+          await buildPause.promise
+        },
       },
     }),
     holdLogSends: true,
@@ -124,15 +132,19 @@ test('a submitted log publish settles before a held commit is journalled', async
     }
     return publish(params)
   }
-  const member = makeMLSPeer(hub, 'alice', secret)
+  const member = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret })
   await member.peer.replay()
   await member.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'in flight' } })
   await vi.waitFor(() => expect(submitted).toBe(true))
   let built = false
   const operation = member.peer.commit({
-    build: buildLedgerCommit(member, ['proof'], {
-      onBuild: () => {
-        built = true
+    build: buildLedgerCommit({
+      member,
+      tokens: ['proof'],
+      options: {
+        onBuild: () => {
+          built = true
+        },
       },
     }),
     holdLogSends: true,
@@ -161,14 +173,22 @@ test('unknown publication keeps the journal hold across restart until replay ado
     if (params.topicID === topic && fail) throw new Error('disconnected')
     return publish(params)
   }
-  const member = makeMLSPeer(hub, 'alice', secret)
+  const member = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret })
   await expect(
-    member.peer.commit({ build: buildLedgerCommit(member, ['proof']), holdLogSends: true }),
+    member.peer.commit({
+      build: buildLedgerCommit({ member, tokens: ['proof'] }),
+      holdLogSends: true,
+    }),
   ).rejects.toThrow('disconnected')
   expect(member.journal.slot()?.holdsLogSends).toBe(true)
   await member.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'restart' } })
   await close(member)
-  const replacement = makeMLSPeer(hub, 'alice', secret, { restartOf: member })
+  const replacement = makeMLSPeer({
+    hub,
+    localDID: 'alice',
+    recoverySecret: secret,
+    options: { restartOf: member },
+  })
   try {
     await replacement.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'second' } })
     expect(apps(hub)).toHaveLength(0)
@@ -184,7 +204,7 @@ test('unknown publication keeps the journal hold across restart until replay ado
 
 test('a pre-journal build failure releases the hold', async () => {
   const hub = new FakeHub()
-  const member = makeMLSPeer(hub, 'alice', secret)
+  const member = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret })
   try {
     await expect(
       member.peer.commit({
@@ -204,9 +224,9 @@ test('a pre-journal build failure releases the hold', async () => {
 
 test('a journalled hold known unlanded releases sends after replay reports the loss', async () => {
   const hub = new FakeHub()
-  const member = makeMLSPeer(hub, 'alice', secret)
+  const member = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret })
   await member.peer.replay()
-  const pending = await buildLedgerCommit(member, ['proof'])()
+  const pending = await buildLedgerCommit({ member, tokens: ['proof'] })()
   await member.journal.put({
     publishID: 'lost-proof',
     expectedHead: 'not-the-head',

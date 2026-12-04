@@ -61,7 +61,13 @@ async function pair() {
   return { author: result.newGroup, joined }
 }
 
-async function proposal(group: GroupHandle, kind: 'add' | 'update', wireAsPublicMessage = false) {
+type ProposalParams = {
+  group: GroupHandle
+  kind: 'add' | 'update'
+  wireAsPublicMessage?: boolean
+}
+
+async function proposal({ group, kind, wireAsPublicMessage = false }: ProposalParams) {
   if (kind === 'update')
     return await createUpdateProposal({
       context: engineContext(group),
@@ -84,7 +90,7 @@ for (const wireAsPublicMessage of [true, false]) {
   for (const kind of ['add', 'update'] as const) {
     test(`a received standalone ${kind} is refused before an accept-all policy runs (${wireAsPublicMessage ? 'public' : 'private'})`, async () => {
       const { author, joined } = await pair()
-      const pending = await proposal(joined, kind, wireAsPublicMessage)
+      const pending = await proposal({ group: joined, kind, wireAsPublicMessage })
       const snapshot = structuredClone(engineState(author))
       const policy = vi.fn(() => 'accept' as const)
       const persist = vi.fn()
@@ -113,7 +119,7 @@ test('a standalone self-Remove is still accepted', async () => {
 for (const kind of ['add', 'update'] as const) {
   test(`constructing a handle with a pending ${kind} is refused`, async () => {
     const { joined } = await pair()
-    const pending = await proposal(joined, kind)
+    const pending = await proposal({ group: joined, kind })
     await expect(
       constructFromEngine({
         state: pending.newState,
@@ -125,7 +131,7 @@ for (const kind of ['add', 'update'] as const) {
 
   test(`decoding or restoring a state that holds a pending ${kind} is refused`, async () => {
     const { joined } = await pair()
-    const pending = await proposal(joined, kind)
+    const pending = await proposal({ group: joined, kind })
     expect(() => encodeEngine({ state: pending.newState, reservation: null })).toThrow(
       StandaloneProposalRefusedError,
     )
@@ -142,7 +148,7 @@ for (const kind of ['add', 'update'] as const) {
 
   test(`creating a commit refuses pending ${kind} proposals`, async () => {
     const { author, joined } = await pair()
-    const pending = await proposal(joined, kind)
+    const pending = await proposal({ group: joined, kind })
     await expect(
       commitWithEntries({
         group: author,
@@ -155,7 +161,7 @@ for (const kind of ['add', 'update'] as const) {
 
   test(`processing a commit that references an ${kind} is refused`, async () => {
     const { author, joined } = await pair()
-    const pending = await proposal(joined, kind, true)
+    const pending = await proposal({ group: joined, kind, wireAsPublicMessage: true })
     const received = await rawProcess({
       context: engineContext(author),
       state: engineState(author),

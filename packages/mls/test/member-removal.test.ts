@@ -57,7 +57,7 @@ import {
 afterEach(() => vi.restoreAllMocks())
 
 async function head(did: string, log: ControllerLog) {
-  const folded = await foldControllerLog(did, log)
+  const folded = await foldControllerLog({ did, log })
   if (!folded.ok) throw new Error(folded.reason)
   return folded.head
 }
@@ -70,7 +70,13 @@ async function fixture(
   const [a, b, c] = epoch.members
   if (a == null || b == null || c == null) throw new Error('Missing members')
   const setup = await pipelineGroup({ controllerLog: epoch.log })
-  const grant = async (pin: typeof a, audience: OwnIdentity, extra: Record<string, unknown> = {}) =>
+  type GrantParams = {
+    pin: typeof a
+    audience: OwnIdentity
+    extra?: Record<string, unknown>
+  }
+
+  const grant = async ({ pin, audience, extra = {} }: GrantParams) =>
     stringifyToken(
       await pin.identity.signToken({
         payload: {
@@ -91,29 +97,29 @@ async function fixture(
   const parent =
     kind === 'root-holder'
       ? (await timedBinding({ identity: agent(71), iat: 100, exp: 900 })).capability
-      : await grant(a, agent(71))
+      : await grant({ pin: a, audience: agent(71) })
   const capability =
     kind === 'parent' || kind === 'holder' || kind === 'root-holder'
       ? stringifyToken(
           await agent(71).signToken({
             payload: {
-              ...readCapability(await grant(a, device)).payload,
+              ...readCapability(await grant({ pin: a, audience: device })).payload,
               iss: agent(71).id,
               mbr: undefined,
               cap: parent,
             },
           }),
         )
-      : await grant(a, device)
+      : await grant({ pin: a, audience: device })
   const binding: ControllerBinding = {
     id: epoch.did,
     prefix: epoch.log.chain,
     ...(kind === 'membership' ? { member: { add: a.add, g: 0 }, iat: 100 } : { capability }),
     ...(kind === 'holder' || kind === 'root-holder'
-      ? { holderGrant: await grant(kind === 'holder' ? b : a, device) }
+      ? { holderGrant: await grant({ pin: kind === 'holder' ? b : a, audience: device }) }
       : {}),
   }
-  const joined = await belowGateWelcome(setup.group, device, binding)
+  const joined = await belowGateWelcome({ group: setup.group, identity: device, binding })
   const rmv = await createRemove({
     did: epoch.did,
     head: epoch.head,
@@ -153,11 +159,13 @@ function built(result: Awaited<ReturnType<typeof api.revokeWithProof>>) {
   return result.result
 }
 
-async function settle(
-  f: Awaited<ReturnType<typeof fixture>>,
-  log = f.removedLog,
-  drop: Array<string> = [],
-) {
+type SettleParams = {
+  f: Awaited<ReturnType<typeof fixture>>
+  log?: Awaited<ReturnType<typeof fixture>>['removedLog']
+  drop?: Array<string>
+}
+
+async function settle({ f, log = f.removedLog, drop = [] }: SettleParams) {
   const prior = log.chain.at(-1)
   if (prior == null) throw new Error('Missing chain')
   return {
@@ -215,7 +223,7 @@ test('rmv keeps a leaf whose holder grant came from another effective member', a
 
 test('settled rmv proved by chain index removes the same leaves', async () => {
   const f = await fixture()
-  const snapshotted = await settle(f, f.log)
+  const snapshotted = await settle({ f, log: f.log })
   const published = await api.publishControllerLog({ group: f.group, log: snapshotted })
   if (published == null) throw new Error('Missing settlement')
   const rmv = await createRemove({
@@ -225,7 +233,7 @@ test('settled rmv proved by chain index removes the same leaves', async () => {
     signer: { member: f.b },
     add: f.a.add,
   })
-  const log = await settle(f, { ...snapshotted, events: [rmv] })
+  const log = await settle({ f, log: { ...snapshotted, events: [rmv] } })
   const result = built(
     await api.revokeWithProof({ group: published.newGroup, log, remove: f.remove }),
   )
@@ -237,7 +245,7 @@ test('settled rmv proved by chain index removes the same leaves', async () => {
 
 test('settled rmv of a never-snapshotted incarnation is proved by its tombstone', async () => {
   const f = await fixture()
-  const log = await pruneLog({ did: f.did, input: await settle(f) })
+  const log = await pruneLog({ did: f.did, input: await settle({ f }) })
   expect(log.events).toEqual([])
   expect((await head(f.did, log)).tombstones?.has(f.a.add)).toBe(true)
   const result = built(await api.revokeWithProof({ group: f.group, log, remove: f.remove }))
@@ -259,7 +267,7 @@ test('settled rmv of a never-snapshotted incarnation is proved by its tombstone'
 test('an rmv proved by its epoch event upgrades to the tombstone after the settle', async () => {
   const f = await fixture()
   const result = built(await f.build())
-  const next = await api.publishControllerLog({ group: result.newGroup, log: await settle(f) })
+  const next = await api.publishControllerLog({ group: result.newGroup, log: await settle({ f }) })
   expect(
     next?.newGroup.registry.controllers.get(f.did)?.removedMembers.get(f.a.add)?.proofRef,
   ).toEqual({ chainIndex: 1 })
@@ -267,7 +275,7 @@ test('an rmv proved by its epoch event upgrades to the tombstone after the settl
 
 test('a settle that drops the tombstone needs the epoch proof', async () => {
   const f = await fixture()
-  const log = await settle(f, f.removedLog, [f.a.add])
+  const log = await settle({ f, log: f.removedLog, drop: [f.a.add] })
   expect((await head(f.did, log)).tombstones?.has(f.a.add) ?? false).toBe(false)
   await expect(api.publishControllerLog({ group: f.group, log })).rejects.toMatchObject({
     reason: 'effects-mismatch',
@@ -286,7 +294,10 @@ test('a settle that drops the tombstone needs the epoch proof', async () => {
       evidence: evidence == null ? [] : [evidence],
     }),
   )
-  const next = await api.publishControllerLog({ group: result.newGroup, log: await settle(f, log) })
+  const next = await api.publishControllerLog({
+    group: result.newGroup,
+    log: await settle({ f, log }),
+  })
   expect(
     next?.newGroup.registry.controllers.get(f.did)?.removedMembers.get(f.a.add)?.proofRef,
   ).toEqual({ event: digestOf(f.rmv.event), epoch: digestOf(f.inception.event) })
@@ -303,7 +314,7 @@ test('evidence takes precedence over the tombstone', async () => {
   const result = built(
     await api.revokeWithProof({
       group: f.group,
-      log: await pruneLog({ did: f.did, input: await settle(f) }),
+      log: await pruneLog({ did: f.did, input: await settle({ f }) }),
       remove: f.remove,
       evidence: [evidence],
     }),
@@ -315,7 +326,7 @@ test('evidence takes precedence over the tombstone', async () => {
 
 test('seeding from a settled log learns no removal from tombstones alone, as 0.12.0', async () => {
   const f = await fixture()
-  const log = await settle(f)
+  const log = await settle({ f })
   expect(
     (await registryForLog({ controller: f.did, log })).controllers
       .get(f.did)
@@ -332,14 +343,18 @@ test('seeding from a settled log learns no removal from tombstones alone, as 0.1
 
 test('the tombstone upgrade index is bound to the removed DID', async () => {
   const f = await fixture()
-  const { chain } = await settle(f)
-  expect(await memberTombstoneIndices(f.did, chain, f.a.add, f.a.identity.id)).toEqual([1])
-  expect(await memberTombstoneIndices(f.did, chain, f.a.add, f.b.identity.id)).toEqual([])
+  const { chain } = await settle({ f })
+  expect(
+    await memberTombstoneIndices({ did: f.did, chain, add: f.a.add, member: f.a.identity.id }),
+  ).toEqual([1])
+  expect(
+    await memberTombstoneIndices({ did: f.did, chain, add: f.a.add, member: f.b.identity.id }),
+  ).toEqual([])
 })
 
 test('a tombstone proof is checked against the tombstoned DID and the generation floor', async () => {
   const f = await fixture()
-  const log = await settle(f)
+  const log = await settle({ f })
   const claim = (did: string) => ({
     kind: 'remove' as const,
     member: { did, add: f.a.add },
@@ -363,12 +378,12 @@ test.each([
   ['a chain state that does not newly carry it', 'index', 'no-rev'],
 ] as const)('a tombstone proof naming %s is refused', async (_name, wrong, reason) => {
   const f = await fixture()
-  const log = await settle(f, await settle(f))
+  const log = await settle({ f, log: await settle({ f }) })
   await expect(
     async () =>
-      await authenticateLifecycleProof(
-        f.did,
-        {
+      await authenticateLifecycleProof({
+        controllerID: f.did,
+        verified: {
           issuer: f.identity.id,
           entry: {
             type: DEVICE_ENTRY_TYPE,
@@ -392,8 +407,8 @@ test.each([
             },
           },
         },
-        await registryForLog({ controller: f.did, log: f.log }),
-      ),
+        registry: await registryForLog({ controller: f.did, log: f.log }),
+      }),
   ).rejects.toThrow(expect.objectContaining({ constructor: RevokeProofError, reason }))
 })
 
@@ -405,7 +420,10 @@ test('revokeWithProof with retained removal evidence lands after a tombstone-dro
     rmv: digestOf(f.rmv.event),
   })
   if (evidence == null) throw new Error('Missing evidence')
-  const log = await pruneLog({ did: f.did, input: await settle(f, f.removedLog, [f.a.add]) })
+  const log = await pruneLog({
+    did: f.did,
+    input: await settle({ f, log: f.removedLog, drop: [f.a.add] }),
+  })
   expect(log.events).toEqual([])
   expect(await api.revokeWithProof({ group: f.group, log, remove: f.remove })).toEqual({
     status: 'not-provable',
@@ -415,19 +433,19 @@ test('revokeWithProof with retained removal evidence lands after a tombstone-dro
   const original = structuredClone(inputs)
   const result = built(await api.revokeWithProof({ group: f.group, ...inputs }))
   expect(inputs).toEqual(original)
-  const observer = await belowGateWelcome(
-    f.group,
-    agent(81),
-    await timedBinding({ identity: agent(81), iat: 100, exp: 900 }),
-  )
+  const observer = await belowGateWelcome({
+    group: f.group,
+    identity: agent(81),
+    binding: await timedBinding({ identity: agent(81), iat: 100, exp: 900 }),
+  })
   const received = built(await api.revokeWithProof({ group: observer.author, ...inputs }))
   f.publish(received.newGroup)
   await observer.joined.processMessage({ message: received.commitMessage })
-  const welcome = await welcomeBoundary(
-    received.newGroup,
-    agent(82),
-    await timedBinding({ identity: agent(82), iat: 100, exp: 900 }),
-  )
+  const welcome = await welcomeBoundary({
+    group: received.newGroup,
+    identity: agent(82),
+    binding: await timedBinding({ identity: agent(82), iat: 100, exp: 900 }),
+  })
   const joined = await welcome.process()
   const restored = await restoreFromState({
     state: engineState(received.newGroup),
@@ -445,15 +463,19 @@ test('revokeWithProof with retained removal evidence lands after a tombstone-dro
 
 test('losing a managing device is rmv only', async () => {
   const f = await fixture('membership')
-  const earlierGrant = await f.grant(f.b, f.a.identity)
+  const earlierGrant = await f.grant({ pin: f.b, audience: f.a.identity })
   const result = built(await f.build())
   expect(result.newGroup.findMemberLeafIndex(f.a.identity.id)).toBeUndefined()
   expect(denySetOf(result.newGroup.registry).has(f.a.identity.id)).toBe(false)
   const leaf = (
-    await rawBundle(result.newGroup, f.a.identity, {
-      id: f.did,
-      prefix: f.log.chain,
-      capability: earlierGrant,
+    await rawBundle({
+      group: result.newGroup,
+      identity: f.a.identity,
+      binding: {
+        id: f.did,
+        prefix: f.log.chain,
+        capability: earlierGrant,
+      },
     })
   ).publicPackage.leafNode
   await expect(
@@ -472,13 +494,17 @@ test("removed member's earlier-signed leaf arriving after the removal is refused
   const result = built(await f.build())
   const published = await api.publishControllerLog({
     group: result.newGroup,
-    log: await settle(f, f.log),
+    log: await settle({ f, log: f.log }),
   })
   if (published == null) throw new Error('Missing settlement')
-  const stale = await rawBundle(published.newGroup, agent(83), {
-    id: f.did,
-    prefix: f.log.chain,
-    capability: await f.grant(f.a, agent(83)),
+  const stale = await rawBundle({
+    group: published.newGroup,
+    identity: agent(83),
+    binding: {
+      id: f.did,
+      prefix: f.log.chain,
+      capability: await f.grant({ pin: f.a, audience: agent(83) }),
+    },
   })
   for (const mode of ['admit', 'retain', 'rejudge'] as const) {
     await expect(
@@ -524,7 +550,11 @@ test.each([
   let group = result.newGroup
   let binding: ControllerBinding
   if (name.startsWith('cascaded'))
-    binding = { id: f.did, prefix: f.log.chain, capability: await f.grant(f.b, f.device) }
+    binding = {
+      id: f.did,
+      prefix: f.log.chain,
+      capability: await f.grant({ pin: f.b, audience: f.device }),
+    }
   else {
     const add = await createAdd({
       seed: f.seed,
@@ -554,7 +584,7 @@ test.each([
       iat: 150,
     }
   }
-  const welcome = await welcomeBoundary(group, f.device, binding)
+  const welcome = await welcomeBoundary({ group, identity: f.device, binding })
   const joined = await welcome.process()
   expect(joined.group.findMemberLeafIndex(f.device.id)).toBeDefined()
 })
@@ -564,13 +594,13 @@ test('survivor grant keeps a direct mbr leaf; one from the removed member is ref
   expect(await api.survivorTargets({ group: f.group, add: f.a.add })).toEqual([
     { did: f.device.id, leafKey: f.device.publicKey },
   ])
-  const survivor = await f.grant(f.b, f.device)
+  const survivor = await f.grant({ pin: f.b, audience: f.device })
   const result = built(await f.build([survivor]))
   expect(result.newGroup.registry.controllers.get(f.did)?.survivorGrants.get(f.device.id)).toBe(
     survivor,
   )
   expect(result.newGroup.findMemberLeafIndex(f.device.id)).toBeDefined()
-  await expect(f.build([await f.grant(f.a, f.device)])).rejects.toMatchObject({
+  await expect(f.build([await f.grant({ pin: f.a, audience: f.device })])).rejects.toMatchObject({
     reason: 'member-removed',
   })
 })
@@ -585,7 +615,7 @@ test('survivor grant minted by a member removed in the same window is refused', 
     add: f.b.add,
   })
   await expect(
-    f.build([await f.grant(f.b, f.device)], {
+    f.build([await f.grant({ pin: f.b, audience: f.device })], {
       ...f.removedLog,
       events: [...f.removedLog.events, second],
     }),
@@ -613,7 +643,7 @@ test.each([
 ])('survivor grant refuses invalid claims $extra', async ({ extra, error }) => {
   const f = await fixture()
   const rejection = await f
-    .build([await f.grant(f.b, f.device, extra)])
+    .build([await f.grant({ pin: f.b, audience: f.device, extra })])
     .catch((cause: unknown) => cause)
   expect(Object.getPrototypeOf(rejection)).toBe(Object.getPrototypeOf(error))
   expect(rejection).toMatchObject({
@@ -624,7 +654,7 @@ test.each([
 
 test('survivor grant signature is authenticated', async () => {
   const f = await fixture()
-  const valid = await f.grant(f.b, f.device)
+  const valid = await f.grant({ pin: f.b, audience: f.device })
   const { data, header, payload } = readCapability(valid)
   const invalid = stringifyToken({
     header,
@@ -640,7 +670,7 @@ test('survivor grant signature is authenticated', async () => {
 
 test('removed membership with a registered survivor refuses admission but keeps retention and rejudging', async () => {
   const f = await fixture('membership')
-  const survivor = await f.grant(f.b, f.device)
+  const survivor = await f.grant({ pin: f.b, audience: f.device })
   const { newGroup } = built(await f.build([survivor]))
   const projection = newGroup.registry.controllers.get(f.did)
   expect(projection?.removedMembers.has(f.a.add)).toBe(true)
@@ -706,7 +736,7 @@ test('oversized retained removal evidence refuses with too-large', async () => {
   const f = await fixture()
   const result = api.revokeWithProof({
     group: f.group,
-    log: await settle(f),
+    log: await settle({ f }),
     remove: f.remove,
     evidence: [
       {
@@ -725,7 +755,9 @@ test('oversized retained removal evidence refuses with too-large', async () => {
 test('a substituted capability expires at the earlier of its own and substitute expiry', async () => {
   const f = await fixture()
   for (const expiry of [250, 1200]) {
-    const result = built(await f.build([await f.grant(f.b, f.device, { exp: expiry })]))
+    const result = built(
+      await f.build([await f.grant({ pin: f.b, audience: f.device, extra: { exp: expiry } })]),
+    )
     expect(
       await leafExpiry({
         binding: f.binding,
@@ -738,7 +770,7 @@ test('a substituted capability expires at the earlier of its own and substitute 
 
 test('a later removal cascades through the survivor grant root', async () => {
   const f = await fixture()
-  const first = built(await f.build([await f.grant(f.b, f.device)]))
+  const first = built(await f.build([await f.grant({ pin: f.b, audience: f.device })]))
   expect(await api.survivorTargets({ group: first.newGroup, add: f.b.add })).toEqual([
     { did: f.device.id, leafKey: f.device.publicKey },
   ])
@@ -766,7 +798,7 @@ test.each(['survivor authors its next commit', 'survivor appears in a later Welc
   '%s',
   async (name) => {
     const f = await fixture('membership')
-    const result = built(await f.build([await f.grant(f.b, f.device)]))
+    const result = built(await f.build([await f.grant({ pin: f.b, audience: f.device })]))
     f.publish(result.newGroup)
     await f.receiver.processMessage({ message: result.commitMessage })
     if (name.includes('authors')) {
@@ -784,11 +816,11 @@ test.each(['survivor authors its next commit', 'survivor appears in a later Welc
       await result.newGroup.processMessage({ message: commit.commitMessage })
       expect(result.newGroup.epoch).toBe(commit.epoch)
     } else {
-      const welcome = await welcomeBoundary(
-        result.newGroup,
-        agent(82),
-        await timedBinding({ identity: agent(82), iat: 100, exp: 900 }),
-      )
+      const welcome = await welcomeBoundary({
+        group: result.newGroup,
+        identity: agent(82),
+        binding: await timedBinding({ identity: agent(82), iat: 100, exp: 900 }),
+      })
       expect((await welcome.process()).group.findMemberLeafIndex(f.device.id)).toBeDefined()
     }
   },
@@ -796,7 +828,9 @@ test.each(['survivor authors its next commit', 'survivor appears in a later Welc
 
 test("membership survivor lapses at its survivor grant's expiry", async () => {
   const f = await fixture('membership')
-  const result = built(await f.build([await f.grant(f.b, f.device, { exp: 250 })]))
+  const result = built(
+    await f.build([await f.grant({ pin: f.b, audience: f.device, extra: { exp: 250 } })]),
+  )
   f.publish(result.newGroup)
   await f.receiver.processMessage({ message: result.commitMessage })
   const early = await rawApplication(f.receiver)
@@ -817,15 +851,15 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
     await leafExpiry({ binding: f.binding, registry: result.newGroup.registry, controller: f.did }),
   ).toBe(250)
   const clocker = agent(84)
-  const later = await belowGateWelcome(
-    result.newGroup,
-    clocker,
-    await timedBinding({ identity: clocker, iat: 251, exp: 900 }),
-  )
+  const later = await belowGateWelcome({
+    group: result.newGroup,
+    identity: clocker,
+    binding: await timedBinding({ identity: clocker, iat: 251, exp: 900 }),
+  })
   const group = later.author
   await f.receiver.processMessage({ message: later.message })
   const late = await rawApplication(f.receiver)
-  expect(await isLapsed(group, ownedLeaf(leaf))).toBe(true)
+  expect(await isLapsed({ group, leaf: ownedLeaf(leaf) })).toBe(true)
   expect(
     await recoverySignerEligible({
       group,
@@ -836,13 +870,13 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
   ).toBe(false)
   await expect(group.processMessage({ message: early })).resolves.toBeDefined()
   await expect(group.processMessage({ message: late })).rejects.toMatchObject({ reason: 'lapsed' })
-  const welcome = await welcomeBoundary(
+  const welcome = await welcomeBoundary({
     group,
-    agent(85),
-    await timedBinding({ identity: agent(85), iat: 251, exp: 900 }),
-  )
+    identity: agent(85),
+    binding: await timedBinding({ identity: agent(85), iat: 251, exp: 900 }),
+  })
   const joined = await welcome.process()
-  expect(await isLapsed(joined.group, ownedLeaf(leaf))).toBe(true)
+  expect(await isLapsed({ group: joined.group, leaf: ownedLeaf(leaf) })).toBe(true)
   expect((await api.removeLapsedLeaves(later.joined)).removed).toContain(f.device.id)
 })
 
@@ -864,11 +898,11 @@ test('Welcome joiner refuses a leaf the ledger removed', async () => {
     },
   })
   const joiner = agent(82)
-  const bundle = await rawBundle(
-    f.group,
-    joiner,
-    await timedBinding({ identity: joiner, iat: 100, exp: 900 }),
-  )
+  const bundle = await rawBundle({
+    group: f.group,
+    identity: joiner,
+    binding: await timedBinding({ identity: joiner, iat: 100, exp: 900 }),
+  })
   const result = await rawCommit({
     group: f.group,
     tokens: [token],
@@ -930,9 +964,9 @@ test('a partial current-epoch removal closure is refused with effects-mismatch',
   const f = await fixture()
   await expect(
     async () =>
-      await authenticateLifecycleProof(
-        f.did,
-        {
+      await authenticateLifecycleProof({
+        controllerID: f.did,
+        verified: {
           issuer: f.identity.id,
           entry: {
             type: DEVICE_ENTRY_TYPE,
@@ -953,8 +987,11 @@ test('a partial current-epoch removal closure is refused with effects-mismatch',
             },
           },
         },
-        await registryForLog({ controller: f.did, log: { chain: f.log.chain, events: [] } }),
-      ),
+        registry: await registryForLog({
+          controller: f.did,
+          log: { chain: f.log.chain, events: [] },
+        }),
+      }),
   ).rejects.toThrow(
     expect.objectContaining({ constructor: RevokeProofError, reason: 'effects-mismatch' }),
   )
@@ -1010,11 +1047,15 @@ test.each(['tombstoned', 're-added'] as const)(
   '%s incarnation after settlement has consistent log authority',
   async (incarnation) => {
     const f = await fixture()
-    const withB = await belowGateWelcome(f.group, f.b.identity, {
-      id: f.did,
-      prefix: f.log.chain,
-      member: { add: f.b.add, g: 0 },
-      iat: 100,
+    const withB = await belowGateWelcome({
+      group: f.group,
+      identity: f.b.identity,
+      binding: {
+        id: f.did,
+        prefix: f.log.chain,
+        member: { add: f.b.add, g: 0 },
+        iat: 100,
+      },
     })
     const removed = built(
       await api.revokeWithProof({
@@ -1041,7 +1082,7 @@ test.each(['tombstoned', 're-added'] as const)(
       add = digestOf(fresh.event)
       log = { ...f.removedLog, events: [...f.removedLog.events, fresh] }
     }
-    const settled = await settle(f, log)
+    const settled = await settle({ f, log })
     const published = await api.publishControllerLog({ group: removed.newGroup, log: settled })
     if (published == null) throw new Error('Missing settlement')
     const group = published.newGroup
@@ -1067,9 +1108,9 @@ test.each(['tombstoned', 're-added'] as const)(
     expect(group.findMemberLeafIndex(f.b.identity.id)).toBeDefined()
     await expect(
       async () =>
-        await authenticateLifecycleProof(
-          f.did,
-          {
+        await authenticateLifecycleProof({
+          controllerID: f.did,
+          verified: {
             issuer: f.identity.id,
             entry: {
               type: DEVICE_ENTRY_TYPE,
@@ -1090,8 +1131,8 @@ test.each(['tombstoned', 're-added'] as const)(
               },
             },
           },
-          group.registry,
-        ),
+          registry: group.registry,
+        }),
     ).rejects.toThrow(new RevokeProofError('not-endorsed'))
     const renewal = await createRenew({
       did: f.did,
@@ -1130,11 +1171,11 @@ test.each(['retain', 'Welcome rejudge'] as const)(
     expect(result.newGroup.registry.devices.has(f.device.id)).toBe(false)
     if (boundary === 'Welcome rejudge') {
       const peer = agent(82)
-      const welcome = await welcomeBoundary(
-        result.newGroup,
-        peer,
-        await timedBinding({ identity: peer, iat: 100, exp: 900 }),
-      )
+      const welcome = await welcomeBoundary({
+        group: result.newGroup,
+        identity: peer,
+        binding: await timedBinding({ identity: peer, iat: 100, exp: 900 }),
+      })
       const joined = (await welcome.process()).group
       expect(joined.findMemberLeafIndex(f.device.id)).toBeUndefined()
     } else {

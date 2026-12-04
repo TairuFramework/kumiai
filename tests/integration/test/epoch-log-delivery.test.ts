@@ -76,7 +76,11 @@ async function setup(
           controller: await lifecycle.timedBinding({ identity: aliceID, iat: 100, exp: 500 }),
         })
       ).group
-    : await createFoundingGroup(aliceID, 'delivery-integration', aliceSlot)
+    : await createFoundingGroup({
+        creator: aliceID,
+        groupID: 'delivery-integration',
+        entrySlot: aliceSlot,
+      })
   const material = options.lifecycle
     ? {
         invite: (await createInvite({ group, identity: aliceID, recipientDID: bobID.id })).invite,
@@ -139,7 +143,12 @@ test('real MLS delivers accepted plaintext after a commit overtakes publication'
     ) {
       injected = true
       await alice.peer.commit({
-        build: buildLedgerCommit(alice, alice.identity, bob.identity.id, 'member'),
+        build: buildLedgerCommit({
+          member: alice,
+          identity: alice.identity,
+          subject: bob.identity.id,
+          value: 'member',
+        }),
       })
     }
     return publish(params)

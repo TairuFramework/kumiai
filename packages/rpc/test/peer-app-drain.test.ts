@@ -15,23 +15,33 @@ describe('app frames outlive the commits that leave their epoch', () => {
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
 
     hub.detach('bob')
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'before lunch' } })
     for (let i = 0; i < 10; i++) {
-      await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+      await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     }
     await flush()
     expect(alice.mls.epoch()).toBe(11)
     expect(seen).toEqual([])
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, {
-      restartOf: bob,
-      handlers,
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        restartOf: bob,
+        handlers,
+      },
     })
     hub.reattach('bob')
     await flush()
@@ -48,26 +58,31 @@ describe('app frames outlive the commits that leave their epoch', () => {
     const recoverySecret = new Uint8Array(32).fill(0x41)
     const seen: Array<unknown> = []
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
     await flush()
 
     for (let i = 0; i < 2; i++) {
-      await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+      await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     }
     expect(alice.mls.epoch()).toBe(3)
     await alice.peer
       .protocol('chat')
       .dispatch('chat/posted', { data: { text: 'sent at epoch three' } })
     for (let i = 0; i < 3; i++) {
-      await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+      await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     }
     await flush()
     expect(alice.mls.epoch()).toBe(6)
     expect(alice.peer.anchorEpoch()).toBe(1)
 
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      },
     })
     await flush()
 
@@ -83,8 +98,8 @@ describe('app frames outlive the commits that leave their epoch', () => {
     const recoverySecret = new Uint8Array(32).fill(0x42)
     const seen: Array<unknown> = []
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const carol = makeMLSPeer(hub, 'carol', recoverySecret, { epoch: 1 })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const carol = makeMLSPeer({ hub, localDID: 'carol', recoverySecret, options: { epoch: 1 } })
     await flush()
 
     const submitted = deferred<void>()
@@ -93,7 +108,7 @@ describe('app frames outlive the commits that leave their epoch', () => {
     const acknowledge = deferred<void>()
     const publish = hub.publish.bind(hub)
     const appTopic = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
@@ -111,7 +126,7 @@ describe('app frames outlive the commits that leave their epoch', () => {
       .protocol('chat')
       .dispatch('chat/posted', { data: { text: 'raced the commit' } })
     await submitted.promise
-    await carol.peer.commit({ build: buildLedgerCommit(carol, []) })
+    await carol.peer.commit({ build: buildLedgerCommit({ member: carol, tokens: [] }) })
     await flush()
     expect(carol.mls.epoch()).toBe(2)
     expect(alice.mls.epoch()).toBe(1)
@@ -123,7 +138,11 @@ describe('app frames outlive the commits that leave their epoch', () => {
     const posted = hub.published.filter(
       (m) =>
         m.topicID ===
-        protocolTopic({ secret: fakeEpochSecret(1, APP_TOPIC_LABEL), epoch: 1, protocol: 'chat' }),
+        protocolTopic({
+          secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
+          epoch: 1,
+          protocol: 'chat',
+        }),
     )
     expect(commits).toHaveLength(1)
     expect(posted).toHaveLength(1)
@@ -135,9 +154,14 @@ describe('app frames outlive the commits that leave their epoch', () => {
         postedFrame.sequenceID > commitFrame.sequenceID,
     ).toBe(true)
 
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      },
     })
     await flush()
 
@@ -160,8 +184,13 @@ describe('app frames outlive the commits that leave their epoch', () => {
       'chat/changed': (ctx: { data: unknown }) => void changed.push(ctx.data),
     }
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
 
     await bob.peer.dispose()
@@ -173,12 +202,17 @@ describe('app frames outlive the commits that leave their epoch', () => {
     await alice.peer
       .protocol('chat')
       .dispatch('chat/posted', { data: { text: 'alice said something' } })
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
     expect(posted).toEqual([])
     expect(changed).toEqual([])
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     hub.reattach('bob')
     await flush()
 

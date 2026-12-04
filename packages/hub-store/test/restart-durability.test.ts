@@ -59,7 +59,13 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
     await r.db.close()
   }
 
-  function connect(r: RunningHub, identity: OwnIdentity, serverID: string): Client<HubProtocol> {
+  type ConnectParams = {
+    r: RunningHub
+    identity: OwnIdentity
+    serverID: string
+  }
+
+  function connect({ r, identity, serverID }: ConnectParams): Client<HubProtocol> {
     const transports: HubTransports = new DirectTransports()
     r.transports.push(transports)
     r.hub.server.handle(transports.server)
@@ -73,8 +79,8 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
     const identityB = randomIdentity()
 
     const hub1 = await startHub(hubIdentity)
-    const a1 = connect(hub1, identityA, hubIdentity.id)
-    const b1 = connect(hub1, identityB, hubIdentity.id)
+    const a1 = connect({ r: hub1, identity: identityA, serverID: hubIdentity.id })
+    const b1 = connect({ r: hub1, identity: identityB, serverID: hubIdentity.id })
 
     expect((await a1.request('hub/v1/subscribe', { param: { topicID } })).subscribed).toBe(true)
     expect((await b1.request('hub/v1/subscribe', { param: { topicID } })).subscribed).toBe(true)
@@ -87,7 +93,7 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
 
     const hub2 = await startHub(hubIdentity)
 
-    const a2 = connect(hub2, identityA, hubIdentity.id)
+    const a2 = connect({ r: hub2, identity: identityA, serverID: hubIdentity.id })
     expect((await a2.request('hub/v1/subscribe', { param: { topicID } })).subscribed).toBe(true)
 
     expect(await hub2.store.getSubscribers({ topicID })).toContain(identityB.id)
@@ -99,7 +105,7 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
     await stopHub(hub2)
     const hub3 = await startHub(hubIdentity)
 
-    const b3 = connect(hub3, identityB, hubIdentity.id)
+    const b3 = connect({ r: hub3, identity: identityB, serverID: hubIdentity.id })
     const channel = b3.createChannel('hub/v1/receive', { param: {} })
     void channel.catch(() => {})
     const reader = channel.readable.getReader()
@@ -131,8 +137,8 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
     const identityB = randomIdentity()
 
     const hub1 = await startHub(hubIdentity)
-    const a1 = connect(hub1, identityA, hubIdentity.id)
-    const b1 = connect(hub1, identityB, hubIdentity.id)
+    const a1 = connect({ r: hub1, identity: identityA, serverID: hubIdentity.id })
+    const b1 = connect({ r: hub1, identity: identityB, serverID: hubIdentity.id })
 
     await a1.request('hub/v1/subscribe', { param: { topicID } })
     await b1.request('hub/v1/subscribe', { param: { topicID } })
@@ -140,7 +146,7 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
     await stopHub(hub1)
 
     const hub2 = await startHub(hubIdentity)
-    const a2 = connect(hub2, identityA, hubIdentity.id)
+    const a2 = connect({ r: hub2, identity: identityA, serverID: hubIdentity.id })
     await a2.request('hub/v1/subscribe', { param: { topicID } })
 
     expect([...(await hub2.store.getSubscribers({ topicID }))].sort()).toEqual(

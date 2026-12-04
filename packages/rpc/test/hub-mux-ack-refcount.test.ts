@@ -24,12 +24,18 @@ describe('the mux refcounts acks across its holders', () => {
     let deliveriesWithinTTL = 0
     let listenerAck: (() => void) | undefined
     try {
-      const remove = mux.onInbound('topic:early', (_message, ack) => {
-        deliveriesWithinTTL += 1
-        listenerAck = ack
+      const remove = mux.onInbound({
+        topicID: 'topic:early',
+        listener: (_message, ack) => {
+          deliveriesWithinTTL += 1
+          listenerAck = ack
+        },
       })
-      mux.onInbound('topic:early', () => {
-        deliveriesWithinTTL += 1
+      mux.onInbound({
+        topicID: 'topic:early',
+        listener: () => {
+          deliveriesWithinTTL += 1
+        },
       })
       expect(deliveriesWithinTTL).toBe(1)
       const upstreamAcksBeforeListenerAck = upstreamAcks.length
@@ -58,12 +64,18 @@ describe('the mux refcounts acks across its holders', () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
       let firstDeliveries = 0
       let secondDeliveries = 0
-      mux.onInbound('topic:early', (_message, ack) => {
-        firstDeliveries += 1
-        mux.onInbound('topic:early', () => {
-          secondDeliveries += 1
-        })
-        ack()
+      mux.onInbound({
+        topicID: 'topic:early',
+        listener: (_message, ack) => {
+          firstDeliveries += 1
+          mux.onInbound({
+            topicID: 'topic:early',
+            listener: () => {
+              secondDeliveries += 1
+            },
+          })
+          ack()
+        },
       })
       expect(firstDeliveries).toBe(2)
       expect(secondDeliveries).toBe(0)
@@ -83,9 +95,12 @@ describe('the mux refcounts acks across its holders', () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
       clock = 61_000
       let intermediateEpochDeliveries = 0
-      mux.onInbound('topic:early', (_message, ack) => {
-        intermediateEpochDeliveries += 1
-        ack()
+      mux.onInbound({
+        topicID: 'topic:early',
+        listener: (_message, ack) => {
+          intermediateEpochDeliveries += 1
+          ack()
+        },
       })
       expect(intermediateEpochDeliveries).toBe(0)
       expect(hub.ackedCount('bob')).toBe(0)
@@ -104,11 +119,17 @@ describe('the mux refcounts acks across its holders', () => {
 
     let ackFirst: (() => void) | undefined
     let ackSecond: (() => void) | undefined
-    mux.onInbound('topic:x', (_message, ack) => {
-      ackFirst = ack
+    mux.onInbound({
+      topicID: 'topic:x',
+      listener: (_message, ack) => {
+        ackFirst = ack
+      },
     })
-    mux.onInbound('topic:x', (_message, ack) => {
-      ackSecond = ack
+    mux.onInbound({
+      topicID: 'topic:x',
+      listener: (_message, ack) => {
+        ackSecond = ack
+      },
     })
     await flush()
 
@@ -131,10 +152,13 @@ describe('the mux refcounts acks across its holders', () => {
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
 
     let ackFirst: (() => void) | undefined
-    mux.onInbound('topic:x', (_message, ack) => {
-      ackFirst = ack
+    mux.onInbound({
+      topicID: 'topic:x',
+      listener: (_message, ack) => {
+        ackFirst = ack
+      },
     })
-    mux.onInbound('topic:x', () => {})
+    mux.onInbound({ topicID: 'topic:x', listener: () => {} })
     await flush()
 
     await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: payload() })
@@ -176,9 +200,12 @@ describe('the mux refcounts acks across its holders', () => {
     expect(hub.ackedCount('bob')).toBe(0)
 
     const received: Array<Uint8Array> = []
-    mux.onInbound('topic:inbox', (message, ack) => {
-      received.push(message.payload)
-      ack()
+    mux.onInbound({
+      topicID: 'topic:inbox',
+      listener: (message, ack) => {
+        received.push(message.payload)
+        ack()
+      },
     })
     await flush()
     expect(received).toHaveLength(1)
@@ -197,8 +224,11 @@ describe('the mux refcounts acks across its holders', () => {
     })
 
     let ackFirst: (() => void) | undefined
-    mux.onInbound('topic:x', (_message, ack) => {
-      ackFirst ??= ack
+    mux.onInbound({
+      topicID: 'topic:x',
+      listener: (_message, ack) => {
+        ackFirst ??= ack
+      },
     })
     await flush()
 
@@ -222,8 +252,11 @@ describe('the mux refcounts acks across its holders', () => {
       for await (const _ of sub) {
       }
     })()
-    mux.onInbound('topic:x', (_message, ack) => {
-      ack()
+    mux.onInbound({
+      topicID: 'topic:x',
+      listener: (_message, ack) => {
+        ack()
+      },
     })
     await flush()
 
@@ -242,9 +275,12 @@ describe('the mux refcounts acks across its holders', () => {
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
 
     const received: Array<string> = []
-    mux.onInbound('topic:x', (message, ack) => {
-      received.push(message.sequenceID)
-      ack()
+    mux.onInbound({
+      topicID: 'topic:x',
+      listener: (message, ack) => {
+        received.push(message.sequenceID)
+        ack()
+      },
     })
     await flush()
 

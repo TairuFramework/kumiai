@@ -45,9 +45,9 @@ test('derive requires an advanced epoch', async () => {
     groupID: 'derive-epoch',
     now: Date.now,
   })
-  await expect(deriveGroup(group, engineCheckpoint(group).state as EngineState)).rejects.toThrow(
-    'epoch',
-  )
+  await expect(
+    deriveGroup({ group, state: engineCheckpoint(group).state as EngineState }),
+  ).rejects.toThrow('epoch')
 })
 
 test('derived handles retain independent historical receive secrets', async () => {

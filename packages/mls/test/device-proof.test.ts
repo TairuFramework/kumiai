@@ -16,7 +16,13 @@ const PREFIX: Array<SignedEvent> = [inception]
 const manager = createSigningIdentity({ privateKey: new Uint8Array(32).fill(51) })
 const other = createSigningIdentity({ privateKey: new Uint8Array(32).fill(61) })
 
-function entry(issuer: string, subject: string, value: DeviceValue) {
+type EntryParams = {
+  issuer: string
+  subject: string
+  value: DeviceValue
+}
+
+function entry({ issuer, subject, value }: EntryParams) {
   return { issuer, entry: { type: DEVICE_ENTRY_TYPE, groupID: GROUP, subject, value } }
 }
 
@@ -37,20 +43,28 @@ describe('verifyDeviceEntry — self-register (leaf attestation)', () => {
       },
     })
     expect(
-      await verifyDeviceEntry(
-        entry(manager.id, manager.id, { op: 'register', controller: PROFILE }),
-        c,
-      ),
+      await verifyDeviceEntry({
+        verified: entry({
+          issuer: manager.id,
+          subject: manager.id,
+          value: { op: 'register', controller: PROFILE },
+        }),
+        ctx: c,
+      }),
     ).toBe(true)
   })
 
   test('rejects when the issuer leaf is floating (no controller)', async () => {
     const c = ctx({ bindings: { [manager.id]: { leafKey: manager.publicKey } } })
     expect(
-      await verifyDeviceEntry(
-        entry(manager.id, manager.id, { op: 'register', controller: PROFILE }),
-        c,
-      ),
+      await verifyDeviceEntry({
+        verified: entry({
+          issuer: manager.id,
+          subject: manager.id,
+          value: { op: 'register', controller: PROFILE },
+        }),
+        ctx: c,
+      }),
     ).toBe(false)
   })
 
@@ -65,10 +79,14 @@ describe('verifyDeviceEntry — self-register (leaf attestation)', () => {
       },
     })
     expect(
-      await verifyDeviceEntry(
-        entry(manager.id, manager.id, { op: 'register', controller: PROFILE }),
-        c,
-      ),
+      await verifyDeviceEntry({
+        verified: entry({
+          issuer: manager.id,
+          subject: manager.id,
+          value: { op: 'register', controller: PROFILE },
+        }),
+        ctx: c,
+      }),
     ).toBe(false)
   })
 })
@@ -86,7 +104,12 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
       },
     })
     const value: DeviceValue = { op: 'register', controller: PROFILE, capability: cap.capability }
-    expect(await verifyDeviceEntry(entry(manager.id, 'did:key:zNewDevice', value), c)).toBe(true)
+    expect(
+      await verifyDeviceEntry({
+        verified: entry({ issuer: manager.id, subject: 'did:key:zNewDevice', value }),
+        ctx: c,
+      }),
+    ).toBe(true)
   })
 
   test('rejects a manage op with no capability', async () => {
@@ -96,10 +119,14 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
       },
     })
     expect(
-      await verifyDeviceEntry(
-        entry(manager.id, 'did:key:zNewDevice', { op: 'add', controller: PROFILE }),
-        c,
-      ),
+      await verifyDeviceEntry({
+        verified: entry({
+          issuer: manager.id,
+          subject: 'did:key:zNewDevice',
+          value: { op: 'add', controller: PROFILE },
+        }),
+        ctx: c,
+      }),
     ).toBe(false)
   })
 
@@ -116,7 +143,12 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
       controllerOf: (did) => (did === 'did:key:zTarget' ? PROFILE : undefined),
     })
     const value: DeviceValue = { op: 'revoke', capability: cap.capability }
-    expect(await verifyDeviceEntry(entry(manager.id, 'did:key:zTarget', value), c)).toBe(true)
+    expect(
+      await verifyDeviceEntry({
+        verified: entry({ issuer: manager.id, subject: 'did:key:zTarget', value }),
+        ctx: c,
+      }),
+    ).toBe(true)
   })
 
   test('rejects a revoke by a device of a DIFFERENT profile (thief holds only authenticate)', async () => {
@@ -136,7 +168,12 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
       controllerOf: () => PROFILE,
     })
     const value: DeviceValue = { op: 'revoke', capability: cap.capability }
-    expect(await verifyDeviceEntry(entry(other.id, 'did:key:zTarget', value), c)).toBe(false)
+    expect(
+      await verifyDeviceEntry({
+        verified: entry({ issuer: other.id, subject: 'did:key:zTarget', value }),
+        ctx: c,
+      }),
+    ).toBe(false)
   })
 })
 
@@ -163,7 +200,12 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
     })
     const c = await managerCtx((did) => (did === normalizeDID(victim) ? profileQ : undefined))
     const value: DeviceValue = { op: 'register', controller: PROFILE, capability: cap.capability }
-    expect(await verifyDeviceEntry(entry(manager.id, victim, value), c)).toBe(false)
+    expect(
+      await verifyDeviceEntry({
+        verified: entry({ issuer: manager.id, subject: victim, value }),
+        ctx: c,
+      }),
+    ).toBe(false)
   })
 
   test('rejects a co-device add over a subject already bound to a DIFFERENT controller', async () => {
@@ -174,7 +216,12 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
     })
     const c = await managerCtx((did) => (did === normalizeDID(victim) ? profileQ : undefined))
     const value: DeviceValue = { op: 'add', controller: PROFILE, capability: cap.capability }
-    expect(await verifyDeviceEntry(entry(manager.id, victim, value), c)).toBe(false)
+    expect(
+      await verifyDeviceEntry({
+        verified: entry({ issuer: manager.id, subject: victim, value }),
+        ctx: c,
+      }),
+    ).toBe(false)
   })
 
   test('accepts a co-device register re-binding the subject to the SAME controller', async () => {
@@ -187,7 +234,12 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
       did === normalizeDID(victim) ? normalizeDID(PROFILE) : undefined,
     )
     const value: DeviceValue = { op: 'register', controller: PROFILE, capability: cap.capability }
-    expect(await verifyDeviceEntry(entry(manager.id, victim, value), c)).toBe(true)
+    expect(
+      await verifyDeviceEntry({
+        verified: entry({ issuer: manager.id, subject: victim, value }),
+        ctx: c,
+      }),
+    ).toBe(true)
   })
 
   test('accepts a co-device register over a brand-new (unbound) subject', async () => {
@@ -198,7 +250,12 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
     })
     const c = await managerCtx(() => undefined)
     const value: DeviceValue = { op: 'register', controller: PROFILE, capability: cap.capability }
-    expect(await verifyDeviceEntry(entry(manager.id, victim, value), c)).toBe(true)
+    expect(
+      await verifyDeviceEntry({
+        verified: entry({ issuer: manager.id, subject: victim, value }),
+        ctx: c,
+      }),
+    ).toBe(true)
   })
 })
 
@@ -212,7 +269,12 @@ describe('verifyDeviceEntry — beacon (self-scoped, no capability)', () => {
       },
     })
     const value: DeviceValue = { op: 'beacon', logLength: 4, headDigest: 'zH' }
-    expect(await verifyDeviceEntry(entry(manager.id, PROFILE, value), c)).toBe(true)
+    expect(
+      await verifyDeviceEntry({
+        verified: entry({ issuer: manager.id, subject: PROFILE, value }),
+        ctx: c,
+      }),
+    ).toBe(true)
   })
 
   test('rejects a beacon whose issuer is bound to a DIFFERENT controller', async () => {
@@ -222,13 +284,23 @@ describe('verifyDeviceEntry — beacon (self-scoped, no capability)', () => {
       },
     })
     const value: DeviceValue = { op: 'beacon', logLength: 4, headDigest: 'zH' }
-    expect(await verifyDeviceEntry(entry(manager.id, otherProfile, value), c)).toBe(false)
+    expect(
+      await verifyDeviceEntry({
+        verified: entry({ issuer: manager.id, subject: otherProfile, value }),
+        ctx: c,
+      }),
+    ).toBe(false)
   })
 
   test('rejects a beacon whose issuer holds no bound leaf', async () => {
     const c = ctx({ bindings: {} })
     const value: DeviceValue = { op: 'beacon', logLength: 4, headDigest: 'zH' }
-    expect(await verifyDeviceEntry(entry('did:key:zFloating', PROFILE, value), c)).toBe(false)
+    expect(
+      await verifyDeviceEntry({
+        verified: entry({ issuer: 'did:key:zFloating', subject: PROFILE, value }),
+        ctx: c,
+      }),
+    ).toBe(false)
   })
 })
 
@@ -241,13 +313,17 @@ describe('registry and current-tree agreement', () => {
       controllerOf: () => 'did:kokuin:otherProfile',
     })
     expect(
-      await verifyDeviceEntry(
-        entry(manager.id, manager.id, {
-          op: 'register',
-          controller: PROFILE,
+      await verifyDeviceEntry({
+        verified: entry({
+          issuer: manager.id,
+          subject: manager.id,
+          value: {
+            op: 'register',
+            controller: PROFILE,
+          },
         }),
-        c,
-      ),
+        ctx: c,
+      }),
     ).toBe(false)
   })
 
@@ -271,14 +347,18 @@ describe('registry and current-tree agreement', () => {
         controllerOf: () => PROFILE,
       })
       expect(
-        await verifyDeviceEntry(
-          entry(manager.id, other.id, {
-            op,
-            controller: PROFILE,
-            capability: cap.capability,
+        await verifyDeviceEntry({
+          verified: entry({
+            issuer: manager.id,
+            subject: other.id,
+            value: {
+              op,
+              controller: PROFILE,
+              capability: cap.capability,
+            },
           }),
-          c,
-        ),
+          ctx: c,
+        }),
       ).toBe(false)
     },
   )
@@ -299,14 +379,18 @@ describe('registry and current-tree agreement', () => {
         controllerOf: () => PROFILE,
       })
       expect(
-        await verifyDeviceEntry(
-          entry(manager.id, other.id, {
-            op,
-            controller: PROFILE,
-            capability: cap.capability,
+        await verifyDeviceEntry({
+          verified: entry({
+            issuer: manager.id,
+            subject: other.id,
+            value: {
+              op,
+              controller: PROFILE,
+              capability: cap.capability,
+            },
           }),
-          c,
-        ),
+          ctx: c,
+        }),
       ).toBe(false)
     },
   )

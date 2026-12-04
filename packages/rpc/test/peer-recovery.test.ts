@@ -34,9 +34,14 @@ describe('recovery rendezvous', { concurrent: false }, () => {
       epoch: 1,
     })
     hub.hideFrom('alice', winning.sequenceID)
-    const alice = makeMLSPeer(hub, 'alice', secret, {
-      members: ['alice', 'bob', 'carol'],
-      recovery: { timeoutMs: 60, deadlineMs: 1000, getDelayMs: () => 0 },
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: secret,
+      options: {
+        members: ['alice', 'bob', 'carol'],
+        recovery: { timeoutMs: 60, deadlineMs: 1000, getDelayMs: () => 0 },
+      },
     })
     const bob = createMemoryGroupMLS({
       localDID: 'bob',
@@ -94,8 +99,8 @@ describe('recovery rendezvous', { concurrent: false }, () => {
       members: ['alice', 'bob'],
       recovery: { timeoutMs: 60, deadlineMs: 500, getDelayMs: () => 0 },
     }
-    const alice = makeMLSPeer(hub, 'alice', secret, options)
-    const bob = makeMLSPeer(hub, 'bob', secret, options)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret, options })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret: secret, options })
     const seal = vi
       .spyOn(alice.mls, 'sealRecoveryVerdict')
       .mockRejectedValueOnce(new Error('transient seal failure'))
@@ -132,8 +137,8 @@ describe('recovery rendezvous', { concurrent: false }, () => {
       members: ['alice', 'bob'],
       recovery: { timeoutMs: 60, deadlineMs: 1000, getDelayMs: () => 0 },
     }
-    const alice = makeMLSPeer(hub, 'alice', secret, options)
-    const bob = makeMLSPeer(hub, 'bob', secret, options)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret, options })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret: secret, options })
     try {
       expect((await bob.peer.recover()).advanced).toBe(true)
       const publication = hub.published.find(
@@ -200,8 +205,8 @@ describe('recovery rendezvous', { concurrent: false }, () => {
       members: ['alice', 'bob'],
       recovery: { timeoutMs: 60, deadlineMs: 500, getDelayMs: () => 0 },
     }
-    const alice = makeMLSPeer(hub, 'alice', secret, options)
-    const bob = makeMLSPeer(hub, 'bob', secret, options)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret, options })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret: secret, options })
     try {
       await bob.peer.resync()
       const before = bob.anchorStore.captures()
@@ -219,8 +224,8 @@ describe('recovery rendezvous', { concurrent: false }, () => {
       members: ['alice', 'bob'],
       recovery: { timeoutMs: 60, deadlineMs: 500, getDelayMs: () => 0 },
     }
-    const alice = makeMLSPeer(hub, 'alice', secret, options)
-    const bob = makeMLSPeer(hub, 'bob', secret, options)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret, options })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret: secret, options })
     bob.mls.failNextRecoveryAdopt()
     try {
       const before = bob.mls.epoch()
@@ -244,8 +249,8 @@ describe('recovery rendezvous', { concurrent: false }, () => {
       members: ['alice', 'bob'],
       recovery: { timeoutMs: 60, deadlineMs: 500, getDelayMs: () => 0 },
     }
-    const alice = makeMLSPeer(hub, 'alice', secret, options)
-    const bob = makeMLSPeer(hub, 'bob', secret, options)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret, options })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret: secret, options })
     let release = () => {}
     const pause = new Promise<void>((resolve) => {
       release = resolve
@@ -284,17 +289,32 @@ describe('recovery rendezvous', { concurrent: false }, () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x77)
     const members = ['carol', 'dave', 'eve']
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      epoch: 3,
-      members,
-      recovery: { getDelayMs: () => 5 },
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        epoch: 3,
+        members,
+        recovery: { getDelayMs: () => 5 },
+      },
     })
-    const dave = makeMLSPeer(hub, 'dave', rs, {
-      epoch: 3,
-      members,
-      recovery: { getDelayMs: () => 60 },
+    const dave = makeMLSPeer({
+      hub,
+      localDID: 'dave',
+      recoverySecret: rs,
+      options: {
+        epoch: 3,
+        members,
+        recovery: { getDelayMs: () => 60 },
+      },
     })
-    const eve = makeMLSPeer(hub, 'eve', rs, { epoch: 1, members })
+    const eve = makeMLSPeer({
+      hub,
+      localDID: 'eve',
+      recoverySecret: rs,
+      options: { epoch: 1, members },
+    })
     await flush()
 
     const result = await eve.peer.recover()
@@ -320,9 +340,14 @@ describe('recovery rendezvous', { concurrent: false }, () => {
   test('no responder: the deadline burns and the peer stays degraded, and does not throw', async () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x88)
-    const eve = makeMLSPeer(hub, 'eve', rs, {
-      epoch: 1,
-      recovery: { timeoutMs: 40, deadlineMs: 80 },
+    const eve = makeMLSPeer({
+      hub,
+      localDID: 'eve',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        recovery: { timeoutMs: 40, deadlineMs: 80 },
+      },
     })
     await flush()
 

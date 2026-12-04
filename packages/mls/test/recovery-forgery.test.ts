@@ -83,13 +83,21 @@ function createFixture(): Fixture {
   }
 }
 
-async function inviteMember(
-  fixture: Fixture,
-  admin: GroupHandle,
-  adminIdentity: OwnIdentity,
-  invitee: OwnIdentity,
-  others: Array<GroupHandle> = [],
-): Promise<{ admin: GroupHandle; group: GroupHandle }> {
+type InviteMemberParams = {
+  fixture: Fixture
+  admin: GroupHandle
+  adminIdentity: OwnIdentity
+  invitee: OwnIdentity
+  others?: Array<GroupHandle>
+}
+
+async function inviteMember({
+  fixture,
+  admin,
+  adminIdentity,
+  invitee,
+  others = [],
+}: InviteMemberParams): Promise<{ admin: GroupHandle; group: GroupHandle }> {
   const { invite } = await createInvite({
     group: admin,
     identity: adminIdentity,
@@ -129,8 +137,19 @@ async function threeMemberGroup(groupID: string) {
     groupID,
     resolveLedgerEntries: fixture.resolveLedgerEntries,
   })
-  const withBob = await inviteMember(fixture, created, alice, bob)
-  const withCarol = await inviteMember(fixture, withBob.admin, alice, carol, [withBob.group])
+  const withBob = await inviteMember({
+    fixture,
+    admin: created,
+    adminIdentity: alice,
+    invitee: bob,
+  })
+  const withCarol = await inviteMember({
+    fixture,
+    admin: withBob.admin,
+    adminIdentity: alice,
+    invitee: carol,
+    others: [withBob.group],
+  })
 
   return {
     fixture,
@@ -143,7 +162,13 @@ async function threeMemberGroup(groupID: string) {
   }
 }
 
-function recoveryAAD(groupID: string, requesterDID: string, requestID: string): Uint8Array {
+type RecoveryAADParams = {
+  groupID: string
+  requesterDID: string
+  requestID: string
+}
+
+function recoveryAAD({ groupID, requesterDID, requestID }: RecoveryAADParams): Uint8Array {
   const parts = [utf8.encode('kumiai/mls/recovery-aad/v1')]
   for (const field of [groupID, normalizeDID(requesterDID), requestID]) {
     const bytes = utf8.encode(field)
@@ -211,7 +236,11 @@ async function sealForgedReply(opts: {
 
   const { hpke } = engineContext(opts.requesterGroup).cipherSuite
   const info = utf8.encode('kumiai/mls/recovery/v1')
-  const aad = recoveryAAD(opts.groupID, opts.requesterDID, opts.requestID)
+  const aad = recoveryAAD({
+    groupID: opts.groupID,
+    requesterDID: opts.requesterDID,
+    requestID: opts.requestID,
+  })
   const { ct, enc } = await hpke.seal(
     await hpke.importPublicKey(opts.ephemeralPublicKey),
     plaintext,
@@ -225,12 +254,19 @@ async function sealForgedReply(opts: {
   return sealed
 }
 
-async function exportForged(
-  state: ClientState,
-  creator: OwnIdentity,
-  groupID: string,
-  context: MlsContext,
-): Promise<Uint8Array> {
+type ExportForgedParams = {
+  state: ClientState
+  creator: OwnIdentity
+  groupID: string
+  context: MlsContext
+}
+
+async function exportForged({
+  state,
+  creator,
+  groupID,
+  context,
+}: ExportForgedParams): Promise<Uint8Array> {
   const handle = await constructFromEngine({
     state,
     credential: { id: creator.id, groupID },
@@ -259,12 +295,12 @@ describe('a forged GroupInfo reply is refused', () => {
       context: engineContext(carolGroup),
       splice: engineKeyPackage(bobBundle.publicPackage),
     })
-    const forgedGroupInfo = await exportForged(
+    const forgedGroupInfo = await exportForged({
       state,
-      mallory,
-      bobGroup.groupID,
-      engineContext(carolGroup),
-    )
+      creator: mallory,
+      groupID: bobGroup.groupID,
+      context: engineContext(carolGroup),
+    })
     const sealed = await sealForgedReply({
       requesterGroup: bobGroup,
       signer: mallory,
@@ -301,12 +337,12 @@ describe('a forged GroupInfo reply is refused', () => {
       context: engineContext(carolGroup),
       splice: engineKeyPackage(bobBundle.publicPackage),
     })
-    const forgedGroupInfo = await exportForged(
+    const forgedGroupInfo = await exportForged({
       state,
-      carol,
-      bobGroup.groupID,
-      engineContext(carolGroup),
-    )
+      creator: carol,
+      groupID: bobGroup.groupID,
+      context: engineContext(carolGroup),
+    })
     const sealed = await sealForgedReply({
       requesterGroup: bobGroup,
       signer: carol,
@@ -358,12 +394,12 @@ describe('a forged GroupInfo reply is refused', () => {
       context: engineContext(carolGroup),
       splice: engineKeyPackage(bobBundle.publicPackage),
     })
-    const forgedGroupInfo = await exportForged(
+    const forgedGroupInfo = await exportForged({
       state,
-      carol,
-      bobGroup.groupID,
-      engineContext(carolGroup),
-    )
+      creator: carol,
+      groupID: bobGroup.groupID,
+      context: engineContext(carolGroup),
+    })
     const sealed = await sealForgedReply({
       requesterGroup: bobGroup,
       signer: carol,
@@ -397,7 +433,12 @@ describe('a forged GroupInfo reply is refused', () => {
       groupID: 'forgery-availability',
       resolveLedgerEntries: fixture.resolveLedgerEntries,
     })
-    const withBob = await inviteMember(fixture, created, alice, bob)
+    const withBob = await inviteMember({
+      fixture,
+      admin: created,
+      adminIdentity: alice,
+      invitee: bob,
+    })
     let aliceGroup = withBob.admin
     const bobGroup = withBob.group
 
@@ -407,7 +448,13 @@ describe('a forged GroupInfo reply is refused', () => {
       requestID: 'heal-1',
     })
 
-    const withDave = await inviteMember(fixture, aliceGroup, alice, dave, [])
+    const withDave = await inviteMember({
+      fixture,
+      admin: aliceGroup,
+      adminIdentity: alice,
+      invitee: dave,
+      others: [],
+    })
     aliceGroup = withDave.admin
     const daveGroup = withDave.group
 

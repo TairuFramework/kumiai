@@ -38,7 +38,7 @@ function pendingStore() {
 }
 
 function retainedLane() {
-  const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
+  const anchor = { epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }
   const topicID = protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' })
   const store = pendingStore()
   const reader = createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port })
@@ -70,7 +70,6 @@ function retainedLane() {
       sequenceID: position,
       payload: await sender.wrap({
         bytes: fromUTF('{"payload":{"typ":"event","prc":"chat/posted","data":{}}}'),
-
         aad: encodeAppAAD({ topicID, intent }),
       }),
     })
@@ -115,10 +114,10 @@ describe('durable retained drain', () => {
   test('a pushed position cannot replace the ciphertext fetched at that position', async () => {
     const { lane, store, topicID, append } = retainedLane()
     const ahead = createFakeCrypto({ epoch: 2, localDID: 'alice' })
-    lane.note(
-      'chat',
+    lane.note({
+      name: 'chat',
       topicID,
-      {
+      message: {
         sequenceID: '000000000001',
         logPosition: '000000000001',
         senderDID: 'alice',
@@ -128,8 +127,8 @@ describe('durable retained drain', () => {
           aad: encodeAppAAD({ topicID, intent: 'log' }),
         }),
       },
-      new FrameEpochError({ frameEpoch: 2, handleEpoch: 1 }),
-    )
+      failure: new FrameEpochError({ frameEpoch: 2, handleEpoch: 1 }),
+    })
     await new Promise((resolve) => setTimeout(resolve, 0))
     await append('000000000001', 'log')
     await lane.deliver()
@@ -138,7 +137,7 @@ describe('durable retained drain', () => {
   })
 
   test('a rejected fetch waits for the other protocol before a retry starts', async () => {
-    const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
+    const anchor = { epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }
     const chatTopic = protocolTopic({ secret: anchor.secret, epoch: 1, protocol: 'chat' })
     let releaseDelayed: (() => void) | undefined
     const delayed = new Promise<void>((resolve) => {
@@ -186,23 +185,28 @@ describe('durable retained drain', () => {
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x91)
     const store = pendingStore()
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port }),
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port }),
+      },
     })
     await flush()
     hub.detach('bob')
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'first' } })
     await flush()
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     store.setFail(true)
-    await expect(bob.peer.commit({ build: buildLedgerCommit(bob, []) })).rejects.toSatisfy(
-      isAppFrameStorageError,
-    )
+    await expect(
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
+    ).rejects.toSatisfy(isAppFrameStorageError)
     expect(bob.mls.epoch()).toBe(1)
     store.setFail(false)
-    await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
     expect(bob.mls.epoch()).toBe(3)
     expect(store.records.size).toBe(1)
     await alice.peer.dispose()
@@ -214,15 +218,25 @@ describe('durable retained drain', () => {
     const recoverySecret = new Uint8Array(32).fill(0x92)
     const store = pendingStore()
     const seen: Array<unknown> = []
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      epoch: 1,
-      members: ['alice', 'bob', 'carol'],
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob', 'carol'],
+      },
     })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      members: ['alice', 'bob', 'carol'],
-      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port }),
-      handlers: { 'chat/changed': (context: { data: unknown }) => void seen.push(context.data) },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob', 'carol'],
+        crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port }),
+        handlers: { 'chat/changed': (context: { data: unknown }) => void seen.push(context.data) },
+      },
     })
     await flush()
     hub.detach('bob')
@@ -231,9 +245,9 @@ describe('durable retained drain', () => {
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'new topic' } })
     await flush()
     store.setFail(true)
-    await expect(bob.peer.commit({ build: buildLedgerCommit(bob, []) })).rejects.toSatisfy(
-      isAppFrameStorageError,
-    )
+    await expect(
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
+    ).rejects.toSatisfy(isAppFrameStorageError)
     expect(bob.mls.epoch()).toBe(2)
     expect(bob.peer.anchorEpoch()).toBe(2)
     hub.reattach('bob')

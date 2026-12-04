@@ -40,7 +40,14 @@ const AAD_LEN_BYTES = 4
 const TAG_BYTES = 8
 const ENTRY_TAG_BYTES = 16
 
-function frameTag(epoch: number, body: Uint8Array, key: number, secret: Uint8Array): Uint8Array {
+type FrameTagParams = {
+  epoch: number
+  body: Uint8Array
+  key: number
+  secret: Uint8Array
+}
+
+function frameTag({ epoch, body, key, secret }: FrameTagParams): Uint8Array {
   const material = new Uint8Array(secret.length + 1 + 2 + body.length)
   material.set(secret, 0)
   material[secret.length] = key & 0xff
@@ -51,12 +58,19 @@ function frameTag(epoch: number, body: Uint8Array, key: number, secret: Uint8Arr
 
 const FAKE_ENTRY_LABEL = 'kumiai/fake-entries/v1'
 
-export function fakeEpochSecret(
-  epoch: number,
-  label: string,
-  length: number = FAKE_BASE_SECRET.length,
-  base: Uint8Array = FAKE_BASE_SECRET,
-): Uint8Array {
+export type FakeEpochSecretParams = {
+  epoch: number
+  label: string
+  length?: number
+  base?: Uint8Array
+}
+
+export function fakeEpochSecret({
+  epoch,
+  label,
+  length = FAKE_BASE_SECRET.length,
+  base = FAKE_BASE_SECRET,
+}: FakeEpochSecretParams): Uint8Array {
   const epochKey = hmac(sha256, base, fromUTF(`epoch:${epoch}`))
   const out = new Uint8Array(length)
   for (let offset = 0, block = 0; offset < length; offset += 32, block++) {
@@ -123,7 +137,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     framed.set(bytes, at)
     const tagged = new Uint8Array(framed.length + TAG_BYTES)
     tagged.set(framed, 0)
-    tagged.set(frameTag(epoch, framed, key, secret), framed.length)
+    tagged.set(frameTag({ epoch, body: framed, key, secret }), framed.length)
     const sealed = new Uint8Array(2 + tagged.length)
     new DataView(sealed.buffer).setUint16(0, epoch, true)
     sealed.set(xor(tagged, epoch), 2)
@@ -160,11 +174,13 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     return framed.slice(start, start + aadLen)
   }
 
-  const open = (
-    bytes: Uint8Array,
-    opts: { expectedAAD?: Uint8Array } | undefined,
-    consume: boolean,
-  ) => {
+  type OpenParams = {
+    bytes: Uint8Array
+    opts: { expectedAAD?: Uint8Array } | undefined
+    consume: boolean
+  }
+
+  const open = ({ bytes, opts, consume }: OpenParams) => {
     if (bytes.length < 2 + FRAMED_HEADER_BYTES + AAD_LEN_BYTES + TAG_BYTES) {
       throw new Error('cannot open: not sealed bytes')
     }
@@ -186,7 +202,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     }
     const body = framed.subarray(0, framed.length - TAG_BYTES)
     const tag = framed.subarray(framed.length - TAG_BYTES)
-    if (!equalBytes(tag, frameTag(sealedAt, body, key, secret))) {
+    if (!equalBytes(tag, frameTag({ epoch: sealedAt, body, key, secret }))) {
       throw new Error('cannot open: frame authentication tag does not match')
     }
     const senderDID = toUTF(framed.subarray(headerEnd, headerEnd + didLen))
@@ -207,13 +223,13 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
   }
   const unwrap: GroupCrypto['unwrap'] = ({ bytes, ...opts }) => {
     if (opts?.frame == null) {
-      const { payload, senderDID } = open(bytes, opts, true)
+      const { payload, senderDID } = open({ bytes, opts, consume: true })
       return { payload, senderDID, epoch }
     }
     const pending = options.pending
     if (pending == null) throw new Error('unwrap: pending store required for durable open')
     const openedAt = epoch
-    const { payload, senderDID, spentKey } = open(bytes, opts, false)
+    const { payload, senderDID, spentKey } = open({ bytes, opts, consume: false })
     const record = { frame: opts.frame, payload, senderDID }
     return (async () => {
       try {
@@ -228,7 +244,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
   const pending = options.pending
 
   const entryKey = (at: number): Uint8Array =>
-    fakeEpochSecret(at, FAKE_ENTRY_LABEL, secret.length, secret)
+    fakeEpochSecret({ epoch: at, label: FAKE_ENTRY_LABEL, length: secret.length, base: secret })
 
   const entryStream = (bytes: Uint8Array, key: Uint8Array): Uint8Array => {
     const out = new Uint8Array(bytes.length)
@@ -263,7 +279,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
   return {
     epoch: () => epoch,
     exportSecret: ({ label, length = secret.length }) => ({
-      secret: fakeEpochSecret(epoch, label, length, secret),
+      secret: fakeEpochSecret({ epoch, label, length, base: secret }),
       epoch,
     }),
     wrap,

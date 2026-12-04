@@ -101,11 +101,11 @@ export function createKeyPackagePool(params: KeyPackagePoolParams): KeyPackagePo
   }
 
   const run = async (): Promise<StockResult> => {
-    const status = await attempt(
-      'status',
-      () => client.keyPackageStatus(),
-      async () => prune(await listRecords(), new Set()),
-    )
+    const status = await attempt({
+      stage: 'status',
+      call: () => client.keyPackageStatus(),
+      pruneNow: async () => prune(await listRecords(), new Set()),
+    })
     if (status.isError()) return Result.error(status.error)
     const { count } = status.value
 
@@ -115,15 +115,15 @@ export function createKeyPackagePool(params: KeyPackagePoolParams): KeyPackagePo
       const records = await Promise.all(Array.from({ length: wanted }, () => mint()))
       const notAfter = Math.min(...records.map((record) => record.notAfter))
       const keepRefs = new Set(records.map((record) => record.ref))
-      const uploaded = await attempt(
-        'upload',
-        () =>
+      const uploaded = await attempt({
+        stage: 'upload',
+        call: () =>
           client.uploadKeyPackages({
             keyPackages: records.map((record) => record.keyPackage),
             notAfter,
           }),
-        async () => prune(await listRecords(), keepRefs),
-      )
+        pruneNow: async () => prune(await listRecords(), keepRefs),
+      })
       if (uploaded.isError()) return Result.error(uploaded.error)
       minted = records
     }
@@ -143,7 +143,7 @@ export function createKeyPackagePool(params: KeyPackagePoolParams): KeyPackagePo
       return new AsyncResult(inFlight)
     },
     async bundles(): Promise<Array<KeyPackageBundle>> {
-      return toBundles(await listRecords(), ownerDID, 'key package')
+      return toBundles({ records: await listRecords(), ownerDID, label: 'key package' })
     },
     async release(ref: string): Promise<void> {
       await store.delete({ ownerDID, ref })

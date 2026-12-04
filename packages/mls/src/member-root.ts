@@ -78,12 +78,14 @@ export function memberRootsOf({
   return roots
 }
 
-async function foldedLog(
-  controller: string,
-  log: ControllerLog,
-  options?: CryptoOptions & YieldOptions,
-) {
-  const folded = await foldControllerLog(controller, log, options)
+type FoldedLogParams = {
+  controller: string
+  log: ControllerLog
+  options?: CryptoOptions & YieldOptions
+}
+
+async function foldedLog({ controller, log, options }: FoldedLogParams) {
+  const folded = await foldControllerLog({ did: controller, log, options })
   if (!folded.ok) throw new RevokeProofError('effects-mismatch')
   return folded
 }
@@ -104,12 +106,14 @@ type EffectProofs = {
   snapshots: Map<string, Array<number>>
 }
 
-async function effectProofs(
-  did: string,
-  log: ControllerLog,
-  options?: CryptoOptions & YieldOptions,
-): Promise<EffectProofs> {
-  const folded = await foldedLog(did, log, options)
+type EffectProofsParams = {
+  did: string
+  log: ControllerLog
+  options?: CryptoOptions & YieldOptions
+}
+
+async function effectProofs({ did, log, options }: EffectProofsParams): Promise<EffectProofs> {
+  const folded = await foldedLog({ controller: did, log, options })
   const events = new Map(log.events.map((signed) => [digestOf(signed.event), signed]))
   const anchors = new Map(folded.states.map((state, index) => [state.digest, index]))
   const views = new Map<string, { folded: FoldResult; applied: Set<string> }>([
@@ -121,7 +125,13 @@ async function effectProofs(
   const snapshots = new Map<string, Array<number>>()
   const denials = folded.states.map((state) => new Set([...state.deny].map(normalizeDID)))
   const rootOnly = log.chain.every(({ event }, index) => event.t === (index === 0 ? 'icp' : 'rot'))
-  const append = (indices: Map<string, Array<number>>, target: string, index: number) => {
+  type AppendParams = {
+    indices: Map<string, Array<number>>
+    target: string
+    index: number
+  }
+
+  const append = ({ indices, target, index }: AppendParams) => {
     const held = indices.get(target) ?? []
     held.push(index)
     indices.set(target, held)
@@ -131,16 +141,16 @@ async function effectProofs(
     const prior = folded.states[index - 1]
     if (state == null || prior == null || log.chain[index]?.event.t !== 'rot') continue
     for (const target of denials[index] ?? []) {
-      if (state.gen > prior.gen) append(snapshots, target, index)
+      if (state.gen > prior.gen) append({ indices: snapshots, target, index })
       else if (rootOnly && state.gen === prior.gen && !denials[index - 1]?.has(target))
-        append(revokes, target, index)
+        append({ indices: revokes, target, index })
     }
     if (state.gen !== prior.gen) continue
     for (const [add, member] of prior.members) {
-      if (!member.removed && !state.members.has(add)) append(drops, add, index)
+      if (!member.removed && !state.members.has(add)) append({ indices: drops, target: add, index })
     }
     for (const add of state.tombstones?.keys() ?? []) {
-      if (!prior.tombstones?.has(add)) append(tombstones, add, index)
+      if (!prior.tombstones?.has(add)) append({ indices: tombstones, target: add, index })
     }
   }
   const viewAt = async (epoch: string | undefined) => {
@@ -149,14 +159,14 @@ async function effectProofs(
     if (held != null) return held
     const anchor = anchors.get(epoch)
     if (anchor == null) return undefined
-    const historical = await foldControllerLog(
+    const historical = await foldControllerLog({
       did,
-      {
+      log: {
         chain: log.chain.slice(0, anchor + 1),
         events: log.events,
       },
       options,
-    )
+    })
     const view = {
       folded: historical,
       applied: new Set(historical.ok ? historical.applied : []),
@@ -167,12 +177,14 @@ async function effectProofs(
   return { folded, events, drops, tombstones, revokes, snapshots, viewAt }
 }
 
-async function checkEffect(
-  log: ControllerLog,
-  claim: EffectClaim,
-  genFloor: number,
-  proofs: EffectProofs,
-): Promise<void> {
+type CheckEffectParams = {
+  log: ControllerLog
+  claim: EffectClaim
+  genFloor: number
+  proofs: EffectProofs
+}
+
+async function checkEffect({ log, claim, genFloor, proofs }: CheckEffectParams): Promise<void> {
   let folded = proofs.folded
   const ref = claim.ref
   if ('event' in ref) {
@@ -241,26 +253,28 @@ export async function effectOf({
   genFloor,
   ...options
 }: EffectOfParams): Promise<void> {
-  await checkEffect(
+  await checkEffect({
     log,
     claim,
     genFloor,
-    await effectProofs(normalizeDID(controller), log, options),
-  )
+    proofs: await effectProofs({ did: normalizeDID(controller), log, options }),
+  })
 }
 
-export async function effectProofContext(
-  controller: string,
-  log: ControllerLog,
-  options?: CryptoOptions & YieldOptions,
-) {
+export type EffectProofContextParams = {
+  controller: string
+  log: ControllerLog
+  options?: CryptoOptions & YieldOptions
+}
+
+export async function effectProofContext({ controller, log, options }: EffectProofContextParams) {
   const did = normalizeDID(controller)
-  const proofs = await effectProofs(did, log, options)
+  const proofs = await effectProofs({ did, log, options })
   return {
     effectOf: async (claim: EffectClaim, genFloor: number) =>
-      await checkEffect(log, claim, genFloor, proofs),
+      await checkEffect({ log, claim, genFloor, proofs }),
     claimsFor: async (recorded: ControllerLog | undefined, genFloor: number) =>
-      await claimsWithProofs(did, recorded, log, genFloor, proofs, options),
+      await claimsWithProofs({ did, recorded, merged: log, genFloor, proofs, options }),
   }
 }
 
@@ -279,18 +293,31 @@ export async function claimsFor({
   genFloor,
   ...options
 }: ClaimsForParams): Promise<Array<EffectClaim>> {
-  return (await effectProofContext(controller, merged, options)).claimsFor(recorded, genFloor)
+  return (await effectProofContext({ controller, log: merged, options })).claimsFor(
+    recorded,
+    genFloor,
+  )
 }
 
-async function claimsWithProofs(
-  did: string,
-  recorded: ControllerLog | undefined,
-  merged: ControllerLog,
-  genFloor: number,
-  proofs: EffectProofs,
-  options?: CryptoOptions & YieldOptions,
-): Promise<Array<EffectClaim>> {
-  const before = recorded == null ? undefined : await foldedLog(did, recorded, options)
+type ClaimsWithProofsParams = {
+  did: string
+  recorded: ControllerLog | undefined
+  merged: ControllerLog
+  genFloor: number
+  proofs: EffectProofs
+  options?: CryptoOptions & YieldOptions
+}
+
+async function claimsWithProofs({
+  did,
+  recorded,
+  merged,
+  genFloor,
+  proofs,
+  options,
+}: ClaimsWithProofsParams): Promise<Array<EffectClaim>> {
+  const before =
+    recorded == null ? undefined : await foldedLog({ controller: did, log: recorded, options })
   const after = proofs.folded
   const delta = effectDelta({ before: before?.head, after: after.head })
   const eventClaims = new Map<string, Array<{ claim: EffectClaim; gen: number }>>()
@@ -345,7 +372,7 @@ async function claimsWithProofs(
       )
     })
     if (event != null) {
-      await checkEffect(merged, event.claim, floor, proofs)
+      await checkEffect({ log: merged, claim: event.claim, genFloor: floor, proofs })
       effects.push(event.claim)
       continue
     }
@@ -364,7 +391,7 @@ async function claimsWithProofs(
     }
     if (ref != null) {
       const candidate = { ...claim, ref }
-      await checkEffect(merged, candidate, floor, proofs)
+      await checkEffect({ log: merged, claim: candidate, genFloor: floor, proofs })
       effects.push(candidate)
       continue
     }
@@ -399,11 +426,13 @@ const projectionFolds = new WeakMap<
   }
 >()
 
-export async function projectionFold(
-  controller: string,
-  projection: ControllerProjection | undefined,
-  options?: CryptoOptions & YieldOptions,
-) {
+export type ProjectionFoldParams = {
+  controller: string
+  projection: ControllerProjection | undefined
+  options?: CryptoOptions & YieldOptions
+}
+
+export async function projectionFold({ controller, projection, options }: ProjectionFoldParams) {
   const log = projection?.recordedLog
   if (projection == null || log == null) return undefined
   const cached = projectionFolds.get(projection)
@@ -417,7 +446,7 @@ export async function projectionFold(
     return cached.folded
   const chainLength = log.chain.length
   const eventsLength = log.events.length
-  const folded = await foldControllerLog(controller, log, options)
+  const folded = await foldControllerLog({ did: controller, log, options })
   projectionFolds.set(projection, {
     folded,
     crypto: options?.crypto,
@@ -428,11 +457,17 @@ export async function projectionFold(
   return folded
 }
 
-export function effectiveAttestingMembers(
-  head: KeyState | undefined,
-  projection: ControllerProjection | undefined,
-  time?: number,
-): Array<[string, MemberState]> {
+export type EffectiveAttestingMembersParams = {
+  head: KeyState | undefined
+  projection: ControllerProjection | undefined
+  time?: number
+}
+
+export function effectiveAttestingMembers({
+  head,
+  projection,
+  time,
+}: EffectiveAttestingMembersParams): Array<[string, MemberState]> {
   if (head == null || head.saturated || head.gen < (projection?.genFloor ?? 0)) return []
   return [...head.members].filter(
     ([add, member]) =>
@@ -460,7 +495,7 @@ export async function memberRootStatus({
   const did = normalizeDID(controller)
   const projection = registry.controllers.get(did)
   if (projection?.removedMembers.has(root.add)) return { status: 'removed' }
-  const folded = await projectionFold(did, projection, options)
+  const folded = await projectionFold({ controller: did, projection, options })
   if (folded == null) return { status: 'unavailable', why: 'no-log' }
   if (!folded.ok) return { status: 'unavailable', why: 'prefix' }
   if (root.gen !== folded.head.gen || root.gen < (projection?.genFloor ?? 0))

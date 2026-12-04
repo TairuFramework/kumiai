@@ -29,15 +29,23 @@ function shortCommitFrame(): Uint8Array {
   })
 }
 
-function publish(
-  hub: FakeHub,
-  rs: Uint8Array,
-  payload: Uint8Array,
-): Promise<{ sequenceID: string }> {
+type PublishParams = {
+  hub: FakeHub
+  rs: Uint8Array
+  payload: Uint8Array
+}
+
+function publish({ hub, rs, payload }: PublishParams): Promise<{ sequenceID: string }> {
   return hub.publish({ senderDID: 'zoe', topicID: commitTopic(rs), payload, retain: 'log' })
 }
 
-function healsBy(hub: FakeHub, rs: Uint8Array, did: string): Array<unknown> {
+type HealsByParams = {
+  hub: FakeHub
+  rs: Uint8Array
+  did: string
+}
+
+function healsBy({ hub, rs, did }: HealsByParams): Array<unknown> {
   const topic = rendezvousTopic(rs)
   return hub.published.filter((m) => {
     if (m.topicID !== topic || m.senderDID !== did) return false
@@ -60,18 +68,28 @@ describe('a frame whose commit-frame version this build does not know', {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x81)
 
-    const { sequenceID } = await publish(hub, rs, futureCommitFrame())
+    const { sequenceID } = await publish({ hub, rs, payload: futureCommitFrame() })
     hub.hideFrom('carol', sequenceID)
-    const carol = makeMLSPeer(hub, 'carol', rs, { epoch: 1, members, recovery })
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await carol.peer.resync()
     expect(carol.mls.epoch()).toBe(1)
 
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await drainUntil({ done: () => bob.mls.epoch() > 1, description: 'Bob epoch advance' })
     await bob.peer.resync()
     await carol.peer.resync()
 
-    expect(healsBy(hub, rs, 'bob')).toHaveLength(1)
+    expect(healsBy({ hub, rs, did: 'bob' })).toHaveLength(1)
     expect(bob.mls.epoch()).toBeGreaterThan(1)
     expect(bob.mls.epoch()).toBe(carol.mls.epoch())
 
@@ -83,15 +101,20 @@ describe('a frame whose commit-frame version this build does not know', {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x82)
 
-    await publish(hub, rs, futureCommitFrame())
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
+    await publish({ hub, rs, payload: futureCommitFrame() })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await flush(220)
 
     const headBefore = hub.head(commitTopic(rs))
     const framesBefore = commitFrames(hub, rs)
 
     await expect(
-      bob.peer.commit({ build: buildLedgerCommit(bob, ['role:zoe=admin']) }),
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: ['role:zoe=admin'] }) }),
     ).rejects.toThrow(RecoveryRequiredError)
 
     expect(commitFrames(hub, rs)).toBe(framesBefore)
@@ -106,14 +129,19 @@ describe('a frame whose commit-frame version this build does not know', {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x83)
 
-    await publish(hub, rs, shortCommitFrame())
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery })
+    await publish({ hub, rs, payload: shortCommitFrame() })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await flush(220)
 
-    expect(healsBy(hub, rs, 'bob')).toHaveLength(0)
+    expect(healsBy({ hub, rs, did: 'bob' })).toHaveLength(0)
     expect(bob.mls.epoch()).toBe(1)
     await expect(
-      bob.peer.commit({ build: buildLedgerCommit(bob, ['role:zoe=admin']) }),
+      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: ['role:zoe=admin'] }) }),
     ).resolves.toBeDefined()
 
     await bob.peer.dispose()

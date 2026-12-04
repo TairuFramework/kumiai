@@ -288,14 +288,14 @@ export async function commitWithEntries(
     ) {
       continue
     }
-    const ok = await verifyDeviceEntry(
-      input.verified as VerifiedLedgerEntry<DeviceValue>,
-      proofCtx,
-      {
+    const ok = await verifyDeviceEntry({
+      verified: input.verified as VerifiedLedgerEntry<DeviceValue>,
+      ctx: proofCtx,
+      options: {
         crypto: group.crypto,
         yield: params.yield,
       },
-    )
+    })
     if (!ok) {
       throw new Error(`cannot enact device entry ${input.entryID}: proof verification failed`)
     }
@@ -357,11 +357,15 @@ export async function commitWithEntries(
           nowSeconds: Math.floor(params.now() / 1000),
         })
       }
-      await validateEntry(group, leaf, undefined, {
-        registry: fold.registry,
-        stage: 'full',
-        mode: 'admit',
-        yield: params.yield,
+      await validateEntry({
+        group,
+        leaf,
+        judging: {
+          registry: fold.registry,
+          stage: 'full',
+          mode: 'admit',
+          yield: params.yield,
+        },
       })
     }
   }
@@ -439,7 +443,7 @@ export async function commitLedgerEntries({
       proposals: [],
       enacted: tokens,
     })
-    const newGroup = await deriveGroup(group, result.state, options)
+    const newGroup = await deriveGroup({ group, state: result.state, options })
     await newGroup.applyLedgerEntries(result.enacted, options)
     return {
       commitMessage: result.commit,
@@ -537,7 +541,7 @@ export async function commitInvite({
       ratchetTreeExtension: true,
     })
 
-    const newGroup = await deriveGroup(group, result.state, options)
+    const newGroup = await deriveGroup({ group, state: result.state, options })
 
     if (result.welcome == null) {
       throw new Error('commitInvite: expected a Welcome message for the add proposal')

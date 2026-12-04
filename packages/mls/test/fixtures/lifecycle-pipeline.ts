@@ -74,9 +74,15 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
     if (kind === 'membership')
       return { id: epoch.did, prefix: log.chain, member: { add: pin.add, g: 0 }, iat }
     if (kind === 'root') return timedBinding({ identity: bob, iat, exp: now + 1000 })
-    return grant(bob, pin, iat)
+    return grant({ identity: bob, pin, iat })
   }
-  const grant = async (identity: OwnIdentity, pin = member, iat = now - 20) => ({
+  type GrantParams = {
+    identity: OwnIdentity
+    pin?: typeof member
+    iat?: number
+  }
+
+  const grant = async ({ identity, pin = member, iat = now - 20 }: GrantParams) => ({
     id: epoch.did,
     prefix: log.chain,
     capability: stringifyToken(
@@ -106,7 +112,7 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
     deniedDID: newcomer.id,
     denialAliases: { long: newcomerLongForm, short: newcomer.id },
     nextLog: async (op: 'log' | 'deny' | 'deny-alias' | 'remove') => {
-      const folded = await foldControllerLog(epoch.did, log)
+      const folded = await foldControllerLog({ did: epoch.did, log })
       if (!folded.ok) throw new Error(folded.reason)
       const params = {
         did: epoch.did,
@@ -128,7 +134,7 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
     admissionBinding: (authority: 'effective' | 'removed' | 'unavailable' | 'foreign') =>
       authority === 'foreign'
         ? binding(now - 20)
-        : grant(newcomer, authority === 'unavailable' ? unknown : member),
+        : grant({ identity: newcomer, pin: authority === 'unavailable' ? unknown : member }),
   }
 }
 
@@ -214,11 +220,13 @@ export async function pipelineGroup(options: PipelineGroupOptions = {}) {
   return { group, identity, tokens }
 }
 
-export async function rawBundle(
-  group: GroupHandle,
-  identity: OwnIdentity,
-  binding?: ControllerBinding,
-) {
+export type RawBundleParams = {
+  group: GroupHandle
+  identity: OwnIdentity
+  binding?: ControllerBinding
+}
+
+export async function rawBundle({ group, identity, binding }: RawBundleParams) {
   const own = engineState(group).ratchetTree[0]
   return generateKeyPackageWithKey({
     lifetime: defaultKeyPackageLifetime(),
@@ -279,12 +287,14 @@ export async function rawCommit(params: RawCommitParams) {
   })
 }
 
-export async function rawAdd(
-  group: GroupHandle,
-  identity: OwnIdentity,
-  binding?: ControllerBinding,
-) {
-  const bundle = await rawBundle(group, identity, binding)
+export type RawAddParams = {
+  group: GroupHandle
+  identity: OwnIdentity
+  binding?: ControllerBinding
+}
+
+export async function rawAdd({ group, identity, binding }: RawAddParams) {
+  const bundle = await rawBundle({ group, identity, binding })
   const result = await rawCommit({
     group,
     proposals: [
@@ -294,12 +304,14 @@ export async function rawAdd(
   return { bundle, result, message: encode(mlsMessageEncoder, result.commit) }
 }
 
-export async function lowLevelWelcome(
-  group: GroupHandle,
-  identity: OwnIdentity,
-  binding: ControllerBinding,
-) {
-  const added = await rawAdd(group, identity, binding)
+export type LowLevelWelcomeParams = {
+  group: GroupHandle
+  identity: OwnIdentity
+  binding: ControllerBinding
+}
+
+export async function lowLevelWelcome({ group, identity, binding }: LowLevelWelcomeParams) {
+  const added = await rawAdd({ group, identity, binding })
   if (added.result.welcome == null) throw new Error('Missing Welcome')
   const context = nativeContext(nativeContext(await resolveMLSContext()))
   const state = await joinGroup({
@@ -319,16 +331,18 @@ export async function lowLevelWelcome(
   return {
     ...added,
     joined,
-    author: await deriveGroup(group, added.result.newState as EngineState),
+    author: await deriveGroup({ group, state: added.result.newState as EngineState }),
   }
 }
 
-export async function belowGateWelcome(
-  group: GroupHandle,
-  identity: OwnIdentity,
-  binding: ControllerBinding,
-) {
-  const added = await rawAdd(group, identity, binding)
+export type BelowGateWelcomeParams = {
+  group: GroupHandle
+  identity: OwnIdentity
+  binding: ControllerBinding
+}
+
+export async function belowGateWelcome({ group, identity, binding }: BelowGateWelcomeParams) {
+  const added = await rawAdd({ group, identity, binding })
   if (added.result.welcome == null) throw new Error('Missing Welcome')
   const context = nativeContext(nativeContext(await resolveMLSContext()))
   const state = await joinGroup({
@@ -348,7 +362,7 @@ export async function belowGateWelcome(
   return {
     ...added,
     joined,
-    author: await deriveGroup(group, added.result.newState as EngineState),
+    author: await deriveGroup({ group, state: added.result.newState as EngineState }),
   }
 }
 
@@ -367,7 +381,7 @@ export type LowLevelExternalParams = {
 export async function lowLevelExternal(params: LowLevelExternalParams) {
   const { group, identity, binding, resync = true } = params
   const context = nativeContext(nativeContext(await resolveMLSContext()))
-  const bundle = await rawBundle(group, identity, binding)
+  const bundle = await rawBundle({ group, identity, binding })
   const groupInfo = await createGroupInfoWithExternalPubAndRatchetTree(
     engineState(group),
     [],
@@ -383,11 +397,13 @@ export async function lowLevelExternal(params: LowLevelExternalParams) {
   return encode(mlsMessageEncoder, result.commit)
 }
 
-export async function rawUpdate(
-  group: GroupHandle,
-  identity: OwnIdentity,
-  binding?: ControllerBinding,
-) {
+export type RawUpdateParams = {
+  group: GroupHandle
+  identity: OwnIdentity
+  binding?: ControllerBinding
+}
+
+export async function rawUpdate({ group, identity, binding }: RawUpdateParams) {
   const state = structuredClone(engineState(group))
   const node = state.ratchetTree[state.privatePath.leafIndex * 2]
   if (node?.nodeType !== nodeTypes.leaf) throw new Error('Missing own leaf')
@@ -407,12 +423,14 @@ export async function rawApplication(group: GroupHandle) {
   return encode(mlsMessageEncoder, result.message)
 }
 
-export async function welcomeBoundary(
-  group: GroupHandle,
-  identity: OwnIdentity,
-  binding: ControllerBinding,
-) {
-  const bundle = await rawBundle(group, identity, binding)
+export type WelcomeBoundaryParams = {
+  group: GroupHandle
+  identity: OwnIdentity
+  binding: ControllerBinding
+}
+
+export async function welcomeBoundary({ group, identity, binding }: WelcomeBoundaryParams) {
+  const bundle = await rawBundle({ group, identity, binding })
   const result = await rawCommit({
     group,
     proposals: [
@@ -450,10 +468,16 @@ export async function lowLevelApply(group: GroupHandle, message: Uint8Array) {
     state: engineState(group),
     message: decoded,
   })
-  return deriveGroup(group, result.newState as EngineState)
+  return deriveGroup({ group, state: result.newState as EngineState })
 }
 
-export async function oversizedBinding(identity: OwnIdentity, iat: number, exp: number) {
+export type OversizedBindingParams = {
+  identity: OwnIdentity
+  iat: number
+  exp: number
+}
+
+export async function oversizedBinding({ identity, iat, exp }: OversizedBindingParams) {
   const rotation = await createRotate({
     seed: controllerSeed,
     profile: 0,
