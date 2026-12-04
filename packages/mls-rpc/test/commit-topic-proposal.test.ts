@@ -1,9 +1,12 @@
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { buildRealCommit, createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { createUpdateProposal, encode, mlsMessageEncoder } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupMLS } from '../src/mls.js'
-import { buildRealCommit, createRealGroup } from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 test('a Proposal on the commit topic cannot enter the next Commit', async () => {
   const group = await createRealGroup(2, 'commit-topic-proposal')

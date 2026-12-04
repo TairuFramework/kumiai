@@ -1,5 +1,7 @@
 import { randomIdentity } from '@kokuin/token'
 import { createGroup, GroupHandle } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -18,7 +20,8 @@ import {
   RECOVERY_LABEL,
   sealEntries,
 } from '../src/index.js'
-import { createRealGroup } from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 afterEach(() => {
   vi.restoreAllMocks()

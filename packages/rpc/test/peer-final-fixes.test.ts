@@ -1,3 +1,4 @@
+import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { digestAppliedCommit } from '../src/classify.js'
@@ -7,7 +8,6 @@ import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
 import { encodeRecoveryConfirmRequest } from '../src/recovery.js'
 import { APP_TOPIC_LABEL, commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import {
   buildLedgerCommit,
@@ -15,7 +15,6 @@ import {
   makeMLSPeer,
   type TestPeer,
 } from './fixtures/peer.js'
-import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 
 const secret = new Uint8Array(32).fill(19)
 const peers: Array<TestPeer> = []

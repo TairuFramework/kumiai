@@ -1,12 +1,10 @@
 import type { OwnIdentity } from '@kokuin/token'
-import type { TreeView } from '@kumiai/mls'
 import {
   type ControllerBinding,
   commitInvite,
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  type DeviceRegistry,
   type GroupHandle,
   processWelcome,
   recoverySignerEligible,
@@ -220,43 +218,55 @@ test('pending verdicts bind the epoch, position, digest and tag, and adoption is
 
 test('candidate registries retain revocations and stale refusals are advisory', async () => {
   const s = await setup()
-  const request = await s.mls.createRecoveryRequest({ requestID: 'stale' })
-  const candidate = await s.mls.applyRecovery({
-    sealed: await s.responder.sealGroupInfo(request),
-    requestID: 'stale',
+  const requestID = 'stale'
+  const makeCandidate = async (mls: typeof s.mls, responder: typeof s.responder) => {
+    const request = await mls.createRecoveryRequest({ requestID })
+    const candidate = await mls.applyRecovery({
+      sealed: await responder.sealGroupInfo(request),
+      requestID,
+    })
+    if (candidate == null || 'renewalRequired' in candidate) throw new Error('No pending recovery')
+    return candidate
+  }
+  const control = await makeCandidate(s.mls, s.responder)
+  const original = s.group()
+  const { controllerSeed, inception } = await import('./fixtures/lifecycle.js')
+  const revocation = await revokeChain({
+    seed: controllerSeed,
+    profile: 0,
+    did: fixture.controllerID,
+    chain: [inception],
+    subject: s.bob.id,
   })
-  if (candidate == null || 'renewalRequired' in candidate) throw new Error('No pending recovery')
-  await candidate.confirmationKey({ position: 'position', commitDigest: 'digest' })
-  const { createVerdictJudge } = await import(
-    new URL('../../../packages/mls-rpc/src/recovery.ts', import.meta.url).href
-  )
-  const current = candidate as typeof candidate & {
-    group: GroupHandle
-    sourceTree: TreeView
-    knownRegistry: DeviceRegistry
-  }
-  const known = {
-    ...current.knownRegistry,
-    devices: new Map([
-      ...current.knownRegistry.devices,
-      [
-        s.bob.id,
-        {
-          controller: fixture.controllerID,
-          status: 'revoked' as const,
-          proofRef: { chainIndex: 1 },
+  const removed = await revokeWithProof({
+    group: original,
+    deny: [s.bob.id],
+    log: { chain: [inception, revocation], events: [] },
+  })
+  if (removed.status !== 'built') throw new Error('Expected proof commit')
+  const group = removed.result.newGroup
+  const port = () =>
+    createGroupMLS({
+      identity: s.identity,
+      entrySlot: createLedgerEntrySlot(),
+      access: simpleHandleAccess({
+        handle: () => group,
+        adopt: () => {
+          throw new Error('Unexpected adoption')
         },
-      ],
-    ]),
-  }
-  const { assertRetainsKnownEffects, RecoveryKnowledgeError } = await import('@kumiai/mls')
-  await expect(
-    async () =>
-      await assertRetainsKnownEffects({
-        controller: fixture.controllerID,
-        known,
-        candidate: current.knownRegistry,
       }),
+    })
+  const candidate = await makeCandidate(port(), port())
+  const known = group.registry
+  const { assertRetainsKnownEffects, RecoveryKnowledgeError, confirmationTag } = await import(
+    '@kumiai/mls'
+  )
+  await expect(
+    assertRetainsKnownEffects({
+      controller: fixture.controllerID,
+      known,
+      candidate: { ...known, devices: original.registry.devices },
+    }),
   ).rejects.toThrow(new RecoveryKnowledgeError('revocation'))
   await expect(
     assertRetainsKnownEffects({
@@ -265,90 +275,46 @@ test('candidate registries retain revocations and stale refusals are advisory', 
       candidate: known,
     }),
   ).resolves.not.toThrow()
-  const judge = createVerdictJudge({
-    now: Date.now,
-    group: current.group,
-    sourceTree: current.sourceTree,
-    known,
-    requestID: 'stale',
-  })
-  const key = await judge.confirmationKey({ position: 'position', commitDigest: 'digest' })
-  const { confirmationTag } = await import('@kumiai/mls')
   const binding = {
-    groupID: s.group().groupID,
-    requestID: 'stale',
+    groupID: group.groupID,
+    requestID,
     position: 'position',
     commitDigest: 'digest',
   }
-  const control = createVerdictJudge({
-    now: Date.now,
-    group: current.group,
-    sourceTree: current.sourceTree,
-    known: current.knownRegistry,
-    requestID: 'stale',
-  })
-  const controlKey = await control.confirmationKey({ position: 'position', commitDigest: 'digest' })
-  expect(
-    await recoverySignerEligible({
-      now: Date.now,
-      group: current.group,
-      registry: known,
-      signer: s.bob.id,
-    }),
-  ).toBe(false)
-  expect(
-    await recoverySignerEligible({
-      now: Date.now,
-      group: current.group,
-      registry: current.knownRegistry,
-      signer: s.bob.id,
-    }),
-  ).toBe(true)
-  expect(
-    await control.judgeVerdict({
-      signer: s.bob.id,
-      verdict: { ...binding, verdict: 'refused', reason: 'policy' },
-    }),
-  ).toBe('authoritative')
-  expect(
-    await control.judgeVerdict({
-      signer: s.bob.id,
-      verdict: {
-        ...binding,
-        verdict: 'confirmed',
-        epoch: candidate.epoch,
-        tag: confirmationTag({ key: controlKey, requestID: 'stale' }),
-      },
-    }),
-  ).toBe('authoritative')
-  expect(
-    await judge.judgeVerdict({
-      signer: s.bob.id,
-      verdict: { ...binding, verdict: 'refused', reason: 'policy' },
-    }),
-  ).toBe('advisory')
-  expect(
-    await judge.judgeVerdict({
-      signer: s.bob.id,
-      verdict: {
-        ...binding,
-        verdict: 'confirmed',
-        epoch: candidate.epoch,
-        tag: confirmationTag({ key, requestID: 'stale' }),
-      },
-    }),
-  ).toBe('advisory')
-  expect(
-    await judge.judgeVerdict({
-      signer: s.identity.id,
-      verdict: {
-        ...binding,
-        verdict: 'confirmed',
-        epoch: candidate.epoch,
-        tag: confirmationTag({ key, requestID: 'stale' }),
-      },
-    }),
-  ).toBe('advisory')
+  for (const [pending, authority] of [
+    [control, 'authoritative'],
+    [candidate, 'advisory'],
+  ] as const) {
+    const key = await pending.confirmationKey(binding)
+    expect(
+      await pending.judgeVerdict({
+        signer: s.bob.id,
+        verdict: { ...binding, verdict: 'refused', reason: 'policy' },
+      }),
+    ).toBe(authority)
+    expect(
+      await pending.judgeVerdict({
+        signer: s.bob.id,
+        verdict: {
+          ...binding,
+          verdict: 'confirmed',
+          epoch: pending.epoch,
+          tag: confirmationTag({ key, requestID }),
+        },
+      }),
+    ).toBe(authority)
+    expect(
+      await pending.judgeVerdict({
+        signer: s.identity.id,
+        verdict: {
+          ...binding,
+          verdict: 'confirmed',
+          epoch: pending.epoch,
+          tag: confirmationTag({ key, requestID }),
+        },
+      }),
+    ).toBe('advisory')
+  }
 })
 
 test('a revoked trusted issuer makes its child advisory and unknown revocation respects the expiry boundary', async () => {

@@ -1,5 +1,6 @@
 import { decodeFrame, encodeEventFrame } from '@kumiai/broadcast'
 import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
+import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { AppOutboxCleared } from '../src/log-delivery.js'
@@ -7,7 +8,6 @@ import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
 import { commitTopic, protocolTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import {
   buildLedgerCommit,
@@ -16,7 +16,6 @@ import {
   makeMLSPeer,
   type TestPeer,
 } from './fixtures/peer.js'
-import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 import { deferred } from './fixtures/single-connection-host.js'
 
 describe('recovery ordering', { concurrent: false }, () => {

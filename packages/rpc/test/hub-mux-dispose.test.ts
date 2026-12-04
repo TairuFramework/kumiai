@@ -1,8 +1,8 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { createHubMux } from '../src/hub-mux.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms))
 

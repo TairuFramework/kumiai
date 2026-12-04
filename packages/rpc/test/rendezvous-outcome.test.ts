@@ -1,9 +1,9 @@
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { rendezvousTopic } from '../src/topic.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { makeMLSPeer } from './fixtures/peer.js'
 
 const members = ['alice', 'bob', 'carol']

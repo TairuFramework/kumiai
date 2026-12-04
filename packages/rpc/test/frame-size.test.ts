@@ -1,4 +1,6 @@
 // Set KUMIAI_PROBE_REPORT=1 to print measurement tables.
+
+import { FakeHub } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import { encodeCommitFrame } from '../src/commit-frame.js'
@@ -6,7 +8,6 @@ import { encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { createHubMux } from '../src/hub-mux.js'
 import { assertFrameFits, FrameTooLargeError } from '../src/index.js'
 import { encodeRecoveryReply } from '../src/recovery.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 
 test('measures final base64 at the hub boundary', () => {

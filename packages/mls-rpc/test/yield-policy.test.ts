@@ -7,11 +7,14 @@ import {
   serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import type * as SozaiAsync from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { applyCommit } from '../src/apply-commit.js'
-import { createRealGroup } from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 const timers = vi.hoisted(() =>
   vi.fn((callback: () => void) => {

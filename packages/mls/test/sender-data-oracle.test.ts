@@ -62,7 +62,7 @@ async function oracleGroup(groupID: string) {
   return { committer: { handle: added.newGroup }, members: [{ handle: joined.group }] }
 }
 
-import { readSenderData } from './fixtures/sender-data-oracle.js'
+import { readSenderData } from '@kumiai/mls-testing'
 
 test('the sender-data oracle agrees with public ratchets on real frames', async () => {
   const group = await oracleGroup('sender-data-oracle')

@@ -1,3 +1,4 @@
+import { drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { RecoveryRequiredError } from '../src/commit.js'
@@ -5,10 +6,8 @@ import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent } from '../src/peer.js'
 import { commitTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { encodeMemoryCommit, memoryEntryID } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
-import { drainUntil } from './fixtures/recovery-clock.js'
 
 type WaitForHealParams = {
   bob: TestPeer

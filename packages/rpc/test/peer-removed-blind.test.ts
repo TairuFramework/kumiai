@@ -1,4 +1,5 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { createGroupPeer } from '../src/peer.js'
@@ -8,7 +9,6 @@ import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { publishCommit } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'

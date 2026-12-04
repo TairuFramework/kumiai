@@ -54,6 +54,7 @@
   "devDependencies": {
     "@kumiai/hub-conformance": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
+    "@kumiai/rpc-testing": "workspace:^",
     "@noble/curves": "catalog:",
     "@sozai/bytes": "catalog:",
     "vitest": "catalog:"

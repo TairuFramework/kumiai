@@ -1,10 +1,10 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubBaseReceiveParams, HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { getDefaultConfig, reset, setup } from '@sozai/log'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createHubMux, type ReceiveLaneEnded } from '../src/hub-mux.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 10))
 

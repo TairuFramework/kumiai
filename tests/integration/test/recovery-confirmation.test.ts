@@ -18,6 +18,7 @@ import {
   guardedReplace,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
+import { sealRealRecoveryVerdict } from '@kumiai/mls-rpc-testing'
 import {
   commitTopic,
   createGroupPeer,
@@ -43,7 +44,7 @@ import {
   type Protocols,
 } from './app-lane-e2e.js'
 import { drainUntil } from './fixtures/drain.js'
-import { type IndependentPeer, independentPeer } from './fixtures/independent-peer.js'
+import { independentPeer } from './fixtures/independent-peer.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 // Recovery windows here are tens of milliseconds, so verification has to run on the native provider.
@@ -572,15 +573,6 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
   controlRecoveryClock()
   const s = await setup({ timeoutMs: 60 })
   const outsider = randomIdentity({ crypto })
-  const { sealRealRecoveryVerdict } = (await import(
-    new URL('../../../packages/mls-rpc/test/fixtures/real-group.ts', import.meta.url).href
-  )) as {
-    sealRealRecoveryVerdict: (
-      member: { identity: OwnIdentity; handle: GroupHandle; peer: IndependentPeer },
-      request: Uint8Array,
-      verdict: Record<string, unknown>,
-    ) => Promise<Uint8Array>
-  }
   let refusalOpened = false
   const open = s.bobMLS.openRecoveryVerdict.bind(s.bobMLS)
   vi.spyOn(s.bobMLS, 'openRecoveryVerdict').mockImplementation(async (...args) => {
@@ -771,9 +763,6 @@ test.each([false, true])(
     await guardedReplace({ access: s.aliceAccess, next: removal.newGroup })
     expect(s.bobGroup().findMemberLeafIndex(s.carolID.id)).toBeDefined()
     expect(s.aliceGroup().findMemberLeafIndex(s.carolID.id)).toBeUndefined()
-    const { sealRealRecoveryVerdict } = await import(
-      new URL('../../../packages/mls-rpc/test/fixtures/real-group.ts', import.meta.url).href
-    )
     const publish = s.bobConnection.publish.bind(s.bobConnection)
     let injected = false
     s.bobConnection.publish = async (value) => {

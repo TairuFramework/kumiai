@@ -1,18 +1,17 @@
 import { BroadcastClient } from '@kumiai/broadcast'
 import { AuthorizationDeniedError, type StoredMessage } from '@kumiai/hub-protocol'
 import type { HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
+import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test, vi } from 'vitest'
 
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { SubscribeFailure } from '../src/hub-mux.js'
 import { PeerDisposedError } from '../src/index.js'
 import { createFakeCrypto, type FakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal, type MemoryCommitJournal } from './fixtures/journal.js'
 import { createMemoryGroupMLS, type MemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit, buildRemoveCommit, makeMLSPeer } from './fixtures/peer.js'
 import { createRecordingHub } from './fixtures/recording-hub.js'
-import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 
 const flush = (ms = 40) => new Promise((r) => setTimeout(r, ms))
 const members = ['alice', 'bob']

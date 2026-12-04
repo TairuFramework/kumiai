@@ -3,6 +3,7 @@ import {
   NotSubscribedError,
   RetentionExceededError,
 } from '@kumiai/hub-protocol'
+import { DEFAULT_MAX_RETENTION, FakeHub } from '@kumiai/rpc-testing'
 import { fromUTF } from '@sozai/codec'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -16,7 +17,6 @@ import { defineGroupProtocol } from '../src/protocol.js'
 import { APP_TOPIC_LABEL, commitTopic, inboxTopic, protocolTopic } from '../src/topic.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
-import { DEFAULT_MAX_RETENTION, FakeHub } from './fixtures/fake-hub.js'
 import { deferred } from './fixtures/single-connection-host.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 30))

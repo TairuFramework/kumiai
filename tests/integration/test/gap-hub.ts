@@ -1,5 +1,6 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 
 import type { WireHub } from './log-hub-over-wire.js'
 
@@ -10,9 +11,6 @@ type GapLog = LogHub & {
   hideFrom(readerDID: string, sequenceID: string): void
   revealTo(readerDID: string, sequenceID: string): void
 }
-const { FakeHub } = (await import(
-  new URL('../../../packages/rpc/test/fixtures/fake-hub.ts', import.meta.url).href
-)) as { FakeHub: new () => GapLog }
 
 /** Real MLS peers over the gap-capable retained-log fixture. */
 export function createGapHub(): WireHub & { log: GapLog } {

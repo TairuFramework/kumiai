@@ -717,6 +717,9 @@ importers:
       '@kokuin/crypto-napi':
         specifier: 'catalog:'
         version: 0.7.4
+      '@kumiai/mls-testing':
+        specifier: workspace:^
+        version: link:../mls-testing
       yaml:
         specifier: 'catalog:'
         version: 2.9.1
@@ -794,6 +797,12 @@ importers:
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
+      '@kumiai/mls-rpc-testing':
+        specifier: workspace:^
+        version: link:../mls-rpc-testing
+      '@kumiai/mls-testing':
+        specifier: workspace:^
+        version: link:../mls-testing
       '@kumiai/rpc-conformance':
         specifier: workspace:^
         version: link:../rpc-conformance
@@ -806,6 +815,33 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+
+  packages/mls-rpc-testing:
+    dependencies:
+      '@kokuin/controller':
+        specifier: 'catalog:'
+        version: 0.7.3(@logtape/logtape@2.4.2)
+      '@kokuin/token':
+        specifier: 'catalog:'
+        version: 0.8.1(@logtape/logtape@2.4.2)
+      '@kumiai/mls':
+        specifier: workspace:^
+        version: link:../mls
+      '@noble/hashes':
+        specifier: 'catalog:'
+        version: 2.4.0
+      '@sozai/bytes':
+        specifier: 'catalog:'
+        version: 0.1.0
+      ts-mls:
+        specifier: 'catalog:'
+        version: 2.0.0(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)
+
+  packages/mls-testing:
+    dependencies:
+      ts-mls:
+        specifier: 'catalog:'
+        version: 2.0.0(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)
 
   packages/rpc:
     dependencies:
@@ -858,6 +894,9 @@ importers:
       '@kumiai/rpc-conformance':
         specifier: workspace:^
         version: link:../rpc-conformance
+      '@kumiai/rpc-testing':
+        specifier: workspace:^
+        version: link:../rpc-testing
       '@noble/curves':
         specifier: 'catalog:'
         version: 2.4.0
@@ -870,6 +909,18 @@ importers:
 
   packages/rpc-conformance:
     devDependencies:
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+
+  packages/rpc-testing:
+    dependencies:
+      '@kumiai/hub-protocol':
+        specifier: workspace:^
+        version: link:../hub-protocol
+      '@kumiai/hub-tunnel':
+        specifier: workspace:^
+        version: link:../hub-tunnel
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
@@ -970,12 +1021,18 @@ importers:
       '@kumiai/mls-rpc':
         specifier: workspace:^
         version: link:../../packages/mls-rpc
+      '@kumiai/mls-rpc-testing':
+        specifier: workspace:^
+        version: link:../../packages/mls-rpc-testing
       '@kumiai/rpc':
         specifier: workspace:^
         version: link:../../packages/rpc
       '@kumiai/rpc-conformance':
         specifier: workspace:^
         version: link:../../packages/rpc-conformance
+      '@kumiai/rpc-testing':
+        specifier: workspace:^
+        version: link:../../packages/rpc-testing
       '@noble/ciphers':
         specifier: 'catalog:'
         version: 2.4.0

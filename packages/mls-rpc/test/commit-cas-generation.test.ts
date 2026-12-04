@@ -7,6 +7,10 @@ import {
   serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import type { IndependentPeer } from '@kumiai/mls-rpc-testing'
+import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import { readSenderData } from '@kumiai/mls-testing'
 import {
   CommitDeadlineError,
   commitTopic,
@@ -37,10 +41,9 @@ import { createGroupMLS } from '../src/mls.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { FakeHub } from './fixtures/fake-hub.js'
-import type { IndependentPeer } from './fixtures/independent-peer.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
-import { readSenderData } from './fixtures/peer-sender-data.js'
-import { createRealGroup } from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 type Hub = GroupPeerParams<Record<string, never>>['hub']
 async function generation(peer: IndependentPeer, frame: Uint8Array): Promise<number> {

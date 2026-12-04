@@ -1,4 +1,5 @@
 import type { HubFetchTopicParams, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
+import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { classifyCommit } from '../src/classify.js'
@@ -13,7 +14,6 @@ import { decodeRecoveryReply, encodeRecoveryReply, encodeRecoveryRequest } from 
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit, publishedCommitDigest } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import {
   createMemoryGroupMLS,
@@ -23,7 +23,6 @@ import {
   memoryLedgerHead,
 } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
-import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 
 const flush = (ms = 40) => new Promise((r) => setTimeout(r, ms))
 

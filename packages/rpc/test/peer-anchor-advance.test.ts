@@ -1,4 +1,5 @@
 import { BroadcastClient, encodeEventFrame } from '@kumiai/broadcast'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -7,7 +8,6 @@ import { createMemoryAnchorStore, type MemoryAnchorStore } from './fixtures/anch
 import { publishCommit } from './fixtures/commits.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import {
   buildInviteCommit,
   buildRemoveCommit,

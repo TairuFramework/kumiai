@@ -4,11 +4,11 @@ import {
   testMailboxAckConformance,
 } from '@kumiai/hub-conformance'
 import type { MailboxHub } from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { afterEach } from 'vitest'
 
 import { createHubMux, type HubMux } from '../src/hub-mux.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 const MAX_RETENTION = 30 * 24 * 60 * 60
 const MAX_DEPTH = 6

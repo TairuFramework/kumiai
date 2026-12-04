@@ -1,3 +1,4 @@
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test, vi } from 'vitest'
 
 import { COMMIT_FRAME_VERSION, encodeCommitFrame } from '../src/commit-frame.js'
@@ -10,7 +11,6 @@ import {
 import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
 import { commitTopic } from '../src/topic.js'
 import { publishCommit, publishedCommitDigest } from './fixtures/commits.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import {
   createMemoryGroupMLS,
   decodeMemoryCommit,

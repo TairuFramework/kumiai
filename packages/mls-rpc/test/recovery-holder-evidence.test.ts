@@ -24,8 +24,8 @@ import {
   type RecoveryBindingRequest,
   type RecoveryCandidate,
 } from '../src/recovery.js'
+import { createRealBoundRecovery } from './fixtures/bound-group.js'
 import * as fixture from './fixtures/controller.js'
-import { createRealBoundRecovery } from './fixtures/real-group.js'
 
 async function chainedRecovery() {
   const alice = fixture.agent(41)

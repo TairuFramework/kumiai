@@ -1,4 +1,5 @@
 import { BroadcastClient } from '@kumiai/broadcast'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, type MockInstance, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
@@ -7,7 +8,6 @@ import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 

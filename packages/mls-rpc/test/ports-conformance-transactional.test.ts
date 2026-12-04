@@ -1,4 +1,11 @@
 import { serializeGroupState } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import {
+  buildRealCommit,
+  buildRealExternalCommit,
+  createRealGroupFactory,
+  sealRealRecoveryVerdict,
+} from '@kumiai/mls-rpc-testing'
 import { isAppFrameStorageError, type PendingAppFrame } from '@kumiai/rpc'
 import {
   testGroupCryptoConformance,
@@ -10,19 +17,14 @@ import type { HandleAccess } from '../src/access.js'
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
-import {
-  buildRealCommit,
-  buildRealExternalCommit,
-  createRealBoundAdmission,
-  createRealBoundRecovery,
-  createRealGroup,
-  sealRealRecoveryVerdict,
-} from './fixtures/real-group.js'
+import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
 import {
   createTransactionalAccess,
   createTransactionalStore,
   type TransactionalAccess,
 } from './fixtures/transactional-access.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 /**
  * The same contracts as `ports-conformance.test.ts`, over a host that restores a fresh handle for

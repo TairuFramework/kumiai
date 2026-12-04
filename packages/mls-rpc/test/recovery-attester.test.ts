@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto'
 import { decodeMultibase, encodeMultibase, normalizeDID, stringifyToken } from '@kokuin/token'
 import { exportGroupInfo, SEALED_GROUP_INFO_VERSION } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory, type RealMember } from '@kumiai/mls-rpc-testing'
 import { concatBytes } from '@sozai/bytes'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupMLS } from '../src/mls.js'
-import { createRealGroup, type RealMember } from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 const utf8 = new TextEncoder()
 

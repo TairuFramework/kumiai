@@ -1,11 +1,14 @@
 import { MissingLedgerEntriesError, readCommitEntryIDs } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { buildRealCommit, createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { guardedReplace } from '../src/index.js'
 import { createGroupMLS } from '../src/mls.js'
-import { buildRealCommit, createRealGroup } from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 test('a commit resolves entries through access.read without re-entering mutate', async () => {
   const group = await createRealGroup(1, 'pre-resolve-real-commit')

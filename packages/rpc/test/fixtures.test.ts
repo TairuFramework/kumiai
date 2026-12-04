@@ -1,10 +1,10 @@
+import { FakeHub } from '@kumiai/rpc-testing'
 import { fromUTF, toUTF } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
 import { APP_TOPIC_LABEL } from '../src/topic.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 describe('fake crypto', () => {
   test('wrap then unwrap round-trips and recovers the sender', async () => {

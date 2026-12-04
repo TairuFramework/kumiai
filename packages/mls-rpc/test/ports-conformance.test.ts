@@ -1,4 +1,11 @@
 import { restoreGroupState, serializeGroupState } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import {
+  buildRealCommit,
+  buildRealExternalCommit,
+  createRealGroupFactory,
+  sealRealRecoveryVerdict,
+} from '@kumiai/mls-rpc-testing'
 import {
   type GroupCrypto,
   type GroupMLS,
@@ -16,14 +23,9 @@ import {
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
-import {
-  buildRealCommit,
-  buildRealExternalCommit,
-  createRealBoundAdmission,
-  createRealBoundRecovery,
-  createRealGroup,
-  sealRealRecoveryVerdict,
-} from './fixtures/real-group.js'
+import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 /**
  * The port contracts, against real MLS. The identical suites run in `@kumiai/rpc` over the test

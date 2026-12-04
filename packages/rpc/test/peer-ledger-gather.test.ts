@@ -1,3 +1,4 @@
+import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { equalBytes } from '@sozai/bytes'
 import { fromUTF } from '@sozai/codec'
 import { describe, expect, test, vi } from 'vitest'
@@ -8,10 +9,8 @@ import type { RecoveryEvent } from '../src/peer.js'
 import { decodeLedgerReply, encodeLedgerRequest } from '../src/recovery.js'
 import { rendezvousTopic } from '../src/topic.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS, memoryEntryID } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit, buildRemoveCommit, makeMLSPeer } from './fixtures/peer.js'
-import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 
 const flush = (ms = 40) => new Promise((r) => setTimeout(r, ms))
 

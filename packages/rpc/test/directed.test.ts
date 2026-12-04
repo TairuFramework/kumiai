@@ -2,6 +2,7 @@ import type { Client } from '@enkaku/client'
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { ProcedureHandlers } from '@enkaku/server'
 import { encodeFrame } from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { createRuntime } from '@sozai/runtime'
 import { describe, expect, test } from 'vitest'
 
@@ -12,7 +13,6 @@ import { encodeDirectedPayload } from '../src/directed-tag.js'
 import { createHubMux } from '../src/hub-mux.js'
 import { inboxTopic } from '../src/topic.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 const SECRET = new Uint8Array(32).fill(3)
 const EPOCH = 1

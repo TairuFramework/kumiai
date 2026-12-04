@@ -6,8 +6,10 @@ import {
   ledgerEntryDigest,
   processWelcome,
 } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory, type RealGroup, type RealMember } from '@kumiai/mls-rpc-testing'
 
-import { createRealGroup, type RealGroup, type RealMember } from './real-group.js'
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 export type EncryptorGroup = {
   group: RealGroup

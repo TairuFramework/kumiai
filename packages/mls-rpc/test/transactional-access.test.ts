@@ -1,16 +1,19 @@
 import { commitLedgerEntries, serializeGroupState, signLedgerEntry } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory, type RealGroup } from '@kumiai/mls-rpc-testing'
 import { type AppFrameRef, AppFrameStorageError } from '@kumiai/rpc'
 import { describe, expect, test } from 'vitest'
 
 import { type HandleAccess, simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
-import { createRealGroup, type RealGroup } from './fixtures/real-group.js'
 import {
   createTransactionalAccess,
   createTransactionalStore,
   RevisionConflictError,
 } from './fixtures/transactional-access.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 const utf8 = new TextEncoder()
 const aad = utf8.encode('topic')

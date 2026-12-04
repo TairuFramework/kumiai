@@ -22,7 +22,7 @@ type Sink = {
 
 /**
  * Fixed-width and zero-padded, like the store's. A bare decimal ("10" < "9") types
- * fine and silently breaks every comparison the log makes on a sequenceID — `after`
+ * fine and silently breaks every comparison the log makes on a sequenceID - `after`
  * as an exclusive cursor, `head` and `oldest` against a cursor.
  */
 function formatSequenceID(counter: number): string {
@@ -30,7 +30,7 @@ function formatSequenceID(counter: number): string {
 }
 
 /**
- * 30 days in seconds — `createMemoryStore`'s own default ceiling. Kept in step deliberately: a
+ * 30 days in seconds - `createMemoryStore`'s own default ceiling. Kept in step deliberately: a
  * fixture with a laxer ceiling than the store it stands in for silently stops modelling the one
  * refusal that matters.
  */
@@ -94,7 +94,7 @@ export class FakeHub implements LogHub {
   published: Array<StoredMessage> = []
 
   /**
-   * Make the hub lie about a frame's `senderDID`, per reader — the field it authenticates
+   * Make the hub lie about a frame's `senderDID`, per reader - the field it authenticates
    * and therefore the field it can freely invent.
    *
    * `senderDID` is the hub's word about who handed a frame over, and this hub is not trusted:
@@ -110,8 +110,8 @@ export class FakeHub implements LogHub {
    * Stop honouring the compare-and-set: accept every publish at whatever head it names, so
    * two commits at one head both land and the log forks.
    *
-   * A conforming store cannot do this — the head comparison, the sequence mint and the append
-   * are one transaction — and the store's contract is not what this models. It models the hub
+   * A conforming store cannot do this - the head comparison, the sequence mint and the append
+   * are one transaction - and the store's contract is not what this models. It models the hub
    * the design refuses to trust. **The double-accept is the ONLY way a fork exists at all**, so
    * a fixture that cannot produce one cannot exercise a single line of the code that heals it.
    */
@@ -134,13 +134,13 @@ export class FakeHub implements LogHub {
   }
 
   /**
-   * Hand a reader a frame its cursor has ALREADY PASSED — the branch it was never shown,
+   * Hand a reader a frame its cursor has ALREADY PASSED - the branch it was never shown,
    * arriving after it committed to the other one.
    *
    * `fetchTopic`'s `after` is an exclusive cursor, and that is a CONTRACT: the party it binds
    * is the party this design does not trust. A hub that has already broken the compare-and-set
    * to fork the log has no reason to keep this one, and a peer that assumed it would can never
-   * be shown the branch it lost — which is exactly the observation that heals it.
+   * be shown the branch it lost - which is exactly the observation that heals it.
    *
    * ONE-SHOT: the frame is served on the next read and then the log converges to one story. A
    * hub that kept re-serving a frame below every peer's cursor forever would simply re-trigger
@@ -165,7 +165,7 @@ export class FakeHub implements LogHub {
   /**
    * The retention ceiling, in seconds. Defaults to the memory store's own
    * ({@link DEFAULT_MAX_RETENTION}), so the default fixture refuses exactly what a default real
-   * hub refuses — a test that never mentions retention gets the operator's real answer, not an
+   * hub refuses - a test that never mentions retention gets the operator's real answer, not an
    * infinitely permissive one.
    */
   #maxRetention: number
@@ -175,7 +175,7 @@ export class FakeHub implements LogHub {
   #transientFailures = new Map<string, number>()
   /** A permanent refusal (an ANSWER, not a transport drop) to throw on the next subscribe. */
   #permanentRefusals = new Map<string, Error>()
-  /** Every subscribe ASKED FOR, per topic, refused or not — what a retry loop is counted with. */
+  /** Every subscribe ASKED FOR, per topic, refused or not - what a retry loop is counted with. */
   #subscribeAttempts = new Map<string, number>()
 
   constructor(options: FakeHubOptions = {}) {
@@ -184,7 +184,7 @@ export class FakeHub implements LogHub {
   }
 
   /**
-   * Make the next `count` subscribes to `topicID` fail with a transport error — a hub that is
+   * Make the next `count` subscribes to `topicID` fail with a transport error - a hub that is
    * unreachable rather than one that has answered. The distinction is the whole retry policy: a
    * caller must retry this and must NOT retry a RetentionExceededError.
    */
@@ -193,7 +193,7 @@ export class FakeHub implements LogHub {
   }
 
   /**
-   * Make the next subscribe to `topicID` throw `error` — a hub that has ANSWERED (e.g. an
+   * Make the next subscribe to `topicID` throw `error` - a hub that has ANSWERED (e.g. an
    * authorization refusal), which the mux must not retry. Distinct from `failSubscribeOnce`, a
    * transport drop that must be retried.
    */
@@ -205,7 +205,7 @@ export class FakeHub implements LogHub {
    * Refuses a retention above the ceiling, exactly as `createMemoryStore` does
    * (`hub-server/src/memoryStore.ts`) and as the conformance suite asserts of any real store. An
    * infallible fixture cannot model a hub saying no, and a subscribe that cannot fail is a
-   * subscribe whose failure handling is never executed — which is precisely how the mux came to
+   * subscribe whose failure handling is never executed - which is precisely how the mux came to
    * swallow every one of them unnoticed.
    *
    * Throws SYNCHRONOUSLY, which `HubBase.subscribe` allows (`Promise<void> | void`): a caller that
@@ -248,7 +248,7 @@ export class FakeHub implements LogHub {
   async publish(params: HubPublishParams): Promise<{ sequenceID: string }> {
     // The dedup check comes BEFORE the compare-and-set, and the order is the store's
     // contract. A replay carries the publishID the store already accepted and the
-    // expectedHead the caller journalled — which its own accepted publish made stale — so
+    // expectedHead the caller journalled - which its own accepted publish made stale - so
     // comparing first would tell a peer its commit was lost when it landed.
     if (params.publishID != null) {
       const accepted = this.#publishRecords.get(params.publishID)
@@ -273,7 +273,7 @@ export class FakeHub implements LogHub {
       senderDID: params.senderDID,
       topicID: params.topicID,
       payload: params.payload,
-      // A log-class frame carries its place in the topic's log wherever it is handed out — pushed
+      // A log-class frame carries its place in the topic's log wherever it is handed out - pushed
       // or pulled. This hub mints one sequence for both classes, so that place IS the sequenceID
       // here; what the contract fixes is that a reader is TOLD it rather than assuming the two
       // sequences coincide. A mailbox frame has no place in a log and carries no key at all.
@@ -287,12 +287,12 @@ export class FakeHub implements LogHub {
       this.#logs.set(params.topicID, log)
     }
     log.push(message)
-    // Only a log publish moves the head — and only a log publish is IN the log.
+    // Only a log publish moves the head - and only a log publish is IN the log.
     if (params.retain === 'log') {
       this.#logClass.add(sequenceID)
       this.#heads.set(params.topicID, sequenceID)
-      // The depth bound, as the store enforces it: a trim like any other — it moves `oldest` and
-      // leaves the head alone — counting LOG frames only. A mailbox frame is bounded by ack and
+      // The depth bound, as the store enforces it: a trim like any other - it moves `oldest` and
+      // leaves the head alone - counting LOG frames only. A mailbox frame is bounded by ack and
       // age, not depth; counting it here would let any member evict the commit log with a mailbox
       // flood. Only a log publish can push the log-class count over the bound.
       let logDepth = log.reduce(
@@ -308,7 +308,7 @@ export class FakeHub implements LogHub {
       }
     }
 
-    // An accepted log frame is retained AND pushed — the push is not an alternative to
+    // An accepted log frame is retained AND pushed - the push is not an alternative to
     // the log, it is on top of it.
     for (const did of [...(this.#topics.get(params.topicID) ?? [])]) {
       if (did === params.senderDID) continue
@@ -426,7 +426,7 @@ export class FakeHub implements LogHub {
   }
 
   /**
-   * Remove a topic's frames older than `before`, exclusive — the hub sweeping a log past its
+   * Remove a topic's frames older than `before`, exclusive - the hub sweeping a log past its
    * retention. The head is NOT touched, exactly as the store's is not: it names the last
    * accepted log publish, and it outlives the frame it names. So a topic whose log has been
    * swept away entirely still has a head, and that is the state a returning member reads.

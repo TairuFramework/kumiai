@@ -1,10 +1,10 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
 import { createGroupPeer } from '../src/peer.js'
 import { createFakeCrypto, type FakeCrypto } from './fixtures/fake-crypto.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 const SHORT_BOB = 'did:peer:4zBobShort'
 const LONG_BOB = `${SHORT_BOB}:eyLongFormSuffix`

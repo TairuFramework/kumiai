@@ -1,10 +1,13 @@
 import { restoreGroupState, serializeGroupState } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import type { PendingAppFrame } from '@kumiai/rpc'
 import { describe, expect, test } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
-import { createRealGroup } from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 const utf8 = new TextEncoder()
 

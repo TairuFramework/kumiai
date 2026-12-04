@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import {
@@ -6,7 +7,6 @@ import {
   createAppOutboxAcceptance,
   MAX_APP_ENTRY_BYTES,
 } from '../src/app-outbox.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import { makeMLSPeer } from './fixtures/peer.js'
 import { deferred } from './fixtures/single-connection-host.js'

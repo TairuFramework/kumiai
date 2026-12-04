@@ -6,17 +6,20 @@ import {
   removeMember,
   signLedgerEntry,
 } from '@kumiai/mls'
+import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
+import {
+  buildRealCommit,
+  createRealGroupFactory,
+  type RealGroup,
+  type RealMember,
+} from '@kumiai/mls-rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { applyCommit } from '../src/apply-commit.js'
 import { createGroupMLS } from '../src/mls.js'
-import {
-  buildRealCommit,
-  createRealGroup,
-  type RealGroup,
-  type RealMember,
-} from './fixtures/real-group.js'
+
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 function member(group: RealGroup, index = 0): RealMember {
   const found = group.members[index]

@@ -4,10 +4,10 @@ import {
   restoreGroupState,
   serializeGroupState,
 } from '@kumiai/mls'
+import type { RealMember } from '@kumiai/mls-rpc-testing'
 import type { PendingAppFrame } from '@kumiai/rpc'
 
 import type { HandleAccess } from '../../src/access.js'
-import type { RealMember } from './real-group.js'
 
 export class RevisionConflictError extends Error {
   constructor(expected: number, actual: number) {
