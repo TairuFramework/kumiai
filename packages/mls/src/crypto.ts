@@ -399,7 +399,7 @@ export function createNobleCryptoProvider(options?: NobleCryptoProviderOptions):
       const config = ciphersuites.find((suite) => suite.id === id)
       if (config == null) {
         throw new Error(
-          `Unsupported ciphersuite ID: ${id}. Supported IDs: ${ciphersuites.map((suite) => suite.id).join(', ')}.`,
+          `Unsupported ciphersuite ID: ${id}. Only X25519+Ed25519 suites (IDs 1, 3) are supported.`,
         )
       }
       return {
