@@ -12,6 +12,7 @@ import {
 
 import { GROUP_ANCHOR_EXTENSION_TYPE } from '../anchor.js'
 import { decodeControlEnvelope } from '../envelope.js'
+import { nativeContext, nativeState } from './native-state.js'
 import type { EngineContext, EngineState } from './state.js'
 
 export function readMessageEpoch(bytes: Uint8Array): bigint | undefined {
@@ -108,9 +109,9 @@ export async function exportEngineGroupInfo(
   context: EngineContext,
 ): Promise<{ groupInfo: Uint8Array }> {
   const groupInfo = await createGroupInfoWithExternalPubAndRatchetTree(
-    state,
+    nativeState(state),
     [],
-    context.cipherSuite,
+    nativeContext(context).cipherSuite,
   )
   const framed: MlsGroupInfo = {
     version: protocolVersions.mls10,

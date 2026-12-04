@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mintTrustedGrant, readCapability } from '../src/capability.js'
 import { asControllerLog } from '../src/controller-log.js'
 import type { ControllerBinding } from '../src/credential.js'
-import type { EngineState } from '../src/engine/state.js'
+import { type NativeState as EngineState, nativeState } from '../src/engine/native-state.js'
 import { LeafBindingError, RevokeProofError } from '../src/errors.js'
 import { commitLedgerEntries, commitWithEntries } from '../src/group-commit.js'
 import { CommitRejectedError, deriveGroup, type GroupHandle } from '../src/group-handle.js'
@@ -502,7 +502,10 @@ describe('groups whose anchor names no controller', () => {
       enacted: [register],
       requireAdmin: false,
     })
-    const publisher = await deriveGroup(withChild.author, registered.state)
+    const publisher = await deriveGroup(
+      withChild.author,
+      nativeState(nativeState(registered.state)),
+    )
     await publisher.applyLedgerEntries([register])
     await publishLedger(tokens, publisher)
     await withChild.joined.processMessage({ message: registered.commit })

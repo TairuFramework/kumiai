@@ -13,12 +13,14 @@ import { asControllerLog } from '../src/controller-log.js'
 import type { MLSCredentialIdentity } from '../src/credential.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { toEngineExtensions } from '../src/engine/extensions.js'
-import type { EngineContext, EngineState } from '../src/engine/state.js'
+import type {
+  NativeContext as EngineContext,
+  NativeState as EngineState,
+} from '../src/engine/native-state.js'
 import { encodeControlEnvelope } from '../src/envelope.js'
 import { CommitRejectedError } from '../src/group.js'
 import { deviceDenyHolderFor } from '../src/group-context.js'
 import { addDevice, registerDevice, revokeDevice } from '../src/group-device.js'
-import { deriveGroup } from '../src/group-handle.js'
 import { revokeWithProof } from '../src/group-lifecycle.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../src/head.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
@@ -32,7 +34,7 @@ import {
   publishTokens,
   twoDeviceProfileGroup,
 } from './fixtures/device-harness.js'
-import { engineContext, engineState } from './fixtures/engine.js'
+import { reconstructGroup as deriveGroup, engineContext, engineState } from './fixtures/engine.js'
 import {
   agent,
   bindingFor,

@@ -6,7 +6,7 @@ import type * as SozaiAsync from '@sozai/async'
 import { encode, mlsMessageEncoder } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
-import type { EngineState } from '../src/engine/state.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { commitInvite, commitLedgerEntries, createInvite } from '../src/group-commit.js'
 import { createGroup } from '../src/group-create.js'
 import { createKeyPackageBundle } from '../src/group-credential.js'

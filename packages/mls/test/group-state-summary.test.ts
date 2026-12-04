@@ -127,7 +127,7 @@ test('summary bytes are copies', async () => {
 
   const decoder = vi
     .spyOn(codec, 'decodeEnvelope')
-    .mockReturnValueOnce(engineCheckpoint(bob) as EngineCheckpoint)
+    .mockReturnValueOnce(engineCheckpoint(bob) as unknown as unknown as EngineCheckpoint)
   let summary: ReturnType<typeof readGroupStateSummary>
   try {
     summary = readGroupStateSummary(serialized)

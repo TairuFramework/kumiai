@@ -1,15 +1,15 @@
 import { equalBytes } from '@sozai/bytes'
-import type { RatchetTree } from 'ts-mls'
-import { clientStateDecoder, clientStateEncoder, encode } from 'ts-mls'
+import { clientStateDecoder, clientStateEncoder, encode, type RatchetTree } from 'ts-mls'
 
 import {
   ClientStateReservationError,
   UnsupportedEngineError,
   UnsupportedStateVersionError,
 } from '../errors.js'
+import { type NativeState, nativeState } from './native-state.js'
 import { assertNoPendingLeafProposals } from './pending-proposals.js'
 import { ownHandshakeGeneration } from './reservation.js'
-import type { EngineCheckpoint, EngineState, HandshakeReservation } from './state.js'
+import type { EngineCheckpoint, HandshakeReservation } from './state.js'
 
 export const ENGINE_ID_TS_MLS = 1
 export const ENGINE_FORMAT_TS_MLS_2 = 1
@@ -69,22 +69,24 @@ export function decodeEnvelope(encoded: Uint8Array): EngineCheckpoint | undefine
   try {
     const result = clientStateDecoder(bodyCopy, 0)
     if (result === undefined || result[1] !== bodyCopy.length) return undefined
-    const state = result[0] as EngineState
-    assertNoPendingLeafProposals(state.unappliedProposals)
+    const state = result[0] as NativeState
+    assertNoPendingLeafProposals(nativeState(state).unappliedProposals)
 
-    const canonicalBody = encode(clientStateEncoder, state)
+    const canonicalBody = encode(clientStateEncoder, nativeState(state))
     if (!equalBytes(canonicalBody, bodyCopy)) {
       return undefined
     }
     if (offset !== encoded.length) return undefined
     if (reservation !== null) {
       if (
-        reservation.epoch !== state.groupContext.epoch ||
-        reservation.generation > ownHandshakeGeneration(state)
+        reservation.epoch !== nativeState(state).groupContext.epoch ||
+        nativeState(state).secretTree.leafNodes[nativeState(state).privatePath.leafIndex * 2] ==
+          null ||
+        reservation.generation > ownHandshakeGeneration(nativeState(state))
       )
         return undefined
     }
-    return { state, reservation }
+    return { state: nativeState(state), reservation }
   } catch {
     return undefined
   }
@@ -108,15 +110,15 @@ export function encodeEnvelope({
     throw new ClientStateReservationError()
   }
   if (reservation != null) {
-    if (reservation.epoch < state.groupContext.epoch) reservation = null
+    if (reservation.epoch < nativeState(state).groupContext.epoch) reservation = null
     else if (
-      reservation.epoch > state.groupContext.epoch ||
-      reservation.generation > ownHandshakeGeneration(state)
+      reservation.epoch > nativeState(state).groupContext.epoch ||
+      reservation.generation > ownHandshakeGeneration(nativeState(state))
     )
       throw new ClientStateReservationError()
   }
-  assertNoPendingLeafProposals(state.unappliedProposals)
-  const body = encode(clientStateEncoder, state)
+  assertNoPendingLeafProposals(nativeState(state).unappliedProposals)
+  const body = encode(clientStateEncoder, nativeState(state))
   if (body.length === 0 || body.length > MAX_BODY_BYTES) {
     throw new RangeError('EngineState payload length must be between 1 and 64,000,000')
   }

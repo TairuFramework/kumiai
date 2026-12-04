@@ -1,10 +1,14 @@
 import { GroupStateMismatchError } from '../errors.js'
+import { nativeState } from './native-state.js'
 import type { EngineCheckpoint, EngineState, HandshakeReservation } from './state.js'
 
 export type { HandshakeReservation } from './state.js'
 
 export function ownHandshakeGeneration(state: EngineState): number {
-  return state.secretTree.leafNodes[state.privatePath.leafIndex * 2]?.handshake.generation ?? 0
+  return (
+    nativeState(state).secretTree.leafNodes[nativeState(state).privatePath.leafIndex * 2]?.handshake
+      .generation ?? 0
+  )
 }
 
 export type MergeReservationsParams = {
@@ -23,7 +27,7 @@ export function mergeReservations({
   let merged: HandshakeReservation | undefined
   for (const { state, reservation } of [durable, volatile]) {
     if (reservation == null || reservation.epoch !== epoch) continue
-    if (reservation.generation > ownHandshakeGeneration(state)) {
+    if (reservation.generation > ownHandshakeGeneration(nativeState(state))) {
       throw new GroupStateMismatchError('reservation')
     }
     if (merged == null || reservation.generation > merged.generation) {

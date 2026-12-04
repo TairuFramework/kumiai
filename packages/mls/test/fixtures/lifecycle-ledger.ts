@@ -13,7 +13,11 @@ import { mintLeafCapability, mintTrustedGrant } from '../../src/capability.js'
 import { asControllerLog } from '../../src/controller-log.js'
 import type { ControllerBinding } from '../../src/credential.js'
 import { toEngineExtensions } from '../../src/engine/extensions.js'
-import type { EngineState } from '../../src/engine/state.js'
+import {
+  type NativeState as EngineState,
+  nativeContext,
+  nativeState,
+} from '../../src/engine/native-state.js'
 import { encodeControlEnvelope } from '../../src/envelope.js'
 import { commitWithEntries } from '../../src/group-commit.js'
 import { resolveMlsContext } from '../../src/group-context.js'
@@ -133,7 +137,7 @@ export async function addMember(
     ],
   })
   if (result.welcome == null) throw new Error('Missing Welcome')
-  const context = await resolveMlsContext()
+  const context = nativeContext(nativeContext(await resolveMlsContext()))
   const joinedState = await joinGroup({
     context,
     welcome: result.welcome.welcome,
@@ -158,7 +162,7 @@ export async function enact(group: GroupHandle, tokens: Array<string>) {
     enacted: tokens,
     requireAdmin: false,
   })
-  const derived = await deriveGroup(group, result.state)
+  const derived = await deriveGroup(group, nativeState(nativeState(result.state)))
   await derived.applyLedgerEntries(result.enacted)
   return { group: derived, message: result.commit }
 }

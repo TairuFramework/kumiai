@@ -2,6 +2,7 @@ import { createFullIdentity, type OwnIdentity, randomIdentity } from '@kokuin/to
 import { defaultCredentialTypes, generateKeyPackageWithKey } from 'ts-mls'
 
 import { controlCapabilities } from '../../src/anchor.js'
+import { nativeContext } from '../../src/engine/native-state.js'
 import {
   commitInvite,
   createGroup,
@@ -49,12 +50,12 @@ export async function buildBoundKeyPackageBundle(
   leaf: BoundLeaf,
   deviceSeed: Uint8Array,
 ): Promise<KeyPackageBundle> {
-  const context = await resolveMlsContext()
+  const context = nativeContext(nativeContext(await resolveMlsContext()))
   const keyPackage = await generateKeyPackageWithKey({
     lifetime: defaultKeyPackageLifetime(),
     credential: { credentialType: defaultCredentialTypes.basic, identity: leaf.identity },
     signatureKeyPair: { signKey: deviceSeed, publicKey: leaf.deviceKey },
-    cipherSuite: context.cipherSuite,
+    cipherSuite: nativeContext(context).cipherSuite,
     capabilities: controlCapabilities(),
   })
   return bundleBytes({ ...keyPackage, ownerDID: leaf.deviceID })

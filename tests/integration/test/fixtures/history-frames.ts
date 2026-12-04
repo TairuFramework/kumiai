@@ -11,6 +11,7 @@ import {
   sealGroupInfo,
   signLedgerEntry,
 } from '@kumiai/mls'
+import { independentPeer } from '@kumiai/mls-rpc-testing'
 import {
   encodeCommitFrame,
   encodeHandshakeFrame,
@@ -31,7 +32,6 @@ import {
   sealHistoryEntries,
   seed,
 } from './history-probe.js'
-import { independentPeer } from './independent-peer.js'
 
 export type FrameMeasurementsOptions = {
   logSize?: number
@@ -145,7 +145,10 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       controllerLog: { chain: prefix, events: [] },
       commitPolicy: () => 'accept',
     })
-    const stock = await independentPeer(bob, await binding(bob, prefix))
+    const stock = await independentPeer(bob, await binding(bob, prefix), {
+      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+    })
     const bundle = stock.bundle
     const tokens: Array<string> = [...group.ledgerTokens]
     let proof: Array<SignedEvent> = []

@@ -12,8 +12,7 @@ import {
   snapshotOf,
 } from '@kokuin/controller'
 import { createIdentity, encodePeer4, normalizeDID, stringifyToken } from '@kokuin/token'
-import type { Credential } from 'ts-mls'
-import { defaultCredentialTypes, nodeTypes } from 'ts-mls'
+import { type Credential, defaultCredentialTypes, nodeTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
 import type { ControllerBinding } from '../src/credential.js'
@@ -23,7 +22,8 @@ import {
   verifyLeafCredential,
 } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
-import type { EngineContext } from '../src/engine/state.js'
+import type { NativeContext as EngineContext } from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import { LeafBindingError } from '../src/errors.js'
 import { deviceDenyHolderFor } from '../src/group-context.js'
 import { rejectionReason, validateEntry } from '../src/lifecycle.js'
@@ -782,7 +782,9 @@ test('standard group refuses a member-rooted leaf and an mbr manage capability',
   const f = await memberLeafFixture()
   const { group } = await pipelineGroup({ standard: true })
   const bundle = await rawBundle(group, agent(41), f.binding)
-  await expect(validateEntry(group, bundle.publicPackage.leafNode)).rejects.toMatchObject({
+  await expect(
+    validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+  ).rejects.toMatchObject({
     reason: 'controller-mismatch',
   })
   const { verifyManagementCapability } = await import('../src/engine/authentication.js')
@@ -837,7 +839,7 @@ test('standard group root grants ignore lifecycle floors in the default judging 
       controller: { ...f.binding, capability },
     }),
   }
-  await expect(validateEntry(group, leaf, held.leaf)).resolves.toBeUndefined()
+  await expect(validateEntry(group, ownedLeaf(leaf), ownedLeaf(held.leaf))).resolves.toBeUndefined()
 })
 
 test.each(['retain', 'rejudge'] as const)(
@@ -1221,7 +1223,9 @@ test('standard group refuses a membership binding', async () => {
   const f = await membershipFixture()
   const { group } = await pipelineGroup({ standard: true })
   const bundle = await rawBundle(group, f.member.identity, f.binding)
-  await expect(validateEntry(group, bundle.publicPackage.leafNode)).rejects.toMatchObject({
+  await expect(
+    validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+  ).rejects.toMatchObject({
     reason: 'controller-mismatch',
   })
 })

@@ -8,6 +8,7 @@ import {
 
 import { createNobleCryptoProvider } from './crypto.js'
 import { kumiaiClientConfig } from './group-context.js'
+import type { NativeContext } from './native-state.js'
 import type { EngineContext } from './state.js'
 
 export async function createEngineContext(params: {
@@ -26,5 +27,5 @@ export async function createEngineContext(params: {
     cipherSuite,
     authService: params.authService,
     clientConfig: kumiaiClientConfig(),
-  } as EngineContext
+  } as NativeContext as NativeContext
 }

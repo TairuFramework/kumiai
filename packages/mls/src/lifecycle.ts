@@ -14,13 +14,8 @@ import {
 import { foldChain } from './controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
 import { prefixRelation } from './embedded-resolver.js'
+import { checkHolderEvidence, type JudgingContext } from './engine/authentication.js'
 import {
-  checkHolderEvidence,
-  type JudgingContext,
-  verifyLeafCredential,
-} from './engine/authentication.js'
-import {
-  type EngineLeaf,
   type IncomingFacts,
   type LeafCredentialFacts,
   leafFacts,
@@ -38,7 +33,6 @@ import {
   stateLeafTree,
   stateLeaves,
   stateRemoved,
-  treeViewForLegacy,
 } from './engine/state-access.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { LeafBindingError, LeafLapsedError, RevokeProofError } from './errors.js'
@@ -167,7 +161,7 @@ export async function treeTime(
 
 export async function isLapsed(
   group: Pick<GroupHandle, 'members' | 'anchor' | 'registry'> & CryptoOptions,
-  leaf: EngineLeaf | OwnedLeaf,
+  leaf: OwnedLeaf,
   registry: DeviceRegistry = group.registry,
   options?: YieldOptions,
 ): Promise<boolean> {
@@ -407,8 +401,8 @@ async function checkEntry(
 
 async function validateBoundLeaf(
   group: GroupHandle,
-  leaf: EngineLeaf | OwnedLeaf,
-  previous?: EngineLeaf | OwnedLeaf,
+  leaf: OwnedLeaf,
+  previous?: OwnedLeaf,
   welcome = false,
   judging: JudgingContext = { registry: group.registry, stage: 'full', mode: 'admit' },
 ): Promise<void> {
@@ -419,10 +413,7 @@ async function validateBoundLeaf(
     welcome,
     judging,
   )
-  await ('verify' in leaf
-    ? leaf.verify
-    : (options: Parameters<typeof verifyLeafCredential>[2]) =>
-        verifyLeafCredential(leaf.credential, leaf.signaturePublicKey, options))({
+  await leaf.verify({
     crypto: group.crypto,
     yield: judging.yield,
     judging: () => ({
@@ -443,8 +434,8 @@ async function validateBoundLeaf(
 
 export async function validateEntry(
   group: GroupHandle,
-  leaf: EngineLeaf | OwnedLeaf,
-  previous?: EngineLeaf | OwnedLeaf,
+  leaf: OwnedLeaf,
+  previous?: OwnedLeaf,
   judging: JudgingContext = { registry: group.registry, stage: 'full', mode: 'admit' },
 ): Promise<void> {
   await validateBoundLeaf(group, leaf, previous, false, judging)
@@ -453,8 +444,8 @@ export async function validateEntry(
 }
 
 export function isUnchangedCredential(
-  previous: Pick<EngineLeaf, 'credential' | 'signaturePublicKey'> | OwnedLeaf,
-  leaf: Pick<EngineLeaf, 'credential' | 'signaturePublicKey'> | OwnedLeaf,
+  previous: LeafCredentialFacts,
+  leaf: LeafCredentialFacts,
 ): boolean {
   return (
     credentialEqual(previous, leaf) &&
@@ -464,9 +455,9 @@ export function isUnchangedCredential(
 
 /** The same credential and key a tree already holds at that leaf index. */
 export function isUnchangedLeaf(
-  tree: EngineState['ratchetTree'],
+  tree: OwnedTree,
   index: number,
-  leaf: Pick<EngineLeaf, 'credential' | 'signaturePublicKey'> | OwnedLeaf,
+  leaf: LeafCredentialFacts,
 ): boolean {
   const held = leafAt(tree, index)
   return held != null && isUnchangedCredential(held, leaf)
@@ -561,7 +552,7 @@ export type PrepareLifecycleGateParams = YieldOptions & {
   entries: Array<VerifiedLedgerEntry>
   candidateRegistry: DeviceRegistry
   context: CommitPolicyContext
-  externalLeaf?: EngineLeaf
+  externalLeaf?: OwnedLeaf
 }
 
 export type LifecycleGate = {
@@ -908,7 +899,7 @@ export async function prepareLifecycleGate(
 
 export type AssertSenderNotLapsedParams = YieldOptions & {
   group: GroupHandle
-  tree: EngineState['ratchetTree'] | OwnedTree
+  tree: OwnedTree
   leafIndex: number | null | undefined
   extensions: Array<GroupExtension>
 }
@@ -932,7 +923,7 @@ export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams)
     expiry != null &&
     expiry <
       (await attestedTreeTime({
-        tree: Array.isArray(tree) ? treeViewForLegacy(tree) : ownedTreeView(tree),
+        tree: ownedTreeView(tree),
         registry,
         controllerID: controller,
         ...options,

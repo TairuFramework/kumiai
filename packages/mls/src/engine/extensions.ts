@@ -11,6 +11,7 @@ import {
 } from 'ts-mls'
 
 import type { GroupExtension, LeafCapabilities } from '../types.js'
+import { nativeState } from './native-state.js'
 import type { EngineState } from './state.js'
 
 function uint16(value: number): Uint8Array {
@@ -69,7 +70,7 @@ export function fromEngineExtensionList(
 }
 
 export function fromEngineExtensions(state: EngineState): Array<GroupExtension> {
-  return fromEngineExtensionList(state.groupContext.extensions)
+  return fromEngineExtensionList(nativeState(state).groupContext.extensions)
 }
 
 export function toEngineExtensions(

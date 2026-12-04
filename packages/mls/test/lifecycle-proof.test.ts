@@ -23,12 +23,10 @@ import * as controllerLogModule from '../src/controller-log.js'
 import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
 import { verifyLeafCredential } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
-import type { EngineState } from '../src/engine/state.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { foldEnvelope } from '../src/envelope-fold.js'
 import { LeafBindingError, RevokeProofError } from '../src/errors.js'
-import { deriveGroup } from '../src/group-handle.js'
-import type { VerifiedLedgerEntry } from '../src/ledger.js'
-import { signLedgerEntry } from '../src/ledger.js'
+import { signLedgerEntry, type VerifiedLedgerEntry } from '../src/ledger.js'
 import { authenticateLifecycleProof, verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { effectOf } from '../src/member-root.js'
 import * as registryModule from '../src/registry.js'
@@ -41,7 +39,11 @@ import {
   snapshotForChain,
 } from './fixtures/controller-chain.js'
 import { buildEpoch, saturatedLog } from './fixtures/controller-epoch.js'
-import { engineState, restoreFromState } from './fixtures/engine.js'
+import {
+  reconstructGroup as deriveGroup,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 import {
   addMember,
   agent,

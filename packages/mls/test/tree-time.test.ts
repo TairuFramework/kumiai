@@ -15,12 +15,12 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { mintLeafCapability } from '../src/capability.js'
 import { foldControllerLog } from '../src/controller-log.js'
-import type { EngineState } from '../src/engine/state.js'
-import { deriveGroup } from '../src/group-handle.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import { attestedTreeTime, isLapsed, leafAt, treeTime } from '../src/lifecycle.js'
 import { registryForLog } from '../src/registry.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
-import { engineState, treeSnapshot } from './fixtures/engine.js'
+import { reconstructGroup as deriveGroup, engineState, treeSnapshot } from './fixtures/engine.js'
 import { agent, pipelineGroup, rawBundle, timedBinding } from './fixtures/lifecycle-pipeline.js'
 
 afterEach(() => vi.restoreAllMocks())
@@ -78,7 +78,7 @@ test('single member of two with iat = lease - 60 does not lapse other leaves', a
     ratchetTree: tree(own, high),
   } as EngineState)
   expect(await treeTime(candidate, f.did)).toBe(100)
-  expect(await isLapsed(candidate, own)).toBe(false)
+  expect(await isLapsed(candidate, ownedLeaf(own))).toBe(false)
 })
 
 test('two members agreeing advance tree time to the lower of their attestations', async () => {

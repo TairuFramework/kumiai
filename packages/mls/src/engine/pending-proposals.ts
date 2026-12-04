@@ -1,6 +1,7 @@
 import { defaultProposalTypes, isDefaultProposal, type UnappliedProposals } from 'ts-mls'
 
 import { StandaloneProposalRefusedError } from '../errors.js'
+import { nativeState } from './native-state.js'
 import type { EngineState } from './state.js'
 
 export function assertNoPendingLeafProposals(proposals: UnappliedProposals): void {
@@ -16,5 +17,5 @@ export function assertNoPendingLeafProposals(proposals: UnappliedProposals): voi
 }
 
 export function assertStateHasNoPendingLeafProposals(state?: EngineState): void {
-  assertNoPendingLeafProposals(state?.unappliedProposals ?? {})
+  assertNoPendingLeafProposals(state == null ? {} : nativeState(state).unappliedProposals)
 }

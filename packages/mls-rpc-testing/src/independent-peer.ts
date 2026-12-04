@@ -28,12 +28,17 @@ import {
   wireformats,
 } from 'ts-mls'
 
-export async function independentPeer(identity: OwnIdentity, controller?: ControllerBinding) {
+export async function independentPeer(
+  identity: OwnIdentity,
+  controller?: ControllerBinding,
+  lifetime?: { notBefore: bigint; notAfter: bigint },
+) {
   const context: MlsContext = {
     cipherSuite: await getCiphersuiteImpl('MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519'),
     authService: unsafeTestingAuthenticationService,
   }
   const keys = await generateKeyPackageWithKey({
+    lifetime,
     cipherSuite: context.cipherSuite,
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
     credential: {

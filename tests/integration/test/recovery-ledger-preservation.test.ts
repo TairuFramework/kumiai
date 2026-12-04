@@ -23,6 +23,7 @@ import {
   type HandleAccess,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
+import { boundAuthor, independentPeer } from '@kumiai/mls-rpc-testing'
 import {
   createGroupPeer,
   decodeCommitFrame,
@@ -49,10 +50,8 @@ import {
   createMemoryCommitJournal,
   type Protocols,
 } from './app-lane-e2e.js'
-import { boundAuthor } from './fixtures/bound-author.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { drainUntil } from './fixtures/drain.js'
-import { independentPeer } from './fixtures/independent-peer.js'
 import { sealStockVerdict } from './fixtures/recovery-wire.js'
 import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
@@ -193,6 +192,10 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   let fresh: ControllerBinding
   const s = await setup(async () => fresh)
   const source = await boundAuthor({
+    lifetime: {
+      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+    },
     identity: s.alice,
     binding: await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200 }),
     log: { chain: [fixture.inception], events: [] },
@@ -246,6 +249,10 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   const rejoiningBob = await independentPeer(
     s.bob,
     await fixture.timedBinding({ identity: s.bob, iat: 100, exp: 200, prefix }),
+    {
+      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+    },
   )
   await source.peer.process(await rejoiningBob.external(await source.groupInfo(), true))
   await source.renew(await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200, prefix }))
@@ -410,7 +417,10 @@ test('peer recovery and restore retain authenticated revocations, reset history 
           await fixture.timedBinding({ identity: fixture.agent(82), iat: 180, exp: 280 }),
         ],
       ] as const) {
-        const target = await independentPeer(identity, binding)
+        const target = await independentPeer(identity, binding, {
+          notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+          notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+        })
         const hostile = await source.add(target.bundle.publicPackage, false)
         await expect(handle.processMessage({ message: hostile.message })).rejects.toMatchObject({
           name: 'CommitRejectedError',
@@ -420,6 +430,10 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     const staleAlice = await independentPeer(
       s.alice,
       await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280 }),
+      {
+        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+      },
     )
     const preResetUpdate = await staleAlice.external(await source.groupInfo(), true)
     for (const handle of [adopted, restored]) {
@@ -431,6 +445,10 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     const target = await independentPeer(
       admitted,
       await fixture.timedBinding({ identity: admitted, iat: 180, exp: 280, prefix }),
+      {
+        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+      },
     )
     const valid = await source.add(target.bundle.publicPackage, false)
     for (const handle of [adopted, restored])

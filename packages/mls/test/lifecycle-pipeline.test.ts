@@ -23,7 +23,8 @@ import { GROUP_ANCHOR_EXTENSION_TYPE } from '../src/anchor.js'
 import { asControllerLog, foldControllerLog } from '../src/controller-log.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { incomingFacts } from '../src/engine/incoming.js'
-import type { EngineState } from '../src/engine/state.js'
+import { type NativeState as EngineState, nativeState } from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import { foldEnvelope } from '../src/envelope-fold.js'
 import { StandaloneProposalRefusedError } from '../src/errors.js'
 import { commitWithEntries } from '../src/group-commit.js'
@@ -31,7 +32,6 @@ import { addDevice } from '../src/group-device.js'
 import {
   buildCommitPolicyContext,
   CommitRejectedError,
-  deriveGroup,
   type GroupHandle,
   registryAt,
 } from '../src/group-handle.js'
@@ -56,6 +56,7 @@ import { buildEpoch } from './fixtures/controller-epoch.js'
 import { joinBoundDevice } from './fixtures/device-harness.js'
 import {
   commitProposals,
+  reconstructGroup as deriveGroup,
   engineContext,
   engineState,
   publicPackageBytes,
@@ -187,7 +188,7 @@ test.each(['author', 'receiver'] as const)(
       enacted: [token],
       requireAdmin: false,
     })
-    expect(preserved.state.groupContext.epoch).toBe(author.epoch + 1n)
+    expect(nativeState(nativeState(preserved.state)).groupContext.epoch).toBe(author.epoch + 1n)
     if (side === 'receiver') {
       await joined.processMessage({ message: preserved.commit })
       expect(joined.ledgerTokens).toContain(token)
@@ -210,8 +211,8 @@ test('processWelcome accepts existing lapsed leaves after admission advances tre
   if (existing?.nodeType !== nodeTypes.leaf || admitted?.nodeType !== nodeTypes.leaf)
     throw new Error('Missing Welcome leaves')
   expect(joined.bindingOfDID(identity.id)?.controller).toBe(controllerID)
-  expect(await isLapsed(joined, existing.leaf)).toBe(true)
-  expect(await isLapsed(joined, admitted.leaf)).toBe(false)
+  expect(await isLapsed(joined, ownedLeaf(existing.leaf))).toBe(true)
+  expect(await isLapsed(joined, ownedLeaf(admitted.leaf))).toBe(false)
 })
 
 test.each([99, 100])('processWelcome refuses an admitted leaf expiring at %s', async (exp) => {
@@ -346,7 +347,9 @@ describe('mandatory entry gates', () => {
     const { group: standard } = await pipelineGroup({ standard: true })
     const floating = engineState(standard).ratchetTree[0]
     if (floating?.nodeType !== nodeTypes.leaf) throw new Error('Missing leaf')
-    await expect(validateEntry(standard, floating.leaf, previous.leaf)).rejects.toMatchObject({
+    await expect(
+      validateEntry(standard, ownedLeaf(floating.leaf), ownedLeaf(previous.leaf)),
+    ).rejects.toMatchObject({
       reason: 'identity-change',
     })
   })
@@ -577,7 +580,7 @@ describe('path, clock and lapse gates', () => {
       enacted: [token],
       requireAdmin: false,
     })
-    expect(result.state.ratchetTree[2]).toBeUndefined()
+    expect(nativeState(nativeState(result.state)).ratchetTree[2]).toBeUndefined()
   })
 
   test('a proof cannot absorb an Add and two clocks cannot share a commit', async () => {
@@ -795,7 +798,9 @@ describe('lifetime and admission boundaries', () => {
       timeFloor: 1000,
     })
     expect(await treeTime(group, controllerID)).toBe(0)
-    await expect(validateEntry(group, bound, leaf.leaf)).resolves.toBeUndefined()
+    await expect(
+      validateEntry(group, ownedLeaf(bound), ownedLeaf(leaf.leaf)),
+    ).resolves.toBeUndefined()
   })
 
   test('entry refuses a revoked subject even when its leaf is floating in a standard group', async () => {
@@ -890,9 +895,12 @@ describe('consensus history and composition', () => {
       enacted: [],
       requireAdmin: false,
     })
-    expect(historySize({ tree: treeSnapshot(shrink.state.ratchetTree), entries: [] })).toBeLessThan(
-      historySize({ tree: oversized.members(), entries: [] }),
-    )
+    expect(
+      historySize({
+        tree: treeSnapshot(nativeState(nativeState(shrink.state)).ratchetTree),
+        entries: [],
+      }),
+    ).toBeLessThan(historySize({ tree: oversized.members(), entries: [] }))
     expect(malformed.commit).toBeDefined()
   }, 30000)
 
@@ -976,7 +984,7 @@ describe('consensus history and composition', () => {
       enacted: [token],
       requireAdmin: false,
     })
-    const installed = await deriveGroup(author, result.state)
+    const installed = await deriveGroup(author, nativeState(nativeState(result.state)))
     await installed.applyLedgerEntries([token])
     const message = await lowLevelExternal({
       group: installed,
@@ -1055,7 +1063,7 @@ test('bound members can author consumer entries without a registry-derived admin
     },
   })
   const result = await commitWithEntries({ group, proposals: [], enacted: [token] })
-  expect(result.state.groupContext.epoch).toBe(group.epoch + 1n)
+  expect(nativeState(nativeState(result.state)).groupContext.epoch).toBe(group.epoch + 1n)
 })
 
 test.each(['psk', 'reinit'] as const)('mandatory composition refuses %s', async (kind) => {

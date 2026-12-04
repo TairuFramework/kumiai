@@ -3,34 +3,23 @@ import { defaultCredentialTypes, isDefaultCredential, nodeTypes } from 'ts-mls'
 
 import { type ControllerBinding, parseMLSCredentialIdentity } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
-import type { EngineLeaf, LeafFacts } from './incoming.js'
+import type { EngineLeaf, LeafCredentialFacts } from './incoming.js'
+import { type NativeState, nativeState } from './native-state.js'
 import type { EngineState } from './state.js'
 import { type OwnedLeaf, type OwnedTree, ownedLeaf } from './state-access.js'
 
-export function leafAt(tree: EngineState['ratchetTree'], index: number): EngineLeaf | undefined {
+export function leafAt(tree: NativeState['ratchetTree'], index: number): EngineLeaf | undefined {
   const node = tree[index * 2]
   return node?.nodeType === nodeTypes.leaf ? node.leaf : undefined
 }
 
-export function leafFromTree(tree: OwnedTree, index: number): OwnedLeaf | undefined
-export function leafFromTree(
-  tree: EngineState['ratchetTree'],
-  index: number,
-): EngineLeaf | undefined
-export function leafFromTree(
-  tree: EngineState['ratchetTree'] | OwnedTree,
-  index: number,
-): EngineLeaf | OwnedLeaf | undefined
-export function leafFromTree(
-  tree: EngineState['ratchetTree'] | OwnedTree,
-  index: number,
-): EngineLeaf | OwnedLeaf | undefined {
-  return Array.isArray(tree) ? leafAt(tree, index) : tree.leaves[index]
+export function leafFromTree(tree: OwnedTree, index: number): OwnedLeaf | undefined {
+  return tree.leaves[index]
 }
 
 export function credentialEqual(
-  a: Pick<EngineLeaf, 'credential'> | LeafFacts,
-  b: Pick<EngineLeaf, 'credential'> | LeafFacts,
+  a: Pick<EngineLeaf, 'credential'> | LeafCredentialFacts,
+  b: Pick<EngineLeaf, 'credential'> | LeafCredentialFacts,
 ): boolean {
   if ('identity' in a || 'identity' in b) {
     const left =
@@ -57,7 +46,7 @@ export function credentialEqual(
 }
 
 export function replaceTreeLeaf(
-  tree: EngineState['ratchetTree'],
+  tree: NativeState['ratchetTree'],
   index: number,
   leaf: EngineLeaf,
 ): void {
@@ -72,8 +61,8 @@ export function renewalTree(
   original: ReturnType<typeof ownedLeaf>
   own: ReturnType<typeof ownedLeaf>
 } {
-  const index = state.privatePath.leafIndex * 2
-  const tree = state.ratchetTree.slice()
+  const index = nativeState(state).privatePath.leafIndex * 2
+  const tree = nativeState(state).ratchetTree.slice()
   const original = tree[index]
   if (original?.nodeType !== nodeTypes.leaf || !('identity' in original.leaf.credential))
     throw new LeafBindingError('identity-change')
@@ -85,7 +74,7 @@ export function renewalTree(
   )
   tree[index] = own
   return {
-    state: { ...state, ratchetTree: tree },
+    state: { ...nativeState(state), ratchetTree: tree } as NativeState,
     original: ownedLeaf(original.leaf),
     own: ownedLeaf(own.leaf),
   }

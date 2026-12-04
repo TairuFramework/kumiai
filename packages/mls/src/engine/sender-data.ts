@@ -1,5 +1,6 @@
 import { concatBytes } from '@sozai/bytes'
 
+import { nativeContext } from './native-state.js'
 import type { EngineContext } from './state.js'
 
 export type PrivateCommitFrame = {
@@ -59,11 +60,11 @@ export function expandWithLabel(
     varLen(concatBytes([LABEL_PREFIX, new TextEncoder().encode(label)])),
     varLen(labelContext),
   ])
-  return context.cipherSuite.kdf.expand(secret, kdfLabel, length)
+  return nativeContext(context).cipherSuite.kdf.expand(secret, kdfLabel, length)
 }
 
 function sample(context: EngineContext, ciphertext: Uint8Array): Uint8Array {
-  const size = context.cipherSuite.kdf.size
+  const size = nativeContext(context).cipherSuite.kdf.size
   return ciphertext.length < size ? ciphertext : ciphertext.subarray(0, size)
 }
 
@@ -72,10 +73,22 @@ export async function readSenderLeafIndex(
   senderDataSecret: Uint8Array,
   pm: PrivateCommitFrame,
 ): Promise<number | null> {
-  const { hpke } = context.cipherSuite
-  const sampled = sample(context, pm.ciphertext)
-  const key = await expandWithLabel(context, senderDataSecret, 'key', sampled, hpke.keyLength)
-  const nonce = await expandWithLabel(context, senderDataSecret, 'nonce', sampled, hpke.nonceLength)
+  const { hpke } = nativeContext(context).cipherSuite
+  const sampled = sample(nativeContext(context), pm.ciphertext)
+  const key = await expandWithLabel(
+    nativeContext(context),
+    senderDataSecret,
+    'key',
+    sampled,
+    hpke.keyLength,
+  )
+  const nonce = await expandWithLabel(
+    nativeContext(context),
+    senderDataSecret,
+    'nonce',
+    sampled,
+    hpke.nonceLength,
+  )
 
   const aad = concatBytes([
     varLen(pm.groupId),

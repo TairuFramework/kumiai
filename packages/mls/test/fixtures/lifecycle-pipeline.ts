@@ -34,7 +34,7 @@ import { asControllerLog, foldControllerLog } from '../../src/controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from '../../src/credential.js'
 import { makeEngineCredential as makeMLSCredential } from '../../src/engine/credential.js'
 import { toEngineExtensions } from '../../src/engine/extensions.js'
-import type { EngineState } from '../../src/engine/state.js'
+import { type NativeState as EngineState, nativeContext } from '../../src/engine/native-state.js'
 import { encodeControlEnvelope } from '../../src/envelope.js'
 import { resolveMlsContext } from '../../src/group-context.js'
 import { createGroup } from '../../src/group-create.js'
@@ -305,7 +305,7 @@ export async function lowLevelWelcome(
 ) {
   const added = await rawAdd(group, identity, binding)
   if (added.result.welcome == null) throw new Error('Missing Welcome')
-  const context = await resolveMlsContext()
+  const context = nativeContext(nativeContext(await resolveMlsContext()))
   const state = await joinGroup({
     context,
     welcome: added.result.welcome.welcome,
@@ -338,9 +338,9 @@ export async function belowGateWelcome(
 ) {
   const added = await rawAdd(group, identity, binding)
   if (added.result.welcome == null) throw new Error('Missing Welcome')
-  const context = await resolveMlsContext()
+  const context = nativeContext(nativeContext(await resolveMlsContext()))
   const state = await joinGroup({
-    context: { ...context, authService: unsafeTestingAuthenticationService },
+    context: { ...nativeContext(context), authService: unsafeTestingAuthenticationService },
     welcome: added.result.welcome.welcome,
     keyPackage: added.bundle.publicPackage,
     privateKeys: added.bundle.privatePackage,
@@ -377,12 +377,12 @@ export type LowLevelExternalParams = {
 
 export async function lowLevelExternal(params: LowLevelExternalParams) {
   const { group, identity, binding, resync = true } = params
-  const context = await resolveMlsContext()
+  const context = nativeContext(nativeContext(await resolveMlsContext()))
   const bundle = await rawBundle(group, identity, binding)
   const groupInfo = await createGroupInfoWithExternalPubAndRatchetTree(
     engineState(group),
     [],
-    context.cipherSuite,
+    nativeContext(context).cipherSuite,
   )
   const result = await joinGroupExternal({
     context,

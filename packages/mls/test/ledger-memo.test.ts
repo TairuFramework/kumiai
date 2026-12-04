@@ -1,7 +1,7 @@
 import { randomIdentity, stringifyToken } from '@kokuin/token'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import type { EngineState } from '../src/engine/state.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -10,10 +10,10 @@ import {
   createKeyPackageBundle,
   processWelcome,
 } from '../src/group.js'
-import { deriveGroup } from '../src/group-handle.js'
 import * as ledger from '../src/ledger.js'
 import {
   decodeEngine,
+  reconstructGroup as deriveGroup,
   encodeEngine,
   engineCheckpoint,
   engineState,

@@ -285,30 +285,12 @@ describe('createGroupCrypto', () => {
     await expect(bob.crypto.unwrap({ bytes: sealed })).rejects.toThrow()
   })
 
-  /**
-   * The throw this implementation adds over `GroupHandle.decrypt` (`../src/crypto.ts`, in
-   * `unwrap`) is the only runtime enforcement, anywhere in the real implementation, of
-   * `GroupCrypto.unwrap`'s required `senderDID`. `GroupHandle.decrypt` itself types the field
-   * optional and no fixture here constructs a credential-less leaf to make it actually come back
-   * absent — so this reaches the throw the way it is actually reachable: a `handle` whose
-   * `decrypt` resolves without `senderDID`, through an injected access handle.
-   *
-   * A `Proxy` over a real handle rather than a hand-built stub: every method but `decrypt`
-   * still needs to behave like `GroupHandle` for `createGroupCrypto` to construct and call
-   * against it, and the proxy gets that for free from the real handle underneath.
-   */
   test('unwrap refuses an opened frame with no authenticated sender', async () => {
     const { bobGroup } = await twoMemberGroup('ports-unwrap-no-sender')
-    const senderlessHandle = new Proxy(bobGroup, {
-      get(target, prop) {
-        if (prop === 'decrypt') {
-          return async (): Promise<{ payload: Uint8Array }> => ({
-            payload: utf8.encode('no sender'),
-          })
-        }
-        if (prop === 'sendAdmission') return target.sendAdmission.bind(target)
-        return Reflect.get(target, prop, target)
-      },
+    const senderlessHandle = bobGroup
+    vi.spyOn(senderlessHandle, 'decrypt').mockResolvedValue({
+      payload: utf8.encode('no sender'),
+      aad: new Uint8Array(),
     })
     const crypto = createGroupCrypto({
       access: simpleHandleAccess({ handle: () => senderlessHandle, adopt: () => {} }),

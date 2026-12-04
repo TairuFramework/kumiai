@@ -1,6 +1,7 @@
 import { equalBytes } from '@sozai/bytes'
 
 import { GroupStateMismatchError } from '../errors.js'
+import { type NativeState, nativeState } from './native-state.js'
 import { mergeReservations, ownHandshakeGeneration } from './reservation.js'
 import { mergeReceiveSecretTree } from './secret-tree.js'
 import type { EngineCheckpoint } from './state.js'
@@ -8,27 +9,34 @@ export function mergeReceiveEngineState(
   target: EngineCheckpoint,
   incoming: EngineCheckpoint,
 ): void {
-  const state = target.state
-  const source = incoming.state
-  if (!equalBytes(state.groupContext.groupId, source.groupContext.groupId)) {
+  const state = nativeState(target.state)
+  const source = nativeState(incoming.state)
+  if (
+    !equalBytes(nativeState(state).groupContext.groupId, nativeState(source).groupContext.groupId)
+  ) {
     throw new GroupStateMismatchError('groupID')
   }
-  if (state.groupContext.epoch !== source.groupContext.epoch) {
+  if (nativeState(state).groupContext.epoch !== nativeState(source).groupContext.epoch) {
     throw new GroupStateMismatchError('epoch')
   }
-  if (!equalBytes(state.groupContext.treeHash, source.groupContext.treeHash)) {
+  if (
+    !equalBytes(nativeState(state).groupContext.treeHash, nativeState(source).groupContext.treeHash)
+  ) {
     throw new GroupStateMismatchError('treeHash')
   }
-  if (state.privatePath.leafIndex !== source.privatePath.leafIndex) {
+  if (nativeState(state).privatePath.leafIndex !== nativeState(source).privatePath.leafIndex) {
     throw new GroupStateMismatchError('leafIndex')
   }
-  const secretTree = mergeReceiveSecretTree({ target: state.secretTree, source: source.secretTree })
+  const secretTree = mergeReceiveSecretTree({
+    target: nativeState(state).secretTree,
+    source: nativeState(source).secretTree,
+  })
   const reservation = mergeReservations({
-    epoch: state.groupContext.epoch,
+    epoch: nativeState(state).groupContext.epoch,
     durable: target,
     volatile: incoming,
-    mergedGeneration: ownHandshakeGeneration({ ...state, secretTree }),
+    mergedGeneration: ownHandshakeGeneration({ ...nativeState(state), secretTree } as NativeState),
   })
-  state.secretTree = secretTree
+  nativeState(state).secretTree = secretTree
   target.reservation = reservation ?? null
 }

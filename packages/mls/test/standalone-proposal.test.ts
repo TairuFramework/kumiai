@@ -11,7 +11,7 @@ import {
 } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
-import type { EngineState } from '../src/engine/state.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import {
   commitInvite,
@@ -105,7 +105,7 @@ for (const wireAsPublicMessage of [true, false]) {
 
 test('a standalone self-Remove is still accepted', async () => {
   const { author, joined } = await pair()
-  const removal = await proposeSelfRemoval(joined)
+  const removal = await proposeSelfRemoval(joined, { persist: () => {} })
   await expect(author.processMessage({ message: removal.frame })).resolves.toBeNull()
   expect(author.pendingProposals()).toEqual(joined.pendingProposals())
 })

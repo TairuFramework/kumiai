@@ -1,12 +1,11 @@
 import { createProposal, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import type { EngineState } from '../src/engine/state.js'
+import { type NativeState as EngineState, nativeState } from '../src/engine/native-state.js'
 import { commitWithEntries } from '../src/group-commit.js'
-import { deriveGroup } from '../src/group-handle.js'
 import { renewLeaf } from '../src/group-lifecycle.js'
 import { commitSelfRemovals, proposeSelfRemoval } from '../src/index.js'
-import { engineContext, engineState } from './fixtures/engine.js'
+import { reconstructGroup as deriveGroup, engineContext, engineState } from './fixtures/engine.js'
 import {
   agent,
   lowLevelWelcome,
@@ -37,7 +36,7 @@ test('selfRemovalCommittedByAnotherMemberKeepsSender', async () => {
     author,
     structuredClone(engineState(author)) as EngineState,
   )
-  const proposal = await proposeSelfRemoval(joined)
+  const proposal = await proposeSelfRemoval(joined, { persist: () => {} })
   expect(proposal.epoch).toBe(epoch)
   expect(joined.epoch).toBe(epoch)
   const expected = {
@@ -95,8 +94,8 @@ test('leaversCommitEachOthersSelfRemoval', async () => {
   const epoch = author.epoch
   const authorLeaf = author.ownLeafIndex
   const joinedLeaf = joined.ownLeafIndex
-  const authorProposal = await proposeSelfRemoval(author)
-  const joinedProposal = await proposeSelfRemoval(joined)
+  const authorProposal = await proposeSelfRemoval(author, { persist: () => {} })
+  const joinedProposal = await proposeSelfRemoval(joined, { persist: () => {} })
   await author.processMessage({ message: joinedProposal.frame })
   await joined.processMessage({ message: authorProposal.frame })
   expect(author.pendingProposals()).toHaveLength(2)
@@ -130,7 +129,7 @@ test('leaversCommitEachOthersSelfRemoval', async () => {
   expect(engineState(joined).groupActiveState.kind).toBe('removedFromGroup')
   expect(result.newGroup.pendingProposals()).toEqual([])
 
-  const reproposal = await proposeSelfRemoval(result.newGroup)
+  const reproposal = await proposeSelfRemoval(result.newGroup, { persist: () => {} })
   expect(reproposal.epoch).toBe(epoch + 1n)
   expect(result.newGroup.pendingProposals()).toEqual([
     {
@@ -151,7 +150,7 @@ test('leaversCommitEachOthersSelfRemoval', async () => {
 
 test('onlyOwnSelfRemovalReturnsNull', async () => {
   const { joined } = await pair()
-  await proposeSelfRemoval(joined)
+  await proposeSelfRemoval(joined, { persist: () => {} })
   const snapshot = structuredClone(engineState(joined))
   await expect(commitSelfRemovals(joined)).resolves.toBeNull()
   expect(engineState(joined)).toEqual(snapshot)
@@ -199,7 +198,7 @@ test('forgedSelfRemovalRefused', async () => {
 
 test('staleEpochProposalIgnored', async () => {
   const { author, joined, identity, peer } = await pair()
-  const proposal = await proposeSelfRemoval(joined)
+  const proposal = await proposeSelfRemoval(joined, { persist: () => {} })
   const publicProposal = await createProposal({
     context: engineContext(joined),
     state: engineState(joined),
@@ -238,8 +237,8 @@ test('twoSelfRemovalsOneCommit', async () => {
   await first.joined.processMessage({ message: second.message })
   const epoch = second.author.epoch
   const proposals = await Promise.all([
-    proposeSelfRemoval(first.joined),
-    proposeSelfRemoval(second.joined),
+    proposeSelfRemoval(first.joined, { persist: () => {} }),
+    proposeSelfRemoval(second.joined, { persist: () => {} }),
   ])
   for (const proposal of proposals) {
     await second.author.processMessage({ message: proposal.frame })
@@ -280,7 +279,7 @@ test('twoSelfRemovalsOneCommit', async () => {
 
 test('an unrelated commit excludes pending self-removal', async () => {
   const { author, joined, peer } = await pair()
-  const proposal = await proposeSelfRemoval(joined)
+  const proposal = await proposeSelfRemoval(joined, { persist: () => {} })
   await author.processMessage({ message: proposal.frame })
   expect(author.pendingProposals()).toHaveLength(1)
   const result = await commitWithEntries({
@@ -292,5 +291,5 @@ test('an unrelated commit excludes pending self-removal', async () => {
   await joined.processMessage({ message: result.commit })
   expect(engineState(joined).groupActiveState.kind).toBe('active')
   expect(joined.findMemberLeafIndex(peer.id)).toBeDefined()
-  expect(Object.values(result.state.unappliedProposals)).toHaveLength(0)
+  expect(Object.values(nativeState(nativeState(result.state)).unappliedProposals)).toHaveLength(0)
 })

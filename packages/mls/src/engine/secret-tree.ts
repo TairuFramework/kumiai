@@ -1,5 +1,6 @@
 import type { GenerationSecret, KeyAndNonce, SecretTree } from 'ts-mls'
 
+import { nativeContext } from './native-state.js'
 import { expandWithLabel } from './sender-data.js'
 import type { EngineContext } from './state.js'
 
@@ -64,7 +65,13 @@ function nextRatchetSecret(
 ): Promise<Uint8Array> {
   const encodedGeneration = new Uint8Array(4)
   new DataView(encodedGeneration.buffer).setUint32(0, generation)
-  return expandWithLabel(context, secret, 'secret', encodedGeneration, context.cipherSuite.kdf.size)
+  return expandWithLabel(
+    nativeContext(context),
+    secret,
+    'secret',
+    encodedGeneration,
+    nativeContext(context).cipherSuite.kdf.size,
+  )
 }
 
 export async function advanceSendingRatchet(
@@ -77,7 +84,7 @@ export async function advanceSendingRatchet(
   try {
     while (generation < target) {
       consumed.push(secret)
-      secret = await nextRatchetSecret(context, secret, generation)
+      secret = await nextRatchetSecret(nativeContext(context), secret, generation)
       generation++
     }
   } catch (error) {

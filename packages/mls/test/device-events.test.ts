@@ -4,7 +4,7 @@ import { defaultProposalTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
 import { asControllerLog } from '../src/controller-log.js'
-import type { EngineState } from '../src/engine/state.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import {
   announceControllerBeacon,
@@ -12,7 +12,7 @@ import {
   registerDevice,
   revokeDevice,
 } from '../src/group-device.js'
-import { deriveGroup, type GroupHandle } from '../src/group-handle.js'
+import type { GroupHandle } from '../src/group-handle.js'
 import { renewLeaf, revokeWithProof } from '../src/group-lifecycle.js'
 import {
   beaconOf as _barrelBeaconOf,
@@ -27,7 +27,12 @@ import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { beaconOf } from '../src/registry.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { publishTokens, twoDeviceProfileGroup } from './fixtures/device-harness.js'
-import { commitProposals, engineState, restoreFromState } from './fixtures/engine.js'
+import {
+  commitProposals,
+  reconstructGroup as deriveGroup,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 import {
   agent,
   bindingFor,

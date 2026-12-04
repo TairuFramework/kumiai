@@ -12,15 +12,15 @@ import {
 import { describe, expect, test } from 'vitest'
 
 import { incomingFacts, toIncomingChange } from '../src/engine/incoming.js'
-import type { EngineState } from '../src/engine/state.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { treeView } from '../src/engine/tree.js'
-import type { GroupHandle } from '../src/group.js'
 import {
   CommitRejectedError,
   commitInvite,
   createGroup,
   createInvite,
   createKeyPackageBundle,
+  type GroupHandle,
   processWelcome,
 } from '../src/group.js'
 import { serializeGroupState } from '../src/group-state.js'

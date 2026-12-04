@@ -15,6 +15,7 @@ import {
   HandshakeWindowConfigError,
   HandshakeWindowError,
 } from '../errors.js'
+import { type NativeState, nativeContext, nativeState } from './native-state.js'
 import { advanceSendingRatchet } from './secret-tree.js'
 import type { EngineContext, EngineState, HandshakeReservation } from './state.js'
 
@@ -47,19 +48,20 @@ function zeroFreshTreeSecrets(
 }
 
 export function checkCanSendApplicationMessages(state: EngineState): void {
-  if (Object.keys(state.unappliedProposals).length !== 0) {
+  if (Object.keys(nativeState(state).unappliedProposals).length !== 0) {
     throw new UsageError('Cannot send application message with unapplied proposals')
   }
-  if (state.groupActiveState.kind === 'suspendedPendingReinit') {
+  if (nativeState(state).groupActiveState.kind === 'suspendedPendingReinit') {
     throw new UsageError('Cannot send messages while Group is suspended pending reinit')
   }
-  if (state.groupActiveState.kind === 'removedFromGroup') {
+  if (nativeState(state).groupActiveState.kind === 'removedFromGroup') {
     throw new UsageError('Cannot send messages after being removed from group')
   }
 }
 
 export function zeroFreshSecrets(prior: EngineState, next: EngineState): void {
-  zeroFreshTreeSecrets(prior.secretTree, next.secretTree)
+  const held = new Set(stateSecrets(nativeState(prior)))
+  for (const secret of stateSecrets(nativeState(next))) if (!held.has(secret)) secret.fill(0)
 }
 
 export async function encryptApplication(params: {
@@ -69,13 +71,13 @@ export async function encryptApplication(params: {
   authenticatedData: Uint8Array
 }): Promise<{ state: EngineState; message: Uint8Array }> {
   const { newState, message, consumed } = await createApplicationMessage({
-    context: params.context,
-    state: params.state,
+    context: nativeContext(params.context),
+    state: nativeState(params.state),
     message: params.plaintext,
     authenticatedData: params.authenticatedData,
   })
   zeroAll(consumed)
-  return { state: newState as EngineState, message: encode(mlsMessageEncoder, message) }
+  return { state: newState as NativeState, message: encode(mlsMessageEncoder, message) }
 }
 
 export async function advanceSenderGeneration({
@@ -87,35 +89,35 @@ export async function advanceSenderGeneration({
   context: EngineContext
   to: number
 }): Promise<EngineState> {
-  checkCanSendApplicationMessages(state)
-  const node = Number(state.privatePath.leafIndex) * 2
-  const current = state.secretTree.leafNodes[node]?.application.generation ?? 0
-  if (target <= current) return state
-  const prior = state
-  let base = prior
+  checkCanSendApplicationMessages(nativeState(state))
+  const node = Number(nativeState(state).privatePath.leafIndex) * 2
+  const current = nativeState(state).secretTree.leafNodes[node]?.application.generation ?? 0
+  if (target <= current) return nativeState(state)
+  const prior = nativeState(state)
+  let base = nativeState(prior)
   let retired: Array<Uint8Array> = []
-  if (prior.secretTree.leafNodes[node] == null) {
+  if (nativeState(prior).secretTree.leafNodes[node] == null) {
     const { newState, consumed } = await createApplicationMessage({
-      context,
-      state: prior,
+      context: nativeContext(context),
+      state: nativeState(prior),
       message: new Uint8Array(),
       authenticatedData: new Uint8Array(),
     })
-    base = newState as EngineState
+    base = newState as NativeState
     retired = consumed
   }
-  const secretTree = base.secretTree
+  const secretTree = nativeState(base).secretTree
   const leaf = secretTree.leafNodes[node]
   if (leaf == null) throw new Error('unreachable: an encrypt derives the sender leaf')
   let advanced: Awaited<ReturnType<typeof advanceSendingRatchet>>
   try {
-    advanced = await advanceSendingRatchet(context, leaf.application, target)
+    advanced = await advanceSendingRatchet(nativeContext(context), leaf.application, target)
   } catch (error) {
-    if (base !== prior) zeroFreshSecrets(prior, base)
+    if (base !== prior) zeroFreshSecrets(nativeState(prior), nativeState(base))
     throw error
   }
   const next = {
-    ...base,
+    ...nativeState(base),
     secretTree: {
       ...secretTree,
       leafNodes: {
@@ -146,26 +148,32 @@ export async function reserveHandshake({
   context: EngineContext
   reservation: HandshakeReservation | null
 }): Promise<ReservationTransition> {
-  const prior = state
-  if (prior.groupActiveState.kind === 'suspendedPendingReinit') {
+  const prior = nativeState(state)
+  if (nativeState(prior).groupActiveState.kind === 'suspendedPendingReinit') {
     throw new UsageError('Cannot send messages while Group is suspended pending reinit')
   }
-  if (prior.groupActiveState.kind === 'removedFromGroup') {
+  if (nativeState(prior).groupActiveState.kind === 'removedFromGroup') {
     throw new UsageError('Cannot send messages after being removed from group')
   }
-  const node = Number(prior.privatePath.leafIndex) * 2
-  const leaf = prior.secretTree.leafNodes[node]
+  const node = Number(nativeState(prior).privatePath.leafIndex) * 2
+  const leaf = nativeState(prior).secretTree.leafNodes[node]
   const current = leaf?.handshake.generation ?? 0
   if (
-    reservation?.epoch === prior.groupContext.epoch &&
+    reservation?.epoch === nativeState(prior).groupContext.epoch &&
     reservation.generation === current &&
     !reservation.consumed
   ) {
-    return { prior, next: prior, reservation, onPersisted() {}, onPersistFailed() {} }
+    return {
+      prior: nativeState(prior),
+      next: nativeState(prior),
+      reservation,
+      onPersisted() {},
+      onPersistFailed() {},
+    }
   }
 
   const window =
-    context.clientConfig?.keyRetentionConfig?.maximumForwardRatchetSteps ??
+    nativeContext(context).clientConfig?.keyRetentionConfig?.maximumForwardRatchetSteps ??
     defaultKeyRetentionConfig.maximumForwardRatchetSteps
   const limit = Math.floor(
     Math.min(window, defaultKeyRetentionConfig.maximumForwardRatchetSteps) /
@@ -178,41 +186,45 @@ export async function reserveHandshake({
   let consumed: Array<Uint8Array>
   if (leaf == null) {
     const result = await createProposal({
-      context,
-      state: prior,
+      context: nativeContext(context),
+      state: nativeState(prior),
       proposal: {
         proposalType: defaultProposalTypes.remove,
-        remove: { removed: prior.privatePath.leafIndex },
+        remove: { removed: nativeState(prior).privatePath.leafIndex },
       },
     })
     tree = result.newState.secretTree
     consumed = result.consumed
   } else {
-    const advanced = await advanceSendingRatchet(context, leaf.handshake, current + 1)
+    const advanced = await advanceSendingRatchet(
+      nativeContext(context),
+      leaf.handshake,
+      current + 1,
+    )
     tree = {
-      ...prior.secretTree,
+      ...nativeState(prior).secretTree,
       leafNodes: {
-        ...prior.secretTree.leafNodes,
+        ...nativeState(prior).secretTree.leafNodes,
         [node]: { ...leaf, handshake: advanced.ratchet },
       },
     }
     consumed = advanced.consumed
   }
   const nextReservation: HandshakeReservation = {
-    epoch: prior.groupContext.epoch,
+    epoch: nativeState(prior).groupContext.epoch,
     generation: current + 1,
     consumed: false,
   }
-  const next: EngineState = { ...prior, secretTree: tree }
+  const next: EngineState = { ...nativeState(prior), secretTree: tree } as NativeState
   return {
-    prior,
-    next,
+    prior: nativeState(prior),
+    next: nativeState(next),
     reservation: nextReservation,
     onPersisted() {
       zeroAll(consumed)
     },
     onPersistFailed() {
-      zeroFreshTreeSecrets(prior.secretTree, tree, consumed)
+      zeroFreshTreeSecrets(nativeState(prior).secretTree, tree, consumed)
     },
   }
 }
@@ -225,12 +237,13 @@ export async function consumeHandshake({
   context: EngineContext
   reservation: HandshakeReservation | null
 }): Promise<HandshakeReservation> {
-  const prior = state
+  const prior = nativeState(state)
   const current =
-    prior.secretTree.leafNodes[Number(prior.privatePath.leafIndex) * 2]?.handshake.generation
+    nativeState(prior).secretTree.leafNodes[Number(nativeState(prior).privatePath.leafIndex) * 2]
+      ?.handshake.generation
   if (
     reservation == null ||
-    reservation.epoch !== prior.groupContext.epoch ||
+    reservation.epoch !== nativeState(prior).groupContext.epoch ||
     reservation.generation !== current
   ) {
     throw new HandshakeReservationError()
@@ -246,10 +259,36 @@ export async function exportSecret(params: {
   length: number
 }): Promise<Uint8Array> {
   return await mlsExporter(
-    params.state.keySchedule.exporterSecret,
+    nativeState(params.state).keySchedule.exporterSecret,
     params.label,
     params.exporterContext,
     params.length,
-    params.context.cipherSuite,
+    nativeContext(params.context).cipherSuite,
   )
+}
+
+function treeSecrets(tree: SecretTree): Array<Uint8Array> {
+  const secrets = Object.values(tree.intermediateNodes)
+  for (const leaf of Object.values(tree.leafNodes))
+    for (const ratchet of [leaf.application, leaf.handshake]) {
+      secrets.push(ratchet.secret)
+      for (const unused of Object.values(ratchet.unusedGenerations))
+        secrets.push(unused.key, unused.nonce)
+    }
+  return secrets
+}
+function stateSecrets(state: NativeState): Array<Uint8Array> {
+  const secrets = [
+    ...treeSecrets(state.secretTree),
+    ...Object.values(state.keySchedule),
+    ...Object.values(state.privatePath.privateKeys),
+    state.signaturePrivateKey,
+  ]
+  for (const historical of state.historicalReceiverData.values())
+    secrets.push(
+      ...treeSecrets(historical.secretTree),
+      historical.senderDataSecret,
+      historical.resumptionPsk,
+    )
+  return secrets
 }

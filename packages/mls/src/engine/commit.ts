@@ -11,6 +11,7 @@ import type { GroupExtension } from '../types.js'
 import { toEngineExtensions } from './extensions.js'
 import { type IncomingFacts, incomingFacts, proposedTree } from './incoming.js'
 import { decodePublicPackage, type KeyPackageBytes } from './key-package-codec.js'
+import { type NativeState, nativeContext, nativeState } from './native-state.js'
 import type { EngineContext, EngineState } from './state.js'
 import { type TreeView, treeView } from './tree.js'
 
@@ -48,14 +49,14 @@ export async function createEngineCommit(params: {
   authenticatedData: Uint8Array
 }): Promise<{ state: EngineState; commit: Uint8Array; welcome?: Uint8Array }> {
   const result = await createCommit({
-    state: params.state,
-    context: params.context,
+    state: nativeState(params.state),
+    context: nativeContext(params.context),
     extraProposals: proposalsForCommit(params.proposals, params.extensions),
     ratchetTreeExtension: params.ratchetTreeExtension,
     authenticatedData: params.authenticatedData,
   })
   return {
-    state: result.newState as EngineState,
+    state: result.newState as NativeState,
     commit: encode(mlsMessageEncoder, result.commit),
     ...(result.welcome == null ? {} : { welcome: encode(mlsMessageEncoder, result.welcome) }),
   }
@@ -77,13 +78,16 @@ export function addProposal(keyPackage: KeyPackageBytes): EngineProposal {
 
 export function commitPreview(state: EngineState, proposals: Array<EngineProposal>): TreeView {
   const entries = [
-    ...Object.values(state.unappliedProposals),
+    ...Object.values(nativeState(state).unappliedProposals),
     ...proposalsForCommit(proposals).map((proposal) => ({
       proposal,
-      senderLeafIndex: state.privatePath.leafIndex,
+      senderLeafIndex: nativeState(state).privatePath.leafIndex,
     })),
   ]
-  return treeView({ ...state, ratchetTree: proposedTree(state, entries) })
+  return treeView({
+    ...nativeState(state),
+    ratchetTree: proposedTree(nativeState(state), entries),
+  } as NativeState)
 }
 
 export function commitFacts(
@@ -91,14 +95,14 @@ export function commitFacts(
   proposals: Array<EngineProposal>,
   extensions?: Array<GroupExtension>,
 ): IncomingFacts {
-  return incomingFacts(state, {
+  return incomingFacts(nativeState(state), {
     kind: 'commit',
-    senderLeafIndex: state.privatePath.leafIndex,
+    senderLeafIndex: nativeState(state).privatePath.leafIndex,
     proposals: [
-      ...Object.values(state.unappliedProposals),
+      ...Object.values(nativeState(state).unappliedProposals),
       ...proposalsForCommit(proposals, extensions).map((proposal) => ({
         proposal,
-        senderLeafIndex: state.privatePath.leafIndex,
+        senderLeafIndex: nativeState(state).privatePath.leafIndex,
       })),
     ],
   })
@@ -106,17 +110,17 @@ export function commitFacts(
 
 export function pendingSelfRemovals(state: EngineState): EngineState {
   return {
-    ...state,
+    ...nativeState(state),
     unappliedProposals: Object.fromEntries(
-      Object.entries(state.unappliedProposals).filter(
+      Object.entries(nativeState(state).unappliedProposals).filter(
         ([, { proposal, senderLeafIndex }]) =>
           isDefaultProposal(proposal) &&
           proposal.proposalType === defaultProposalTypes.remove &&
           proposal.remove.removed === senderLeafIndex &&
-          senderLeafIndex !== state.privatePath.leafIndex,
+          senderLeafIndex !== nativeState(state).privatePath.leafIndex,
       ),
     ),
-  }
+  } as NativeState
 }
 
 export function restoreRenewalHistory(
@@ -124,6 +128,9 @@ export function restoreRenewalHistory(
   previous: EngineState,
   renewed?: EngineState,
 ): void {
-  const historical = state.historicalReceiverData.get(previous.groupContext.epoch)
-  if (historical != null && renewed != null) historical.ratchetTree = previous.ratchetTree
+  const historical = nativeState(state).historicalReceiverData.get(
+    nativeState(previous).groupContext.epoch,
+  )
+  if (historical != null && renewed != null)
+    historical.ratchetTree = nativeState(previous).ratchetTree
 }

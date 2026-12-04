@@ -10,7 +10,10 @@ import {
 } from 'ts-mls'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import type { EngineContext, EngineState } from '../src/engine/state.js'
+import type {
+  NativeContext as EngineContext,
+  NativeState as EngineState,
+} from '../src/engine/native-state.js'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -20,18 +23,14 @@ import {
   processWelcome,
 } from '../src/group.js'
 import { deviceDenyHolderFor } from '../src/group-context.js'
-import {
-  deriveGroup,
-  emitterOf,
-  mutexFor,
-  VERIFIED_LEDGER_TOKEN_CACHE_SIZE,
-} from '../src/group-handle.js'
+import { emitterOf, mutexFor, VERIFIED_LEDGER_TOKEN_CACHE_SIZE } from '../src/group-handle.js'
 import { serializeGroupState } from '../src/group-state.js'
 import * as ledgerModule from '../src/ledger.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import {
   constructFromEngine,
   decodeEngine,
+  reconstructGroup as deriveGroup,
   encodeEngine,
   engineCheckpoint,
   engineContext,
@@ -148,7 +147,7 @@ describe('GroupHandle.clone', () => {
     'deep-copies populated proposals, history, keys and reservation when mutating the %s',
     async (side) => {
       const { sender, receiver } = await fixture()
-      const proposal = await receiver.proposeSelfRemoval()
+      const proposal = await receiver.proposeSelfRemoval({ persist: () => {} })
       await sender.processMessage({ message: proposal.frame })
       await sender.reserveHandshakeGeneration(() => {})
       expect(sender.pendingProposals().length).toBeGreaterThan(0)

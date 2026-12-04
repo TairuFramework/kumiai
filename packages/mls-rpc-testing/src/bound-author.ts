@@ -10,6 +10,7 @@ import {
   encodeControlEnvelope,
   LEDGER_HEAD_EXTENSION_TYPE,
   ledgerEntryDigest,
+  makeMLSCredential,
   signLedgerEntry,
   verifyRecoveryRequest,
 } from '@kumiai/mls'
@@ -36,9 +37,10 @@ export async function boundAuthor(params: {
   binding: ControllerBinding
   log: ControllerLog
   groupID: string
+  lifetime?: { notBefore: bigint; notAfter: bigint }
 }) {
   const { identity, binding, groupID } = params
-  const peer = await independentPeer(identity, binding)
+  const peer = await independentPeer(identity, binding, params.lifetime)
   let log = params.log
   const tokens = [
     await signLedgerEntry({
@@ -108,6 +110,59 @@ export async function boundAuthor(params: {
     }
   }
   return {
+    peer,
+    commit,
+    async groupInfo() {
+      return encode(mlsMessageEncoder, {
+        version: protocolVersions.mls10,
+        wireformat: wireformats.mls_group_info,
+        groupInfo: await createGroupInfoWithExternalPubAndRatchetTree(
+          peer.state,
+          [],
+          peer.context.cipherSuite,
+        ),
+      })
+    },
+    async renew(binding: ControllerBinding, entries: Array<string> = []) {
+      const head = buildLedgerHeadExtension(
+        computeHead({ groupID, entryIDs: [...tokens, ...entries].map(ledgerEntryDigest) }),
+      )
+      const result = await createCommit({
+        context: peer.context,
+        state: structuredClone(peer.state),
+        leafNodePatch: {
+          credential: {
+            credentialType: 1,
+            identity: makeMLSCredential({ identity, controller: binding }),
+          },
+        },
+        extraProposals:
+          entries.length === 0
+            ? []
+            : [
+                {
+                  proposalType: defaultProposalTypes.group_context_extensions,
+                  groupContextExtensions: {
+                    extensions: peer.state.groupContext.extensions.map((held) =>
+                      held.extensionType === LEDGER_HEAD_EXTENSION_TYPE
+                        ? makeCustomExtension({
+                            extensionType: head.type,
+                            extensionData: head.data,
+                          })
+                        : held,
+                    ),
+                  },
+                },
+              ],
+        authenticatedData:
+          entries.length === 0
+            ? undefined
+            : encodeControlEnvelope({ v: 1, entries: entries.map(ledgerEntryDigest) }),
+        ratchetTreeExtension: true,
+      })
+      peer.adopt(result.newState)
+      tokens.push(...entries)
+    },
     tokens,
     async sealGroupInfo(request: Uint8Array) {
       const text = new TextEncoder()

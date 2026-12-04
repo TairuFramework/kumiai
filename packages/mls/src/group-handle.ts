@@ -16,7 +16,7 @@ import {
   parseMLSCredentialIdentity,
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
-import { batchAuthService, verifyLeafCredential } from './engine/authentication.js'
+import { credentialContext } from './engine/authentication.js'
 import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
 import { fromEngineExtensions } from './engine/extensions.js'
 import {
@@ -53,6 +53,7 @@ import {
   encryptApplication,
   exportSecret,
   reserveHandshake,
+  zeroFreshSecrets,
 } from './engine/send.js'
 import type {
   EngineCheckpoint,
@@ -503,6 +504,20 @@ export type GroupHandleParams = CryptoOptions &
     speculative?: boolean
   }
 
+declare const constructionBrand: unique symbol
+type GroupHandleToken = { [constructionBrand]: true }
+const CONSTRUCTION_PARAMS = new WeakMap<
+  GroupHandleToken,
+  CloneGroupHandleParams | FoldedGroupHandleParams
+>()
+function constructionToken(
+  params: CloneGroupHandleParams | FoldedGroupHandleParams,
+): GroupHandleToken {
+  const token = Object.freeze({}) as GroupHandleToken
+  CONSTRUCTION_PARAMS.set(token, params)
+  return token
+}
+
 export type GroupHandleBootstrapLedgerParams = YieldOptions & {
   tokens: Array<string>
   persist?: (handle: GroupHandle) => Promise<void> | void
@@ -572,7 +587,10 @@ export class GroupHandle {
    * installing a permissive roster.
    */
 
-  constructor(params: CloneGroupHandleParams | FoldedGroupHandleParams) {
+  constructor(token: GroupHandleToken) {
+    const params = CONSTRUCTION_PARAMS.get(token)
+    if (params == null) throw new Error('Invalid group construction token')
+    CONSTRUCTION_PARAMS.delete(token)
     this.#checkpoint = { state: params.state, reservation: params.reservation ?? null }
     HANDLE_INTERNALS.set(this, { checkpoint: () => this.#checkpoint, context: () => this.#context })
     this.#credential = params.credential
@@ -658,7 +676,7 @@ export class GroupHandle {
       resolveLedgerEntries: options?.resolveLedgerEntries ?? this.#resolveLedgerEntries,
       onLedgerEntries: options?.onLedgerEntries ?? this.#onLedgerEntries,
     }
-    return new GroupHandle(params)
+    return new GroupHandle(constructionToken(params))
   }
 
   sendAdmission(): SendAdmission {
@@ -1285,7 +1303,10 @@ export class GroupHandle {
    * Once a member processes a pending self-removal, application encrypt throws until
    * a commit lands. Callers should commit pending self-removals promptly.
    */
-  async proposeSelfRemoval(options?: YieldOptions): Promise<{ frame: Uint8Array; epoch: bigint }> {
+  async proposeSelfRemoval(
+    options: YieldOptions & { persist: (handle: GroupHandle) => Promise<void> | void },
+  ): Promise<{ frame: Uint8Array; epoch: bigint }> {
+    if (options?.persist == null) throw new Error('Self-removal requires persistence')
     return mutexFor(this).run(async () => {
       const gate = await prepareLifecycleGate({
         group: this,
@@ -1300,6 +1321,22 @@ export class GroupHandle {
         }),
       })
       await gate.check(selfRemovalFacts(this.#checkpoint.state))
+      const prior = this.#checkpoint
+      const transition = await reserveHandshake({ ...prior, context: this.#context })
+      this.#checkpoint = { state: transition.next, reservation: transition.reservation }
+      try {
+        await options.persist(this)
+      } catch (error) {
+        this.#checkpoint = prior
+        transition.onPersistFailed()
+        throw error
+      }
+      transition.onPersisted()
+      this.#checkpoint.reservation = await consumeHandshake({
+        ...this.#checkpoint,
+        context: this.#context,
+      })
+      await options.persist(this)
       const result = await createSelfRemovalProposal(this.#checkpoint.state, this.#context)
       this.#checkpoint.state = result.state
       return { frame: result.frame, epoch: this.epoch }
@@ -1886,44 +1923,40 @@ export class GroupHandle {
       try {
         result = await processFrame({
           state: this.#checkpoint.state,
-          context: {
-            ...this.#context,
-            authService: batchAuthService(async (item) => {
-              const { credential, signaturePublicKey: key } = item
-              try {
-                const retained =
-                  item.oldCredential != null && isUnchangedCredential(item.oldCredential, item)
-                await verifyLeafCredential(credential, key, {
-                  crypto: this.#crypto,
-                  yield: opts?.yield,
-                  deviceDenySet: () => denySetOf(candidateRegistry),
-                  judging: () => ({
-                    registry: this.#anchor.controller == null ? undefined : candidateRegistry,
-                    stage: 'full',
-                    mode: retained ? 'retain' : 'admit',
-                  }),
-                  // Path leaves authenticate before the commit callback supplies proposals.
-                  mayKeepDeniedIssuer: () => this.#anchor.controller != null && retained,
-                  leafLifetime: () =>
-                    this.#anchor.controller == null
-                      ? undefined
-                      : (this.#anchor.leafLifetime ?? 86_400),
-                  trustedGrantLifetime: () =>
-                    this.#anchor.controller == null
-                      ? undefined
-                      : (this.#anchor.trustedGrantLifetime ?? 2_592_000),
-                })
-                return true
-              } catch (error) {
-                capture.reason = rejectionReason(error)
-                if (error instanceof LeafBindingError) {
-                  capture.bindingError = error
-                  throw error
-                }
-                return false
+          context: credentialContext(this.#context, async (item) => {
+            try {
+              const retained =
+                item.previous != null && isUnchangedCredential(item.previous, item.leaf)
+              await item.leaf.verify({
+                crypto: this.#crypto,
+                yield: opts?.yield,
+                deviceDenySet: () => denySetOf(candidateRegistry),
+                judging: () => ({
+                  registry: this.#anchor.controller == null ? undefined : candidateRegistry,
+                  stage: 'full',
+                  mode: retained ? 'retain' : 'admit',
+                }),
+                // Path leaves authenticate before the commit callback supplies proposals.
+                mayKeepDeniedIssuer: () => this.#anchor.controller != null && retained,
+                leafLifetime: () =>
+                  this.#anchor.controller == null
+                    ? undefined
+                    : (this.#anchor.leafLifetime ?? 86_400),
+                trustedGrantLifetime: () =>
+                  this.#anchor.controller == null
+                    ? undefined
+                    : (this.#anchor.trustedGrantLifetime ?? 2_592_000),
+              })
+              return true
+            } catch (error) {
+              capture.reason = rejectionReason(error)
+              if (error instanceof LeafBindingError) {
+                capture.bindingError = error
+                throw error
               }
-            }),
-          },
+              return false
+            }
+          }),
           frame: decoded as EngineFrame,
           callback,
           prejudge,
@@ -1973,33 +2006,28 @@ export class GroupHandle {
         zeroAll(result.consumed)
         return result.message
       }
-      if (opts?.persist != null) {
-        const previousLedger = this.#ledger
-        const previousEntryBodies = this.#entryBodies
-        const previousRoster = this.#roster
-        const previousRegistry = this.#registry
-        // The accept callback appends to these collections. Give the tentative
-        // state its own copies so rollback restores the exact old objects.
-        this.#ledger = [...previousLedger]
-        this.#entryBodies = new Map(previousEntryBodies)
-        const notify = await applyOnAccept(false)
-        try {
-          await opts.persist(this)
-        } catch (error) {
-          this.#checkpoint = previousCheckpoint
-          this.#ledger = previousLedger
-          this.#entryBodies = previousEntryBodies
-          this.#roster = previousRoster
-          this.#registry = previousRegistry
-          this.#admission = previousAdmission
-          throw error
-        }
-        zeroAll(result.consumed)
-        notify()
-      } else {
-        zeroAll(result.consumed)
-        await applyOnAccept()
+      const previousLedger = this.#ledger
+      const previousEntryBodies = this.#entryBodies
+      const previousRoster = this.#roster
+      const previousRegistry = this.#registry
+      this.#ledger = [...previousLedger]
+      this.#entryBodies = new Map(previousEntryBodies)
+      let notify: () => void
+      try {
+        notify = await applyOnAccept(false)
+        await opts.persist?.(this)
+      } catch (error) {
+        zeroFreshSecrets(previousState, this.#checkpoint.state)
+        this.#checkpoint = previousCheckpoint
+        this.#ledger = previousLedger
+        this.#entryBodies = previousEntryBodies
+        this.#roster = previousRoster
+        this.#registry = previousRegistry
+        this.#admission = previousAdmission
+        throw error
       }
+      zeroAll(result.consumed)
+      notify()
       return null
     })
   }
@@ -2054,8 +2082,9 @@ export async function deriveGroup(
   state: EngineState,
   options?: YieldOptions,
 ): Promise<GroupHandle> {
+  if (stateEpoch(state) <= group.epoch) throw new Error('Derived group epoch must advance')
   return await createGroupHandle({
-    state,
+    state: structuredClone(state),
     credential: group.credential,
     // The post-commit handle keeps the source's receive retention, not MLS engine's defaults.
     context: deriveEngineContext(engineContextFor(group), group.anchor, {
@@ -2105,7 +2134,7 @@ export async function createGroupHandle(params: InternalHandleParams): Promise<G
     crypto,
     [FOLDED_CONTROL]: { anchor, roster: folded.roster, registry, admission },
   }
-  return new GroupHandle(seeded)
+  return new GroupHandle(constructionToken(seeded))
 }
 
 export function engineStateFor(group: GroupHandle): EngineState {

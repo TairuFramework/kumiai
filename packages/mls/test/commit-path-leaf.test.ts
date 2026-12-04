@@ -3,6 +3,7 @@ import { defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
 import { asControllerLog } from '../src/controller-log.js'
+import { nativeState } from '../src/engine/native-state.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { createGroup } from '../src/group-create.js'
 import { renewLeaf, revokeWithProof } from '../src/group-lifecycle.js'
@@ -107,12 +108,16 @@ for (const direction of ['process', 'create'] as const) {
           enacted: [],
           requireAdmin: false,
         })
-        expect(committed.state.groupContext.epoch).toBe(f.joined.epoch + 1n)
+        expect(nativeState(nativeState(committed.state)).groupContext.epoch).toBe(
+          f.joined.epoch + 1n,
+        )
         if (direction === 'process') {
           await revoked.newGroup.processMessage({
             message: committed.commit,
           })
-          expect(revoked.newGroup.epoch).toBe(committed.state.groupContext.epoch)
+          expect(revoked.newGroup.epoch).toBe(
+            nativeState(nativeState(committed.state)).groupContext.epoch,
+          )
         }
       },
     )

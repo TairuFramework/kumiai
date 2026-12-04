@@ -5,7 +5,7 @@ import type { Now } from '@sozai/runtime'
 import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
-import { batchAuthService } from './engine/authentication.js'
+import { credentialContext } from './engine/authentication.js'
 import {
   commitFacts,
   commitPreview,
@@ -15,12 +15,11 @@ import {
   isAddProposal,
   removeProposal,
 } from './engine/commit.js'
-import { leafFacts, toIncomingChange } from './engine/incoming.js'
-import { decodePublicPackage, type KeyPackageBytes } from './engine/key-package-codec.js'
-import { basicCredentialIdentity } from './engine/lifecycle.js'
+import { toIncomingChange } from './engine/incoming.js'
+import type { KeyPackageBytes } from './engine/key-package-codec.js'
 import { assertStateHasNoPendingLeafProposals } from './engine/pending-proposals.js'
 import type { EngineState } from './engine/state.js'
-import { stateLeafTree, stateWithPending } from './engine/state-access.js'
+import { packageLeaf, stateLeafTree, stateWithPending } from './engine/state-access.js'
 import { encodeControlEnvelope } from './envelope.js'
 import { foldEnvelope } from './envelope-fold.js'
 import type { FoldInput } from './fold.js'
@@ -400,8 +399,8 @@ export async function commitWithEntries(
   }
   for (const proposal of proposals) {
     if (isAddProposal(proposal)) {
-      const leaf = decodePublicPackage(proposal.keyPackage).leafNode
-      const identity = basicCredentialIdentity(leaf.credential)
+      const leaf = packageLeaf(proposal.keyPackage)
+      const identity = leaf.identity
       if (identity != null) {
         if (params.now == null) throw new Error('commitWithEntries: an Add needs a clock')
         assertBindingAuthorTime({
@@ -428,24 +427,19 @@ export async function commitWithEntries(
     },
     (context) =>
       createEngineCommit({
-        context: {
-          ...context,
-          authService: batchAuthService(async (item) => {
-            const retained =
-              item.oldCredential != null && isUnchangedCredential(item.oldCredential, item)
-            return withJudging(
-              engineContextFor(group),
-              {
-                registry: group.anchor.controller == null ? undefined : candidateRegistry,
-                stage: 'full',
-                mode: retained ? 'retain' : 'admit',
-                yield: params.yield,
-              },
-              async (judgedContext) =>
-                (await judgedContext.authService.validateCredentialBatch([[item]])).kind === 'ok',
-            )
-          }),
-        },
+        context: credentialContext(context, async (item) => {
+          const retained = item.previous != null && isUnchangedCredential(item.previous, item.leaf)
+          return withJudging(
+            engineContextFor(group),
+            {
+              registry: group.anchor.controller == null ? undefined : candidateRegistry,
+              stage: 'full',
+              mode: retained ? 'retain' : 'admit',
+              yield: params.yield,
+            },
+            item.validate,
+          )
+        }),
         state: commitState,
         proposals,
         extensions,
@@ -590,7 +584,7 @@ export async function commitInvite({
   invite,
   ...options
 }: CommitInviteParams): Promise<CommitInviteResult> {
-  const keyPackage = decodePublicPackage(keyPackageInput)
+  const keyPackage = packageLeaf(keyPackageInput)
   return mutexFor(group).run(async () => {
     if (invite.groupID !== group.groupID) {
       throw new Error(`commitInvite: invite is for group ${invite.groupID}, not ${group.groupID}`)
@@ -625,7 +619,7 @@ export async function commitInvite({
       }
     }
 
-    const identity = basicCredentialIdentity(keyPackage.leafNode.credential)
+    const identity = keyPackage.identity
     if (identity == null) {
       throw new Error(
         'commitInvite: the key package carries a non-basic credential, which names no DID to bind',
@@ -647,7 +641,7 @@ export async function commitInvite({
     const stale =
       group.anchor.controller == null
         ? undefined
-        : staleLeafIndex(stateLeafTree(engineStateFor(group)), leafFacts(keyPackage.leafNode))
+        : staleLeafIndex(stateLeafTree(engineStateFor(group)), keyPackage)
     const result = await commitWithEntries({
       yield: options.yield,
       now,

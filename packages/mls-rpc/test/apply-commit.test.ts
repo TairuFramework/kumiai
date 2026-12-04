@@ -243,27 +243,16 @@ function throwingAfter(
   apply: (
     target: GroupHandle,
     bytes: Uint8Array,
-    options: { persist?: (h: GroupHandle) => Promise<void> },
+    options: { persist?: (h: GroupHandle) => Promise<void> | void },
+    process: GroupHandle['processMessage'],
   ) => Promise<void>,
 ): GroupHandle {
-  return new Proxy(handle, {
-    get(target, key) {
-      if (key === 'processMessage') {
-        return async ({
-          message: bytes,
-          ...options
-        }: {
-          message: Uint8Array
-          persist?: (h: GroupHandle) => Promise<void>
-        }) => {
-          await apply(target, bytes, options)
-          throw new Error('host callback failed')
-        }
-      }
-      const value = Reflect.get(target, key, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
+  const original = handle.processMessage.bind(handle)
+  vi.spyOn(handle, 'processMessage').mockImplementation(async ({ message, ...options }) => {
+    await apply(handle, message, options, original)
+    throw new Error('host callback failed')
   })
+  return handle
 }
 
 test('a self-removal a host callback threw after is still applied, with or without persist', async () => {
@@ -272,8 +261,8 @@ test('a self-removal a host callback threw after is still applied, with or witho
     const self = member(group)
     const commit = await buildRealCommit(group, { removes: 0 })
     const persist = vi.fn(async () => {})
-    const handle = throwingAfter(self.handle, async (target, bytes, options) => {
-      await target.processMessage({ message: bytes, ...options })
+    const handle = throwingAfter(self.handle, async (_target, bytes, options, process) => {
+      await process({ message: bytes, ...options })
     })
 
     const result = await applyCommit({

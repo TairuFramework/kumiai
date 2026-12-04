@@ -25,15 +25,16 @@ import { LeafBindingError } from '../errors.js'
 import { buildLeafCapabilities, resolveMlsContext } from '../group-context.js'
 import { defaultKeyPackageLifetime } from '../group-credential.js'
 import type { JoinGroupExternalParams } from '../group-welcome.js'
-import type { PrepareLifecycleGateParams } from '../lifecycle.js'
-import { prepareLifecycleGate } from '../lifecycle.js'
+import { type PrepareLifecycleGateParams, prepareLifecycleGate } from '../lifecycle.js'
 import type { GroupOptions, Invite, KeyPackageBundle, YieldOptions } from '../types.js'
 import { batchAuthService, verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential as makeMLSCredential } from './credential.js'
 import { fromEngineExtensionList, toEngineCapabilities } from './extensions.js'
 import { incomingFacts } from './incoming.js'
 import { decodePrivatePackage, decodePublicPackage } from './key-package-codec.js'
+import { type NativeState, nativeContext, nativeState } from './native-state.js'
 import type { EngineContext, EngineState } from './state.js'
+import { ownedLeaf } from './state-access.js'
 
 export async function joinEngineWelcome(
   params: {
@@ -56,7 +57,7 @@ export async function joinEngineWelcome(
 
   const state = await mlsJoinGroup({
     context: {
-      ...context,
+      ...nativeContext(context),
       authService: batchAuthService(async (item) => {
         const { credential, signaturePublicKey } = item
         await verifyLeafCredential(credential, signaturePublicKey, {
@@ -83,7 +84,7 @@ export async function joinEngineWelcome(
     throw new Error('processWelcome: the joined leaf does not name the invite recipient')
   }
 
-  return { state: state as EngineState }
+  return { state: state as NativeState }
 }
 
 export async function joinEngineExternal(params: JoinGroupExternalParams) {
@@ -126,7 +127,7 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
   const context = await resolveMlsContext(options, anchor)
   const originalCredentials: Array<{ credential: Credential; signaturePublicKey: Uint8Array }> = []
   const joinContext = {
-    ...context,
+    ...nativeContext(context),
     authService: batchAuthService(async (item) => {
       const { credential: leafCredential, signaturePublicKey } = item
       if (
@@ -161,7 +162,7 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
     lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity, controller }),
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
-    cipherSuite: context.cipherSuite,
+    cipherSuite: nativeContext(context).cipherSuite,
     capabilities: toEngineCapabilities(
       buildLeafCapabilities(
         fromEngineExtensionList(groupInfo.groupContext.extensions),
@@ -182,8 +183,8 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
   const commitMessage = encode(mlsMessageEncoder, commit)
 
   return {
-    state: newState as EngineState,
-    context,
+    state: newState as NativeState,
+    context: nativeContext(context),
     anchor,
     commitMessage,
     prepareSource() {
@@ -221,20 +222,20 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
       beforeTree[removed.remove.removed * 2] = { ...own, leaf: { ...own.leaf, ...previous } }
 
       const sourceState: EngineState = {
-        ...(newState as EngineState),
+        ...(newState as NativeState),
         ratchetTree: beforeTree,
         groupContext: groupInfo.groupContext,
-      }
+      } as NativeState
       return {
-        sourceState,
+        sourceState: nativeState(sourceState),
         facts: (state: EngineState) =>
-          incomingFacts(state, {
+          incomingFacts(nativeState(state), {
             kind: 'commit',
             senderLeafIndex: undefined,
             proposals,
           }),
         prepareGate: (params: Omit<PrepareLifecycleGateParams, 'externalLeaf'>) =>
-          prepareLifecycleGate({ ...params, externalLeaf: own.leaf }),
+          prepareLifecycleGate({ ...params, externalLeaf: ownedLeaf(own.leaf) }),
       }
     },
   }

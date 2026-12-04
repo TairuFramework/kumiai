@@ -4,22 +4,21 @@ import {
   type DIDString,
   type OwnIdentity,
 } from '@kokuin/token'
-import { nodeTypes } from 'ts-mls'
+import { ciphersuites, nodeTypes } from 'ts-mls'
 
-import type { ControllerBinding } from '../credential.js'
-import { parseMLSCredentialIdentity } from '../credential.js'
+import { type ControllerBinding, parseMLSCredentialIdentity } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
 import { verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential } from './credential.js'
 import { fromEngineExtensionList } from './extensions.js'
 import { type EngineLeaf, type LeafFacts, leafFacts } from './incoming.js'
+import { decodePublicPackage, type KeyPackageBytes } from './key-package-codec.js'
 import { leafAt, replaceTreeLeaf } from './lifecycle.js'
+import { type NativeState, nativeContext, nativeState } from './native-state.js'
 import { toPendingProposals } from './proposals.js'
-import type { PrivateCommitFrame } from './sender-data.js'
-import { readSenderLeafIndex } from './sender-data.js'
+import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
 import type { EngineContext, EngineState } from './state.js'
-import type { TreeView } from './tree.js'
-import { treeView } from './tree.js'
+import { type TreeView, treeView } from './tree.js'
 
 export type OwnedLeaf = LeafFacts & {
   verify: (options: Parameters<typeof verifyLeafCredential>[2]) => Promise<void>
@@ -36,52 +35,56 @@ export function ownedLeaf(leaf: EngineLeaf): OwnedLeaf {
 }
 
 export function stateLeaf(state: EngineState, index: number): OwnedLeaf | undefined {
-  const leaf = leafAt(state.ratchetTree, index)
+  const leaf = leafAt(nativeState(state).ratchetTree, index)
   return leaf == null ? undefined : ownedLeaf(leaf)
 }
 
 export function ownLeaf(state: EngineState): OwnedLeaf | undefined {
-  return stateLeaf(state, state.privatePath.leafIndex)
+  return stateLeaf(nativeState(state), nativeState(state).privatePath.leafIndex)
 }
 
 export function stateLeaves(state: EngineState): Array<{ leafIndex: number; leaf: OwnedLeaf }> {
-  return state.ratchetTree.flatMap((node, index) =>
+  return nativeState(state).ratchetTree.flatMap((node, index) =>
     node?.nodeType === nodeTypes.leaf ? [{ leafIndex: index / 2, leaf: ownedLeaf(node.leaf) }] : [],
   )
 }
 
 export function stateSummary(state: EngineState) {
   return {
-    groupID: state.groupContext.groupId.slice(),
-    epoch: state.groupContext.epoch,
-    treeHash: state.groupContext.treeHash.slice(),
+    groupID: nativeState(state).groupContext.groupId.slice(),
+    epoch: nativeState(state).groupContext.epoch,
+    treeHash: nativeState(state).groupContext.treeHash.slice(),
   }
 }
 
 export function stateRemoved(state: EngineState): boolean {
-  return state.groupActiveState.kind === 'removedFromGroup'
+  return nativeState(state).groupActiveState.kind === 'removedFromGroup'
 }
 
 export function statePendingProposals(state: EngineState) {
-  return toPendingProposals(state.unappliedProposals)
+  return toPendingProposals(nativeState(state).unappliedProposals)
 }
 
 export function stateWithPending(state: EngineState, pending?: EngineState): EngineState {
-  return { ...state, unappliedProposals: pending?.unappliedProposals ?? {} }
+  return {
+    ...nativeState(state),
+    unappliedProposals: pending == null ? {} : nativeState(pending).unappliedProposals,
+  } as NativeState
 }
 
 export function stateWithLeaf(state: EngineState, index: number, leaf: EngineLeaf): EngineState {
-  const tree = state.ratchetTree.slice()
+  const tree = nativeState(state).ratchetTree.slice()
   replaceTreeLeaf(tree, index, leaf)
-  return { ...state, ratchetTree: tree }
+  return { ...nativeState(state), ratchetTree: tree } as NativeState
 }
 
 export type OwnedTree = { leaves: Array<OwnedLeaf | undefined> }
 
 export function stateLeafTree(state: EngineState): OwnedTree {
   return {
-    leaves: Array.from({ length: Math.ceil(state.ratchetTree.length / 2) }, (_, index) =>
-      stateLeaf(state, index),
+    leaves: Array.from(
+      { length: Math.ceil(nativeState(state).ratchetTree.length / 2) },
+      (_, index) => stateLeaf(nativeState(state), index),
     ),
   }
 }
@@ -113,9 +116,9 @@ export function ownedTreeView(tree: OwnedTree): TreeView {
   }
 }
 
-export function replacedTreeView(tree: OwnedTree, index: number, leaf: EngineLeaf): TreeView {
+export function replacedTreeView(tree: OwnedTree, index: number, leaf: OwnedLeaf): TreeView {
   const leaves = tree.leaves.slice()
-  leaves[index] = ownedLeaf(leaf)
+  leaves[index] = leaf
   return ownedTreeView({ leaves })
 }
 
@@ -125,7 +128,7 @@ export function candidateIdentity(
   identity: OwnIdentity,
   controller: ControllerBinding,
 ) {
-  const old = leafAt(state.ratchetTree, index)
+  const old = leafAt(nativeState(state).ratchetTree, index)
   if (old == null) throw new LeafBindingError('identity-change')
   const leaf = {
     ...old,
@@ -135,17 +138,17 @@ export function candidateIdentity(
   return {
     old: ownedLeaf(old),
     leaf: ownedLeaf(leaf),
-    preview: () => treeView(stateWithLeaf(state, index, leaf)),
+    preview: () => treeView(stateWithLeaf(nativeState(state), index, leaf)),
   }
 }
 
 export function ownSigningIdentity(state: EngineState, options: CryptoOptions) {
-  const leaf = ownLeaf(state)
+  const leaf = ownLeaf(nativeState(state))
   if (leaf?.identity == null) throw new LeafBindingError('identity-change')
   const parsed = parseMLSCredentialIdentity(leaf.identity)
   return createSigningIdentityForDID({
     id: (parsed.longForm ?? parsed.id) as DIDString,
-    privateKey: state.signaturePrivateKey,
+    privateKey: nativeState(state).signaturePrivateKey,
     crypto: options.crypto,
   })
 }
@@ -155,36 +158,42 @@ export async function applicationSenderFacts(
   context: EngineContext,
   application: PrivateCommitFrame,
 ) {
-  const historical = state.historicalReceiverData.get(application.epoch)
+  const historical = nativeState(state).historicalReceiverData.get(application.epoch)
   const leafIndex = await readSenderLeafIndex(
-    context,
-    historical?.senderDataSecret ?? state.keySchedule.senderDataSecret,
+    nativeContext(context),
+    historical?.senderDataSecret ?? nativeState(state).keySchedule.senderDataSecret,
     application,
   )
   return {
     leafIndex,
-    tree: stateLeafTree({ ...state, ratchetTree: historical?.ratchetTree ?? state.ratchetTree }),
+    tree: stateLeafTree({
+      ...nativeState(state),
+      ratchetTree: historical?.ratchetTree ?? nativeState(state).ratchetTree,
+    } as NativeState),
     extensions: fromEngineExtensionList(
-      (historical?.groupContext ?? state.groupContext).extensions,
+      (historical?.groupContext ?? nativeState(state).groupContext).extensions,
     ),
   }
 }
 
-export function treeViewForLegacy(tree: EngineState['ratchetTree']): TreeView {
-  return ownedTreeView({
-    leaves: Array.from({ length: Math.ceil(tree.length / 2) }, (_, index) => {
-      const leaf = leafAt(tree, index)
-      return leaf == null ? undefined : ownedLeaf(leaf)
-    }),
-  })
-}
-
 export function stateEpoch(state: EngineState): bigint {
-  return state.groupContext.epoch
+  return nativeState(state).groupContext.epoch
 }
 export function stateMemberCount(state: EngineState): number {
-  return state.ratchetTree.filter((node) => node?.nodeType === nodeTypes.leaf).length
+  return nativeState(state).ratchetTree.filter((node) => node?.nodeType === nodeTypes.leaf).length
 }
 export function hasPendingProposals(state: EngineState): boolean {
-  return Object.keys(state.unappliedProposals).length > 0
+  return Object.keys(nativeState(state).unappliedProposals).length > 0
+}
+
+export function stateCiphersuiteName(state: EngineState): string {
+  const entry = Object.entries(ciphersuites).find(
+    ([, id]) => id === nativeState(state).groupContext.cipherSuite,
+  )
+  if (entry == null) throw new Error('Unsupported persisted ciphersuite')
+  return entry[0]
+}
+
+export function packageLeaf(bytes: KeyPackageBytes): OwnedLeaf {
+  return ownedLeaf(decodePublicPackage(bytes).leafNode)
 }

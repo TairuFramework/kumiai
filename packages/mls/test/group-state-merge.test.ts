@@ -1,8 +1,8 @@
 import { randomIdentity } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { ownHandshakeGeneration } from '../src/engine/reservation.js'
-import type { EngineState } from '../src/engine/state.js'
 import {
   commitInvite,
   createGroup,

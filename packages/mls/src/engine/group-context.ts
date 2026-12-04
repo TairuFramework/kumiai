@@ -12,6 +12,7 @@ import type { GroupExtension, GroupOptions, LeafCapabilities, YieldOptions } fro
 import { createDIDAuthenticationService, type JudgingContext } from './authentication.js'
 import { createEngineContext } from './context.js'
 import { defaultLeafCapabilities } from './extensions.js'
+import { type NativeContext, nativeContext } from './native-state.js'
 import type { EngineContext } from './state.js'
 
 const EMPTY_DENY: ReadonlySet<string> = new Set()
@@ -71,7 +72,7 @@ export type DeviceDenyHolder = CryptoOptions &
 const DENY_HOLDERS = new WeakMap<EngineContext, DeviceDenyHolder>()
 
 export function deviceDenyHolderFor(context: EngineContext): DeviceDenyHolder | undefined {
-  return DENY_HOLDERS.get(context)
+  return DENY_HOLDERS.get(nativeContext(context))
 }
 
 export async function withJudging<T>(
@@ -79,7 +80,7 @@ export async function withJudging<T>(
   judging: JudgingContext,
   fn: (context: EngineContext) => Promise<T>,
 ): Promise<T> {
-  const holder = deviceDenyHolderFor(context)
+  const holder = deviceDenyHolderFor(nativeContext(context))
   if (holder == null) throw new Error('Missing judging holder')
   const registry = judging.registry
   const scopedHolder: DeviceDenyHolder = {
@@ -88,12 +89,12 @@ export async function withJudging<T>(
     provider: registry == null ? holder.provider : () => denySetOf(registry),
     judging: () => judging,
   }
-  const scopedContext = { ...context, authService: authenticationFor(scopedHolder) }
+  const scopedContext = { ...nativeContext(context), authService: authenticationFor(scopedHolder) }
   DENY_HOLDERS.set(scopedContext, scopedHolder)
   return fn(scopedContext)
 }
 
-function authenticationFor(holder: DeviceDenyHolder): EngineContext['authService'] {
+function authenticationFor(holder: DeviceDenyHolder): NativeContext['authService'] {
   return createDIDAuthenticationService({
     get crypto() {
       return holder.crypto
@@ -119,12 +120,12 @@ export async function resolveMlsContext(
     ciphersuiteName: options?.ciphersuiteName,
     authService: authenticationFor(holder),
   })
-  DENY_HOLDERS.set(context, holder)
-  return context
+  DENY_HOLDERS.set(nativeContext(context), holder)
+  return nativeContext(context)
 }
 
 export function createMlsContext(
-  cipherSuite: EngineContext['cipherSuite'],
+  cipherSuite: NativeContext['cipherSuite'],
   anchor?: GroupAnchor,
   clientConfig?: ClientConfig,
   options?: CryptoOptions,
@@ -135,9 +136,9 @@ export function createMlsContext(
     cipherSuite,
     authService,
     clientConfig: clientConfig == null ? kumiaiClientConfig() : copyClientConfig(clientConfig),
-  } as EngineContext
-  DENY_HOLDERS.set(context, holder)
-  return context
+  } as NativeContext as NativeContext
+  DENY_HOLDERS.set(nativeContext(context), holder)
+  return nativeContext(context)
 }
 
 export function buildLeafCapabilities(
@@ -161,7 +162,7 @@ function createDenyHolder(anchor?: GroupAnchor, options?: CryptoOptions): Device
 }
 
 export function ensureClientConfig(context: EngineContext): void {
-  context.clientConfig ??= kumiaiClientConfig()
+  nativeContext(context).clientConfig ??= kumiaiClientConfig()
 }
 
 export function cloneEngineContext(
@@ -170,25 +171,25 @@ export function cloneEngineContext(
   options?: CryptoOptions,
 ): EngineContext {
   const context: EngineContext =
-    deviceDenyHolderFor(source) == null
-      ? {
-          ...source,
+    deviceDenyHolderFor(nativeContext(source)) == null
+      ? ({
+          ...nativeContext(source),
 
           authService: {
-            batchSize: source.authService.batchSize,
-            validateCredentialBatch: source.authService.validateCredentialBatch.bind(
-              source.authService,
+            batchSize: nativeContext(source).authService.batchSize,
+            validateCredentialBatch: nativeContext(source).authService.validateCredentialBatch.bind(
+              nativeContext(source).authService,
             ),
           },
-        }
-      : createMlsContext(source.cipherSuite, anchor, undefined, {
+        } as NativeContext)
+      : createMlsContext(nativeContext(source).cipherSuite, anchor, undefined, {
           crypto: options?.crypto,
         })
-  const config = source.clientConfig
-  if (config != null) context.clientConfig = copyClientConfig(config)
-  context.externalPsks = structuredClone(source.externalPsks)
+  const config = nativeContext(source).clientConfig
+  if (config != null) nativeContext(context).clientConfig = copyClientConfig(config)
+  nativeContext(context).externalPsks = structuredClone(nativeContext(source).externalPsks)
 
-  return context
+  return nativeContext(context)
 }
 
 export function deriveEngineContext(
@@ -196,5 +197,10 @@ export function deriveEngineContext(
   anchor: GroupAnchor,
   options?: CryptoOptions,
 ): EngineContext {
-  return createMlsContext(source.cipherSuite, anchor, source.clientConfig, options)
+  return createMlsContext(
+    nativeContext(source).cipherSuite,
+    anchor,
+    nativeContext(source).clientConfig,
+    options,
+  )
 }

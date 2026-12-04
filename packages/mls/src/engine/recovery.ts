@@ -2,6 +2,7 @@ import { concatBytes, equalBytes } from '@sozai/bytes'
 import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from '../anchor.js'
+import { nativeContext } from './native-state.js'
 import { varLen } from './sender-data.js'
 import type { EngineContext } from './state.js'
 
@@ -34,14 +35,14 @@ export async function isSignedBy(
   if (!equalBytes(groupInfo.subarray(tbsEnd), tail)) return false
   const content = concatBytes([varLen(GROUP_INFO_TBS_LABEL), varLen(groupInfo.subarray(4, tbsEnd))])
   try {
-    return await context.cipherSuite.signature.verify(publicKey, content, signature)
+    return await nativeContext(context).cipherSuite.signature.verify(publicKey, content, signature)
   } catch {
     return false
   }
 }
 
 export async function generateRecoveryKeyPair(context: EngineContext) {
-  const { hpke } = context.cipherSuite
+  const { hpke } = nativeContext(context).cipherSuite
   const keyPair = await hpke.generateKeyPair()
   const ephemeralPublicKey = await hpke.exportPublicKey(keyPair.publicKey)
   const ephemeralPrivateKey = await hpke.exportPrivateKey(keyPair.privateKey)
@@ -54,7 +55,7 @@ export async function sealRecovery(
   info: Uint8Array,
   aad: Uint8Array,
 ) {
-  const { hpke } = context.cipherSuite
+  const { hpke } = nativeContext(context).cipherSuite
   return hpke.seal(await hpke.importPublicKey(publicKey), plaintext, info, aad)
 }
 export async function openRecovery(
@@ -66,7 +67,7 @@ export async function openRecovery(
   aad: Uint8Array,
   fail: (cause: unknown) => Error,
 ): Promise<Uint8Array> {
-  const { hpke } = context.cipherSuite
+  const { hpke } = nativeContext(context).cipherSuite
   const privateKey = await hpke.importPrivateKey(privateBytes)
   try {
     return await hpke.open(privateKey, enc, ct, info, aad)
@@ -80,6 +81,6 @@ export async function deriveRecoverySecret(
   groupID: Uint8Array,
   anchor: Uint8Array,
 ): Promise<Uint8Array> {
-  const { kdf } = context.cipherSuite
+  const { kdf } = nativeContext(context).cipherSuite
   return await kdf.expand(await kdf.extract(groupID, anchor), utf8.encode('kumiai/recovery/v1'), 32)
 }

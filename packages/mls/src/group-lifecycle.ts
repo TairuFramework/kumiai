@@ -170,7 +170,7 @@ export async function publishControllerLog({
  */
 export async function proposeSelfRemoval(
   group: GroupHandle,
-  options?: YieldOptions,
+  options: YieldOptions & { persist: (handle: GroupHandle) => Promise<void> | void },
 ): Promise<{ frame: Uint8Array; epoch: bigint }> {
   return group.proposeSelfRemoval(options)
 }

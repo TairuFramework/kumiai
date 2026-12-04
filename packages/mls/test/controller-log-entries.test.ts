@@ -20,11 +20,16 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { asControllerLog, foldControllerLog } from '../src/controller-log.js'
 import type { ControllerBinding } from '../src/credential.js'
 import type { JudgingContext } from '../src/engine/authentication.js'
-import type { EngineContext, EngineState } from '../src/engine/state.js'
+import {
+  type NativeContext as EngineContext,
+  type NativeState as EngineState,
+  nativeContext,
+  nativeState,
+} from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { deviceDenyHolderFor, resolveMlsContext, withJudging } from '../src/group-context.js'
 import { createGroup } from '../src/group-create.js'
-import { deriveGroup } from '../src/group-handle.js'
 import { computeHead, extendHead, genesisHead, readLedgerHead } from '../src/head.js'
 import * as api from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
@@ -38,6 +43,7 @@ import { buildEpoch } from './fixtures/controller-epoch.js'
 import {
   bundleBytes,
   constructFromEngine,
+  reconstructGroup as deriveGroup,
   engineContext,
   engineState,
   publicPackageBytes,
@@ -76,9 +82,9 @@ test.each(['first', 'second'] as const)(
         const leaf = leafAt(engineState(f.group).ratchetTree, 0)
         if (leaf == null) throw new Error('Missing leaf')
         return {
-          judging: deviceDenyHolderFor(scoped)?.judging?.(),
-          denied: deviceDenyHolderFor(scoped)?.provider(),
-          valid: await acceptsCredential(scoped.authService, {
+          judging: deviceDenyHolderFor(nativeContext(nativeContext(scoped)))?.judging?.(),
+          denied: deviceDenyHolderFor(nativeContext(nativeContext(scoped)))?.provider(),
+          valid: await acceptsCredential(nativeContext(nativeContext(scoped)).authService, {
             credential: leaf.credential,
             signaturePublicKey: leaf.signaturePublicKey,
           }),
@@ -309,7 +315,7 @@ test('renewLeaf with a new grant past the recorded lease succeeds when the bundl
     ...leaf.credential,
     identity: new TextEncoder().encode(JSON.stringify({ id: f.identity.id, controller: binding })),
   }
-  await expect(validateEntry(f.group, { ...leaf, credential })).rejects.toThrow()
+  await expect(validateEntry(f.group, ownedLeaf({ ...leaf, credential }))).rejects.toThrow()
   const result = await api.renewLeaf({
     now: Date.now,
     group: f.group,
@@ -707,14 +713,14 @@ test.each(['author', 'receiver'] as const)(
       ],
     })
     if (added.welcome == null) throw new Error('Missing Welcome')
-    const context = await resolveMlsContext()
+    const context = nativeContext(nativeContext(await resolveMlsContext()))
     const welcome = added.welcome.welcome
     const state = await withJudging(
-      context,
+      nativeContext(context),
       { registry: f.group.registry, stage: 'full', mode: 'admit' },
       (judgedContext) =>
         joinGroup({
-          context: judgedContext,
+          context: nativeContext(nativeContext(judgedContext)),
           welcome,
           keyPackage: bundle.publicPackage,
           privateKeys: bundle.privatePackage,
@@ -741,13 +747,13 @@ test.each(['author', 'receiver'] as const)(
     })
     if (peerCommit.welcome == null) throw new Error('Missing peer Welcome')
     const peerWelcome = peerCommit.welcome.welcome
-    const peerContext = await resolveMlsContext()
+    const peerContext = nativeContext(nativeContext(await resolveMlsContext()))
     const peerState = await withJudging(
-      peerContext,
+      nativeContext(peerContext),
       { registry: firstAuthor.registry, stage: 'full', mode: 'admit' },
       (judgedContext) =>
         joinGroup({
-          context: judgedContext,
+          context: nativeContext(nativeContext(judgedContext)),
           welcome: peerWelcome,
           keyPackage: peerBundle.publicPackage,
           privateKeys: peerBundle.privatePackage,
@@ -755,7 +761,7 @@ test.each(['author', 'receiver'] as const)(
     )
     const receiver = await constructFromEngine({
       state: peerState,
-      context: peerContext,
+      context: nativeContext(peerContext),
       credential: { id: peer.id, groupID: f.group.groupID },
       ledger: [...f.group.ledger],
     })
@@ -771,19 +777,19 @@ test.each(['author', 'receiver'] as const)(
     })
     if (side === 'receiver') {
       await receiver.processMessage({ message: result.commit })
-      expect(receiver.epoch).toBe(result.state.groupContext.epoch)
+      expect(receiver.epoch).toBe(nativeState(nativeState(result.state)).groupContext.epoch)
       expect(engineState(receiver).groupContext.treeHash).toEqual(
-        result.state.groupContext.treeHash,
+        nativeState(nativeState(result.state)).groupContext.treeHash,
       )
       const index = receiver.findMemberLeafIndex(f.member.identity.id)
       expect(index).toBe(member.ownLeafIndex)
       if (index == null) throw new Error('Missing retained member')
       expect(leafAt(engineState(receiver).ratchetTree, index)?.credential).toEqual(
-        leafAt(result.state.ratchetTree, index)?.credential,
+        leafAt(nativeState(nativeState(result.state)).ratchetTree, index)?.credential,
       )
       expect(receiver.bindingOfDID(f.member.identity.id)?.member).toEqual(binding.member)
     }
-    expect(result.state.groupContext.epoch).toBe(member.epoch + 1n)
+    expect(nativeState(nativeState(result.state)).groupContext.epoch).toBe(member.epoch + 1n)
   },
 )
 

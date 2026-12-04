@@ -8,7 +8,8 @@ import { afterEach, expect, test, vi } from 'vitest'
 import type { ControllerBinding } from '../src/credential.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { incomingFacts } from '../src/engine/incoming.js'
-import type { EngineState } from '../src/engine/state.js'
+import { type NativeState as EngineState, nativeState } from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import {
   commitInvite,
   createInvite,
@@ -599,7 +600,10 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
   expect(result.commit).toBeInstanceOf(Uint8Array)
   expect(result.welcome).toBeInstanceOf(Uint8Array)
   expect(Object.keys(result).sort()).toEqual(['commit', 'enacted', 'state', 'welcome'])
-  const sizeAfter = historySize({ tree: treeSnapshot(result.state.ratchetTree), entries: [] })
+  const sizeAfter = historySize({
+    tree: treeSnapshot(nativeState(nativeState(result.state)).ratchetTree),
+    entries: [],
+  })
   expect(sizeAfter).toBeGreaterThan(HISTORY_HORIZON)
   expect(sizeAfter).toBeLessThan(sizeBefore)
   const { group: joined } = await processWelcome({
@@ -608,8 +612,10 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
     welcome: result.welcome,
     keyPackageBundle: bundleBytes({ ...added.bundle, ownerDID: bob.id }),
   })
-  expect(engineState(joined).groupContext.treeHash).toEqual(result.state.groupContext.treeHash)
-  expect(joined.epoch).toBe(result.state.groupContext.epoch)
+  expect(engineState(joined).groupContext.treeHash).toEqual(
+    nativeState(nativeState(result.state)).groupContext.treeHash,
+  )
+  expect(joined.epoch).toBe(nativeState(nativeState(result.state)).groupContext.epoch)
   expect(historySize({ tree: joined.members(), entries: [] })).toBe(sizeAfter)
   expect(joined.findMemberLeafIndex(target.id)).toBeUndefined()
   expect(joined.findMemberLeafIndex(bob.id)).toBeDefined()
@@ -728,11 +734,15 @@ test('membership leaf lapses at its lease end by tree time', async () => {
     await leafExpiry({ binding: f.binding, registry: f.group.registry, controller: f.did }),
   ).toBe(1000)
   const registry = f.floor(1000)
-  expect(await isLapsed(f.group, f.leaf, registry)).toBe(false)
+  expect(await isLapsed(f.group, ownedLeaf(f.leaf), registry)).toBe(false)
   await expect(
-    validateEntry(f.group, f.leaf, undefined, { registry, stage: 'full', mode: 'admit' }),
+    validateEntry(f.group, ownedLeaf(f.leaf), undefined, {
+      registry,
+      stage: 'full',
+      mode: 'admit',
+    }),
   ).rejects.toMatchObject({ reason: 'lapsed' })
-  expect(await isLapsed(f.group, f.leaf, f.floor(1001))).toBe(true)
+  expect(await isLapsed(f.group, ownedLeaf(f.leaf), f.floor(1001))).toBe(true)
   expect(f.group.registry.controllers.get(f.did)?.timeFloor).toBe(0)
 })
 
@@ -759,18 +769,26 @@ test('renewal reaches a membership leaf through a log entry', async () => {
   ])
   const registry = f.floor(1500)
   expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBe(2000)
-  expect(await isLapsed(f.group, f.leaf, registry)).toBe(false)
+  expect(await isLapsed(f.group, ownedLeaf(f.leaf), registry)).toBe(false)
   await expect(
-    validateEntry(f.group, f.leaf, undefined, { registry, stage: 'full', mode: 'admit' }),
+    validateEntry(f.group, ownedLeaf(f.leaf), undefined, {
+      registry,
+      stage: 'full',
+      mode: 'admit',
+    }),
   ).resolves.toBeUndefined()
 })
 
 test('phone member keeps its leaf 30 days on a 90-day lease', async () => {
   const f = await membershipLeaf(7_776_000)
   const registry = f.floor(2_592_000)
-  expect(await isLapsed(f.group, f.leaf, registry)).toBe(false)
+  expect(await isLapsed(f.group, ownedLeaf(f.leaf), registry)).toBe(false)
   await expect(
-    validateEntry(f.group, f.leaf, undefined, { registry, stage: 'full', mode: 'admit' }),
+    validateEntry(f.group, ownedLeaf(f.leaf), undefined, {
+      registry,
+      stage: 'full',
+      mode: 'admit',
+    }),
   ).resolves.toBeUndefined()
 })
 
@@ -794,9 +812,13 @@ test('an unavailable membership lease keeps existing leaves and refuses admissio
   const f = await membershipLeaf()
   const registry = { ...structuredClone(f.group.registry), controllers: new Map() }
   expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBeUndefined()
-  expect(await isLapsed(f.group, f.leaf, registry)).toBe(false)
+  expect(await isLapsed(f.group, ownedLeaf(f.leaf), registry)).toBe(false)
   await expect(
-    validateEntry(f.group, f.leaf, undefined, { registry, stage: 'full', mode: 'admit' }),
+    validateEntry(f.group, ownedLeaf(f.leaf), undefined, {
+      registry,
+      stage: 'full',
+      mode: 'admit',
+    }),
   ).rejects.toMatchObject({
     reason: 'member-unavailable',
   })
@@ -908,7 +930,11 @@ test.each([
     expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBe(1000)
     const validate = async () => {
       if (path === 'entry')
-        return validateEntry(group, leaf, undefined, { registry, stage: 'full', mode: 'admit' })
+        return validateEntry(group, ownedLeaf(leaf), undefined, {
+          registry,
+          stage: 'full',
+          mode: 'admit',
+        })
       if (path === 'Welcome')
         return validateWelcomeTree(group, { registry, stage: 'full', mode: 'rejudge' })
       const bundle = await rawBundle(group, f.member.identity, f.binding)

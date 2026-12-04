@@ -2,9 +2,12 @@ import { nodeTypes } from 'ts-mls'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
-import type { EngineState } from '../src/engine/state.js'
-import { deriveGroup } from '../src/group-handle.js'
-import { engineState, restoreFromState } from './fixtures/engine.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
+import {
+  reconstructGroup as deriveGroup,
+  engineState,
+  restoreFromState,
+} from './fixtures/engine.js'
 import {
   agent,
   lowLevelWelcome,

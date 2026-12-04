@@ -2,7 +2,7 @@ import { randomIdentity } from '@kokuin/token'
 import { nodeTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
-import type { EngineContext } from '../src/engine/state.js'
+import type { NativeContext as EngineContext } from '../src/engine/native-state.js'
 import {
   commitInvite,
   createGroup,

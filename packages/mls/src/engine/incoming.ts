@@ -9,6 +9,7 @@ import {
 } from 'ts-mls'
 
 import type { IncomingChange, IncomingProposal, PendingProposal, ProposalSender } from '../types.js'
+import { type NativeState, nativeState } from './native-state.js'
 import { toPendingProposals } from './proposals.js'
 import type { EngineState } from './state.js'
 import { type TreeView, treeView } from './tree.js'
@@ -79,7 +80,7 @@ export function incomingFacts(state: EngineState, change: unknown): IncomingFact
               ? committer.leafIndex
               : undefined
         if (leafIndex == null) throw new Error('Update has no member sender')
-        const node = state.ratchetTree[leafIndex * 2]
+        const node = nativeState(state).ratchetTree[leafIndex * 2]
         const leaf = proposal.update.leafNode
         return {
           kind: 'update',
@@ -95,12 +96,12 @@ export function incomingFacts(state: EngineState, change: unknown): IncomingFact
     return pending
   })
   const tree = proposedTree(
-    state,
+    nativeState(state),
     entries,
     committer?.kind === 'member' ? committer.leafIndex : undefined,
   )
 
-  const snapshot = { ...state, ratchetTree: structuredClone(tree) }
+  const snapshot = { ...nativeState(state), ratchetTree: structuredClone(tree) }
   let view: TreeView | undefined
   const candidate = () => (view ??= treeView(snapshot))
   if (incoming.kind === 'commit')
@@ -150,8 +151,8 @@ export function proposedTree(
   state: EngineState,
   entries: Array<ProposalWithSender>,
   committerIndex?: number,
-): EngineState['ratchetTree'] {
-  const tree = state.ratchetTree.slice()
+): NativeState['ratchetTree'] {
+  const tree = nativeState(state).ratchetTree.slice()
 
   for (const type of [2, 3, 1]) {
     for (const [index, { proposal }] of entries.entries()) {

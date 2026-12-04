@@ -1,5 +1,6 @@
 import { defaultCredentialTypes, isDefaultCredential, leafNodeSources, nodeTypes } from 'ts-mls'
 
+import { nativeState } from './native-state.js'
 import type { EngineState } from './state.js'
 
 export type TreeLeaf = {
@@ -21,7 +22,7 @@ type LeafFacts = TreeLeaf & {
 }
 
 function leafFacts(state: EngineState, leafIndex: number): LeafFacts | null {
-  const node = state.ratchetTree[leafIndex * 2]
+  const node = nativeState(state).ratchetTree[leafIndex * 2]
   if (node?.nodeType !== nodeTypes.leaf) return null
   const leaf = node.leaf
   if (
@@ -54,10 +55,10 @@ function copyLeaf(leaf: TreeLeaf): TreeLeaf {
 }
 
 export function treeView(state: EngineState): TreeView {
-  let leafCount = Math.ceil(state.ratchetTree.length / 2)
-  while (leafCount > 0 && state.ratchetTree[(leafCount - 1) * 2] == null) leafCount--
+  let leafCount = Math.ceil(nativeState(state).ratchetTree.length / 2)
+  while (leafCount > 0 && nativeState(state).ratchetTree[(leafCount - 1) * 2] == null) leafCount--
   const leaves = Array.from({ length: leafCount }, (_, index) => {
-    const facts = leafFacts(state, index)
+    const facts = leafFacts(nativeState(state), index)
     return facts == null ? null : copyLeaf(facts)
   })
   return Object.freeze({

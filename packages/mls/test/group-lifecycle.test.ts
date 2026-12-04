@@ -19,10 +19,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mintTrustedGrant } from '../src/capability.js'
 import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
 import { parseMLSCredentialIdentity } from '../src/credential.js'
-import type { EngineState } from '../src/engine/state.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import { commitInvite, commitWithEntries, createInvite } from '../src/group-commit.js'
 import { createGroup } from '../src/group-create.js'
-import { deriveGroup, type GroupHandle } from '../src/group-handle.js'
+import type { GroupHandle } from '../src/group-handle.js'
 import {
   attestTreeTime,
   publishControllerLog,
@@ -42,7 +43,13 @@ import {
   snapshotForChain,
 } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
-import { bundleBytes, commitProposals, engineState, publicPackageBytes } from './fixtures/engine.js'
+import {
+  bundleBytes,
+  commitProposals,
+  reconstructGroup as deriveGroup,
+  engineState,
+  publicPackageBytes,
+} from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -125,7 +132,8 @@ describe('leaf renewal', () => {
     expect(result.newGroup.pendingProposals()).toEqual([])
     const historical = engineState(result.newGroup).historicalReceiverData.get(group.epoch)
     expect(historical?.ratchetTree).toEqual(engineState(group).ratchetTree)
-    expect(historical?.ratchetTree[0]).toBe(own)
+    expect(historical?.ratchetTree[0]).toEqual(own)
+    expect(historical?.ratchetTree[0]).not.toBe(own)
   })
 
   test('rejects a decreasing child issuance time and author-time invalid grants', async () => {
@@ -477,7 +485,7 @@ test('a lapsed member can renew itself and resume sending', async () => {
   )
   const old = leafAt(engineState(fixture.joined).ratchetTree, fixture.joined.ownLeafIndex)
   if (old == null) throw new Error('Missing own leaf')
-  expect(await isLapsed(fixture.joined, old)).toBe(true)
+  expect(await isLapsed(fixture.joined, ownedLeaf(old))).toBe(true)
   const renewal = await renewLeaf({
     now: Date.now,
     group: fixture.joined,
@@ -485,7 +493,7 @@ test('a lapsed member can renew itself and resume sending', async () => {
   })
   const next = leafAt(engineState(renewal.newGroup).ratchetTree, renewal.newGroup.ownLeafIndex)
   if (next == null) throw new Error('Missing own leaf')
-  expect(await isLapsed(renewal.newGroup, next)).toBe(false)
+  expect(await isLapsed(renewal.newGroup, ownedLeaf(next))).toBe(false)
   await fixture.author.processMessage({ message: renewal.commitMessage })
   expect(fixture.author.epoch).toBe(renewal.epoch)
 })

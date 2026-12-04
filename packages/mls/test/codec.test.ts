@@ -1,8 +1,8 @@
 import { Buffer } from 'node:buffer'
 import { randomIdentity } from '@kokuin/token'
 import { equalBytes } from '@sozai/bytes'
-import type { ClientState } from 'ts-mls'
 import {
+  type ClientState,
   clientStateDecoder,
   clientStateEncoder,
   createProposal,
@@ -11,15 +11,21 @@ import {
 } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
-import { decodeEnvelope, encodeEnvelope, sanitizeRatchetTree } from '../src/engine/codec.js'
-import type { EngineCheckpoint, EngineState } from '../src/engine/state.js'
+import { encodeEnvelope, sanitizeRatchetTree } from '../src/engine/codec.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
+import type { EngineCheckpoint } from '../src/engine/state.js'
 import { createGroup } from '../src/group.js'
 import {
   ClientStateReservationError,
   UnsupportedEngineError,
   UnsupportedStateVersionError,
 } from '../src/index.js'
-import { engineCheckpoint, engineContext, engineState } from './fixtures/engine.js'
+import {
+  decodeEngine as decodeEnvelope,
+  engineCheckpoint,
+  engineContext,
+  engineState,
+} from './fixtures/engine.js'
 
 describe('sanitizeRatchetTree', () => {
   test('converts null entries to undefined', () => {
@@ -85,7 +91,9 @@ describe('encodeEnvelope / decodeEnvelope', () => {
       groupID: 'codec-round-trip',
     })
 
-    const encoded = encodeEnvelope(engineCheckpoint(group) as EngineCheckpoint)
+    const encoded = encodeEnvelope(
+      engineCheckpoint(group) as unknown as unknown as EngineCheckpoint,
+    )
     const decoded = decodeEnvelope(encoded)
 
     expect(decoded).toBeDefined()
@@ -191,6 +199,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
         identity: randomIdentity(),
         groupID: 'codec-reservation-boundaries',
       })
+      await group.reserveHandshakeGeneration(() => {})
       const encoded = encodeEnvelope({
         state: { ...engineState(group) } as EngineState,
         reservation: reservation,
@@ -241,7 +250,9 @@ describe('encodeEnvelope / decodeEnvelope', () => {
         identity: randomIdentity(),
         groupID: 'codec-no-alias',
       })
-      const bytes = encodeEnvelope(engineCheckpoint(group) as EngineCheckpoint)
+      const bytes = encodeEnvelope(
+        engineCheckpoint(group) as unknown as unknown as EngineCheckpoint,
+      )
       const encoded = buffer ? Buffer.concat([Buffer.alloc(7), bytes]).subarray(7) : bytes
       const copy = new Uint8Array(encoded)
       const decoded = decodeEnvelope(encoded)
@@ -417,7 +428,9 @@ describe('encodeEnvelope / decodeEnvelope', () => {
       groupID: 'codec-unknown-version',
     })
 
-    const encoded = encodeEnvelope(engineCheckpoint(group) as EngineCheckpoint)
+    const encoded = encodeEnvelope(
+      engineCheckpoint(group) as unknown as unknown as EngineCheckpoint,
+    )
     expect(encoded[0]).toBe(4)
 
     const tampered = encoded.slice()
@@ -445,7 +458,7 @@ test('refuses an unknown engine', async () => {
     [1, 2, 'engineID'],
     [3, 9, 'engineFormat'],
   ] as const) {
-    const bytes = encodeEnvelope(engineCheckpoint(group) as EngineCheckpoint)
+    const bytes = encodeEnvelope(engineCheckpoint(group) as unknown as unknown as EngineCheckpoint)
     new DataView(bytes.buffer).setUint16(offset, value)
     expect(() => decodeEnvelope(bytes)).toThrow(UnsupportedEngineError)
     expect(() => decodeEnvelope(bytes)).toThrow(
@@ -460,7 +473,7 @@ test('returns undefined for malformed rows', async () => {
     identity: randomIdentity(),
     groupID: 'malformed',
   })
-  const bytes = encodeEnvelope(engineCheckpoint(group) as EngineCheckpoint)
+  const bytes = encodeEnvelope(engineCheckpoint(group) as unknown as unknown as EngineCheckpoint)
   new DataView(bytes.buffer).setUint32(6, 0)
   expect(decodeEnvelope(bytes)).toBeUndefined()
 })
@@ -494,7 +507,7 @@ test.each([
     groupID: 'reservation-decode',
   })
   await group.reserveHandshakeGeneration(() => {})
-  const bytes = encodeEnvelope(engineCheckpoint(group) as EngineCheckpoint)
+  const bytes = encodeEnvelope(engineCheckpoint(group) as unknown as unknown as EngineCheckpoint)
   const view = new DataView(bytes.buffer)
   if (field === 'epoch') view.setBigUint64(6, group.epoch + 1n)
   else view.setUint32(14, 2)

@@ -14,9 +14,9 @@ import { mintTrustedGrant } from '../src/capability.js'
 import { asControllerLog } from '../src/controller-log.js'
 import { createDIDAuthenticationService } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
-import type { EngineState } from '../src/engine/state.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import { commitInvite, commitWithEntries, createInvite } from '../src/group-commit.js'
-import { deriveGroup } from '../src/group-handle.js'
 import {
   commitSelfRemovals,
   proposeSelfRemoval,
@@ -39,6 +39,7 @@ import { revokeChain } from './fixtures/controller-chain.js'
 import {
   bundleBytes,
   commitProposals,
+  reconstructGroup as deriveGroup,
   engineContext,
   engineState,
   publicPackageBytes,
@@ -169,9 +170,13 @@ test('authentication validateCredential agrees with checkBinding for reset evide
       }),
     ).toBe(accepted)
     if (accepted)
-      await expect(validateEntry(group, bundle.publicPackage.leafNode)).resolves.toBeUndefined()
+      await expect(
+        validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+      ).resolves.toBeUndefined()
     else
-      await expect(validateEntry(group, bundle.publicPackage.leafNode)).rejects.toMatchObject({
+      await expect(
+        validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+      ).rejects.toMatchObject({
         reason: 'denied-id',
       })
   }
@@ -194,7 +199,7 @@ test('subjectRevokedDeviceStillRefused', async () => {
     await timedBinding({ identity: target, iat: 150, exp: 250 }),
   )
   await expect(
-    validateEntry(result.result.newGroup, bundle.publicPackage.leafNode),
+    validateEntry(result.result.newGroup, ownedLeaf(bundle.publicPackage.leafNode)),
   ).rejects.toMatchObject({ reason: 'denied-id' })
   expect(
     await acceptsCredential(engineContext(result.result.newGroup).authService, {
@@ -225,7 +230,9 @@ test('cascadeRevokedDeviceStillRefused', async () => {
   })
   const binding = await timedBinding({ identity: target, iat: 150, exp: 250 })
   const bundle = await rawBundle(group, target, binding)
-  await expect(validateEntry(group, bundle.publicPackage.leafNode)).rejects.toMatchObject({
+  await expect(
+    validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+  ).rejects.toMatchObject({
     reason: 'denied-id',
   })
   expect(
@@ -354,8 +361,11 @@ test('chained post-reset holder evidence permits re-entry and authentication agr
     ).toBe(accepted)
     const bundle = await rawBundle(group, target, binding)
     if (accepted)
-      await expect(validateEntry(group, bundle.publicPackage.leafNode)).resolves.toBeUndefined()
-    else await expect(validateEntry(group, bundle.publicPackage.leafNode)).rejects.toThrow()
+      await expect(
+        validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+      ).resolves.toBeUndefined()
+    else
+      await expect(validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode))).rejects.toThrow()
   }
   const bundle = await rawBundle(group, target, fresh)
   const { invite } = await createInvite({ group, identity, recipientDID: target.id })
@@ -397,7 +407,7 @@ test('resetThenSubjectRevokedStaysTerminal', async () => {
     await timedBinding({ identity: target, iat: 150, exp: 250, prefix: log }),
   )
   await expect(
-    validateEntry(result.result.newGroup, bundle.publicPackage.leafNode),
+    validateEntry(result.result.newGroup, ownedLeaf(bundle.publicPackage.leafNode)),
   ).rejects.toMatchObject({ reason: 'denied-id' })
   const plain = await registryApply(
     {
@@ -492,7 +502,7 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
       author = renewal.newGroup
     }
     if (removal === 'self-removal') {
-      const proposal = await proposeSelfRemoval(joined)
+      const proposal = await proposeSelfRemoval(joined, { persist: () => {} })
       await author.processMessage({ message: proposal.frame })
       await receiver.processMessage({ message: proposal.frame })
     }
@@ -607,7 +617,9 @@ test('authentication refuses reset readmission under a different genuine control
     }),
   ).toBe(false)
   const bundle = await rawBundle(group, target, binding)
-  await expect(validateEntry(group, bundle.publicPackage.leafNode)).rejects.toMatchObject({
+  await expect(
+    validateEntry(group, ownedLeaf(bundle.publicPackage.leafNode)),
+  ).rejects.toMatchObject({
     reason: 'controller-mismatch',
   })
 })

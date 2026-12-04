@@ -23,6 +23,7 @@ import {
 } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { createMlsContext } from '../src/engine/group-context.js'
+import { nativeContext } from '../src/engine/native-state.js'
 import { LeafBindingError } from '../src/errors.js'
 import { commitInvite, createInvite } from '../src/group-commit.js'
 import { resolveMlsContext } from '../src/group-context.js'
@@ -310,19 +311,26 @@ describe('leaf authentication', () => {
     expect(await validate(createDIDAuthenticationService())).toBe(true)
     expect(await validate(createDIDAuthenticationService({ crypto: refusing() }))).toBe(false)
 
-    const { cipherSuite, authService } = await resolveMlsContext()
+    const { cipherSuite, authService } = nativeContext(nativeContext(await resolveMlsContext()))
     expect(await validate(authService)).toBe(true)
     expect(
-      await validate(createMlsContext(cipherSuite, undefined, undefined, {}).authService),
+      await validate(
+        nativeContext(nativeContext(createMlsContext(cipherSuite, undefined, undefined, {})))
+          .authService,
+      ),
     ).toBe(true)
     expect(
       await validate(
-        createMlsContext(cipherSuite, undefined, undefined, { crypto: refusing() }).authService,
+        nativeContext(
+          nativeContext(
+            createMlsContext(cipherSuite, undefined, undefined, { crypto: refusing() }),
+          ),
+        ).authService,
       ),
     ).toBe(false)
-    expect(await validate((await resolveMlsContext({ crypto: refusing() })).authService)).toBe(
-      false,
-    )
+    expect(
+      await validate(nativeContext(await resolveMlsContext({ crypto: refusing() })).authService),
+    ).toBe(false)
   })
 
   test('createKeyPackageBundle refuses its own leaf under a refusing provider', async () => {

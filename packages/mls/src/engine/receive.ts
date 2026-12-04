@@ -16,7 +16,6 @@ import {
   mlsMessageEncoder,
   processMessage as mlsProcessMessage,
   nodeTypes,
-  type ProcessMessageResult,
   senderTypes,
   wireformats,
 } from 'ts-mls'
@@ -29,21 +28,30 @@ import type {
   GroupHandleDecryptParams,
   GroupHandleDecryptStagedParams,
 } from '../group-handle.js'
-import { assertSenderNotLapsed, leafAt } from '../lifecycle.js'
+import { assertSenderNotLapsed } from '../lifecycle.js'
 import type { YieldOptions } from '../types.js'
 import { encodeEnvelope } from './codec.js'
 import { didFromCredential } from './credential.js'
 import { fromEngineExtensionList } from './extensions.js'
 import { type IncomingFacts, incomingFacts } from './incoming.js'
+import { leafAt } from './lifecycle.js'
+import { type NativeState, nativeContext, nativeState } from './native-state.js'
 import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
 import type { EngineCheckpoint, EngineContext, EngineState } from './state.js'
+import { ownedLeaf, stateLeafTree } from './state-access.js'
 
 export type EngineFrame = MlsFramedMessage
-export type ProcessedFrame = ProcessMessageResult extends infer Result
-  ? Result extends { newState: unknown }
-    ? Omit<Result, 'newState'> & { newState: EngineState }
-    : never
-  : never
+type ProcessedBase = {
+  newState: EngineState
+  consumed: Array<Uint8Array>
+  aad: Uint8Array
+  senderLeafIndex: number | undefined
+}
+export type ProcessedFrame = ProcessedBase &
+  (
+    | { kind: 'newState'; actionTaken: 'accept' | 'reject' }
+    | { kind: 'applicationMessage'; message: Uint8Array }
+  )
 export type ReceiveCallback = (facts: IncomingFacts) => 'accept' | 'reject'
 function zeroAll(buffers: Array<Uint8Array>): void {
   for (const buffer of buffers) buffer.fill(0)
@@ -52,8 +60,8 @@ export function decodeFrame(bytes: Uint8Array): EngineFrame | undefined {
   return decode(mlsMessageDecoder, bytes) as EngineFrame | undefined
 }
 export function isLeafNode(
-  node: EngineState['ratchetTree'][number],
-): node is Extract<NonNullable<EngineState['ratchetTree'][number]>, { nodeType: 1 }> {
+  node: NativeState['ratchetTree'][number],
+): node is Extract<NonNullable<NativeState['ratchetTree'][number]>, { nodeType: 1 }> {
   return node != null && node.nodeType === nodeTypes.leaf
 }
 export function isBasicCredential(credential: LeafNode['credential']) {
@@ -100,25 +108,34 @@ export function readExternalLeaf(decoded: unknown) {
   return frame.wireformat === wireformats.mls_public_message &&
     frame.publicMessage.content.contentType === contentTypes.commit &&
     frame.publicMessage.senderType === senderTypes.new_member_commit
-    ? frame.publicMessage.content.commit.path?.leafNode
+    ? frame.publicMessage.content.commit.path?.leafNode == null
+      ? undefined
+      : ownedLeaf(frame.publicMessage.content.commit.path.leafNode)
     : undefined
 }
 function selfRemoval(state: EngineState) {
   return {
     proposalType: defaultProposalTypes.remove,
-    remove: { removed: state.privatePath.leafIndex },
+    remove: { removed: nativeState(state).privatePath.leafIndex },
   }
 }
 export function selfRemovalFacts(state: EngineState) {
-  return incomingFacts(state, {
+  return incomingFacts(nativeState(state), {
     kind: 'proposal',
-    proposal: { proposal: selfRemoval(state), senderLeafIndex: state.privatePath.leafIndex },
+    proposal: {
+      proposal: selfRemoval(nativeState(state)),
+      senderLeafIndex: nativeState(state).privatePath.leafIndex,
+    },
   })
 }
 export async function createSelfRemovalProposal(state: EngineState, context: EngineContext) {
-  const result = await createProposal({ context, state, proposal: selfRemoval(state) })
+  const result = await createProposal({
+    context: nativeContext(context),
+    state: nativeState(state),
+    proposal: selfRemoval(nativeState(state)),
+  })
   zeroAll(result.consumed)
-  return { state: result.newState as EngineState, frame: encode(mlsMessageEncoder, result.message) }
+  return { state: result.newState as NativeState, frame: encode(mlsMessageEncoder, result.message) }
 }
 
 export function readPrivateCommit(decoded: unknown): { authenticatedData: Uint8Array } | undefined {
@@ -202,17 +219,17 @@ export async function externalCommitAuthenticates(
   try {
     const run = (context: EngineContext) =>
       mlsProcessMessage({
-        context,
-        state,
+        context: nativeContext(context),
+        state: nativeState(state),
         message: decoded as MlsFramedMessage,
         callback: (): IncomingMessageAction => 'reject',
       })
-    const holder = deviceDenyHolderFor(context)
+    const holder = deviceDenyHolderFor(nativeContext(context))
     const result =
       holder == null
-        ? await run(context)
+        ? await run(nativeContext(context))
         : await withJudging(
-            context,
+            nativeContext(context),
             {
               ...(holder.judging?.() ?? { stage: 'full', mode: 'admit' }),
               yield: opts.yield,
@@ -243,24 +260,24 @@ export async function decrypt(
     throw new Error('decrypt: frame authenticated data does not match expected AAD')
   }
 
-  const historical = state.historicalReceiverData.get(pm.epoch)
-  const epochTree = historical?.ratchetTree ?? state.ratchetTree
+  const historical = nativeState(state).historicalReceiverData.get(pm.epoch)
+  const epochTree = historical?.ratchetTree ?? nativeState(state).ratchetTree
   const leafIndex = await readSenderLeafIndex(
-    context,
-    historical?.senderDataSecret ?? state.keySchedule.senderDataSecret,
+    nativeContext(context),
+    historical?.senderDataSecret ?? nativeState(state).keySchedule.senderDataSecret,
     pm,
   )
   await assertSenderNotLapsed({
     group,
-    tree: epochTree,
+    tree: stateLeafTree({ ...nativeState(state), ratchetTree: epochTree } as NativeState),
     leafIndex,
     extensions: fromEngineExtensionList(
-      (historical?.groupContext ?? state.groupContext).extensions,
+      (historical?.groupContext ?? nativeState(state).groupContext).extensions,
     ),
   })
   const result = await mlsProcessMessage({
-    context,
-    state,
+    context: nativeContext(context),
+    state: nativeState(state),
     message: decoded as MlsFramedMessage,
   })
   if (result.kind !== 'applicationMessage') {
@@ -270,7 +287,7 @@ export async function decrypt(
   const senderLeaf = leafIndex == null ? undefined : leafAt(epochTree, leafIndex)
   const senderDID = senderLeaf == null ? undefined : didFromCredential(senderLeaf.credential)
   return {
-    state: result.newState as EngineState,
+    state: result.newState as NativeState,
     consumed: result.consumed,
     opened: { payload: result.message, aad: result.aad, ...(senderDID != null && { senderDID }) },
   }
@@ -282,7 +299,7 @@ export async function decryptStaged(
   group: GroupHandle,
   { message, opts, persist }: GroupHandleDecryptStagedParams,
 ) {
-  const state = checkpoint.state
+  const state = nativeState(checkpoint.state)
   const decoded = decode(mlsMessageDecoder, message)
   if (decoded == null) throw new Error('decryptStaged: failed to decode MLSMessage')
 
@@ -291,24 +308,24 @@ export async function decryptStaged(
   if (opts.expectedAAD != null && !equalBytes(pm.authenticatedData, opts.expectedAAD)) {
     throw new Error('decryptStaged: frame authenticated data does not match expected AAD')
   }
-  const historical = state.historicalReceiverData.get(pm.epoch)
-  const epochTree = historical?.ratchetTree ?? state.ratchetTree
+  const historical = nativeState(state).historicalReceiverData.get(pm.epoch)
+  const epochTree = historical?.ratchetTree ?? nativeState(state).ratchetTree
   const leafIndex = await readSenderLeafIndex(
-    context,
-    historical?.senderDataSecret ?? state.keySchedule.senderDataSecret,
+    nativeContext(context),
+    historical?.senderDataSecret ?? nativeState(state).keySchedule.senderDataSecret,
     pm,
   )
   await assertSenderNotLapsed({
     group,
-    tree: epochTree,
+    tree: stateLeafTree({ ...nativeState(state), ratchetTree: epochTree } as NativeState),
     leafIndex,
     extensions: fromEngineExtensionList(
-      (historical?.groupContext ?? state.groupContext).extensions,
+      (historical?.groupContext ?? nativeState(state).groupContext).extensions,
     ),
   })
   const result = await mlsProcessMessage({
-    context,
-    state,
+    context: nativeContext(context),
+    state: nativeState(state),
     message: decoded as MlsFramedMessage,
   })
   if (result.kind !== 'applicationMessage') {
@@ -320,10 +337,10 @@ export async function decryptStaged(
   if (senderDID == null) throw new Error('decryptStaged: unnamed sender')
   const opened = { payload: result.message, senderDID, aad: result.aad }
   await persist(
-    encodeEnvelope({ state: result.newState as EngineState, reservation: checkpoint.reservation }),
+    encodeEnvelope({ state: result.newState as NativeState, reservation: checkpoint.reservation }),
     opened,
   )
-  return { state: result.newState as EngineState, consumed: result.consumed, opened }
+  return { state: result.newState as NativeState, consumed: result.consumed, opened }
 }
 
 export async function authenticatedCommitHeader(
@@ -346,7 +363,8 @@ export async function authenticatedCommitHeader(
   const external = readExternalCommit(decoded)
   if (external != null) {
     const authentic =
-      external.did != null && (await externalCommitAuthenticates(state, context, decoded, opts))
+      external.did != null &&
+      (await externalCommitAuthenticates(nativeState(state), nativeContext(context), decoded, opts))
     return {
       epoch,
       external: true,
@@ -358,7 +376,11 @@ export async function authenticatedCommitHeader(
 
   if (pm == null) return null
 
-  const leafIndex = await readSenderLeafIndex(context, state.keySchedule.senderDataSecret, pm)
+  const leafIndex = await readSenderLeafIndex(
+    nativeContext(context),
+    nativeState(state).keySchedule.senderDataSecret,
+    pm,
+  )
   if (leafIndex == null) return { epoch }
   const committerDID = didOfLeaf(leafIndex)
   return committerDID == null ? { epoch } : { epoch, committerDID }
@@ -371,8 +393,8 @@ function runFrame(
   action?: ReceiveCallback,
 ) {
   return mlsProcessMessage({
-    context,
-    state,
+    context: nativeContext(context),
+    state: nativeState(state),
     message: frame,
     callback: (incoming) => {
       if (incoming.kind === 'proposal') {
@@ -384,7 +406,7 @@ function runFrame(
         )
           throw new StandaloneProposalRefusedError()
       }
-      return action?.(incomingFacts(state, incoming)) ?? 'accept'
+      return action?.(incomingFacts(nativeState(state), incoming)) ?? 'accept'
     },
   })
 }
@@ -398,7 +420,7 @@ export async function prejudge({
   frame: EngineFrame
 }): Promise<IncomingFacts | undefined> {
   let incoming: IncomingFacts | undefined
-  await runFrame(state, context, frame, (seen) => {
+  await runFrame(nativeState(state), nativeContext(context), frame, (seen) => {
     incoming = seen
     return 'reject'
   })
@@ -418,8 +440,21 @@ export async function processFrame({
   prejudge: (facts: IncomingFacts) => Promise<void>
 }): Promise<ProcessedFrame> {
   if (readApplicationFrame(frame) == null && callback != null) {
-    const facts = await prejudge({ state, context, frame })
+    const facts = await prejudge({
+      state: nativeState(state),
+      context: nativeContext(context),
+      frame,
+    })
     if (facts != null) await judge(facts)
   }
-  return (await runFrame(state, context, frame, callback)) as ProcessedFrame
+  const result = await runFrame(state, context, frame, callback)
+  const base = {
+    newState: result.newState as NativeState,
+    consumed: result.consumed,
+    aad: result.aad,
+    senderLeafIndex: result.senderLeafIndex,
+  }
+  return result.kind === 'newState'
+    ? { ...base, kind: 'newState', actionTaken: result.actionTaken }
+    : { ...base, kind: 'applicationMessage', message: result.message }
 }

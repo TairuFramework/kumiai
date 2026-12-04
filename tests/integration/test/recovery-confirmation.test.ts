@@ -18,7 +18,7 @@ import {
   guardedReplace,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
-import { sealRealRecoveryVerdict } from '@kumiai/mls-rpc-testing'
+import { independentPeer, sealRealRecoveryVerdict } from '@kumiai/mls-rpc-testing'
 import {
   commitTopic,
   createGroupPeer,
@@ -44,7 +44,6 @@ import {
   type Protocols,
 } from './app-lane-e2e.js'
 import { drainUntil } from './fixtures/drain.js'
-import { independentPeer } from './fixtures/independent-peer.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 // Recovery windows here are tens of milliseconds, so verification has to run on the native provider.
@@ -587,7 +586,14 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
     if (verdict.verdict !== 'confirmed') return seal({ request, verdict })
     const refusal = { ...verdict, verdict: 'refused', reason: 'policy' }
     return sealRealRecoveryVerdict(
-      { identity: outsider, handle: s.aliceGroup(), peer: await independentPeer(outsider) },
+      {
+        identity: outsider,
+        handle: s.aliceGroup(),
+        peer: await independentPeer(outsider, undefined, {
+          notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+          notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+        }),
+      },
       request,
       refusal,
     )
@@ -771,7 +777,14 @@ test.each([false, true])(
         injected = true
         const request = decodeRecoveryConfirmRequest(frame.payload)
         const sealed = await sealRealRecoveryVerdict(
-          { identity: s.carolID, handle: removedGroup, peer: await independentPeer(s.carolID) },
+          {
+            identity: s.carolID,
+            handle: removedGroup,
+            peer: await independentPeer(s.carolID, undefined, {
+              notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+              notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+            }),
+          },
           request.request,
           {
             groupID: removedGroup.groupID,

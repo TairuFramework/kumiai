@@ -4,7 +4,6 @@ import { readCapability } from './capability.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
 import { type LeafFacts, leafFacts, type ProposalFacts } from './engine/incoming.js'
 import { leafFromTree as leafAt } from './engine/lifecycle.js'
-import type { EngineState } from './engine/state.js'
 import type { OwnedTree } from './engine/state-access.js'
 import { LeafBindingError } from './errors.js'
 
@@ -56,12 +55,9 @@ export function assertNewerBinding(leaf: LeafFacts, replaced: LeafFacts): void {
     throw new LeafBindingError('renewal-order')
 }
 
-function leafIndicesOf(tree: EngineState['ratchetTree'] | OwnedTree, did: string): Array<number> {
+function leafIndicesOf(tree: OwnedTree, did: string): Array<number> {
   const indices: Array<number> = []
-  for (const position of Array.from(
-    { length: Array.isArray(tree) ? tree.length : tree.leaves.length * 2 },
-    (_, index) => index,
-  )) {
+  for (const position of Array.from({ length: tree.leaves.length * 2 }, (_, index) => index)) {
     const leaf = leafAt(tree, position / 2)
     if (leaf != null && leafDID(leafFacts(leaf)) === did) indices.push(position / 2)
   }
@@ -72,10 +68,7 @@ function leafIndicesOf(tree: EngineState['ratchetTree'] | OwnedTree, did: string
  * The leaf an admission of `leaf` replaces: the one leaf the tree already holds for the same DID,
  * or `undefined` when it holds none. Two or more such leaves are ambiguous and refused.
  */
-export function staleLeafIndex(
-  tree: EngineState['ratchetTree'] | OwnedTree,
-  leaf: LeafFacts,
-): number | undefined {
+export function staleLeafIndex(tree: OwnedTree, leaf: LeafFacts): number | undefined {
   const did = leafDID(leaf)
   if (did == null) return undefined
   const indices = leafIndicesOf(tree, did)
@@ -85,7 +78,7 @@ export function staleLeafIndex(
 
 export type StaleLeafReplacementParams = {
   /** The tree before the commit. */
-  before: EngineState['ratchetTree'] | OwnedTree
+  before: OwnedTree
   /** The leaf a Remove targets. */
   target: number
   /** Every proposal the commit carries. */

@@ -5,11 +5,10 @@ import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
 import { handleInternals } from './engine/handle-internals.js'
 import { mergeReceiveEngineState } from './engine/persistence.js'
 import type { EngineCheckpoint } from './engine/state.js'
-import { stateSummary } from './engine/state-access.js'
+import { stateCiphersuiteName, stateSummary } from './engine/state-access.js'
 import { GroupStateMismatchError } from './errors.js'
 import { resolveMlsContext } from './group-context.js'
-import type { GroupHandle } from './group-handle.js'
-import { createGroupHandle } from './group-handle.js'
+import { createGroupHandle, type GroupHandle } from './group-handle.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 
 /** A GroupHandle's persisted form: opaque EngineState bytes, credential and ledger as JSON. */
@@ -89,9 +88,12 @@ export function mergeReceiveState(
 }
 
 export function deserializeGroupState(serialized: SerializedGroupState): DeserializedGroupState {
-  // Order matches the source: state, then ledger, then credential, so a bad row fails the same way.
   const state = decodeState(serialized.mlsState)
   checkSerializedEpoch(serialized, state)
+  return deserializeColumns(serialized)
+}
+
+function deserializeColumns(serialized: SerializedGroupState): DeserializedGroupState {
   // An empty column (no entry enacted yet) folds to the anchor-seeded roster.
   const ledgerEntries = parseLedgerEntries(
     serialized.ledgerEntries === '' ? [] : (JSON.parse(serialized.ledgerEntries) as unknown),
@@ -100,11 +102,16 @@ export function deserializeGroupState(serialized: SerializedGroupState): Deseria
 }
 
 export async function restoreGroupState(params: RestoreGroupStateParams): Promise<GroupHandle> {
-  const { credential, ledgerEntries } = deserializeGroupState(params.serialized)
+  const checkpoint = decodeState(params.serialized.mlsState)
+  checkSerializedEpoch(params.serialized, checkpoint)
+  const { credential, ledgerEntries } = deserializeColumns(params.serialized)
   const group = await createGroupHandle({
     yield: params.yield,
-    ...decodeState(params.serialized.mlsState),
-    context: await resolveMlsContext({ crypto: params.crypto }),
+    ...checkpoint,
+    context: await resolveMlsContext({
+      crypto: params.crypto,
+      ciphersuiteName: stateCiphersuiteName(checkpoint.state),
+    }),
     credential,
     crypto: params.crypto,
     ...(params.resolveLedgerEntries != null

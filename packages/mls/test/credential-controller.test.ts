@@ -4,16 +4,19 @@ import { describe, expect, test } from 'vitest'
 
 import { parseMLSCredentialIdentity } from '../src/credential.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
-import type { EngineState } from '../src/engine/state.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { createGroup } from '../src/group-create.js'
 import {
   assertBindingAuthorTime,
   createKeyPackageBundle,
   createLastResortKeyPackageBundle,
 } from '../src/group-credential.js'
-import { deriveGroup } from '../src/group-handle.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
-import { engineKeyPackage, engineState } from './fixtures/engine.js'
+import {
+  reconstructGroup as deriveGroup,
+  engineKeyPackage,
+  engineState,
+} from './fixtures/engine.js'
 
 const enc = (obj: unknown) => new TextEncoder().encode(JSON.stringify(obj))
 

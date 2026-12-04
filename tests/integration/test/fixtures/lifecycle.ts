@@ -9,9 +9,9 @@ import {
 } from '@kokuin/controller'
 import { createFullIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import { type ControllerBinding, exportGroupInfo, type GroupHandle } from '@kumiai/mls'
+import { independentPeer } from '@kumiai/mls-rpc-testing'
 
 import { snapshotForChain } from './controller-chain.js'
-import { independentPeer } from './independent-peer.js'
 export const controllerSeed = new Uint8Array(32).fill(31)
 export const inception = await createInception({ seed: controllerSeed, profile: 0 })
 export const controllerID = didFromInception(inception.event)
@@ -87,7 +87,10 @@ export async function lowLevelExternal(params: {
   binding?: ControllerBinding
   resync?: boolean
 }) {
-  const peer = await independentPeer(params.identity, params.binding)
+  const peer = await independentPeer(params.identity, params.binding, {
+    notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+    notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+  })
   const { groupInfo } = await exportGroupInfo({ group: params.group })
   return peer.external(groupInfo, params.resync ?? true)
 }

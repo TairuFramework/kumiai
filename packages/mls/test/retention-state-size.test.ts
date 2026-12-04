@@ -2,7 +2,7 @@ import { randomIdentity } from '@kokuin/token'
 import { createCommit, encode, mlsMessageEncoder } from 'ts-mls'
 import { expect, test } from 'vitest'
 
-import type { EngineState } from '../src/engine/state.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import {
   commitInvite,
   createGroup,
@@ -12,9 +12,14 @@ import {
   processWelcome,
 } from '../src/group.js'
 import { KUMIAI_KEY_RETENTION_CONFIG } from '../src/group-context.js'
-import { deriveGroup } from '../src/group-handle.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
-import { encodeEngine, engineCheckpoint, engineContext, engineState } from './fixtures/engine.js'
+import {
+  reconstructGroup as deriveGroup,
+  encodeEngine,
+  engineCheckpoint,
+  engineContext,
+  engineState,
+} from './fixtures/engine.js'
 
 async function group(size: number): Promise<Array<GroupHandle>> {
   const admin = randomIdentity()

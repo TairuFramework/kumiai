@@ -26,7 +26,8 @@ import { foldControllerLog, memberTombstoneIndices } from '../src/controller-log
 import type { ControllerBinding } from '../src/credential.js'
 import { verifyLeafCredential } from '../src/engine/authentication.js'
 import { incomingFacts } from '../src/engine/incoming.js'
-import type { EngineState } from '../src/engine/state.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import { LeafBindingError, RevokeProofError } from '../src/errors.js'
 import { commitLedgerEntries } from '../src/group.js'
 import { buildCommitPolicyContext } from '../src/group-handle.js'
@@ -815,7 +816,7 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
   const group = later.author
   await f.receiver.processMessage({ message: later.message })
   const late = await rawApplication(f.receiver)
-  expect(await isLapsed(group, leaf)).toBe(true)
+  expect(await isLapsed(group, ownedLeaf(leaf))).toBe(true)
   expect(
     await recoverySignerEligible({
       group,
@@ -832,7 +833,7 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
     await timedBinding({ identity: agent(85), iat: 251, exp: 900 }),
   )
   const joined = await welcome.process()
-  expect(await isLapsed(joined.group, leaf)).toBe(true)
+  expect(await isLapsed(joined.group, ownedLeaf(leaf))).toBe(true)
   expect((await api.removeLapsedLeaves(later.joined)).removed).toContain(f.device.id)
 })
 

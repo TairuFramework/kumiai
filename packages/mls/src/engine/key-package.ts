@@ -21,6 +21,7 @@ import { verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential as makeMLSCredential } from './credential.js'
 import { toEngineCapabilities } from './extensions.js'
 import { encodePrivatePackage, encodePublicPackage } from './key-package-codec.js'
+import { nativeContext } from './native-state.js'
 
 export type AssertBindingAuthorTimeParams = {
   controller?: ControllerBinding
@@ -73,7 +74,7 @@ async function buildBundle(
       judging: () => ({ registry, stage: 'full', mode: 'admit' }),
     })
   }
-  const { cipherSuite } = await resolveMlsContext(options)
+  const { cipherSuite } = nativeContext(await resolveMlsContext(options))
   const result = await generateKeyPackageWithKey({
     credential,
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },

@@ -9,7 +9,8 @@ import type { GroupExtension, GroupOptions, YieldOptions } from '../types.js'
 import { verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential as makeMLSCredential } from './credential.js'
 import { toEngineCapabilities, toEngineExtensions } from './extensions.js'
-import type { EngineContext, EngineState } from './state.js'
+import { type NativeState, nativeContext } from './native-state.js'
+import type { EngineContext } from './state.js'
 
 export async function prepareEngineCreator(
   identity: OwnIdentity,
@@ -34,20 +35,20 @@ export async function prepareEngineCreator(
   }) {
     const { groupID, context, extensions } = params
     const state = await withJudging(
-      context,
+      nativeContext(context),
       { registry, stage: 'full', mode: 'admit', yield: options.yield },
       async (judgedContext) => {
         const keyPackage = await generateKeyPackageWithKey({
           lifetime: defaultKeyPackageLifetime(),
           credential: mlsCredential,
           signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
-          cipherSuite: judgedContext.cipherSuite,
+          cipherSuite: nativeContext(judgedContext).cipherSuite,
           capabilities: toEngineCapabilities(
             buildLeafCapabilities(extensions, options?.capabilities),
           ),
         })
         return mlsCreateGroup({
-          context: judgedContext,
+          context: nativeContext(judgedContext),
           groupId: new TextEncoder().encode(groupID),
           keyPackage: keyPackage.publicPackage,
           privateKeyPackage: keyPackage.privatePackage,
@@ -55,6 +56,6 @@ export async function prepareEngineCreator(
         })
       },
     )
-    return { state: state as EngineState }
+    return { state: state as NativeState }
   }
 }

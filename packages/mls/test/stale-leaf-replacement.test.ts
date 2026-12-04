@@ -14,7 +14,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { ControllerBinding } from '../src/credential.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { leafFacts } from '../src/engine/incoming.js'
-import type { EngineState } from '../src/engine/state.js'
+import type { NativeState as EngineState } from '../src/engine/native-state.js'
+import { ownedLeaf } from '../src/engine/state-access.js'
 import {
   commitInvite,
   createGroup,
@@ -24,7 +25,7 @@ import {
 } from '../src/group.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { defaultKeyPackageLifetime } from '../src/group-credential.js'
-import { deriveGroup, type GroupHandle } from '../src/group-handle.js'
+import type { GroupHandle } from '../src/group-handle.js'
 import { bindingIssuedAt } from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { leafAt, validateEntry } from '../src/lifecycle.js'
@@ -32,6 +33,7 @@ import { assertNewerBinding } from '../src/stale-leaf.js'
 import {
   bundleBytes,
   commitProposals,
+  reconstructGroup as deriveGroup,
   engineContext,
   engineState,
   publicPackageBytes,
@@ -544,7 +546,7 @@ test('membership key package replaces a stale leaf only when newer', async () =>
 test('membership renewal with an older iat is refused', async () => {
   const f = await staleMembership()
   const leaf = (await rawBundle(f.author, f.bob, { ...f.binding, iat: 99 })).publicPackage.leafNode
-  await expect(validateEntry(f.author, leaf, f.old)).rejects.toMatchObject({
+  await expect(validateEntry(f.author, ownedLeaf(leaf), ownedLeaf(f.old))).rejects.toMatchObject({
     reason: 'renewal-order',
   })
 })

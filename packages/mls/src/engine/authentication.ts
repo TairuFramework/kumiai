@@ -24,8 +24,12 @@ import {
 } from '@kokuin/token'
 import { constantTimeEqual } from '@sozai/bytes'
 import { fromB64U, fromUTF } from '@sozai/codec'
-import type { AuthenticationService, Credential, CredentialBatchItem } from 'ts-mls'
-import { defaultCredentialTypes } from 'ts-mls'
+import {
+  type AuthenticationService,
+  type Credential,
+  type CredentialBatchItem,
+  defaultCredentialTypes,
+} from 'ts-mls'
 
 import {
   assertCapabilityLifetime,
@@ -50,6 +54,10 @@ import {
   recordedLogOf,
 } from '../registry.js'
 import type { YieldOptions } from '../types.js'
+import type { LeafCredentialFacts } from './incoming.js'
+import { basicCredentialIdentity } from './lifecycle.js'
+import { nativeContext } from './native-state.js'
+import type { EngineContext } from './state.js'
 
 export { MLS_LEAF_ACT, MLS_LEAF_RES } from '../capability.js'
 
@@ -661,4 +669,40 @@ export function createDIDAuthenticationService(
       }
     },
   }
+}
+
+export function credentialContext(
+  context: EngineContext,
+  validate: (item: {
+    leaf: LeafCredentialFacts & {
+      verify: (options: Parameters<typeof verifyLeafCredential>[2]) => Promise<void>
+    }
+    previous?: LeafCredentialFacts
+    validate: (context: EngineContext) => Promise<boolean>
+  }) => Promise<boolean>,
+): EngineContext {
+  const scoped = {
+    ...nativeContext(context),
+    authService: batchAuthService(async (item) =>
+      validate({
+        leaf: {
+          identity: basicCredentialIdentity(item.credential) ?? null,
+          signaturePublicKey: item.signaturePublicKey.slice(),
+          verify: async (options) => {
+            await verifyLeafCredential(item.credential, item.signaturePublicKey, options)
+          },
+        },
+        previous:
+          item.oldCredential == null
+            ? undefined
+            : {
+                identity: basicCredentialIdentity(item.oldCredential.credential) ?? null,
+                signaturePublicKey: item.oldCredential.signaturePublicKey.slice(),
+              },
+        validate: async (judged) =>
+          (await nativeContext(judged).authService.validateCredentialBatch([[item]])).kind === 'ok',
+      }),
+    ),
+  }
+  return scoped
 }

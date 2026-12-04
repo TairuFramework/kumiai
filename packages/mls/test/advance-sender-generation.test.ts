@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { randomIdentity } from '@kokuin/token'
+import { readSenderData } from '@kumiai/mls-testing'
 import {
   type ClientConfig,
   type CryptoProvider,
@@ -23,8 +24,7 @@ import { parse, parseAllDocuments } from 'yaml'
 
 import { createEngineContext } from '../src/engine/context.js'
 import { nobleCryptoProvider } from '../src/engine/crypto.js'
-import { expandWithLabel } from '../src/engine/sender-data.js'
-import type { EngineContext, EngineState } from '../src/engine/state.js'
+import { type NativeState as EngineState, nativeContext } from '../src/engine/native-state.js'
 import { HandshakeWindowError } from '../src/errors.js'
 import {
   commitInvite,
@@ -35,7 +35,6 @@ import {
   processWelcome,
   removeMember,
 } from '../src/group.js'
-import { deriveGroup } from '../src/group-handle.js'
 import {
   HandshakeReservationError,
   HandshakeWindowConfigError,
@@ -47,6 +46,7 @@ import { createClientPolicyContext } from './fixtures/client-policy.js'
 import {
   constructFromEngine,
   decodeEngine,
+  reconstructGroup as deriveGroup,
   encodeEngine,
   engineCheckpoint,
   engineContext,
@@ -359,7 +359,7 @@ describe('GroupHandle.advanceSenderGeneration', () => {
         label: 'holding unapplied proposals',
         setup: async () => {
           const { bobGroup } = await twoMemberGroup('advance-refuse-proposals')
-          await proposeSelfRemoval(bobGroup)
+          await proposeSelfRemoval(bobGroup, { persist: () => {} })
           expect(bobGroup.pendingProposals()).not.toHaveLength(0)
           return bobGroup
         },
@@ -446,10 +446,14 @@ describe('GroupHandle.advanceSenderGeneration', () => {
         ...checkpoint,
         credential: bobGroup.credential,
         ledger: bobGroup.ledger,
-        context: await createEngineContext({
-          engineProvider: provider,
-          authService: engineContext(bobGroup).authService,
-        }),
+        context: nativeContext(
+          nativeContext(
+            await createEngineContext({
+              engineProvider: provider,
+              authService: engineContext(bobGroup).authService,
+            }),
+          ),
+        ),
       })
       const chainSecret = ownApplication(group)?.secret.slice()
       const before = encodeEngine(engineCheckpoint(group))
@@ -479,10 +483,14 @@ describe('GroupHandle.advanceSenderGeneration', () => {
         ...checkpoint,
         credential: bobGroup.credential,
         ledger: bobGroup.ledger,
-        context: await createEngineContext({
-          engineProvider: provider,
-          authService: engineContext(bobGroup).authService,
-        }),
+        context: nativeContext(
+          nativeContext(
+            await createEngineContext({
+              engineProvider: provider,
+              authService: engineContext(bobGroup).authService,
+            }),
+          ),
+        ),
       })
       const before = encodeEngine(engineCheckpoint(group))
 
@@ -491,10 +499,14 @@ describe('GroupHandle.advanceSenderGeneration', () => {
         ...(decodeEngine(before) ?? checkpoint),
         credential: bobGroup.credential,
         ledger: bobGroup.ledger,
-        context: await createEngineContext({
-          engineProvider: counting.provider,
-          authService: engineContext(bobGroup).authService,
-        }),
+        context: nativeContext(
+          nativeContext(
+            await createEngineContext({
+              engineProvider: counting.provider,
+              authService: engineContext(bobGroup).authService,
+            }),
+          ),
+        ),
       })
       counting.control.failAt = Number.POSITIVE_INFINITY
       await twin.encrypt({ plaintext: new Uint8Array() })
@@ -551,32 +563,13 @@ describe('GroupHandle.advanceSenderGeneration', () => {
 async function framedGeneration(group: GroupHandle, frame: Uint8Array): Promise<number> {
   const message = decode(mlsMessageDecoder, frame)
   if (message?.wireformat !== wireformats.mls_private_message) throw new Error('not private')
-  const pm = message.privateMessage
-  const { cipherSuite } = engineContext(group)
-  const sample = pm.ciphertext.subarray(0, cipherSuite.kdf.size)
-  const secret = engineState(group).keySchedule.senderDataSecret
-  const key = await expandWithLabel(
-    engineContext(group) as EngineContext,
-    secret,
-    'key',
-    sample,
-    cipherSuite.hpke.keyLength,
-  )
-  const nonce = await expandWithLabel(
-    engineContext(group) as EngineContext,
-    secret,
-    'nonce',
-    sample,
-    cipherSuite.hpke.nonceLength,
-  )
-  if (pm.groupId.length >= 64) throw new Error('fixture group ID too long')
-  const aad = new Uint8Array(1 + pm.groupId.length + 9)
-  aad[0] = pm.groupId.length
-  aad.set(pm.groupId, 1)
-  new DataView(aad.buffer).setBigUint64(1 + pm.groupId.length, pm.epoch)
-  aad[aad.length - 1] = pm.contentType
-  const opened = await cipherSuite.hpke.decryptAead(key, nonce, aad, pm.encryptedSenderData)
-  return new DataView(opened.buffer, opened.byteOffset, opened.byteLength).getUint32(4)
+  return (
+    await readSenderData({
+      message: message.privateMessage,
+      senderDataSecret: engineState(group).keySchedule.senderDataSecret,
+      cipherSuite: engineContext(group).cipherSuite,
+    })
+  ).generation
 }
 
 describe('GroupHandle.reserveHandshakeGeneration', () => {
@@ -806,10 +799,14 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
       ...checkpoint,
       credential: bobGroup.credential,
       ledger: bobGroup.ledger,
-      context: await createEngineContext({
-        engineProvider: counting.provider,
-        authService: engineContext(bobGroup).authService,
-      }),
+      context: nativeContext(
+        nativeContext(
+          await createEngineContext({
+            engineProvider: counting.provider,
+            authService: engineContext(bobGroup).authService,
+          }),
+        ),
+      ),
     })
     counting.control.failAt = Number.MAX_SAFE_INTEGER
     const held = new Set(Object.values(engineState(current).secretTree.intermediateNodes))
@@ -854,7 +851,7 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
 
   test('preserves pending proposals rather than imposing the application send gate', async () => {
     const { bobGroup } = await twoMemberGroup('reserve-with-proposals')
-    await proposeSelfRemoval(bobGroup)
+    await proposeSelfRemoval(bobGroup, { persist: () => {} })
     const proposals = engineState(bobGroup).unappliedProposals
     await bobGroup.reserveHandshakeGeneration(async () => {})
     expect(engineState(bobGroup).unappliedProposals).toBe(proposals)

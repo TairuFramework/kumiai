@@ -1,5 +1,6 @@
 import { encodeMultibase, normalizeDID, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import { exportGroupInfo, type GroupHandle, verifyRecoveryRequest } from '@kumiai/mls'
+import { independentPeer } from '@kumiai/mls-rpc-testing'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@sozai/bytes'
 import {
@@ -11,14 +12,15 @@ import {
   wireformats,
 } from 'ts-mls'
 
-import { independentPeer } from './independent-peer.js'
-
 export async function attestPublicGroupInfo(
   group: GroupHandle,
   identity: OwnIdentity,
   request: Uint8Array,
 ) {
-  const peer = await independentPeer(identity)
+  const peer = await independentPeer(identity, undefined, {
+    notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+    notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+  })
   const verified = await verifyRecoveryRequest({ token: new TextDecoder().decode(request) })
   const exported = await exportGroupInfo({ group })
   return sealRecoveryGroupInfo({
@@ -83,7 +85,10 @@ export async function sealStockVerdict(
   request: Uint8Array,
   verdict: Record<string, unknown>,
 ) {
-  const peer = await independentPeer(identity)
+  const peer = await independentPeer(identity, undefined, {
+    notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+    notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+  })
   const verified = await verifyRecoveryRequest({ token: new TextDecoder().decode(request) })
   const text = new TextEncoder()
   const field = (value: string) => {
