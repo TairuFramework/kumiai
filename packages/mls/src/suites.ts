@@ -57,50 +57,57 @@ function extractAndExpand({
   return labeledExpand(sha256, prk, 'shared_secret', kemContext, secretLength, suiteID)
 }
 
-export const DHKEM_X25519_HKDF_SHA256: KemDescriptor = {
-  name: 'DHKEM-X25519-HKDF-SHA256',
-  id: 0x0020,
-  publicKeyLength: 32,
-  encLength: 32,
-  secretLength: 32,
-  encap({ recipientPublicKey, randomBytes }) {
-    const ek = randomBytes(this.secretLength)
-    const enc = x25519.getPublicKey(ek)
-    const dh = x25519.getSharedSecret(ek, recipientPublicKey)
-    const kemContext = concatBytes(enc, recipientPublicKey)
-    const sharedSecret = extractAndExpand({
-      dh,
-      kemContext,
-      suiteID: kemSuiteID(this.id),
-      secretLength: this.secretLength,
-    })
-    return { sharedSecret, enc }
-  },
-  decap({ enc, recipientPrivateKey }) {
-    const dh = x25519.getSharedSecret(recipientPrivateKey, enc)
-    const recipientPublicKey = x25519.getPublicKey(recipientPrivateKey)
-    const kemContext = concatBytes(enc, recipientPublicKey)
-    return extractAndExpand({
-      dh,
-      kemContext,
-      suiteID: kemSuiteID(this.id),
-      secretLength: this.secretLength,
-    })
-  },
-  deriveKeyPair(ikm) {
-    const suiteID = kemSuiteID(this.id)
-    const dkpPRK = labeledExtract(sha256, new Uint8Array(0), 'dkp_prk', ikm, suiteID)
-    const privateKey = labeledExpand(
-      sha256,
-      dkpPRK,
-      'sk',
-      new Uint8Array(0),
-      this.secretLength,
-      suiteID,
-    )
-    return { privateKey, publicKey: x25519.getPublicKey(privateKey) }
-  },
+type CreateDHKEMX25519Params = { id: number }
+
+export function createDHKEMX25519({ id }: CreateDHKEMX25519Params): KemDescriptor {
+  const secretLength = 32
+  const suiteID = kemSuiteID(id)
+  return {
+    name: 'DHKEM-X25519-HKDF-SHA256',
+    id,
+    publicKeyLength: 32,
+    encLength: 32,
+    secretLength,
+    encap({ recipientPublicKey, randomBytes }) {
+      const ek = randomBytes(secretLength)
+      const enc = x25519.getPublicKey(ek)
+      const dh = x25519.getSharedSecret(ek, recipientPublicKey)
+      const kemContext = concatBytes(enc, recipientPublicKey)
+      const sharedSecret = extractAndExpand({
+        dh,
+        kemContext,
+        suiteID,
+        secretLength,
+      })
+      return { sharedSecret, enc }
+    },
+    decap({ enc, recipientPrivateKey }) {
+      const dh = x25519.getSharedSecret(recipientPrivateKey, enc)
+      const recipientPublicKey = x25519.getPublicKey(recipientPrivateKey)
+      const kemContext = concatBytes(enc, recipientPublicKey)
+      return extractAndExpand({
+        dh,
+        kemContext,
+        suiteID,
+        secretLength,
+      })
+    },
+    deriveKeyPair(ikm) {
+      const dkpPRK = labeledExtract(sha256, new Uint8Array(0), 'dkp_prk', ikm, suiteID)
+      const privateKey = labeledExpand(
+        sha256,
+        dkpPRK,
+        'sk',
+        new Uint8Array(0),
+        secretLength,
+        suiteID,
+      )
+      return { privateKey, publicKey: x25519.getPublicKey(privateKey) }
+    },
+  }
 }
+
+export const DHKEM_X25519_HKDF_SHA256: KemDescriptor = createDHKEMX25519({ id: 0x0020 })
 
 export const ED25519_SCHEME: SignatureSchemeDescriptor = {
   name: 'Ed25519',

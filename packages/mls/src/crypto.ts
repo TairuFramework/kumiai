@@ -22,7 +22,7 @@ import { constantTimeEqual } from '@sozai/bytes'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 import type { CiphersuiteImpl, CryptoProvider, Hash, Hpke, Kdf, Rng, Signature } from 'ts-mls'
 
-import { i2osp, labeledExpand, labeledExtract } from './hpke-primitives.js'
+import { type HashFn, i2osp, labeledExpand, labeledExtract } from './hpke-primitives.js'
 import {
   CIPHERSUITES,
   type CiphersuiteDescriptor,
@@ -32,8 +32,6 @@ import {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-type HashFn = typeof sha256 | typeof sha384 | typeof sha512
 
 function getHashFn(name: string): { hash: HashFn; size: number } {
   // Normalize: ts-mls uses both "SHA-256" and "SHA256" (from HKDF-SHA256)
@@ -88,7 +86,7 @@ function makeKdf(kdfName: string): Kdf {
 }
 
 // ---------------------------------------------------------------------------
-// Signature (Ed25519)
+// Signature
 // ---------------------------------------------------------------------------
 
 type MakeSignatureParams = {
@@ -135,7 +133,7 @@ function makeRng(runtime: Runtime, customRandomBytes?: (n: number) => Uint8Array
 }
 
 // ---------------------------------------------------------------------------
-// HPKE (RFC 9180) — X25519 KEM + HKDF + AES-GCM / ChaCha20-Poly1305
+// HPKE (RFC 9180)
 // ---------------------------------------------------------------------------
 
 type AEADCipher = (

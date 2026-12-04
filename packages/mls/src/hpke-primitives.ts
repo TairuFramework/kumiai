@@ -2,7 +2,7 @@ import { expand as hkdfExpand, extract as hkdfExtract } from '@noble/hashes/hkdf
 import type { sha256, sha384, sha512 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@noble/hashes/utils.js'
 
-type HashFn = typeof sha256 | typeof sha384 | typeof sha512
+export type HashFn = typeof sha256 | typeof sha384 | typeof sha512
 
 export function i2osp(value: number, w: number): Uint8Array {
   const result = new Uint8Array(w)

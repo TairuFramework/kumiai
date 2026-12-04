@@ -11,6 +11,7 @@ import { MLS_LEAF_KEY_ALGORITHM } from '../src/index.js'
 import {
   CIPHERSUITES,
   type CiphersuiteDescriptor,
+  createDHKEMX25519,
   DHKEM_X25519_HKDF_SHA256,
   ED25519_SCHEME,
 } from '../src/suites.js'
@@ -18,13 +19,22 @@ import {
 const input = new TextEncoder().encode('fixed input')
 const randomBytes = (n: number): Uint8Array => new Uint8Array(n).fill(42)
 
+it.each([DHKEM_X25519_HKDF_SHA256, createDHKEMX25519({ id: 0xfff0 })])(
+  'supports destructured KEM operations for ID $id',
+  ({ encap, decap, deriveKeyPair }) => {
+    const recipient = deriveKeyPair(new Uint8Array(32).fill(1))
+    const { enc, sharedSecret } = encap({ recipientPublicKey: recipient.publicKey, randomBytes })
+    expect(decap({ enc, recipientPrivateKey: recipient.privateKey })).toEqual(sharedSecret)
+  },
+)
+
 it('seals and opens under a suite registered only in the test table', async () => {
   const testSuite: CiphersuiteDescriptor = {
     id: 0xf001,
     hash: 'SHA-256',
     kdf: 'HKDF-SHA256',
     aead: 'AES128GCM',
-    kem: { ...DHKEM_X25519_HKDF_SHA256, id: 0xfff0 },
+    kem: createDHKEMX25519({ id: 0xfff0 }),
     signature: ED25519_SCHEME,
   }
   const { hpke } = await createNobleCryptoProvider({
