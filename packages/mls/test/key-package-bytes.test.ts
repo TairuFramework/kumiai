@@ -21,12 +21,16 @@ import { ledgerEntryDigest } from '../src/ledger.js'
 
 test('byte constructors copy their input', async () => {
   const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
-  const publicCopy = keyPackageBytes(Uint8Array.from(bundle.publicPackage))
-  const privateCopy = privateKeyPackageBytes(Buffer.from(bundle.privatePackage))
+  const publicInput = Uint8Array.from(bundle.publicPackage)
+  const privateInput = Buffer.from(bundle.privatePackage)
+  const publicCopy = keyPackageBytes(publicInput)
+  const privateCopy = privateKeyPackageBytes(privateInput)
+  publicInput.fill(0xff)
+  privateInput.fill(0xff)
   expect(publicCopy).toEqual(bundle.publicPackage)
-  expect(privateCopy).toEqual(bundle.privatePackage)
-  expect(publicCopy).not.toBe(bundle.publicPackage)
-  expect(privateCopy).not.toBe(bundle.privatePackage)
+  expect(Uint8Array.from(privateCopy)).toEqual(bundle.privatePackage)
+  expect(publicCopy).not.toBe(publicInput)
+  expect(privateCopy).not.toBe(privateInput)
 })
 
 test('keyPackageBytes rejects non-key-package bytes', () => {
