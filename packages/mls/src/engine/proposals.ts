@@ -16,7 +16,6 @@ export function toPendingProposals(proposals: UnappliedProposals): Array<Pending
       case 7: {
         const extensions: Array<GroupExtension> = []
         for (const { extensionType, extensionData } of proposal.groupContextExtensions.extensions) {
-          // ts-mls exports no structured-data encoder; fail closed as in evaluateGroupContextExtensions.
           if (!(extensionData instanceof Uint8Array)) return other
           extensions.push({ type: extensionType, data: new Uint8Array(extensionData) })
         }

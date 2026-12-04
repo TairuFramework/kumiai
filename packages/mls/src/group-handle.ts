@@ -853,32 +853,26 @@ export class GroupHandle {
     return this.#state.groupContext.treeHash
   }
 
-  /** Unapplied proposals as kumiai types, in a fresh array. */
   pendingProposals(): Array<PendingProposal> {
     return toPendingProposals(this.#state.unappliedProposals)
   }
 
-  /** This member's leaf index in the ratchet tree. */
   get ownLeafIndex(): number {
     return ownLeafIndex(this.#state)
   }
 
-  /** Next application generation for this member, zero before its ratchet exists. */
   senderGeneration(): number {
     return ownSenderGeneration(this.#state)
   }
 
-  /** Application generations by tree node index, including this member, as a fresh map. */
   receiveGenerations(): Map<number, number> {
     return receiveGenerations(this.#state)
   }
 
-  /** Unused application generations by tree node index, as fresh maps and sets. */
   receiveUnusedGenerations(): Map<number, Set<number>> {
     return receiveUnusedGenerations(this.#state)
   }
 
-  /** A lapsed leaf still reports true; advanceSenderGeneration throws LeafLapsedError for it. */
   get canAdvanceSender(): boolean {
     return canAdvanceSender(this.#state)
   }
