@@ -1,4 +1,6 @@
 export type LeafBindingReason =
+  | 'capability-missing'
+  | 'capability-invalid'
   | 'missing-holder-evidence'
   | 'holder-evidence-mismatch'
   | 'issuer-mismatch'
