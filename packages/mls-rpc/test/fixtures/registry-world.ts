@@ -1,5 +1,16 @@
+import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
+  type CommitInviteResult,
+  commitInvite,
+  controlCapabilities,
+  createInvite,
+  createKeyPackageBundle,
+  ledgerEntryDigest,
+} from '@kumiai/mls'
+import {
+  createGroupMLS,
   createLedgerEntrySlot,
+  createRegistryHandleAccess,
   GroupHandleRegistry,
   type GroupHandleRegistryParams,
   type GroupStateStore,
@@ -34,7 +45,12 @@ export type RegistryMember = {
   restart(overrides?: RegistryOverrides): GroupHandleRegistry<MemoryScope>
 }
 export type RegistryOverrides = Partial<Omit<GroupHandleRegistryParams<MemoryScope>, 'scopes'>>
-export type CreateRegistryGroupParams = { id: string; size: number; registry?: RegistryOverrides }
+export type CreateRegistryGroupParams = {
+  id: string
+  size: number
+  registry?: RegistryOverrides
+  includeCommitter?: boolean
+}
 export type RegistryGroup = { groupID: string; real: RealGroup; members: Array<RegistryMember> }
 
 type WrapStoreMethodParams<Method extends keyof GroupStateStore> = {
@@ -127,7 +143,8 @@ export async function createRegistryGroup(
 ): Promise<RegistryGroup> {
   const real = await createRealGroupFactory(createLedgerEntrySlot)(params.size, params.id)
   const members: Array<RegistryMember> = []
-  for (const member of real.members) {
+  const participants = params.includeCommitter ? [real.committer, ...real.members] : real.members
+  for (const member of participants) {
     const world = createMemoryGroupStateWorld()
     const store = probe(world)
     const restart = (overrides?: RegistryOverrides) =>
@@ -144,7 +161,7 @@ export async function createRegistryGroup(
   return { groupID: params.id, real, members }
 }
 
-export function createManualScheduler(): ManualScheduler {
+export function createManualScheduler(onSchedule?: (delayMs: number) => void): ManualScheduler {
   const pending: ManualScheduler['pending'] = []
   const tasks: Array<{
     state: { delayMs: number; cancelled: boolean }
@@ -153,6 +170,7 @@ export function createManualScheduler(): ManualScheduler {
   return {
     pending,
     schedule: (callback, delayMs) => {
+      onSchedule?.(delayMs)
       const state = { delayMs, cancelled: false }
       pending.push(state)
       tasks.push({ state, callback })
@@ -170,6 +188,116 @@ export function createManualScheduler(): ManualScheduler {
         await task.callback()
         return
       }
+    },
+  }
+}
+
+export type RegistryCryptoGroup = {
+  group: RegistryGroup
+  groupID: string
+  aliceRegistry: GroupHandleRegistry<MemoryScope>
+  bobRegistry: GroupHandleRegistry<MemoryScope>
+  alice: OwnIdentity
+  aliceMember: RegistryMember
+  bobMember: RegistryMember
+  scheduler: ManualScheduler
+  restarts: Array<GroupHandleRegistry<MemoryScope>>
+  restart(): GroupHandleRegistry<MemoryScope>
+  invite(): Promise<CommitInviteResult>
+  process(registry: GroupHandleRegistry<MemoryScope>, commit: Uint8Array): Promise<unknown>
+}
+
+export function registryEpoch(
+  registry: GroupHandleRegistry<MemoryScope>,
+  groupID: string,
+): Promise<number> {
+  return registry.readHandle({ groupID, fn: (handle) => Number(handle.epoch) })
+}
+
+export async function createRegistryCryptoGroup(
+  id: string,
+  onSchedule?: (delayMs: number) => void,
+): Promise<RegistryCryptoGroup> {
+  const scheduler = createManualScheduler(onSchedule)
+  const group = await createRegistryGroup({
+    id,
+    size: 1,
+    includeCommitter: true,
+    registry: { scheduleReceiveFlush: scheduler.schedule },
+  })
+  const [aliceMember, bobMember] = group.members
+  const bob = group.real.members[0]
+  if (aliceMember == null || bobMember == null || bob == null) throw new Error('missing members')
+  const groupID = group.groupID
+  const restarts: Array<GroupHandleRegistry<MemoryScope>> = []
+  return {
+    group,
+    groupID,
+    aliceRegistry: aliceMember.registry,
+    bobRegistry: bobMember.registry,
+    alice: group.real.committer.identity,
+    aliceMember,
+    bobMember,
+    scheduler,
+    restarts,
+    restart: () => {
+      const registry = bobMember.restart()
+      restarts.push(registry)
+      return registry
+    },
+    invite: async () => {
+      const identity = randomIdentity()
+      const bundle = await createKeyPackageBundle({
+        now: Date.now,
+        identity,
+        capabilities: controlCapabilities(),
+      })
+      return aliceMember.registry.withHandleReplacingInTransaction({
+        groupID,
+        scope: aliceMember.world.scopes.base,
+        fn: async ({ handle }) => {
+          const { invite } = await createInvite({
+            group: handle,
+            identity: group.real.committer.identity,
+            recipientDID: identity.id,
+            permission: 'member',
+          })
+          for (const token of invite.ledgerEntries)
+            group.real.bodies.set(ledgerEntryDigest(token), token)
+          const built = await commitInvite({
+            now: Date.now,
+            group: handle,
+            keyPackage: bundle.publicPackage,
+            invite,
+          })
+          return { result: built, updated: built.newGroup }
+        },
+      })
+    },
+    process: (registry, commit) => {
+      const access = createRegistryHandleAccess({
+        registry,
+        groupID,
+        scope: bobMember.world.scopes.base,
+        initialEpoch: 1,
+      })
+      access.mutate = (fn) =>
+        registry.withHandleReplacingInTransaction({
+          groupID,
+          scope: bobMember.world.scopes.base,
+          options: { entrySlot: bob.slot },
+          fn: async ({ handle }) => {
+            let updated = handle
+            const result = await fn(handle, async (current) => {
+              updated = current
+            })
+            return { result, updated }
+          },
+        })
+      return createGroupMLS({ access, identity: bob.identity, entrySlot: bob.slot }).processCommit({
+        commit,
+        context: { resolveLedgerEntries: group.real.resolveLedgerEntries },
+      })
     },
   }
 }
