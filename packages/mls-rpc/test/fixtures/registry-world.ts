@@ -5,6 +5,7 @@ import {
   controlCapabilities,
   createInvite,
   createKeyPackageBundle,
+  type GroupHandle,
   ledgerEntryDigest,
 } from '@kumiai/mls'
 import {
@@ -145,20 +146,40 @@ export async function createRegistryGroup(
   const members: Array<RegistryMember> = []
   const participants = params.includeCommitter ? [real.committer, ...real.members] : real.members
   for (const member of participants) {
-    const world = createMemoryGroupStateWorld()
-    const store = probe(world)
-    const restart = (overrides?: RegistryOverrides) =>
-      new GroupHandleRegistry({
-        runtime: createRuntime(),
-        ...params.registry,
-        ...overrides,
-        scopes: world.scopes,
-      })
-    const registry = restart()
-    await registry.seed({ groupID: params.id, handle: member.handle, scope: world.scopes.base })
-    members.push({ did: member.identity.id, world, store, registry, restart })
+    members.push(
+      await createRegistryMember({
+        groupID: params.id,
+        did: member.identity.id,
+        handle: member.handle,
+        registry: params.registry,
+      }),
+    )
   }
   return { groupID: params.id, real, members }
+}
+
+export type CreateRegistryMemberParams = {
+  groupID: string
+  did: string
+  handle: GroupHandle
+  registry?: RegistryOverrides
+}
+
+export async function createRegistryMember(
+  params: CreateRegistryMemberParams,
+): Promise<RegistryMember> {
+  const world = createMemoryGroupStateWorld()
+  const store = probe(world)
+  const restart = (overrides?: RegistryOverrides) =>
+    new GroupHandleRegistry({
+      runtime: createRuntime(),
+      ...params.registry,
+      ...overrides,
+      scopes: world.scopes,
+    })
+  const registry = restart()
+  await registry.seed({ groupID: params.groupID, handle: params.handle, scope: world.scopes.base })
+  return { did: params.did, world, store, registry, restart }
 }
 
 export function createManualScheduler(onSchedule?: (delayMs: number) => void): ManualScheduler {
@@ -216,14 +237,17 @@ export function registryEpoch(
 
 export async function createRegistryCryptoGroup(
   id: string,
-  onSchedule?: (delayMs: number) => void,
+  options?: ((delayMs: number) => void) | { registry?: RegistryOverrides },
 ): Promise<RegistryCryptoGroup> {
-  const scheduler = createManualScheduler(onSchedule)
+  const scheduler = createManualScheduler(typeof options === 'function' ? options : undefined)
   const group = await createRegistryGroup({
     id,
     size: 1,
     includeCommitter: true,
-    registry: { scheduleReceiveFlush: scheduler.schedule },
+    registry: {
+      scheduleReceiveFlush: scheduler.schedule,
+      ...(typeof options === 'object' ? options.registry : undefined),
+    },
   })
   const [aliceMember, bobMember] = group.members
   const bob = group.real.members[0]
