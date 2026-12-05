@@ -109,7 +109,7 @@ The retained real-DB durable-open cases are where that crash path matters.
 | `group-handle-read.test.ts` | 114-124 |
 | `group-crypto-conformance.test.ts` | Delete all three `testGroupCryptoConformance` registrations: host crypto, entry seal and composed access. Keep pending coverage. |
 
-Delete these 17 duplicate encryptor cases. Keep the two transferred K cases until their kumiai replacements pass.
+Delete these 16 duplicate encryptor cases. Keep the two transferred K cases until their kumiai replacements pass.
 
 | D-bucket file | Delete ranges |
 | --- | --- |
