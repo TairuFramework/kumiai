@@ -20,7 +20,7 @@
 - Do NOT add tests for the triage's other gaps (G1-G13: `awaitRowOwner`, `isPersistedEpoch`, handle lineage, decrypt-failure fan-out, the 15 s backoff cap, scope variants, Postgres conformance, lock order, the error code, `#restoreShared`, `#loadRow` publish, the dispose timer).
 - The scopes double reproduces base-scope identity, `onCommit` running at once on base, rollback discarding writes, and reads isolated to the transaction. A double may be stricter than the real implementation, never more permissive.
 - Doubles live in private `*-testing` packages. No `/testing` subpath exports.
-- No internal-access hacks: no `createRequire`, no Reflect or Proxy reach-ins, no deep import paths. A test that needs a seam gets a typed, exported one owned by the package.
+- No internal-access hacks: no `createRequire` or `require(...)`, no Reflect or Proxy reach-ins, and no deep import path in any form (static or dynamic `import`, `export ... from`, `require`). A test that needs a seam gets a typed, exported one owned by the package.
 - Conventions: `type` not `interface`; `Array<T>`; no `any`; `#private` fields; no `readonly`, `private` or `protected`.
 - Any function, method, constructor or callback with 3 or more parameters takes one `<Name>Params` object, except where an existing kumiai contract fixes the signature (`MLSEncryptorRegistry`).
 - Named exported types, never `ReturnType<typeof ...>` (platform values such as `setTimeout` excepted). No blank lines inside objects, types or class-field runs. `ID`, `MLS`, `DID` casing.
@@ -48,7 +48,11 @@ These are decisions the brief left open or the recon got wrong. Each is binding 
 10. **The app-lane retry case** (durable-open 696-745) drives the lane through the public `createGroupPeer` with the existing `FakeHub` fixture. No new export is needed, because `createGroupPeer` is already the typed seam.
 11. **The access refusal message.** Kubun's `'Recovery head condition refused'` (access 49) names a Kubun concept (the controller-head condition, caught by the `head.?condition` ban), so it cannot be kept verbatim. kumiai throws `'Group state precondition refused'`. The adoption brief tells Kubun to translate that error back to its own message in the wrapper.
 12. **Default logger category:** `['kumiai', 'mls-rpc', 'group-handle-registry']`.
-13. **No public row-store seam.** Each memory double keeps its storage private. rpc-conformance's `createMemoryGroupStateStore` stays a standalone factory over closure state. The world's stores and transactions share committed values, locks and CAS through `memory-group-state-cells.ts`, a module internal to mls-rpc-testing that the index never re-exports. Only factories and port-typed values are exported. The Task 3 leak check bans `row` and `table` in exported identifiers of the three packages.
+13. **One memory implementation, no public row-store seam.** The group-state memory logic exists once, in `packages/mls-rpc-testing/src/memory-group-state-cells.ts`, a module internal to mls-rpc-testing that the index never re-exports. It holds the committed values, the opened records, the group locks and the CAS. Two factories build on it:
+    - `createMemoryGroupStateStore()`, which is fresh cells plus the base writer;
+    - `createMemoryGroupStateWorld()`, which shares one cells object between its base store and every transaction.
+
+    Task 1 moves `createMemoryGroupStateStore` out of rpc-conformance into mls-rpc-testing, because doubles belong in a `*-testing` package. That deletes the second copy. Kubun does not import it at `4e711835` (only `testGroupStateStoreConformance`), and in dev mode the removal is a changeset line. Only factories and port-typed values are exported. The Task 3 leak check bans `row` and `table` in exported identifiers of the three packages.
 14. **Memory world write semantics are at least as strict as SQL.** Every writer, base or transaction, waits on a group another open transaction has written, and that transaction's rollback releases the lock as its commit does. After the wait, the CAS is evaluated against the latest value at write time, as the version predicate inside the SQL `UPDATE` is (Kubun `store-p2p/src/ops/mls.ts` 92-113). Two transactions at the same expected version can never both succeed. A wait past `lockTimeoutMs` rejects with `MemoryLockTimeoutError`. If a ported case hits that timeout, it is waiting on itself: check the case against the real-backend outcome before changing either side.
 15. **The SQLite-only `skipIf` cases** (group-crypto 406, 849, 1097, 1235) port as plain unit cases. The pre-strip source (`0a3c3503^`) gives no reason. That the skip is a harness limit is an inference: each body spies on one shared store instance.
 16. **Red phase for ported cases.** Tasks 5-11 write tests against code already ported in Tasks 3-4, so they cannot fail first. Each of those tasks replaces the fail-first step with a mutation check: break the named line, see the named test fail, restore it.
@@ -60,7 +64,7 @@ These are decisions the brief left open or the recon got wrong. Each is binding 
 1. **A throwing `afterSave` hook inside a forced transaction.** Expect the transaction to roll back, the row and `groupEpoch` to stay put, and the error to reach the caller. Test: Task 5, `a throwing afterSave rolls back a forced transaction and publishes nothing`.
 2. **A precondition called with a scope already bound to a transaction.** Expect it to run inline in the caller's transaction, with that exact scope and no nested transaction. Test: Task 5, `a precondition inside a caller transaction runs on that transaction`.
 3. **A rejecting `beforeWrap`.** Expect the wrap to reject with that error, with no sender reservation and no generation spent. Test: Task 5, `a rejecting beforeWrap reserves and spends nothing`.
-4. **`settled` and `refresh` on a group the registry never loaded, or whose row is gone.** Expect `settled` to resolve at once and `refresh` to publish absence (`readControlSnapshot` throws `MissingGroupMLSStateError`). Test: Task 5, `settled and refresh on an unknown or deleted group`.
+4. **`settled` and `refresh` on a group the registry never loaded, or whose row is gone.** Expect `settled` to resolve at once in both cases. For `refresh`, expect a group never loaded to stay unloaded (`groupEpoch` null), and a deleted row to publish absence (`readControlSnapshot` throws `MissingGroupMLSStateError`). Tests: Task 5, `settled and refresh on a group never loaded` and `settled and refresh on a group whose row was deleted`.
 5. **A duplicate frame ID through `saveOpened`.** Expect the state to advance and the first record to be kept. Test: Task 1, conformance case `a saveOpened with a known frame ID keeps the first record`.
 
 ---
@@ -77,11 +81,14 @@ These are decisions the brief left open or the recon got wrong. Each is binding 
 | `packages/mls-rpc/src/index.ts` (modify) | exports |
 | `packages/mls-rpc/package.json` (modify) | add `@kokuin/crypto`, `@sozai/event`, `@sozai/log` (all `catalog:`) |
 | `packages/rpc-conformance/src/group-state-store.ts` (modify) | `saveOpened` in the mirror type, `listOpened` param, three cases |
-| `packages/rpc-conformance/src/memory-group-state-store.ts` (modify) | `saveOpened`, `listOpened`, `completeOpened`; the factory takes no arguments and its storage stays in the closure |
+| `packages/rpc-conformance/src/memory-group-state-store.ts` (delete) | moved to mls-rpc-testing (ruling 13) |
 | `packages/rpc-conformance/src/group-state-scopes.ts` (create) | `ConformanceGroupStateScopes` and `testGroupStateScopesConformance` |
-| `packages/mls-rpc-testing/src/memory-group-state-world.ts` (create) | the memory scopes double |
+| `packages/rpc-conformance/src/index.ts` (modify) | export the scopes suite and mirrors; drop the memory store export |
+| `packages/mls-rpc-testing/src/memory-group-state-cells.ts` (create, internal) | the single memory implementation: committed values, opened records, group locks, CAS |
+| `packages/mls-rpc-testing/src/memory-group-state-store.ts` (create) | `createMemoryGroupStateStore()` over fresh cells |
+| `packages/mls-rpc-testing/src/memory-group-state-world.ts` (create) | `createMemoryGroupStateWorld()`, the memory scopes double over shared cells |
 | `packages/mls-rpc/test/fixtures/registry-world.ts` (create) | registry group factory, store probe, manual scheduler |
-| `packages/mls-rpc/test/registry-*.test.ts` (create, 8 files) | the K cases by behaviour plus the new-surface tests |
+| `packages/mls-rpc/test/registry-*.test.ts` (create, 11 files) | `smoke`, `ports-conformance`, `hooks`, `cache`, `transactions`, `epochs`, `access`, `sender`, `receive`, `crypto`, `durable-open` |
 | `packages/mls-rpc/test/encryptor.test.ts` (modify) | the two roster cases |
 | `packages/mls-rpc/README.md`, `.changeset/sweet-bears-sing.md` (modify) | surface docs and release intent |
 | `docs/agents/plans/next/2026-12-05-b4c-kubun-adoption.md` (create) | the Kubun adoption brief |
@@ -92,7 +99,10 @@ These are decisions the brief left open or the recon got wrong. Each is binding 
 
 **Files:**
 - Modify: `packages/mls-rpc/src/group-state-store.ts`, `packages/mls-rpc/src/index.ts`
-- Modify: `packages/rpc-conformance/src/group-state-store.ts`, `packages/rpc-conformance/src/memory-group-state-store.ts`, `packages/rpc-conformance/src/index.ts`
+- Modify: `packages/rpc-conformance/src/group-state-store.ts`, `packages/rpc-conformance/src/index.ts`
+- Delete: `packages/rpc-conformance/src/memory-group-state-store.ts`
+- Create: `packages/mls-rpc-testing/src/memory-group-state-cells.ts` (internal), `packages/mls-rpc-testing/src/memory-group-state-store.ts`
+- Modify: `packages/mls-rpc-testing/src/index.ts`, `packages/mls-rpc-testing/package.json` (add `@kumiai/rpc-conformance: workspace:^` and `@sozai/async: catalog:` to `dependencies`)
 - Test: `packages/mls-rpc/test/group-state-store.test.ts`
 
 **Interfaces:**
@@ -117,7 +127,7 @@ export type GroupStateStore = {
 }
 ```
 
-- Produces, in rpc-conformance (structural mirrors and the standalone memory store; its storage stays private to the module):
+- Produces, in mls-rpc-testing (the cells module itself is not exported):
 
 ```ts
 export type MemoryGroupStateStore = ConformanceGroupStateStore & {
@@ -126,7 +136,11 @@ export type MemoryGroupStateStore = ConformanceGroupStateStore & {
 }
 
 export function createMemoryGroupStateStore(): MemoryGroupStateStore
+```
 
+- Produces, in rpc-conformance (structural mirrors):
+
+```ts
 export type GroupStateStoreConformanceParams<TStore extends ConformanceGroupStateStore> = {
   label: string
   createStore(): TStore | Promise<TStore>
@@ -138,37 +152,68 @@ export type GroupStateStoreConformanceParams<TStore extends ConformanceGroupStat
 
 - [ ] **Step 1: Write the failing conformance cases** in `testGroupStateStoreConformance`:
 
+Add a module-level `record(frameID: string, byte: number): ConformancePendingAppFrame` helper beside `state()`. It fills every field of the mirror type, with `payload: new Uint8Array([byte])`.
+
 ```ts
 test('a saveOpened at the expected version stores the state and the record together', async () => {
-  // insert state(1, 10) at version 0, then saveOpened state(1, 20) at version 1, expected {1, 0}, record r1
-  // expect(true); get('g') matches { serialized: state(1, 20), stateVersion: 1 }
-  // expect(await params.listOpened(store, 'g')).toEqual([r1])
+  const store = await params.createStore()
+  await store.save({ groupID: 'g', serialized: state(1, 10), stateVersion: 0, expected: null })
+  await store.reserveSenderGenerations({ groupID: 'g', epoch: 1, current: 0, size: 64, expectedHWM: 0 })
+  const r1 = record('f1', 1)
+  expect(
+    await store.saveOpened({ groupID: 'g', serialized: state(1, 20), stateVersion: 1, expected: { epoch: 1, stateVersion: 0 }, record: r1 }),
+  ).toBe(true)
+  expect(await store.get('g')).toMatchObject({ deleted: false, serialized: state(1, 20), stateVersion: 1, senderGenerationHWM: 64 })
+  expect(await params.listOpened(store, 'g')).toEqual([r1])
 })
 test('a saveOpened at a stale version stores neither the state nor the record', async () => {
-  // expected {1, 5} on a row at version 0: expect(false); row unchanged; listOpened is []
+  const store = await params.createStore()
+  await store.save({ groupID: 'g', serialized: state(1, 10), stateVersion: 0, expected: null })
+  expect(
+    await store.saveOpened({ groupID: 'g', serialized: state(1, 20), stateVersion: 6, expected: { epoch: 1, stateVersion: 5 }, record: record('f1', 1) }),
+  ).toBe(false)
+  expect(await store.get('g')).toMatchObject({ serialized: state(1, 10), stateVersion: 0 })
+  expect(await params.listOpened(store, 'g')).toEqual([])
 })
 test('a saveOpened with a known frame ID keeps the first record', async () => {
-  // two saveOpened calls with the same frame.id and different payloads, both CAS-valid:
-  // both return true, the row is at the second state, listOpened holds only the first payload
+  const store = await params.createStore()
+  await store.save({ groupID: 'g', serialized: state(1, 10), stateVersion: 0, expected: null })
+  const first = record('f1', 1)
+  expect(
+    await store.saveOpened({ groupID: 'g', serialized: state(1, 20), stateVersion: 1, expected: { epoch: 1, stateVersion: 0 }, record: first }),
+  ).toBe(true)
+  expect(
+    await store.saveOpened({ groupID: 'g', serialized: state(1, 30), stateVersion: 2, expected: { epoch: 1, stateVersion: 1 }, record: record('f1', 2) }),
+  ).toBe(true)
+  expect(await store.get('g')).toMatchObject({ serialized: state(1, 30), stateVersion: 2 })
+  expect(await params.listOpened(store, 'g')).toEqual([first])
 })
 ```
 
-Also assert, in the first case, that `senderGenerationHWM` survives a same-epoch `saveOpened`. Copy every record's `payload` on store, as `save` copies `mlsState`.
+`biome format` reflows the long lines. The memory store copies every record's `payload` on store, as `save` copies `mlsState`.
 
 - [ ] **Step 2: Add the type tests** in `packages/mls-rpc/test/group-state-store.test.ts`. Keep the mutual `toExtend` pair (`GroupStateStore` and `ConformanceGroupStateStore`). Change the suite call to `createStore: () => createMemoryGroupStateStore()` and `listOpened: (store, groupID) => store.listOpened(groupID)`.
 
-- [ ] **Step 3: Run and confirm the red phase.**
+- [ ] **Step 3: Run and confirm the red phase, at runtime and at type level.** vitest strips types, so the type gate alone proves nothing at runtime.
+Run: `pnpm exec turbo run test:unit --filter=@kumiai/mls-rpc --force`
+Expected: FAIL at runtime, with `store.saveOpened is not a function` in the three new cases (the import of the not-yet-moved factory may fail first; either failure counts).
 Run: `pnpm exec turbo run build:types test:types --filter=@kumiai/mls-rpc...`
 Expected: FAIL with `saveOpened` missing on the port or the double.
 
-- [ ] **Step 4: Implement.** Add the port type. In the memory store, `saveOpened` runs the same validation and CAS as `save` with a non-null `expected`. On success it stores the record, ignoring a frame ID it already holds. `listOpened` returns copies, and `completeOpened` deletes. The store's rows stay in its closure, and no row or table type is exported (ruling 13). Export the new names from both indexes.
+- [ ] **Step 4: Implement.**
+  - Add the port type.
+  - Move the existing memory logic from `rpc-conformance/src/memory-group-state-store.ts` into the internal `memory-group-state-cells.ts` as `createGroupStateCells()`. It holds the committed values, the opened records and the CAS (`save`, `saveOpened`, `delete`, `reserveSenderGenerations` on the committed values).
+  - `memory-group-state-store.ts` exports `createMemoryGroupStateStore()`, built as a store over fresh cells.
+  - `saveOpened` runs the same validation and CAS as `save` with a non-null `expected`. On success it stores the record, ignoring a frame ID it already holds. `listOpened` returns copies, and `completeOpened` deletes.
+  - Delete the rpc-conformance file and its index export. Point `group-state-store.test.ts` at `@kumiai/mls-rpc-testing`.
+  - No row, table or cells type is exported (ruling 13).
 
 - [ ] **Step 5: Run the per-task gate, plus repo-wide `pnpm exec turbo run test:types`** for the breaking port change. A repo grep at `fe592734` finds no other `GroupStateStore` implementer or suite caller, so this is a guard. Expected: PASS, with `Cached: 0 cached` on test:unit.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add packages/mls-rpc packages/rpc-conformance
+git add packages/mls-rpc packages/rpc-conformance packages/mls-rpc-testing pnpm-lock.yaml
 git commit -m "feat(mls-rpc): GroupStateStore.saveOpened with conformance cases"
 ```
 
@@ -177,8 +222,9 @@ git commit -m "feat(mls-rpc): GroupStateStore.saveOpened with conformance cases"
 **Files:**
 - Create: `packages/mls-rpc/src/group-state-scopes.ts` (port types only in this task; hooks join in Task 3)
 - Create: `packages/rpc-conformance/src/group-state-scopes.ts`
-- Create: `packages/mls-rpc-testing/src/memory-group-state-world.ts` (exported factory) and `packages/mls-rpc-testing/src/memory-group-state-cells.ts` (internal, never re-exported from the index: the committed values, group locks, and the CAS that the world's stores and its transactions share)
-- Modify: `packages/mls-rpc-testing/src/index.ts`, `packages/mls-rpc-testing/package.json` (add `@kumiai/rpc-conformance: workspace:^` and `@sozai/async: catalog:` to `dependencies`)
+- Create: `packages/mls-rpc-testing/src/memory-group-state-world.ts` (exported factory)
+- Modify: `packages/mls-rpc-testing/src/memory-group-state-cells.ts` (internal; add group locks, writers and transaction overlays), `packages/mls-rpc-testing/src/index.ts`
+- Modify: `packages/rpc-conformance/src/index.ts` (export `ConformanceGroupStateScopes`, `GroupStateScopesConformanceParams`, `testGroupStateScopesConformance`)
 - Test: `packages/mls-rpc/test/group-state-scopes.test.ts`
 
 **Interfaces:**
@@ -250,7 +296,11 @@ The world's semantics, which the plan fixes:
 - On reject, it discards the overlay, runs the rollback callbacks (isolated in the same way) and rethrows.
 - `withTransaction(tx, fn)` runs `fn(tx)` inline.
 - After a transaction settles, `onCommit`, `onRollback`, `withTransaction` and `store` on its scope throw (stricter).
-- Sharing between the world's store double and its scopes double: `memory-group-state-cells.ts` exports, inside mls-rpc-testing only, `createGroupStateCells()`. It returns one object holding the committed values, the opened records, the group locks and the CAS function. `createMemoryGroupStateWorld` creates one cells object, and builds every transaction from it. `store(scope)` returns a `MemoryGroupStateStore` built by the module-local `cellsStore({ cells, writer })`, where `writer` is the base writer or the transaction (its overlay and lock set). Neither function nor the cells type is re-exported from `src/index.ts`. The package exports only `createMemoryGroupStateWorld`, `MemoryScope`, `MemoryGroupStateWorld`, `MemoryGroupStateWorldParams` and `MemoryLockTimeoutError`. The world does not use rpc-conformance's `createMemoryGroupStateStore`.
+- Sharing between the store double and the scopes double goes through `memory-group-state-cells.ts`, the single implementation (ruling 13), which mls-rpc-testing uses internally only. It provides:
+  - `createGroupStateCells()`, which returns one object holding the committed values, the opened records, the group locks and the CAS;
+  - `cellsStore({ cells, writer })`, which returns a `MemoryGroupStateStore` whose `writer` is the base writer or a transaction (its overlay and lock set).
+
+  `createMemoryGroupStateStore()` is `cellsStore({ cells: createGroupStateCells(), writer: base })`. `createMemoryGroupStateWorld` creates one cells object, and `store(scope)` returns `cellsStore` over it for the scope's writer. Neither function nor the cells type is re-exported from `src/index.ts`. Beyond Task 1's names, the package exports only `createMemoryGroupStateWorld`, `MemoryScope`, `MemoryGroupStateWorld`, `MemoryGroupStateWorldParams` and `MemoryLockTimeoutError`.
 
 - [ ] **Step 1: Write the conformance cases** in `testGroupStateScopesConformance`. Never touch the base store while a transaction callback is open, except in the case gated by `concurrentBaseReads`. Never keep two transactions open at once, except in the cases gated by `concurrentTransactions`. On SQLite's single connection, a second transaction cannot start until the first settles, so those cases would hang there.
 
@@ -274,7 +324,7 @@ The world's semantics, which the plan fixes:
 - [ ] **Step 2: Write the mls-rpc test** `packages/mls-rpc/test/group-state-scopes.test.ts`:
   - `testGroupStateScopesConformance({ label: 'memory world', createScopes: () => createMemoryGroupStateWorld().scopes, listOpened: (store, groupID) => store.listOpened(groupID), concurrentBaseReads: true, concurrentTransactions: true })`.
   - `testGroupStateStoreConformance` over `world.scopes.store(world.scopes.base)` (label `memory world, base scope`, `listOpened: (store, groupID) => store.listOpened(groupID)`).
-  - A second run over a store from an open transaction (label `memory world, transaction scope`, with the same `listOpened`). `createStore` opens `withTransaction(base, ...)`, resolves a `defer()` with `store(tx)`, and holds the callback open on a never-resolved promise.
+  - A second run over a store from an open transaction (label `memory world, transaction scope`, with the same `listOpened`). `createStore` opens `withTransaction(base, ...)`, resolves a `defer()` with `store(tx)`, and holds the callback open on a `release` deferred. The registration keeps every `release` in an array, and an `afterEach` resolves them and awaits each transaction promise, so every transaction settles before the next case. Each case also runs under the default vitest timeout, so a hang fails explicitly.
   - Test `the conformance scopes shape and the port accept each other`, with mutual `toExtend` between `GroupStateScopes<MemoryScope>` and `ConformanceGroupStateScopes<MemoryScope>`.
   - Test `a write that waits past lockTimeoutMs rejects with MemoryLockTimeoutError`: with `lockTimeoutMs: 20`, open transaction A and save in it, then save the same group on base from inside A's callback. Expect `MemoryLockTimeoutError`. Then resolve A and expect A's row to be committed.
 
@@ -286,7 +336,8 @@ The world's semantics, which the plan fixes:
 
 - [ ] **Step 6: Mutation check.** Make each change below, confirm the named case fails, then restore it:
   - Run base `onCommit` callbacks on a microtask. Expected: the base-`onCommit` case fails.
-  - Make transaction reads skip the overlay. Expected: the visibility case fails.
+  - Make transaction writes go straight to the committed values instead of the overlay. Expected: `a transaction write is invisible to the base store until commit` and `a rejected transaction keeps none of its writes ...` fail.
+  - Make transaction reads skip their own overlay. Expected: the `memory world, transaction scope` store-suite run fails (`a compare-and-swap save replaces only the expected row` reads back the old row).
   - Evaluate the CAS against the value read before the wait. Expected: `concurrent transactions ... one wins` fails.
   - Keep the lock after a rollback. Expected: `a writer blocked by a transaction that rolls back ...` fails.
 
@@ -383,7 +434,7 @@ export type WithHandleReplacingParams<T, TScope> = {
   fn: (handle: GroupHandle, persist: (handle: GroupHandle) => Promise<void>) => Promise<{ result: T; updated: GroupHandle }>
   scope?: TScope
 }
-export type InTransactionMutation<TScope> = { handle: GroupHandle; tx: TScope; expected: GroupStateVersion }
+export type InTransactionMutation<TScope> = { handle: GroupHandle; scope: TScope; expected: GroupStateVersion }
 export type WithHandleReplacingInTransactionParams<T, TScope> = {
   groupID: string
   scope: TScope
@@ -534,8 +585,9 @@ test('a seeded group reads back through the registry and persists a mutation', a
   expect(alice.registry.groupEpoch(group.groupID)).toBe(Number(group.real.committer.handle.epoch))
   const epoch = await alice.registry.readHandle({ groupID: group.groupID, fn: (handle) => Number(handle.epoch) })
   expect(epoch).toBe(alice.registry.groupEpoch(group.groupID))
+  const savesBefore = alice.store.count('save')
   await alice.registry.withHandle({ groupID: group.groupID, fn: async () => undefined })
-  expect(alice.store.count('save')).toBeGreaterThan(0)
+  expect(alice.store.count('save')).toBe(savesBefore + 1)
 })
 
 test('the registry satisfies the encryptor registry contract', () => {
@@ -543,7 +595,17 @@ test('the registry satisfies the encryptor registry contract', () => {
 })
 ```
 
-Extend `dependency-boundary.test.ts` with `the registry stays above access and the GroupMLS port`. Read `src/access.ts`, `src/mls.ts` and `src/crypto.ts`, and expect no match for `/group-handle-registry|registry-crypto|group-handle-access/`. Also scan every file under `test/` whose name starts with `registry-` and expect no match for `/createRequire|node:module|\.\.\/\.\.\/[a-z-]+\/src\//`.
+Extend `dependency-boundary.test.ts` with two tests. Both extract every module specifier with one regex that covers static `import ... from`, `export ... from`, side-effect `import '...'`, dynamic `import(...)` and `require(...)`:
+
+```ts
+const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)['"]([^'"]+)['"]/gm
+const specifiers = (source: string): Array<string> => [...source.matchAll(SPECIFIER)].map((match) => match[1])
+```
+
+- `the registry stays above access and the GroupMLS port`: for `src/access.ts`, `src/mls.ts` and `src/crypto.ts`, no specifier matches `/group-handle-registry|registry-crypto|group-handle-access/`.
+- `registry tests reach nothing internal`: for every file in `test/` whose name starts with `registry-` (plus `test/fixtures/registry-world.ts`):
+  - no specifier matches `/^(node:)?module$|\/(src|lib)\/|^(\.\.\/){2,}/`;
+  - the source matches neither `/\bcreateRequire\b/` nor `/\brequire\s*\(/`.
 
 - [ ] **Step 2: Run and confirm the red phase.** Expected: FAIL on the missing modules.
 - [ ] **Step 3: Port** per the tables. Add `@kokuin/crypto`, `@sozai/event` and `@sozai/log` (`catalog:`) to mls-rpc `dependencies`. Export every public name above from `src/index.ts`.
@@ -643,7 +705,9 @@ git commit -m "feat(mls-rpc): registry HandleAccess and GroupCrypto fast path wi
 | Test | Key assertions |
 | --- | --- |
 | `beforeSave and afterSave bracket the row write with the save info` | a mutation advancing the epoch on base: a recorder hook sees `beforeSave`, the store `save` (via probe intercept), then `afterSave`, in that order; `info` equals `{ groupID, epoch: newEpoch, stateVersion: previous + 1, epochAdvanced: true, ledgerChanged: false, handle: updated }` |
-| `a checkpoint and a receiver-state save carry no handle` | `withHandleReplacing` calling `persist` mid-way: the checkpoint `info.handle` is undefined; the final save has `handle` |
+| `a checkpoint save carries no handle` | `withHandleReplacing` calling `persist` mid-way: the checkpoint `info.handle` is undefined; the final save has `handle` |
+| `a receive flush save carries no handle and runs the save hooks` | wrap two frames on Bob, unwrap them on Alice, then `flushReceives(groupID)`: `beforeSave` and `afterSave` run once each with `info.handle` undefined, `epochAdvanced` false, `ledgerChanged` false and `stateVersion` = previous + 1; `saveNeedsTransaction` receives the same info |
+| `a sender lease renewal writes through the reservation and runs no save hook` | wraps past the renewal threshold (48 of 64): `count('reserveSenderGenerations')` rises by 1 with the dirty receive state in `senderState`, and `beforeSave`, `afterSave` and `saveNeedsTransaction` are not called (registry 909-965 writes only through `reserveSenderGenerations`) |
 | `ledgerChanged is true only when the updated ledger gains an entry` | a mutation adding a ledger entry vs one that does not |
 | `saveNeedsTransaction decides whether the save opens a transaction` | the hook returning true: `beforeSave` receives a scope with `isTransactionBound` true; returning false or absent: it receives `world.scopes.base` |
 | `a throwing afterSave rolls back a forced transaction and publishes nothing` | the hook returns true; `afterSave` throws `boom`: the mutation rejects with `boom`; the stored row keeps its old version; `groupEpoch` is unchanged |
@@ -658,7 +722,9 @@ git commit -m "feat(mls-rpc): registry HandleAccess and GroupCrypto fast path wi
 | `registry access forwards its precondition and refuses when it fails` | `createRegistryHandleAccess({ precondition: () => async () => false })`: `replace` rejects `'Group state precondition refused'`; with `adoptHandle`, it receives `{ handle, guard, precondition }` |
 | `settled waits for an open transaction intent` | a mutation inside an open transaction: `settled` is pending until the transaction commits |
 | `refresh publishes a row changed outside the registry` | an external save through the world bumps the epoch: after `refresh`, `groupEpoch` shows it |
-| `settled and refresh on an unknown or deleted group` | `settled('none')` resolves; after an external delete, `refresh` makes `readControlSnapshot` throw `MissingGroupMLSStateError` |
+| `settled and refresh on a group never loaded` | `settled('none')` and `refresh('none')` both resolve; `groupEpoch('none')` stays null; `count('save')` unchanged |
+| `settled and refresh on a group whose row was deleted` | after an external `delete` through the world's base store, `settled(groupID)` resolves; `refresh(groupID)` makes `readControlSnapshot` throw `MissingGroupMLSStateError` and `groupEpoch` null |
+| `refresh after an external tombstone and same-epoch revival publishes the revived row` | external delete, then an external compare-and-swap revival at a higher version: after `refresh`, `readHandle` returns the revived state |
 | `beforeWrap runs before every wrap` | spy called once per wrap, before `reserveSenderGenerations` |
 | `a rejecting beforeWrap reserves and spends nothing` | wrap rejects with that error; `count('reserveSenderGenerations')` unchanged; the next wrap seals at the same sender generation |
 | `the durable open saves through saveOpened` | `unwrap({ frame })`: `count('saveOpened')` is 1 and `count('save')` is 0 |
@@ -917,7 +983,7 @@ These are 31 K rows from `support/durable-open-registry-suite.ts`. The registry 
 | `a send renewing during a staged open waits for it, then sends` | 1089-1114 | |
 | `a renewal with unflushed receives leaves their keys in the stored row` | 1115-1138 | |
 
-- [ ] **Step 1: Write the tests.** No test file may import `node:module` or `createRequire`, or reach into another package's `src/` or `lib/`. The Task 3 boundary test enforces this.
+- [ ] **Step 1: Write the tests.** No test file may use `node:module`, `createRequire` or `require(...)`, or reach into another package's `src/` or `lib/` through any import form, static, dynamic or re-export. The Task 3 `registry tests reach nothing internal` test enforces this.
 - [ ] **Step 2: Run the per-task gate.** Expected: PASS.
 - [ ] **Step 3: Mutation check.** Remove `#throwIfUncertainOpen` from `readHandle`, and the refuse-every-access case must fail. Skip setting `uncertainOpen` after a non-CAS write fault, and the recover-in-process case must fail. Restore both.
 - [ ] **Step 4: Commit** `test(mls-rpc): registry durable and uncertain open`.
@@ -939,7 +1005,7 @@ These are 31 K rows from `support/durable-open-registry-suite.ts`. The registry 
 - [ ] **Step 2: Changeset.** Append one section. Do not change the frontmatter, because `@kumiai/mls-rpc` and `@kumiai/rpc-conformance` are already `minor`. Do not use the word Kubun. Cover these points:
   - New `GroupHandleRegistry<TScope>`, `createRegistryHandleAccess`, `createRegistryGroupCrypto`, `DisplacedGroupHandleError`, the four registry errors, and the port types `GroupStateScopes`, `GroupStateHooks`, `GroupStatePrecondition` and the hook info types.
   - BREAKING: `GroupStateStore` requires `saveOpened`, which atomically saves the state and the opened pending record. A known frame ID keeps its first record.
-  - BREAKING: `GroupStateStoreConformanceParams` requires `listOpened` and is generic over the store. `ConformanceGroupStateStore` gains `saveOpened`. `MemoryGroupStateStore` gains `listOpened` and `completeOpened`. `GroupHandleRegistryParams` has no `deviceID`: bind device context on the injected `logger`.
+  - BREAKING: `GroupStateStoreConformanceParams` requires `listOpened` and is generic over the store. `ConformanceGroupStateStore` gains `saveOpened`. BREAKING: `createMemoryGroupStateStore` and `MemoryGroupStateStore` leave `@kumiai/rpc-conformance`, and the memory double now lives in the private `@kumiai/mls-rpc-testing`, with `listOpened` and `completeOpened`. `GroupHandleRegistryParams` has no `deviceID`: bind device context on the injected `logger`.
   - New `testGroupStateScopesConformance` with `concurrentBaseReads` and `concurrentTransactions`.
   - New dependencies of `@kumiai/mls-rpc`: `@kokuin/crypto`, `@sozai/event`, `@sozai/log`.
   - The registry's public signatures that take params objects: `readHandle`, `withHandle`, `withHandleReplacing`, `withHandleReplacingInTransaction`, `replaceHandle`, `deleteHandle`, `isPersistedEpoch`, `seed`, and `adoptHandle` on the access.
@@ -976,7 +1042,7 @@ These are 31 K rows from `support/durable-open-registry-suite.ts`. The registry 
   6. **Delete** `group-handle-registry.ts`, `group-handle-access.ts` and `group-crypto.ts`, plus the K-bucket test cases that now live in kumiai.
   7. **Verify:** `pnpm run lint`, repo-wide `test:types`, plugin-p2p `test:unit`, and the 110 fixture-only files green as the acceptance gate.
   8. **If a conformance clause fails,** report the clause to the kumiai session. Do not change the suite or the adapter to pass it.
-- [ ] **Step 4: Run the concept-ban check** from Task 3 over the whole branch: `git diff main...HEAD -U0` with the same filters. Expected: no output. Confirm by eye that the changeset section and README are free of the banned words.
+- [ ] **Step 4: Run the concept-ban check** from Task 3 over the whole branch and the working tree. `git diff main -U0` covers commits plus uncommitted tracked changes. Mark untracked files intent-to-add first (`git add -N .`), so they appear in the diff too. Use the same filters as Task 3, then run the Task 3 row/table leak grep. Also check that `git status --porcelain` lists nothing outside this task's files. Expected: no output from either grep. Confirm by eye that the changeset section and README are free of the banned words.
 - [ ] **Step 5: Run the full gate** (heavy-run protocol, and rebuild `lib/` first). Expected: all green, `check:comments` 0, integration green.
 - [ ] **Step 6: Commit** `docs: registry surface, 0.14 changeset section and Kubun adoption brief`.
 
@@ -1011,4 +1077,19 @@ These are 31 K rows from `support/durable-open-registry-suite.ts`. The registry 
   - the access message is generic, and Kubun translates it.
 
   A re-run of the triage diff after the edits still cites every K row.
+- **Pre-flight scan (12 items).** Applied:
+  - real assertions in the Task 1 snippets;
+  - a runtime red phase in Task 1;
+  - one memory implementation in the cells module;
+  - transaction-scope suite callbacks released in `afterEach`;
+  - the overlay mutation check targets the guard the test pins;
+  - `scope` as the field name everywhere;
+  - smoke save counted as a delta;
+  - the boundary regex covers dynamic `import`, `export ... from` and `require`;
+  - receive-flush, lease-renewal and split `settled`/`refresh` cases;
+  - the final check covers the working tree;
+  - 11 registry test files in the inventory;
+  - the conformance index edit listed in Task 2.
+
+  The new Task 5 cases are new-surface tests, not K rows.
 - **Proportion.** Ported bodies are cited by line range, never transcribed.
