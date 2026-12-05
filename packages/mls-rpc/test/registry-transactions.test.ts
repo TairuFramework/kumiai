@@ -5,7 +5,7 @@ import {
   didFromInception,
 } from '@kokuin/controller'
 import type { OwnIdentity } from '@kokuin/token'
-import * as Mls from '@kumiai/mls'
+import * as mls from '@kumiai/mls'
 import {
   type ControllerBinding,
   commitInvite,
@@ -42,7 +42,7 @@ import {
 } from './fixtures/registry-world.js'
 
 vi.mock('@kumiai/mls', async (importOriginal) => {
-  const original = await importOriginal<typeof Mls>()
+  const original = await importOriginal<typeof mls>()
   return { ...original, restoreGroupState: vi.fn(original.restoreGroupState) }
 })
 
@@ -1211,7 +1211,7 @@ async function boundGroup(s: BoundGroupParams) {
     identity: alice.identity,
     recipientDID: bob.identity.id,
   })
-  for (const token of invite.ledgerEntries) tokens.set(Mls.ledgerEntryDigest(token), token)
+  for (const token of invite.ledgerEntries) tokens.set(mls.ledgerEntryDigest(token), token)
   const added = await commitInvite({
     now: Date.now,
     group,

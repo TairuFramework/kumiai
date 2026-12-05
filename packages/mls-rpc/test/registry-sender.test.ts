@@ -1,5 +1,5 @@
 import { randomIdentity } from '@kokuin/token'
-import type * as Mls from '@kumiai/mls'
+import type * as mls from '@kumiai/mls'
 import {
   commitInvite,
   createGroup,
@@ -33,7 +33,7 @@ import {
 } from './fixtures/registry-world.js'
 
 vi.mock('@kumiai/mls', async (importOriginal) => {
-  const original = await importOriginal<typeof Mls>()
+  const original = await importOriginal<typeof mls>()
   return { ...original, restoreGroupState: vi.fn(original.restoreGroupState) }
 })
 
