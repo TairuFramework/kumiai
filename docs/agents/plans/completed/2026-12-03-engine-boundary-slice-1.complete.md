@@ -3,7 +3,7 @@
 Slice 1 of the engine-boundary design gives Kubun kumiai-owned reads of MLS group state, so B4c
 ports the registry without reaching into ts-mls `ClientState`. It is additive and ships as a minor
 release of `@kumiai/mls`. The remaining slices are in
-`docs/agents/plans/next/2026-12-03-engine-boundary-slices-2-3.md`.
+`docs/agents/plans/completed/2026-12-05-engine-boundary.complete.md`.
 
 ## What was built
 
