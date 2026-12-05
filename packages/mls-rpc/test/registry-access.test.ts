@@ -1,0 +1,540 @@
+import {
+  createControllerIdentity,
+  createDeviceRevoke,
+  createInception,
+  didFromInception,
+} from '@kokuin/controller'
+import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import {
+  type ControllerBinding,
+  commitInvite,
+  commitLedgerEntries,
+  controlCapabilities,
+  createGroup,
+  createInvite,
+  createKeyPackageBundle,
+  type GroupHandleEvents,
+  mintLeafCapability,
+  processWelcome,
+  RecoveryKnowledgeError,
+  restoreGroupState,
+  revokeWithProof,
+  serializeGroupState,
+  signLedgerEntry,
+} from '@kumiai/mls'
+import {
+  createGroupMLS,
+  createLedgerEntrySlot,
+  createRegistryHandleAccess,
+  type GroupHandleRegistry,
+  guardedReplace,
+  NoPublishedAdmissionError,
+} from '@kumiai/mls-rpc'
+import { independentPeer, type MemoryScope } from '@kumiai/mls-rpc-testing'
+import {
+  createCommit,
+  decode,
+  defaultProposalTypes,
+  encode,
+  keyPackageDecoder,
+  makeCustomExtension,
+  mlsMessageDecoder,
+  mlsMessageEncoder,
+  wireformats,
+} from 'ts-mls'
+import { afterEach, expect, test, vi } from 'vitest'
+
+import { createRegistryGroup, type RegistryGroup } from './fixtures/registry-world.js'
+
+const groups: Array<RegistryGroup> = []
+const registries: Array<GroupHandleRegistry<MemoryScope>> = []
+
+async function setup() {
+  const group = await createRegistryGroup({ id: `registry-access-${groups.length}`, size: 2 })
+  groups.push(group)
+  const alice = group.members[0]
+  const bob = group.members[1]
+  if (alice == null || bob == null) throw new Error('missing members')
+  const groupID = `${group.groupID}-access`
+  const registry = alice.registry
+  const scopes = alice.world.scopes
+  const identity = group.real.members[0]?.identity
+  if (identity == null) throw new Error('missing creator')
+  const initial = await createGroup({
+    now: Date.now,
+    identity,
+    groupID,
+    capabilities: controlCapabilities(),
+  })
+  await registry.seed({ groupID, handle: initial.group, scope: scopes.base })
+  const store = await scopes.store(scopes.base)
+  const read = () => registry.readHandle({ groupID, fn: (handle) => handle })
+  const persisted = async () => {
+    const state = await store.get(groupID)
+    if (state == null || state.deleted) throw new Error('missing live state')
+    return state
+  }
+  const persistedEpoch = async () => (await persisted()).serialized.epoch
+  const next = async () => {
+    const bob = randomIdentity()
+    const bundle = await createKeyPackageBundle({
+      now: Date.now,
+      identity: bob,
+      capabilities: controlCapabilities(),
+    })
+    return registry.readHandle({
+      groupID,
+      fn: async (group) => {
+        const { invite } = await createInvite({
+          group,
+          identity,
+          recipientDID: bob.id,
+          permission: 'member',
+        })
+        return (
+          await commitInvite({ now: Date.now, group, keyPackage: bundle.publicPackage, invite })
+        ).newGroup
+      },
+    })
+  }
+  const access = createRegistryHandleAccess({
+    registry,
+    groupID,
+    scope: scopes.base,
+    initialEpoch: 0,
+  })
+  return {
+    group,
+    alice,
+    bob,
+    groupID,
+    registry,
+    scopes,
+    store,
+    read,
+    persisted,
+    persistedEpoch,
+    next,
+    access,
+  }
+}
+
+afterEach(async () => {
+  vi.restoreAllMocks()
+  for (const registry of registries.splice(0)) await registry.dispose()
+  for (const group of groups.splice(0))
+    for (const member of group.members) await member.registry.dispose()
+})
+
+test('access replace runs the guard before the save', async () => {
+  const s = await setup()
+  const next = await s.next()
+  const seen: Array<{ epoch: bigint; isNext: boolean; registryEpoch: number | null }> = []
+  await s.access.replace({
+    next,
+    guard: async (live) => {
+      seen.push({
+        epoch: live.epoch,
+        isNext: live === next,
+        registryEpoch: s.registry.groupEpoch(s.groupID),
+      })
+    },
+  })
+  expect(seen).toEqual([
+    { epoch: next.epoch - 1n, isNext: false, registryEpoch: Number(next.epoch) - 1 },
+  ])
+  expect(await s.persistedEpoch()).toBe(Number(next.epoch))
+})
+
+test('a throwing guard leaves the cached handle and the row untouched', async () => {
+  const s = await setup()
+  const next = await s.next()
+  await expect(
+    s.access.replace({
+      next,
+      guard: async () => {
+        throw new Error('guard refused')
+      },
+    }),
+  ).rejects.toThrow('guard refused')
+  const held = Number(next.epoch) - 1
+  expect(
+    await s.registry.readHandle({ groupID: s.groupID, fn: (handle) => Number(handle.epoch) }),
+  ).toBe(held)
+  expect(s.registry.groupEpoch(s.groupID)).toBe(held)
+  expect(await s.persistedEpoch()).toBe(held)
+})
+
+test('guardedReplace accepts the registry access', async () => {
+  const s = await setup()
+  const next = await s.next()
+  await guardedReplace({ access: s.access, next })
+  expect(await s.registry.readHandle({ groupID: s.groupID, fn: (handle) => handle.epoch })).toBe(
+    next.epoch,
+  )
+})
+
+test('the guard runs when replace is refused as stale', async () => {
+  const s = await setup()
+  const stale = await s.read()
+  const next = await s.next()
+  await guardedReplace({ access: s.access, next })
+  await expect(guardedReplace({ access: s.access, next: stale })).resolves.toBeUndefined()
+  expect(await s.persistedEpoch()).toBe(Number(next.epoch))
+})
+
+test("access mutate's persist checkpoint saves before the mutation resolves", async () => {
+  const s = await setup()
+  const stored = async () => {
+    const state = await s.persisted()
+    return { state, handle: await restoreGroupState({ serialized: state.serialized }) }
+  }
+  const before = await stored()
+  const saves = s.alice.store.count('save')
+  await s.access.mutate(async (handle, persist) => {
+    await handle.reserveHandshakeGeneration(persist)
+    const checkpoint = await stored()
+    expect(checkpoint.state.stateVersion).toBeGreaterThan(before.state.stateVersion)
+    expect(checkpoint.state.serialized.mlsState).toEqual(serializeGroupState(handle).mlsState)
+    expect(s.alice.store.count('save')).toBeGreaterThan(saves)
+  })
+  const reserved = await stored()
+  await reserved.handle.consumeHandshakeReservation(async () => undefined)
+  const reservedSaves = s.alice.store.count('save')
+  await s.access.mutate(async (handle, persist) => {
+    await handle.consumeHandshakeReservation(persist)
+    const checkpoint = await stored()
+    expect(checkpoint.state.stateVersion).toBeGreaterThan(reserved.state.stateVersion)
+    expect(checkpoint.state.serialized.mlsState).toEqual(serializeGroupState(handle).mlsState)
+    expect(s.alice.store.count('save')).toBeGreaterThan(reservedSaves)
+  })
+  const consumed = await stored()
+  expect(consumed.state.serialized.mlsState).not.toEqual(reserved.state.serialized.mlsState)
+  expect(serializeGroupState(consumed.handle).mlsState).toEqual(consumed.state.serialized.mlsState)
+})
+
+async function boundSetup(lifetime = 3600) {
+  const s = await setup()
+  const seed = new Uint8Array(32).fill(73)
+  const inception = await createInception({ seed, profile: 0 })
+  const controllerID = didFromInception(inception.event)
+  const log = { chain: [inception], events: [] }
+  const signer = await createControllerIdentity({ seed, profile: 0, log })
+  const alice = s.group.real.members[0]
+  const bob = s.group.real.members[1]
+  if (alice == null || bob == null) throw new Error('missing identities')
+  const now = Math.floor(Date.now() / 1000)
+  const binding = async (identity: OwnIdentity, iat = now - 20): Promise<ControllerBinding> => ({
+    id: controllerID,
+    prefix: [inception],
+    capability: await mintLeafCapability({
+      now: () => iat * 1000,
+      signer,
+      controllerID,
+      audience: identity.id,
+      leafKey: identity.publicKey,
+      exp: now + lifetime,
+    }),
+  })
+  const groupID = `${s.groupID}-bound`
+  const requesterSlot = createLedgerEntrySlot()
+  const responderSlot = createLedgerEntrySlot()
+  const source = (
+    await createGroup({
+      resolveLedgerEntries: requesterSlot.resolve,
+      now: Date.now,
+      identity: alice.identity,
+      groupID,
+      controller: await binding(alice.identity),
+      controllerLog: log,
+      capabilities: controlCapabilities(),
+    })
+  ).group
+  const peer = await independentPeer({
+    identity: bob.identity,
+    controller: await binding(bob.identity),
+  })
+  const { invite } = await createInvite({
+    group: source,
+    identity: alice.identity,
+    recipientDID: bob.identity.id,
+  })
+  const added = await commitInvite({
+    now: Date.now,
+    group: source,
+    keyPackage: peer.bundle.publicPackage,
+    invite,
+  })
+  await peer.welcome(added.welcomeMessage)
+  const joined = await processWelcome({
+    identity: bob.identity,
+    invite,
+    welcome: added.welcomeMessage,
+    keyPackageBundle: peer.bundle,
+    options: { resolveLedgerEntries: responderSlot.resolve },
+  })
+  await s.registry.seed({ groupID, handle: added.newGroup, scope: s.scopes.base })
+  await s.bob.registry.seed({ groupID, handle: joined.group, scope: s.bob.world.scopes.base })
+  const access = createRegistryHandleAccess({
+    registry: s.registry,
+    groupID,
+    scope: s.scopes.base,
+    initialEpoch: Number(added.newGroup.epoch),
+  })
+  const requester = createGroupMLS({
+    identity: alice.identity,
+    access,
+    entrySlot: requesterSlot,
+    recoveryBinding: () => binding(alice.identity),
+  })
+  const responder = createGroupMLS({
+    identity: bob.identity,
+    access: createRegistryHandleAccess({
+      registry: s.bob.registry,
+      groupID,
+      scope: s.bob.world.scopes.base,
+      initialEpoch: Number(joined.group.epoch),
+    }),
+    entrySlot: responderSlot,
+  })
+  const settings = async (name: string, ord: string) =>
+    signLedgerEntry({
+      identity: alice.identity,
+      entry: { type: 'test/settings', groupID, subject: groupID, value: { name }, ord },
+    })
+  const denialLog = async (did: string) => ({
+    chain: [
+      inception,
+      await createDeviceRevoke({
+        seed,
+        profile: 0,
+        did: controllerID,
+        chain: [inception],
+        subject: did,
+      }),
+    ],
+    events: [],
+  })
+  const buildRootDenial = async (did: string) => {
+    const handle = joined.group
+    const built = await revokeWithProof({ group: handle, log: await denialLog(did), deny: [did] })
+    if (built.status !== 'built') throw new Error(`root denial ${built.status}`)
+    const next = built.result.newGroup
+    const prior = new Set(handle.ledgerTokens)
+    const tokens = next.ledgerTokens.filter((token) => !prior.has(token))
+    const message = decode(mlsMessageDecoder, built.result.commitMessage)
+    if (message?.wireformat !== wireformats.mls_private_message)
+      throw new Error('missing commit frame')
+    const authored = await createCommit({
+      context: peer.context,
+      state: structuredClone(peer.state),
+      extraProposals: [
+        {
+          proposalType: defaultProposalTypes.group_context_extensions,
+          groupContextExtensions: {
+            extensions: next
+              .extensions()
+              .map(({ type, data }) =>
+                makeCustomExtension({ extensionType: type, extensionData: data }),
+              ),
+          },
+        },
+      ],
+      authenticatedData: message.privateMessage.authenticatedData,
+      ratchetTreeExtension: true,
+    })
+    peer.adopt(authored.newState)
+    return {
+      commit: encode(mlsMessageEncoder, authored.commit),
+      context: { senderDID: bob.identity.id, resolveLedgerEntries: async () => tokens },
+    }
+  }
+  const buildRootAdmission = async (identity: OwnIdentity) => {
+    const joining = await independentPeer({
+      identity,
+      controller: await binding(identity, now - 5),
+    })
+    const keyPackage = decode(keyPackageDecoder, joining.bundle.publicPackage)
+    if (keyPackage == null) throw new Error('missing key package')
+    const built = await createCommit({
+      context: peer.context,
+      state: structuredClone(peer.state),
+      extraProposals: [{ proposalType: defaultProposalTypes.add, add: { keyPackage } }],
+      ratchetTreeExtension: true,
+    })
+    peer.adopt(built.newState)
+    return {
+      commit: encode(mlsMessageEncoder, built.commit),
+      context: { senderDID: bob.identity.id },
+    }
+  }
+  return {
+    ...s,
+    groupID,
+    access,
+    requester,
+    responder,
+    settings,
+    denialLog,
+    controllerID,
+    aliceIdentity: alice.identity,
+    bobIdentity: bob.identity,
+    buildRootDenial,
+    buildRootAdmission,
+  }
+}
+
+test('groupAdmission is synchronous and published with the epoch', async () => {
+  const s = await boundSetup()
+  const before = await s.requester.readEpoch()
+  const token = await s.settings('After adoption', '2026-10-06T00:00:00.000Z:00000001:admission')
+  const candidate = await s.registry.readHandle({
+    groupID: s.groupID,
+    fn: async (handle) => (await commitLedgerEntries({ group: handle, tokens: [token] })).newGroup,
+  })
+  const replace = s.registry.replaceHandle.bind(s.registry)
+  const observations: Array<{ epoch: number; admissible: boolean }> = []
+  vi.spyOn(s.registry, 'replaceHandle').mockImplementation(async (params) => {
+    await s.registry.withReceiveHandle(s.groupID, async () => {
+      const admission = await s.requester.sendAdmission()
+      observations.push({ epoch: admission.epoch, admissible: admission.admissible })
+      expect(s.access.epoch()).toBe(before)
+      return { result: undefined, accepted: 0 }
+    })
+    return replace(params)
+  })
+  expect(s.access.admission()).toMatchObject({ epoch: before, admissible: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      guardedReplace({ access: s.access, next: candidate }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('replacement callback admission timed out')),
+          5000,
+        )
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+  expect(observations).toEqual([{ epoch: before, admissible: true }])
+  expect(s.access.epoch()).toBe(before + 1)
+  expect(s.access.admission()).toMatchObject({ epoch: before + 1, admissible: true })
+})
+
+test('an unpublished admission raises NoPublishedAdmissionError', async () => {
+  const s = await setup()
+  const registry = s.alice.restart()
+  registries.push(registry)
+  const access = createRegistryHandleAccess({
+    registry,
+    groupID: s.groupID,
+    scope: s.scopes.base,
+    initialEpoch: 0,
+  })
+  expect(() => access.admission()).toThrow(NoPublishedAdmissionError)
+})
+
+test('adoption emits each revocation event once', async () => {
+  const s = await boundSetup()
+  const original = await s.registry.readHandle({ groupID: s.groupID, fn: (handle) => handle })
+  const seen: GroupHandleEvents['deviceRevoked'] = []
+  original.events.on('deviceRevoked', (batch) => {
+    seen.push(...batch)
+  })
+  const emitted = vi.fn()
+  const off = s.registry.onHandleEvent('deviceRevoked', emitted)
+  const log = await s.denialLog(s.bobIdentity.id)
+  const built = await revokeWithProof({ group: original, log, deny: [s.bobIdentity.id] })
+  if (built.status !== 'built') throw new Error('revocation proof produced no candidate')
+  const losing = await revokeWithProof({ group: original, log, deny: [s.bobIdentity.id] })
+  if (losing.status !== 'built') throw new Error('missing speculative losing candidate')
+  expect(seen).toEqual([])
+  original.confirmAdopted()
+  expect(seen).toEqual([])
+  await guardedReplace({ access: s.access, next: built.result.newGroup })
+  expect(seen).toEqual([
+    { device: s.bobIdentity.id, controller: s.controllerID, proofRef: { chainIndex: 1 } },
+  ])
+  built.result.newGroup.confirmAdopted()
+  expect(seen).toHaveLength(1)
+  const token = await s.settings(
+    'After winning revocation',
+    '2026-10-06T00:00:00.000Z:00000002:admission',
+  )
+  const advanced = await commitLedgerEntries({ group: built.result.newGroup, tokens: [token] })
+  await guardedReplace({ access: s.access, next: advanced.newGroup })
+  await guardedReplace({ access: s.access, next: losing.result.newGroup })
+  original.confirmAdopted()
+  expect(seen).toHaveLength(1)
+  expect(await s.requester.readEpoch()).toBe(Number(advanced.newGroup.epoch))
+  expect(emitted).toHaveBeenCalledExactlyOnceWith({ groupID: s.groupID, data: seen })
+  off()
+})
+
+test('access replace forwards its bound scope and the guard', async () => {
+  const s = await boundSetup()
+  const replace = vi.spyOn(s.registry, 'replaceHandle')
+  const request = await s.requester.createRecoveryRequest({ requestID: 'bound-store' })
+  const sealed = await s.responder.sealGroupInfo(request)
+  const pending = await s.requester.applyRecovery({ sealed, requestID: 'bound-store' })
+  expect(pending).not.toBeNull()
+  if (pending == null || 'renewalRequired' in pending) throw new Error('No bound candidate')
+  await pending.onAccepted()
+  expect(replace).toHaveBeenCalledOnce()
+  expect(replace.mock.calls[0]?.[0].groupID).toBe(s.groupID)
+  expect(replace.mock.calls[0]?.[0]).toMatchObject({
+    scope: s.scopes.base,
+    guard: expect.any(Function),
+  })
+})
+
+test('composed recovery refuses a stale reply that drops a known root denial', async () => {
+  const s = await boundSetup(1000)
+  const { requester, responder, buildRootDenial, buildRootAdmission } = s
+  expect(await requester.prepareRecovery()).toBe('ready')
+  const request = await requester.createRecoveryRequest({ requestID: 'retain-root-denial' })
+  const staleReply = await responder.sealGroupInfo(request)
+  const denied = randomIdentity()
+  const denial = await buildRootDenial(denied.id)
+  expect(
+    await requester.processCommit({ commit: denial.commit, context: denial.context }),
+  ).toMatchObject({ advanced: true })
+  const epoch = await requester.readEpoch()
+  const roster = await requester.rosterEntries()
+  const ledger = await requester.getLedger()
+  const admission = await buildRootAdmission(denied)
+  expect(
+    await requester.processCommit({ commit: admission.commit, context: admission.context }),
+  ).toMatchObject({ advanced: false, refusal: 'invalid' })
+  expect(
+    await requester.applyRecovery({ sealed: staleReply, requestID: 'retain-root-denial' }),
+  ).toBeNull()
+  expect(
+    await requester.processCommit({ commit: admission.commit, context: admission.context }),
+  ).toMatchObject({ advanced: false, refusal: 'invalid' })
+  expect(await requester.readEpoch()).toBe(epoch)
+  expect(await requester.rosterEntries()).toEqual(roster)
+  expect(await requester.getLedger()).toEqual(ledger)
+})
+
+test('composed adoption refuses a candidate that lost a denial learnt meanwhile', async () => {
+  const { requester, responder, buildRootDenial } = await boundSetup(1000)
+  expect(await requester.prepareRecovery()).toBe('ready')
+  const request = await requester.createRecoveryRequest({ requestID: 'drop-known-effect' })
+  const pending = await requester.applyRecovery({
+    sealed: await responder.sealGroupInfo(request),
+    requestID: 'drop-known-effect',
+  })
+  if (pending == null || 'renewalRequired' in pending) throw new Error('No bound candidate')
+  const denial = await buildRootDenial(randomIdentity().id)
+  expect(
+    await requester.processCommit({ commit: denial.commit, context: denial.context }),
+  ).toMatchObject({ advanced: true })
+  const epoch = await requester.readEpoch()
+  const ledger = await requester.getLedger()
+  await expect(pending.onAccepted()).rejects.toBeInstanceOf(RecoveryKnowledgeError)
+  expect(await requester.readEpoch()).toBe(epoch)
+  expect(await requester.getLedger()).toEqual(ledger)
+})

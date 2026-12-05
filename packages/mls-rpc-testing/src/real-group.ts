@@ -34,7 +34,14 @@ export type RealGroup = {
   resolveLedgerEntries: (ids: Array<string>) => Promise<Array<string>>
 }
 
-export function createRealGroupFactory(createLedgerEntrySlot: () => LedgerEntrySlot) {
+export type CreateRealGroupFactoryParams = {
+  yield?: false
+}
+
+export function createRealGroupFactory(
+  createLedgerEntrySlot: () => LedgerEntrySlot,
+  params: CreateRealGroupFactoryParams = {},
+) {
   return async function createRealGroup(size: number, groupID: string): Promise<RealGroup> {
     const bodies = new Map<string, string>()
     const resolveLedgerEntries = async (ids: Array<string>) =>
@@ -71,6 +78,7 @@ export function createRealGroupFactory(createLedgerEntrySlot: () => LedgerEntryS
       const identity = randomIdentity()
       const slot = makeSlot()
       const { invite } = await createInvite({
+        ...(params.yield === false ? { yield: false } : {}),
         group: committer.handle,
         identity: committerIdentity,
         recipientDID: identity.id,
@@ -81,6 +89,7 @@ export function createRealGroupFactory(createLedgerEntrySlot: () => LedgerEntryS
       const bundle = peer.bundle
       const added = await commitInvite({
         now: Date.now,
+        ...(params.yield === false ? { yield: false } : {}),
         group: committer.handle,
         keyPackage: bundle.publicPackage,
         invite,

@@ -763,6 +763,9 @@ importers:
 
   packages/mls-rpc:
     dependencies:
+      '@kokuin/crypto':
+        specifier: 'catalog:'
+        version: 0.7.2
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.8.2(@logtape/logtape@2.4.2)
@@ -787,6 +790,12 @@ importers:
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.5.0
+      '@sozai/event':
+        specifier: 'catalog:'
+        version: 0.1.7(@logtape/logtape@2.4.2)
+      '@sozai/log':
+        specifier: 'catalog:'
+        version: 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/runtime':
         specifier: 'catalog:'
         version: 0.1.1
@@ -827,9 +836,15 @@ importers:
       '@kumiai/mls':
         specifier: workspace:^
         version: link:../mls
+      '@kumiai/rpc-conformance':
+        specifier: workspace:^
+        version: link:../rpc-conformance
       '@noble/hashes':
         specifier: 'catalog:'
         version: 2.4.0
+      '@sozai/async':
+        specifier: 'catalog:'
+        version: 0.4.6
       '@sozai/bytes':
         specifier: 'catalog:'
         version: 0.1.0

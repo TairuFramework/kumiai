@@ -1,5 +1,13 @@
+import { randomIdentity } from '@kokuin/token'
 import { DuplicateFrameError, encodeEnvelope, type HubPublishParams } from '@kumiai/hub-tunnel'
-import { readMessageEpoch } from '@kumiai/mls'
+import {
+  commitInvite,
+  controlCapabilities,
+  createInvite,
+  createKeyPackageBundle,
+  ledgerEntryDigest,
+  readMessageEpoch,
+} from '@kumiai/mls'
 import { buildRealCommit } from '@kumiai/mls-rpc-testing'
 import { toB64 } from '@sozai/codec'
 import { beforeAll, describe, expect, test, vi } from 'vitest'
@@ -14,6 +22,7 @@ import {
 } from './fixtures/encryptor-group.js'
 import { EncryptorTestRegistry } from './fixtures/encryptor-registry.js'
 import { FakeHub } from './fixtures/fake-hub.js'
+import { createRegistryCryptoGroup } from './fixtures/registry-world.js'
 
 const STALE = 'MLS stale or nameless frame is not an outstanding reply'
 
@@ -42,6 +51,77 @@ async function aliceDialer(groupID: string) {
   })
   const bobSeal = (plaintext: Uint8Array) => parties.bob.handle.encrypt({ plaintext })
   return { ...parties, registry, dialer, bobSeal }
+}
+
+async function rotatedDialerWithEpochEvents() {
+  const fixture = await createRegistryCryptoGroup('roster-observation')
+  const group = fixture.group.real
+  const bob = group.members[0]
+  if (bob == null) throw new Error('missing peer')
+  const groupID = group.committer.handle.groupID
+  const registry = new EncryptorTestRegistry()
+  registry.track(group.committer.handle)
+  let epochChanged:
+    | ((groupID: string, epoch: number, members?: ReadonlySet<string>) => void)
+    | undefined
+  vi.spyOn(registry, 'onEpochChanged').mockImplementation((listener) => {
+    epochChanged = listener
+    return () => {
+      epochChanged = undefined
+    }
+  })
+  const dialer = new MLSEncryptor({ registry, groupID, peerDID: bob.identity.id, role: 'dialer' })
+  const dispose = vi.fn(async () => {})
+  const unwatch = dialer.watchPeerRemoval(dispose)
+  await dialer.encrypt(
+    messageFrame({
+      sessionID: 'removed-dialer',
+      seq: 0,
+      payload: { typ: 'request', rid: 'pending-rid', prc: 'records/sync' },
+    }),
+  )
+  const reply = await bob.handle.encrypt({
+    plaintext: messageFrame({
+      sessionID: 'removed-dialer',
+      seq: 1,
+      payload: { typ: 'result', rid: 'pending-rid', val: {} },
+    }),
+  })
+  const startEpoch = Number(group.committer.handle.epoch)
+  const nextMember = randomIdentity()
+  const nextBundle = await createKeyPackageBundle({
+    now: Date.now,
+    identity: nextMember,
+    capabilities: controlCapabilities(),
+  })
+  const { invite } = await createInvite({
+    group: group.committer.handle,
+    identity: group.committer.identity,
+    recipientDID: nextMember.id,
+    permission: 'member',
+  })
+  for (const token of invite.ledgerEntries) group.bodies.set(ledgerEntryDigest(token), token)
+  group.committer.handle = (
+    await commitInvite({
+      now: Date.now,
+      group: group.committer.handle,
+      keyPackage: nextBundle.publicPackage,
+      invite,
+    })
+  ).newGroup
+  vi.spyOn(registry, 'withReceiveHandle').mockImplementation(
+    async (_groupID, fn) => (await fn(group.committer.handle)).result,
+  )
+  for (const member of fixture.group.members) await member.registry.dispose()
+  return {
+    dialer,
+    dispose,
+    unwatch,
+    reply,
+    startEpoch,
+    notify: (epoch: number, members?: ReadonlySet<string>) =>
+      epochChanged?.(groupID, epoch, members),
+  }
 }
 
 describe('MLSEncryptor', () => {
@@ -334,6 +414,27 @@ describe('MLSEncryptor across epochs', () => {
     await expect(dialer.decrypt(reply)).rejects.toThrow(STALE)
     expect(dispose).toHaveBeenCalledOnce()
     unwatch()
+  })
+
+  test('an unavailable epoch roster clears old dialer requests', async () => {
+    const state = await rotatedDialerWithEpochEvents()
+    state.notify(state.startEpoch + 1)
+    await expect(state.dialer.decrypt(state.reply)).rejects.toThrow(STALE)
+    expect(state.dispose).toHaveBeenCalledOnce()
+    state.unwatch()
+  })
+
+  test('a throwing epoch membership check clears old dialer requests', async () => {
+    const state = await rotatedDialerWithEpochEvents()
+    const members = {
+      has: () => {
+        throw new Error('membership lookup failed')
+      },
+    } as unknown as ReadonlySet<string>
+    state.notify(state.startEpoch + 1, members)
+    await expect(state.dialer.decrypt(state.reply)).rejects.toThrow(STALE)
+    expect(state.dispose).toHaveBeenCalledOnce()
+    state.unwatch()
   })
 
   test('an epoch jump clears old dialer requests', async () => {

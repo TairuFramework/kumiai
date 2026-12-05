@@ -26,12 +26,24 @@ export {
   type MLSEncryptorParams,
   type MLSEncryptorRegistry,
 } from './encryptor.js'
+export * from './group-handle-access.js'
+export * from './group-handle-registry.js'
+export type {
+  GroupStateDeleteInfo,
+  GroupStateHooks,
+  GroupStatePrecondition,
+  GroupStateSaveInfo,
+  GroupStateScopes,
+  GroupStateSeededInfo,
+  GroupStateSeedInfo,
+} from './group-state-scopes.js'
 export type {
   DeleteGroupStateParams,
   GroupStateStore,
   GroupStateVersion,
   ReserveSenderGenerationsParams,
   SaveGroupStateParams,
+  SaveOpenedGroupStateParams,
   StoredGroupState,
 } from './group-state-store.js'
 export type { RecoveryPendingPutParams } from './mls.js'
@@ -45,6 +57,7 @@ export {
   RECOVERY_LABEL,
   type RecoveryPending,
 } from './mls.js'
+export * from './registry-crypto.js'
 export {
   type PublishRevokeProofParams,
   type PublishRevokeResult,

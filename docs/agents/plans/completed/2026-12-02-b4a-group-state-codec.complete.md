@@ -40,5 +40,5 @@ All changes are additions, and no existing export changed.
 
 ## Follow-on
 
-- The Kubun adoption brief is `docs/agents/plans/next/2026-12-01-b4a-kubun-adoption.md`.
+- Kubun adopted it in kubun#243.
 - B4b adds the `GroupStateStore` port. The B4 registry slice follows it.
