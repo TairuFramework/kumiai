@@ -165,6 +165,7 @@ describe('the bodies ride the commit', () => {
           alice.mls.adopt(commit)
           return {
             commit,
+            tokens: [],
             bodies: [token],
             kind: 'ledger' as const,
             journal: commit,

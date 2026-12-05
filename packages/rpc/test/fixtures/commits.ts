@@ -47,7 +47,7 @@ export async function publishCommit(params: PublishCommitParams): Promise<{ sequ
         ...(params.signerDID != null ? { signerDID: params.signerDID } : {}),
       },
     })
-  const { sealed } = await crypto.sealEntries(encodeLedgerEntries(entries))
+  const { sealed } = await crypto.sealEntries(encodeLedgerEntries({ entries: entries, tokens: [] }))
   return hub.publish({
     senderDID,
     topicID: commitTopic(recoverySecret),

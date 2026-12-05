@@ -19,7 +19,9 @@ import {
   encodeRecoveryReply,
 } from '@kumiai/rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { concatBytes } from '@sozai/bytes'
 
+import { fixtureOptions, fixtureToken, rememberToken } from './capability-tokens.js'
 import { denyEffects, revokeChain, snapshotForChain } from './controller-chain.js'
 import {
   buildCommit,
@@ -71,14 +73,16 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     return {
       id: controllerID,
       prefix,
-      capability: await mintLeafCapability({
-        now: Date.now,
-        signer: authority,
-        controllerID,
-        audience: identity.id,
-        leafKey: identity.publicKey,
-        exp: now() + 3600,
-      }),
+      capabilityDigest: rememberToken(
+        await mintLeafCapability({
+          now: Date.now,
+          signer: authority,
+          controllerID,
+          audience: identity.id,
+          leafKey: identity.publicKey,
+          exp: now() + 3600,
+        }),
+      ),
     }
   }
   const parent = await mintTrustedGrant({
@@ -99,12 +103,14 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     parent,
   })
   printTable(
-    [parent, child, (await binding(alice, [inception])).capability].map((token, i) => ({
-      kind: ['trusted grant', 'chained leaf', 'direct leaf'][i],
-      tokenBytes: token.length,
-      payloadRawBytes: Buffer.from(token.split('.')[1] ?? '', 'base64url').length,
-      payloadBase64urlChars: token.split('.')[1]?.length,
-    })),
+    [parent, child, fixtureToken((await binding(alice, [inception])).capabilityDigest)].map(
+      (token, i) => ({
+        kind: ['trusted grant', 'chained leaf', 'direct leaf'][i],
+        tokenBytes: token.length,
+        payloadRawBytes: Buffer.from(token.split('.')[1] ?? '', 'base64url').length,
+        payloadBase64urlChars: token.split('.')[1]?.length,
+      }),
+    ),
   )
   type Measurement = {
     history: number
@@ -141,22 +147,26 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
         seal: 's'.repeat(gap - 7),
       })
     }
-    const { group } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID,
-      controller: await binding(alice, prefix),
-      controllerLog: { chain: prefix, events: [] },
-      commitPolicy: () => 'accept',
-    })
-    const stock = await independentPeer({
-      identity: bob,
-      controller: await binding(bob, prefix),
-      lifetime: {
-        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
-      },
-    })
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID,
+        controller: await binding(alice, prefix),
+        controllerLog: { chain: prefix, events: [] },
+        commitPolicy: () => 'accept',
+      }),
+    )
+    const stock = await independentPeer(
+      fixtureOptions({
+        identity: bob,
+        controller: await binding(bob, prefix),
+        lifetime: {
+          notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+          notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+        },
+      }),
+    )
     const bundle = stock.bundle
     const tokens: Array<string> = [...group.ledgerTokens]
     let proof: Array<SignedEvent> = []
@@ -238,7 +248,19 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
         }),
       )
     const { commit, welcome, derived } = await buildCommit({ group, bundle, tokens })
-    const ledger = encodeLedgerEntries(tokens)
+    const ledger = encodeLedgerEntries({ entries: tokens, tokens: [] })
+    const uint32 = (value: number): Uint8Array => {
+      const bytes = new Uint8Array(4)
+      new DataView(bytes.buffer).setUint32(0, value)
+      return bytes
+    }
+    const recoveryLedger = concatBytes([
+      uint32(tokens.length),
+      ...tokens.map((token) => {
+        const bytes = new TextEncoder().encode(token)
+        return concatBytes([uint32(bytes.length), bytes])
+      }),
+    ])
     const sealedEntries = await sealHistoryEntries({ group, entries: ledger })
     const commitFrame = encodeHandshakeFrame({
       kind: 0,
@@ -257,12 +279,14 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       }),
     )
     const tokenBytes = new TextEncoder().encode(attestation)
-    const plaintext = new Uint8Array(8 + tokenBytes.length + groupInfo.length + ledger.length)
+    const plaintext = new Uint8Array(
+      8 + tokenBytes.length + groupInfo.length + recoveryLedger.length,
+    )
     new DataView(plaintext.buffer).setUint32(0, tokenBytes.length)
     plaintext.set(tokenBytes, 4)
     new DataView(plaintext.buffer).setUint32(4 + tokenBytes.length, groupInfo.length)
     plaintext.set(groupInfo, 8 + tokenBytes.length)
-    plaintext.set(ledger, 8 + tokenBytes.length + groupInfo.length)
+    plaintext.set(recoveryLedger, 8 + tokenBytes.length + groupInfo.length)
     await stock.welcome(welcome)
     const hpke = stock.context.cipherSuite.hpke
     const ephemeral = await hpke.generateKeyPair()
@@ -335,7 +359,10 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       ).equals(Buffer.from(groupInfo))
     )
       throw new Error('Recovery GroupInfo changed between exports')
-    if (finalPlaintext.length - finalGroupInfoOffset - finalGroupInfoLength !== ledger.length + 1)
+    if (
+      finalPlaintext.length - finalGroupInfoOffset - finalGroupInfoLength !==
+      recoveryLedger.length
+    )
       throw new Error('Unexpected recovery ledger framing overhead')
 
     const provisionalPayload: Record<string, unknown> = JSON.parse(
@@ -403,7 +430,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
           finalReplyBytes: reply.length,
           byteDelta: delta,
           attestationGrowth,
-          ledgerFramingGrowth: 1,
+          ledgerFramingGrowth: 0,
           ledgerDigestChars: finalPayload.ledgerDigest.length,
           groupInfoDigestChars: finalPayload.groupInfoDigest.length,
         },

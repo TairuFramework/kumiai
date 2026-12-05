@@ -98,6 +98,7 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
   try {
     await handle.processMessage({
       message: commit,
+      resolveCarriedTokens: params.resolveCarriedTokens,
       yield: params.yield,
       ...(persist != null && {
         persist: async (current: GroupHandle) => {

@@ -33,6 +33,7 @@ export const pendingRecoveryHostMembers = {
 export const pendingCommitHostMembers = {
   commit: 'data',
   bodies: 'data',
+  tokens: 'data',
   kind: 'data',
   journal: 'data',
   onAccepted: 'host',

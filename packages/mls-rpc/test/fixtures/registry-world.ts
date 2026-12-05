@@ -26,6 +26,8 @@ import {
 } from '@kumiai/mls-rpc-testing'
 import { createRuntime } from '@sozai/runtime'
 
+import { fixtureOptions } from './capability-tokens.js'
+
 export type StoreProbe = {
   count(method: keyof GroupStateStore, scope?: MemoryScope): number
   intercept<TMethod extends keyof GroupStateStore>(
@@ -281,11 +283,13 @@ export async function createRegistryCryptoGroup(
     },
     invite: async () => {
       const identity = randomIdentity()
-      const bundle = await createKeyPackageBundle({
-        now: Date.now,
-        identity,
-        capabilities: controlCapabilities(),
-      })
+      const bundle = await createKeyPackageBundle(
+        fixtureOptions({
+          now: Date.now,
+          identity,
+          capabilities: controlCapabilities(),
+        }),
+      )
       return aliceMember.registry.withHandleReplacingInTransaction({
         groupID,
         scope: aliceMember.world.scopes.base,

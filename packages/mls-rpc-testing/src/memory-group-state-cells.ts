@@ -162,6 +162,8 @@ export function cellsStore({
   const save = ({ groupID, serialized, stateVersion, expected }: SaveGroupStateParams): boolean => {
     JSON.parse(serialized.credential)
     JSON.parse(serialized.ledgerEntries)
+    JSON.parse(serialized.capabilityTokens)
+    JSON.parse(serialized.capabilityTokenHistory)
     const value = values.get(groupID)
     if (expected === null) {
       if (value != null) return false

@@ -18,6 +18,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import * as fixture from './fixtures/controller.js'
 import { buildEpoch, type Epoch } from './fixtures/controller.js'
 
@@ -167,18 +168,20 @@ test('an unrelated settlement cannot revive a lapsed signer', async () => {
       timeFloor: 1200,
     },
   })
-  const { group } = await mls.createGroup({
-    now: Date.now,
-    identity: signer.identity,
-    groupID: 'lapsed-recovery',
-    controller: {
-      id: f.did,
-      prefix: f.log.chain,
-      member: { add: signer.add, g: 0 },
-      iat: 100,
-    },
-    controllerLog: f.log,
-  })
+  const { group } = await mls.createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: signer.identity,
+      groupID: 'lapsed-recovery',
+      controller: {
+        id: f.did,
+        prefix: f.log.chain,
+        member: { add: signer.add, g: 0 },
+        iat: 100,
+      },
+      controllerLog: f.log,
+    }),
+  )
   expect(
     await mls.recoverySignerEligible({
       now: Date.now,
@@ -425,20 +428,24 @@ async function recoveryGroup(f: Epoch, log = f.log) {
   const signer = f.members[1]
   if (signer == null) throw new Error('Missing signer')
   let known = (
-    await mls.createGroup({
-      now: Date.now,
-      identity,
-      groupID: 'recovery-knowledge',
-      controller: await fixture.timedBinding({ identity, iat: 100, exp: 2000 }),
-      controllerLog: log,
-    })
+    await mls.createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'recovery-knowledge',
+        controller: await fixture.timedBinding({ identity, iat: 100, exp: 2000 }),
+        controllerLog: log,
+      }),
+    )
   ).group
-  const bundle = await mls.createKeyPackageBundle({
-    now: Date.now,
-    identity: signer.identity,
-    controller: { id: f.did, prefix: log.chain, member: { add: signer.add, g: 0 }, iat: 100 },
-    controllerLog: log,
-  })
+  const bundle = await mls.createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: signer.identity,
+      controller: { id: f.did, prefix: log.chain, member: { add: signer.add, g: 0 }, iat: 100 },
+      controllerLog: log,
+    }),
+  )
   const { invite } = await mls.createInvite({
     group: known,
     identity,

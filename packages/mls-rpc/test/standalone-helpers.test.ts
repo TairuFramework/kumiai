@@ -20,6 +20,7 @@ import {
   RECOVERY_LABEL,
   sealEntries,
 } from '../src/index.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
@@ -49,11 +50,13 @@ test('standalone entry helpers preserve the factory blob format in both directio
   expect(key).toEqual(Uint8Array.from({ length: 32 }, (_, index) => index))
   expect(oldSealed.length).toBe(1 + 24 + entries.length + 16)
 
-  const { group: handle } = await createGroup({
-    now: Date.now,
-    identity: randomIdentity(),
-    groupID: 'standalone-entry-format',
-  })
+  const { group: handle } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: randomIdentity(),
+      groupID: 'standalone-entry-format',
+    }),
+  )
   vi.spyOn(handle, 'exportSecret').mockImplementation(async () => Uint8Array.from(key))
   expect(handle).toBeInstanceOf(GroupHandle)
   const crypto = createGroupCrypto({
@@ -85,11 +88,13 @@ test('factory seals after releasing access and wipes the derived key on a seal e
   const keys: Array<Uint8Array> = []
   let inRead = false
   let failRandom = false
-  const { group: handle } = await createGroup({
-    now: Date.now,
-    identity: randomIdentity(),
-    groupID: 'entry-key-seal-error',
-  })
+  const { group: handle } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: randomIdentity(),
+      groupID: 'entry-key-seal-error',
+    }),
+  )
   vi.spyOn(handle, 'exportSecret').mockImplementation(async () => {
     const key = new Uint8Array(32).fill(7)
     keys.push(key)

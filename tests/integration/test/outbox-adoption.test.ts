@@ -5,6 +5,7 @@ import { testAppOutboxConformance } from '@kumiai/rpc-conformance'
 import { expect, test } from 'vitest'
 
 import { createMemoryAppOutbox, makeMember } from './app-lane-e2e.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 testAppOutboxConformance({ label: 'integration host outbox', createOutbox: createMemoryAppOutbox })
@@ -12,7 +13,9 @@ testAppOutboxConformance({ label: 'integration host outbox', createOutbox: creat
 test('real MLS accepts pre-init dispatches in order and retains them across peer restart', async () => {
   const hub = createWireHub()
   const identity = randomIdentity()
-  const group = (await createGroup({ now: Date.now, identity, groupID: 'outbox-restart' })).group
+  const group = (
+    await createGroup(fixtureOptions({ now: Date.now, identity, groupID: 'outbox-restart' }))
+  ).group
   const entrySlot = createLedgerEntrySlot()
   const member = makeMember({ hub, identity, group, entrySlot })
   try {

@@ -1,5 +1,6 @@
 import { normalizeDID, type OwnIdentity } from '@kokuin/token'
 import {
+  advanceTokenSet,
   assertRecoveryBinding,
   assertRetainsKnownEffects,
   type ControllerBinding,
@@ -14,6 +15,7 @@ import {
   RevokeProofError,
   recoverySignerEligible,
   type TreeView,
+  tokenSetOf,
 } from '@kumiai/mls'
 import type {
   OpenedRecoveryVerdict,
@@ -28,7 +30,11 @@ export type RecoveryBindingRequest = {
   current: ControllerBinding
 }
 
-export type RecoveryBinding = (request: RecoveryBindingRequest) => Promise<ControllerBinding | null>
+export type RecoveryBindingResult = { binding: ControllerBinding; capabilityTokens: Array<string> }
+
+export type RecoveryBinding = (
+  request: RecoveryBindingRequest,
+) => Promise<RecoveryBindingResult | null>
 
 export type RecoveryReply = { groupInfo: Uint8Array; ledger: Array<string>; signer: string }
 
@@ -62,7 +68,7 @@ export function createRecoveryBindingState({
   host,
   now,
 }: CreateRecoveryBindingStateParams) {
-  let binding: ControllerBinding | undefined
+  let binding: RecoveryBindingResult | undefined
   let asked = false
   let prepared = false
   const unusable = new Set<string>()
@@ -70,8 +76,8 @@ export function createRecoveryBindingState({
     JSON.stringify([
       value.id,
       value.prefix,
-      value.capability,
-      value.holderGrant,
+      value.capabilityDigest,
+      value.holderGrantDigest,
       value.member,
       value.iat,
     ])
@@ -85,10 +91,28 @@ export function createRecoveryBindingState({
     }
   }
 
-  async function usable(group: GroupHandle, candidate: ControllerBinding): Promise<boolean> {
-    if (unusable.has(bindingID(candidate))) return false
+  function citations(value: ControllerBinding): Set<string> {
+    return new Set(
+      [value.capabilityDigest, value.holderGrantDigest].filter(
+        (digest): digest is string => digest != null,
+      ),
+    )
+  }
+  async function usable(group: GroupHandle, candidate: RecoveryBindingResult): Promise<boolean> {
+    if (unusable.has(bindingID(candidate.binding))) return false
     try {
-      await assertRecoveryBinding({ now, group, identity, controller: candidate })
+      advanceTokenSet({
+        held: new Map(),
+        carried: tokenSetOf(candidate.capabilityTokens),
+        cited: citations(candidate.binding),
+      })
+      await assertRecoveryBinding({
+        now,
+        group,
+        identity,
+        controller: candidate.binding,
+        capabilityTokens: candidate.capabilityTokens,
+      })
       return true
     } catch {
       return false
@@ -102,12 +126,22 @@ export function createRecoveryBindingState({
           id: leaf.controller,
           prefix: leaf.prefix,
           ...(leaf.member == null
-            ? { capability: leaf.capability }
+            ? { capabilityDigest: leaf.capabilityDigest }
             : { member: leaf.member, iat: leaf.iat }),
-          ...(leaf.holderGrant == null ? {} : { holderGrant: leaf.holderGrant }),
+          ...(leaf.holderGrantDigest == null ? {} : { holderGrantDigest: leaf.holderGrantDigest }),
         }
   }
-  async function request(group: GroupHandle): Promise<ControllerBinding | undefined> {
+  function held(group: GroupHandle): RecoveryBindingResult | undefined {
+    const binding = current(group)
+    if (binding == null) return undefined
+    const tokens = advanceTokenSet({
+      held: group.capabilityTokens,
+      carried: new Map(),
+      cited: citations(binding),
+    })
+    return { binding, capabilityTokens: [...tokens.values()] }
+  }
+  async function request(group: GroupHandle): Promise<RecoveryBindingResult | undefined> {
     if (asked) return undefined
     asked = true
     const held = current(group)
@@ -124,7 +158,7 @@ export function createRecoveryBindingState({
     async prepare(group: GroupHandle): Promise<'ready' | 'renewal-required'> {
       asked = false
       prepared = true
-      binding = current(group)
+      binding = held(group)
       if (group.anchor.controller == null) return 'ready'
       if (binding != null && (await usable(group, binding))) return 'ready'
       binding = await request(group)
@@ -133,11 +167,12 @@ export function createRecoveryBindingState({
     async join(group: GroupHandle, reply: RecoveryReply) {
       if (!prepared) {
         prepared = true
-        binding = current(group)
+        binding = held(group)
       }
       let signerEligible = group.anchor.controller == null
       let candidateSource: GroupHandle | undefined
-      const build = (controller?: ControllerBinding) => {
+      const build = (candidate?: RecoveryBindingResult) => {
+        const controller = candidate?.binding
         signerEligible = group.anchor.controller == null
         return joinGroupExternal({
           now,
@@ -165,10 +200,11 @@ export function createRecoveryBindingState({
               throw new Error('Ineligible recovery attestation signer')
             signerEligible = true
             candidateSource = source
-            if (controller == null || !(await usable(source, controller)))
+            if (candidate == null || !(await usable(source, candidate)))
               throw new LeafBindingError('floating-refused')
           },
           options: {
+            capabilityTokens: candidate?.capabilityTokens ?? [],
             crypto: group.crypto,
             commitPolicy: group.commitPolicy,
             resolveLedgerEntries: group.resolveLedgerEntries,
@@ -177,8 +213,8 @@ export function createRecoveryBindingState({
           ...(group.anchor.controller == null ? {} : { ledgerEntries: reply.ledger }),
         })
       }
-      const candidate = async (controller?: ControllerBinding) => {
-        const result = await build(controller)
+      const candidate = async (binding?: RecoveryBindingResult) => {
+        const result = await build(binding)
         const carried = current(result.group)
         const id = carried == null ? undefined : bindingID(carried)
         return { ...result, markBindingUnusable: () => markBindingUnusable(id) }

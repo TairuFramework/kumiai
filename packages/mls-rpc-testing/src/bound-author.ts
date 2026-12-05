@@ -1,17 +1,22 @@
 import type { ControllerLog } from '@kokuin/controller'
 import { encodeMultibase, normalizeDID, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import {
+  advanceTokenSet,
   buildGroupAnchorExtension,
   buildLedgerHeadExtension,
+  CAPABILITY_TOKENS_EXTENSION_TYPE,
   type ControllerBinding,
   claimsFor,
   computeHead,
   DEVICE_ENTRY_TYPE,
+  decodeControlEnvelope,
   encodeControlEnvelope,
   LEDGER_HEAD_EXTENSION_TYPE,
   ledgerEntryDigest,
   makeMLSCredential,
+  parseMLSCredentialIdentity,
   signLedgerEntry,
+  tokenSetOf,
   verifyRecoveryRequest,
 } from '@kumiai/mls'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -23,9 +28,12 @@ import {
   decode,
   defaultProposalTypes,
   encode,
+  isDefaultCredential,
   keyPackageDecoder,
   makeCustomExtension,
+  mlsMessageDecoder,
   mlsMessageEncoder,
+  nodeTypes,
   protocolVersions,
   wireformats,
 } from 'ts-mls'
@@ -41,12 +49,19 @@ type CommitParams = {
 export async function boundAuthor(params: {
   identity: OwnIdentity
   binding: ControllerBinding
+  capabilityTokens?: Array<string>
   log: ControllerLog
   groupID: string
   lifetime?: { notBefore: bigint; notAfter: bigint }
 }) {
   const { identity, binding, groupID } = params
-  const peer = await independentPeer({ identity, controller: binding, lifetime: params.lifetime })
+  const peer = await independentPeer({
+    identity,
+    controller: binding,
+    capabilityTokens: params.capabilityTokens,
+    lifetime: params.lifetime,
+  })
+  let available = tokenSetOf(params.capabilityTokens ?? [])
   let log = params.log
   const tokens = [
     await signLedgerEntry({
@@ -71,7 +86,45 @@ export async function boundAuthor(params: {
   ]
 
   await peer.create(groupID, extensions)
+  const closure = (state = peer.state, carried: Array<string> = []): Array<string> => {
+    const leaves = state.ratchetTree.flatMap((node) => {
+      if (
+        node?.nodeType !== nodeTypes.leaf ||
+        !isDefaultCredential(node.leaf.credential) ||
+        node.leaf.credential.credentialType !== 1
+      )
+        return []
+      const binding = parseMLSCredentialIdentity(node.leaf.credential.identity).controller
+      return [binding?.capabilityDigest, binding?.holderGrantDigest].filter(
+        (digest): digest is string => digest != null,
+      )
+    })
+    return [
+      ...advanceTokenSet({
+        held: available,
+        carried: tokenSetOf(carried),
+        cited: new Set(leaves),
+      }).values(),
+    ]
+  }
+  const tokenExtension = (tokens: Array<string>) =>
+    makeCustomExtension({
+      extensionType: CAPABILITY_TOKENS_EXTENSION_TYPE,
+      extensionData: new TextEncoder().encode(JSON.stringify(tokens)),
+    })
   const commit = async ({ proposals, entries = [], adopt = true }: CommitParams) => {
+    const added = proposals.flatMap((proposal) =>
+      proposal.proposalType === defaultProposalTypes.add
+        ? proposal.add.keyPackage.extensions.flatMap((extension) => {
+            if (extension.extensionType !== CAPABILITY_TOKENS_EXTENSION_TYPE) return []
+            const tokens: unknown = JSON.parse(new TextDecoder().decode(extension.extensionData))
+            if (!Array.isArray(tokens) || !tokens.every((token) => typeof token === 'string'))
+              throw new Error('Invalid token extension')
+            return tokens
+          })
+        : [],
+    )
+    const nextAvailable = new Map([...available, ...tokenSetOf(added)])
     const nextTokens = [...tokens, ...entries]
     if (entries.length > 0) {
       const head = buildLedgerHeadExtension(
@@ -93,6 +146,7 @@ export async function boundAuthor(params: {
       state: structuredClone(peer.state),
       extraProposals: proposals,
       ratchetTreeExtension: true,
+      groupInfoExtensions: [tokenExtension([...nextAvailable.values()])],
       ...(entries.length === 0
         ? {}
         : {
@@ -105,6 +159,7 @@ export async function boundAuthor(params: {
     if (adopt) {
       peer.adopt(result.newState)
       tokens.push(...entries)
+      available = tokenSetOf(closure(result.newState, added))
     }
     return {
       message: encode(mlsMessageEncoder, result.commit),
@@ -112,7 +167,23 @@ export async function boundAuthor(params: {
     }
   }
   return {
-    peer,
+    peer: {
+      ...peer,
+      get state() {
+        return peer.state
+      },
+      async process(bytes: Uint8Array) {
+        const message = decode(mlsMessageDecoder, bytes)
+        const carried: Array<string> = []
+        if (message?.wireformat === wireformats.mls_public_message) {
+          const decoded = decodeControlEnvelope(message.publicMessage.content.authenticatedData)
+          if (!decoded.ok) throw new Error(decoded.reason)
+          carried.push(...(decoded.envelope.tokens ?? []))
+        }
+        await peer.process(bytes)
+        available = tokenSetOf(closure(peer.state, carried))
+      },
+    },
     commit,
     async groupInfo() {
       return encode(mlsMessageEncoder, {
@@ -120,12 +191,16 @@ export async function boundAuthor(params: {
         wireformat: wireformats.mls_group_info,
         groupInfo: await createGroupInfoWithExternalPubAndRatchetTree(
           peer.state,
-          [],
+          [tokenExtension(closure())],
           peer.context.cipherSuite,
         ),
       })
     },
-    async renew(binding: ControllerBinding, entries: Array<string> = []) {
+    async renew(
+      binding: ControllerBinding,
+      entries: Array<string> = [],
+      capabilityTokens: Array<string> = [],
+    ) {
       const head = buildLedgerHeadExtension(
         computeHead({ groupID, entryIDs: [...tokens, ...entries].map(ledgerEntryDigest) }),
       )
@@ -163,6 +238,7 @@ export async function boundAuthor(params: {
         ratchetTreeExtension: true,
       })
       peer.adopt(result.newState)
+      available = tokenSetOf(closure(result.newState, capabilityTokens))
       tokens.push(...entries)
     },
     tokens,
@@ -175,7 +251,7 @@ export async function boundAuthor(params: {
         wireformat: wireformats.mls_group_info,
         groupInfo: await createGroupInfoWithExternalPubAndRatchetTree(
           peer.state,
-          [],
+          [tokenExtension(closure())],
           peer.context.cipherSuite,
         ),
       })

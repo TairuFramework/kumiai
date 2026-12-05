@@ -25,6 +25,7 @@ import {
   newIdentity,
   restoreMemberHandle,
 } from './app-lane-e2e.js'
+import { fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 const flush = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -54,19 +55,23 @@ test('the app-lane invite build publishes its preservation clock and delivers th
   const aliceSlot = createLedgerEntrySlot()
   const carolSlot = createLedgerEntrySlot()
   const bobSlot = createLedgerEntrySlot()
-  const { group } = await createGroup({
-    now: Date.now,
-    identity: aliceID,
-    groupID: 'app-lane-preservation-clock',
-    controller: creatorBinding,
-    controllerLog: { chain: creatorBinding.prefix, events: [] },
-    resolveLedgerEntries: aliceSlot.resolve,
-  })
-  const staleBundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: bobID,
-    controller: await lifecycle.timedBinding({ identity: bobID, iat: now - 10, exp: now + 1000 }),
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: aliceID,
+      groupID: 'app-lane-preservation-clock',
+      controller: creatorBinding,
+      controllerLog: { chain: creatorBinding.prefix, events: [] },
+      resolveLedgerEntries: aliceSlot.resolve,
+    }),
+  )
+  const staleBundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: bobID,
+      controller: await lifecycle.timedBinding({ identity: bobID, iat: now - 10, exp: now + 1000 }),
+    }),
+  )
   const stale = await createInvite({ group, identity: aliceID, recipientDID: bobID.id })
   const withBob = await commitInvite({
     now: Date.now,
@@ -74,11 +79,17 @@ test('the app-lane invite build publishes its preservation clock and delivers th
     keyPackage: staleBundle.publicPackage,
     invite: stale.invite,
   })
-  const carolBundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: carolID,
-    controller: await lifecycle.timedBinding({ identity: carolID, iat: now - 20, exp: now + 1000 }),
-  })
+  const carolBundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: carolID,
+      controller: await lifecycle.timedBinding({
+        identity: carolID,
+        iat: now - 20,
+        exp: now + 1000,
+      }),
+    }),
+  )
   const carolInvite = await createInvite({
     group: withBob.newGroup,
     identity: aliceID,
@@ -116,17 +127,19 @@ test('the app-lane invite build publishes its preservation clock and delivers th
       identity: aliceID,
       recipientDID: bobID.id,
     })
-    const bundle = await createKeyPackageBundle({
-      now: Date.now,
-      identity: bobID,
-      controller: await lifecycle.timedBinding({
+    const bundle = await createKeyPackageBundle(
+      fixtureOptions({
+        now: Date.now,
         identity: bobID,
-        iat: now - 5,
-        exp: now + 1000,
-        parent: creatorBinding.capability,
-        issuer: aliceID,
+        controller: await lifecycle.timedBinding({
+          identity: bobID,
+          iat: now - 5,
+          exp: now + 1000,
+          parent: fixtureToken(creatorBinding.capabilityDigest),
+          issuer: aliceID,
+        }),
       }),
-    })
+    )
     let welcome: Uint8Array | undefined
     const pending = await buildInviteCommit({
       member: alice,

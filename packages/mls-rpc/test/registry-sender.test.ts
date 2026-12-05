@@ -25,6 +25,7 @@ import { createRuntime } from '@sozai/runtime'
 import { createProposal, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { timedBinding } from './fixtures/controller.js'
 import {
   createManualScheduler,
@@ -240,7 +241,7 @@ async function prepareAdvance(s: AdvanceSetup) {
   })
   const store = await authorWorld.scopes.store(authorWorld.scopes.base)
   const newcomer = randomIdentity()
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: newcomer })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: newcomer }))
   const built = await authorRegistry.readHandle({
     groupID: s.groupID,
     fn: async (handle) => {
@@ -426,18 +427,22 @@ test('a lapsed leaf restores as stored', async () => {
   const bob = s.group.real.members[1]?.identity
   if (alice == null || bob == null) throw new Error('missing identities')
   const binding = await timedBinding({ identity: alice, iat: now - 10, exp: now + 3600 })
-  const created = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID: s.groupID,
-    controller: binding,
-    controllerLog: { chain: binding.prefix, events: [] },
-  })
-  const bundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: bob,
-    controller: await timedBinding({ identity: bob, iat: now - 10, exp: now + 3600 }),
-  })
+  const created = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID: s.groupID,
+      controller: binding,
+      controllerLog: { chain: binding.prefix, events: [] },
+    }),
+  )
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: bob,
+      controller: await timedBinding({ identity: bob, iat: now - 10, exp: now + 3600 }),
+    }),
+  )
   const { invite } = await createInvite({
     group: created.group,
     identity: alice,
@@ -459,17 +464,22 @@ test('a lapsed leaf restores as stored', async () => {
   ).group
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(startedAt + 3_661_000)
-  const renewed = await renewLeaf({
-    now: Date.now,
-    group: receiver,
-    binding: await timedBinding({
-      identity: bob,
-      iat: Math.floor(Date.now() / 1000) - 10,
-      exp: Math.floor(Date.now() / 1000) + 3600,
+  const renewed = await renewLeaf(
+    fixtureOptions({
+      now: Date.now,
+      group: receiver,
+      binding: await timedBinding({
+        identity: bob,
+        iat: Math.floor(Date.now() / 1000) - 10,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      }),
     }),
-  })
+  )
   const lapsed = admitted.newGroup
-  await lapsed.processMessage({ message: renewed.commitMessage })
+  await lapsed.processMessage({
+    message: renewed.commitMessage,
+    resolveCarriedTokens: async () => renewed.carriedTokens,
+  })
   expect(lapsed.sendAdmission()).toMatchObject({ admissible: false, reason: 'lapsed' })
   await expect(lapsed.advanceSenderGeneration({ target: 64 })).rejects.toBeInstanceOf(
     LeafLapsedError,

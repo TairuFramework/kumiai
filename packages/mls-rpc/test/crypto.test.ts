@@ -15,6 +15,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto, ENTRY_SEAL_LABEL } from '../src/crypto.js'
 import { guardedReplace } from '../src/index.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -39,12 +40,14 @@ async function twoMemberGroup(groupID: string) {
     for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
   }
 
-  const { group: created } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID,
-    resolveLedgerEntries,
-  })
+  const { group: created } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID,
+      resolveLedgerEntries,
+    }),
+  )
   const { invite } = await createInvite({
     group: created,
     identity: alice,
@@ -52,7 +55,7 @@ async function twoMemberGroup(groupID: string) {
     permission: 'member',
   })
   publish(invite)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const added = await commitInvite({
     now: Date.now,
     group: created,
@@ -83,7 +86,9 @@ async function addMember(params: {
     permission: 'member',
   })
   params.publish(invite)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: params.invitee })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity: params.invitee }),
+  )
   const added = await commitInvite({
     now: Date.now,
     group: params.group,
@@ -118,11 +123,13 @@ function cryptoOver(initial: GroupHandle) {
 describe('createGroupCrypto', () => {
   test('wipes each exported ledger key after seal and open, including failed open', async () => {
     const keys: Array<Uint8Array> = []
-    const { group: handle } = await createGroup({
-      now: Date.now,
-      identity: randomIdentity(),
-      groupID: 'entry-key-wiping',
-    })
+    const { group: handle } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: randomIdentity(),
+        groupID: 'entry-key-wiping',
+      }),
+    )
     vi.spyOn(handle, 'exportSecret').mockImplementation(async () => {
       const key = new Uint8Array(32).fill(7)
       keys.push(key)

@@ -108,6 +108,7 @@ testPendingGroupCryptoConformance({
     const saveLive = async () => {
       const live = host.live()
       await store.save({
+        serialized: store.snapshot().serialized,
         expected: store.snapshot().revision,
         state: serializeGroupState(live).mlsState,
         ledger: live.ledgerTokens,

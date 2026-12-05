@@ -147,6 +147,7 @@ export type CommitHeader = {
 export type CommitContext = {
   senderDID?: string
   resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
+  resolveCarriedTokens?: () => Promise<Array<string>>
 }
 
 export type PendingRecoveryConfirmationKeyParams = {

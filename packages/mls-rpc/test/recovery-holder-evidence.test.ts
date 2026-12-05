@@ -27,9 +27,10 @@ import {
   type RecoveryCandidate,
 } from '../src/recovery.js'
 import { createRealBoundRecovery } from './fixtures/bound-group.js'
+import { bindingTokens, fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
 import * as fixture from './fixtures/controller.js'
 
-type HeldBinding = ControllerBinding & { holderGrant: string }
+type HeldBinding = ControllerBinding & { holderGrantDigest: string }
 
 type ChainedRecovery = {
   bob: OwnIdentity
@@ -60,20 +61,24 @@ async function chainedRecovery(): Promise<ChainedRecovery> {
   const parent = await fixture.trustedGrant(alice)
   const binding = {
     ...(await fixture.bindingFor({ identity: bob, issuer: { identity: alice, parent } })),
-    holderGrant,
+    holderGrantDigest: rememberToken(holderGrant),
   }
   let source = (
-    await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'recovery-holder-evidence',
-      controller: await fixture.bindingFor({ identity: alice }),
-      controllerLog: { chain: binding.prefix, events: [] },
-      leafLifetime: 604_800,
-      trustedGrantLifetime: 31_536_000,
-    })
+    await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'recovery-holder-evidence',
+        controller: await fixture.bindingFor({ identity: alice }),
+        controllerLog: { chain: binding.prefix, events: [] },
+        leafLifetime: 604_800,
+        trustedGrantLifetime: 31_536_000,
+      }),
+    )
   ).group
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob, controller: binding })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity: bob, controller: binding }),
+  )
   const { invite } = await createInvite({ group: source, identity: alice, recipientDID: bob.id })
   const added = await commitInvite({
     now: Date.now,
@@ -91,11 +96,13 @@ async function chainedRecovery(): Promise<ChainedRecovery> {
     })
   ).group
   const newcomer = fixture.agent(81)
-  const nextBundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: newcomer,
-    controller: await fixture.bindingFor({ identity: newcomer }),
-  })
+  const nextBundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: newcomer,
+      controller: await fixture.bindingFor({ identity: newcomer }),
+    }),
+  )
   const nextInvite = await createInvite({
     group: source,
     identity: alice,
@@ -134,7 +141,7 @@ async function chainedRecovery(): Promise<ChainedRecovery> {
   return {
     bob,
     binding,
-    refreshed: { ...binding, holderGrant: refreshedGrant },
+    refreshed: { ...binding, holderGrantDigest: rememberToken(refreshedGrant) },
     member: () => member,
     reload: (next: GroupHandle) => {
       member = next
@@ -199,11 +206,11 @@ async function acceptRecovery(fixture: ChainedRecovery, requester: GroupMLS) {
     }),
   ).resolves.toMatchObject({ advanced: true })
   await pending.onAccepted()
-  expect(fixture.member().bindingOfDID(fixture.bob.id)?.holderGrant).toBe(
-    fixture.binding.holderGrant,
+  expect(fixture.member().bindingOfDID(fixture.bob.id)?.holderGrantDigest).toBe(
+    fixture.binding.holderGrantDigest,
   )
-  expect(fixture.source().bindingOfDID(fixture.bob.id)?.holderGrant).toBe(
-    fixture.binding.holderGrant,
+  expect(fixture.source().bindingOfDID(fixture.bob.id)?.holderGrantDigest).toBe(
+    fixture.binding.holderGrantDigest,
   )
   const plaintext = new TextEncoder().encode('recovered chained member')
   const sealed = await fixture.member().encrypt({ plaintext })
@@ -223,17 +230,20 @@ test('recoveryWithValidChainedBindingKeepsEvidence', async () => {
 test('evidenceRefreshMakesNewBindingID', async () => {
   const fixture = await chainedRecovery()
   let offered = fixture.binding
-  const host = vi.fn(async (_request: RecoveryBindingRequest) => offered)
+  const host = vi.fn(async (_request: RecoveryBindingRequest) => ({
+    binding: offered,
+    capabilityTokens: bindingTokens(offered),
+  }))
   const requester = fixture.requester(host)
   const first = await recover({ fixture, requester, requestID: 'unusable-binding' })
   first.markBindingUnusable()
   await expect(requester.prepareRecovery()).resolves.toBe('renewal-required')
   expect(host.mock.calls.at(-1)?.[0]).toMatchObject({
-    current: { holderGrant: fixture.binding.holderGrant },
+    current: { holderGrantDigest: fixture.binding.holderGrantDigest },
   })
   offered = fixture.refreshed
-  expect(offered.capability).toBe(fixture.binding.capability)
-  expect(offered.holderGrant).not.toBe(fixture.binding.holderGrant)
+  expect(offered.capabilityDigest).toBe(fixture.binding.capabilityDigest)
+  expect(offered.holderGrantDigest).not.toBe(fixture.binding.holderGrantDigest)
   await expect(requester.prepareRecovery()).resolves.toBe('ready')
   const refreshed = await recover({ fixture, requester, requestID: 'refreshed-evidence' })
   await expect(
@@ -243,7 +253,9 @@ test('evidenceRefreshMakesNewBindingID', async () => {
     }),
   ).resolves.toMatchObject({ advanced: true })
   await refreshed.onAccepted()
-  expect(fixture.member().bindingOfDID(fixture.bob.id)?.holderGrant).toBe(offered.holderGrant)
+  expect(fixture.member().bindingOfDID(fixture.bob.id)?.holderGrantDigest).toBe(
+    offered.holderGrantDigest,
+  )
 })
 
 test('recoveryAfterRestartKeepsEvidence', async () => {
@@ -262,7 +274,9 @@ test('recoveryAfterRestartKeepsEvidence', async () => {
     const restored = await restoreGroupState({
       serialized: { ...metadata, mlsState: await readFile(join(directory, 'state')) },
     })
-    expect(restored.bindingOfDID(fixture.bob.id)?.holderGrant).toBe(fixture.binding.holderGrant)
+    expect(restored.bindingOfDID(fixture.bob.id)?.holderGrantDigest).toBe(
+      fixture.binding.holderGrantDigest,
+    )
     fixture.reload(restored)
     const requester = fixture.requester()
     await expect(requester.prepareRecovery()).resolves.toBe('ready')
@@ -275,13 +289,15 @@ test('recoveryAfterRestartKeepsEvidence', async () => {
 test('recovery binding state carries a membership binding', async () => {
   const identity = fixture.agent(41)
   const capability = await fixture.bindingFor({ identity })
-  const { group } = await createGroup({
-    now: Date.now,
-    identity,
-    groupID: 'membership-binding-state',
-    controller: capability,
-    controllerLog: { chain: capability.prefix, events: [] },
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'membership-binding-state',
+      controller: capability,
+      controllerLog: { chain: capability.prefix, events: [] },
+    }),
+  )
   const binding: ControllerBinding = {
     id: capability.id,
     prefix: capability.prefix,
@@ -294,10 +310,14 @@ test('recovery binding state carries a membership binding', async () => {
       ? { ...binding, controller: binding.id, leafKey: identity.publicKey }
       : originalBinding(did)
   let offered = binding
-  const host = vi.fn(async (_request: RecoveryBindingRequest) => offered)
+  const host = vi.fn(async (_request: RecoveryBindingRequest) => ({
+    binding: offered,
+    capabilityTokens: bindingTokens(offered),
+  }))
   const validation = vi.spyOn(mls, 'assertRecoveryBinding').mockResolvedValue()
   const join = vi.spyOn(mls, 'joinGroupExternal').mockResolvedValue({
     group,
+    carriedTokens: [],
     commitMessage: new Uint8Array(),
     sourceTree: group.members(),
     sourceRegistry: group.registry,
@@ -310,6 +330,7 @@ test('recovery binding state carries a membership binding', async () => {
       group,
       identity,
       controller: binding,
+      capabilityTokens: [],
     })
     const pending = await state.join(group, {
       groupInfo: new Uint8Array(),

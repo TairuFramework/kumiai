@@ -9,6 +9,7 @@ export type ConformanceCommitHeader = {
 export type ConformanceCommitContext = {
   senderDID?: string
   resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
+  resolveCarriedTokens?: () => Promise<Array<string>>
 }
 
 export type ConformanceRecoveryRefusalReason = 'binding' | 'lapse' | 'floor' | 'policy' | 'invalid'

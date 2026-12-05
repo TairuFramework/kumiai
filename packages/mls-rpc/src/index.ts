@@ -57,6 +57,7 @@ export {
   RECOVERY_LABEL,
   type RecoveryPending,
 } from './mls.js'
+export type { RecoveryBinding, RecoveryBindingRequest, RecoveryBindingResult } from './recovery.js'
 export * from './registry-crypto.js'
 export {
   type PublishRevokeProofParams,

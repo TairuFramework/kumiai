@@ -98,7 +98,10 @@ export function createRealGroupFactory(
       committer.handle = added.newGroup
 
       for (const member of members) {
-        await member.handle.processMessage({ message: added.commitMessage })
+        await member.handle.processMessage({
+          message: added.commitMessage,
+          resolveCarriedTokens: async () => added.carriedTokens,
+        })
         if (member.peer != null) await member.peer.process(added.commitMessage)
       }
       await peer.welcome(added.welcomeMessage)

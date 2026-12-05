@@ -173,6 +173,7 @@ export function buildLedgerCommit({
     const commit = member.mls.buildCommit(tokens)
     return {
       commit,
+      tokens: [],
       bodies: tokens,
       kind: 'ledger',
       journal: commit,
@@ -200,6 +201,7 @@ export function buildRemoveCommit({
     const commit = member.mls.buildCommit([], { removes: [victimDID] })
     return {
       commit,
+      tokens: [],
       bodies: [],
       kind: 'remove',
       journal: commit,
@@ -227,6 +229,7 @@ export function buildInviteCommit({
     const commit = member.mls.buildCommit([], { adds: [inviteeDID] })
     return {
       commit,
+      tokens: [],
       bodies: [],
       kind: 'invite',
       journal: commit,
@@ -255,6 +258,7 @@ export function buildReplaceCommit({
     const commit = member.mls.buildCommit([], { adds: [inviteeDID], removes: [inviteeDID] })
     return {
       commit,
+      tokens: [],
       bodies: [],
       kind: 'invite',
       journal: commit,

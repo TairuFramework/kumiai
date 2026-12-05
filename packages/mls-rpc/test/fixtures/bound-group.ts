@@ -17,6 +17,7 @@ import { boundAuthor, independentPeer, type RealMember } from '@kumiai/mls-rpc-t
 import { type HandleAccess, simpleHandleAccess } from '../../src/access.js'
 import { guardedReplace } from '../../src/index.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../../src/mls.js'
+import { bindingTokens, fixtureOptions, fixtureToken } from './capability-tokens.js'
 import * as fixture from './controller.js'
 
 export type CreateRealBoundRecoveryParams = {
@@ -44,25 +45,31 @@ export async function createRealBoundRecovery({
         identity: bob,
         iat: options.replaceStaleLeaf ? now - 5 : now - 20,
         exp: now + 1000,
-        ...(options.replaceStaleLeaf ? { parent: creatorBinding.capability, issuer: alice } : {}),
+        ...(options.replaceStaleLeaf
+          ? { parent: fixtureToken(creatorBinding.capabilityDigest), issuer: alice }
+          : {}),
       })
     : await management.binding(now - 20)
   let offered = cached
   let source = (
-    await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'bound-conformance',
-      controller: creatorBinding,
-      controllerLog: management.log,
-    })
+    await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'bound-conformance',
+        controller: creatorBinding,
+        controllerLog: management.log,
+      }),
+    )
   ).group
   if (options.replaceStaleLeaf) {
-    const staleBundle = await createKeyPackageBundle({
-      now: Date.now,
-      identity: bob,
-      controller: await fixture.timedBinding({ identity: bob, iat: now - 10, exp: now + 1000 }),
-    })
+    const staleBundle = await createKeyPackageBundle(
+      fixtureOptions({
+        now: Date.now,
+        identity: bob,
+        controller: await fixture.timedBinding({ identity: bob, iat: now - 10, exp: now + 1000 }),
+      }),
+    )
     const stale = await createInvite({ group: source, identity: alice, recipientDID: bob.id })
     source = (
       await commitInvite({
@@ -73,12 +80,14 @@ export async function createRealBoundRecovery({
       })
     ).newGroup
   }
-  const bundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: bob,
-    controller: cached,
-    controllerLog: management.log,
-  })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: bob,
+      controller: cached,
+      controllerLog: management.log,
+    }),
+  )
   const { invite } = await createInvite({ group: source, identity: alice, recipientDID: bob.id })
   const added = await commitInvite({
     now: Date.now,
@@ -103,7 +112,7 @@ export async function createRealBoundRecovery({
     identity: bob,
     access,
     entrySlot: member.slot,
-    recoveryBinding: async () => offered,
+    recoveryBinding: async () => ({ binding: offered, capabilityTokens: bindingTokens(offered) }),
   })
   const responder = createGroupMLS({
     identity: alice,
@@ -133,7 +142,8 @@ export async function createRealBoundRecovery({
       const current = await access.read((handle) => handle)
       await guardedReplace({
         access,
-        next: (await renewLeaf({ now: Date.now, group: current, binding: cached })).newGroup,
+        next: (await renewLeaf(fixtureOptions({ now: Date.now, group: current, binding: cached })))
+          .newGroup,
       })
     },
     replaceBinding: async () => {
@@ -142,21 +152,24 @@ export async function createRealBoundRecovery({
     buildManagementCommit: async (op: 'log' | 'deny' | 'deny-alias' | 'remove') => {
       if (op === 'remove' && bindingKind !== 'root') {
         const current = await access.read((handle) => handle)
-        const renewed = await renewLeaf({
-          now: Date.now,
-          group: current,
-          binding: await fixture.timedBinding({
-            identity: bob,
-            iat: now - 10,
-            exp: now + 1000,
+        const renewed = await renewLeaf(
+          fixtureOptions({
+            now: Date.now,
+            group: current,
+            binding: await fixture.timedBinding({
+              identity: bob,
+              iat: now - 10,
+              exp: now + 1000,
+            }),
           }),
-        })
+        )
         const entries = renewed.newGroup.ledgerTokens.slice(current.ledgerTokens.length)
         const applied = await responder.processCommit({
           commit: renewed.commitMessage,
           context: {
             senderDID: bob.id,
             resolveLedgerEntries: async () => entries,
+            resolveCarriedTokens: async () => renewed.carriedTokens,
           },
         })
         if (!applied.advanced) throw new Error('Root-bound requester leaf was not installed')
@@ -204,18 +217,22 @@ export async function createRealBoundAdmission(
   const management = await fixture.managementFixture(bindingKind)
   const { alice, bob, creatorBinding } = management
   const cached = await management.binding(now - 20)
-  const source = await boundAuthor({
-    identity: alice,
-    binding: creatorBinding,
-    groupID: 'bound-conformance',
-    log: management.log,
-  })
-  const bundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: bob,
-    controller: cached,
-    controllerLog: management.log,
-  })
+  const source = await boundAuthor(
+    fixtureOptions({
+      identity: alice,
+      binding: creatorBinding,
+      groupID: 'bound-conformance',
+      log: management.log,
+    }),
+  )
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: bob,
+      controller: cached,
+      controllerLog: management.log,
+    }),
+  )
   const added = await source.add(bundle.publicPackage)
   if (added.welcome == null) throw new Error('Missing Welcome')
   const invite = {
@@ -240,7 +257,7 @@ export async function createRealBoundAdmission(
     identity: bob,
     access,
     entrySlot: member.slot,
-    recoveryBinding: async () => cached,
+    recoveryBinding: async () => ({ binding: cached, capabilityTokens: bindingTokens(cached) }),
   })
   return {
     requesterDID: bob.id,
@@ -260,10 +277,12 @@ export async function createRealBoundAdmission(
       }
     },
     buildAdmission: async (authority: 'effective' | 'removed' | 'unavailable' | 'foreign') => {
-      const newcomer = await independentPeer({
-        identity: management.newcomer,
-        controller: await management.admissionBinding(authority),
-      })
+      const newcomer = await independentPeer(
+        fixtureOptions({
+          identity: management.newcomer,
+          controller: await management.admissionBinding(authority),
+        }),
+      )
       return {
         commit: (await source.add(newcomer.bundle.publicPackage, false)).message,
         context: { senderDID: alice.id },
@@ -278,7 +297,9 @@ async function independentExternalCommit(params: {
   binding: ControllerBinding
   resync: boolean
 }): Promise<Uint8Array> {
-  const peer = await independentPeer({ identity: params.identity, controller: params.binding })
+  const peer = await independentPeer(
+    fixtureOptions({ identity: params.identity, controller: params.binding }),
+  )
   const { groupInfo } = await exportGroupInfo({ group: params.group })
   return await peer.external(groupInfo, params.resync)
 }

@@ -25,6 +25,7 @@ import { buildRealCommit, type MemoryScope } from '@kumiai/mls-rpc-testing'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import {
   createManualScheduler,
   createRegistryGroup,
@@ -71,11 +72,13 @@ test.each(['staged open', 'transaction refresh', 'receiver drain'] as const)(
     const base = s.group.real.committer.handle
     const branch = async () => {
       const identity = randomIdentity()
-      const bundle = await createKeyPackageBundle({
-        now: Date.now,
-        identity,
-        capabilities: controlCapabilities(),
-      })
+      const bundle = await createKeyPackageBundle(
+        fixtureOptions({
+          now: Date.now,
+          identity,
+          capabilities: controlCapabilities(),
+        }),
+      )
       const { invite } = await createInvite({
         group: base,
         identity: s.group.real.committer.identity,
@@ -213,20 +216,24 @@ async function rosterSetup() {
   const s = await setup()
   const admin = s.group.real.committer.identity
   const member = randomIdentity()
-  const created = await createGroup({
-    now: Date.now,
-    identity: admin,
-    groupID: `${s.groupID}-roster`,
-    capabilities: controlCapabilities(),
-  })
+  const created = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: admin,
+      groupID: `${s.groupID}-roster`,
+      capabilities: controlCapabilities(),
+    }),
+  )
   const groupID = created.group.groupID
   await s.registry.seed({ groupID, handle: created.group, scope: s.scopes.base })
   const invite = async (group: GroupHandle) => {
-    const bundle = await createKeyPackageBundle({
-      now: Date.now,
-      identity: member,
-      capabilities: controlCapabilities(),
-    })
+    const bundle = await createKeyPackageBundle(
+      fixtureOptions({
+        now: Date.now,
+        identity: member,
+        capabilities: controlCapabilities(),
+      }),
+    )
     const { invite } = await createInvite({
       group,
       identity: admin,

@@ -247,6 +247,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
         const header = await group.readCommitHeader(commit, { yield: params.yield })
         return {
           eligible: header != null && frameEpoch === group.epoch,
+          external: header?.external === true,
           epoch: Number(group.epoch),
         }
       })
@@ -255,6 +256,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
       }
       const ids = readCommitEntryIDs(commit)
       const tokens = ids.length === 0 ? [] : await context.resolveLedgerEntries?.(ids)
+      const carriedTokens = eligible.external ? [] : await context.resolveCarriedTokens?.()
       const resolved = new Map<string, string>()
       for (const token of tokens ?? []) resolved.set(ledgerEntryDigest(token), token)
       const ignored = Symbol('ignored commit')
@@ -268,6 +270,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
           }
           const result = await applyCommit({
             ...context,
+            resolveCarriedTokens: async () => carriedTokens ?? [],
             yield: params.yield,
             handle: group,
             commit,

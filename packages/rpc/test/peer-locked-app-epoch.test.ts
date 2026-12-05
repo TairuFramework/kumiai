@@ -175,6 +175,7 @@ describe('app delivery, anchors and sealing ignore the epoch hint', () => {
           expectedHead: null,
           epoch: 1,
           commit,
+          tokens: [],
           bodies: ['token'],
           kind: 'ledger',
           journal: commit,

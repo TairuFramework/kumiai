@@ -275,6 +275,7 @@ test('fresh startup with a lost anchor secret resolves readiness before confirme
     epoch: epochBefore,
     kind: 'ledger',
     commit: abandoned.commitMessage,
+    tokens: [],
     bodies: [deferredBody],
     journal: encodeJournal(abandoned.newGroup),
   })

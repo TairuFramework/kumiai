@@ -6,6 +6,8 @@ export type ConformanceGroupState = {
   mlsState: Uint8Array
   credential: string
   epoch: number
+  capabilityTokens: string
+  capabilityTokenHistory: string
   ledgerEntries: string
 }
 
@@ -62,6 +64,8 @@ function state(epoch: number, byte: number): ConformanceGroupState {
     credential: JSON.stringify({ id: `credential-${byte}` }),
     epoch,
     ledgerEntries: JSON.stringify([`token-${byte}`]),
+    capabilityTokens: JSON.stringify([`capability-${byte}`]),
+    capabilityTokenHistory: JSON.stringify([[String(epoch - 1), [`old-capability-${byte}`]]]),
   }
 }
 
@@ -168,6 +172,22 @@ export function testGroupStateStoreConformance<TStore extends ConformanceGroupSt
       ).rejects.toThrow()
       expect(await store.get('g', { includeDeleted: true })).toBeUndefined()
     })
+
+    test.each(['capabilityTokens', 'capabilityTokenHistory'] as const)(
+      'a malformed %s column is refused without saving',
+      async (column) => {
+        const store = await params.createStore()
+        await expect(
+          store.save({
+            groupID: 'g',
+            serialized: { ...state(1, 10), [column]: 'not json' },
+            stateVersion: 0,
+            expected: null,
+          }),
+        ).rejects.toThrow()
+        expect(await store.get('g', { includeDeleted: true })).toBeUndefined()
+      },
+    )
 
     test('an empty store has no rows', async () => {
       const store = await params.createStore()

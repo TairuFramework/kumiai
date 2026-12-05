@@ -14,6 +14,7 @@ import {
 import { createGroupMLS, createLedgerEntrySlot, simpleHandleAccess } from '@kumiai/mls-rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { attestPublicGroupInfo } from './fixtures/recovery-wire.js'
 
@@ -43,24 +44,28 @@ async function setup(
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const identity = fixture.agent(41)
   let group = (
-    await createGroup({
-      now: Date.now,
-      identity,
-      groupID: 'lifecycle-verdict',
-      ...(options.standard
-        ? {}
-        : {
-            controller: await fixture.timedBinding({ identity: identity, iat: 100, exp: 200 }),
-            controllerLog: { chain: [fixture.inception], events: [] },
-          }),
-    })
+    await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'lifecycle-verdict',
+        ...(options.standard
+          ? {}
+          : {
+              controller: await fixture.timedBinding({ identity: identity, iat: 100, exp: 200 }),
+              controllerLog: { chain: [fixture.inception], events: [] },
+            }),
+      }),
+    )
   ).group
   const bob = fixture.agent(61)
-  const bundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: bob,
-    controller: await fixture.timedBinding({ identity: bob, iat: 100, exp: 200, ...options }),
-  })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: bob,
+      controller: await fixture.timedBinding({ identity: bob, iat: 100, exp: 200, ...options }),
+    }),
+  )
   const { invite } = await createInvite({
     group,
     identity,
@@ -318,7 +323,9 @@ test('candidate registries retain revocations and removed signers produce adviso
 
 test('a revoked trusted issuer makes its child advisory and unknown revocation respects the expiry boundary', async () => {
   const issuer = fixture.agent(81)
-  const parent = (await fixture.timedBinding({ identity: issuer, iat: 100, exp: 200 })).capability
+  const parent = fixtureToken(
+    (await fixture.timedBinding({ identity: issuer, iat: 100, exp: 200 })).capabilityDigest,
+  )
   const s = await setup({ issuer, parent })
   const known = {
     devices: new Map([
@@ -386,7 +393,9 @@ test('a lifecycle GroupInfo signer revoked in the known ledger is refused', asyn
 
 test('a chained GroupInfo signer with a denied issuer is refused', async () => {
   const issuer = fixture.agent(81)
-  const parent = (await fixture.timedBinding({ identity: issuer, iat: 100, exp: 200 })).capability
+  const parent = fixtureToken(
+    (await fixture.timedBinding({ identity: issuer, iat: 100, exp: 200 })).capabilityDigest,
+  )
   const s = await setup({ issuer, parent })
   const request = await s.mls.createRecoveryRequest({ requestID: 'issuer-attestation' })
   const reply = await s.responder.sealGroupInfo(request)

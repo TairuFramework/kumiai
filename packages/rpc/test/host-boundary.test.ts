@@ -105,6 +105,7 @@ describe('host invocation boundary', () => {
       confirmationKey: async () => new Uint8Array(32),
       judgeVerdict: async () => 'authoritative' as const,
       commit: bytes,
+      tokens: [],
       bodies: [],
       kind: 'ledger' as const,
       journal: bytes,

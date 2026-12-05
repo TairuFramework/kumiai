@@ -45,6 +45,13 @@ import {
   createMemoryCommitJournal,
   type Protocols,
 } from './app-lane-e2e.js'
+import {
+  fixtureExternalOptions,
+  fixtureOptions,
+  fixtureRecoveryBinding,
+  fixtureToken,
+  rememberToken,
+} from './fixtures/capability-tokens.js'
 import { attestPublicGroupInfo } from './fixtures/recovery-wire.js'
 import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
@@ -97,20 +104,24 @@ async function setup(
   const alice = fixture.agent(41)
   const bob = fixture.agent(61)
   let aliceGroup = (
-    await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'lifecycle-recovery',
-      controllerLog: { chain: [fixture.inception], events: [] },
-      controller: await fixture.timedBinding({
+    await createGroup(
+      fixtureOptions({
+        now: Date.now,
         identity: alice,
-        iat: 100,
-        exp: options.aliceExp ?? 200,
+        groupID: 'lifecycle-recovery',
+        controllerLog: { chain: [fixture.inception], events: [] },
+        controller: await fixture.timedBinding({
+          identity: alice,
+          iat: 100,
+          exp: options.aliceExp ?? 200,
+        }),
       }),
-    })
+    )
   ).group
   const cached = await fixture.timedBinding({ identity: bob, iat: options.bobIat ?? 100, exp: 200 })
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob, controller: cached })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity: bob, controller: cached }),
+  )
   const { invite } = await createInvite({
     group: aliceGroup,
     identity: alice,
@@ -139,7 +150,12 @@ async function setup(
       bobGroup = next
     },
   })
-  const mls = createGroupMLS({ access, identity: bob, entrySlot: slot, recoveryBinding: host })
+  const mls = createGroupMLS({
+    access,
+    identity: bob,
+    entrySlot: slot,
+    recoveryBinding: fixtureRecoveryBinding(host),
+  })
   const responder = createGroupMLS({
     access: simpleHandleAccess({
       handle: () => aliceGroup,
@@ -166,21 +182,25 @@ async function setup(
 }
 
 async function installFloor(s: Setup, time: number): Promise<GroupHandle> {
-  const elevated = await renewLeaf({
-    now: Date.now,
-    group: s.aliceGroup(),
-    binding: await fixture.timedBinding({ identity: s.alice, iat: time, exp: time + 100 }),
-  })
+  const elevated = await renewLeaf(
+    fixtureOptions({
+      now: Date.now,
+      group: s.aliceGroup(),
+      binding: await fixture.timedBinding({ identity: s.alice, iat: time, exp: time + 100 }),
+    }),
+  )
   const trusted = fixture.agent(65)
   const parent = await fixture.timedBinding({ identity: trusted, iat: 90, exp: time + 200 })
   const delegated = await fixture.timedBinding({
     identity: s.alice,
     iat: time,
     exp: time + 100,
-    parent: parent.capability,
+    parent: fixtureToken(parent.capabilityDigest),
     issuer: trusted,
   })
-  const lowered = await renewLeaf({ now: Date.now, group: elevated.newGroup, binding: delegated })
+  const lowered = await renewLeaf(
+    fixtureOptions({ now: Date.now, group: elevated.newGroup, binding: delegated }),
+  )
   expect(lowered.newGroup.registry.controllers.get(fixture.controllerID)?.timeFloor).toBe(time)
   return lowered.newGroup
 }
@@ -246,9 +266,9 @@ test('binding invalidation remembers the replacement leaf rather than a subseque
   const pending = await buildRecovery(s)
   if (pending == null || 'renewalRequired' in pending) throw new Error('No bound candidate')
   vi.spyOn(Date, 'now').mockReturnValue(270_000)
-  offered.capability = (
+  offered.capabilityDigest = (
     await fixture.timedBinding({ identity: s.bob, iat: 260, exp: 360 })
-  ).capability
+  ).capabilityDigest
   pending.markBindingUnusable()
   expect(await s.mls.prepareRecovery()).toBe('ready')
   expect(host).toHaveBeenCalledTimes(2)
@@ -274,9 +294,9 @@ test('recovery replaces an expired cached binding with one host call', async () 
   }
   const source = retained.sourceTree.leaf(1)
   if (source == null) throw new Error('Missing source leaf')
-  expect(parseMLSCredentialIdentity(source.identity).controller?.capability).toBe(
-    s.cached.capability,
-  )
+  expect(
+    fixtureToken(parseMLSCredentialIdentity(source.identity).controller?.capabilityDigest),
+  ).toBe(fixtureToken(s.cached.capabilityDigest))
   expect(retained.groupInfo).toBeInstanceOf(Uint8Array)
   expect(retained.group).not.toBe(s.bobGroup())
   expect(retained.knownRegistry.controllers.get(fixture.controllerID)?.timeFloor).toBe(250)
@@ -328,13 +348,18 @@ test('a tree-lapsed present leaf can external-renew with a fresh binding', async
   const host = vi.fn(async () => fresh)
   const s = await setup(host)
   vi.spyOn(Date, 'now').mockReturnValue(250_000)
-  const renewed = await renewLeaf({
-    now: Date.now,
-    group: s.aliceGroup(),
-    binding: await fixture.timedBinding({ identity: s.alice, iat: 250, exp: 350 }),
-  })
+  const renewed = await renewLeaf(
+    fixtureOptions({
+      now: Date.now,
+      group: s.aliceGroup(),
+      binding: await fixture.timedBinding({ identity: s.alice, iat: 250, exp: 350 }),
+    }),
+  )
   s.installAlice(renewed.newGroup)
-  await s.bobGroup().processMessage({ message: renewed.commitMessage })
+  await s.bobGroup().processMessage({
+    message: renewed.commitMessage,
+    resolveCarriedTokens: async () => renewed.carriedTokens,
+  })
   expect(s.bobGroup().sendAdmission()).toMatchObject({ admissible: false, reason: 'lapsed' })
   fresh = await fixture.timedBinding({ identity: s.bob, iat: 250, exp: 350 })
   await expect(
@@ -569,7 +594,7 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
     await vi.waitFor(() => expect(host).toHaveBeenCalledTimes(2))
     expect(requests).toHaveBeenCalledTimes(0)
     fresh = await fixture.timedBinding({ identity: s.bob, iat: 250, exp: 350 })
-    expect(await bobPeer.recover()).toMatchObject({ advanced: true })
+    expect(await bobPeer.recover(), JSON.stringify(events)).toMatchObject({ advanced: true })
     expect(host).toHaveBeenCalledTimes(3)
     expect(
       events.filter((event) => event.phase === 'started' && event.trigger === 'consumer'),
@@ -607,13 +632,15 @@ test('a correctly signed reply with a ledger that misses the GroupInfo head retu
 
 test('standard group preparation never calls the lifecycle binding host', async () => {
   const identity = fixture.agent(44)
-  const group = (await createGroup({ now: Date.now, identity, groupID: 'standard-recovery' })).group
+  const group = (
+    await createGroup(fixtureOptions({ now: Date.now, identity, groupID: 'standard-recovery' }))
+  ).group
   const host = vi.fn(async () => null)
   const mls = createGroupMLS({
     access: simpleHandleAccess({ handle: () => group, adopt: () => {} }),
     identity,
     entrySlot: createLedgerEntrySlot(),
-    recoveryBinding: host,
+    recoveryBinding: fixtureRecoveryBinding(host),
   })
   expect(await mls.prepareRecovery()).toBe('ready')
   expect(host).toHaveBeenCalledTimes(0)
@@ -650,12 +677,12 @@ test('a delegated replacement that lowers tree time requires renewal before requ
       issuer: OwnIdentity
     }) => Promise<ControllerBinding>
   }
-  if (parent.capability == null) throw new Error('Missing parent capability')
+  if (fixtureToken(parent.capabilityDigest) == null) throw new Error('Missing parent capability')
   replacement = await pipeline.timedBinding({
     identity: s.bob,
     iat: 250,
     exp: 350,
-    parent: parent.capability,
+    parent: fixtureToken(parent.capabilityDigest),
     issuer: trusted,
   })
   vi.spyOn(Date, 'now').mockReturnValue(250_000)
@@ -667,22 +694,26 @@ test('a generation floor in the reply ledger prevents publication of a cached pr
   const host = vi.fn(async () => null)
   const s = await setup(host)
   const prefix = await fixture.resetPrefix()
-  const replacement = await joinGroupExternal({
-    now: Date.now,
-    identity: s.bob,
-    groupInfo: (await exportGroupInfo({ group: s.aliceGroup() })).groupInfo,
-    credential: s.bobGroup().credential,
-    resync: true,
-    controller: await fixture.timedBinding({ identity: s.bob, iat: 100, exp: 200, prefix }),
-  })
+  const replacement = await joinGroupExternal(
+    fixtureExternalOptions({
+      now: Date.now,
+      identity: s.bob,
+      groupInfo: (await exportGroupInfo({ group: s.aliceGroup() })).groupInfo,
+      credential: s.bobGroup().credential,
+      resync: true,
+      controller: await fixture.timedBinding({ identity: s.bob, iat: 100, exp: 200, prefix }),
+    }),
+  )
   await s.aliceGroup().processMessage({ message: replacement.commitMessage })
   s.installAlice(
     (
-      await renewLeaf({
-        now: Date.now,
-        group: s.aliceGroup(),
-        binding: await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200, prefix }),
-      })
+      await renewLeaf(
+        fixtureOptions({
+          now: Date.now,
+          group: s.aliceGroup(),
+          binding: await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200, prefix }),
+        }),
+      )
     ).newGroup,
   )
   const reset = await revokeWithProof({
@@ -709,7 +740,11 @@ test.each(['expired', 'future', 'malformed'] as const)(
       kind === 'expired'
         ? await fixture.timedBinding({ identity: s.bob, iat: 100, exp: 140 })
         : await fixture.timedBinding({ identity: s.bob, iat: 250, exp: 350 })
-    if (kind === 'malformed') replacement = { ...s.cached, capability: 'malformed' }
+    if (kind === 'malformed')
+      replacement = {
+        ...s.cached,
+        capabilityDigest: rememberToken(`${fixtureToken(s.cached.capabilityDigest)}x`),
+      }
     expect(await s.mls.prepareRecovery()).toBe('ready')
     vi.spyOn(Date, 'now').mockReturnValue(250_000)
     s.installAlice(await installFloor(s, 250))
@@ -723,13 +758,15 @@ test('a lifecycle GroupInfo reply requires a requester leaf in the responder tre
   const s = await setup()
   const outsider = fixture.agent(66)
   const group = (
-    await createGroup({
-      now: Date.now,
-      identity: outsider,
-      groupID: 'lifecycle-recovery',
-      controllerLog: { chain: [fixture.inception], events: [] },
-      controller: await fixture.timedBinding({ identity: outsider, iat: 100, exp: 200 }),
-    })
+    await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: outsider,
+        groupID: 'lifecycle-recovery',
+        controllerLog: { chain: [fixture.inception], events: [] },
+        controller: await fixture.timedBinding({ identity: outsider, iat: 100, exp: 200 }),
+      }),
+    )
   ).group
   const mls = createGroupMLS({
     access: simpleHandleAccess({ handle: () => group, adopt: () => {} }),
@@ -826,7 +863,7 @@ test('a reply-ledger floor ends peer recovery without publication and holds late
     expect(requests).toHaveBeenCalledTimes(1)
     expect(s.bobGroup().epoch).toBe(1n)
     replacement = await fixture.timedBinding({ identity: s.bob, iat: 150, exp: 350 })
-    expect(await bobPeer.recover()).toMatchObject({ advanced: true })
+    expect(await bobPeer.recover(), JSON.stringify(events)).toMatchObject({ advanced: true })
     expect(host).toHaveBeenCalledTimes(2)
   } finally {
     await bobPeer.dispose()

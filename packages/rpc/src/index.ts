@@ -109,10 +109,12 @@ export {
 export type { ReceiveLaneEnded, SubscribeFailure } from './hub-mux.js'
 export type { CreateLedgerEntryResolverParams } from './ledger-entries.js'
 export {
+  createCarriedTokenResolver,
   createLedgerEntryResolver,
   decodeLedgerEntries,
   encodeLedgerEntries,
   LEDGER_ENTRIES_VERSION,
+  type LedgerEntries,
 } from './ledger-entries.js'
 export type { AppOutboxCleared, EpochFloor } from './log-delivery.js'
 export {

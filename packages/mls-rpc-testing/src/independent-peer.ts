@@ -1,7 +1,9 @@
 import type { OwnIdentity } from '@kokuin/token'
 import {
+  CAPABILITY_TOKENS_EXTENSION_TYPE,
   type ControllerBinding,
   controlCapabilities,
+  encodeControlEnvelope,
   type GroupExtension,
   type KeyPackageBundle,
   keyPackageBytes,
@@ -32,6 +34,7 @@ import {
 export type IndependentPeerParams = {
   identity: OwnIdentity
   controller?: ControllerBinding
+  capabilityTokens?: Array<string>
   lifetime?: { notBefore: bigint; notAfter: bigint }
 }
 
@@ -49,6 +52,7 @@ export type IndependentPeer = {
 export async function independentPeer({
   identity,
   controller,
+  capabilityTokens = [],
   lifetime,
 }: IndependentPeerParams): Promise<IndependentPeer> {
   const context: MlsContext = {
@@ -57,6 +61,12 @@ export async function independentPeer({
   }
   const keys = await generateKeyPackageWithKey({
     lifetime,
+    extensions: [
+      makeCustomExtension({
+        extensionType: CAPABILITY_TOKENS_EXTENSION_TYPE,
+        extensionData: new TextEncoder().encode(JSON.stringify(capabilityTokens)),
+      }),
+    ],
     cipherSuite: context.cipherSuite,
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
     credential: {
@@ -105,6 +115,7 @@ export async function independentPeer({
         keyPackage: keys.publicPackage,
         privateKeys: keys.privatePackage,
         resync,
+        authenticatedData: encodeControlEnvelope({ v: 1, tokens: capabilityTokens }),
       })
       current = joined.newState
       return encode(mlsMessageEncoder, joined.commit)

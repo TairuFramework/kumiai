@@ -17,6 +17,8 @@ import {
   wireformats,
 } from 'ts-mls'
 
+import { fixtureOptions } from './capability-tokens.js'
+
 export type AttestPublicGroupInfoParams = {
   group: GroupHandle
   identity: OwnIdentity
@@ -28,13 +30,15 @@ export async function attestPublicGroupInfo({
   identity,
   request,
 }: AttestPublicGroupInfoParams) {
-  const peer = await independentPeer({
-    identity,
-    lifetime: {
-      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
-    },
-  })
+  const peer = await independentPeer(
+    fixtureOptions({
+      identity,
+      lifetime: {
+        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+      },
+    }),
+  )
   const verified = await verifyRecoveryRequest({ token: new TextDecoder().decode(request) })
   const exported = await exportGroupInfo({ group })
   return sealRecoveryGroupInfo({
@@ -101,13 +105,15 @@ export type SealStockVerdictParams = {
 }
 
 export async function sealStockVerdict({ identity, request, verdict }: SealStockVerdictParams) {
-  const peer = await independentPeer({
-    identity,
-    lifetime: {
-      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
-    },
-  })
+  const peer = await independentPeer(
+    fixtureOptions({
+      identity,
+      lifetime: {
+        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+      },
+    }),
+  )
   const verified = await verifyRecoveryRequest({ token: new TextDecoder().decode(request) })
   const text = new TextEncoder()
   const field = (value: string) => {

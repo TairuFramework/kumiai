@@ -50,6 +50,13 @@ import {
   createMemoryCommitJournal,
   type Protocols,
 } from './app-lane-e2e.js'
+import {
+  fixtureExternalOptions,
+  fixtureOptions,
+  fixtureRecoveryBinding,
+  fixtureToken,
+  renewAuthor,
+} from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { drainUntil } from './fixtures/drain.js'
 import { sealStockVerdict } from './fixtures/recovery-wire.js'
@@ -89,20 +96,24 @@ async function setup(
   const alice = fixture.agent(41)
   const bob = fixture.agent(61)
   let aliceGroup = (
-    await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'lifecycle-recovery',
-      controllerLog: { chain: [fixture.inception], events: [] },
-      controller: await fixture.timedBinding({
+    await createGroup(
+      fixtureOptions({
+        now: Date.now,
         identity: alice,
-        iat: 100,
-        exp: options.aliceExp ?? 200,
+        groupID: 'lifecycle-recovery',
+        controllerLog: { chain: [fixture.inception], events: [] },
+        controller: await fixture.timedBinding({
+          identity: alice,
+          iat: 100,
+          exp: options.aliceExp ?? 200,
+        }),
       }),
-    })
+    )
   ).group
   const cached = await fixture.timedBinding({ identity: bob, iat: options.bobIat ?? 100, exp: 200 })
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob, controller: cached })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity: bob, controller: cached }),
+  )
   const { invite } = await createInvite({
     group: aliceGroup,
     identity: alice,
@@ -131,7 +142,12 @@ async function setup(
       bobGroup = next
     },
   })
-  const mls = createGroupMLS({ access, identity: bob, entrySlot: slot, recoveryBinding: host })
+  const mls = createGroupMLS({
+    access,
+    identity: bob,
+    entrySlot: slot,
+    recoveryBinding: fixtureRecoveryBinding(host),
+  })
   const responder = createGroupMLS({
     access: simpleHandleAccess({
       handle: () => aliceGroup,
@@ -194,16 +210,18 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   controlRecoveryClock()
   let fresh: ControllerBinding
   const s = await setup(async () => fresh)
-  const source = await boundAuthor({
-    lifetime: {
-      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
-    },
-    identity: s.alice,
-    binding: await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200 }),
-    log: { chain: [fixture.inception], events: [] },
-    groupID: 'lifecycle-recovery',
-  })
+  const source = await boundAuthor(
+    fixtureOptions({
+      lifetime: {
+        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+      },
+      identity: s.alice,
+      binding: await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200 }),
+      log: { chain: [fixture.inception], events: [] },
+      groupID: 'lifecycle-recovery',
+    }),
+  )
   const added = await source.add(s.bundle.publicPackage)
   if (added.welcome == null) throw new Error('Missing Welcome')
   s.installBob(
@@ -242,33 +260,42 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     entries: revoke.result.newGroup.ledgerTokens.slice(source.tokens.length),
   })
   const prefix = await fixture.resetPrefix()
-  const replacement = await joinGroupExternal({
-    now: Date.now,
-    identity: s.bob,
-    groupInfo: (await exportGroupInfo({ group: s.aliceGroup() })).groupInfo,
-    credential: s.bobGroup().credential,
-    resync: true,
-    controller: await fixture.timedBinding({ identity: s.bob, iat: 100, exp: 200, prefix }),
-    ledgerEntries: s.aliceGroup().ledgerTokens,
-  })
+  const replacement = await joinGroupExternal(
+    fixtureExternalOptions({
+      now: Date.now,
+      identity: s.bob,
+      groupInfo: (await exportGroupInfo({ group: s.aliceGroup() })).groupInfo,
+      credential: s.bobGroup().credential,
+      resync: true,
+      controller: await fixture.timedBinding({ identity: s.bob, iat: 100, exp: 200, prefix }),
+      ledgerEntries: s.aliceGroup().ledgerTokens,
+    }),
+  )
   await s.aliceGroup().processMessage({ message: replacement.commitMessage })
-  const rejoiningBob = await independentPeer({
-    identity: s.bob,
-    controller: await fixture.timedBinding({ identity: s.bob, iat: 100, exp: 200, prefix }),
-    lifetime: {
-      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
-    },
-  })
+  const rejoiningBob = await independentPeer(
+    fixtureOptions({
+      identity: s.bob,
+      controller: await fixture.timedBinding({ identity: s.bob, iat: 100, exp: 200, prefix }),
+      lifetime: {
+        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+      },
+    }),
+  )
   await source.peer.process(await rejoiningBob.external(await source.groupInfo(), true))
-  await source.renew(await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200, prefix }))
+  await renewAuthor(
+    source,
+    await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200, prefix }),
+  )
   s.installAlice(
     (
-      await renewLeaf({
-        now: Date.now,
-        group: s.aliceGroup(),
-        binding: await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200, prefix }),
-      })
+      await renewLeaf(
+        fixtureOptions({
+          now: Date.now,
+          group: s.aliceGroup(),
+          binding: await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200, prefix }),
+        }),
+      )
     ).newGroup,
   )
   const reset = await revokeWithProof({
@@ -285,40 +312,48 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   vi.spyOn(Date, 'now').mockReturnValue(180_000)
   s.installAlice(
     (
-      await renewLeaf({
-        now: Date.now,
-        group: s.aliceGroup(),
-        binding: await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280, prefix }),
-      })
+      await renewLeaf(
+        fixtureOptions({
+          now: Date.now,
+          group: s.aliceGroup(),
+          binding: await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280, prefix }),
+        }),
+      )
     ).newGroup,
   )
-  await source.renew(await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280, prefix }))
+  await renewAuthor(
+    source,
+    await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280, prefix }),
+  )
   const trusted = fixture.agent(65)
   const parent = await fixture.timedBinding({ identity: trusted, iat: 100, exp: 300, prefix })
   s.installAlice(
     (
-      await renewLeaf({
-        now: Date.now,
-        group: s.aliceGroup(),
-        binding: await fixture.timedBinding({
-          identity: s.alice,
-          iat: 180,
-          exp: 280,
-          prefix,
-          issuer: trusted,
-          parent: parent.capability,
+      await renewLeaf(
+        fixtureOptions({
+          now: Date.now,
+          group: s.aliceGroup(),
+          binding: await fixture.timedBinding({
+            identity: s.alice,
+            iat: 180,
+            exp: 280,
+            prefix,
+            issuer: trusted,
+            parent: fixtureToken(parent.capabilityDigest),
+          }),
         }),
-      })
+      )
     ).newGroup,
   )
-  await source.renew(
+  await renewAuthor(
+    source,
     await fixture.timedBinding({
       identity: s.alice,
       iat: 180,
       exp: 280,
       prefix,
       issuer: trusted,
-      parent: parent.capability,
+      parent: fixtureToken(parent.capabilityDigest),
     }),
     s.aliceGroup().ledgerTokens.slice(source.tokens.length),
   )
@@ -430,28 +465,32 @@ test('peer recovery and restore retain authenticated revocations, reset history 
           await fixture.timedBinding({ identity: fixture.agent(82), iat: 180, exp: 280 }),
         ],
       ] as const) {
-        const target = await independentPeer({
-          identity,
-          controller: binding,
-          lifetime: {
-            notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-            notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
-          },
-        })
+        const target = await independentPeer(
+          fixtureOptions({
+            identity,
+            controller: binding,
+            lifetime: {
+              notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+              notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+            },
+          }),
+        )
         const hostile = await source.add(target.bundle.publicPackage, false)
         await expect(handle.processMessage({ message: hostile.message })).rejects.toMatchObject({
           name: 'CommitRejectedError',
         })
       }
     }
-    const staleAlice = await independentPeer({
-      identity: s.alice,
-      controller: await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280 }),
-      lifetime: {
-        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
-      },
-    })
+    const staleAlice = await independentPeer(
+      fixtureOptions({
+        identity: s.alice,
+        controller: await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280 }),
+        lifetime: {
+          notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+          notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+        },
+      }),
+    )
     const preResetUpdate = await staleAlice.external(await source.groupInfo(), true)
     for (const handle of [adopted, restored]) {
       await expect(handle.processMessage({ message: preResetUpdate })).rejects.toMatchObject({
@@ -459,14 +498,16 @@ test('peer recovery and restore retain authenticated revocations, reset history 
       })
     }
     const admitted = fixture.agent(83)
-    const target = await independentPeer({
-      identity: admitted,
-      controller: await fixture.timedBinding({ identity: admitted, iat: 180, exp: 280, prefix }),
-      lifetime: {
-        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
-      },
-    })
+    const target = await independentPeer(
+      fixtureOptions({
+        identity: admitted,
+        controller: await fixture.timedBinding({ identity: admitted, iat: 180, exp: 280, prefix }),
+        lifetime: {
+          notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+          notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+        },
+      }),
+    )
     const valid = await source.add(target.bundle.publicPackage, false)
     for (const handle of [adopted, restored])
       await handle.processMessage({ message: valid.message })

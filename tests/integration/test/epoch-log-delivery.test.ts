@@ -23,6 +23,7 @@ import {
   makeMember,
   mintInvite,
 } from './app-lane-e2e.js'
+import { fixtureOptions, fixtureRecoveryBinding } from './fixtures/capability-tokens.js'
 import { createGapHub } from './gap-hub.js'
 
 const members: Array<Member> = []
@@ -68,13 +69,15 @@ async function setup(
     )
   const group = options.lifecycle
     ? (
-        await createGroup({
-          now: Date.now,
-          identity: aliceID,
-          groupID: 'delivery-integration',
-          controllerLog: { chain: [lifecycle.inception], events: [] },
-          controller: await lifecycle.timedBinding({ identity: aliceID, iat: 100, exp: 500 }),
-        })
+        await createGroup(
+          fixtureOptions({
+            now: Date.now,
+            identity: aliceID,
+            groupID: 'delivery-integration',
+            controllerLog: { chain: [lifecycle.inception], events: [] },
+            controller: await lifecycle.timedBinding({ identity: aliceID, iat: 100, exp: 500 }),
+          }),
+        )
       ).group
     : await createFoundingGroup({
         creator: aliceID,
@@ -84,11 +87,13 @@ async function setup(
   const material = options.lifecycle
     ? {
         invite: (await createInvite({ group, identity: aliceID, recipientDID: bobID.id })).invite,
-        bundle: await createKeyPackageBundle({
-          now: Date.now,
-          identity: bobID,
-          controller: await lifecycle.timedBinding({ identity: bobID, iat: 100, exp: 200 }),
-        }),
+        bundle: await createKeyPackageBundle(
+          fixtureOptions({
+            now: Date.now,
+            identity: bobID,
+            controller: await lifecycle.timedBinding({ identity: bobID, iat: 100, exp: 200 }),
+          }),
+        ),
       }
     : await mintInvite({ admin: group, adminIdentity: aliceID, invitee: bobID, bodies })
   bodies.publish(material.invite)
@@ -118,7 +123,7 @@ async function setup(
     identity: bobID,
     group: joined,
     entrySlot: bobSlot,
-    recoveryBinding: options.recoveryBinding,
+    recoveryBinding: fixtureRecoveryBinding(options.recoveryBinding),
     onRecovery: (event) => {
       options.events?.push(event)
     },
@@ -204,6 +209,7 @@ test.each([
           const result = await commitLedgerEntries({ group: alice.handle(), tokens: [token] })
           return {
             commit: result.commitMessage,
+            tokens: [],
             bodies: [token],
             kind: 'ledger',
             journal: encodeJournal(result.newGroup),
@@ -225,7 +231,7 @@ test.each([
         identity: bob.identity,
         group: bob.handle(),
         entrySlot: bob.entrySlot,
-        recoveryBinding: host,
+        recoveryBinding: fixtureRecoveryBinding(host),
         onRecovery: (event) => {
           events.push(event)
         },

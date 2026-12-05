@@ -19,6 +19,7 @@ import {
   encodeJournal,
   type Protocols,
 } from './app-lane-e2e.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { frameMeasurements } from './fixtures/history-frames.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
@@ -34,7 +35,7 @@ test('horizon history and a 64 KiB consumer entry fit the real hub with the fina
       await frameMeasurements({
         onlyHorizon: true,
         onHorizonFrames: async ({ frames, delta, attestationGrowth }) => {
-          expect(delta).toBe(attestationGrowth + 1)
+          expect(delta).toBe(attestationGrowth)
           seen.push(delta)
           for (const name of ['commit', 'Welcome', 'sealed GroupInfo + ledger']) {
             const frame = frames[name]
@@ -92,8 +93,11 @@ test('ceiling exploration reports transport ceilings beyond the history horizon 
 test('a final frame one byte above the hub cap is rejected before journalling or publication', async () => {
   const hub = createWireHub()
   const identity = randomIdentity()
-  let group = (await createGroup({ now: Date.now, identity, groupID: 'frame-cap-side-effects' }))
-    .group
+  let group = (
+    await createGroup(
+      fixtureOptions({ now: Date.now, identity, groupID: 'frame-cap-side-effects' }),
+    )
+  ).group
   const access = simpleHandleAccess({
     handle: () => group,
     adopt: (next) => {
@@ -143,6 +147,7 @@ test('a final frame one byte above the hub cap is rejected before journalling or
       peer.commit({
         build: async () => ({
           commit: built.commitMessage,
+          tokens: [],
           bodies: [token],
           kind: 'ledger',
           journal: encodeJournal(built.newGroup),

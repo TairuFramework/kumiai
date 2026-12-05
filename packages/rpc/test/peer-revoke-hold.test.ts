@@ -233,6 +233,7 @@ test('a journalled hold known unlanded releases sends after replay reports the l
     epoch: 1,
     holdsLogSends: true,
     commit: pending.commit,
+    tokens: [],
     bodies: pending.bodies,
     kind: pending.kind,
     journal: pending.journal,
