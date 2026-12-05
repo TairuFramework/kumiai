@@ -9,7 +9,7 @@ export type TokenLookup = { held: TokenSet; carried: TokenSet }
 
 export type ResolveTokenParams = { digest: string; lookup: TokenLookup }
 
-export type TokenClosureParams = { digest: string; lookup: TokenLookup }
+export type TokenClosureParams = ResolveTokenParams
 
 export type AdvanceTokenSetParams = {
   held: TokenSet
@@ -33,16 +33,16 @@ export function resolveToken({ digest, lookup }: ResolveTokenParams): string {
 
 export function tokenClosure({ digest, lookup }: TokenClosureParams): Array<string> {
   const token = resolveToken({ digest, lookup })
+  const parts = token.split('.')
+  const payload = parts[1]
+  if (parts.length !== 3 || !parts[0] || !payload || !parts[2]) {
+    throw new LeafBindingError('capability-invalid')
+  }
   let claims: unknown
   try {
-    const parts = token.split('.')
-    const payload = parts[1]
-    if (parts.length !== 3 || !parts[0] || !payload || !parts[2]) {
-      throw new LeafBindingError('capability-invalid')
-    }
     claims = b64uToJSON(payload)
-  } catch {
-    throw new LeafBindingError('capability-invalid')
+  } catch (cause) {
+    throw new LeafBindingError('capability-invalid', { cause })
   }
   if (claims === null || typeof claims !== 'object' || Array.isArray(claims)) {
     throw new LeafBindingError('capability-invalid')

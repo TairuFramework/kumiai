@@ -28,8 +28,8 @@ export type LeafBindingReason =
 export class LeafBindingError extends Error {
   #reason: LeafBindingReason
 
-  constructor(reason: LeafBindingReason) {
-    super(`Invalid leaf binding: ${reason}`)
+  constructor(reason: LeafBindingReason, options?: ErrorOptions) {
+    super(`Invalid leaf binding: ${reason}`, options)
     this.name = 'LeafBindingError'
     this.#reason = reason
   }
