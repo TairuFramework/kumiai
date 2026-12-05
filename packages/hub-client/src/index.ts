@@ -37,6 +37,9 @@ export {
   type DeviceHub,
   type DeviceHubReceiveOptions,
   type DeviceHubReceiveParams,
+  type HubLikeEvent,
+  type HubLikeEvents,
+  isAccessDenied,
   type ReconnectingDeviceHub,
 } from './hub-like.js'
 export { createPeerScopedHubView, type PeerScopedHubViewParams } from './peer-scoped-hub-view.js'

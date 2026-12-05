@@ -1,6 +1,11 @@
 import { RequestError } from '@enkaku/client'
 import { ErrorCodes } from '@enkaku/protocol'
-import { hubErrorFromCode, RetentionExceededError } from '@kumiai/hub-protocol'
+import {
+  AuthorizationDeniedError,
+  HUB_ERROR_CODES,
+  hubErrorFromCode,
+  RetentionExceededError,
+} from '@kumiai/hub-protocol'
 
 export function asHubError(error: unknown): unknown {
   if (error instanceof RequestError) {
@@ -25,5 +30,12 @@ export function isPermanentSubscribeFailure(error: unknown): boolean {
 }
 
 export function isAccessDenied(error: unknown): boolean {
-  return error instanceof RequestError && error.code === ErrorCodes.ACCESS_DENIED
+  if (error instanceof AuthorizationDeniedError) return true
+  if (typeof error !== 'object' || error == null || !('code' in error)) return false
+  return (
+    error.code === ErrorCodes.ACCESS_DENIED ||
+    error.code === HUB_ERROR_CODES.authorizationDenied ||
+    error.code === 'FORBIDDEN' ||
+    error.code === 'UNAUTHORIZED'
+  )
 }

@@ -4,6 +4,7 @@ import { ClientTransport } from '@enkaku/http-fetch'
 import { ErrorCodes } from '@enkaku/protocol'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
+  AuthorizationDeniedError,
   HUB_ERROR_CODES,
   type HubProtocol,
   RateLimitedError,
@@ -17,7 +18,7 @@ import { toB64 } from '@sozai/codec'
 import { createRuntime as createClockRuntime, type Fetch } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { type CreateHubLikeParams, createHubLike } from '../src/hub-like.js'
+import { type CreateHubLikeParams, createHubLike, isAccessDenied } from '../src/hub-like.js'
 import { createRequestPacer, HUB_REQUEST_PACE, type RequestPacer } from '../src/request-pacer.js'
 import { startTestRelay, type TestRelay } from './support/relay.js'
 
@@ -1283,128 +1284,210 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     await adapter.dispose()
   }, 10000)
 
-  test('nothing uses a refused connection while its refusal is being handled', async () => {
-    const fakes: Array<FakeClient> = []
-    const dialledWith: Array<string> = []
-    let audience = 'did:test:stale-hub'
-    let refreshStarted = false
-    let finishRefresh: () => void = () => {}
-    const refreshed = new Promise<void>((resolve) => {
-      finishRefresh = resolve
+  test.each([
+    'FORBIDDEN',
+    ErrorCodes.ACCESS_DENIED,
+    'UNAUTHORIZED',
+    HUB_ERROR_CODES.authorizationDenied,
+  ])('%s closes the adapter and surfaces the denial without redialling', async (code) => {
+    vi.useFakeTimers()
+    const fake = createFakeClient()
+    const createClient = vi.fn(() => fake.client)
+    const onAccessDenied = vi.fn(async () => {
+      if (code === 'UNAUTHORIZED') throw new Error('Access-denied handler failed')
     })
-    const createClient = () => {
-      dialledWith.push(audience)
-      const fake = createFakeClient()
-      fakes.push(fake)
-      return fake.client
-    }
-
-    const events: Array<MailboxHubEvent> = []
     const adapter = createHubLike({
       runtime: createClockRuntime(),
       createClient,
       localDID: 'did:test:device',
-      backoffBaseMs: 5,
-      backoffMaxMs: 20,
+      onAccessDenied,
+      backoffBaseMs: 20,
+      backoffMaxMs: 100,
       backoffJitter: 0,
-      onAccessDenied: async () => {
-        refreshStarted = true
-        await refreshed
-        audience = 'did:test:current-hub'
-      },
     })
+    const events: Array<MailboxHubEvent> = []
+    const errors: Array<unknown> = []
     adapter.events?.on('status', (event) => {
       events.push(event)
+      if (event.type === 'disconnected' && event.error != null) errors.push(event.error)
     })
-
-    collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
-    await pollUntil({
-      predicate: () => events.some((e) => e.type === 'connected'),
-      timeoutMs: 2000,
-    })
-
-    req(fakes[0]).refuseChannel(
-      new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Invalid audience' }),
-    )
-    await pollUntil({
-      predicate: () => refreshStarted,
-      timeoutMs: 2000,
-      what: 'the refusal to reach its handler',
-    })
-
-    const published = adapter.publish({
-      senderDID: 'did:test:device',
-      topicID: 'topic-commit',
-      payload: new Uint8Array([1]),
-    })
-    await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-late' })
-    await delay(30)
-    expect(req(fakes[0]).requests.map((r) => r.procedure)).toEqual([])
-    expect(fakes).toHaveLength(1)
-
-    finishRefresh()
-    await expect(published).resolves.toBeDefined()
-    expect(dialledWith).toEqual(['did:test:stale-hub', 'did:test:current-hub'])
-    expect(
-      req(fakes[1])
-        .requests.map((r) => [r.procedure, (r.param as { topicID: string }).topicID])
-        .sort(),
-    ).toEqual([
-      ['hub/v1/publish', 'topic-commit'],
-      ['hub/v1/subscribe', 'topic-late'],
-    ])
-
-    await adapter.dispose()
-  }, 10000)
-
-  test('a hub refusing every subscribe sees its redials spaced out', async () => {
-    const fakes: Array<FakeClient> = []
-    const dialledAt: Array<number> = []
-    const createClient = () => {
-      dialledAt.push(Date.now())
-      const fake = createFakeClient({
-        subscribeError: () =>
-          new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Invalid audience' }),
+    try {
+      const subscription = adapter.receive({ subscriberDID: 'did:test:device' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(events).toContainEqual({ type: 'connected' })
+      const denial = new RequestError({ code, message: 'Hub access denied' })
+      fake.refuseChannel(denial)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect.soft(createClient).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+      expect.soft(events).toContainEqual({ type: 'disconnected', error: denial })
+      expect.soft(onAccessDenied).toHaveBeenCalledTimes(1)
+      expect(errors).toEqual([denial])
+      await expect(subscription[Symbol.asyncIterator]().next()).resolves.toMatchObject({
+        done: true,
       })
-      fakes.push(fake)
-      return fake.client
+      await expect(adapter.retryNow()).rejects.toBe(denial)
+      await expect(
+        adapter.publish({
+          senderDID: 'did:test:device',
+          topicID: 't',
+          payload: new Uint8Array([1]),
+        }),
+      ).rejects.toBe(denial)
+      expect(() => adapter.receive({ subscriberDID: 'did:test:device' })).toThrow(denial)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(createClient).toHaveBeenCalledTimes(1)
+    } finally {
+      await adapter.dispose()
+      vi.useRealTimers()
     }
+  })
+
+  test.each([false, true])(
+    'a denial while opening is terminal (reconnecting: %s)',
+    async (reconnecting) => {
+      vi.useFakeTimers()
+      const denial = new RequestError({
+        code: ErrorCodes.ACCESS_DENIED,
+        message: 'Invalid audience',
+      })
+      const createClient = vi.fn(() => {
+        throw denial
+      })
+      if (reconnecting)
+        createClient.mockImplementationOnce(() => {
+          throw new Error('Network unavailable')
+        })
+      const adapter = createHubLike({
+        runtime: createClockRuntime(),
+        createClient,
+        localDID: 'did:test:device',
+        backoffBaseMs: 20,
+        backoffMaxMs: 100,
+        backoffJitter: 0,
+      })
+      const events: Array<MailboxHubEvent> = []
+      adapter.events?.on('status', (event) => {
+        events.push(event)
+      })
+      try {
+        adapter.receive({ subscriberDID: 'did:test:device' })
+        await vi.advanceTimersByTimeAsync(2000)
+        expect.soft(createClient).toHaveBeenCalledTimes(reconnecting ? 2 : 1)
+        expect(events).toContainEqual({ type: 'disconnected', error: denial })
+        await expect(adapter.retryNow()).rejects.toBe(denial)
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        await adapter.dispose()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  test.each([false, true])(
+    'denied topic recovery closes the connection (after transient refusal: %s)',
+    async (transient) => {
+      vi.useFakeTimers()
+      const denial = new RequestError({ code: 'FORBIDDEN', message: 'Device revoked' })
+      let subscribes = 0
+      const first = createFakeClient()
+      const second = createFakeClient({
+        subscribeError: () =>
+          transient && subscribes++ === 0
+            ? new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'Hub busy' })
+            : denial,
+      })
+      const createClient = vi.fn(() => second.client).mockImplementationOnce(() => first.client)
+      const adapter = createHubLike({
+        runtime: createClockRuntime(),
+        createClient,
+        localDID: 'did:test:device',
+        pacer: { acquire: async () => {} },
+        backoffBaseMs: 20,
+        backoffMaxMs: 100,
+        backoffJitter: 0,
+      })
+      const events: Array<MailboxHubEvent> = []
+      adapter.events?.on('status', (event) => {
+        events.push(event)
+      })
+      try {
+        await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-a' })
+        first.endChannel()
+        await vi.advanceTimersByTimeAsync(2000)
+        expect.soft(createClient).toHaveBeenCalledTimes(2)
+        expect(events).toContainEqual({ type: 'disconnected', error: denial })
+        expect(
+          second.requests.filter((request) => request.procedure === 'hub/v1/subscribe'),
+        ).toHaveLength(transient ? 2 : 1)
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        await adapter.dispose()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  test('the exported denial predicate distinguishes terminal codes from transient failures', () => {
+    for (const code of [
+      'FORBIDDEN',
+      'UNAUTHORIZED',
+      ErrorCodes.ACCESS_DENIED,
+      HUB_ERROR_CODES.authorizationDenied,
+    ]) {
+      expect(isAccessDenied(new RequestError({ code, message: 'Denied' }))).toBe(true)
+      expect(isAccessDenied({ code, message: 'Denied' })).toBe(true)
+    }
+    expect(isAccessDenied(new AuthorizationDeniedError('Device revoked'))).toBe(true)
+    for (const error of [
+      null,
+      undefined,
+      'FORBIDDEN',
+      new Error('FORBIDDEN'),
+      { code: ErrorCodes.TIMEOUT },
+      { code: ErrorCodes.HANDLER_LIMIT },
+      { code: ErrorCodes.HANDLER_ERROR },
+    ]) {
+      expect(isAccessDenied(error)).toBe(false)
+    }
+  })
+
+  test('a transient receive failure still reconnects with backoff', async () => {
+    vi.useFakeTimers()
+    const first = createFakeClient()
+    const second = createFakeClient()
+    const createClient = vi.fn(() => second.client).mockImplementationOnce(() => first.client)
     const adapter = createHubLike({
       runtime: createClockRuntime(),
       createClient,
       localDID: 'did:test:device',
       backoffBaseMs: 20,
-      backoffMaxMs: 10_000,
+      backoffMaxMs: 100,
       backoffJitter: 0,
     })
-
-    collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
-    await Promise.resolve(
-      adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-a' }),
-    ).catch(() => {})
-    for (let refused = 0; refused < 5; refused++) {
-      await pollUntil({
-        predicate: () => fakes.length > refused,
-        timeoutMs: 3000,
-        what: 'the next dial',
-      })
-      const fake = req(fakes[refused])
-      await pollUntil({
-        predicate: () => fake.requests.some((r) => r.procedure === 'hub/v1/subscribe'),
-        timeoutMs: 3000,
-        what: 'the dial to re-issue the held topic',
-      })
-      fake.refuseChannel(
-        new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Invalid audience' }),
-      )
+    const events: Array<MailboxHubEvent> = []
+    adapter.events?.on('status', (event) => {
+      events.push(event)
+    })
+    try {
+      adapter.receive({ subscriberDID: 'did:test:device' })
+      await vi.advanceTimersByTimeAsync(0)
+      first.refuseChannel(new RequestError({ code: ErrorCodes.TIMEOUT, message: 'Timed out' }))
+      await vi.advanceTimersByTimeAsync(19)
+      expect(createClient).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(createClient).toHaveBeenCalledTimes(2)
+      expect(events.map((event) => event.type)).toEqual([
+        'connected',
+        'disconnected',
+        'reconnecting',
+        'connected',
+      ])
+    } finally {
+      await adapter.dispose()
+      vi.useRealTimers()
     }
-    await pollUntil({ predicate: () => fakes.length >= 6, timeoutMs: 5000, what: 'the sixth dial' })
-
-    const gaps = dialledAt.slice(1).map((at, i) => at - req(dialledAt[i]))
-    expect(req(gaps[4])).toBeGreaterThanOrEqual(req(gaps[1]) * 4)
-
-    await adapter.dispose()
-  }, 15000)
+  })
 
   test('a subscribe its client never aborts does not stall the reconnect', async () => {
     const fakes: Array<FakeClient> = []

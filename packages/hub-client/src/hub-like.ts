@@ -7,8 +7,6 @@ import type {
   HubFetchTopicResult,
   HubPublishParams,
   HubReceiveSubscription,
-  MailboxHubEvent,
-  MailboxHubEvents,
 } from '@kumiai/hub-tunnel'
 import { assertRetryBackoff, defer, sleep } from '@sozai/async'
 import { fromB64, toB64 } from '@sozai/codec'
@@ -28,6 +26,8 @@ import {
 import type {
   CreateHubLikeParams,
   DeviceHubReceiveParams,
+  HubLikeEvent,
+  HubLikeEvents,
   ReceiveChannel,
   ReconnectingDeviceHub,
 } from './hub-like-types.js'
@@ -36,11 +36,14 @@ import { ReceiveFanout } from './receive-fanout.js'
 import { createRequestPacer, HUB_REQUEST_PACE, type RequestPacer } from './request-pacer.js'
 import { TopicSubscriptions } from './topic-subscriptions.js'
 
+export { isAccessDenied } from './hub-errors.js'
 export type {
   CreateHubLikeParams,
   DeviceHub,
   DeviceHubReceiveOptions,
   DeviceHubReceiveParams,
+  HubLikeEvent,
+  HubLikeEvents,
   ReconnectingDeviceHub,
 } from './hub-like-types.js'
 
@@ -78,6 +81,8 @@ class HubLikeAdapter {
   #opened = false
   #proven = false
   #openPromise: Promise<void> | null = null
+  #terminalError: unknown = null
+  #reconnectTimer: ReturnType<typeof setTimeout> | undefined
   #disposed = false
   #fanout = new ReceiveFanout()
   #acks: AckLedger
@@ -116,13 +121,13 @@ class HubLikeAdapter {
     })
   }
 
-  #events = new EventEmitter<{ status: MailboxHubEvent }>()
+  #events = new EventEmitter<{ status: HubLikeEvent }>()
 
-  get events(): MailboxHubEvents {
+  get events(): HubLikeEvents {
     return this.#events
   }
 
-  async #emit(event: MailboxHubEvent): Promise<void> {
+  async #emit(event: HubLikeEvent): Promise<void> {
     try {
       await this.#events.emit('status', event)
     } catch (error) {
@@ -133,7 +138,50 @@ class HubLikeAdapter {
     }
   }
 
+  #assertActive(): void {
+    if (this.#terminalError != null) throw this.#terminalError
+    if (this.#disposed) throw new Error('hub-like adapter disposed')
+  }
+
+  async #terminateIfDenied(error: unknown): Promise<boolean> {
+    if (!isAccessDenied(error)) return false
+    if (this.#terminalError != null || this.#disposed) return true
+    this.#terminalError = error
+    this.#opened = false
+    this.#reconnectPending = false
+    this.#recoveryClient = null
+    clearTimeout(this.#reconnectTimer)
+    this.#reconnectTimer = undefined
+    this.#controller.abort(error)
+    this.#wakeReconnect?.()
+    this.#settleAttempt(false)
+    this.#acks.detach()
+    this.#fanout.close()
+    const channel = this.#channel
+    this.#channel = null
+    const client = this.#client
+    this.#client = null
+    try {
+      channel?.close()
+    } catch {}
+    await this.#emit({ type: 'disconnected', error })
+    if (this.#onAccessDenied != null) {
+      try {
+        await this.#onAccessDenied()
+      } catch (handlerError) {
+        this.#logger?.warn('hub-like access-denied handler failed', { error: handlerError })
+      }
+    }
+    try {
+      await client?.dispose()
+    } catch (disposeError) {
+      this.#logger?.debug('hub-like client dispose failed', { error: disposeError })
+    }
+    return true
+  }
+
   #ensureOpen(): Promise<void> {
+    this.#assertActive()
     if (this.#opened) {
       return Promise.resolve()
     }
@@ -142,14 +190,15 @@ class HubLikeAdapter {
     }
     const promise = this.#openInner()
       .then(async () => {
+        this.#assertActive()
         this.#opened = true
         await this.#emit({ type: 'connected' })
         this.#topics.flushRemovals()
         this.#replayPendingReconnect()
       })
-      .catch((error) => {
+      .catch(async (error) => {
         this.#openPromise = null
-        this.#scheduleReconnect()
+        if (!(await this.#terminateIfDenied(error))) this.#scheduleReconnect()
         throw error
       })
     this.#openPromise = promise
@@ -191,10 +240,11 @@ class HubLikeAdapter {
       clearTimeout(timer)
     }
 
+    this.#assertActive()
     const client = await this.#createClient(this.#controller.signal)
-    if (this.#disposed) {
+    if (this.#disposed || this.#terminalError != null) {
       await client.dispose().catch(() => {})
-      throw new Error('hub-like adapter disposed')
+      this.#assertActive()
     }
     this.#client = client
     const channel = client.createChannel('hub/v1/receive', {
@@ -227,6 +277,11 @@ class HubLikeAdapter {
     results.push(
       ...(await Promise.allSettled(declared.map((topicID) => this.#topics.resubscribe(topicID)))),
     )
+    this.#assertActive()
+    const denied = results.find(
+      (result) => result.status === 'rejected' && isAccessDenied(result.reason),
+    )
+    if (denied?.status === 'rejected') throw denied.reason
     if (topics.length === 0) return
     if (!results.some(hubAnswered)) {
       const [first] = results as Array<PromiseRejectedResult>
@@ -286,12 +341,14 @@ class HubLikeAdapter {
       const results = await Promise.allSettled(
         pending.map((topicID) => this.#topics.resubscribe(topicID)),
       )
+      if (this.#client !== client || this.#disposed) return
       const stillFailing: Array<string> = []
       for (const [i, result] of results.entries()) {
         const topicID = pending[i]
         if (topicID == null || result.status !== 'rejected') {
           continue
         }
+        if (await this.#terminateIfDenied(result.reason)) return
         if (isPermanentSubscribeFailure(asHubError(result.reason))) {
           this.#topics.forget(topicID)
         } else if (this.#topics.has(topicID)) {
@@ -358,16 +415,10 @@ class HubLikeAdapter {
       await channel.catch(() => {})
     }
     const refusal = caughtError ?? this.#channelFailure
+    if (await this.#terminateIfDenied(refusal)) return
     const reason =
       refusal instanceof Error && refusal.message ? refusal.message : 'receive loop ended'
     this.#logger?.debug('hub-like receive loop ended, scheduling reconnect', { reason })
-    if (this.#onAccessDenied != null && isAccessDenied(refusal)) {
-      try {
-        await this.#onAccessDenied()
-      } catch (error) {
-        this.#logger?.warn('hub-like access-denied handler failed', { error })
-      }
-    }
     await this.#emit({ type: 'disconnected' })
   }
 
@@ -415,6 +466,7 @@ class HubLikeAdapter {
           this.#acks.detach()
           this.#channel = null
           await this.#openInner()
+          this.#assertActive()
           this.#opened = true
           if (this.#proven) {
             this.#reconnectAttempt = 0
@@ -422,6 +474,7 @@ class HubLikeAdapter {
           await this.#emit({ type: 'connected' })
           return
         } catch (error) {
+          if (await this.#terminateIfDenied(error)) return
           this.#recoveryClient = null
           const context = { attempt: this.#reconnectAttempt, error }
           if (this.#reconnectAttempt === 1) {
@@ -446,31 +499,27 @@ class HubLikeAdapter {
     if (!this.#reconnectPending || this.#disposed || this.#controller.signal.aborted) {
       return
     }
-    setTimeout(() => {
+    clearTimeout(this.#reconnectTimer)
+    this.#reconnectTimer = setTimeout(() => {
+      this.#reconnectTimer = undefined
       this.#scheduleReconnect()
     }, 0)
   }
 
   async #ready(): Promise<Client<HubProtocol>> {
-    if (this.#disposed) {
-      throw new Error('hub-like adapter disposed')
-    }
+    this.#assertActive()
     if (this.#reconnectGate != null && !this.#opened) {
       throw new Error('hub not connected: a reconnect is in progress')
     }
     while (this.#reconnectGate != null) {
       await this.#reconnectGate
     }
-    if (this.#disposed) {
-      throw new Error('hub-like adapter disposed')
-    }
+    this.#assertActive()
     await this.#ensureOpen()
     while (this.#reconnectGate != null) {
       await this.#reconnectGate
     }
-    if (this.#disposed) {
-      throw new Error('hub-like adapter disposed')
-    }
+    this.#assertActive()
     const client = this.#client
     if (client == null) {
       throw new Error('hub-like adapter not connected')
@@ -479,9 +528,7 @@ class HubLikeAdapter {
   }
 
   retryNow = async (): Promise<boolean> => {
-    if (this.#disposed) {
-      throw new Error('hub-like adapter disposed')
-    }
+    this.#assertActive()
     if (this.#reconnectGate == null && this.#opened && this.#client != null) {
       return true
     }
@@ -549,6 +596,7 @@ class HubLikeAdapter {
     topicID,
     ...options
   }: HubBaseSubscribeParams): Promise<void> => {
+    this.#assertActive()
     if (this.#reconnectGate != null && this.#recoveryClient == null) {
       this.#topics.retain(topicID)
       return
@@ -577,7 +625,7 @@ class HubLikeAdapter {
     subscriberDID: _subscriberDID,
     topicID,
   }: HubBaseUnsubscribeParams): Promise<void> => {
-    if (this.#disposed) throw new Error('hub-like adapter disposed')
+    this.#assertActive()
     if (!this.#topics.release(topicID)) return
     if (this.#reconnectGate != null) return
     await this.#ready()
@@ -587,9 +635,7 @@ class HubLikeAdapter {
     subscriberDID: _subscriberDID,
     ...options
   }: DeviceHubReceiveParams): HubReceiveSubscription => {
-    if (this.#disposed) {
-      throw new Error('hub-like adapter disposed')
-    }
+    this.#assertActive()
     const subscription = this.#fanout.open(options, (sequenceID) => {
       this.#acks.ack(sequenceID)
     })
@@ -611,6 +657,8 @@ class HubLikeAdapter {
       return
     }
     this.#disposed = true
+    clearTimeout(this.#reconnectTimer)
+    this.#reconnectTimer = undefined
     this.#recoveryClient = null
 
     const draining = this.#acks.drainForDispose()
