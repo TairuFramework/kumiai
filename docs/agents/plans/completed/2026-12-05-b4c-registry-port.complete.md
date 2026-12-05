@@ -35,7 +35,7 @@ Move the group handle registry, its handle-access adapter and its crypto fast pa
 
 ## Follow-on
 
-- `docs/agents/plans/next/2026-12-05-b4c-kubun-adoption.md`:
+- `docs/agents/plans/completed/2026-12-05-b4c-kubun-adoption.complete.md`:
   - Kubun deletes its copy and adopts this registry.
   - Its divergences table and known limitations list what Kubun must expect.
 - Known limitation: a cold read inside a transaction publishes the restored state, or a tombstone, to the shared cache before commit. A rolled-back transaction can leave it there. A fix needs a version-consistent design in a later slice.
