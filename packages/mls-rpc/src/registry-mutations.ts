@@ -571,12 +571,16 @@ export class RegistryMutations<TScope> {
       },
       { signal: controller.signal },
     )
-    timer = this.#params.core.scheduleMutexTimeout(() => {
-      lockError = new Error(
-        `Group ${groupID} handle is locked: no operation released it within ${this.#params.core.mutexTimeoutMs}ms`,
-      )
-      controller.abort(lockError)
-    }, this.#params.core.mutexTimeoutMs)
+    timer = this.#params.core.scheduleMutexTimeout.call(
+      this.#params.facade,
+      () => {
+        lockError = new Error(
+          `Group ${groupID} handle is locked: no operation released it within ${this.#params.core.mutexTimeoutMs}ms`,
+        )
+        controller.abort(lockError)
+      },
+      this.#params.core.mutexTimeoutMs,
+    )
     result.then(
       () => timer?.cancel(),
       (error: unknown) => {

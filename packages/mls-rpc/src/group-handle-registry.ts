@@ -88,9 +88,7 @@ export class GroupHandleRegistry<TScope> {
       get durableOpen() {
         return facade.#durableOpen
       },
-      get core() {
-        return facade.#core
-      },
+      core: this.#core,
       get lifecycle() {
         return facade.#lifecycle
       },
@@ -99,94 +97,52 @@ export class GroupHandleRegistry<TScope> {
       },
     })
     this.#durableOpen = new RegistryDurableOpen({
-      get facade() {
-        return facade
-      },
+      facade: this,
       get mutations() {
         return facade.#mutations
       },
-      get core() {
-        return facade.#core
-      },
+      core: this.#core,
       get receive() {
         return facade.#receive
       },
-      get snapshots() {
-        return facade.#snapshots
-      },
+      snapshots: this.#snapshots,
       onAppOpenFailure,
     })
     this.#receive = new RegistryReceive({
-      get facade() {
-        return facade
-      },
+      facade: this,
       get mutations() {
         return facade.#mutations
       },
-      get core() {
-        return facade.#core
-      },
-      get durableOpen() {
-        return facade.#durableOpen
-      },
+      core: this.#core,
+      durableOpen: this.#durableOpen,
       scheduleReceiveFlush,
     })
     this.#senderLease = new RegistrySenderLease({
       get mutations() {
         return facade.#mutations
       },
-      get core() {
-        return facade.#core
-      },
-      get durableOpen() {
-        return facade.#durableOpen
-      },
-      get facade() {
-        return facade
-      },
+      core: this.#core,
+      durableOpen: this.#durableOpen,
+      facade: this,
     })
     this.#mutations = new RegistryMutations({
-      get facade() {
-        return facade
-      },
-      get core() {
-        return facade.#core
-      },
-      get durableOpen() {
-        return facade.#durableOpen
-      },
-      get receive() {
-        return facade.#receive
-      },
+      facade: this,
+      core: this.#core,
+      durableOpen: this.#durableOpen,
+      receive: this.#receive,
       get lifecycle() {
         return facade.#lifecycle
       },
-      get senderLease() {
-        return facade.#senderLease
-      },
-      get snapshots() {
-        return facade.#snapshots
-      },
+      senderLease: this.#senderLease,
+      snapshots: this.#snapshots,
     })
     this.#lifecycle = new RegistryLifecycle({
-      get facade() {
-        return facade
-      },
-      get core() {
-        return facade.#core
-      },
-      get snapshots() {
-        return facade.#snapshots
-      },
-      get mutations() {
-        return facade.#mutations
-      },
-      get durableOpen() {
-        return facade.#durableOpen
-      },
-      get senderLease() {
-        return facade.#senderLease
-      },
+      facade: this,
+      core: this.#core,
+      snapshots: this.#snapshots,
+      mutations: this.#mutations,
+      durableOpen: this.#durableOpen,
+      senderLease: this.#senderLease,
       hooks,
     })
   }
@@ -230,13 +186,17 @@ export class GroupHandleRegistry<TScope> {
         const done = new Promise<void>((resolve) => {
           finish = resolve
         })
-        const task = this.#receive.scheduleReceiveFlushTask(async () => {
-          try {
-            await this.#durableOpen.resolveUncertainOpen(groupID, entry)
-          } finally {
-            finish()
-          }
-        }, 0)
+        const task = this.#receive.scheduleReceiveFlushTask.call(
+          this,
+          async () => {
+            try {
+              await this.#durableOpen.resolveUncertainOpen(groupID, entry)
+            } finally {
+              finish()
+            }
+          },
+          0,
+        )
         return { task, done }
       })
     const drain = Promise.all([

@@ -100,7 +100,7 @@ export class RegistryDurableOpen<TScope> {
             })
           } catch (error) {
             try {
-              this.#onAppOpenFailure?.({ groupID, error })
+              this.#onAppOpenFailure?.call(this.#params.facade, { groupID, error })
             } catch {}
             throw error
           }

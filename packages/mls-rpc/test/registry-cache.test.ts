@@ -462,3 +462,29 @@ test('a mutex wait times out on the injected timer, not wall time', async () => 
     await holder
   }
 })
+
+test.each(['scheduleMutexTimeout', 'scheduleReceiveFlush'] as const)(
+  '%s invokes the scheduler with the registry as receiver',
+  async (schedulerName) => {
+    const s = await setup()
+    const scheduler = createManualScheduler()
+    const receivers: Array<GroupHandleRegistry<MemoryScope>> = []
+    const epochs: Array<number | null> = []
+    const registry = s.member.restart({
+      [schedulerName]: function (
+        this: GroupHandleRegistry<MemoryScope>,
+        callback: () => void | Promise<void>,
+        delayMs: number,
+      ) {
+        receivers.push(this)
+        epochs.push(this.groupEpoch(s.groupID))
+        return scheduler.schedule(callback, delayMs)
+      },
+    })
+    registries.push(registry)
+    await registry.withReceiveHandle(s.groupID, async () => ({ result: undefined, accepted: 1 }))
+    expect(receivers.length).toBeGreaterThan(0)
+    expect(receivers.every((receiver) => receiver === registry)).toBe(true)
+    expect(epochs).toContain(Number(s.handle.epoch))
+  },
+)

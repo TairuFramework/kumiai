@@ -102,7 +102,8 @@ export class RegistryReceive<TScope> {
 
   scheduleReceiveFlush(groupID: string, entry: Entry<TScope>): void {
     if (entry.receiverTimer != null || this.#params.core.disposed) return
-    entry.receiverTimer = this.#scheduleReceiveFlushTask(
+    entry.receiverTimer = this.#scheduleReceiveFlushTask.call(
+      this.#params.facade,
       () => {
         entry.receiverTimer = null
         if (entry.uncertainOpen != null)
