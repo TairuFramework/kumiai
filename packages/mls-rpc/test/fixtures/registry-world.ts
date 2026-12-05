@@ -257,6 +257,7 @@ export async function createRegistryCryptoGroup(
         scope: aliceMember.world.scopes.base,
         fn: async ({ handle }) => {
           const { invite } = await createInvite({
+            yield: false,
             group: handle,
             identity: group.real.committer.identity,
             recipientDID: identity.id,
@@ -266,6 +267,7 @@ export async function createRegistryCryptoGroup(
             group.real.bodies.set(ledgerEntryDigest(token), token)
           const built = await commitInvite({
             now: Date.now,
+            yield: false,
             group: handle,
             keyPackage: bundle.publicPackage,
             invite,
@@ -294,7 +296,12 @@ export async function createRegistryCryptoGroup(
             return { result, updated }
           },
         })
-      return createGroupMLS({ access, identity: bob.identity, entrySlot: bob.slot }).processCommit({
+      return createGroupMLS({
+        access,
+        identity: bob.identity,
+        entrySlot: bob.slot,
+        yield: false,
+      }).processCommit({
         commit,
         context: { resolveLedgerEntries: group.real.resolveLedgerEntries },
       })

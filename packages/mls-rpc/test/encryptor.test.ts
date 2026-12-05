@@ -1,5 +1,13 @@
+import { randomIdentity } from '@kokuin/token'
 import { DuplicateFrameError, encodeEnvelope, type HubPublishParams } from '@kumiai/hub-tunnel'
-import { readMessageEpoch } from '@kumiai/mls'
+import {
+  commitInvite,
+  controlCapabilities,
+  createInvite,
+  createKeyPackageBundle,
+  ledgerEntryDigest,
+  readMessageEpoch,
+} from '@kumiai/mls'
 import { buildRealCommit } from '@kumiai/mls-rpc-testing'
 import { toB64 } from '@sozai/codec'
 import { beforeAll, describe, expect, test, vi } from 'vitest'
@@ -80,7 +88,27 @@ async function rotatedDialerWithEpochEvents() {
     }),
   })
   const startEpoch = Number(group.committer.handle.epoch)
-  await buildRealCommit(group)
+  const nextMember = randomIdentity()
+  const nextBundle = await createKeyPackageBundle({
+    now: Date.now,
+    identity: nextMember,
+    capabilities: controlCapabilities(),
+  })
+  const { invite } = await createInvite({
+    group: group.committer.handle,
+    identity: group.committer.identity,
+    recipientDID: nextMember.id,
+    permission: 'member',
+  })
+  for (const token of invite.ledgerEntries) group.bodies.set(ledgerEntryDigest(token), token)
+  group.committer.handle = (
+    await commitInvite({
+      now: Date.now,
+      group: group.committer.handle,
+      keyPackage: nextBundle.publicPackage,
+      invite,
+    })
+  ).newGroup
   vi.spyOn(registry, 'withReceiveHandle').mockImplementation(
     async (_groupID, fn) => (await fn(group.committer.handle)).result,
   )
