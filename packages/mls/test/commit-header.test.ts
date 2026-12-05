@@ -1,4 +1,4 @@
-import { randomIdentity } from '@kokuin/token'
+import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
@@ -9,6 +9,7 @@ import {
   createInvite,
   createKeyPackageBundle,
   exportGroupInfo,
+  type GroupHandle,
   joinGroupExternal,
   processWelcome,
 } from '../src/group.js'
@@ -52,10 +53,7 @@ async function twoMemberGroup() {
   return { alice, bob, aliceAfterBob, bobGroup, bobCred, addBobCommit: commitMessage }
 }
 
-async function addSomeone(
-  group: Awaited<ReturnType<typeof createGroup>>['group'],
-  alice: ReturnType<typeof randomIdentity>,
-) {
+async function addSomeone(group: GroupHandle, alice: OwnIdentity) {
   const newcomer = randomIdentity()
   const bundle = await createKeyPackageBundle({
     now: Date.now,

@@ -1,4 +1,4 @@
-import { randomIdentity } from '@kokuin/token'
+import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { leafNodeSources, nodeTypes } from 'ts-mls'
 import { expect, test } from 'vitest'
 
@@ -18,7 +18,7 @@ async function initial() {
   return { group, identity }
 }
 
-async function add(group: GroupHandle, identity: ReturnType<typeof randomIdentity>) {
+async function add(group: GroupHandle, identity: OwnIdentity) {
   const member = randomIdentity()
   const { invite } = await createInvite({
     group,

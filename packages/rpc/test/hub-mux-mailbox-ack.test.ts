@@ -51,8 +51,11 @@ describe('the mailbox facade relays its ack', () => {
     mux.mailbox.receive({ subscriberDID: 'bob', topicID: 'topic:x' })
 
     let ackY: (() => void) | undefined
-    mux.onInbound('topic:y', (_message, ack) => {
-      ackY = ack
+    mux.onInbound({
+      topicID: 'topic:y',
+      listener: (_message, ack) => {
+        ackY = ack
+      },
     })
     await flush()
 

@@ -20,7 +20,13 @@ import {
 
 const flush = () => new Promise((r) => setTimeout(r, 30))
 
-function recordingHub(hub: FakeHub, topicID: string, pulled: Array<string>): LogHub {
+type RecordingHubParams = {
+  hub: FakeHub
+  topicID: string
+  pulled: Array<string>
+}
+
+function recordingHub({ hub, topicID, pulled }: RecordingHubParams): LogHub {
   return {
     publish: (params: HubPublishParams) => hub.publish(params),
     subscribe: ({ subscriberDID: did, topicID: topic, ...options }) =>
@@ -65,12 +71,12 @@ async function crashBeforeTheAcceptanceWasRecorded(
       throw new Error('the process died here')
     },
   })
-  const alice = makeMLSPeer(hub, 'alice', recoverySecret, { journal })
+  const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { journal } })
   await flush()
 
-  await expect(alice.peer.commit({ build: buildInviteCommit(alice, 'dave') })).rejects.toThrow(
-    'the process died here',
-  )
+  await expect(
+    alice.peer.commit({ build: buildInviteCommit({ member: alice, inviteeDID: 'dave' }) }),
+  ).rejects.toThrow('the process died here')
   await alice.peer.dispose()
   return alice
 }
@@ -79,10 +85,10 @@ async function crashBeforeTheHostAdopted(
   hub: LogHub,
   recoverySecret: Uint8Array,
 ): Promise<TestPeer> {
-  const alice = makeMLSPeer(hub, 'alice', recoverySecret)
+  const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
   await flush()
 
-  const build = buildInviteCommit(alice, 'dave')
+  const build = buildInviteCommit({ member: alice, inviteeDID: 'dave' })
   await expect(
     alice.peer.commit({
       build: async () => ({
@@ -97,22 +103,39 @@ async function crashBeforeTheHostAdopted(
   return alice
 }
 
-function restart(hub: LogHub, recoverySecret: Uint8Array, seed: TestPeer): TestPeer {
-  return makeMLSPeer(hub, 'alice', recoverySecret, {
-    restartOf: seed,
-    adoptJournalled: (blob) => {
-      adoptJournalledBlob(seed.mls, blob)
-      seed.welcomes.push('dave')
+type RestartParams = {
+  hub: LogHub
+  recoverySecret: Uint8Array
+  seed: TestPeer
+}
+
+function restart({ hub, recoverySecret, seed }: RestartParams): TestPeer {
+  return makeMLSPeer({
+    hub,
+    localDID: 'alice',
+    recoverySecret,
+    options: {
+      restartOf: seed,
+      adoptJournalled: (blob) => {
+        adoptJournalledBlob(seed.mls, blob)
+        seed.welcomes.push('dave')
+      },
+      recovery: { timeoutMs: 100, deadlineMs: 300 },
     },
-    recovery: { timeoutMs: 100, deadlineMs: 300 },
   })
 }
 
-async function expectRecoveredFromTheJournalAlone(
-  hub: FakeHub,
-  recoverySecret: Uint8Array,
-  restarted: TestPeer,
-): Promise<void> {
+type ExpectRecoveredFromTheJournalAloneParams = {
+  hub: FakeHub
+  recoverySecret: Uint8Array
+  restarted: TestPeer
+}
+
+async function expectRecoveredFromTheJournalAlone({
+  hub,
+  recoverySecret,
+  restarted,
+}: ExpectRecoveredFromTheJournalAloneParams): Promise<void> {
   expect(rendezvousFrames(hub, recoverySecret)).toHaveLength(0)
   expect(restarted.welcomes).toEqual(['dave'])
   expect(restarted.mls.epoch()).toBe(2)
@@ -120,7 +143,11 @@ async function expectRecoveredFromTheJournalAlone(
   expect(commitFrames(hub, recoverySecret)).toHaveLength(1)
 
   const token = 'signed-token: dave is an admin'
-  expect(await restarted.peer.commit({ build: buildLedgerCommit(restarted, [token]) })).toEqual({})
+  expect(
+    await restarted.peer.commit({
+      build: buildLedgerCommit({ member: restarted, tokens: [token] }),
+    }),
+  ).toEqual({})
   expect(restarted.mls.epoch()).toBe(3)
   expect(restarted.mls.ledgerIDs()).toEqual([memoryEntryID(token)])
   expect(commitFrames(hub, recoverySecret)).toHaveLength(2)
@@ -142,11 +169,15 @@ describe('the group of one survives the crash on its first commit', () => {
     expect(log.messages).toHaveLength(1)
 
     const pulled: Array<string> = []
-    const restarted = restart(recordingHub(hub, commits, pulled), recoverySecret, seed)
+    const restarted = restart({
+      hub: recordingHub({ hub, topicID: commits, pulled }),
+      recoverySecret,
+      seed,
+    })
     await flush()
 
     expect(pulled).toEqual([])
-    await expectRecoveredFromTheJournalAlone(hub, recoverySecret, restarted)
+    await expectRecoveredFromTheJournalAlone({ hub, recoverySecret, restarted })
 
     await restarted.peer.dispose()
   })
@@ -166,11 +197,15 @@ describe('the group of one survives the crash on its first commit', () => {
     expect(log.head).not.toBeNull()
 
     const pulled: Array<string> = []
-    const restarted = restart(recordingHub(hub, commits, pulled), recoverySecret, seed)
+    const restarted = restart({
+      hub: recordingHub({ hub, topicID: commits, pulled }),
+      recoverySecret,
+      seed,
+    })
     await flush()
 
     expect(pulled).toEqual([])
-    await expectRecoveredFromTheJournalAlone(hub, recoverySecret, restarted)
+    await expectRecoveredFromTheJournalAlone({ hub, recoverySecret, restarted })
 
     await restarted.peer.dispose()
   })
@@ -189,11 +224,15 @@ describe('the group of one survives the crash on its first commit', () => {
     expect(log.messages).toHaveLength(1)
 
     const pulled: Array<string> = []
-    const restarted = restart(recordingHub(hub, commits, pulled), recoverySecret, seed)
+    const restarted = restart({
+      hub: recordingHub({ hub, topicID: commits, pulled }),
+      recoverySecret,
+      seed,
+    })
     await flush()
 
     expect(pulled).toEqual([])
-    await expectRecoveredFromTheJournalAlone(hub, recoverySecret, restarted)
+    await expectRecoveredFromTheJournalAlone({ hub, recoverySecret, restarted })
 
     await restarted.peer.dispose()
   })
@@ -212,11 +251,15 @@ describe('the group of one survives the crash on its first commit', () => {
     expect(log.oldest).toBeNull()
 
     const pulled: Array<string> = []
-    const restarted = restart(recordingHub(hub, commits, pulled), recoverySecret, seed)
+    const restarted = restart({
+      hub: recordingHub({ hub, topicID: commits, pulled }),
+      recoverySecret,
+      seed,
+    })
     await flush()
 
     expect(pulled).toEqual([])
-    await expectRecoveredFromTheJournalAlone(hub, recoverySecret, restarted)
+    await expectRecoveredFromTheJournalAlone({ hub, recoverySecret, restarted })
 
     await restarted.peer.dispose()
   })

@@ -76,18 +76,31 @@ export type AppLaneParams = {
   groupID: () => string | undefined
 }
 
+export type NoteParams = {
+  name: string
+  topicID: string
+  message: StoredMessage
+  failure: unknown
+}
+
 export type AppLane = {
   deliver: () => Promise<void>
   dropFrame: (topicID: string, position: string) => Promise<void>
   retryDelivery: (topicID?: string) => void
-  note: (name: string, topicID: string, message: StoredMessage, failure: unknown) => void
+  note: (params: NoteParams) => void
   reset: () => void
   pendingRecords: () => Array<PendingAppFrame>
   restore: (records: Array<PendingAppFrame>) => Promise<void>
   dispose: () => void
 }
 
-function takeAppFrame(frames: Array<AppFrame>, incoming: AppFrame, durable: boolean): void {
+type TakeAppFrameParams = {
+  frames: Array<AppFrame>
+  incoming: AppFrame
+  durable: boolean
+}
+
+function takeAppFrame({ frames, incoming, durable }: TakeAppFrameParams): void {
   let index = frames.length
   while (index > 0 && (frames[index - 1] as AppFrame).position > incoming.position) index -= 1
   const existing = index > 0 ? (frames[index - 1] as AppFrame) : undefined
@@ -153,13 +166,21 @@ export function createAppLane(params: AppLaneParams): AppLane {
     reportedUnknown.delete(record.frame.id)
     notifyAppHost(onAppDeliveryResumed, event)
   }
-  const reportBlocked = (
-    protocol: string,
-    topicID: string,
-    position: string,
-    error: Error,
-    reason?: AppDeliveryStalled['reason'],
-  ): void => {
+  type ReportBlockedParams = {
+    protocol: string
+    topicID: string
+    position: string
+    error: Error
+    reason?: AppDeliveryStalled['reason']
+  }
+
+  const reportBlocked = ({
+    protocol,
+    topicID,
+    position,
+    error,
+    reason,
+  }: ReportBlockedParams): void => {
     const key = blockingKey(topicID, position)
     if (disposed || onAppDeliveryStalled == null || blockingFrames.has(key)) return
     const group = groupID()
@@ -276,7 +297,8 @@ export function createAppLane(params: AppLaneParams): AppLane {
       }
 
       for (const push of staged.get(name) ?? []) {
-        if (push.topicID === topicID) takeAppFrame(frames, push.frame, crypto.pending != null)
+        if (push.topicID === topicID)
+          takeAppFrame({ frames, incoming: push.frame, durable: crypto.pending != null })
       }
       staged.delete(name)
 
@@ -298,9 +320,9 @@ export function createAppLane(params: AppLaneParams): AppLane {
               record.frame.topicID === topicID &&
               record.frame.position === position,
           )
-          takeAppFrame(
+          takeAppFrame({
             frames,
-            {
+            incoming: {
               position,
               sealed:
                 restored != null
@@ -309,8 +331,8 @@ export function createAppLane(params: AppLaneParams): AppLane {
                     ? { state: 'done' }
                     : { state: 'sealed', bytes: message.payload },
             },
-            crypto.pending != null,
-          )
+            durable: crypto.pending != null,
+          })
           after = position
         }
         cursor.fetched = after
@@ -492,7 +514,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     }).catch(() => {})
   }
 
-  const note = (name: string, topicID: string, message: StoredMessage, failure: unknown): void => {
+  const note = ({ name, topicID, message, failure }: NoteParams): void => {
     const position = message.logPosition
     if (position == null) return
     if (crypto.pending != null) {
@@ -559,18 +581,23 @@ export function createAppLane(params: AppLaneParams): AppLane {
         } catch (error) {
           if (isFrameAhead(error)) {
             if (crypto.pending != null) {
-              reportBlocked(
-                name,
-                cursor.topicID,
-                frame.position,
-                new Error(`frame claims future epoch ${error.frameEpoch}`),
-                'future-epoch',
-              )
+              reportBlocked({
+                protocol: name,
+                topicID: cursor.topicID,
+                position: frame.position,
+                error: new Error(`frame claims future epoch ${error.frameEpoch}`),
+                reason: 'future-epoch',
+              })
             }
             continue
           }
           if (crypto.pending != null && isAppFrameStorageError(error)) {
-            reportBlocked(name, cursor.topicID, frame.position, error)
+            reportBlocked({
+              protocol: name,
+              topicID: cursor.topicID,
+              position: frame.position,
+              error,
+            })
             throw error
           }
           frame.sealed = { state: 'done' }

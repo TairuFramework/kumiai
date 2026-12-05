@@ -16,7 +16,7 @@ import {
   ingestControllerLog,
 } from './controller-ingest.js'
 import { foldChain, foldControllerLog } from './controller-log.js'
-import { parseMLSCredentialIdentity } from './credential.js'
+import { type MLSCredentialIdentity, parseMLSCredentialIdentity } from './credential.js'
 import { createRegistryControllerResolver } from './embedded-resolver.js'
 import { hasHolderEvidence } from './engine/authentication.js'
 import { type LeafCredentialFacts, leafFacts } from './engine/incoming.js'
@@ -63,12 +63,19 @@ type AuthenticatedProof = {
   resetRef?: { snapshot: number }
 }
 
-export async function mergeLifecycleProofLogs(
-  controller: string,
-  first: ControllerLog,
-  second: ControllerLog,
-  options?: CryptoOptions & YieldOptions,
-): Promise<ControllerLog> {
+export type MergeLifecycleProofLogsParams = {
+  controller: string
+  first: ControllerLog
+  second: ControllerLog
+  options?: CryptoOptions & YieldOptions
+}
+
+export async function mergeLifecycleProofLogs({
+  controller,
+  first,
+  second,
+  options,
+}: MergeLifecycleProofLogsParams): Promise<ControllerLog> {
   try {
     return await mergeLogs({ ...options, did: controller, left: first, right: second })
   } catch (cause) {
@@ -79,29 +86,43 @@ export async function mergeLifecycleProofLogs(
   }
 }
 
-export async function lifecycleProofLog(
-  controller: string,
-  ingested: IngestedControllerLog,
-  proof: ControllerLog,
-  options?: CryptoOptions & YieldOptions,
-): Promise<ControllerLog> {
-  return await mergeLifecycleProofLogs(
+export type LifecycleProofLogParams = {
+  controller: string
+  ingested: IngestedControllerLog
+  proof: ControllerLog
+  options?: CryptoOptions & YieldOptions
+}
+
+export async function lifecycleProofLog({
+  controller,
+  ingested,
+  proof,
+  options,
+}: LifecycleProofLogParams): Promise<ControllerLog> {
+  return await mergeLifecycleProofLogs({
     controller,
-    ingested.log,
-    {
+    first: ingested.log,
+    second: {
       chain: ingested.log.chain,
       events: proof.events.filter(({ event }) => event.e !== ingested.after.head.epoch),
     },
     options,
-  )
+  })
 }
 
-export async function authenticateLifecycleProof(
-  controllerID: string,
-  verified: VerifiedLedgerEntry<DeviceValue>,
-  registry: DeviceRegistry,
-  options?: CryptoOptions & YieldOptions,
-): Promise<AuthenticatedProof> {
+export type AuthenticateLifecycleProofParams = {
+  controllerID: string
+  verified: VerifiedLedgerEntry<DeviceValue>
+  registry: DeviceRegistry
+  options?: CryptoOptions & YieldOptions
+}
+
+export async function authenticateLifecycleProof({
+  controllerID,
+  verified,
+  registry,
+  options,
+}: AuthenticateLifecycleProofParams): Promise<AuthenticatedProof> {
   const controller = normalizeDID(controllerID)
   const subject = normalizeDID(verified.entry.subject)
   const value = verified.entry.value
@@ -161,8 +182,8 @@ export async function authenticateLifecycleProof(
     if (!delta.generation || ingested.after.head.gen <= floor)
       throw new RevokeProofError('generation-floor')
   } else if (delta.generation) throw new RevokeProofError('needs-reset')
-  const proofLog = await lifecycleProofLog(controller, ingested, proof, options)
-  const context = await effectProofContext(controller, proofLog, options)
+  const proofLog = await lifecycleProofLog({ controller, ingested, proof, options })
+  const context = await effectProofContext({ controller, log: proofLog, options })
   const expected = await context.claimsFor(previous?.recordedLog, floor)
   if (value.effects == null || (value.effects.length === 0 && value.op !== 'reset'))
     throw new RevokeProofError('no-rev')
@@ -195,14 +216,20 @@ export async function authenticateLifecycleProof(
   }
 }
 
-export function isEvidencedChild(
-  group: GroupHandle,
-  leaf: LeafCredentialFacts,
-  denied: ReadonlySet<string> = denySetOf(group.registry),
-): boolean {
+export type IsEvidencedChildParams = {
+  group: GroupHandle
+  leaf: LeafCredentialFacts
+  denied?: ReadonlySet<string>
+}
+
+export function isEvidencedChild({
+  group,
+  leaf,
+  denied = denySetOf(group.registry),
+}: IsEvidencedChildParams): boolean {
   const controller = group.anchor.controller
   if (controller == null || leaf.identity == null) return false
-  let parsed: ReturnType<typeof parseMLSCredentialIdentity>
+  let parsed: MLSCredentialIdentity
   try {
     parsed = parseMLSCredentialIdentity(leaf.identity)
   } catch {
@@ -220,7 +247,7 @@ export function isEvidencedChild(
 
 export function isExemptMember(group: GroupHandle, leafIndex: number): boolean {
   const leaf = stateLeaf(engineStateFor(group), leafIndex)
-  return leaf != null && isEvidencedChild(group, leafFacts(leaf))
+  return leaf != null && isEvidencedChild({ group, leaf: leafFacts(leaf) })
 }
 
 function effectsMatch(
@@ -236,12 +263,19 @@ function effectsMatch(
   })
 }
 
-export async function lifecycleProofEffects(
-  group: GroupHandle,
-  verified: VerifiedLedgerEntry<DeviceValue>,
-  registry: DeviceRegistry = group.registry,
-  policy?: YieldOptions,
-): Promise<LifecycleProofEffects> {
+export type LifecycleProofEffectsParams = {
+  group: GroupHandle
+  verified: VerifiedLedgerEntry<DeviceValue>
+  registry?: DeviceRegistry
+  policy?: YieldOptions
+}
+
+export async function lifecycleProofEffects({
+  group,
+  verified,
+  registry = group.registry,
+  policy,
+}: LifecycleProofEffectsParams): Promise<LifecycleProofEffects> {
   const controllerID = group.anchor.controller
   if (controllerID == null) throw new RevokeProofError('wrong-controller')
   const controller = normalizeDID(controllerID)
@@ -261,7 +295,9 @@ export async function lifecycleProofEffects(
     group.listMembers().map(async (member) => {
       const binding = group.bindingOfDID(member.id)
       const folded =
-        binding?.prefix == null ? undefined : await foldChain(controller, binding.prefix, options)
+        binding?.prefix == null
+          ? undefined
+          : await foldChain({ did: controller, chain: binding.prefix, options })
       return {
         did: normalizeDID(member.id),
         leafIndex: member.leafIndex,
@@ -279,12 +315,12 @@ export async function lifecycleProofEffects(
       const folded =
         previous?.recordedLog == null
           ? undefined
-          : await foldControllerLog(controller, previous.recordedLog, options)
-      const eligible = effectiveAttestingMembers(
-        folded?.ok ? folded.head : undefined,
-        previous,
-        value.time,
-      ).some(
+          : await foldControllerLog({ did: controller, log: previous.recordedLog, options })
+      const eligible = effectiveAttestingMembers({
+        head: folded?.ok ? folded.head : undefined,
+        projection: previous,
+        time: value.time,
+      }).some(
         ([, member]) =>
           normalizeDID(member.did) === normalizeDID(verified.issuer) &&
           (value.time as number) > (previous?.attestations.get(member.key) ?? 0),
@@ -320,14 +356,19 @@ export async function lifecycleProofEffects(
       removeLeafIndices: [],
     }
   }
-  const authenticated = await authenticateLifecycleProof(controller, verified, registry, options)
+  const authenticated = await authenticateLifecycleProof({
+    controllerID: controller,
+    verified,
+    registry,
+    options,
+  })
   if (value.op === 'log') {
     const index = group.findMemberLeafIndex(verified.issuer)
     const leaf = index == null ? undefined : stateLeaf(engineStateFor(group), index)
     if (leaf == null) throw new RevokeProofError('wrong-controller')
     if (denySetOf(registry).has(normalizeDID(verified.issuer)))
       throw new LeafBindingError('denied-id')
-    if (await isLapsed(group, leaf, registry, options)) throw new LeafLapsedError('lapsed')
+    if (await isLapsed({ group, leaf, registry, options })) throw new LeafLapsedError('lapsed')
     const before = historySize({
       tree: treeView(engineStateFor(group)),
       entries: group.ledger.map(({ verified }) => verified),
@@ -343,12 +384,12 @@ export async function lifecycleProofEffects(
     }
   }
   if (value.op !== 'revoke' && value.op !== 'reset') throw new RevokeProofError('no-rev')
-  const candidate = await registryApply(
-    { ...verified, entry: { ...verified.entry, value: { ...value, revoked: [] } } },
-    registry,
-    controller,
+  const candidate = await registryApply({
+    verified: { ...verified, entry: { ...verified.entry, value: { ...value, revoked: [] } } },
+    state: registry,
+    controllerID: controller,
     options,
-  )
+  })
   for (const raw of value.survivors ?? []) {
     const { payload } = readCapability(raw)
     assertControllerGrant(payload, controller)
@@ -463,13 +504,20 @@ export async function lifecycleProofEffects(
   }
 }
 
-export async function verifyLifecycleProof(
-  group: GroupHandle,
-  verified: VerifiedLedgerEntry<DeviceValue>,
-  registry: DeviceRegistry = group.registry,
-  policy?: YieldOptions,
-): Promise<LifecycleProofEffects> {
-  const effects = await lifecycleProofEffects(group, verified, registry, policy)
+export type VerifyLifecycleProofParams = {
+  group: GroupHandle
+  verified: VerifiedLedgerEntry<DeviceValue>
+  registry?: DeviceRegistry
+  policy?: YieldOptions
+}
+
+export async function verifyLifecycleProof({
+  group,
+  verified,
+  registry = group.registry,
+  policy,
+}: VerifyLifecycleProofParams): Promise<LifecycleProofEffects> {
+  const effects = await lifecycleProofEffects({ group, verified, registry, policy })
   const value = verified.entry.value
   if (
     (value.op === 'revoke' || value.op === 'reset') &&

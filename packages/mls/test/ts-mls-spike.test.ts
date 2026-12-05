@@ -1,5 +1,6 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import {
+  type CiphersuiteImpl,
   type ClientState,
   type Credential,
   createApplicationMessage,
@@ -40,7 +41,7 @@ async function getCiphersuiteImpl() {
   return await getImpl(CIPHERSUITE_NAME, nobleCryptoProvider)
 }
 
-function makeContext(impl: Awaited<ReturnType<typeof getCiphersuiteImpl>>): MlsContext {
+function makeContext(impl: CiphersuiteImpl): MlsContext {
   return { cipherSuite: impl, authService: unsafeTestingAuthenticationService }
 }
 

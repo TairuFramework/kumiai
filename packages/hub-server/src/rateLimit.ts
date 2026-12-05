@@ -18,7 +18,14 @@ type Bucket = {
 
 const PRUNE_AT = 1024
 
-function refilledTokens(bucket: Bucket, now: number, rate: number, burst: number): number {
+type RefilledTokensParams = {
+  bucket: Bucket
+  now: number
+  rate: number
+  burst: number
+}
+
+function refilledTokens({ bucket, now, rate, burst }: RefilledTokensParams): number {
   const elapsedSeconds = (now - bucket.lastRefill) / 1000
   return Math.min(burst, bucket.tokens + elapsedSeconds * rate)
 }
@@ -33,7 +40,7 @@ export function createRateLimiter(
   function prune(now: number): void {
     for (const [key, bucket] of buckets) {
       if (
-        refilledTokens(bucket, now, config.rate, config.burst) >= config.burst &&
+        refilledTokens({ bucket, now, rate: config.rate, burst: config.burst }) >= config.burst &&
         now - bucket.lastRefill >= ttlMs
       ) {
         buckets.delete(key)
@@ -50,7 +57,7 @@ export function createRateLimiter(
         bucket = { tokens: config.burst, lastRefill: now }
         buckets.set(key, bucket)
       } else {
-        bucket.tokens = refilledTokens(bucket, now, config.rate, config.burst)
+        bucket.tokens = refilledTokens({ bucket, now, rate: config.rate, burst: config.burst })
         bucket.lastRefill = now
       }
       if (bucket.tokens < 1) {

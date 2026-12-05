@@ -2,9 +2,8 @@
 
 Slice 2 of the engine-boundary design moves every ts-mls reach of `@kumiai/mls` behind
 `packages/mls/src/engine/` and removes ts-mls types from the public API. It is breaking and ships in
-the 0.14 band. Kubun and Yosura adopt it in one coordinated upgrade, see
-`docs/agents/plans/next/2026-12-04-engine-boundary-slice-2-kubun.md`. The remaining standards doc
-(section 6) is in `docs/agents/plans/next/2026-12-03-engine-boundary-slices-2-3.md`.
+the 0.14 band. Kubun adopted it in kubun#258. The remaining standards doc (section 6) is in
+`docs/agents/plans/next/2026-12-03-engine-boundary-slices-2-3.md`.
 
 ## What was built
 

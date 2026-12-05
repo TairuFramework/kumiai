@@ -22,7 +22,12 @@ import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import * as authentication from '../src/registry.js'
 import type { Invite } from '../src/types.js'
-import { engineCheckpoint, engineContext, engineState } from './fixtures/engine.js'
+import {
+  engineCheckpoint,
+  engineContext,
+  engineState,
+  type TestCheckpoint,
+} from './fixtures/engine.js'
 
 test('restore refuses a reservation without its own handshake leaf', async () => {
   const { group } = await createGroup({
@@ -45,9 +50,9 @@ test('derive requires an advanced epoch', async () => {
     groupID: 'derive-epoch',
     now: Date.now,
   })
-  await expect(deriveGroup(group, engineCheckpoint(group).state as EngineState)).rejects.toThrow(
-    'epoch',
-  )
+  await expect(
+    deriveGroup({ group, state: engineCheckpoint(group).state as EngineState }),
+  ).rejects.toThrow('epoch')
 })
 
 test('derived handles retain independent historical receive secrets', async () => {
@@ -170,7 +175,7 @@ test('acceptance folding failure restores the durable checkpoint', async () => {
 
 test('self-removal persists a reservation before consuming a handshake', async () => {
   const { bobGroup } = await twoMemberGroup('self-removal-durable')
-  const snapshots: Array<ReturnType<typeof engineCheckpoint>> = []
+  const snapshots: Array<TestCheckpoint> = []
   await bobGroup.proposeSelfRemoval({
     persist: (handle) => {
       snapshots.push(structuredClone(engineCheckpoint(handle)))

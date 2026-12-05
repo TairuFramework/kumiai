@@ -62,7 +62,7 @@ test('assertNewerBinding orders a membership binding against a capability bindin
     member: { add: 'member-add', g: 0 },
     iat: 120,
   }
-  const old = (await rawBundle(group, identity, capability)).publicPackage.leafNode
+  const old = (await rawBundle({ group, identity, binding: capability })).publicPackage.leafNode
   const next = { ...old, credential: makeMLSCredential({ identity, controller: membership }) }
   expect(bindingIssuedAt(capability)).toBe(100)
   expect(bindingIssuedAt(membership)).toBe(120)
@@ -80,12 +80,12 @@ async function staleGroup(bobIssuedAt = 100) {
   const bob = agent(51)
   const carol = agent(52)
   const bobBinding = await timedBinding({ identity: bob, iat: bobIssuedAt, exp: 200 })
-  const withBob = await lowLevelWelcome(setup.group, bob, bobBinding)
-  const withCarol = await lowLevelWelcome(
-    withBob.author,
-    carol,
-    await timedBinding({ identity: carol, iat: 100, exp: 200 }),
-  )
+  const withBob = await lowLevelWelcome({ group: setup.group, identity: bob, binding: bobBinding })
+  const withCarol = await lowLevelWelcome({
+    group: withBob.author,
+    identity: carol,
+    binding: await timedBinding({ identity: carol, iat: 100, exp: 200 }),
+  })
   const author = withCarol.author
   const staleIndex = author.findMemberLeafIndex(bob.id)
   if (staleIndex == null) throw new Error('Missing stale leaf')
@@ -117,12 +117,14 @@ function replacement(staleIndex: number, keyPackage: KeyPackage): Array<DefaultP
   ]
 }
 
-async function packageFor(
-  group: GroupHandle,
-  holder: OwnIdentity,
-  binding: ControllerBinding,
-  signer: OwnIdentity,
-) {
+type PackageForParams = {
+  group: GroupHandle
+  holder: OwnIdentity
+  binding: ControllerBinding
+  signer: OwnIdentity
+}
+
+async function packageFor({ group, holder, binding, signer }: PackageForParams) {
   const own = engineState(group).ratchetTree[0]
   return generateKeyPackageWithKey({
     lifetime: defaultKeyPackageLifetime(),
@@ -135,11 +137,11 @@ async function packageFor(
 
 test('admitting a fresh key package replaces the stale leaf of the same DID', async () => {
   const { author, bob, carol, carolGroup, invite, staleIndex } = await staleGroup()
-  const bundle = await rawBundle(
-    author,
-    bob,
-    await timedBinding({ identity: bob, iat: 120, exp: 200 }),
-  )
+  const bundle = await rawBundle({
+    group: author,
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 120, exp: 200 }),
+  })
   const result = await commitInvite({
     now: Date.now,
     group: author,
@@ -188,11 +190,17 @@ test('the delivered input invite includes the stale replacement preservation clo
   const f = await staleGroup(140)
   const parent = f.author.bindingOfDID(f.identity.id)?.capability
   if (parent == null) throw new Error('Missing inviter capability')
-  const bundle = await rawBundle(
-    f.author,
-    f.bob,
-    await timedBinding({ identity: f.bob, iat: 145, exp: 200, parent, issuer: f.identity }),
-  )
+  const bundle = await rawBundle({
+    group: f.author,
+    identity: f.bob,
+    binding: await timedBinding({
+      identity: f.bob,
+      iat: 145,
+      exp: 200,
+      parent,
+      issuer: f.identity,
+    }),
+  })
   const before = [...f.invite.ledgerEntries]
   const result = await commitInvite({
     now: Date.now,
@@ -238,11 +246,11 @@ function admissionsOf(group: GroupHandle): Array<string> {
 test("a replacement brings a fresh admission; the re-added member's own path only drops it", async () => {
   const { author, bob, carolGroup, invite } = await staleGroup()
   const before = admissionsOf(carolGroup)
-  const bundle = await rawBundle(
-    author,
-    bob,
-    await timedBinding({ identity: bob, iat: 120, exp: 200 }),
-  )
+  const bundle = await rawBundle({
+    group: author,
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 120, exp: 200 }),
+  })
   const result = await commitInvite({
     now: Date.now,
     group: author,
@@ -277,11 +285,11 @@ test("a replacement brings a fresh admission; the re-added member's own path onl
 test('a Remove paired with an Add of a different DID stays unauthorised', async () => {
   const { author, carolGroup, staleIndex } = await staleGroup()
   const dave = agent(53)
-  const bundle = await rawBundle(
-    author,
-    dave,
-    await timedBinding({ identity: dave, iat: 120, exp: 200 }),
-  )
+  const bundle = await rawBundle({
+    group: author,
+    identity: dave,
+    binding: await timedBinding({ identity: dave, iat: 120, exp: 200 }),
+  })
   const proposals = replacement(staleIndex, bundle.publicPackage)
   await expect(
     commitWithEntries({
@@ -303,19 +311,34 @@ test.each([
   {
     name: 'a key the DID does not hold',
     build: async (group: GroupHandle, bob: OwnIdentity) =>
-      packageFor(group, bob, await timedBinding({ identity: bob, iat: 120, exp: 200 }), agent(66)),
+      packageFor({
+        group,
+        holder: bob,
+        binding: await timedBinding({ identity: bob, iat: 120, exp: 200 }),
+        signer: agent(66),
+      }),
     reason: 'identity-change',
   },
   {
     name: 'a controller binding for another DID',
     build: async (group: GroupHandle, bob: OwnIdentity) =>
-      packageFor(group, bob, await timedBinding({ identity: agent(52), iat: 120, exp: 200 }), bob),
+      packageFor({
+        group,
+        holder: bob,
+        binding: await timedBinding({ identity: agent(52), iat: 120, exp: 200 }),
+        signer: bob,
+      }),
     reason: 'audience-mismatch',
   },
   {
     name: 'a binding older than the stale leaf',
     build: async (group: GroupHandle, bob: OwnIdentity) =>
-      packageFor(group, bob, await timedBinding({ identity: bob, iat: 90, exp: 200 }), bob),
+      packageFor({
+        group,
+        holder: bob,
+        binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+        signer: bob,
+      }),
     reason: 'renewal-order',
   },
 ])('a replacement with $name is refused', async ({ build, reason }) => {
@@ -354,7 +377,7 @@ test.each([
 
 test("a key package under the live leaf's own binding cannot evict that leaf", async () => {
   const { author, bob, bobBinding, carolGroup, invite, staleIndex } = await staleGroup()
-  const bundle = await rawBundle(author, bob, bobBinding)
+  const bundle = await rawBundle({ group: author, identity: bob, binding: bobBinding })
   const authorSnapshot = structuredClone(engineState(author))
   await expect(
     commitInvite({
@@ -454,11 +477,11 @@ test('two leaves for the admitted DID are refused as ambiguous', async () => {
     } as EngineState,
   })
   expect(leavesOf(duplicated, bob.id)).toHaveLength(2)
-  const bundle = await rawBundle(
-    author,
-    bob,
-    await timedBinding({ identity: bob, iat: 120, exp: 200 }),
-  )
+  const bundle = await rawBundle({
+    group: author,
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 120, exp: 200 }),
+  })
   await expect(
     commitInvite({
       now: Date.now,
@@ -526,7 +549,11 @@ async function staleMembership() {
 test('membership key package replaces a stale leaf only when newer', async () => {
   const f = await staleMembership()
   for (const iat of [90, 100, 120]) {
-    const bundle = await rawBundle(f.author, f.bob, { ...f.binding, iat })
+    const bundle = await rawBundle({
+      group: f.author,
+      identity: f.bob,
+      binding: { ...f.binding, iat },
+    })
     const result = commitInvite({
       now: Date.now,
       group: f.author,
@@ -544,8 +571,12 @@ test('membership key package replaces a stale leaf only when newer', async () =>
 
 test('membership renewal with an older iat is refused', async () => {
   const f = await staleMembership()
-  const leaf = (await rawBundle(f.author, f.bob, { ...f.binding, iat: 99 })).publicPackage.leafNode
-  await expect(validateEntry(f.author, ownedLeaf(leaf), ownedLeaf(f.old))).rejects.toMatchObject({
+  const leaf = (
+    await rawBundle({ group: f.author, identity: f.bob, binding: { ...f.binding, iat: 99 } })
+  ).publicPackage.leafNode
+  await expect(
+    validateEntry({ group: f.author, leaf: ownedLeaf(leaf), previous: ownedLeaf(f.old) }),
+  ).rejects.toMatchObject({
     reason: 'renewal-order',
   })
 })

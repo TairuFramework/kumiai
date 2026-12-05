@@ -1,7 +1,7 @@
 import { fromUTF, toUTF } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
-import { createMemoryBus } from '../src/bus.js'
+import { type BroadcastBus, createMemoryBus } from '../src/bus.js'
 import { BroadcastClient } from '../src/client.js'
 import { createBroadcastResponder } from '../src/responder.js'
 import {
@@ -31,7 +31,7 @@ const recoverUnwrap: Unwrap = (bytes) => {
   return { payload: bytes.subarray(2 + len), senderDID: toUTF(bytes.subarray(2, 2 + len)) }
 }
 
-function memberTransport(bus: ReturnType<typeof createMemoryBus>, did: string) {
+function memberTransport(bus: BroadcastBus, did: string) {
   return createBroadcastTransport<BroadcastMessage, BroadcastMessage>({
     topicID: TOPIC,
     bus,
@@ -40,12 +40,14 @@ function memberTransport(bus: ReturnType<typeof createMemoryBus>, did: string) {
   })
 }
 
-function forger(
-  bus: ReturnType<typeof createMemoryBus>,
-  did: string,
-  prc: string,
-  body: Record<string, unknown>,
-): { dispose: () => Promise<void> } {
+type ForgerParams = {
+  bus: BroadcastBus
+  did: string
+  prc: string
+  body: Record<string, unknown>
+}
+
+function forger({ bus, did, prc, body }: ForgerParams): { dispose: () => Promise<void> } {
   const transport = memberTransport(bus, did)
   let running = true
   void (async () => {
@@ -87,9 +89,14 @@ describe('broadcast reply identity', () => {
 
   test('a forged sender cannot displace a real member from the gathered set', async () => {
     const bus = createMemoryBus()
-    const mallory = forger(bus, 'did:key:mallory', 'census', {
-      from: 'did:key:bob',
-      ok: 'forged',
+    const mallory = forger({
+      bus,
+      did: 'did:key:mallory',
+      prc: 'census',
+      body: {
+        from: 'did:key:bob',
+        ok: 'forged',
+      },
     })
     const bob = createBroadcastResponder({
       transport: memberTransport(bus, 'did:key:bob'),

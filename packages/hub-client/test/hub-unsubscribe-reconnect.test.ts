@@ -19,7 +19,9 @@ import { describe, expect, test, vi } from 'vitest'
 import { createHubLike } from '../src/hub-like.js'
 import { startTestRelay } from './support/relay.js'
 
-function gate() {
+type Gate = { promise: Promise<void>; release: () => void }
+
+function gate(): Gate {
   let release = () => {}
   const promise = new Promise<void>((resolve) => {
     release = resolve
@@ -36,13 +38,13 @@ async function setup(backoffBaseMs = 5) {
   const requests: Array<string> = []
   const logger = getLogger('unsubscribe-regression')
   const warnings = vi.spyOn(logger, 'warn')
-  const removalGates = new Map<string, ReturnType<typeof gate>>()
-  const responseGates = new Map<string, ReturnType<typeof gate>>()
-  let dialGate: ReturnType<typeof gate> | undefined
-  let paceGate: ReturnType<typeof gate> | undefined
+  const removalGates = new Map<string, Gate>()
+  const responseGates = new Map<string, Gate>()
+  let dialGate: Gate | undefined
+  let paceGate: Gate | undefined
   let dials = 0
   let pacing = 0
-  let unsubscribeGate: ReturnType<typeof gate> | undefined
+  let unsubscribeGate: Gate | undefined
   const transportFetch: Fetch = async (input, init) => {
     if (typeof init?.body === 'string') {
       const message = JSON.parse(init.body) as {

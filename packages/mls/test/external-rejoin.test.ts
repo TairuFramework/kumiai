@@ -57,7 +57,7 @@ async function membershipRecovery(carriesAdd = true) {
     member: { add: member.add, g: epoch.head.gen },
     iat: 100,
   }
-  let { author } = await belowGateWelcome(group, member.identity, binding)
+  let { author } = await belowGateWelcome({ group, identity: member.identity, binding })
   if (carriesAdd) {
     const child = agent(61)
     const capability = stringifyToken(
@@ -75,10 +75,14 @@ async function membershipRecovery(carriesAdd = true) {
         embedLongForm: true,
       }),
     )
-    const source = await belowGateWelcome(author, child, {
-      id: epoch.did,
-      prefix: epoch.log.chain,
-      capability,
+    const source = await belowGateWelcome({
+      group: author,
+      identity: child,
+      binding: {
+        id: epoch.did,
+        prefix: epoch.log.chain,
+        capability,
+      },
     })
     author = source.author
   }
@@ -654,11 +658,11 @@ test('public external join requires a bound replacement and survivors refuse a f
   try {
     const { group } = await pipelineGroup()
     const bob = agent(61)
-    const { author, joined } = await lowLevelWelcome(
+    const { author, joined } = await lowLevelWelcome({
       group,
-      bob,
-      await timedBinding({ identity: bob, iat: 100, exp: 200 }),
-    )
+      identity: bob,
+      binding: await timedBinding({ identity: bob, iat: 100, exp: 200 }),
+    })
     const { groupInfo } = await exportGroupInfo({ group: author })
     await expect(
       joinGroupExternal({
@@ -694,11 +698,11 @@ test('an external join authentication context follows the returned handle ledger
   try {
     const { group, identity } = await pipelineGroup()
     const bob = agent(61)
-    const { author, joined } = await lowLevelWelcome(
+    const { author, joined } = await lowLevelWelcome({
       group,
-      bob,
-      await timedBinding({ identity: bob, iat: 100, exp: 200 }),
-    )
+      identity: bob,
+      binding: await timedBinding({ identity: bob, iat: 100, exp: 200 }),
+    })
     const { groupInfo } = await exportGroupInfo({ group: author })
     const result = await joinGroupExternal({
       now: Date.now,

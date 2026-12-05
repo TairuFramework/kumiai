@@ -62,7 +62,11 @@ async function setup({
         return token
       }),
     )
-  let group = await createFoundingGroup(aliceID, 'anchor-repair', aliceSlot)
+  let group = await createFoundingGroup({
+    creator: aliceID,
+    groupID: 'anchor-repair',
+    entrySlot: aliceSlot,
+  })
   const bobInvite = await mintInvite({
     admin: group,
     adminIdentity: aliceID,
@@ -129,7 +133,12 @@ async function setup({
   await Promise.all([alice.peer.resync(), bob.peer.resync()])
   if (adminBob) {
     await alice.peer.commit({
-      build: buildLedgerCommit(alice, alice.identity, bob.identity.id, 'admin'),
+      build: buildLedgerCommit({
+        member: alice,
+        identity: alice.identity,
+        subject: bob.identity.id,
+        value: 'admin',
+      }),
     })
     await expect.poll(() => Number(bob.handle().epoch)).toBe(Number(alice.handle().epoch))
   }
@@ -191,7 +200,12 @@ test.each([false, true])(
     expect(anchorAfterThrow?.epoch).toBe(epochBefore + 1)
     const sender = restart ? await state.restart(alice) : alice
     await sender.peer.commit({
-      build: buildLedgerCommit(sender, alice.identity, bob.identity.id, 'member'),
+      build: buildLedgerCommit({
+        member: sender,
+        identity: alice.identity,
+        subject: bob.identity.id,
+        value: 'member',
+      }),
     })
     await expect.poll(() => Number(bob.handle().epoch)).toBe(epochBefore + 2)
     expect(sender.peer.anchorEpoch()).toBe(epochBefore + 1)
@@ -235,7 +249,12 @@ test('fresh startup with a lost anchor secret resolves readiness before confirme
   await bob.peer.resync()
   await bob.peer.dispose()
   await bob.peer.drained()
-  const next = await buildLedgerCommit(alice, alice.identity, bob.identity.id, 'member')()
+  const next = await buildLedgerCommit({
+    member: alice,
+    identity: alice.identity,
+    subject: bob.identity.id,
+    value: 'member',
+  })()
   await next.onAccepted()
   bob.entrySlot.install(async () => next.bodies)
   await bob.handle().processMessage({ message: next.commit })
@@ -417,34 +436,48 @@ test('losing the rotation secret in process forces automatic confirmed recovery 
     return exportSecret({ label, context, length })
   }
   await alice.peer.commit({ build: buildRemoveCommit(alice, carolID.id) })
-  await drainUntil(
-    async () => (await bob.anchorStore.load())?.pending?.epochAfter === epochBefore + 1,
-    'pending anchor rotation',
-  )
+  await drainUntil({
+    done: async () => (await bob.anchorStore.load())?.pending?.epochAfter === epochBefore + 1,
+    description: 'pending anchor rotation',
+  })
   expect(await bob.anchorStore.load()).toMatchObject({ pending: { epochAfter: epochBefore + 1 } })
-  await drainUntil(() => Number(bob.handle().epoch) === epochBefore + 1, 'Bob handle epoch advance')
+  await drainUntil({
+    done: () => Number(bob.handle().epoch) === epochBefore + 1,
+    description: 'Bob handle epoch advance',
+  })
   expect(Number(bob.handle().epoch)).toBe(epochBefore + 1)
-  const next = await buildLedgerCommit(alice, alice.identity, bob.identity.id, 'member')()
+  const next = await buildLedgerCommit({
+    member: alice,
+    identity: alice.identity,
+    subject: bob.identity.id,
+    value: 'member',
+  })()
   await next.onAccepted()
   bob.entrySlot.install(async () => next.bodies)
   await bob.handle().processMessage({ message: next.commit })
   await bob.adopt(bob.handle())
   await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'in process repair' } })
   await alice.peer.commit({
-    build: buildLedgerCommit(alice, alice.identity, bob.identity.id, 'member'),
+    build: buildLedgerCommit({
+      member: alice,
+      identity: alice.identity,
+      subject: bob.identity.id,
+      value: 'member',
+    }),
   })
-  await drainUntil(
-    () => events.some((event) => event.phase === 'succeeded'),
-    'recovery success event',
-  )
+  await drainUntil({
+    done: () => events.some((event) => event.phase === 'succeeded'),
+    description: 'recovery success event',
+  })
   expect(events.some((event) => event.phase === 'succeeded')).toBe(true)
   expect(events.find((event) => event.phase === 'started')?.trigger).toBe('automatic')
   expect(exported).not.toContain(epochBefore + 2)
   expect(topic(bob)).toBe(topic(alice))
   expect(bob.peer.anchorEpoch()).toBe(epochBefore + 4)
-  await drainUntil(
-    () => received.some((message) => (message as { text: string }).text === 'in process repair'),
-    'in-process repair delivery',
-  )
+  await drainUntil({
+    done: () =>
+      received.some((message) => (message as { text: string }).text === 'in process repair'),
+    description: 'in-process repair delivery',
+  })
   expect(received).toContainEqual({ text: 'in process repair' })
 })

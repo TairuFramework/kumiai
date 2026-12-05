@@ -244,12 +244,19 @@ export function isLifecycleDeviceValue(value: DeviceValue): boolean {
   )
 }
 
-export async function registryApply(
-  verified: VerifiedLedgerEntry<DeviceValue>,
-  state: DeviceRegistry,
-  controllerID?: string,
-  options?: CryptoOptions & YieldOptions,
-): Promise<DeviceRegistry> {
+export type RegistryApplyParams = {
+  verified: VerifiedLedgerEntry<DeviceValue>
+  state: DeviceRegistry
+  controllerID?: string
+  options?: CryptoOptions & YieldOptions
+}
+
+export async function registryApply({
+  verified,
+  state,
+  controllerID,
+  options,
+}: RegistryApplyParams): Promise<DeviceRegistry> {
   const subject = normalizeDID(verified.entry.subject)
   const value = verified.entry.value
   const devices = new Map(state.devices)
@@ -270,7 +277,7 @@ export async function registryApply(
         const folded =
           previous.recordedLog == null
             ? undefined
-            : await foldControllerLog(controller, previous.recordedLog, options)
+            : await foldControllerLog({ did: controller, log: previous.recordedLog, options })
         const member = folded?.ok
           ? [...folded.head.members.values()].find(
               (member) =>
@@ -291,14 +298,19 @@ export async function registryApply(
         })
       }
     } else {
-      const effect = await authenticateLifecycleProof(controller, verified, state, options)
+      const effect = await authenticateLifecycleProof({
+        controllerID: controller,
+        verified,
+        registry: state,
+        options,
+      })
       let projection = {
         ...previous,
         recordedLog: effect.recordedLog,
         genFloor: effect.genFloor,
       }
       if (value.op === 'seed')
-        projection = await seedEffects(controller, devices, projection, options)
+        projection = await seedEffects({ controller, devices, projection, options })
       controllers.set(controller, projection)
       const resetRef = effect.resetRef
       const denials = new Map(
@@ -341,7 +353,15 @@ export async function registryApply(
         const chain = effect.recordedLog.chain
         const index =
           (await memberDropIndices({ did: controller, chain, add, ...options })).at(-1) ??
-          (await memberTombstoneIndices(controller, chain, add, member.did, options)).at(-1)
+          (
+            await memberTombstoneIndices({
+              did: controller,
+              chain,
+              add,
+              member: member.did,
+              options,
+            })
+          ).at(-1)
         if (index != null) removedMembers.set(add, { ...member, proofRef: { chainIndex: index } })
       }
       const survivorGrants = new Map(projection.survivorGrants)
@@ -353,12 +373,12 @@ export async function registryApply(
         if (held.controller !== controller || held.proofRef == null || !('event' in held.proofRef))
           continue
         const index = (
-          await revokeIndices(
-            controller,
-            effect.recordedLog.chain,
-            held.cascadedFrom ?? did,
+          await revokeIndices({
+            did: controller,
+            chain: effect.recordedLog.chain,
+            subject: held.cascadedFrom ?? did,
             options,
-          )
+          })
         ).at(-1)
         if (index != null) devices.set(did, { ...held, proofRef: { chainIndex: index } })
       }
@@ -417,11 +437,17 @@ export function isResetOnly(record: DeviceRecord): boolean {
   return record.status === 'revoked' && record.reason === 'reset' && record.cascadedFrom == null
 }
 
-export async function mayReadmitResetDevice(
-  registry: DeviceRegistry,
-  parsed: MLSCredentialIdentity,
-  options?: CryptoOptions & YieldOptions,
-): Promise<boolean> {
+export type MayReadmitResetDeviceParams = {
+  registry: DeviceRegistry
+  parsed: MLSCredentialIdentity
+  options?: CryptoOptions & YieldOptions
+}
+
+export async function mayReadmitResetDevice({
+  registry,
+  parsed,
+  options,
+}: MayReadmitResetDeviceParams): Promise<boolean> {
   const record = registry.devices.get(normalizeDID(parsed.id))
   const binding = parsed.controller
   if (
@@ -431,7 +457,7 @@ export async function mayReadmitResetDevice(
     normalizeDID(binding.id) !== record.controller
   )
     return false
-  const folded = await foldChain(binding.id, binding.prefix, options)
+  const folded = await foldChain({ did: binding.id, chain: binding.prefix, options })
   return (
     folded.ok &&
     (folded.states.at(-1)?.gen ?? 0) >= (registry.controllers.get(record.controller)?.genFloor ?? 0)
@@ -488,11 +514,13 @@ export async function assertRetainsKnownEffects({
   const held = known.controllers.get(did)
   const offered = candidate.controllers.get(did)
   const before =
-    held?.recordedLog == null ? undefined : await foldControllerLog(did, held.recordedLog, options)
+    held?.recordedLog == null
+      ? undefined
+      : await foldControllerLog({ did, log: held.recordedLog, options })
   const after =
     offered?.recordedLog == null
       ? undefined
-      : await foldControllerLog(did, offered.recordedLog, options)
+      : await foldControllerLog({ did, log: offered.recordedLog, options })
   if (before?.ok && (!after?.ok || after.head.saturated))
     throw new RecoveryKnowledgeError('epoch-event')
   if (held?.recordedLog != null && offered?.recordedLog != null) {
@@ -501,7 +529,9 @@ export async function assertRetainsKnownEffects({
       did: did,
       chains: [held.recordedLog.chain, offered.recordedLog.chain],
     })
-    const winner = branches.ok ? await foldChain(did, branches.winner, options) : undefined
+    const winner = branches.ok
+      ? await foldChain({ did, chain: branches.winner, options })
+      : undefined
     if (!winner?.ok || (after?.ok && after.head.epoch !== winner.head.epoch))
       throw new RecoveryKnowledgeError('forked')
   }
@@ -562,30 +592,37 @@ export async function registryForLog({
     ...options,
   })
   const devices = new Map<string, DeviceRecord>()
-  const projection = await seedEffects(
-    normalizeDID(controller),
+  const projection = await seedEffects({
+    controller: normalizeDID(controller),
     devices,
-    {
+    projection: {
       ...controllerProjection(),
       recordedLog,
       genFloor: after.head.gen,
     },
     options,
-  )
+  })
   return {
     devices,
     controllers: new Map([[normalizeDID(controller), projection]]),
   }
 }
 
-async function seedEffects(
-  controller: string,
-  devices: Map<string, DeviceRecord>,
-  projection: ControllerProjection & { recordedLog: ControllerLog },
-  options?: CryptoOptions & YieldOptions,
-): Promise<ControllerProjection & { recordedLog: ControllerLog }> {
+type SeedEffectsParams = {
+  controller: string
+  devices: Map<string, DeviceRecord>
+  projection: ControllerProjection & { recordedLog: ControllerLog }
+  options?: CryptoOptions & YieldOptions
+}
+
+async function seedEffects({
+  controller,
+  devices,
+  projection,
+  options,
+}: SeedEffectsParams): Promise<ControllerProjection & { recordedLog: ControllerLog }> {
   const log = projection.recordedLog
-  const folded = await foldControllerLog(controller, log, options)
+  const folded = await foldControllerLog({ did: controller, log, options })
   if (!folded.ok) throw new RevokeProofError('effects-mismatch')
   const removedMembers = new Map(projection.removedMembers)
   for (const claim of await claimsFor({
@@ -671,12 +708,12 @@ export async function foldControl({
       }
       try {
         if (entry.value.op === 'seed' && position !== 0) throw new RevokeProofError('detached')
-        registry = await registryApply(
-          { issuer, entry: { ...entry, value: entry.value } },
-          registry,
-          anchor.controller,
+        registry = await registryApply({
+          verified: { issuer, entry: { ...entry, value: entry.value } },
+          state: registry,
+          controllerID: anchor.controller,
           options,
-        )
+        })
       } catch {
         onDrop?.({ entryID, type: entry.type, reason: 'invalid lifecycle proof' })
       }

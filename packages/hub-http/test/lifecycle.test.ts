@@ -1,6 +1,6 @@
 import { randomIdentity } from '@kokuin/token'
-import { createHub } from '@kumiai/hub-server'
-import type { HTTPServer } from '@sozai/http-server'
+import { type CreateHubParams, createHub } from '@kumiai/hub-server'
+import type { CreateServerParams, HTTPServer } from '@sozai/http-server'
 import { createServer, definePlugin, pluginName } from '@sozai/http-server'
 import { hozonDBPlugin } from '@teikyo/hozon'
 import { expect, test, vi } from 'vitest'
@@ -10,7 +10,7 @@ import { composeHubServer, createHubServer } from '../src/server.js'
 
 test('handles hub disposal rejection during shutdown and reports it at close', async () => {
   const failure = new Error('hub disposal failed')
-  const hubFactory = vi.fn((params: Parameters<typeof createHub>[0]) => {
+  const hubFactory = vi.fn((params: CreateHubParams) => {
     const hub = createHub(params)
     const dispose = hub.dispose
     vi.spyOn(hub, 'dispose').mockImplementation(async () => {
@@ -131,7 +131,7 @@ test('keeps HTTP server and hub options at their own factory boundaries', async 
 test('composes a frozen HTTP server with the hub handle', async () => {
   let supplied: HTTPServer | undefined
   let pluginHub: unknown
-  const serverFactory = async (params: Parameters<typeof createServer>[0]) => {
+  const serverFactory = async (params?: CreateServerParams) => {
     supplied = await createServer(params)
     Object.freeze(supplied)
     return supplied

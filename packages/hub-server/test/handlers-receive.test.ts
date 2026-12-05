@@ -1,14 +1,19 @@
-import type { FetchParams, FetchResult, HubStore, StoredMessage } from '@kumiai/hub-protocol'
+import type { ProcedureHandlers } from '@enkaku/server'
+import type {
+  FetchParams,
+  FetchResult,
+  HubProtocol,
+  HubStore,
+  StoredMessage,
+} from '@kumiai/hub-protocol'
 import { HUB_ERROR_CODES } from '@kumiai/hub-protocol'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
-import { createHandlers } from '../src/handlers.js'
+import { type AuthorizeRequest, createHandlers } from '../src/handlers.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 import { HubClientRegistry } from '../src/registry.js'
 
-type AuthorizeRequestAction = Parameters<
-  NonNullable<Parameters<typeof createHandlers>[0]['authorize']>
->[0]['action']
+type AuthorizeRequestAction = AuthorizeRequest['action']
 
 const DID = 'did:key:receiver'
 
@@ -389,7 +394,7 @@ function msg(seq: string, topicID: string): StoredMessage {
   return { sequenceID: seq, senderDID: 'did:key:sender', topicID, payload: new Uint8Array([1]) }
 }
 
-async function runReceive(handlers: ReturnType<typeof createHandlers>, written: Array<unknown>) {
+async function runReceive(handlers: ProcedureHandlers<HubProtocol>, written: Array<unknown>) {
   const controller = new AbortController()
   const done = handlers['hub/v1/receive'](
     receiveCtx({

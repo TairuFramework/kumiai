@@ -7,16 +7,16 @@ import type { PendingAppFrame } from '../src/crypto.js'
 import { APP_TOPIC_LABEL, commitTopic, protocolTopic } from '../src/topic.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
-import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
+import { buildLedgerCommit, type MakeMLSPeerParams, makeMLSPeer } from './fixtures/peer.js'
 
 const secret = new Uint8Array(32).fill(0xa4)
 const topicID = protocolTopic({
-  secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+  secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
   epoch: 1,
   protocol: 'chat',
 })
 
-function durableBob(hub: DurableFakeHub, options: Parameters<typeof makeMLSPeer>[3] = {}) {
+function durableBob(hub: DurableFakeHub, options: MakeMLSPeerParams['options'] = {}) {
   const rows = new Map<string, PendingAppFrame>()
   const crypto = createFakeCrypto({
     epoch: 1,
@@ -33,7 +33,12 @@ function durableBob(hub: DurableFakeHub, options: Parameters<typeof makeMLSPeer>
       },
     },
   })
-  return makeMLSPeer(hub, 'bob', secret, { ...options, crypto })
+  return makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: secret,
+    options: { ...options, crypto },
+  })
 }
 
 describe('future-epoch app retention', () => {
@@ -54,13 +59,13 @@ describe('future-epoch app retention', () => {
     const hub = new OmittingHub()
     const seen = vi.fn()
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => seen(ctx.data) }
-    const alice = makeMLSPeer(hub, 'alice', secret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret })
     const bob = durableBob(hub, { handlers })
     await bob.peer.protocol('chat').to('alice')
     await bob.peer.dispose()
     hub.detach('bob')
 
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'epoch two' } })
     await vi.waitFor(() =>
       expect(hub.published.some((item) => item.topicID === topicID)).toBe(true),
@@ -68,7 +73,12 @@ describe('future-epoch app retention', () => {
     const frame = hub.published.find((item) => item.topicID === topicID)
     expect(frame).toBeDefined()
     hub.omitForBob = true
-    const restarted = makeMLSPeer(hub, 'bob', secret, { restartOf: bob, handlers })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: { restartOf: bob, handlers },
+    })
     await restarted.peer.protocol('chat').to('alice')
     expect(restarted.mls.epoch()).toBe(1)
     expect(seen).not.toHaveBeenCalled()
@@ -104,10 +114,15 @@ describe('future-epoch app retention', () => {
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
     })
-    const restarted = makeMLSPeer(hub, 'bob', secret, {
-      restartOf: bob,
-      handlers,
-      onAppDeliveryStalled: notices,
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: {
+        restartOf: bob,
+        handlers,
+        onAppDeliveryStalled: notices,
+      },
     })
     await restarted.peer.protocol('chat').to('alice')
     await restarted.peer.replay()
@@ -124,10 +139,15 @@ describe('future-epoch app retention', () => {
     await restarted.peer.dropAppFrame({ topicID, position: blocked.sequenceID })
     expect(restarted.appCursorStore.stored(topicID)).toBe(blocked.sequenceID)
     await restarted.peer.dispose()
-    const again = makeMLSPeer(hub, 'bob', secret, {
-      restartOf: restarted,
-      handlers,
-      onAppDeliveryStalled: notices,
+    const again = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: {
+        restartOf: restarted,
+        handlers,
+        onAppDeliveryStalled: notices,
+      },
     })
     await again.peer.protocol('chat').to('alice')
     expect(again.appCursorStore.stored(topicID)).toBe(blocked.sequenceID)

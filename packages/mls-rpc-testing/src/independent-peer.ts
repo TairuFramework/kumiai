@@ -3,6 +3,7 @@ import {
   type ControllerBinding,
   controlCapabilities,
   type GroupExtension,
+  type KeyPackageBundle,
   keyPackageBytes,
   makeMLSCredential,
   privateKeyPackageBytes,
@@ -34,7 +35,22 @@ export type IndependentPeerParams = {
   lifetime?: { notBefore: bigint; notAfter: bigint }
 }
 
-export async function independentPeer({ identity, controller, lifetime }: IndependentPeerParams) {
+export type IndependentPeer = {
+  context: MlsContext
+  bundle: KeyPackageBundle
+  adopt(state: ClientState): void
+  create(groupID: string, extensions: Array<GroupExtension>): Promise<void>
+  external(bytes: Uint8Array, resync: boolean): Promise<Uint8Array>
+  process(bytes: Uint8Array): Promise<void>
+  readonly state: ClientState
+  welcome(bytes: Uint8Array): Promise<void>
+}
+
+export async function independentPeer({
+  identity,
+  controller,
+  lifetime,
+}: IndependentPeerParams): Promise<IndependentPeer> {
   const context: MlsContext = {
     cipherSuite: await getCiphersuiteImpl('MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519'),
     authService: unsafeTestingAuthenticationService,
@@ -63,7 +79,7 @@ export async function independentPeer({ identity, controller, lifetime }: Indepe
     ownerDID: identity.id,
   }
   let current: ClientState | undefined
-  return {
+  const peer: IndependentPeer = {
     context,
     bundle,
     adopt(state: ClientState) {
@@ -115,5 +131,5 @@ export async function independentPeer({ identity, controller, lifetime }: Indepe
       })
     },
   }
+  return peer
 }
-export type IndependentPeer = Awaited<ReturnType<typeof independentPeer>>

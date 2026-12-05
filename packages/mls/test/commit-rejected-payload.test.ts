@@ -1,12 +1,15 @@
 import { randomIdentity } from '@kokuin/token'
 import {
+  type ClientState,
   contentTypes,
   createCommit,
   createProposal,
   createUpdateProposal,
   defaultProposalTypes,
   encode,
+  type MlsContext,
   mlsMessageEncoder,
+  type Proposal,
   wireformats,
 } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
@@ -80,14 +83,14 @@ async function addCommitBytes(
   keyPackage: KeyPackageBytes,
 ): Promise<Uint8Array> {
   const result = await createCommit({
-    context: engineContext(group) as Parameters<typeof createCommit>[0]['context'],
-    state: engineState(group) as Parameters<typeof createCommit>[0]['state'],
+    context: engineContext(group) as MlsContext,
+    state: engineState(group) as ClientState,
     extraProposals: [
       {
         proposalType: defaultProposalTypes.add,
         add: { keyPackage: engineKeyPackage(keyPackage) },
       },
-    ] as Parameters<typeof createCommit>[0]['extraProposals'],
+    ] as Array<Proposal>,
   })
   return encode(mlsMessageEncoder, result.commit)
 }

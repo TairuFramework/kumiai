@@ -1,6 +1,17 @@
-import { audienceConfirmation } from '@kokuin/capability'
-import { createControllerIdentity, createInception } from '@kokuin/controller'
-import { createSigningIdentity, stringifyToken } from '@kokuin/token'
+import { audienceConfirmation, type ConfirmationClaim } from '@kokuin/capability'
+import {
+  createControllerIdentity,
+  createInception,
+  type InceptionEvent,
+  type SignedEvent,
+} from '@kokuin/controller'
+import {
+  createSigningIdentity,
+  type DIDString,
+  type FullIdentity,
+  type SigningIdentity,
+  stringifyToken,
+} from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { fromUTF, toB64U } from '@sozai/codec'
 import { b64uFromJSON } from '@sozai/json'
@@ -16,7 +27,30 @@ export type LeafCapabilityFixtureOptions = {
   depth?: boolean
 }
 
-export async function leafCapabilityFixture(options: LeafCapabilityFixtureOptions = {}) {
+export type LeafCapabilityFixture = {
+  controller: FullIdentity
+  trusted: SigningIdentity
+  device: SigningIdentity
+  parent: string
+  credential: (capability?: string, id?: string) => Credential
+  childPayload: {
+    sub: DIDString
+    aud: DIDString
+    act: string
+    res: string
+    cnf: ConfirmationClaim
+    iat: number
+    nbf: number
+    exp: number
+    cap: string
+  }
+  rawChild: (claims: string, signingSeed?: Uint8Array<ArrayBuffer>) => string
+  inception: SignedEvent<InceptionEvent>
+}
+
+export async function leafCapabilityFixture(
+  options: LeafCapabilityFixtureOptions = {},
+): Promise<LeafCapabilityFixture> {
   const seed = new Uint8Array(32).fill(31)
   const inception = await createInception({ seed: seed, profile: 0 })
   const controller = await createControllerIdentity({

@@ -13,7 +13,13 @@ const REQUESTER = 'did:key:requester'
 const TARGET = 'did:key:target'
 const RECEIVER = 'did:key:receiver'
 
-function reqCtx(prc: string, param: Record<string, unknown>, did = REQUESTER) {
+type ReqCtxParams = {
+  prc: string
+  param: Record<string, unknown>
+  did?: string
+}
+
+function reqCtx({ prc, param, did = REQUESTER }: ReqCtxParams) {
   return {
     message: { header: {}, payload: { typ: 'request', prc, rid: '1', iss: did } },
     param,
@@ -64,10 +70,10 @@ describe('a store failure the hub declines to turn into a request failure is rep
     })
 
     await (handlers['hub/v1/keypackage/upload'] as any)(
-      reqCtx('hub/v1/keypackage/upload', { keyPackages: ['kp-1'] }, TARGET),
+      reqCtx({ prc: 'hub/v1/keypackage/upload', param: { keyPackages: ['kp-1'] }, did: TARGET }),
     )
     const result = await (handlers['hub/v1/keypackage/fetch'] as any)(
-      reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 3 }),
+      reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 3 } }),
     )
 
     expect(result).toEqual({ keyPackages: ['kp-1'] })
@@ -82,10 +88,10 @@ describe('a store failure the hub declines to turn into a request failure is rep
     try {
       const handlers = createHandlers({ store, registry: new HubClientRegistry() })
       await (handlers['hub/v1/keypackage/upload'] as any)(
-        reqCtx('hub/v1/keypackage/upload', { keyPackages: ['kp-1'] }, TARGET),
+        reqCtx({ prc: 'hub/v1/keypackage/upload', param: { keyPackages: ['kp-1'] }, did: TARGET }),
       )
       await (handlers['hub/v1/keypackage/fetch'] as any)(
-        reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 3 }),
+        reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 3 } }),
       )
       expect(error).toHaveBeenCalledOnce()
     } finally {
@@ -101,10 +107,10 @@ describe('a store failure the hub declines to turn into a request failure is rep
     try {
       const handlers = createHandlers({ store, registry: new HubClientRegistry() })
       await (handlers['hub/v1/keypackage/upload'] as any)(
-        reqCtx('hub/v1/keypackage/upload', { keyPackages: ['kp-1'] }, TARGET),
+        reqCtx({ prc: 'hub/v1/keypackage/upload', param: { keyPackages: ['kp-1'] }, did: TARGET }),
       )
       await (handlers['hub/v1/keypackage/fetch'] as any)(
-        reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 3 }),
+        reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 3 } }),
       )
       expect(records).toHaveLength(1)
       expect(records[0]?.category).toEqual(['kumiai', 'hub-server'])
@@ -126,10 +132,10 @@ describe('a store failure the hub declines to turn into a request failure is rep
     })
 
     await (handlers['hub/v1/keypackage/upload'] as any)(
-      reqCtx('hub/v1/keypackage/upload', { keyPackages: ['kp-1'] }, TARGET),
+      reqCtx({ prc: 'hub/v1/keypackage/upload', param: { keyPackages: ['kp-1'] }, did: TARGET }),
     )
     const result = await (handlers['hub/v1/keypackage/fetch'] as any)(
-      reqCtx('hub/v1/keypackage/fetch', { did: TARGET, count: 3 }),
+      reqCtx({ prc: 'hub/v1/keypackage/fetch', param: { did: TARGET, count: 3 } }),
     )
     expect(result).toEqual({ keyPackages: ['kp-1'] })
   })
@@ -256,17 +262,20 @@ describe('a publish whose fan-out cannot read its subscribers still succeeds', (
     })
 
     await (handlers['hub/v1/subscribe'] as any)(
-      reqCtx('hub/v1/subscribe', { topicID: 'topic-1' }, RECEIVER),
+      reqCtx({ prc: 'hub/v1/subscribe', param: { topicID: 'topic-1' }, did: RECEIVER }),
     )
     const result = await (handlers['hub/v1/publish'] as any)(
-      reqCtx('hub/v1/publish', { topicID: 'topic-1', payload: payload, retain: 'log' }),
+      reqCtx({
+        prc: 'hub/v1/publish',
+        param: { topicID: 'topic-1', payload: payload, retain: 'log' },
+      }),
     )
 
     expect(result).toMatchObject({ sequenceID: expect.any(String) })
     expect(seen).toEqual([{ method: 'getSubscribers', topicID: 'topic-1', error: boom }])
 
     const fetched = await (handlers['hub/v1/topic/fetch'] as any)(
-      reqCtx('hub/v1/topic/fetch', { topicID: 'topic-1' }, RECEIVER),
+      reqCtx({ prc: 'hub/v1/topic/fetch', param: { topicID: 'topic-1' }, did: RECEIVER }),
     )
     expect(fetched.messages).toHaveLength(1)
     expect(fetched.messages[0]).toMatchObject({ senderDID: REQUESTER, payload: payload })
@@ -283,7 +292,10 @@ describe('a publish whose fan-out cannot read its subscribers still succeeds', (
     })
 
     const result = await (handlers['hub/v1/publish'] as any)(
-      reqCtx('hub/v1/publish', { topicID: 'topic-1', payload: payload, retain: 'log' }),
+      reqCtx({
+        prc: 'hub/v1/publish',
+        param: { topicID: 'topic-1', payload: payload, retain: 'log' },
+      }),
     )
     expect(result).toMatchObject({ sequenceID: expect.any(String) })
   })

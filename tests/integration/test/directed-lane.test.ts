@@ -33,7 +33,11 @@ describe('directed RPC over real MLS, end to end', () => {
       )
     }
 
-    let aliceHandle = await createFoundingGroup(aliceID, 'directed-e2e', aliceSlot)
+    let aliceHandle = await createFoundingGroup({
+      creator: aliceID,
+      groupID: 'directed-e2e',
+      entrySlot: aliceSlot,
+    })
     const material = await mintInvite({
       admin: aliceHandle,
       adminIdentity: aliceID,
@@ -101,7 +105,11 @@ describe('directed RPC over real MLS, end to end', () => {
       )
     }
 
-    let aliceHandle = await createFoundingGroup(aliceID, 'directed-e2e-2', aliceSlot)
+    let aliceHandle = await createFoundingGroup({
+      creator: aliceID,
+      groupID: 'directed-e2e-2',
+      entrySlot: aliceSlot,
+    })
     const material = await mintInvite({
       admin: aliceHandle,
       adminIdentity: aliceID,
@@ -167,7 +175,11 @@ describe('a member that reconnects while its old connection is still up', () => 
       )
     }
 
-    let aliceHandle = await createFoundingGroup(aliceID, 'reconnect-e2e', aliceSlot)
+    let aliceHandle = await createFoundingGroup({
+      creator: aliceID,
+      groupID: 'reconnect-e2e',
+      entrySlot: aliceSlot,
+    })
     const material = await mintInvite({
       admin: aliceHandle,
       adminIdentity: aliceID,

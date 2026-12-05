@@ -260,27 +260,40 @@ export function testGroupStateStoreConformance(params: GroupStateStoreConformanc
     test('a reservation raises the mark to at least current plus size', async () => {
       const store = await params.createStore()
       await store.save({ groupID: 'g', serialized: state(1, 10), stateVersion: 0, expected: null })
-      const reserve = (current: number, size: number, expectedHWM: number) =>
+      type ReserveParams = {
+        current: number
+        size: number
+        expectedHWM: number
+      }
+
+      const reserve = ({ current, size, expectedHWM }: ReserveParams) =>
         store.reserveSenderGenerations({ groupID: 'g', epoch: 1, current, size, expectedHWM })
-      expect(await reserve(0, 10, 0)).toBe(10)
-      expect(await reserve(2, 3, 0)).toBeNull()
-      expect(await reserve(2, 3, 10)).toBe(10)
-      expect(await reserve(9, 5, 10)).toBe(14)
+      expect(await reserve({ current: 0, size: 10, expectedHWM: 0 })).toBe(10)
+      expect(await reserve({ current: 2, size: 3, expectedHWM: 0 })).toBeNull()
+      expect(await reserve({ current: 2, size: 3, expectedHWM: 10 })).toBe(10)
+      expect(await reserve({ current: 9, size: 5, expectedHWM: 10 })).toBe(14)
       expect(await store.get('g')).toMatchObject({ senderGenerationHWM: 14, stateVersion: 0 })
     })
 
     test('a reservation throws on a stale epoch, a missing or deleted row, or bad arguments', async () => {
       const store = await params.createStore()
       await store.save({ groupID: 'g', serialized: state(2, 10), stateVersion: 0, expected: null })
-      const reserve = (groupID: string, epoch: number, current: number, size: number) =>
+      type ReserveParams = {
+        groupID: string
+        epoch: number
+        current: number
+        size: number
+      }
+
+      const reserve = ({ groupID, epoch, current, size }: ReserveParams) =>
         store.reserveSenderGenerations({ groupID, epoch, current, size, expectedHWM: 0 })
-      await expect(reserve('g', 1, 0, 1)).rejects.toThrow()
-      await expect(reserve('missing', 2, 0, 1)).rejects.toThrow()
-      await expect(reserve('g', 2, -1, 1)).rejects.toThrow()
-      await expect(reserve('g', 2, 0, 0)).rejects.toThrow()
-      await expect(reserve('g', 2, 0.5, 1)).rejects.toThrow()
+      await expect(reserve({ groupID: 'g', epoch: 1, current: 0, size: 1 })).rejects.toThrow()
+      await expect(reserve({ groupID: 'missing', epoch: 2, current: 0, size: 1 })).rejects.toThrow()
+      await expect(reserve({ groupID: 'g', epoch: 2, current: -1, size: 1 })).rejects.toThrow()
+      await expect(reserve({ groupID: 'g', epoch: 2, current: 0, size: 0 })).rejects.toThrow()
+      await expect(reserve({ groupID: 'g', epoch: 2, current: 0.5, size: 1 })).rejects.toThrow()
       await store.delete({ groupID: 'g', expected: { epoch: 2, stateVersion: 0 } })
-      await expect(reserve('g', 2, 0, 1)).rejects.toThrow()
+      await expect(reserve({ groupID: 'g', epoch: 2, current: 0, size: 1 })).rejects.toThrow()
     })
 
     test('a reservation stores the sender state only at the expected version, without moving it', async () => {

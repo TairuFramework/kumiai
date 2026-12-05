@@ -10,7 +10,13 @@ import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 
 const flush = (ms = 30) => new Promise((r) => setTimeout(r, ms))
 
-async function waitFor(condition: () => boolean, description: string, timeoutMs = 3000) {
+type WaitForParams = {
+  condition: () => boolean
+  description: string
+  timeoutMs?: number
+}
+
+async function waitFor({ condition, description, timeoutMs = 3000 }: WaitForParams) {
   const start = performance.now()
   while (!condition()) {
     if (performance.now() - start > timeoutMs) {
@@ -44,15 +50,28 @@ describe('a peer that meets its own un-merged commit', { concurrent: false }, ()
 
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
 
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery: fastRecovery })
-    await waitFor(() => bob.mls.epoch() === 2, "bob applies alice's orphaned commit")
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery: fastRecovery },
+    })
+    await waitFor({
+      condition: () => bob.mls.epoch() === 2,
+      description: "bob applies alice's orphaned commit",
+    })
     expect(bob.mls.epoch()).toBe(2)
 
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members, recovery: fastRecovery })
-    await waitFor(
-      () => alice.mls.epoch() === 3 && bob.mls.epoch() === 3,
-      'alice heals and the group advances to epoch 3',
-    )
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery: fastRecovery },
+    })
+    await waitFor({
+      condition: () => alice.mls.epoch() === 3 && bob.mls.epoch() === 3,
+      description: 'alice heals and the group advances to epoch 3',
+    })
 
     expect(alice.mls.epoch()).toBe(3)
     expect(bob.mls.epoch()).toBe(3)
@@ -71,18 +90,35 @@ describe('a peer that meets its own un-merged commit', { concurrent: false }, ()
     const rs = new Uint8Array(32).fill(0x42)
 
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery: fastRecovery })
-    await waitFor(() => bob.mls.epoch() === 2, "bob applies alice's orphaned commit")
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery: fastRecovery },
+    })
+    await waitFor({
+      condition: () => bob.mls.epoch() === 2,
+      description: "bob applies alice's orphaned commit",
+    })
     const token = 'signed-token: bob enacted this while alice was dead'
-    await bob.peer.commit({ build: buildLedgerCommit(bob, [token]) })
-    await waitFor(() => bob.mls.epoch() === 3, "bob's own commit lands at epoch 3")
+    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [token] }) })
+    await waitFor({
+      condition: () => bob.mls.epoch() === 3,
+      description: "bob's own commit lands at epoch 3",
+    })
     expect(bob.mls.epoch()).toBe(3)
 
-    const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members, recovery: fastRecovery })
-    await waitFor(
-      () => alice.mls.epoch() === 4 && bob.mls.epoch() === 4 && alice.mls.ledgerIDs().length === 1,
-      'alice heals to epoch 4 and refolds the ledger',
-    )
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery: fastRecovery },
+    })
+    await waitFor({
+      condition: () =>
+        alice.mls.epoch() === 4 && bob.mls.epoch() === 4 && alice.mls.ledgerIDs().length === 1,
+      description: 'alice heals to epoch 4 and refolds the ledger',
+    })
 
     expect(alice.mls.epoch()).toBe(4)
     expect(bob.mls.epoch()).toBe(4)
@@ -92,7 +128,10 @@ describe('a peer that meets its own un-merged commit', { concurrent: false }, ()
     expect(heals(hub, rs)).toHaveLength(1)
 
     await publishCommit({ hub, senderDID: 'zoe', recoverySecret: rs, epoch: 4 })
-    await waitFor(() => alice.mls.epoch() === 5, "zoe's commit reaches alice and applies")
+    await waitFor({
+      condition: () => alice.mls.epoch() === 5,
+      description: "zoe's commit reaches alice and applies",
+    })
     expect(alice.mls.seen()).toBe(1)
     expect(alice.mls.commits()).toBe(1)
     expect(alice.mls.epoch()).toBe(5)
@@ -110,18 +149,28 @@ describe('a hostile commit cannot make an honest peer do expensive work', {
   test('a removed member’s policy-refused commit is poison, and nobody heals', async () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x43)
-    const bob = makeMLSPeer(hub, 'bob', rs, { acceptsCommitter: removed, recovery: fastRecovery })
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      acceptsCommitter: removed,
-      recovery: fastRecovery,
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { acceptsCommitter: removed, recovery: fastRecovery },
+    })
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        acceptsCommitter: removed,
+        recovery: fastRecovery,
+      },
     })
     await flush()
 
     await publishCommit({ hub, senderDID: 'mallory', recoverySecret: rs, epoch: 1 })
-    await waitFor(
-      () => bob.mls.seen() === 1 && carol.mls.seen() === 1,
-      'both peers read the poison frame',
-    )
+    await waitFor({
+      condition: () => bob.mls.seen() === 1 && carol.mls.seen() === 1,
+      description: 'both peers read the poison frame',
+    })
     await flush(fastRecovery.deadlineMs)
 
     expect(bob.mls.seen()).toBe(1)
@@ -133,10 +182,10 @@ describe('a hostile commit cannot make an honest peer do expensive work', {
     expect(heals(hub, rs)).toHaveLength(0)
 
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
-    await waitFor(
-      () => bob.mls.epoch() === 2 && carol.mls.epoch() === 2,
-      'the honest commit lands behind the poison and applies',
-    )
+    await waitFor({
+      condition: () => bob.mls.epoch() === 2 && carol.mls.epoch() === 2,
+      description: 'the honest commit lands behind the poison and applies',
+    })
     expect(bob.mls.epoch()).toBe(2)
     expect(carol.mls.epoch()).toBe(2)
     expect(heals(hub, rs)).toHaveLength(0)
@@ -152,18 +201,28 @@ describe('a hostile commit cannot make an honest peer do expensive work', {
       message.topicID === commitTopic(rs) ? readerDID : message.senderDID,
     )
 
-    const bob = makeMLSPeer(hub, 'bob', rs, { acceptsCommitter: removed, recovery: fastRecovery })
-    const carol = makeMLSPeer(hub, 'carol', rs, {
-      acceptsCommitter: removed,
-      recovery: fastRecovery,
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { acceptsCommitter: removed, recovery: fastRecovery },
+    })
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: {
+        acceptsCommitter: removed,
+        recovery: fastRecovery,
+      },
     })
     await flush()
 
     await publishCommit({ hub, senderDID: 'mallory', recoverySecret: rs, epoch: 1 })
-    await waitFor(
-      () => bob.mls.lastSender() === 'bob' && carol.mls.lastSender() === 'carol',
-      'both peers read the frame the hub mis-attributed to them',
-    )
+    await waitFor({
+      condition: () => bob.mls.lastSender() === 'bob' && carol.mls.lastSender() === 'carol',
+      description: 'both peers read the frame the hub mis-attributed to them',
+    })
     await flush(fastRecovery.deadlineMs)
 
     expect(heals(hub, rs)).toHaveLength(0)
@@ -181,8 +240,18 @@ describe('a hostile commit cannot make an honest peer do expensive work', {
   test('a frame whose bodies nobody can supply is poison, and nobody heals', async () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x45)
-    const bob = makeMLSPeer(hub, 'bob', rs, { recovery: fastRecovery })
-    const carol = makeMLSPeer(hub, 'carol', rs, { recovery: fastRecovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { recovery: fastRecovery },
+    })
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: { recovery: fastRecovery },
+    })
     await flush()
 
     const orphan = memoryEntryID('a body nobody can supply')
@@ -191,12 +260,12 @@ describe('a hostile commit cannot make an honest peer do expensive work', {
       senderDID: 'mallory',
       recoverySecret: rs,
       epoch: 1,
-      commit: encodeMemoryCommit(1, 'mallory', [orphan]),
+      commit: encodeMemoryCommit({ epoch: 1, committerDID: 'mallory', entryIDs: [orphan] }),
     })
-    await waitFor(
-      () => bob.mls.seen() === 1 && carol.mls.seen() === 1,
-      'both peers read the unresolvable frame',
-    )
+    await waitFor({
+      condition: () => bob.mls.seen() === 1 && carol.mls.seen() === 1,
+      description: 'both peers read the unresolvable frame',
+    })
     await flush(fastRecovery.deadlineMs)
 
     expect(bob.mls.seen()).toBe(1)
@@ -207,10 +276,10 @@ describe('a hostile commit cannot make an honest peer do expensive work', {
     expect(heals(hub, rs)).toHaveLength(0)
 
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
-    await waitFor(
-      () => bob.mls.epoch() === 2 && carol.mls.epoch() === 2,
-      'the honest commit lands behind the dead frame and applies',
-    )
+    await waitFor({
+      condition: () => bob.mls.epoch() === 2 && carol.mls.epoch() === 2,
+      description: 'the honest commit lands behind the dead frame and applies',
+    })
     expect(bob.mls.commits()).toBe(1)
     expect(bob.mls.epoch()).toBe(2)
     expect(carol.mls.epoch()).toBe(2)
@@ -223,11 +292,19 @@ describe('a hostile commit cannot make an honest peer do expensive work', {
   test('a commit that can never be applied is read ONCE, and the cursor never walks back over it', async () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x46)
-    const bob = makeMLSPeer(hub, 'bob', rs, { acceptsCommitter: removed, recovery: fastRecovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { acceptsCommitter: removed, recovery: fastRecovery },
+    })
     await flush()
 
     await publishCommit({ hub, senderDID: 'mallory', recoverySecret: rs, epoch: 1 })
-    await waitFor(() => bob.mls.seen() === 1, 'bob reads the first poison frame')
+    await waitFor({
+      condition: () => bob.mls.seen() === 1,
+      description: 'bob reads the first poison frame',
+    })
     expect(bob.mls.seen()).toBe(1)
 
     const orphan = memoryEntryID('a body nobody can supply')
@@ -236,9 +313,12 @@ describe('a hostile commit cannot make an honest peer do expensive work', {
       senderDID: 'alice',
       recoverySecret: rs,
       epoch: 1,
-      commit: encodeMemoryCommit(1, 'alice', [orphan]),
+      commit: encodeMemoryCommit({ epoch: 1, committerDID: 'alice', entryIDs: [orphan] }),
     })
-    await waitFor(() => bob.mls.seen() === 2, 'bob reads the second poison frame')
+    await waitFor({
+      condition: () => bob.mls.seen() === 2,
+      description: 'bob reads the second poison frame',
+    })
     expect(bob.mls.seen()).toBe(2)
     expect(bob.mls.commits()).toBe(0)
     expect(bob.mls.epoch()).toBe(1)
@@ -251,7 +331,10 @@ describe('a hostile commit cannot make an honest peer do expensive work', {
       epoch: 1,
       entries: [token],
     })
-    await waitFor(() => bob.mls.seen() === 3, 'bob reads the honest frame behind the dead ones')
+    await waitFor({
+      condition: () => bob.mls.seen() === 3,
+      description: 'bob reads the honest frame behind the dead ones',
+    })
 
     expect(bob.mls.seen()).toBe(3)
     expect(bob.mls.commits()).toBe(1)
@@ -265,7 +348,12 @@ describe('a hostile commit cannot make an honest peer do expensive work', {
   test('a forged epoch claim buys exactly ONE heal per frame, and does not wedge or loop', async () => {
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x4a)
-    const bob = makeMLSPeer(hub, 'bob', rs, { members, recovery: fastRecovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { members, recovery: fastRecovery },
+    })
     await flush()
     const healthy = bob.mls.epoch()
 
@@ -274,16 +362,22 @@ describe('a hostile commit cannot make an honest peer do expensive work', {
       senderDID: 'mallory',
       recoverySecret: rs,
       epoch: 0,
-      commit: encodeMemoryCommit(healthy + 999, 'mallory', []),
+      commit: encodeMemoryCommit({ epoch: healthy + 999, committerDID: 'mallory', entryIDs: [] }),
     })
-    await waitFor(() => heals(hub, rs).length === 1, 'the forged epoch claim buys exactly one heal')
+    await waitFor({
+      condition: () => heals(hub, rs).length === 1,
+      description: 'the forged epoch claim buys exactly one heal',
+    })
 
     expect(heals(hub, rs)).toHaveLength(1)
     expect(bob.mls.epoch()).toBeLessThan(healthy + 999)
 
     const before = bob.mls.epoch()
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: before })
-    await waitFor(() => bob.mls.epoch() === before + 1, "the group's next honest commit applies")
+    await waitFor({
+      condition: () => bob.mls.epoch() === before + 1,
+      description: "the group's next honest commit applies",
+    })
     expect(bob.mls.epoch()).toBe(before + 1)
     expect(heals(hub, rs)).toHaveLength(1)
 
@@ -297,15 +391,22 @@ describe('a peer that must recover before it can commit', { concurrent: false },
     const rs = new Uint8Array(32).fill(0x48)
 
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      epoch: 1,
-      recovery: { timeoutMs: 40, getDelayMs: () => 5 },
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        recovery: { timeoutMs: 40, getDelayMs: () => 5 },
+      },
     })
     await flush(120)
     expect(alice.mls.epoch()).toBe(1)
 
     await expect(
-      alice.peer.commit({ build: buildLedgerCommit(alice, ['signed-token: a']) }),
+      alice.peer.commit({
+        build: buildLedgerCommit({ member: alice, tokens: ['signed-token: a'] }),
+      }),
     ).rejects.toThrow(RecoveryRequiredError)
     expect(hub.published.filter((m) => m.topicID === commitTopic(rs))).toHaveLength(1)
     expect(alice.journal.slot()).toBeNull()
@@ -326,14 +427,28 @@ describe('a peer the group left behind', { concurrent: false }, () => {
       senderDID: 'alice',
       recoverySecret: rs,
       epoch: 1,
-      commit: encodeMemoryCommit(1, 'alice', [memoryEntryID(token)]),
+      commit: encodeMemoryCommit({
+        epoch: 1,
+        committerDID: 'alice',
+        entryIDs: [memoryEntryID(token)],
+      }),
     })
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 2 })
 
-    const carol = makeMLSPeer(hub, 'carol', rs, { epoch: 3, members, recovery: fastRecovery })
+    const carol = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: { epoch: 3, members, recovery: fastRecovery },
+    })
     await carol.peer.resync()
 
-    const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery: fastRecovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery: fastRecovery },
+    })
     await drainUntil({
       done: () => bob.mls.epoch() === 4 && carol.mls.epoch() === 4,
       description: 'bob heals and the group advances to epoch 4',
@@ -364,12 +479,20 @@ describe('a peer the group left behind', { concurrent: false }, () => {
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
     await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 2 })
 
-    const dave = makeMLSPeer(hub, 'dave', rs, {
-      epoch: 1,
-      bodies: [daveRole],
-      recovery: fastRecovery,
+    const dave = makeMLSPeer({
+      hub,
+      localDID: 'dave',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        bodies: [daveRole],
+        recovery: fastRecovery,
+      },
     })
-    await waitFor(() => dave.mls.epoch() === 3, 'dave walks the log and rises to epoch 3')
+    await waitFor({
+      condition: () => dave.mls.epoch() === 3,
+      description: 'dave walks the log and rises to epoch 3',
+    })
 
     expect(dave.mls.epoch()).toBe(3)
     expect(dave.mls.commits()).toBe(2)

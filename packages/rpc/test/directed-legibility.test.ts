@@ -96,7 +96,14 @@ describe('unrouted directed tag is NACKed, not silently dropped', () => {
   })
 })
 
-function openedFrame(protocol: string, senderDID: string, typ: string, rid: string): OpenedInbound {
+type OpenedFrameParams = {
+  protocol: string
+  senderDID: string
+  typ: string
+  rid: string
+}
+
+function openedFrame({ protocol, senderDID, typ, rid }: OpenedFrameParams): OpenedInbound {
   const payload = encodeFrame({
     v: 1,
     sessionID: 'session-1',
@@ -125,13 +132,13 @@ describe('the responder answers only what it should', () => {
     })
 
     for (const typ of ['error', 'result', 'receive']) {
-      deliver?.(openedFrame('beta', 'caller', typ, 'rid-1'))
+      deliver?.(openedFrame({ protocol: 'beta', senderDID: 'caller', typ, rid: 'rid-1' }))
     }
-    deliver?.(openedFrame('alpha', 'caller', 'request', 'rid-2'))
+    deliver?.(openedFrame({ protocol: 'alpha', senderDID: 'caller', typ: 'request', rid: 'rid-2' }))
     await flush()
     expect(publish).not.toHaveBeenCalled()
 
-    deliver?.(openedFrame('beta', 'caller', 'request', 'rid-3'))
+    deliver?.(openedFrame({ protocol: 'beta', senderDID: 'caller', typ: 'request', rid: 'rid-3' }))
     await flush()
     expect(publish).toHaveBeenCalledTimes(1)
 
@@ -171,8 +178,8 @@ describe('the responder answers only what it should', () => {
       sealReply,
     })
 
-    deliver?.(openedFrame('beta', 'caller', 'request', 'rid-0'))
-    deliver?.(openedFrame('beta', 'caller', 'request', 'rid-1'))
+    deliver?.(openedFrame({ protocol: 'beta', senderDID: 'caller', typ: 'request', rid: 'rid-0' }))
+    deliver?.(openedFrame({ protocol: 'beta', senderDID: 'caller', typ: 'request', rid: 'rid-1' }))
     await flush()
     expect(publishedSeqs).toEqual([])
 

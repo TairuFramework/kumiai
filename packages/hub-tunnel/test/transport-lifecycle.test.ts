@@ -9,15 +9,25 @@ type Msg = HubFrameMessageBody
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-const sendInboundFrame = async (
-  hub: FakeHub,
-  sessionID: string,
-  peerDID: string,
-  localDID: string,
-  receiveTopicID: string,
-  seq: number,
-  msg: string,
-): Promise<void> => {
+type SendInboundFrameParams = {
+  hub: FakeHub
+  sessionID: string
+  peerDID: string
+  localDID: string
+  receiveTopicID: string
+  seq: number
+  msg: string
+}
+
+const sendInboundFrame = async ({
+  hub,
+  sessionID,
+  peerDID,
+  localDID,
+  receiveTopicID,
+  seq,
+  msg,
+}: SendInboundFrameParams): Promise<void> => {
   const frame: HubFrame = {
     v: 1,
     sessionID,
@@ -55,7 +65,15 @@ describe('createHubTunnelTransport lifecycle', () => {
     try {
       expect(hub.subscriberCount(localDID)).toBe(1)
 
-      await sendInboundFrame(hub, sessionID, peerDID, localDID, topicA, 0, 'first')
+      await sendInboundFrame({
+        hub,
+        sessionID,
+        peerDID,
+        localDID,
+        receiveTopicID: topicA,
+        seq: 0,
+        msg: 'first',
+      })
       const first = await transport.read()
       expect((first.value as Msg).payload.msg).toBe('first')
 
@@ -149,7 +167,15 @@ describe('createHubTunnelTransport lifecycle', () => {
 
     try {
       await sleep(50)
-      await sendInboundFrame(hub, sessionID, peerDID, localDID, topicA, 0, 'keepalive')
+      await sendInboundFrame({
+        hub,
+        sessionID,
+        peerDID,
+        localDID,
+        receiveTopicID: topicA,
+        seq: 0,
+        msg: 'keepalive',
+      })
       const result = await transport.read()
       expect((result.value as Msg).payload.msg).toBe('keepalive')
 

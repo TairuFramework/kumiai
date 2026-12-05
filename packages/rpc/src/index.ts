@@ -97,7 +97,7 @@ export {
 } from './errors.js'
 export { assertFrameFits, FrameTooLargeError } from './frame-size.js'
 export type { GroupProcedureHandlers } from './handlers.js'
-export type { EncodeHandshakeFrameParams } from './handshake.js'
+export type { DecodedHandshakeFrame, EncodeHandshakeFrameParams } from './handshake.js'
 export {
   decodeHandshakeFrame,
   encodeHandshakeFrame,

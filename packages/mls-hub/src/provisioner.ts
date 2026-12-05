@@ -132,11 +132,11 @@ export function createLastResortProvisioner(
       candidate.uploadedAt == null &&
       candidate.notAfter - nowSeconds > rotateWithinDays * DAY_SECONDS
     ) {
-      const uploaded = await attempt(
-        'upload',
-        () => uploadToHub(candidate),
-        () => prune(records, candidate.ref),
-      )
+      const uploaded = await attempt({
+        stage: 'upload',
+        call: () => uploadToHub(candidate),
+        pruneNow: () => prune(records, candidate.ref),
+      })
       if (uploaded.isError()) return Result.error(uploaded.error)
       await markUploaded(candidate)
       await prune(records, candidate.ref)
@@ -144,19 +144,19 @@ export function createLastResortProvisioner(
     }
 
     if (candidate != null && candidate.notAfter - nowSeconds > rotateWithinDays * DAY_SECONDS) {
-      const status = await attempt(
-        'status',
-        () => client.keyPackageStatus(),
-        () => prune(records, candidate.ref),
-      )
+      const status = await attempt({
+        stage: 'status',
+        call: () => client.keyPackageStatus(),
+        pruneNow: () => prune(records, candidate.ref),
+      })
       if (status.isError()) return Result.error(status.error)
       const { lastResort } = status.value
       if (lastResort !== keyPackageDigest(candidate.keyPackage)) {
-        const uploaded = await attempt(
-          'upload',
-          () => uploadToHub(candidate),
-          () => prune(records, candidate.ref),
-        )
+        const uploaded = await attempt({
+          stage: 'upload',
+          call: () => uploadToHub(candidate),
+          pruneNow: () => prune(records, candidate.ref),
+        })
         if (uploaded.isError()) return Result.error(uploaded.error)
         await markUploaded(candidate)
         await prune(records, candidate.ref)
@@ -167,11 +167,11 @@ export function createLastResortProvisioner(
     }
 
     const minted = await mint()
-    const uploaded = await attempt(
-      'upload',
-      () => uploadToHub(minted),
-      () => prune([...records, minted], minted.ref),
-    )
+    const uploaded = await attempt({
+      stage: 'upload',
+      call: () => uploadToHub(minted),
+      pruneNow: () => prune([...records, minted], minted.ref),
+    })
     if (uploaded.isError()) return Result.error(uploaded.error)
     await markUploaded(minted)
     await prune([...records, minted], minted.ref)
@@ -190,7 +190,7 @@ export function createLastResortProvisioner(
       return new AsyncResult(inFlight)
     },
     async bundles(): Promise<Array<KeyPackageBundle>> {
-      return toBundles(await listRecords(), ownerDID, 'last-resort')
+      return toBundles({ records: await listRecords(), ownerDID, label: 'last-resort' })
     },
     async release(_ref: string): Promise<void> {},
   }

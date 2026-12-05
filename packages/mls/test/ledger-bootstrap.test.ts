@@ -42,13 +42,21 @@ function createFixture(): Fixture {
   }
 }
 
-async function inviteMember(
-  fixture: Fixture,
-  admin: GroupHandle,
-  adminIdentity: OwnIdentity,
-  invitee: OwnIdentity,
-  others: Array<GroupHandle> = [],
-): Promise<{ admin: GroupHandle; group: GroupHandle }> {
+type InviteMemberParams = {
+  fixture: Fixture
+  admin: GroupHandle
+  adminIdentity: OwnIdentity
+  invitee: OwnIdentity
+  others?: Array<GroupHandle>
+}
+
+async function inviteMember({
+  fixture,
+  admin,
+  adminIdentity,
+  invitee,
+  others = [],
+}: InviteMemberParams): Promise<{ admin: GroupHandle; group: GroupHandle }> {
   const { invite } = await createInvite({
     group: admin,
     identity: adminIdentity,
@@ -76,14 +84,23 @@ async function inviteMember(
   return { admin: commit.newGroup, group }
 }
 
-async function commitRole(
-  fixture: Fixture,
-  admin: GroupHandle,
-  adminIdentity: OwnIdentity,
-  subject: OwnIdentity,
-  value: 'admin' | 'member',
-  others: Array<GroupHandle> = [],
-): Promise<{ admin: GroupHandle; token: string }> {
+type CommitRoleParams = {
+  fixture: Fixture
+  admin: GroupHandle
+  adminIdentity: OwnIdentity
+  subject: OwnIdentity
+  value: 'admin' | 'member'
+  others?: Array<GroupHandle>
+}
+
+async function commitRole({
+  fixture,
+  admin,
+  adminIdentity,
+  subject,
+  value,
+  others = [],
+}: CommitRoleParams): Promise<{ admin: GroupHandle; token: string }> {
   const token = await signLedgerEntry({
     identity: adminIdentity,
     entry: {
@@ -101,13 +118,21 @@ async function commitRole(
   return { admin: commit.newGroup, token }
 }
 
-async function rejoin(
-  fixture: Fixture,
-  identity: OwnIdentity,
-  stale: GroupHandle,
-  live: GroupHandle,
-  others: Array<GroupHandle> = [],
-): Promise<GroupHandle> {
+type RejoinParams = {
+  fixture: Fixture
+  identity: OwnIdentity
+  stale: GroupHandle
+  live: GroupHandle
+  others?: Array<GroupHandle>
+}
+
+async function rejoin({
+  fixture,
+  identity,
+  stale,
+  live,
+  others = [],
+}: RejoinParams): Promise<GroupHandle> {
   const { groupInfo } = await exportGroupInfo({ group: live })
   const { commitMessage, group } = await joinGroupExternal({
     now: Date.now,
@@ -136,20 +161,45 @@ async function demotedAdminGroup(groupID: string) {
     groupID,
     resolveLedgerEntries: fixture.resolveLedgerEntries,
   })
-  const withBob = await inviteMember(fixture, created, alice, bob)
-  const withCarol = await inviteMember(fixture, withBob.admin, alice, carol, [withBob.group])
+  const withBob = await inviteMember({
+    fixture,
+    admin: created,
+    adminIdentity: alice,
+    invitee: bob,
+  })
+  const withCarol = await inviteMember({
+    fixture,
+    admin: withBob.admin,
+    adminIdentity: alice,
+    invitee: carol,
+    others: [withBob.group],
+  })
 
-  const promoted = await commitRole(fixture, withCarol.admin, alice, bob, 'admin', [
-    withBob.group,
-    withCarol.group,
-  ])
-  const demoted = await commitRole(fixture, promoted.admin, alice, bob, 'member', [
-    withBob.group,
-    withCarol.group,
-  ])
+  const promoted = await commitRole({
+    fixture,
+    admin: withCarol.admin,
+    adminIdentity: alice,
+    subject: bob,
+    value: 'admin',
+    others: [withBob.group, withCarol.group],
+  })
+  const demoted = await commitRole({
+    fixture,
+    admin: promoted.admin,
+    adminIdentity: alice,
+    subject: bob,
+    value: 'member',
+    others: [withBob.group, withCarol.group],
+  })
 
   const aliceGroup = demoted.admin
-  const carolRejoined = await rejoin(fixture, carol, withCarol.group, aliceGroup, [withBob.group])
+  const carolRejoined = await rejoin({
+    fixture,
+    identity: carol,
+    stale: withCarol.group,
+    live: aliceGroup,
+    others: [withBob.group],
+  })
 
   return {
     fixture,
@@ -260,7 +310,12 @@ describe('bootstrapLedger surfaces what it brought in', () => {
       groupID,
       resolveLedgerEntries: fixture.resolveLedgerEntries,
     })
-    const withCarol = await inviteMember(fixture, created, alice, carol)
+    const withCarol = await inviteMember({
+      fixture,
+      admin: created,
+      adminIdentity: alice,
+      invitee: carol,
+    })
 
     const appToken = await signLedgerEntry({
       identity: alice,
@@ -276,7 +331,12 @@ describe('bootstrapLedger surfaces what it brought in', () => {
     const aliceGroup = enacted.newGroup
 
     const surfaced: Array<string> = []
-    const carolRejoined = await rejoin(fixture, carol, withCarol.group, aliceGroup)
+    const carolRejoined = await rejoin({
+      fixture,
+      identity: carol,
+      stale: withCarol.group,
+      live: aliceGroup,
+    })
 
     const healed = await restoreFromState({
       state: engineState(carolRejoined),
@@ -358,17 +418,38 @@ async function promotedAdminWorld(groupID: string) {
     groupID,
     resolveLedgerEntries: fixture.resolveLedgerEntries,
   })
-  const withBob = await inviteMember(fixture, created, alice, bob)
-  const withCarol = await inviteMember(fixture, withBob.admin, alice, carol, [withBob.group])
+  const withBob = await inviteMember({
+    fixture,
+    admin: created,
+    adminIdentity: alice,
+    invitee: bob,
+  })
+  const withCarol = await inviteMember({
+    fixture,
+    admin: withBob.admin,
+    adminIdentity: alice,
+    invitee: carol,
+    others: [withBob.group],
+  })
 
-  const promoted = await commitRole(fixture, withCarol.admin, alice, bob, 'admin', [
-    withBob.group,
-    withCarol.group,
-  ])
+  const promoted = await commitRole({
+    fixture,
+    admin: withCarol.admin,
+    adminIdentity: alice,
+    subject: bob,
+    value: 'admin',
+    others: [withBob.group, withCarol.group],
+  })
   const aliceGroup = promoted.admin
   const bobGroup = withBob.group
 
-  const carolRejoined = await rejoin(fixture, carol, withCarol.group, aliceGroup, [bobGroup])
+  const carolRejoined = await rejoin({
+    fixture,
+    identity: carol,
+    stale: withCarol.group,
+    live: aliceGroup,
+    others: [bobGroup],
+  })
   const honestLedger = await aliceGroup.getLedger()
 
   const bobToken = await signLedgerEntry({
@@ -457,12 +538,22 @@ describe('the ledger-completeness invariant', () => {
       groupID: 'bootstrap-invariant',
       resolveLedgerEntries: spied.resolveLedgerEntries,
     })
-    const withBob = await inviteMember(spied, created, alice, bob)
+    const withBob = await inviteMember({
+      fixture: spied,
+      admin: created,
+      adminIdentity: alice,
+      invitee: bob,
+    })
     const aliceGroup = withBob.admin
 
     await expect(aliceGroup.isLedgerComplete()).resolves.toBe(true)
 
-    const bobRejoined = await rejoin(spied, bob, withBob.group, aliceGroup)
+    const bobRejoined = await rejoin({
+      fixture: spied,
+      identity: bob,
+      stale: withBob.group,
+      live: aliceGroup,
+    })
     expect(bobRejoined.ledger).toHaveLength(0)
     expect(readLedgerHead(bobRejoined)?.head).not.toEqual(genesisHead('bootstrap-invariant'))
 

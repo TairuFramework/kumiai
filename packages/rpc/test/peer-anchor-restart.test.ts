@@ -31,13 +31,21 @@ type RoomPeerOptions = {
   appCursorStore?: MemoryAppCursorStore
 }
 
-function makeRoomPeer(
-  hub: LogHub,
-  localDID: string,
-  recoverySecret: Uint8Array,
-  handlers: Record<string, unknown>,
-  options: RoomPeerOptions = {},
-) {
+type MakeRoomPeerParams = {
+  hub: LogHub
+  localDID: string
+  recoverySecret: Uint8Array
+  handlers: Record<string, unknown>
+  options?: RoomPeerOptions
+}
+
+function makeRoomPeer({
+  hub,
+  localDID,
+  recoverySecret,
+  handlers,
+  options = {},
+}: MakeRoomPeerParams) {
   const crypto = options.crypto ?? createFakeCrypto({ epoch: 1, localDID })
   const mls =
     options.mls ??
@@ -77,10 +85,15 @@ describe('the app-lane anchor survives a restart', () => {
     const bobSaw: Array<unknown> = []
     const bobHandlers = { 'room/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data) }
 
-    const alice = makeRoomPeer(hub, 'alice', recoverySecret, {
-      'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
+    const alice = makeRoomPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      handlers: {
+        'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
+      },
     })
-    const bob = makeRoomPeer(hub, 'bob', recoverySecret, bobHandlers)
+    const bob = makeRoomPeer({ hub, localDID: 'bob', recoverySecret, handlers: bobHandlers })
     await flush()
 
     const { secret } = await alice.crypto.exportSecret({ label: APP_TOPIC_LABEL })
@@ -102,11 +115,17 @@ describe('the app-lane anchor survives a restart', () => {
     expect(bob.peer.anchorEpoch()).toBe(1)
 
     await bob.peer.dispose()
-    const restarted = makeRoomPeer(hub, 'bob', recoverySecret, bobHandlers, {
-      mls: bob.mls,
-      crypto: bob.crypto,
-      anchorStore: bob.anchorStore,
-      appCursorStore: bob.appCursorStore,
+    const restarted = makeRoomPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      handlers: bobHandlers,
+      options: {
+        mls: bob.mls,
+        crypto: bob.crypto,
+        anchorStore: bob.anchorStore,
+        appCursorStore: bob.appCursorStore,
+      },
     })
     await flush()
 
@@ -125,7 +144,11 @@ describe('the app-lane anchor survives a restart', () => {
     expect(drained.messages).toHaveLength(2)
     expect(
       hub.subscriberCount(
-        protocolTopic({ secret: fakeEpochSecret(3, APP_TOPIC_LABEL), epoch: 3, protocol: 'room' }),
+        protocolTopic({
+          secret: fakeEpochSecret({ epoch: 3, label: APP_TOPIC_LABEL }),
+          epoch: 3,
+          protocol: 'room',
+        }),
       ),
     ).toBe(0)
 
@@ -137,7 +160,7 @@ describe('the app-lane anchor survives a restart', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x62)
 
-    const alice = makeRoomPeer(hub, 'alice', recoverySecret, {})
+    const alice = makeRoomPeer({ hub, localDID: 'alice', recoverySecret, handlers: {} })
     await flush()
 
     expect(alice.peer.anchorEpoch()).toBe(1)
@@ -155,7 +178,7 @@ describe('the app-lane anchor survives a restart', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x63)
 
-    const bob = makeRoomPeer(hub, 'bob', recoverySecret, {})
+    const bob = makeRoomPeer({ hub, localDID: 'bob', recoverySecret, handlers: {} })
     await flush()
     expect(bob.anchorStore.stored()?.epoch).toBe(1)
 
@@ -175,18 +198,18 @@ describe('the app-lane anchor survives a restart', () => {
     expect(bob.mls.epoch()).toBe(3)
 
     await bob.peer.dispose()
-    const restarted = makeRoomPeer(
+    const restarted = makeRoomPeer({
       hub,
-      'bob',
+      localDID: 'bob',
       recoverySecret,
-      {},
-      {
+      handlers: {},
+      options: {
         mls: bob.mls,
         crypto: bob.crypto,
         anchorStore: bob.anchorStore,
         appCursorStore: bob.appCursorStore,
       },
-    )
+    })
     await flush()
     expect(restarted.peer.anchorEpoch()).toBe(2)
 
@@ -197,7 +220,12 @@ describe('the app-lane anchor survives a restart', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x64)
 
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { members: ['bob', 'alice'] })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { members: ['bob', 'alice'] },
+    })
     await flush()
     expect(bob.peer.anchorEpoch()).toBe(1)
 
@@ -209,7 +237,12 @@ describe('the app-lane anchor survives a restart', () => {
     expect(bob.mls.epoch()).toBe(3)
 
     await bob.peer.dispose()
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob },
+    })
     await flush()
 
     expect(restarted.peer.anchorEpoch()).toBe(2)

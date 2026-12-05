@@ -3,7 +3,7 @@ import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { HubClient } from '@kumiai/hub-client'
-import type { HubProtocol } from '@kumiai/hub-protocol'
+import type { HubProtocol, HubStore } from '@kumiai/hub-protocol'
 import type { AuthorizeHook } from '@kumiai/hub-server'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 
@@ -15,7 +15,7 @@ type HubTransports = DirectTransports<
 export type TestHub = {
   client: HubClient
   identity: OwnIdentity
-  hubStore: ReturnType<typeof createMemoryStore>
+  hubStore: HubStore
   dispose: () => Promise<void>
 }
 

@@ -21,6 +21,7 @@ import { beforeAll, describe, expect, test, vi } from 'vitest'
 import { readCapability } from '../src/capability.js'
 import * as controllerLogModule from '../src/controller-log.js'
 import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
+import type { ControllerBinding } from '../src/credential.js'
 import { verifyLeafCredential } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import type { NativeState as EngineState } from '../src/engine/native-state.js'
@@ -57,14 +58,16 @@ import {
   rawEnact,
   trustedGrant,
 } from './fixtures/lifecycle-ledger.js'
-import { rawAdd, withoutHolderEvidence } from './fixtures/lifecycle-pipeline.js'
+import { type RawAddParams, rawAdd, withoutHolderEvidence } from './fixtures/lifecycle-pipeline.js'
 
-async function addUnevidenced(
-  group: Parameters<typeof rawAdd>[0],
-  identity: Parameters<typeof rawAdd>[1],
-  binding: Parameters<typeof withoutHolderEvidence>[0],
-) {
-  const added = await rawAdd(group, identity, withoutHolderEvidence(binding))
+type AddUnevidencedParams = {
+  group: RawAddParams['group']
+  identity: RawAddParams['identity']
+  binding: ControllerBinding
+}
+
+async function addUnevidenced({ group, identity, binding }: AddUnevidencedParams) {
+  const added = await rawAdd({ group, identity, binding: withoutHolderEvidence(binding) })
   return { group: await deriveGroup({ group, state: added.result.newState as EngineState }) }
 }
 
@@ -97,11 +100,17 @@ async function revoke(log: Array<SignedEvent>, subject: string): Promise<SignedE
   })
 }
 
-function proofEntry(
-  issuer: string,
-  subject: string,
-  value: DeviceValue,
-): VerifiedLedgerEntry<DeviceValue> {
+type ProofEntryParams = {
+  issuer: string
+  subject: string
+  value: DeviceValue
+}
+
+function proofEntry({
+  issuer,
+  subject,
+  value,
+}: ProofEntryParams): VerifiedLedgerEntry<DeviceValue> {
   return {
     issuer,
     entry: {
@@ -116,12 +125,16 @@ function proofEntry(
 async function recordFirst() {
   const setup = await lifecycleGroup()
   const log = [inception, await revoke([inception], otherTarget)]
-  const verified = proofEntry(setup.identity.id, otherTarget, {
-    effects: denyEffects(log.slice(1), otherTarget),
-    removed: [],
-    op: 'revoke',
-    proof: asControllerLog(log.slice(1)),
-    revoked: [{ did: otherTarget }],
+  const verified = proofEntry({
+    issuer: setup.identity.id,
+    subject: otherTarget,
+    value: {
+      effects: denyEffects(log.slice(1), otherTarget),
+      removed: [],
+      op: 'revoke',
+      proof: asControllerLog(log.slice(1)),
+      revoked: [{ did: otherTarget }],
+    },
   })
   const token = await signLedgerEntry({ identity: setup.identity, entry: verified.entry })
   const { group } = await enact(setup.group, [token])
@@ -131,10 +144,14 @@ async function recordFirst() {
 describe('lifecycle envelope authority', () => {
   test.each(['register', 'add', 'label', 'revoke'] as const)('rejects unproven %s', async (op) => {
     const { group, identity } = await lifecycleGroup()
-    const verified = proofEntry(identity.id, target, {
-      op,
-      controller: controllerID,
-      capability: 'manage',
+    const verified = proofEntry({
+      issuer: identity.id,
+      subject: target,
+      value: {
+        op,
+        controller: controllerID,
+        capability: 'manage',
+      },
     })
     expect(
       (
@@ -204,16 +221,20 @@ describe('authenticated proof attachment', () => {
   test('accepts a leafless revocation and returns its floor and deny effects', async () => {
     const { group, identity } = await lifecycleGroup()
     const log = [inception, await revoke([inception], target)]
-    const effects = await verifyLifecycleProof(
+    const effects = await verifyLifecycleProof({
       group,
-      proofEntry(identity.id, target, {
-        effects: denyEffects(log.slice(1), target),
-        removed: [],
-        op: 'revoke',
-        proof: asControllerLog(log.slice(1)),
-        revoked: [{ did: target }],
+      verified: proofEntry({
+        issuer: identity.id,
+        subject: target,
+        value: {
+          effects: denyEffects(log.slice(1), target),
+          removed: [],
+          op: 'revoke',
+          proof: asControllerLog(log.slice(1)),
+          revoked: [{ did: target }],
+        },
       }),
-    )
+    })
     expect(effects).toMatchObject({
       controller: controllerID,
       recordedLog: { chain: log, events: [] },
@@ -229,16 +250,20 @@ describe('authenticated proof attachment', () => {
   test('requires a revocation event for the subject', async () => {
     const { group, identity } = await lifecycleGroup()
     await expect(
-      verifyLifecycleProof(
+      verifyLifecycleProof({
         group,
-        proofEntry(identity.id, target, {
-          effects: denyEffects([], target),
-          removed: [],
-          op: 'revoke',
-          proof: asControllerLog([]),
-          revoked: [{ did: target }],
+        verified: proofEntry({
+          issuer: identity.id,
+          subject: target,
+          value: {
+            effects: denyEffects([], target),
+            removed: [],
+            op: 'revoke',
+            proof: asControllerLog([]),
+            revoked: [{ did: target }],
+          },
         }),
-      ),
+      }),
     ).rejects.toMatchObject({ reason: 'effects-mismatch' })
   })
 
@@ -247,17 +272,21 @@ describe('authenticated proof attachment', () => {
     const foreign = structuredClone(inception)
     foreign.event.i = 'did:kokuin:foreign'
     await expect(
-      verifyLifecycleProof(
+      verifyLifecycleProof({
         group,
-        proofEntry(identity.id, target, {
-          effects: denyEffects([foreign], target),
-          removed: [],
-          op: 'revoke',
-          controller: 'did:kokuin:foreign',
-          proof: asControllerLog([foreign]),
-          revoked: [{ did: target }],
+        verified: proofEntry({
+          issuer: identity.id,
+          subject: target,
+          value: {
+            effects: denyEffects([foreign], target),
+            removed: [],
+            op: 'revoke',
+            controller: 'did:kokuin:foreign',
+            proof: asControllerLog([foreign]),
+            revoked: [{ did: target }],
+          },
         }),
-      ),
+      }),
     ).rejects.toMatchObject({ reason: 'wrong-controller' })
   })
 
@@ -281,19 +310,23 @@ describe('authenticated proof attachment', () => {
           sigs: [],
         } as unknown as SignedEvent
         proof = [inception, unknown, rev]
-        expect((await foldChain(controllerID, proof)).ok).toBe(true)
+        expect((await foldChain({ did: controllerID, chain: proof })).ok).toBe(true)
       }
       await expect(
-        verifyLifecycleProof(
+        verifyLifecycleProof({
           group,
-          proofEntry(identity.id, target, {
-            effects: denyEffects(proof.slice(1), target),
-            removed: [],
-            op: 'revoke',
-            proof: asControllerLog(proof.slice(1)),
-            revoked: [{ did: target }],
+          verified: proofEntry({
+            issuer: identity.id,
+            subject: target,
+            value: {
+              effects: denyEffects(proof.slice(1), target),
+              removed: [],
+              op: 'revoke',
+              proof: asControllerLog(proof.slice(1)),
+              revoked: [{ did: target }],
+            },
           }),
-        ),
+        }),
       ).rejects.toMatchObject({ reason: 'not-authority-signed' })
     },
   )
@@ -301,16 +334,20 @@ describe('authenticated proof attachment', () => {
   test('rejects detached suffixes', async () => {
     const { group, identity } = await recordFirst()
     await expect(
-      verifyLifecycleProof(
+      verifyLifecycleProof({
         group,
-        proofEntry(identity.id, target, {
-          effects: denyEffects([await revoke([inception], target)], target),
-          removed: [],
-          op: 'revoke',
-          proof: asControllerLog([await revoke([inception], target)]),
-          revoked: [{ did: target }],
+        verified: proofEntry({
+          issuer: identity.id,
+          subject: target,
+          value: {
+            effects: denyEffects([await revoke([inception], target)], target),
+            removed: [],
+            op: 'revoke',
+            proof: asControllerLog([await revoke([inception], target)]),
+            revoked: [{ did: target }],
+          },
         }),
-      ),
+      }),
     ).rejects.toMatchObject({ reason: 'detached' })
   })
 
@@ -318,16 +355,20 @@ describe('authenticated proof attachment', () => {
     const { group, identity } = await recordFirst()
     const reset = await createReset({ seed: controllerSeed, profile: 0, gen: 1 })
     await expect(
-      verifyLifecycleProof(
+      verifyLifecycleProof({
         group,
-        proofEntry(identity.id, target, {
-          effects: denyEffects([reset, await revoke([inception, reset], target)], target),
-          removed: [],
-          op: 'revoke',
-          proof: asControllerLog([reset, await revoke([inception, reset], target)]),
-          revoked: [{ did: target }],
+        verified: proofEntry({
+          issuer: identity.id,
+          subject: target,
+          value: {
+            effects: denyEffects([reset, await revoke([inception, reset], target)], target),
+            removed: [],
+            op: 'revoke',
+            proof: asControllerLog([reset, await revoke([inception, reset], target)]),
+            revoked: [{ did: target }],
+          },
         }),
-      ),
+      }),
     ).rejects.toMatchObject({ reason: 'needs-reset' })
   })
 
@@ -336,16 +377,20 @@ describe('authenticated proof attachment', () => {
     const proof = [inception, await revoke([inception], target)]
     for (const revoked of [[], [{ did: otherTarget }], [{ did: target }, { did: target }]]) {
       await expect(
-        verifyLifecycleProof(
+        verifyLifecycleProof({
           group,
-          proofEntry(identity.id, target, {
-            effects: denyEffects(proof.slice(1), target),
-            removed: [],
-            op: 'revoke',
-            proof: asControllerLog(proof.slice(1)),
-            revoked,
+          verified: proofEntry({
+            issuer: identity.id,
+            subject: target,
+            value: {
+              effects: denyEffects(proof.slice(1), target),
+              removed: [],
+              op: 'revoke',
+              proof: asControllerLog(proof.slice(1)),
+              revoked,
+            },
           }),
-        ),
+        }),
       ).rejects.toMatchObject({ reason: 'effects-mismatch' })
     }
   })
@@ -362,16 +407,20 @@ describe('authenticated proof attachment', () => {
     })
     const proof = [inception, rotation, await revoke([inception, rotation], target)]
     await expect(
-      verifyLifecycleProof(
+      verifyLifecycleProof({
         group,
-        proofEntry(identity.id, target, {
-          effects: denyEffects(proof.slice(1), target),
-          removed: [],
-          op: 'revoke',
-          proof: asControllerLog(proof.slice(1)),
-          revoked: [{ did: target }],
+        verified: proofEntry({
+          issuer: identity.id,
+          subject: target,
+          value: {
+            effects: denyEffects(proof.slice(1), target),
+            removed: [],
+            op: 'revoke',
+            proof: asControllerLog(proof.slice(1)),
+            revoked: [{ did: target }],
+          },
         }),
-      ),
+      }),
     ).rejects.toMatchObject({ reason: 'too-large' })
   })
 
@@ -380,16 +429,20 @@ describe('authenticated proof attachment', () => {
     const reset = await createReset({ seed: controllerSeed, profile: 0, gen: 1 })
     const log = [inception, reset, await revoke([inception, reset], target)]
     await expect(
-      verifyLifecycleProof(
+      verifyLifecycleProof({
         group,
-        proofEntry(identity.id, target, {
-          effects: denyEffects(log.slice(1), target),
-          removed: [],
-          op: 'revoke',
-          proof: asControllerLog(log.slice(1)),
-          revoked: [{ did: target }],
+        verified: proofEntry({
+          issuer: identity.id,
+          subject: target,
+          value: {
+            effects: denyEffects(log.slice(1), target),
+            removed: [],
+            op: 'revoke',
+            proof: asControllerLog(log.slice(1)),
+            revoked: [{ did: target }],
+          },
         }),
-      ),
+      }),
     ).rejects.toMatchObject({ reason: 'needs-reset' })
   })
 
@@ -398,16 +451,20 @@ describe('authenticated proof attachment', () => {
     const prefix = [inception, reset]
     const { group, identity } = await lifecycleGroup(prefix, asControllerLog(prefix))
     const rev = await revoke(prefix, target)
-    const effects = await verifyLifecycleProof(
+    const effects = await verifyLifecycleProof({
       group,
-      proofEntry(identity.id, target, {
-        effects: denyEffects([rev], target),
-        removed: [],
-        op: 'revoke',
-        proof: asControllerLog([rev]),
-        revoked: [{ did: target }],
+      verified: proofEntry({
+        issuer: identity.id,
+        subject: target,
+        value: {
+          effects: denyEffects([rev], target),
+          removed: [],
+          op: 'revoke',
+          proof: asControllerLog([rev]),
+          revoked: [{ did: target }],
+        },
       }),
-    )
+    })
     expect(effects).toEqual({
       controller: controllerID,
       recordedLog: { chain: [...prefix, rev], events: [] },
@@ -442,15 +499,23 @@ describe('recorded log replay', () => {
       async (path) => {
         const initial = await lifecycleGroup()
         const second = agent(51)
-        const members = await addMember(initial.group, second, await bindingFor(second))
+        const members = await addMember({
+          group: initial.group,
+          identity: second,
+          binding: await bindingFor({ identity: second }),
+        })
         const firstToken = await signLedgerEntry({
           identity: initial.identity,
-          entry: proofEntry(initial.identity.id, otherTarget, {
-            effects: denyEffects(firstLog.slice(1), otherTarget),
-            removed: [],
-            op: 'revoke',
-            proof: asControllerLog(firstLog.slice(1)),
-            revoked: [{ did: otherTarget }],
+          entry: proofEntry({
+            issuer: initial.identity.id,
+            subject: otherTarget,
+            value: {
+              effects: denyEffects(firstLog.slice(1), otherTarget),
+              removed: [],
+              op: 'revoke',
+              proof: asControllerLog(firstLog.slice(1)),
+              revoked: [{ did: otherTarget }],
+            },
           }).entry,
         })
         const first = await enact(members.group, [firstToken])
@@ -460,12 +525,16 @@ describe('recorded log replay', () => {
         expect(proofSuffix).toHaveLength(51)
         const secondToken = await signLedgerEntry({
           identity: initial.identity,
-          entry: proofEntry(initial.identity.id, target, {
-            effects: denyEffects(proofSuffix, target),
-            removed: [],
-            op: 'revoke',
-            proof: asControllerLog(proofSuffix),
-            revoked: [{ did: target }],
+          entry: proofEntry({
+            issuer: initial.identity.id,
+            subject: target,
+            value: {
+              effects: denyEffects(proofSuffix, target),
+              removed: [],
+              op: 'revoke',
+              proof: asControllerLog(proofSuffix),
+              revoked: [{ did: target }],
+            },
           }).entry,
         })
         const live = await enact(first.group, [secondToken])
@@ -499,7 +568,11 @@ describe('recorded log replay', () => {
           expect(restored.registry).toEqual(live.group.registry)
         } else {
           const newcomer = agent(81)
-          const welcome = await addMember(live.group, newcomer, await bindingFor(newcomer))
+          const welcome = await addMember({
+            group: live.group,
+            identity: newcomer,
+            binding: await bindingFor({ identity: newcomer }),
+          })
           expect(welcome.joined.registry).toEqual(live.group.registry)
           expect(welcome.joined.currentDenySet()).toEqual(new Set([otherTarget, target]))
         }
@@ -514,25 +587,33 @@ describe('recorded log replay', () => {
     log.push(await revoke(log, target))
     const token = await signLedgerEntry({
       identity,
-      entry: proofEntry(identity.id, otherTarget, {
-        effects: denyEffects(log.slice(1, 2), otherTarget),
-        removed: [],
-        op: 'revoke',
-        proof: asControllerLog(log.slice(1, 2)),
-        revoked: [{ did: otherTarget }],
+      entry: proofEntry({
+        issuer: identity.id,
+        subject: otherTarget,
+        value: {
+          effects: denyEffects(log.slice(1, 2), otherTarget),
+          removed: [],
+          op: 'revoke',
+          proof: asControllerLog(log.slice(1, 2)),
+          revoked: [{ did: otherTarget }],
+        },
       }).entry,
     })
     const recorded = await enact(group, [token])
-    const effects = await verifyLifecycleProof(
-      recorded.group,
-      proofEntry(identity.id, target, {
-        effects: denyEffects(log.slice(2), target),
-        removed: [],
-        op: 'revoke',
-        proof: asControllerLog(log.slice(2)),
-        revoked: [{ did: target }],
+    const effects = await verifyLifecycleProof({
+      group: recorded.group,
+      verified: proofEntry({
+        issuer: identity.id,
+        subject: target,
+        value: {
+          effects: denyEffects(log.slice(2), target),
+          removed: [],
+          op: 'revoke',
+          proof: asControllerLog(log.slice(2)),
+          revoked: [{ did: target }],
+        },
       }),
-    )
+    })
     expect(effects.recordedLog).toEqual({ chain: log, events: [] })
     expect(effects.recordedLog.chain).toHaveLength(3)
   })
@@ -552,12 +633,16 @@ describe('recorded log replay', () => {
     nextLog.push(await revoke(nextLog, target))
     const token = await signLedgerEntry({
       identity,
-      entry: proofEntry(identity.id, target, {
-        effects: denyEffects(nextLog.slice(2), target),
-        removed: [],
-        op: 'revoke',
-        proof: asControllerLog(nextLog.slice(2)),
-        revoked: [{ did: target }],
+      entry: proofEntry({
+        issuer: identity.id,
+        subject: target,
+        value: {
+          effects: denyEffects(nextLog.slice(2), target),
+          removed: [],
+          op: 'revoke',
+          proof: asControllerLog(nextLog.slice(2)),
+          revoked: [{ did: target }],
+        },
       }).entry,
     })
     const next = await enact(group, [token])
@@ -578,30 +663,45 @@ describe('live effect derivation', () => {
   test('revoking a trusted issuer includes unevidenced children and their exact pre-commit leaf indices', async () => {
     const initial = await lifecycleGroup()
     const trusted = agent(51)
-    const withTrusted = await addMember(initial.group, trusted, await bindingFor(trusted))
-    const child = agent(61)
-    const binding = await bindingFor(child, [inception], {
+    const withTrusted = await addMember({
+      group: initial.group,
       identity: trusted,
-      parent: await trustedGrant(trusted),
+      binding: await bindingFor({ identity: trusted }),
     })
-    const withChild = await addUnevidenced(withTrusted.group, child, binding)
+    const child = agent(61)
+    const binding = await bindingFor({
+      identity: child,
+      prefix: [inception],
+      issuer: {
+        identity: trusted,
+        parent: await trustedGrant(trusted),
+      },
+    })
+    const withChild = await addUnevidenced({ group: withTrusted.group, identity: child, binding })
     const revoked = [{ did: trusted.id }, { did: child.id, cascadedFrom: trusted.id }]
-    const verified = proofEntry(initial.identity.id, trusted.id, {
-      effects: denyEffects([await revoke([inception], trusted.id)], trusted.id),
-      removed: [],
-      op: 'revoke',
-      proof: asControllerLog([await revoke([inception], trusted.id)]),
-      revoked,
+    const verified = proofEntry({
+      issuer: initial.identity.id,
+      subject: trusted.id,
+      value: {
+        effects: denyEffects([await revoke([inception], trusted.id)], trusted.id),
+        removed: [],
+        op: 'revoke',
+        proof: asControllerLog([await revoke([inception], trusted.id)]),
+        revoked,
+      },
     })
-    const effects = await verifyLifecycleProof(withChild.group, verified)
+    const effects = await verifyLifecycleProof({ group: withChild.group, verified })
     expect(effects.revoked).toEqual(revoked)
     expect(effects.removeLeafIndices).toEqual([1, 2])
     await expect(
-      verifyLifecycleProof(withChild.group, {
-        ...verified,
-        entry: {
-          ...verified.entry,
-          value: { ...verified.entry.value, revoked: [{ did: trusted.id }] },
+      verifyLifecycleProof({
+        group: withChild.group,
+        verified: {
+          ...verified,
+          entry: {
+            ...verified.entry,
+            value: { ...verified.entry.value, revoked: [{ did: trusted.id }] },
+          },
         },
       }),
     ).rejects.toMatchObject({ reason: 'effects-mismatch' })
@@ -610,14 +710,18 @@ describe('live effect derivation', () => {
   test('reset replaces the recorded chain, raises floors and survives replay without its old tree', async () => {
     const { group, identity } = await recordFirst()
     const reset = await createReset({ seed: controllerSeed, profile: 0, gen: 1 })
-    const verified = proofEntry(identity.id, controllerID, {
-      effects: [],
-      removed: [],
-      op: 'reset',
-      proof: asControllerLog([inception, reset]),
-      revoked: [{ did: identity.id }],
+    const verified = proofEntry({
+      issuer: identity.id,
+      subject: controllerID,
+      value: {
+        effects: [],
+        removed: [],
+        op: 'reset',
+        proof: asControllerLog([inception, reset]),
+        revoked: [{ did: identity.id }],
+      },
     })
-    const effects = await verifyLifecycleProof(group, verified)
+    const effects = await verifyLifecycleProof({ group, verified })
     expect(effects.removeLeafIndices).toEqual([0])
     expect(effects.genFloor).toBe(1)
     const token = await signLedgerEntry({ identity, entry: verified.entry })
@@ -638,16 +742,20 @@ describe('live effect derivation', () => {
       proofRef: { chainIndex: 1 },
     })
     await expect(
-      verifyLifecycleProof(
-        replay,
-        proofEntry(identity.id, target, {
-          effects: denyEffects([await revoke([inception], target)], target),
-          removed: [],
-          op: 'revoke',
-          proof: asControllerLog([await revoke([inception], target)]),
-          revoked: [{ did: target }],
+      verifyLifecycleProof({
+        group: replay,
+        verified: proofEntry({
+          issuer: identity.id,
+          subject: target,
+          value: {
+            effects: denyEffects([await revoke([inception], target)], target),
+            removed: [],
+            op: 'revoke',
+            proof: asControllerLog([await revoke([inception], target)]),
+            revoked: [{ did: target }],
+          },
         }),
-      ),
+      }),
     ).rejects.toMatchObject({ reason: 'generation-floor' })
     const restored = await restoreFromState({
       state: engineState(replay),
@@ -662,16 +770,24 @@ describe('live effect derivation', () => {
     const binding = group.bindingOfDID(identity.id)
     if (binding?.capability == null) throw new Error('Missing leaf capability')
     const time = readCapability(binding.capability).payload.iat
-    const effects = await verifyLifecycleProof(
+    const effects = await verifyLifecycleProof({
       group,
-      proofEntry(identity.id, controllerID, { op: 'clock', time }),
-    )
+      verified: proofEntry({
+        issuer: identity.id,
+        subject: controllerID,
+        value: { op: 'clock', time },
+      }),
+    })
     expect(effects.timeFloor).toBe(time)
     await expect(
-      verifyLifecycleProof(
+      verifyLifecycleProof({
         group,
-        proofEntry(identity.id, controllerID, { op: 'clock', time: time + 1 }),
-      ),
+        verified: proofEntry({
+          issuer: identity.id,
+          subject: controllerID,
+          value: { op: 'clock', time: time + 1 },
+        }),
+      }),
     ).rejects.toThrow()
   })
 })
@@ -685,7 +801,11 @@ describe('proof boundary cases', () => {
     expect(group.ledgerTokens).toEqual([seed.token])
     const clock = await signLedgerEntry({
       identity,
-      entry: proofEntry(identity.id, controllerID, { op: 'clock', time: 100 }).entry,
+      entry: proofEntry({
+        issuer: identity.id,
+        subject: controllerID,
+        value: { op: 'clock', time: 100 },
+      }).entry,
     })
     const registry = group.registry
     const roster = group.roster
@@ -714,7 +834,7 @@ describe('proof boundary cases', () => {
     'leaf verification refuses unsigned chain revokes with crit=%s',
     async (crit) => {
       const identity = agent(41)
-      const binding = await bindingFor(identity)
+      const binding = await bindingFor({ identity })
       const verifying = verifyLeafCredential({
         credential: makeMLSCredential({
           identity,
@@ -732,7 +852,7 @@ describe('proof boundary cases', () => {
 
   test('leaf verification refuses a signed non-reset rotate without a snapshot', async () => {
     const identity = agent(41)
-    const binding = await bindingFor(identity)
+    const binding = await bindingFor({ identity })
     const rotation = await rotateChain({
       seed: controllerSeed,
       profile: 0,
@@ -768,16 +888,20 @@ describe('proof boundary cases', () => {
   test('an empty first proof has no revocation', async () => {
     const { group, identity } = await lifecycleGroup()
     await expect(
-      verifyLifecycleProof(
+      verifyLifecycleProof({
         group,
-        proofEntry(identity.id, target, {
-          effects: denyEffects([], target),
-          removed: [],
-          op: 'revoke',
-          proof: asControllerLog([]),
-          revoked: [{ did: target }],
+        verified: proofEntry({
+          issuer: identity.id,
+          subject: target,
+          value: {
+            effects: denyEffects([], target),
+            removed: [],
+            op: 'revoke',
+            proof: asControllerLog([]),
+            revoked: [{ did: target }],
+          },
         }),
-      ),
+      }),
     ).rejects.toMatchObject({ reason: 'effects-mismatch' })
   })
 
@@ -785,32 +909,42 @@ describe('proof boundary cases', () => {
     const { group, identity, log } = await recordFirst()
     const full = [...log, await revoke(log, target)]
     await expect(
-      verifyLifecycleProof(
+      verifyLifecycleProof({
         group,
-        proofEntry(identity.id, target, {
-          effects: denyEffects(full, target),
-          removed: [],
-          op: 'revoke',
-          proof: asControllerLog(full),
-          revoked: [{ did: target }],
+        verified: proofEntry({
+          issuer: identity.id,
+          subject: target,
+          value: {
+            effects: denyEffects(full, target),
+            removed: [],
+            op: 'revoke',
+            proof: asControllerLog(full),
+            revoked: [{ did: target }],
+          },
         }),
-      ),
+      }),
     ).rejects.toMatchObject({ reason: 'detached' })
   })
 
   test('a second reset to the same generation cannot raise its floor', async () => {
     const reset = await createReset({ seed: controllerSeed, profile: 0, gen: 1 })
     const { group, identity } = await lifecycleGroup([inception, reset])
-    const entry = proofEntry(identity.id, controllerID, {
-      effects: [],
-      removed: [],
-      op: 'reset',
-      proof: asControllerLog([inception, reset]),
-      revoked: [],
+    const entry = proofEntry({
+      issuer: identity.id,
+      subject: controllerID,
+      value: {
+        effects: [],
+        removed: [],
+        op: 'reset',
+        proof: asControllerLog([inception, reset]),
+        revoked: [],
+      },
     })
     const token = await signLedgerEntry({ identity, entry: entry.entry })
     const recorded = await enact(group, [token])
-    await expect(verifyLifecycleProof(recorded.group, entry)).rejects.toMatchObject({
+    await expect(
+      verifyLifecycleProof({ group: recorded.group, verified: entry }),
+    ).rejects.toMatchObject({
       reason: 'generation-floor',
     })
   })
@@ -818,16 +952,20 @@ describe('proof boundary cases', () => {
   test('an absent issuer cannot publish a valid controller proof', async () => {
     const { group } = await lifecycleGroup()
     await expect(
-      verifyLifecycleProof(
+      verifyLifecycleProof({
         group,
-        proofEntry(target, otherTarget, {
-          effects: denyEffects([await revoke([inception], otherTarget)], otherTarget),
-          removed: [],
-          op: 'revoke',
-          proof: asControllerLog([await revoke([inception], otherTarget)]),
-          revoked: [{ did: otherTarget }],
+        verified: proofEntry({
+          issuer: target,
+          subject: otherTarget,
+          value: {
+            effects: denyEffects([await revoke([inception], otherTarget)], otherTarget),
+            removed: [],
+            op: 'revoke',
+            proof: asControllerLog([await revoke([inception], otherTarget)]),
+            revoked: [{ did: otherTarget }],
+          },
         }),
-      ),
+      }),
     ).rejects.toMatchObject({ reason: 'wrong-controller' })
   })
 
@@ -842,23 +980,31 @@ describe('proof boundary cases', () => {
       seal: '界'.repeat(131072),
     })
     const device = agent(61)
-    const members = await addMember(group, device, await bindingFor(device, [inception, rotation]))
-    const effects = await verifyLifecycleProof(
-      members.group,
-      proofEntry(identity.id, device.id, {
-        effects: denyEffects([await revoke([inception], device.id)], device.id),
-        removed: [],
-        op: 'revoke',
-        proof: asControllerLog([await revoke([inception], device.id)]),
-        revoked: [{ did: device.id }],
+    const members = await addMember({
+      group,
+      identity: device,
+      binding: await bindingFor({ identity: device, prefix: [inception, rotation] }),
+    })
+    const effects = await verifyLifecycleProof({
+      group: members.group,
+      verified: proofEntry({
+        issuer: identity.id,
+        subject: device.id,
+        value: {
+          effects: denyEffects([await revoke([inception], device.id)], device.id),
+          removed: [],
+          op: 'revoke',
+          proof: asControllerLog([await revoke([inception], device.id)]),
+          revoked: [{ did: device.id }],
+        },
       }),
-    )
+    })
     expect(effects.removeLeafIndices).toEqual([1])
   })
 
   test('rotation preserves a previously issued leaf grant', async () => {
     const { group, identity } = await lifecycleGroup()
-    const binding = await bindingFor(identity)
+    const binding = await bindingFor({ identity })
     const rotation = await rotateChain({
       seed: controllerSeed,
       profile: 0,
@@ -885,26 +1031,38 @@ describe('proof boundary cases', () => {
     const current = [inception, reset]
     const { group, identity } = await lifecycleGroup(current)
     const trusted = agent(51)
-    const withTrusted = await addMember(group, trusted, await bindingFor(trusted))
+    const withTrusted = await addMember({
+      group,
+      identity: trusted,
+      binding: await bindingFor({ identity: trusted }),
+    })
     const child = agent(61)
-    const withChild = await addUnevidenced(
-      withTrusted.group,
-      child,
-      await bindingFor(child, current, {
-        identity: trusted,
-        parent: await trustedGrant(trusted, current),
+    const withChild = await addUnevidenced({
+      group: withTrusted.group,
+      identity: child,
+      binding: await bindingFor({
+        identity: child,
+        prefix: current,
+        issuer: {
+          identity: trusted,
+          parent: await trustedGrant(trusted, current),
+        },
       }),
-    )
-    const effects = await verifyLifecycleProof(
-      withChild.group,
-      proofEntry(identity.id, controllerID, {
-        effects: [],
-        removed: [],
-        op: 'reset',
-        proof: asControllerLog(current),
-        revoked: [{ did: trusted.id }, { did: child.id, cascadedFrom: trusted.id }],
+    })
+    const effects = await verifyLifecycleProof({
+      group: withChild.group,
+      verified: proofEntry({
+        issuer: identity.id,
+        subject: controllerID,
+        value: {
+          effects: [],
+          removed: [],
+          op: 'reset',
+          proof: asControllerLog(current),
+          revoked: [{ did: trusted.id }, { did: child.id, cascadedFrom: trusted.id }],
+        },
       }),
-    )
+    })
     expect(effects.genFloor).toBe(1)
     expect(effects.revoked).toEqual([
       { did: trusted.id },
@@ -913,12 +1071,16 @@ describe('proof boundary cases', () => {
     expect(effects.removeLeafIndices).toEqual([1, 2])
     const token = await signLedgerEntry({
       identity,
-      entry: proofEntry(identity.id, controllerID, {
-        effects: [],
-        removed: [],
-        op: 'reset',
-        proof: asControllerLog(current),
-        revoked: effects.revoked,
+      entry: proofEntry({
+        issuer: identity.id,
+        subject: controllerID,
+        value: {
+          effects: [],
+          removed: [],
+          op: 'reset',
+          proof: asControllerLog(current),
+          revoked: effects.revoked,
+        },
       }).entry,
     })
     const replay = await deriveGroup({
@@ -940,12 +1102,16 @@ describe('proof boundary cases', () => {
     const { group, identity } = await lifecycleGroup(prefix)
     const resetToken = await signLedgerEntry({
       identity,
-      entry: proofEntry(identity.id, controllerID, {
-        effects: [],
-        removed: [],
-        op: 'reset',
-        proof: asControllerLog(prefix),
-        revoked: [],
+      entry: proofEntry({
+        issuer: identity.id,
+        subject: controllerID,
+        value: {
+          effects: [],
+          removed: [],
+          op: 'reset',
+          proof: asControllerLog(prefix),
+          revoked: [],
+        },
       }).entry,
     })
     const resetGroup = await enact(group, [resetToken])
@@ -954,7 +1120,11 @@ describe('proof boundary cases', () => {
     const time = readCapability(binding.capability).payload.iat
     const clock = await signLedgerEntry({
       identity,
-      entry: proofEntry(identity.id, controllerID, { op: 'clock', time }).entry,
+      entry: proofEntry({
+        issuer: identity.id,
+        subject: controllerID,
+        value: { op: 'clock', time },
+      }).entry,
     })
     const live = await enact(resetGroup.group, [clock])
     const restored = await restoreFromState({
@@ -963,7 +1133,11 @@ describe('proof boundary cases', () => {
       ledgerEntries: live.group.ledgerTokens,
     })
     const newcomer = agent(81)
-    const welcome = await addMember(live.group, newcomer, await bindingFor(newcomer, prefix))
+    const welcome = await addMember({
+      group: live.group,
+      identity: newcomer,
+      binding: await bindingFor({ identity: newcomer, prefix }),
+    })
     expect(restored.registry).toEqual(live.group.registry)
     expect(
       (await deriveGroup({ group: live.group, state: engineState(live.group) as EngineState }))
@@ -981,7 +1155,11 @@ describe('lifecycle ledger pipeline', () => {
   test('author and receiver use pre-commit membership for consumer entries', async () => {
     const { group, identity, tokens } = await lifecycleGroup()
     const recipient = agent(51)
-    const members = await addMember(group, recipient, await bindingFor(recipient))
+    const members = await addMember({
+      group,
+      identity: recipient,
+      binding: await bindingFor({ identity: recipient }),
+    })
     const token = await signLedgerEntry({
       identity,
       entry: {
@@ -1011,19 +1189,27 @@ describe('lifecycle ledger pipeline', () => {
   test('declared effects mismatch rejects before authoring or receiving despite an accepting caller policy', async () => {
     const { group, identity, tokens } = await lifecycleGroup()
     const recipient = agent(51)
-    const members = await addMember(group, recipient, await bindingFor(recipient))
+    const members = await addMember({
+      group,
+      identity: recipient,
+      binding: await bindingFor({ identity: recipient }),
+    })
     const [seed] = structuredClone(members.joined.ledger)
     if (seed == null) throw new Error('Missing seed')
     expect(seed.verified.entry.value).toMatchObject({ op: 'seed' })
     expect(members.joined.ledgerTokens).toEqual([seed.token])
     const token = await signLedgerEntry({
       identity,
-      entry: proofEntry(identity.id, target, {
-        effects: denyEffects([await revoke([inception], target)], target),
-        removed: [],
-        op: 'revoke',
-        proof: asControllerLog([await revoke([inception], target)]),
-        revoked: [{ did: otherTarget }],
+      entry: proofEntry({
+        issuer: identity.id,
+        subject: target,
+        value: {
+          effects: denyEffects([await revoke([inception], target)], target),
+          removed: [],
+          op: 'revoke',
+          proof: asControllerLog([await revoke([inception], target)]),
+          revoked: [{ did: otherTarget }],
+        },
       }).entry,
     })
     await expect(enact(members.group, [token])).rejects.toMatchObject({
@@ -1043,12 +1229,20 @@ describe('lifecycle ledger pipeline', () => {
   test('the receiver rejects a lifecycle register even if its self-attestation would otherwise pass', async () => {
     const { group, identity, tokens } = await lifecycleGroup()
     const recipient = agent(51)
-    const members = await addMember(group, recipient, await bindingFor(recipient))
+    const members = await addMember({
+      group,
+      identity: recipient,
+      binding: await bindingFor({ identity: recipient }),
+    })
     const token = await signLedgerEntry({
       identity,
-      entry: proofEntry(identity.id, identity.id, {
-        op: 'register',
-        controller: controllerID,
+      entry: proofEntry({
+        issuer: identity.id,
+        subject: identity.id,
+        value: {
+          op: 'register',
+          controller: controllerID,
+        },
       }).entry,
     })
     publish(tokens, [token])
@@ -1070,12 +1264,16 @@ describe('lifecycle ledger pipeline', () => {
     const log = [inception, rotation, await revoke([inception, rotation], otherTarget)]
     const token = await signLedgerEntry({
       identity,
-      entry: proofEntry(identity.id, otherTarget, {
-        effects: denyEffects(log.slice(1), otherTarget),
-        removed: [],
-        op: 'revoke',
-        proof: asControllerLog(log.slice(1)),
-        revoked: [{ did: otherTarget }],
+      entry: proofEntry({
+        issuer: identity.id,
+        subject: otherTarget,
+        value: {
+          effects: denyEffects(log.slice(1), otherTarget),
+          removed: [],
+          op: 'revoke',
+          proof: asControllerLog(log.slice(1)),
+          revoked: [{ did: otherTarget }],
+        },
       }).entry,
     })
     const recorded = await enact(group, [token])
@@ -1091,32 +1289,46 @@ describe('lifecycle ledger pipeline', () => {
     })
     const suffix = [next, await revoke([...log, next], target)]
     await expect(
-      verifyLifecycleProof(
-        recorded.group,
-        proofEntry(identity.id, target, {
-          effects: denyEffects(suffix, target),
-          removed: [],
-          op: 'revoke',
-          proof: asControllerLog(suffix),
-          revoked: [{ did: target }],
+      verifyLifecycleProof({
+        group: recorded.group,
+        verified: proofEntry({
+          issuer: identity.id,
+          subject: target,
+          value: {
+            effects: denyEffects(suffix, target),
+            removed: [],
+            op: 'revoke',
+            proof: asControllerLog(suffix),
+            revoked: [{ did: target }],
+          },
         }),
-      ),
+      }),
     ).rejects.toMatchObject({ reason: 'too-large' })
   })
 })
 
 describe('deny-gaining rotate proofs', () => {
-  async function authenticate(proof: Array<SignedEvent>, subject: string = target, floor = 0) {
+  type AuthenticateParams = {
+    proof: Array<SignedEvent>
+    subject?: string
+    floor?: number
+  }
+
+  async function authenticate({ proof, subject = target, floor = 0 }: AuthenticateParams) {
     const registry = registrySeed()
-    return authenticateLifecycleProof(
+    return authenticateLifecycleProof({
       controllerID,
-      proofEntry(agent(41).id, subject, {
-        effects: denyEffects(floor === 0 ? proof : proof.slice(-1), subject),
-        removed: [],
-        op: 'revoke',
-        proof: asControllerLog(floor === 0 ? proof : proof.slice(-1)),
+      verified: proofEntry({
+        issuer: agent(41).id,
+        subject,
+        value: {
+          effects: denyEffects(floor === 0 ? proof : proof.slice(-1), subject),
+          removed: [],
+          op: 'revoke',
+          proof: asControllerLog(floor === 0 ? proof : proof.slice(-1)),
+        },
       }),
-      {
+      registry: {
         ...registry,
         controllers: new Map([
           [
@@ -1136,7 +1348,7 @@ describe('deny-gaining rotate proofs', () => {
           ],
         ]),
       },
-    )
+    })
   }
 
   test('authenticates a deny gain at its rotate position', async () => {
@@ -1150,13 +1362,13 @@ describe('deny-gaining rotate proofs', () => {
         subject: target,
       }),
     )
-    expect((await authenticate(chain)).recordedLog.chain).toEqual(chain)
+    expect((await authenticate({ proof: chain })).recordedLog.chain).toEqual(chain)
   })
 
   test('a plain rotate does not prove a revoke', async () => {
     const chain: Array<SignedEvent> = [inception]
     chain.push(await rotateChain({ seed: controllerSeed, profile: 0, did: controllerID, chain }))
-    await expect(async () => await authenticate(chain)).rejects.toThrow(
+    await expect(async () => await authenticate({ proof: chain })).rejects.toThrow(
       expect.objectContaining({ reason: 'effects-mismatch' }),
     )
   })
@@ -1173,7 +1385,7 @@ describe('deny-gaining rotate proofs', () => {
       }),
     )
     chain.push(await rotateChain({ seed: controllerSeed, profile: 0, did: controllerID, chain }))
-    expect((await authenticate(chain)).recordedLog.chain).toEqual(chain)
+    expect((await authenticate({ proof: chain })).recordedLog.chain).toEqual(chain)
   })
 
   test('re-revoking after a blind reset proves a new gain above the floor', async () => {
@@ -1197,7 +1409,9 @@ describe('deny-gaining rotate proofs', () => {
         subject: target,
       }),
     )
-    expect((await authenticate(chain, target, 1)).recordedLog.chain).toHaveLength(3)
+    expect(
+      (await authenticate({ proof: chain, subject: target, floor: 1 })).recordedLog.chain,
+    ).toHaveLength(3)
   })
 
   test('normalises a denial written as a peer DID long form', async () => {
@@ -1217,13 +1431,15 @@ describe('deny-gaining rotate proofs', () => {
         subject: peer.longForm,
       }),
     )
-    expect((await authenticate(chain, normalizeDID(peer.id))).recordedLog.chain).toHaveLength(1 + 1)
+    expect(
+      (await authenticate({ proof: chain, subject: normalizeDID(peer.id) })).recordedLog.chain,
+    ).toHaveLength(1 + 1)
   })
 
   test.each([false, true])('rejects chain revoke proofs with crit=%s', async (crit) => {
-    await expect(async () => await authenticate([inception, chainRevoke(crit)])).rejects.toThrow(
-      expect.objectContaining({ reason: 'not-authority-signed' }),
-    )
+    await expect(
+      async () => await authenticate({ proof: [inception, chainRevoke(crit)] }),
+    ).rejects.toThrow(expect.objectContaining({ reason: 'not-authority-signed' }))
   })
 
   test('a reset carrying a denial cannot prove a revoke without recorded history', async () => {
@@ -1233,7 +1449,7 @@ describe('deny-gaining rotate proofs', () => {
       gen: 1,
       snapshot: { members: [], deny: [target] },
     })
-    await expect(async () => await authenticate([inception, reset])).rejects.toThrow(
+    await expect(async () => await authenticate({ proof: [inception, reset] })).rejects.toThrow(
       expect.objectContaining({ reason: 'needs-reset' }),
     )
   })
@@ -1261,15 +1477,19 @@ describe('controller-log deny proofs', () => {
       revoked: [{ did: target }],
       removed: [],
     }
-    const entry = proofEntry(setup.identity.id, f.did, value)
+    const entry = proofEntry({ issuer: setup.identity.id, subject: f.did, value })
     return { ...f, ...setup, author, other, rev, claim, value, entry }
   }
 
   test('member rev of an edge DID is a valid deny proof', async () => {
     const f = await fixture()
-    const result = await verifyLifecycleProof(f.group, f.entry)
+    const result = await verifyLifecycleProof({ group: f.group, verified: f.entry })
     expect(result.revoked).toEqual([{ did: target }])
-    const registry = await registryModule.registryApply(f.entry, f.group.registry, f.did)
+    const registry = await registryModule.registryApply({
+      verified: f.entry,
+      state: f.group.registry,
+      controllerID: f.did,
+    })
     expect(registry.devices.get(target)).toEqual({
       controller: f.did,
       status: 'revoked',
@@ -1280,14 +1500,18 @@ describe('controller-log deny proofs', () => {
   test('root-rotate deny is proved by chain index', async () => {
     const { group, identity } = await lifecycleGroup()
     const rev = await revoke([inception], target)
-    const entry = proofEntry(identity.id, controllerID, {
-      op: 'revoke',
-      proof: { chain: [rev], events: [] },
-      effects: [{ kind: 'deny', did: target, ref: { chainIndex: 1 } }],
-      revoked: [{ did: target }],
-      removed: [],
+    const entry = proofEntry({
+      issuer: identity.id,
+      subject: controllerID,
+      value: {
+        op: 'revoke',
+        proof: { chain: [rev], events: [] },
+        effects: [{ kind: 'deny', did: target, ref: { chainIndex: 1 } }],
+        revoked: [{ did: target }],
+        removed: [],
+      },
     })
-    await expect(verifyLifecycleProof(group, entry)).resolves.toMatchObject({
+    await expect(verifyLifecycleProof({ group, verified: entry })).resolves.toMatchObject({
       revoked: [{ did: target }],
     })
   })
@@ -1295,15 +1519,17 @@ describe('controller-log deny proofs', () => {
   test('deny claim whose ref names an unrelated applied event is refused', async () => {
     const f = await fixture()
     f.value.effects = [{ ...f.claim, ref: { event: f.author.add } }]
-    await expect(verifyLifecycleProof(f.group, f.entry)).rejects.toMatchObject({
-      reason: 'effects-mismatch',
-    })
+    await expect(verifyLifecycleProof({ group: f.group, verified: f.entry })).rejects.toMatchObject(
+      {
+        reason: 'effects-mismatch',
+      },
+    )
   })
 
   test('undeclared effect in the delta is refused', async () => {
     const f = await fixture()
     const log = { chain: f.log.chain, events: [...f.log.events, f.rev] }
-    const folded = await foldControllerLog(f.did, log)
+    const folded = await foldControllerLog({ did: f.did, log })
     if (!folded.ok) throw new Error(folded.reason)
     const second = await createRevoke({
       did: f.did,
@@ -1313,9 +1539,11 @@ describe('controller-log deny proofs', () => {
       target: otherTarget,
     })
     f.value.proof = { chain: [], events: [f.rev, second] }
-    await expect(verifyLifecycleProof(f.group, f.entry)).rejects.toMatchObject({
-      reason: 'effects-mismatch',
-    })
+    await expect(verifyLifecycleProof({ group: f.group, verified: f.entry })).rejects.toMatchObject(
+      {
+        reason: 'effects-mismatch',
+      },
+    )
   })
 
   test("revoke from a removed member's concurrent rev is refused", async () => {
@@ -1335,7 +1563,8 @@ describe('controller-log deny proofs', () => {
       },
     })
     await expect(
-      async () => await authenticateLifecycleProof(f.did, f.entry, registry),
+      async () =>
+        await authenticateLifecycleProof({ controllerID: f.did, verified: f.entry, registry }),
     ).rejects.toThrow(expect.objectContaining({ reason: 'not-endorsed' }))
   })
 
@@ -1346,7 +1575,8 @@ describe('controller-log deny proofs', () => {
       log: asControllerLog(f.log.chain),
     })
     await expect(
-      async () => await authenticateLifecycleProof(f.did, f.entry, registry),
+      async () =>
+        await authenticateLifecycleProof({ controllerID: f.did, verified: f.entry, registry }),
     ).rejects.toThrow(
       expect.objectContaining({ constructor: RevokeProofError, reason: 'effects-mismatch' }),
     )
@@ -1357,7 +1587,7 @@ describe('controller-log deny proofs', () => {
     expect(crypto.backend).toBe('napi')
     const f = await fixture()
     const log = await saturatedLog()
-    const folded = await foldControllerLog(f.did, log, { crypto })
+    const folded = await foldControllerLog({ did: f.did, log, options: { crypto } })
     if (!folded.ok) throw new Error(folded.reason)
     expect(folded.head.saturated).toBe(true)
     const rev = await createRevoke({
@@ -1370,26 +1600,35 @@ describe('controller-log deny proofs', () => {
     f.value.proof = { chain: [], events: [...log.events, rev] }
     f.value.effects = [{ kind: 'deny', did: target, ref: { event: digestOf(rev.event) } }]
     await expect(
-      async () => await authenticateLifecycleProof(f.did, f.entry, f.group.registry, { crypto }),
+      async () =>
+        await authenticateLifecycleProof({
+          controllerID: f.did,
+          verified: f.entry,
+          registry: f.group.registry,
+          options: { crypto },
+        }),
     ).rejects.toThrow(expect.objectContaining({ reason: 'too-large' }))
   })
 
   test('deny read from head, not states.at(-1)', async () => {
     const f = await fixture()
-    const folded = await foldControllerLog(f.did, {
-      chain: f.log.chain,
-      events: [...f.log.events, f.rev],
+    const folded = await foldControllerLog({
+      did: f.did,
+      log: {
+        chain: f.log.chain,
+        events: [...f.log.events, f.rev],
+      },
     })
     expect(folded.ok && folded.states.at(-1)?.deny.has(target)).toBe(false)
     expect(folded.ok && folded.head.deny.has(target)).toBe(true)
-    const result = await verifyLifecycleProof(f.group, f.entry)
+    const result = await verifyLifecycleProof({ group: f.group, verified: f.entry })
     expect(result.revoked).toEqual([{ did: target }])
   })
 
   test('stored epoch deny upgrades to chain form after settle', async () => {
     const f = await fixture()
     const log: ControllerLog = { chain: f.log.chain, events: [...f.log.events, f.rev] }
-    const folded = await foldControllerLog(f.did, log)
+    const folded = await foldControllerLog({ did: f.did, log })
     if (!folded.ok) throw new Error(folded.reason)
     const settle = await createRotate({
       seed: f.seed,
@@ -1398,12 +1637,24 @@ describe('controller-log deny proofs', () => {
       prior: f.inception.event,
       snapshot: snapshotOf({ state: folded.head }),
     })
-    const before = await registryModule.registryApply(f.entry, f.group.registry, f.did)
-    const entry = proofEntry(f.identity.id, f.did, {
-      op: 'log',
-      proof: { chain: [settle], events: [] },
+    const before = await registryModule.registryApply({
+      verified: f.entry,
+      state: f.group.registry,
+      controllerID: f.did,
     })
-    const registry = await registryModule.registryApply(entry, before, f.did)
+    const entry = proofEntry({
+      issuer: f.identity.id,
+      subject: f.did,
+      value: {
+        op: 'log',
+        proof: { chain: [settle], events: [] },
+      },
+    })
+    const registry = await registryModule.registryApply({
+      verified: entry,
+      state: before,
+      controllerID: f.did,
+    })
     vi.spyOn(f.group, 'registry', 'get').mockReturnValue(registry)
     const group = f.group
     expect(revocationOf({ group, did: target })).toEqual({
@@ -1428,13 +1679,17 @@ test('reset carrying a new denial in its snapshot is ingested with a snapshot re
     revoked: [{ did: identity.id }],
     removed: [],
   }
-  const entry = proofEntry(identity.id, controllerID, value)
-  await expect(verifyLifecycleProof(group, entry)).resolves.toMatchObject({
+  const entry = proofEntry({ issuer: identity.id, subject: controllerID, value })
+  await expect(verifyLifecycleProof({ group, verified: entry })).resolves.toMatchObject({
     revoked: [{ did: identity.id }],
     removed: [],
     removeLeafIndices: [0],
   })
-  const registry = await registryModule.registryApply(entry, group.registry, controllerID)
+  const registry = await registryModule.registryApply({
+    verified: entry,
+    state: group.registry,
+    controllerID,
+  })
   expect(registry.devices.get(identity.id)).toEqual({
     controller: controllerID,
     status: 'revoked',
@@ -1449,7 +1704,8 @@ test('reset carrying a new denial in its snapshot is ingested with a snapshot re
   expect(registry.controllers.get(controllerID)?.genFloor).toBe(1)
   value.effects = [{ kind: 'deny', did: target, ref: { chainIndex: 1 } }]
   await expect(
-    async () => await authenticateLifecycleProof(controllerID, entry, group.registry),
+    async () =>
+      await authenticateLifecycleProof({ controllerID, verified: entry, registry: group.registry }),
   ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
 })
 
@@ -1457,21 +1713,29 @@ test('reset snapshot denial evicts a leaf with a current-generation prefix', asy
   const { group, identity } = await lifecycleGroup()
   const device = agent(61)
   const prefix = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
-  const added = await addMember(group, device, await bindingFor(device, prefix))
+  const added = await addMember({
+    group,
+    identity: device,
+    binding: await bindingFor({ identity: device, prefix }),
+  })
   const reset = await createReset({
     seed: controllerSeed,
     profile: 0,
     gen: 1,
     snapshot: { members: [], deny: [device.id] },
   })
-  const entry = proofEntry(identity.id, controllerID, {
-    op: 'reset',
-    proof: asControllerLog([inception, reset]),
-    effects: [{ kind: 'deny', did: device.id, ref: { snapshot: 1 } }],
-    revoked: [{ did: identity.id }],
-    removed: [],
+  const entry = proofEntry({
+    issuer: identity.id,
+    subject: controllerID,
+    value: {
+      op: 'reset',
+      proof: asControllerLog([inception, reset]),
+      effects: [{ kind: 'deny', did: device.id, ref: { snapshot: 1 } }],
+      revoked: [{ did: identity.id }],
+      removed: [],
+    },
   })
-  const effects = await verifyLifecycleProof(added.group, entry)
+  const effects = await verifyLifecycleProof({ group: added.group, verified: entry })
   expect(effects.revoked).toEqual([{ did: identity.id }])
   expect(effects.removeLeafIndices).toEqual([0, 1])
 })
@@ -1481,24 +1745,38 @@ test('a denial after reset gives its current-generation cascade the denial refer
   const { group, identity } = await lifecycleGroup(current)
   const issuer = agent(51)
   const child = agent(61)
-  const first = await addMember(group, issuer, await bindingFor(issuer, current))
-  const added = await addUnevidenced(
-    first.group,
-    child,
-    await bindingFor(child, current, {
-      identity: issuer,
-      parent: await trustedGrant(issuer, current),
-    }),
-  )
-  const log = asControllerLog([...current, await revoke(current, issuer.id)])
-  const entry = proofEntry(identity.id, controllerID, {
-    op: 'reset',
-    proof: log,
-    effects: [{ kind: 'deny', did: issuer.id, ref: { chainIndex: 2 } }],
-    revoked: [{ did: child.id, cascadedFrom: issuer.id }],
-    removed: [],
+  const first = await addMember({
+    group,
+    identity: issuer,
+    binding: await bindingFor({ identity: issuer, prefix: current }),
   })
-  await expect(verifyLifecycleProof(added.group, entry)).resolves.toMatchObject({
+  const added = await addUnevidenced({
+    group: first.group,
+    identity: child,
+    binding: await bindingFor({
+      identity: child,
+      prefix: current,
+      issuer: {
+        identity: issuer,
+        parent: await trustedGrant(issuer, current),
+      },
+    }),
+  })
+  const log = asControllerLog([...current, await revoke(current, issuer.id)])
+  const entry = proofEntry({
+    issuer: identity.id,
+    subject: controllerID,
+    value: {
+      op: 'reset',
+      proof: log,
+      effects: [{ kind: 'deny', did: issuer.id, ref: { chainIndex: 2 } }],
+      revoked: [{ did: child.id, cascadedFrom: issuer.id }],
+      removed: [],
+    },
+  })
+  await expect(
+    verifyLifecycleProof({ group: added.group, verified: entry }),
+  ).resolves.toMatchObject({
     genFloor: 1,
     revoked: [{ did: child.id, cascadedFrom: issuer.id }],
     removeLeafIndices: [1, 2],
@@ -1533,20 +1811,32 @@ test('deny cascade keeps evidenced children', async () => {
   const { group, identity } = await lifecycleGroup()
   const issuer = agent(51)
   const child = agent(61)
-  const first = await addMember(group, issuer, await bindingFor(issuer))
-  const binding = await bindingFor(child, [inception], {
+  const first = await addMember({
+    group,
     identity: issuer,
-    parent: await trustedGrant(issuer),
+    binding: await bindingFor({ identity: issuer }),
   })
-  const added = await addMember(first.group, child, binding)
-  const entry = proofEntry(identity.id, controllerID, {
-    op: 'revoke',
-    proof: asControllerLog([await revoke([inception], issuer.id)]),
-    effects: [{ kind: 'deny', did: issuer.id, ref: { chainIndex: 1 } }],
-    revoked: [{ did: issuer.id }],
-    removed: [],
+  const binding = await bindingFor({
+    identity: child,
+    prefix: [inception],
+    issuer: {
+      identity: issuer,
+      parent: await trustedGrant(issuer),
+    },
   })
-  const effects = await verifyLifecycleProof(added.group, entry)
+  const added = await addMember({ group: first.group, identity: child, binding })
+  const entry = proofEntry({
+    issuer: identity.id,
+    subject: controllerID,
+    value: {
+      op: 'revoke',
+      proof: asControllerLog([await revoke([inception], issuer.id)]),
+      effects: [{ kind: 'deny', did: issuer.id, ref: { chainIndex: 1 } }],
+      revoked: [{ did: issuer.id }],
+      removed: [],
+    },
+  })
+  const effects = await verifyLifecycleProof({ group: added.group, verified: entry })
   expect(effects.revoked).toEqual([{ did: issuer.id }])
   expect(effects.removeLeafIndices).toEqual([1])
   expect(added.group.findMemberLeafIndex(child.id)).toBe(2)
@@ -1558,7 +1848,7 @@ test.each(['duplicates', 'wrong-target', 'valid'] as const)(
     const f = await buildEpoch({ members: 1 })
     const log = structuredClone(f.log)
     for (const target of [agent(81).id, agent(82).id]) {
-      const folded = await foldControllerLog(f.did, log)
+      const folded = await foldControllerLog({ did: f.did, log })
       if (!folded.ok) throw new Error(folded.reason)
       log.events.push(
         await createRevoke({
@@ -1583,9 +1873,9 @@ test.each(['duplicates', 'wrong-target', 'valid'] as const)(
     const folds = vi.spyOn(controllerLogModule, 'foldControllerLog')
     try {
       const authenticate = async () =>
-        await authenticateLifecycleProof(
-          f.did,
-          {
+        await authenticateLifecycleProof({
+          controllerID: f.did,
+          verified: {
             issuer: agent(41).id,
             entry: {
               type: DEVICE_ENTRY_TYPE,
@@ -1606,11 +1896,11 @@ test.each(['duplicates', 'wrong-target', 'valid'] as const)(
             },
           },
           registry,
-        )
+        })
       if (kind === 'valid') expect((await authenticate()).recordedLog.events).toHaveLength(3)
       else await expect(authenticate()).rejects.toThrow(new RevokeProofError('effects-mismatch'))
       expect(
-        folds.mock.calls.filter(([, log]) => log.events.some(({ event }) => event.t === 'rev'))
+        folds.mock.calls.filter(([{ log }]) => log.events.some(({ event }) => event.t === 'rev'))
           .length,
       ).toBeLessThanOrEqual(1)
     } finally {

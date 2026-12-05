@@ -17,7 +17,7 @@ export function createSenderScopedHubView({
   const publish = (
     params: MailboxPublishParams,
   ): Promise<Awaited<ReturnType<DeviceHub['publish']>>> =>
-    publishWithin(hub.publish(params), publishTimeoutMs, peerDID)
+    publishWithin({ sent: hub.publish(params), timeoutMs: publishTimeoutMs, peerDID })
 
   const view: MailboxHub = {
     publish,
@@ -31,12 +31,19 @@ export function createSenderScopedHubView({
   return view
 }
 
-export async function publishWithin<T>(
-  sent: Promise<T>,
-  timeoutMs: number | undefined,
-  peerDID: string,
-  operation: 'publish' | 'subscribe' = 'publish',
-): Promise<T> {
+export type PublishWithinParams<T> = {
+  sent: Promise<T>
+  timeoutMs: number | undefined
+  peerDID: string
+  operation?: 'publish' | 'subscribe'
+}
+
+export async function publishWithin<T>({
+  sent,
+  timeoutMs,
+  peerDID,
+  operation = 'publish',
+}: PublishWithinParams<T>): Promise<T> {
   if (timeoutMs == null) {
     return await sent
   }

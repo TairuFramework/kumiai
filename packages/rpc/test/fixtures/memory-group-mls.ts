@@ -171,11 +171,11 @@ type MemoryCommit = {
   removes?: Array<string>
 }
 
-export function encodeMemoryCommit(
-  epoch: number,
-  committerDID: string,
-  entryIDs: Array<string> = [],
-  options: {
+export type EncodeMemoryCommitParams = {
+  epoch: number
+  committerDID: string
+  entryIDs?: Array<string>
+  options?: {
     handshakeGeneration?: number
     head?: string
     external?: boolean
@@ -184,8 +184,15 @@ export function encodeMemoryCommit(
     signatureKeys?: Record<string, string>
     removes?: Array<string>
     signerDID?: string
-  } = {},
-): Uint8Array {
+  }
+}
+
+export function encodeMemoryCommit({
+  epoch,
+  committerDID,
+  entryIDs = [],
+  options = {},
+}: EncodeMemoryCommitParams): Uint8Array {
   const head = options.head ?? (entryIDs.length > 0 ? memoryLedgerHead(entryIDs) : undefined)
   const commit: MemoryCommit = {
     epoch,
@@ -270,17 +277,27 @@ function isRecoveryVerdict(value: unknown): value is RecoveryVerdict {
   )
 }
 
-export function sealMemoryRecoveryVerdict(
-  request: Uint8Array,
-  signer: string,
-  verdict: unknown,
-): Uint8Array {
+export type SealMemoryRecoveryVerdictParams = {
+  request: Uint8Array
+  signer: string
+  verdict: unknown
+}
+
+export function sealMemoryRecoveryVerdict({
+  request,
+  signer,
+  verdict,
+}: SealMemoryRecoveryVerdictParams): Uint8Array {
   const to = JSON.parse(toUTF(request)) as MemoryRecoveryRequest
-  return sealToKey(
-    fromB64U(to.ephemeralKey),
-    sealContext(SEAL_DOMAIN.verdict, to.requesterDID, to.requestID),
-    fromUTF(JSON.stringify({ signer, verdict })),
-  )
+  return sealToKey({
+    publicKey: fromB64U(to.ephemeralKey),
+    context: sealContext({
+      domain: SEAL_DOMAIN.verdict,
+      requesterDID: to.requesterDID,
+      requestID: to.requestID,
+    }),
+    payload: fromUTF(JSON.stringify({ signer, verdict })),
+  })
 }
 
 const MIN_SEALED_LENGTH = 32 + 16
@@ -300,11 +317,23 @@ function xorWith(bytes: Uint8Array, pad: Uint8Array): Uint8Array {
   return out
 }
 
-function sealContext(domain: string, requesterDID: string, requestID: string): Uint8Array {
+type SealContextParams = {
+  domain: string
+  requesterDID: string
+  requestID: string
+}
+
+function sealContext({ domain, requesterDID, requestID }: SealContextParams): Uint8Array {
   return fromUTF(`${domain}|${requesterDID}|${requestID}`)
 }
 
-function sealToKey(publicKey: Uint8Array, context: Uint8Array, payload: Uint8Array): Uint8Array {
+type SealToKeyParams = {
+  publicKey: Uint8Array
+  context: Uint8Array
+  payload: Uint8Array
+}
+
+function sealToKey({ publicKey, context, payload }: SealToKeyParams): Uint8Array {
   const secretKey = x25519.utils.randomSecretKey()
   const enc = x25519.getPublicKey(secretKey)
   const shared = x25519.getSharedSecret(secretKey, publicKey)
@@ -313,11 +342,13 @@ function sealToKey(publicKey: Uint8Array, context: Uint8Array, payload: Uint8Arr
   return concatBytes(enc, tag, ct)
 }
 
-function openWithKey(
-  privateKey: Uint8Array,
-  context: Uint8Array,
-  sealed: Uint8Array,
-): Uint8Array | null {
+type OpenWithKeyParams = {
+  privateKey: Uint8Array
+  context: Uint8Array
+  sealed: Uint8Array
+}
+
+function openWithKey({ privateKey, context, sealed }: OpenWithKeyParams): Uint8Array | null {
   if (sealed.length < MIN_SEALED_LENGTH) return null
   const enc = sealed.slice(0, 32)
   const tag = sealed.slice(32, 48)
@@ -389,7 +420,13 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         return { did, leafIndex: i, longForm: did, ...(admission != null ? { admission } : {}) }
       })
   const groupID = options.groupID ?? 'memory-group'
-  const confirmationKeyAt = (at: number, position: string, digest: string): Uint8Array =>
+  type ConfirmationKeyAtParams = {
+    at: number
+    position: string
+    digest: string
+  }
+
+  const confirmationKeyAt = ({ at, position, digest }: ConfirmationKeyAtParams): Uint8Array =>
     sha256(concatBytes(recoverySecret, fromUTF(JSON.stringify([groupID, at, position, digest]))))
   const tagFor = (key: Uint8Array, requestID: string): string =>
     encodeMultibase(hmac(sha256, key, fromUTF(requestID)))
@@ -417,12 +454,19 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       value.member,
       value.iat,
     ])
-  const bindingRefusal = (
-    value: MemoryRecoveryBinding | undefined,
-    did: string | undefined,
-    key: string | undefined,
-    log: MemoryControllerLog | undefined,
-  ): 'invalid' | 'binding' | undefined => {
+  type BindingRefusalParams = {
+    value: MemoryRecoveryBinding | undefined
+    did: string | undefined
+    key: string | undefined
+    log: MemoryControllerLog | undefined
+  }
+
+  const bindingRefusal = ({
+    value,
+    did,
+    key,
+    log,
+  }: BindingRefusalParams): 'invalid' | 'binding' | undefined => {
     if (did == null) return 'binding'
     if (
       log?.events.some(
@@ -471,7 +515,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     log: MemoryControllerLog | undefined,
   ): boolean => {
     if (value == null || unusable.has(bindingID(value))) return false
-    return bindingRefusal(value, localDID, options.signatureKey, log) == null
+    return bindingRefusal({ value, did: localDID, key: options.signatureKey, log }) == null
   }
   const askBinding = async (): Promise<MemoryRecoveryBinding | undefined> => {
     if (asked) return
@@ -494,11 +538,17 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     options.onAdvance?.(epoch)
   }
 
-  const authorize = (
-    request: Uint8Array,
-    label: string,
+  type AuthorizeParams = {
+    request: Uint8Array
+    label: string
+    requireMember?: boolean
+  }
+
+  const authorize = ({
+    request,
+    label,
     requireMember = true,
-  ): MemoryRecoveryRequest => {
+  }: AuthorizeParams): MemoryRecoveryRequest => {
     let parsed: MemoryRecoveryRequest
     try {
       parsed = JSON.parse(toUTF(request)) as MemoryRecoveryRequest
@@ -519,22 +569,38 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     return parsed
   }
 
-  const sealReply = (domain: string, to: MemoryRecoveryRequest, payload: Uint8Array): Uint8Array =>
-    sealToKey(
-      fromB64U(to.ephemeralKey),
-      sealContext(domain, to.requesterDID, to.requestID),
-      payload,
-    )
+  type SealReplyParams = {
+    domain: string
+    to: MemoryRecoveryRequest
+    payload: Uint8Array
+  }
 
-  const openReply = (domain: string, sealed: Uint8Array, requestID: string): Uint8Array | null => {
+  const sealReply = ({ domain, to, payload }: SealReplyParams): Uint8Array =>
+    sealToKey({
+      publicKey: fromB64U(to.ephemeralKey),
+      context: sealContext({ domain, requesterDID: to.requesterDID, requestID: to.requestID }),
+      payload,
+    })
+
+  type OpenReplyParams = {
+    domain: string
+    sealed: Uint8Array
+    requestID: string
+  }
+
+  const openReply = ({ domain, sealed, requestID }: OpenReplyParams): Uint8Array | null => {
     sweepRecoveryKeys()
     const privateKey = ephemeralKeys.get(requestID)?.key
     if (privateKey == null) return null
-    return openWithKey(privateKey, sealContext(domain, localDID ?? '', requestID), sealed)
+    return openWithKey({
+      privateKey,
+      context: sealContext({ domain, requesterDID: localDID ?? '', requestID }),
+      sealed,
+    })
   }
 
   const open = (sealed: Uint8Array, requestID: string): MemoryGroupInfo | null => {
-    const opened = openReply(SEAL_DOMAIN.groupInfo, sealed, requestID)
+    const opened = openReply({ domain: SEAL_DOMAIN.groupInfo, sealed, requestID })
     if (opened == null) return null
     let info: MemoryGroupInfo
     try {
@@ -604,11 +670,16 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         bodies.set(id, token)
         return id
       })
-      return encodeMemoryCommit(epoch, localDID ?? '', entryIDs, {
-        handshakeGeneration,
-        head: memoryLedgerHead([...ledger, ...entryIDs]),
-        ...(options.adds != null ? { adds: options.adds } : {}),
-        ...(options.removes != null ? { removes: options.removes } : {}),
+      return encodeMemoryCommit({
+        epoch,
+        committerDID: localDID ?? '',
+        entryIDs,
+        options: {
+          handshakeGeneration,
+          head: memoryLedgerHead([...ledger, ...entryIDs]),
+          ...(options.adds != null ? { adds: options.adds } : {}),
+          ...(options.removes != null ? { removes: options.removes } : {}),
+        },
       })
     },
     adopt(commit: Uint8Array) {
@@ -632,7 +703,11 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     prepareRecovery: prepare,
     async verifyRecoveryRequest(request) {
       try {
-        const verified = authorize(request, 'verifyRecoveryRequest', false)
+        const verified = authorize({
+          request,
+          label: 'verifyRecoveryRequest',
+          requireMember: false,
+        })
         return { groupID, requestID: verified.requestID, requesterDID: verified.requesterDID }
       } catch {
         return null
@@ -668,12 +743,12 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       const admissions = [...(parsed.adds ?? []), ...(parsed.external ? [parsed.committerDID] : [])]
       if (controllerLog != null || binding != null || parsed.bindings != null) {
         for (const did of admissions) {
-          const refusal = bindingRefusal(
-            parsed.bindings?.[did],
+          const refusal = bindingRefusal({
+            value: parsed.bindings?.[did],
             did,
-            parsed.signatureKeys?.[did],
-            controllerLog,
-          )
+            key: parsed.signatureKeys?.[did],
+            log: controllerLog,
+          })
           if (refusal != null)
             return {
               advanced: false,
@@ -758,24 +833,24 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       )
     },
     async confirmationKey({ position, commitDigest }) {
-      return { epoch, key: confirmationKeyAt(epoch, position, commitDigest) }
+      return { epoch, key: confirmationKeyAt({ at: epoch, position, digest: commitDigest }) }
     },
     async sealRecoveryVerdict({ request, verdict }) {
-      const to = authorize(request, 'sealRecoveryVerdict', false)
+      const to = authorize({ request, label: 'sealRecoveryVerdict', requireMember: false })
       if (
         !isRecoveryVerdict(verdict) ||
         verdict.groupID !== groupID ||
         verdict.requestID !== to.requestID
       )
         throw new Error('Verdict does not bind request')
-      return sealReply(
-        SEAL_DOMAIN.verdict,
+      return sealReply({
+        domain: SEAL_DOMAIN.verdict,
         to,
-        fromUTF(JSON.stringify({ signer: localDID, verdict })),
-      )
+        payload: fromUTF(JSON.stringify({ signer: localDID, verdict })),
+      })
     },
     async openRecoveryVerdict({ sealed, requestID }) {
-      const opened = openReply(SEAL_DOMAIN.verdict, sealed, requestID)
+      const opened = openReply({ domain: SEAL_DOMAIN.verdict, sealed, requestID })
       if (opened == null) return null
       try {
         const value = JSON.parse(toUTF(opened)) as OpenedRecoveryVerdict
@@ -792,11 +867,11 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       }
     },
     async sealGroupInfo(request: Uint8Array) {
-      const to = authorize(request, 'sealGroupInfo')
-      return sealReply(
-        SEAL_DOMAIN.groupInfo,
+      const to = authorize({ request, label: 'sealGroupInfo' })
+      return sealReply({
+        domain: SEAL_DOMAIN.groupInfo,
         to,
-        fromUTF(
+        payload: fromUTF(
           JSON.stringify({
             to: to.requesterDID,
             requestID: to.requestID,
@@ -806,14 +881,18 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
             controllerLog,
           } satisfies MemoryGroupInfo),
         ),
-      )
+      })
     },
     async sealLedger(request: Uint8Array) {
-      const to = authorize(request, 'sealLedger')
-      return sealReply(SEAL_DOMAIN.ledger, to, fromUTF(JSON.stringify(serveLedger(ledgerTokens()))))
+      const to = authorize({ request, label: 'sealLedger' })
+      return sealReply({
+        domain: SEAL_DOMAIN.ledger,
+        to,
+        payload: fromUTF(JSON.stringify(serveLedger(ledgerTokens()))),
+      })
     },
     async openSealedLedger({ sealed, requestID }) {
-      const opened = openReply(SEAL_DOMAIN.ledger, sealed, requestID)
+      const opened = openReply({ domain: SEAL_DOMAIN.ledger, sealed, requestID })
       if (opened == null) return null
       try {
         const tokens = JSON.parse(toUTF(opened)) as Array<string>
@@ -855,16 +934,21 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       const candidateBindingID = candidateBinding == null ? undefined : bindingID(candidateBinding)
       let accepted = false
       let tuple: { position: string; commitDigest: string; tag: string } | undefined
-      const commit = encodeMemoryCommit(info.epoch, localDID ?? '', [], {
-        head: info.head,
-        external: true,
-        ...(candidateBinding == null || localDID == null
-          ? {}
-          : {
-              bindings: { [localDID]: candidateBinding },
-              signatureKeys:
-                options.signatureKey == null ? undefined : { [localDID]: options.signatureKey },
-            }),
+      const commit = encodeMemoryCommit({
+        epoch: info.epoch,
+        committerDID: localDID ?? '',
+        entryIDs: [],
+        options: {
+          head: info.head,
+          external: true,
+          ...(candidateBinding == null || localDID == null
+            ? {}
+            : {
+                bindings: { [localDID]: candidateBinding },
+                signatureKeys:
+                  options.signatureKey == null ? undefined : { [localDID]: options.signatureKey },
+              }),
+        },
       })
       return {
         commit,
@@ -882,7 +966,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         confirmationKey: async ({ position, commitDigest }) => {
           if (tuple != null && (tuple.position !== position || tuple.commitDigest !== commitDigest))
             throw new Error('Pending recovery already bound to another commit')
-          const key = confirmationKeyAt(info.epoch + 1, position, commitDigest)
+          const key = confirmationKeyAt({ at: info.epoch + 1, position, digest: commitDigest })
           tuple = { position, commitDigest, tag: tagFor(key, requestID) }
           return key
         },

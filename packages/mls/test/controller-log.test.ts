@@ -53,7 +53,7 @@ async function memberLog() {
     didMethod: 'peer:4',
   })
   if (identity.longForm == null) throw new Error('Missing member long form')
-  const folded = await foldChain(did, [inception])
+  const folded = await foldChain({ did, chain: [inception] })
   if (!folded.ok) throw new Error(folded.reason)
   const head = folded.head
   const member = {
@@ -77,7 +77,7 @@ async function memberLog() {
 
 test('foldControllerLog applies member add and renew from events', async () => {
   const { log, add, renew, member } = await memberLog()
-  const folded = await foldControllerLog(did, log)
+  const folded = await foldControllerLog({ did, log })
   expect(folded.ok).toBe(true)
   if (!folded.ok) throw new Error(folded.reason)
   const addDigest = digestOf(add.event)
@@ -102,7 +102,9 @@ test('foldControllerLog refuses a chain rev', async () => {
       },
       sigs: [],
     } as unknown as SignedEvent
-    expect(await foldControllerLog(did, { chain: [inception, revoke], events: [] })).toEqual({
+    expect(
+      await foldControllerLog({ did, log: { chain: [inception, revoke], events: [] } }),
+    ).toEqual({
       ok: false,
       reason: CHAIN_REVOKE_REFUSED,
       index: 1,
@@ -132,9 +134,9 @@ test('revokeIndices identifies denial gains across forms and generations', async
     { name: 're-revoke at gen 2', chain: reRevoked, subject: long, expected: [1, 5] },
   ]
   for (const { name, chain, subject, expected } of cases) {
-    const folded = await foldChain(did, chain)
+    const folded = await foldChain({ did, chain })
     if (!folded.ok) throw new Error(folded.reason)
-    expect(await revokeIndices(did, chain, subject), name).toEqual(expected)
+    expect(await revokeIndices({ did, chain, subject }), name).toEqual(expected)
   }
 })
 
@@ -143,15 +145,15 @@ test('revokeIndices returns no indices when the chain is invalid', async () => {
   const subject = 'did:key:revoked-device'
   chain.push(await revokeChain({ ...params, chain, subject }))
   chain.push({ ...(await rotateChain({ ...params, chain })), sigs: [] })
-  expect(await revokeIndices(did, chain, subject)).toEqual([])
+  expect(await revokeIndices({ did, chain, subject })).toEqual([])
 })
 
 test('closureOf returns the renew with its add', async () => {
   const { log, add, renew } = await memberLog()
-  const closure = await closureOf(did, log, [digestOf(renew.event)])
+  const closure = await closureOf({ did, log, targets: [digestOf(renew.event)] })
   expect(closure).toEqual({ chain: [inception], events: [add, renew] })
   if (closure == null) throw new Error('Missing closure')
-  const folded = await foldControllerLog(did, closure)
+  const folded = await foldControllerLog({ did, log: closure })
   if (!folded.ok) throw new Error(folded.reason)
   expect(folded.applied).toEqual([digestOf(add.event), digestOf(renew.event)])
 })
@@ -159,11 +161,11 @@ test('closureOf returns the renew with its add', async () => {
 test('closureOf refuses a target pending on a missing parent', async () => {
   const { renew } = await memberLog()
   const log = { chain: [inception], events: [renew] }
-  const folded = await foldControllerLog(did, log)
+  const folded = await foldControllerLog({ did, log })
   if (!folded.ok) throw new Error(folded.reason)
   expect(folded.applied).toEqual([])
   expect(folded.pending).toBe(1)
-  expect(await closureOf(did, log, [digestOf(renew.event)])).toBeUndefined()
+  expect(await closureOf({ did, log, targets: [digestOf(renew.event)] })).toBeUndefined()
 })
 
 test('closureOf refuses a target not applied', async () => {
@@ -178,11 +180,11 @@ test('closureOf refuses a target not applied', async () => {
     lease: 3000,
   })
   log.events.push(renew)
-  const folded = await foldControllerLog(did, log)
+  const folded = await foldControllerLog({ did, log })
   if (!folded.ok) throw new Error(folded.reason)
   expect(folded.applied).not.toContain(digestOf(renew.event))
   expect(folded.rejected).toBe(1)
-  expect(await closureOf(did, log, [digestOf(renew.event)])).toBeUndefined()
+  expect(await closureOf({ did, log, targets: [digestOf(renew.event)] })).toBeUndefined()
 })
 
 test('closureOf keeps authenticated copies and excludes unrelated events', async () => {
@@ -209,7 +211,11 @@ test('closureOf keeps authenticated copies and excludes unrelated events', async
     renew,
     add,
   ]
-  const closure = await closureOf(did, log, [digestOf(renew.event), digestOf(add.event)])
+  const closure = await closureOf({
+    did,
+    log,
+    targets: [digestOf(renew.event), digestOf(add.event)],
+  })
   expect(closure).toEqual({
     chain: [inception],
     events: [add, renew],
@@ -248,7 +254,9 @@ test.each([false, true])(
     log.events = reverse ? [alternative, renew, add] : [add, renew, alternative]
     const canonical = (await pruneLog({ did: did, input: log })).events
     expect(canonical).toHaveLength(2)
-    expect((await closureOf(did, log, [digestOf(renew.event)]))?.events).toEqual(canonical)
+    expect((await closureOf({ did, log, targets: [digestOf(renew.event)] }))?.events).toEqual(
+      canonical,
+    )
   },
 )
 
@@ -278,34 +286,34 @@ test('closureOf includes every ancestor back to the epoch anchor', async () => {
     add: addDigest,
   })
   log.events = [remove, later, { ...revoke, sigs: add.sigs }, revoke, ...log.events]
-  expect(await closureOf(did, log, [digestOf(later.event)])).toEqual({
+  expect(await closureOf({ did, log, targets: [digestOf(later.event)] })).toEqual({
     chain: [inception],
     events: [add, renew, revoke, later],
   })
   log.events = log.events.filter((entry) => entry !== renew)
-  expect(await closureOf(did, log, [digestOf(later.event)])).toBeUndefined()
+  expect(await closureOf({ did, log, targets: [digestOf(later.event)] })).toBeUndefined()
 })
 
 test('closureOf refuses a missing target', async () => {
   const { log } = await memberLog()
-  expect(await closureOf(did, log, [digestOf('missing target')])).toBeUndefined()
+  expect(await closureOf({ did, log, targets: [digestOf('missing target')] })).toBeUndefined()
 })
 
 test('closureOf refuses a log that does not fold', async () => {
   const { log, renew } = await memberLog()
   log.chain = [{ ...inception, sigs: [] }]
-  expect((await foldControllerLog(did, log)).ok).toBe(false)
-  expect(await closureOf(did, log, [digestOf(renew.event)])).toBeUndefined()
+  expect((await foldControllerLog({ did, log })).ok).toBe(false)
+  expect(await closureOf({ did, log, targets: [digestOf(renew.event)] })).toBeUndefined()
 })
 
 test('closureOf refuses the epoch anchor as a target', async () => {
   const { log, head } = await memberLog()
-  expect(await closureOf(did, log, [head.epoch])).toBeUndefined()
+  expect(await closureOf({ did, log, targets: [head.epoch] })).toBeUndefined()
 })
 
 test('closureOf returns the chain alone for empty targets', async () => {
   const { log } = await memberLog()
-  expect(await closureOf(did, log, [])).toEqual({ chain: [inception], events: [] })
+  expect(await closureOf({ did, log, targets: [] })).toEqual({ chain: [inception], events: [] })
 })
 
 describe('saturated controller epoch', () => {
@@ -320,7 +328,7 @@ describe('saturated controller epoch', () => {
     if (inception?.event.t !== 'icp' || add == null) throw new Error('Missing saturated fixture')
     controller = didFromInception(inception.event as InceptionEvent)
     addDigest = digestOf(add.event)
-    const folded = await foldControllerLog(controller, log)
+    const folded = await foldControllerLog({ did: controller, log })
     if (!folded.ok) throw new Error(folded.reason)
     expect(folded.applied).toHaveLength(MAX_EPOCH_EVENTS + 1)
     expect(folded.applied).toContain(addDigest)
@@ -328,11 +336,11 @@ describe('saturated controller epoch', () => {
   })
 
   test('closureOf refuses a saturated epoch for an applied target', async () => {
-    expect(await closureOf(controller, log, [addDigest])).toBeUndefined()
+    expect(await closureOf({ did: controller, log, targets: [addDigest] })).toBeUndefined()
   })
 
   test('closureOf refuses a saturated epoch even for empty targets', async () => {
-    expect(await closureOf(controller, log, [])).toBeUndefined()
+    expect(await closureOf({ did: controller, log, targets: [] })).toBeUndefined()
   })
 })
 
@@ -340,7 +348,7 @@ test('mutating a closure does not change the input log', async () => {
   const fixture = await memberLog()
   const log = structuredClone(fixture.log)
   const before = structuredClone(log)
-  const closure = await closureOf(did, log, [digestOf(fixture.renew.event)])
+  const closure = await closureOf({ did, log, targets: [digestOf(fixture.renew.event)] })
   if (closure == null) throw new Error('Missing closure')
   const chainEntry = closure.chain[0]
   const eventEntry = closure.events[0]
@@ -373,11 +381,14 @@ describe('controller chain adapter', () => {
 
   test('folds inception and snapshot-bearing rotation chains', async () => {
     const chain = [inception]
-    const first = await foldChain(did, chain)
+    const first = await foldChain({ did, chain })
     expect(first.ok).toBe(true)
     if (!first.ok) throw new Error(first.reason)
     expect(first.states).toHaveLength(1)
-    const folded = await foldChain(did, [...chain, await rotateChain({ ...params, chain })])
+    const folded = await foldChain({
+      did,
+      chain: [...chain, await rotateChain({ ...params, chain })],
+    })
     expect(folded.ok).toBe(true)
     if (!folded.ok) throw new Error(folded.reason)
     expect(folded.states).toHaveLength(2)
@@ -400,7 +411,7 @@ describe('controller chain adapter', () => {
         ),
       ),
     ]
-    expect(await foldChain(did, [inception, { event, sigs }])).toMatchObject({
+    expect(await foldChain({ did, chain: [inception, { event, sigs }] })).toMatchObject({
       ok: false,
       reason: ROTATE_NEEDS_SNAPSHOT,
     })
@@ -422,7 +433,7 @@ describe('controller chain adapter', () => {
     } as unknown as SignedEvent
     expect(hasChainRevoke([inception, revoke])).toBe(true)
     expect(hasChainRevoke([null, {}, inception])).toBe(false)
-    expect(await foldChain(did, [inception, revoke])).toEqual({
+    expect(await foldChain({ did, chain: [inception, revoke] })).toEqual({
       ok: false,
       reason: CHAIN_REVOKE_REFUSED,
       index: 1,
@@ -433,7 +444,7 @@ describe('controller chain adapter', () => {
     const chain: Array<SignedEvent> = [inception]
     chain.push(await revokeChain({ ...params, chain, subject: 'did:key:A' }))
     chain.push(await revokeChain({ ...params, chain, subject: 'did:key:B' }))
-    const folded = await foldChain(did, chain)
+    const folded = await foldChain({ did, chain })
     expect(folded.ok).toBe(true)
     if (!folded.ok) throw new Error(folded.reason)
     const head = folded.states.at(-1)

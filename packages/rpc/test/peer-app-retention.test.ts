@@ -17,7 +17,13 @@ const room = defineGroupProtocol({
 
 type Protocols = { room: typeof room }
 
-function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>) {
+type MakePeerParams = {
+  hub: FakeHub
+  localDID: string
+  handlers: Record<string, unknown>
+}
+
+function makePeer({ hub, localDID, handlers }: MakePeerParams) {
   const crypto = createFakeCrypto({ epoch: 1, localDID })
   const peer = createGroupPeer<Protocols>({
     hub,
@@ -35,10 +41,14 @@ describe('per-procedure retention for app events', () => {
     const postedSeen: Array<unknown> = []
     const typingSeen: Array<unknown> = []
 
-    const alice = makePeer(hub, 'alice', {})
-    const bob = makePeer(hub, 'bob', {
-      'room/posted': (ctx: { data: unknown }) => void postedSeen.push(ctx.data),
-      'room/typing': (ctx: { data: unknown }) => void typingSeen.push(ctx.data),
+    const alice = makePeer({ hub, localDID: 'alice', handlers: {} })
+    const bob = makePeer({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'room/posted': (ctx: { data: unknown }) => void postedSeen.push(ctx.data),
+        'room/typing': (ctx: { data: unknown }) => void typingSeen.push(ctx.data),
+      },
     })
     await flush()
 

@@ -30,28 +30,31 @@ export function createOpenOncePath<Opened>(
     })
   return (onOpened: (value: Opened) => void): (() => void) => {
     listeners.add(onOpened)
-    unsubscribe ??= mux.onInbound(topicID, (message, ack) => {
-      let handled = true
-      void ingress(async () => {
-        if (await wakeup?.(message)) return
-        let opened: GroupUnwrapResult
-        try {
-          opened = await unwrap(message.payload)
-        } catch (error) {
-          note?.(message, error)
-          throw error
-        }
-        note?.(message, undefined)
-        const value = project(message, opened)
-        if (value === undefined) return
-        for (const listener of [...listeners]) listener(value)
-      })
-        .catch((error: unknown) => {
-          if (retainOnFailure?.(message, error) === true) handled = false
+    unsubscribe ??= mux.onInbound({
+      topicID,
+      listener: (message, ack) => {
+        let handled = true
+        void ingress(async () => {
+          if (await wakeup?.(message)) return
+          let opened: GroupUnwrapResult
+          try {
+            opened = await unwrap(message.payload)
+          } catch (error) {
+            note?.(message, error)
+            throw error
+          }
+          note?.(message, undefined)
+          const value = project(message, opened)
+          if (value === undefined) return
+          for (const listener of [...listeners]) listener(value)
         })
-        .finally(() => {
-          if (handled) ack()
-        })
+          .catch((error: unknown) => {
+            if (retainOnFailure?.(message, error) === true) handled = false
+          })
+          .finally(() => {
+            if (handled) ack()
+          })
+      },
     })
     return () => {
       listeners.delete(onOpened)

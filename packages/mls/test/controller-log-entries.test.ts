@@ -13,7 +13,7 @@ import {
   epochHeads,
   snapshotOf,
 } from '@kokuin/controller'
-import { type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { type MultiKeyIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import { defaultProposalTypes, encode, joinGroup, mlsMessageEncoder, nodeTypes } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -27,6 +27,7 @@ import {
   nativeState,
 } from '../src/engine/native-state.js'
 import { ownedLeaf } from '../src/engine/state-access.js'
+import type { GroupHandle } from '../src/group.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { deviceDenyHolderFor, resolveMLSContext, withJudging } from '../src/group-context.js'
 import { createGroup } from '../src/group-create.js'
@@ -39,7 +40,7 @@ import { verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { DEVICE_ENTRY_TYPE, recordedLogOf } from '../src/registry.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { denyEffects } from './fixtures/controller-chain.js'
-import { buildEpoch } from './fixtures/controller-epoch.js'
+import { buildEpoch, type Epoch, type EpochMember } from './fixtures/controller-epoch.js'
 import {
   bundleBytes,
   constructFromEngine,
@@ -132,12 +133,20 @@ test('a throwing judging scope leaves the original context unchanged', async () 
 })
 
 async function head(did: string, log: ControllerLog) {
-  const folded = await foldControllerLog(did, log)
+  const folded = await foldControllerLog({ did, log })
   if (!folded.ok) throw new Error(folded.reason)
   return folded.head
 }
 
-async function fixture({ members = 1, creatorMember = false } = {}) {
+type Fixture = Epoch & {
+  group: GroupHandle
+  identity: MultiKeyIdentity | OwnIdentity
+  binding: ControllerBinding
+  member: EpochMember
+  publish: (entries: Array<string>) => void
+}
+
+async function fixture({ members = 1, creatorMember = false } = {}): Promise<Fixture> {
   vi.spyOn(Date, 'now').mockReturnValue(150000)
   const epoch = await buildEpoch({ members })
   const member = epoch.members[0]
@@ -166,9 +175,13 @@ async function fixture({ members = 1, creatorMember = false } = {}) {
   return { ...epoch, group, identity, binding, member, publish }
 }
 
-type Fixture = Awaited<ReturnType<typeof fixture>>
+type GrantParams = {
+  f: Fixture
+  identity: OwnIdentity
+  exp?: number
+}
 
-async function grant(f: Fixture, identity: OwnIdentity, exp = 800): Promise<ControllerBinding> {
+async function grant({ f, identity, exp = 800 }: GrantParams): Promise<ControllerBinding> {
   return {
     id: f.did,
     prefix: f.log.chain,
@@ -206,7 +219,13 @@ async function renewed(f: Fixture): Promise<ControllerLog> {
   }
 }
 
-async function logToken(f: Fixture, proof: ControllerLog, op: 'log' | 'seed' = 'log') {
+type LogTokenParams = {
+  f: Fixture
+  proof: ControllerLog
+  op?: 'log' | 'seed'
+}
+
+async function logToken({ f, proof, op = 'log' }: LogTokenParams) {
   return signLedgerEntry({
     identity: f.identity,
     entry: {
@@ -220,7 +239,11 @@ async function logToken(f: Fixture, proof: ControllerLog, op: 'log' | 'seed' = '
 
 async function receiver(f: Fixture) {
   const identity = agent(61)
-  return lowLevelWelcome(f.group, identity, await timedBinding({ identity, iat: 100, exp: 900 }))
+  return lowLevelWelcome({
+    group: f.group,
+    identity,
+    binding: await timedBinding({ identity, iat: 100, exp: 900 }),
+  })
 }
 
 test('createGroup with a membership creator seeds the registry from controllerLog', async () => {
@@ -264,11 +287,11 @@ test('createGroup with a creator log that already denies an edge device seeds th
   })
   const peer = agent(61)
   const { invite } = await api.createInvite({ group, identity: f.identity, recipientDID: peer.id })
-  const bundle = await rawBundle(
+  const bundle = await rawBundle({
     group,
-    peer,
-    await timedBinding({ identity: peer, iat: 100, exp: 900 }),
-  )
+    identity: peer,
+    binding: await timedBinding({ identity: peer, iat: 100, exp: 900 }),
+  })
   const result = await api.commitInvite({
     now: Date.now,
     group,
@@ -281,11 +304,11 @@ test('createGroup with a creator log that already denies an edge device seeds th
     welcome: result.welcomeMessage,
     keyPackageBundle: bundleBytes({ ...bundle, ownerDID: peer.id }),
   })
-  const deniedBundle = await rawBundle(
-    joined,
-    denied,
-    await timedBinding({ identity: denied, iat: 100, exp: 900 }),
-  )
+  const deniedBundle = await rawBundle({
+    group: joined,
+    identity: denied,
+    binding: await timedBinding({ identity: denied, iat: 100, exp: 900 }),
+  })
   const next = await api.createInvite({ group: joined, identity: peer, recipientDID: denied.id })
   await expect(
     api.commitInvite({
@@ -312,14 +335,16 @@ test('lifecycle createGroup without controllerLog is refused', async () => {
 
 test('renewLeaf with a new grant past the recorded lease succeeds when the bundled renewal covers it', async () => {
   const f = await fixture()
-  const binding = await grant(f, f.identity, 1500)
+  const binding = await grant({ f, identity: f.identity, exp: 1500 })
   const leaf = leafAt(engineState(f.group).ratchetTree, 0)
   if (leaf == null) throw new Error('Missing leaf')
   const credential = {
     ...leaf.credential,
     identity: new TextEncoder().encode(JSON.stringify({ id: f.identity.id, controller: binding })),
   }
-  await expect(validateEntry(f.group, ownedLeaf({ ...leaf, credential }))).rejects.toThrow()
+  await expect(
+    validateEntry({ group: f.group, leaf: ownedLeaf({ ...leaf, credential }) }),
+  ).rejects.toThrow()
   const result = await api.renewLeaf({
     now: Date.now,
     group: f.group,
@@ -342,7 +367,11 @@ test('commitWithEntries validates an Add against the candidate registry', async 
     controllerLog: empty,
   })
   const bob = agent(62)
-  const bundle = await rawBundle(group, bob, await grant(f, bob))
+  const bundle = await rawBundle({
+    group,
+    identity: bob,
+    binding: await grant({ f, identity: bob }),
+  })
   const { invite } = await api.createInvite({
     group,
     identity: f.identity,
@@ -365,7 +394,11 @@ test("member processes an invite commit whose log entry carries the issuing memb
   const f = await fixture()
   const { author, joined } = await receiver(f)
   const bob = agent(62)
-  const bundle = await rawBundle(author, bob, await grant(f, bob, 1500))
+  const bundle = await rawBundle({
+    group: author,
+    identity: bob,
+    binding: await grant({ f, identity: bob, exp: 1500 }),
+  })
   const { invite } = await api.createInvite({
     group: author,
     identity: f.identity,
@@ -387,7 +420,11 @@ test("member processes an invite commit whose log entry carries the issuing memb
 test('commit adding an mbr leaf without the needed log entry is refused', async () => {
   const f = await fixture()
   const bob = agent(62)
-  const bundle = await rawBundle(f.group, bob, await grant(f, bob, 1500))
+  const bundle = await rawBundle({
+    group: f.group,
+    identity: bob,
+    binding: await grant({ f, identity: bob, exp: 1500 }),
+  })
   const result = await rawCommit({
     group: f.group,
     proposals: [
@@ -402,7 +439,11 @@ test('commit adding an mbr leaf without the needed log entry is refused', async 
 test('author refuses to build a commit its receivers would reject', async () => {
   const f = await fixture()
   const bob = agent(62)
-  const bundle = await rawBundle(f.group, bob, await grant(f, bob, 1500))
+  const bundle = await rawBundle({
+    group: f.group,
+    identity: bob,
+    binding: await grant({ f, identity: bob, exp: 1500 }),
+  })
   const { invite } = await api.createInvite({
     group: f.group,
     identity: f.identity,
@@ -468,19 +509,22 @@ test('log entry from a device bound to another controller is refused', async () 
       }),
     ),
   }
-  const bundle = await rawBundle(f.group, outsider, binding)
+  const bundle = await rawBundle({ group: f.group, identity: outsider, binding })
   engineState(f.group).ratchetTree.push(undefined, {
     nodeType: nodeTypes.leaf,
     leaf: bundle.publicPackage.leafNode,
   })
   await expect(
-    verifyLifecycleProof(f.group, {
-      issuer: outsider.id,
-      entry: {
-        type: DEVICE_ENTRY_TYPE,
-        groupID: f.group.groupID,
-        subject: f.did,
-        value: { op: 'log', proof: { chain: [], events: [] } },
+    verifyLifecycleProof({
+      group: f.group,
+      verified: {
+        issuer: outsider.id,
+        entry: {
+          type: DEVICE_ENTRY_TYPE,
+          groupID: f.group.groupID,
+          subject: f.did,
+          value: { op: 'log', proof: { chain: [], events: [] } },
+        },
       },
     }),
   ).rejects.toMatchObject({ reason: 'wrong-controller' })
@@ -488,7 +532,7 @@ test('log entry from a device bound to another controller is refused', async () 
 
 test('two log entries in one commit are refused', async () => {
   const f = await fixture()
-  const token = await logToken(f, { chain: [], events: [] })
+  const token = await logToken({ f, proof: { chain: [], events: [] } })
   await expect(
     commitWithEntries({ group: f.group, proposals: [], enacted: [token, token] }),
   ).rejects.toMatchObject({ reason: 'effects-mismatch' })
@@ -523,18 +567,18 @@ test('log entry beside a proof is refused', async () => {
     commitWithEntries({
       group: f.group,
       proposals: [],
-      enacted: [await logToken(f, { chain: [], events: [] }), proof],
+      enacted: [await logToken({ f, proof: { chain: [], events: [] } }), proof],
     }),
   ).rejects.toMatchObject({ reason: 'effects-mismatch' })
 })
 
 test('lapsed sender cannot publish a log entry', async () => {
   const f = await fixture()
-  const { author } = await lowLevelWelcome(
-    f.group,
-    agent(61),
-    await timedBinding({ identity: agent(61), iat: 901, exp: 1000 }),
-  )
+  const { author } = await lowLevelWelcome({
+    group: f.group,
+    identity: agent(61),
+    binding: await timedBinding({ identity: agent(61), iat: 901, exp: 1000 }),
+  })
   await expect(
     api.publishControllerLog({ group: author, log: await renewed(f) }),
   ).rejects.toMatchObject({
@@ -548,7 +592,7 @@ test('renewLeaf with controllerLog carries the renewal the new grant needs', asy
   const result = await api.renewLeaf({
     now: Date.now,
     group: author,
-    binding: await grant(f, f.identity, 1500),
+    binding: await grant({ f, identity: f.identity, exp: 1500 }),
     controllerLog: await renewed(f),
   })
   f.publish(result.newGroup.ledgerTokens)
@@ -639,7 +683,7 @@ test('live lifecycle gate refuses a seed after ledger position zero', async () =
     commitWithEntries({
       group: f.group,
       proposals: [],
-      enacted: [await logToken(f, f.log, 'seed')],
+      enacted: [await logToken({ f, proof: f.log, op: 'seed' })],
     }),
   ).rejects.toMatchObject({ reason: 'detached' })
 })
@@ -648,13 +692,13 @@ test('an unchanged evidenced child retains its binding against the candidate reg
   const f = await fixture()
   const issuer = agent(61)
   const parent = await timedBinding({ identity: issuer, iat: 90, exp: 900 })
-  const withIssuer = await lowLevelWelcome(f.group, issuer, parent)
+  const withIssuer = await lowLevelWelcome({ group: f.group, identity: issuer, binding: parent })
   const bystander = agent(63)
-  const withBystander = await lowLevelWelcome(
-    withIssuer.author,
-    bystander,
-    await timedBinding({ identity: bystander, iat: 100, exp: 900 }),
-  )
+  const withBystander = await lowLevelWelcome({
+    group: withIssuer.author,
+    identity: bystander,
+    binding: await timedBinding({ identity: bystander, iat: 100, exp: 900 }),
+  })
   const child = agent(62)
   const childBinding = await timedBinding({
     identity: child,
@@ -663,7 +707,11 @@ test('an unchanged evidenced child retains its binding against the candidate reg
     issuer,
     parent: parent.capability,
   })
-  const withChild = await lowLevelWelcome(withBystander.author, child, childBinding)
+  const withChild = await lowLevelWelcome({
+    group: withBystander.author,
+    identity: child,
+    binding: childBinding,
+  })
   await withBystander.joined.processMessage({ message: withChild.message })
   const revoke = await createRotate({
     seed: f.seed,
@@ -709,7 +757,7 @@ test.each(['author', 'receiver'] as const)(
       member: { add: f.member.add, g: 0 },
       iat: 100,
     }
-    const bundle = await rawBundle(f.group, f.member.identity, binding)
+    const bundle = await rawBundle({ group: f.group, identity: f.member.identity, binding })
     const added = await rawCommit({
       group: f.group,
       proposals: [
@@ -738,11 +786,11 @@ test.each(['author', 'receiver'] as const)(
     })
     const firstAuthor = await deriveGroup({ group: f.group, state: added.newState as EngineState })
     const peer = agent(63)
-    const peerBundle = await rawBundle(
-      firstAuthor,
-      peer,
-      await timedBinding({ identity: peer, iat: 100, exp: 900 }),
-    )
+    const peerBundle = await rawBundle({
+      group: firstAuthor,
+      identity: peer,
+      binding: await timedBinding({ identity: peer, iat: 100, exp: 900 }),
+    })
     const peerCommit = await rawCommit({
       group: firstAuthor,
       proposals: [
@@ -805,24 +853,28 @@ test.each(['completed', 'failed'] as const)(
   async (firstAttempt) => {
     const f = await fixture()
     vi.mocked(Date.now).mockReturnValue(170000)
-    const stale = await lowLevelWelcome(
-      f.group,
-      f.member.identity,
-      await timedBinding({ identity: f.member.identity, iat: 150, exp: 900 }),
-    )
+    const stale = await lowLevelWelcome({
+      group: f.group,
+      identity: f.member.identity,
+      binding: await timedBinding({ identity: f.member.identity, iat: 150, exp: 900 }),
+    })
     const peer = agent(62)
-    const receiving = await lowLevelWelcome(
-      stale.author,
-      peer,
-      await timedBinding({ identity: peer, iat: 100, exp: 900 }),
-    )
+    const receiving = await lowLevelWelcome({
+      group: stale.author,
+      identity: peer,
+      binding: await timedBinding({ identity: peer, iat: 100, exp: 900 }),
+    })
     const binding: ControllerBinding = {
       id: f.did,
       prefix: f.log.chain,
       member: { add: f.member.add, g: 0 },
       iat: 160,
     }
-    const bundle = await rawBundle(receiving.author, f.member.identity, binding)
+    const bundle = await rawBundle({
+      group: receiving.author,
+      identity: f.member.identity,
+      binding,
+    })
     const { invite } = await api.createInvite({
       group: receiving.author,
       identity: f.identity,
@@ -915,11 +967,11 @@ test.each(['completed', 'failed'] as const)(
   async (firstAttempt) => {
     const f = await fixture()
     const peer = agent(62)
-    const members = await lowLevelWelcome(
-      f.group,
-      peer,
-      await timedBinding({ identity: peer, iat: 150, exp: 900 }),
-    )
+    const members = await lowLevelWelcome({
+      group: f.group,
+      identity: peer,
+      binding: await timedBinding({ identity: peer, iat: 150, exp: 900 }),
+    })
     const index = members.author.findMemberLeafIndex(peer.id)
     if (index == null) throw new Error('Missing member')
     const token = await signLedgerEntry({
@@ -1005,15 +1057,17 @@ test.each(['completed', 'failed'] as const)(
 test('renewal then clock in one envelope uses the renewed lease on commit and receive', async () => {
   const f = await fixture({ creatorMember: true })
   const peer = agent(61)
-  const { author, joined } = await belowGateWelcome(
-    f.group,
-    peer,
-    await timedBinding({ identity: peer, iat: 100, exp: 3000 }),
-  )
-  const renewal = await logToken(
+  const { author, joined } = await belowGateWelcome({
+    group: f.group,
+    identity: peer,
+    binding: await timedBinding({ identity: peer, iat: 100, exp: 3000 }),
+  })
+  const renewal = await logToken({
     f,
-    (await api.controllerLogDelta({ group: author, log: await renewed(f) })) ?? (await renewed(f)),
-  )
+    proof:
+      (await api.controllerLogDelta({ group: author, log: await renewed(f) })) ??
+      (await renewed(f)),
+  })
   const clock = await signLedgerEntry({
     identity: f.identity,
     entry: {

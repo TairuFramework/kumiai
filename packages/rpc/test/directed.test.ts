@@ -10,7 +10,7 @@ import { decodeAppAAD } from '../src/app-aad.js'
 import type { GroupUnwrapResult } from '../src/crypto.js'
 import { createDirectedClient, createInboxAcceptor, createInboxPath } from '../src/directed.js'
 import { encodeDirectedPayload } from '../src/directed-tag.js'
-import { createHubMux } from '../src/hub-mux.js'
+import { createHubMux, type HubMux } from '../src/hub-mux.js'
 import { inboxTopic } from '../src/topic.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 
@@ -52,13 +52,15 @@ const protocol = {
 type Protocol = typeof protocol
 type Handlers = ProcedureHandlers<Protocol>
 
-function member(
-  hub: FakeHub,
-  localDID: string,
-  handlers: Record<string, unknown>,
-  unwrap?: GroupUnwrap,
-  onWrapAAD?: (aad: Uint8Array | undefined) => void,
-) {
+type MemberParams = {
+  hub: FakeHub
+  localDID: string
+  handlers: Record<string, unknown>
+  unwrap?: GroupUnwrap
+  onWrapAAD?: (aad: Uint8Array | undefined) => void
+}
+
+function member({ hub, localDID, handlers, unwrap, onWrapAAD }: MemberParams) {
   const crypto = createFakeCrypto({ localDID })
   const mux = createHubMux({ hub, localDID })
   const topicID = inboxTopic({ secret: SECRET, epoch: EPOCH, memberDID: localDID })
@@ -84,13 +86,15 @@ function member(
   return { mux, acceptor }
 }
 
-function caller(
-  hub: FakeHub,
-  localDID: string,
-  memberDID: string,
-  sessionID: string,
-  onWrapAAD?: (aad: Uint8Array | undefined) => void,
-) {
+type CallerParams = {
+  hub: FakeHub
+  localDID: string
+  memberDID: string
+  sessionID: string
+  onWrapAAD?: (aad: Uint8Array | undefined) => void
+}
+
+function caller({ hub, localDID, memberDID, sessionID, onWrapAAD }: CallerParams) {
   const crypto = createFakeCrypto({ localDID })
   const mux = createHubMux({ hub, localDID })
   const receiveTopicID = inboxTopic({ secret: SECRET, epoch: EPOCH, memberDID: localDID })
@@ -118,10 +122,18 @@ function caller(
 describe('directed RPC', () => {
   test('a directed request reaches the target inbox server and returns its reply', async () => {
     const hub = new FakeHub()
-    const bob = member(hub, 'bob', {
-      'rpc/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+    const bob = member({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'rpc/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+      },
     })
-    const { client, dispose, mux: aliceMux } = caller(hub, 'alice', 'bob', 'session-a-b')
+    const {
+      client,
+      dispose,
+      mux: aliceMux,
+    } = caller({ hub, localDID: 'alice', memberDID: 'bob', sessionID: 'session-a-b' })
 
     const result = await client.request('rpc/double', { param: { n: 21 } })
     expect(result).toEqual({ n: 42 })
@@ -135,19 +147,24 @@ describe('directed RPC', () => {
   test('directed frame binds its destination topic as AAD', async () => {
     const hub = new FakeHub()
     const bobAAD: Array<Uint8Array | undefined> = []
-    const bob = member(
+    const bob = member({
       hub,
-      'bob',
-      { 'rpc/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }) },
-      undefined,
-      (aad) => bobAAD.push(aad),
-    )
+      localDID: 'bob',
+      handlers: { 'rpc/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }) },
+      onWrapAAD: (aad) => bobAAD.push(aad),
+    })
     const aliceAAD: Array<Uint8Array | undefined> = []
     const {
       client,
       dispose,
       mux: aliceMux,
-    } = caller(hub, 'alice', 'bob', 'session-a-b', (aad) => aliceAAD.push(aad))
+    } = caller({
+      hub,
+      localDID: 'alice',
+      memberDID: 'bob',
+      sessionID: 'session-a-b',
+      onWrapAAD: (aad) => aliceAAD.push(aad),
+    })
 
     const result = await client.request('rpc/double', { param: { n: 21 } })
     expect(result).toEqual({ n: 42 })
@@ -180,18 +197,27 @@ describe('directed RPC', () => {
 
   test('two callers to the same member are served independently', async () => {
     const hub = new FakeHub()
-    const bob = member(hub, 'bob', {
-      'rpc/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+    const bob = member({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'rpc/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+      },
     })
 
     type CallerEntry = {
-      mux: ReturnType<typeof createHubMux>
+      mux: HubMux
       client: Client<Protocol>
       dispose: () => Promise<void>
       n: number
     }
     const callers: Array<CallerEntry> = ['alice', 'carol'].map((localDID, i) => {
-      const { mux, client, dispose } = caller(hub, localDID, 'bob', `session-${localDID}`)
+      const { mux, client, dispose } = caller({
+        hub,
+        localDID,
+        memberDID: 'bob',
+        sessionID: `session-${localDID}`,
+      })
       return { mux, client, dispose, n: (i + 1) * 10 }
     })
 
@@ -220,30 +246,43 @@ describe('directed RPC security', () => {
       const result = await bobCrypto.unwrap({ bytes })
       return result.payload as unknown as GroupUnwrapResult
     }
-    const bob = member(
+    const bob = member({
       hub,
-      'bob',
-      {
+      localDID: 'bob',
+      handlers: {
         'rpc/double': (ctx: { param: { n: number } }) => {
           calls.push(ctx.param.n)
           return { n: ctx.param.n * 2 }
         },
       },
-      senderless,
-    )
-    const { client, dispose, mux: aliceMux } = caller(hub, 'alice', 'bob', 'session-a-b')
+      unwrap: senderless,
+    })
+    const {
+      client,
+      dispose,
+      mux: aliceMux,
+    } = caller({ hub, localDID: 'alice', memberDID: 'bob', sessionID: 'session-a-b' })
 
     void client.request('rpc/double', { param: { n: 3 } }).catch(() => {})
     await flush(60)
     expect(calls).toEqual([])
 
-    const answering = member(hub, 'bob-answering', {
-      'rpc/double': (ctx: { param: { n: number } }) => {
-        calls.push(ctx.param.n)
-        return { n: ctx.param.n * 2 }
+    const answering = member({
+      hub,
+      localDID: 'bob-answering',
+      handlers: {
+        'rpc/double': (ctx: { param: { n: number } }) => {
+          calls.push(ctx.param.n)
+          return { n: ctx.param.n * 2 }
+        },
       },
     })
-    const second = caller(hub, 'alice-answering', 'bob-answering', 'session-a-b2')
+    const second = caller({
+      hub,
+      localDID: 'alice-answering',
+      memberDID: 'bob-answering',
+      sessionID: 'session-a-b2',
+    })
     await second.client.request('rpc/double', { param: { n: 3 } })
     expect(calls).toEqual([3])
 
@@ -260,10 +299,18 @@ describe('directed RPC security', () => {
 
   test('the hub never sees directed request plaintext', async () => {
     const hub = new FakeHub()
-    const bob = member(hub, 'bob', {
-      'rpc/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+    const bob = member({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'rpc/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+      },
     })
-    const { client, dispose, mux: aliceMux } = caller(hub, 'alice', 'bob', 'session-a-b')
+    const {
+      client,
+      dispose,
+      mux: aliceMux,
+    } = caller({ hub, localDID: 'alice', memberDID: 'bob', sessionID: 'session-a-b' })
 
     const result = await client.request('rpc/double', { param: { n: 21 } })
     expect(result).toEqual({ n: 42 })
@@ -281,13 +328,21 @@ describe('directed RPC security', () => {
   test('a spliced frame from another sender is dropped, not served', async () => {
     const hub = new FakeHub()
     const calls: Array<number> = []
-    const bob = member(hub, 'bob', {
-      'rpc/double': (ctx: { param: { n: number } }) => {
-        calls.push(ctx.param.n)
-        return { n: ctx.param.n * 2 }
+    const bob = member({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'rpc/double': (ctx: { param: { n: number } }) => {
+          calls.push(ctx.param.n)
+          return { n: ctx.param.n * 2 }
+        },
       },
     })
-    const { client, dispose, mux: aliceMux } = caller(hub, 'alice', 'bob', 'session-a-b')
+    const {
+      client,
+      dispose,
+      mux: aliceMux,
+    } = caller({ hub, localDID: 'alice', memberDID: 'bob', sessionID: 'session-a-b' })
     await client.request('rpc/double', { param: { n: 1 } })
     expect(calls).toEqual([1])
 
@@ -316,13 +371,21 @@ describe('directed RPC security', () => {
   test('the handler reads the MLS-recovered caller as message.payload.iss', async () => {
     const hub = new FakeHub()
     let seenIss: string | undefined | 'UNSET' = 'UNSET'
-    const bob = member(hub, 'bob', {
-      'rpc/double': (ctx: { param: { n: number }; message: { payload: { iss?: string } } }) => {
-        seenIss = ctx.message.payload.iss
-        return { n: ctx.param.n * 2 }
+    const bob = member({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'rpc/double': (ctx: { param: { n: number }; message: { payload: { iss?: string } } }) => {
+          seenIss = ctx.message.payload.iss
+          return { n: ctx.param.n * 2 }
+        },
       },
     })
-    const { client, dispose, mux: aliceMux } = caller(hub, 'alice', 'bob', 'session-a-b')
+    const {
+      client,
+      dispose,
+      mux: aliceMux,
+    } = caller({ hub, localDID: 'alice', memberDID: 'bob', sessionID: 'session-a-b' })
 
     await client.request('rpc/double', { param: { n: 21 } })
     expect(seenIss).toBe('alice')
@@ -343,19 +406,23 @@ describe('directed RPC security', () => {
         if (++arrived === 2) resolve()
       }
     })
-    const bob = member(hub, 'bob', {
-      'rpc/double': async (ctx: {
-        param: { n: number }
-        message: { payload: { iss?: string } }
-      }) => {
-        release?.()
-        await bothInFlight
-        seen[ctx.param.n] = ctx.message.payload.iss
-        return { n: ctx.param.n * 2 }
+    const bob = member({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'rpc/double': async (ctx: {
+          param: { n: number }
+          message: { payload: { iss?: string } }
+        }) => {
+          release?.()
+          await bothInFlight
+          seen[ctx.param.n] = ctx.message.payload.iss
+          return { n: ctx.param.n * 2 }
+        },
       },
     })
-    const alice = caller(hub, 'alice', 'bob', 'session-alice')
-    const carol = caller(hub, 'carol', 'bob', 'session-carol')
+    const alice = caller({ hub, localDID: 'alice', memberDID: 'bob', sessionID: 'session-alice' })
+    const carol = caller({ hub, localDID: 'carol', memberDID: 'bob', sessionID: 'session-carol' })
 
     await Promise.all([
       alice.client.request('rpc/double', { param: { n: 1 } }),
@@ -374,10 +441,14 @@ describe('directed RPC security', () => {
   test('a caller-forged sender header is overwritten with the MLS-recovered sender', async () => {
     const hub = new FakeHub()
     let seenIss: string | undefined | 'UNSET' = 'UNSET'
-    const bob = member(hub, 'bob', {
-      'rpc/double': (ctx: { param: { n: number }; message: { payload: { iss?: string } } }) => {
-        seenIss = ctx.message.payload.iss
-        return { n: ctx.param.n * 2 }
+    const bob = member({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'rpc/double': (ctx: { param: { n: number }; message: { payload: { iss?: string } } }) => {
+          seenIss = ctx.message.payload.iss
+          return { n: ctx.param.n * 2 }
+        },
       },
     })
 
@@ -407,35 +478,43 @@ describe('directed RPC security', () => {
   test('a channel handler is attributed, and its stream still works through the iss wrap', async () => {
     const hub = new FakeHub()
     let seenIss: string | undefined | 'UNSET' = 'UNSET'
-    const bob = member(hub, 'bob', {
-      'rpc/echo': async (ctx: {
-        param: { expected: number }
-        writable: WritableStream<{ msg: string }>
-        readable: ReadableStream<{ msg: string }>
-        message: { payload: { iss?: string } }
-      }) => {
-        seenIss = ctx.message.payload.iss
-        const writer = ctx.writable.getWriter()
-        const reader = ctx.readable.getReader()
-        let count = 0
-        try {
-          while (count < ctx.param.expected) {
-            const { done, value } = await reader.read()
-            if (done) break
-            await writer.write({ msg: `echo:${value.msg}` })
-            count++
-          }
-        } finally {
-          reader.releaseLock()
+    const bob = member({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'rpc/echo': async (ctx: {
+          param: { expected: number }
+          writable: WritableStream<{ msg: string }>
+          readable: ReadableStream<{ msg: string }>
+          message: { payload: { iss?: string } }
+        }) => {
+          seenIss = ctx.message.payload.iss
+          const writer = ctx.writable.getWriter()
+          const reader = ctx.readable.getReader()
+          let count = 0
           try {
-            await writer.close()
-          } catch {}
-          writer.releaseLock()
-        }
-        return { count }
+            while (count < ctx.param.expected) {
+              const { done, value } = await reader.read()
+              if (done) break
+              await writer.write({ msg: `echo:${value.msg}` })
+              count++
+            }
+          } finally {
+            reader.releaseLock()
+            try {
+              await writer.close()
+            } catch {}
+            writer.releaseLock()
+          }
+          return { count }
+        },
       },
     })
-    const { client, dispose, mux: aliceMux } = caller(hub, 'alice', 'bob', 'session-a-b')
+    const {
+      client,
+      dispose,
+      mux: aliceMux,
+    } = caller({ hub, localDID: 'alice', memberDID: 'bob', sessionID: 'session-a-b' })
 
     const channel = client.createChannel('rpc/echo', { param: { expected: 1 } })
     await channel.send({ msg: 'hi' })
@@ -486,7 +565,11 @@ describe('directed RPC security', () => {
       wrap: bobCrypto.wrap,
     })
 
-    const { client, dispose, mux: aliceMux } = caller(hub, 'alice', 'bob', 'session-a-b')
+    const {
+      client,
+      dispose,
+      mux: aliceMux,
+    } = caller({ hub, localDID: 'alice', memberDID: 'bob', sessionID: 'session-a-b' })
 
     const [first, second] = await Promise.all([
       client.request('rpc/double', { param: { n: 5 } }),

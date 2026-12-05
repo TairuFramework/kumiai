@@ -79,6 +79,12 @@ export type MuxFetchTopicParams = {
   limit?: number
 }
 
+export type OnInboundParams = {
+  topicID: string
+  listener: InboundListener
+  options?: HubSubscribeOptions
+}
+
 export type HubMux = {
   readonly bus: BroadcastBus
   readonly mailbox: MailboxHub
@@ -87,11 +93,7 @@ export type HubMux = {
   rearmTopic: (topicID: string) => void
   rearmRefusedTopics: () => void
   fetchTopic: (params: MuxFetchTopicParams) => Promise<HubFetchTopicResult>
-  onInbound: (
-    topicID: string,
-    listener: InboundListener,
-    options?: HubSubscribeOptions,
-  ) => () => void
+  onInbound: (params: OnInboundParams) => () => void
   dispose: () => Promise<void>
   suspendPublishing: () => void
 }
@@ -166,11 +168,17 @@ export function createHubMux(params: HubMuxParams): HubMux {
     } catch {}
   }
 
-  const attemptSubscribe = async (
-    topicID: string,
-    options: HubSubscribeOptions | undefined,
-    attempt: number,
-  ): Promise<void> => {
+  type AttemptSubscribeParams = {
+    topicID: string
+    options: HubSubscribeOptions | undefined
+    attempt: number
+  }
+
+  const attemptSubscribe = async ({
+    topicID,
+    options,
+    attempt,
+  }: AttemptSubscribeParams): Promise<void> => {
     try {
       await hub.subscribe({ subscriberDID: localDID, topicID, ...options })
       if (disposed) return
@@ -192,7 +200,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       }
       await sleep(delay)
       if (disposed) return
-      await attemptSubscribe(topicID, options, attempt + 1)
+      await attemptSubscribe({ topicID, options, attempt: attempt + 1 })
     }
   }
 
@@ -202,7 +210,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       settle = resolve
     })
     subscriptions.set(topicID, { kind: 'asking', ready })
-    void attemptSubscribe(topicID, options, 0).finally(settle)
+    void attemptSubscribe({ topicID, options, attempt: 0 }).finally(settle)
   }
 
   const retain = (topicID: string, options?: HubSubscribeOptions): void => {
@@ -255,11 +263,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     else refcount.set(topicID, next)
   }
 
-  const onInbound = (
-    topicID: string,
-    listener: InboundListener,
-    options?: HubSubscribeOptions,
-  ): (() => void) => {
+  const onInbound = ({ topicID, listener, options }: OnInboundParams): (() => void) => {
     let set = listeners.get(topicID)
     if (set == null) {
       set = new Set()
@@ -401,7 +405,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       await hub.publish({ senderDID: localDID, topicID, payload })
     },
     subscribe: ({ topicID, onMessage }) =>
-      onInbound(topicID, (message, ack) => onMessage(message.payload, ack)),
+      onInbound({ topicID, listener: (message, ack) => onMessage(message.payload, ack) }),
   }
 
   const mailbox: MailboxHub = {

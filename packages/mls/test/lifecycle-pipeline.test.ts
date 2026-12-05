@@ -93,11 +93,11 @@ test.each(['author', 'receiver'] as const)(
   async (side) => {
     const { group, identity, tokens } = await pipelineGroup()
     const bob = agent(61)
-    const { author, joined } = await lowLevelWelcome(
+    const { author, joined } = await lowLevelWelcome({
       group,
-      bob,
-      await timedBinding({ identity: bob, iat: 90, exp: 200 }),
-    )
+      identity: bob,
+      binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+    })
     const target = agent(81)
     const revoke = await revokeChain({
       seed: controllerSeed,
@@ -199,37 +199,37 @@ test.each(['author', 'receiver'] as const)(
 test('processWelcome accepts existing lapsed leaves after admission advances tree time', async () => {
   const { group, identity } = await pipelineGroup()
   const bob = agent(61)
-  const fixture = await welcomeBoundary(
+  const fixture = await welcomeBoundary({
     group,
-    bob,
-    await timedBinding({ identity: bob, iat: 201, exp: 300 }),
-  )
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 201, exp: 300 }),
+  })
   const { group: joined } = await fixture.process()
-  expect(await treeTime(joined, controllerID)).toBe(201)
+  expect(await treeTime({ group: joined, controllerID })).toBe(201)
   const existing = engineState(joined).ratchetTree[0]
   const admitted = engineState(joined).ratchetTree[joined.ownLeafIndex * 2]
   if (existing?.nodeType !== nodeTypes.leaf || admitted?.nodeType !== nodeTypes.leaf)
     throw new Error('Missing Welcome leaves')
   expect(joined.bindingOfDID(identity.id)?.controller).toBe(controllerID)
-  expect(await isLapsed(joined, ownedLeaf(existing.leaf))).toBe(true)
-  expect(await isLapsed(joined, ownedLeaf(admitted.leaf))).toBe(false)
+  expect(await isLapsed({ group: joined, leaf: ownedLeaf(existing.leaf) })).toBe(true)
+  expect(await isLapsed({ group: joined, leaf: ownedLeaf(admitted.leaf) })).toBe(false)
 })
 
 test.each([99, 100])('processWelcome refuses an admitted leaf expiring at %s', async (exp) => {
   const { group } = await pipelineGroup()
   const bob = agent(61)
-  const fixture = await welcomeBoundary(
+  const fixture = await welcomeBoundary({
     group,
-    bob,
-    await timedBinding({ identity: bob, iat: 90, exp }),
-  )
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 90, exp }),
+  })
   await expect(fixture.process()).rejects.toMatchObject({ reason: 'lapsed' })
 })
 
 describe('mandatory entry gates', () => {
   test('an accepting caller cannot admit a floating Add', async () => {
     const { group } = await pipelineGroup()
-    const added = await rawAdd(group, agent(61))
+    const added = await rawAdd({ group, identity: agent(61) })
     const previous = engineState(group)
     await expect(group.processMessage({ message: added.message })).rejects.toBeInstanceOf(
       CommitRejectedError,
@@ -240,7 +240,11 @@ describe('mandatory entry gates', () => {
   test.each([100, 99])('an Add with expiry %s does not pass strict tree time', async (exp) => {
     const { group } = await pipelineGroup()
     const identity = agent(61)
-    const added = await rawAdd(group, identity, await timedBinding({ identity, iat: 90, exp }))
+    const added = await rawAdd({
+      group,
+      identity,
+      binding: await timedBinding({ identity, iat: 90, exp }),
+    })
     await expect(group.processMessage({ message: added.message })).rejects.toBeInstanceOf(
       CommitRejectedError,
     )
@@ -268,15 +272,15 @@ describe('mandatory entry gates', () => {
         },
       }),
     )
-    const added = await rawAdd(
+    const added = await rawAdd({
       group,
       identity,
-      await timedBinding({ identity, iat: 5000, exp: 6000, parent, issuer: trusted }),
-    )
-    const before = await treeTime(group, controllerID)
+      binding: await timedBinding({ identity, iat: 5000, exp: 6000, parent, issuer: trusted }),
+    })
+    const before = await treeTime({ group, controllerID })
     expect(before).toBe(100)
     await group.processMessage({ message: added.message })
-    expect(await treeTime(group, controllerID)).toBe(before)
+    expect(await treeTime({ group, controllerID })).toBe(before)
   })
 
   test.each([86400, 86401])(
@@ -284,11 +288,11 @@ describe('mandatory entry gates', () => {
     async (lifetime) => {
       const { group } = await pipelineGroup()
       const identity = agent(61)
-      const { joined } = await lowLevelWelcome(
+      const { joined } = await lowLevelWelcome({
         group,
         identity,
-        await timedBinding({ identity, iat: 100, exp: 100 + lifetime }),
-      )
+        binding: await timedBinding({ identity, iat: 100, exp: 100 + lifetime }),
+      })
       const result = validateWelcomeTree(joined)
       if (lifetime === 86400) await expect(result).resolves.toBeUndefined()
       else await expect(result).rejects.toMatchObject({ reason: 'lifetime-cap' })
@@ -298,11 +302,11 @@ describe('mandatory entry gates', () => {
   test('external replacement cannot float under an accepting caller', async () => {
     const { group } = await pipelineGroup()
     const identity = agent(61)
-    const { author } = await lowLevelWelcome(
+    const { author } = await lowLevelWelcome({
       group,
       identity,
-      await timedBinding({ identity, iat: 90, exp: 200 }),
-    )
+      binding: await timedBinding({ identity, iat: 90, exp: 200 }),
+    })
     const message = await lowLevelExternal({ group: author, identity })
     await expect(author.processMessage({ message })).rejects.toBeInstanceOf(CommitRejectedError)
   })
@@ -310,11 +314,11 @@ describe('mandatory entry gates', () => {
   test('external replacement keeps identity and cannot lower tree time', async () => {
     const { group } = await pipelineGroup()
     const identity = agent(61)
-    const { author } = await lowLevelWelcome(
+    const { author } = await lowLevelWelcome({
       group,
       identity,
-      await timedBinding({ identity, iat: 110, exp: 200 }),
-    )
+      binding: await timedBinding({ identity, iat: 110, exp: 200 }),
+    })
     const message = await lowLevelExternal({
       group: author,
       identity,
@@ -326,11 +330,11 @@ describe('mandatory entry gates', () => {
   test('a member Remove cannot be authorised by an accepting caller', async () => {
     const { group } = await pipelineGroup()
     const identity = agent(61)
-    const { author } = await lowLevelWelcome(
+    const { author } = await lowLevelWelcome({
       group,
       identity,
-      await timedBinding({ identity, iat: 90, exp: 200 }),
-    )
+      binding: await timedBinding({ identity, iat: 90, exp: 200 }),
+    })
     const result = await rawCommit({
       group: author,
       proposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: 1 } }],
@@ -348,7 +352,11 @@ describe('mandatory entry gates', () => {
     const floating = engineState(standard).ratchetTree[0]
     if (floating?.nodeType !== nodeTypes.leaf) throw new Error('Missing leaf')
     await expect(
-      validateEntry(standard, ownedLeaf(floating.leaf), ownedLeaf(previous.leaf)),
+      validateEntry({
+        group: standard,
+        leaf: ownedLeaf(floating.leaf),
+        previous: ownedLeaf(previous.leaf),
+      }),
     ).rejects.toMatchObject({
       reason: 'identity-change',
     })
@@ -356,7 +364,7 @@ describe('mandatory entry gates', () => {
 
   test('author results must pass the same admission gate', async () => {
     const { group } = await pipelineGroup()
-    const added = await rawAdd(group, agent(61))
+    const added = await rawAdd({ group, identity: agent(61) })
     await expect(
       commitWithEntries({
         ratchetTreeExtension: true,
@@ -377,17 +385,17 @@ describe('mandatory entry gates', () => {
 async function threeMembers() {
   const { group, identity } = await pipelineGroup()
   const bob = agent(61)
-  const first = await lowLevelWelcome(
+  const first = await lowLevelWelcome({
     group,
-    bob,
-    await timedBinding({ identity: bob, iat: 90, exp: 99 }),
-  )
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 90, exp: 99 }),
+  })
   const carol = agent(71)
-  const second = await lowLevelWelcome(
-    first.author,
-    carol,
-    await timedBinding({ identity: carol, iat: 95, exp: 200 }),
-  )
+  const second = await lowLevelWelcome({
+    group: first.author,
+    identity: carol,
+    binding: await timedBinding({ identity: carol, iat: 95, exp: 200 }),
+  })
   await first.joined.processMessage({ message: second.message })
   return {
     author: second.author,
@@ -456,11 +464,11 @@ describe('path, clock and lapse gates', () => {
   test('a path cannot renew under a different controller even with an accepting caller', async () => {
     const { group, identity } = await pipelineGroup()
     const bob = agent(61)
-    const { author, joined } = await lowLevelWelcome(
+    const { author, joined } = await lowLevelWelcome({
       group,
-      bob,
-      await timedBinding({ identity: bob, iat: 90, exp: 200 }),
-    )
+      identity: bob,
+      binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+    })
     const binding = await timedBinding({ identity, iat: 100, exp: 201 })
     const result = await rawCommit({
       group: author,
@@ -476,20 +484,20 @@ describe('path, clock and lapse gates', () => {
   test('Update keeps identity under an accepting caller', async () => {
     const { group } = await pipelineGroup()
     const bob = agent(61)
-    const { author, joined } = await lowLevelWelcome(
+    const { author, joined } = await lowLevelWelcome({
       group,
-      bob,
-      await timedBinding({ identity: bob, iat: 90, exp: 200 }),
-    )
+      identity: bob,
+      binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+    })
     const replacement = await createIdentity({
       didMethod: 'peer:4',
       keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: agent(61).privateKey }],
     })
-    const update = await rawUpdate(
-      joined,
-      replacement,
-      await timedBinding({ identity: replacement, iat: 100, exp: 200 }),
-    )
+    const update = await rawUpdate({
+      group: joined,
+      identity: replacement,
+      binding: await timedBinding({ identity: replacement, iat: 100, exp: 200 }),
+    })
     await expect(author.processMessage({ message: update })).rejects.toBeInstanceOf(
       StandaloneProposalRefusedError,
     )
@@ -498,11 +506,11 @@ describe('path, clock and lapse gates', () => {
   test('removing time 100 requires a clock and preserves floor through a renewal at 95', async () => {
     const { group, tokens } = await pipelineGroup()
     const bob = agent(61)
-    const { author, joined } = await lowLevelWelcome(
+    const { author, joined } = await lowLevelWelcome({
       group,
-      bob,
-      await timedBinding({ identity: bob, iat: 90, exp: 200 }),
-    )
+      identity: bob,
+      binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+    })
     const proposal = await createProposal({
       context: engineContext(author),
       state: engineState(author),
@@ -530,16 +538,16 @@ describe('path, clock and lapse gates', () => {
     const next = await deriveGroup({ group: joined, state: result.newState as EngineState })
     await next.applyLedgerEntries([clock])
     expect(next.registry.controllers.get(controllerID)?.timeFloor).toBe(100)
-    expect(await treeTime(next, controllerID)).toBe(100)
+    expect(await treeTime({ group: next, controllerID })).toBe(100)
     const renewal = await rawCommit({
       group: next,
       binding: await timedBinding({ identity: bob, iat: 95, exp: 200 }),
     })
     expect(
-      await treeTime(
-        await deriveGroup({ group: next, state: renewal.newState as EngineState }),
+      await treeTime({
+        group: await deriveGroup({ group: next, state: renewal.newState as EngineState }),
         controllerID,
-      ),
+      }),
     ).toBe(100)
   })
 
@@ -610,11 +618,11 @@ describe('path, clock and lapse gates', () => {
         },
       },
     })
-    const add = await rawAdd(
+    const add = await rawAdd({
       group,
-      agent(61),
-      await timedBinding({ identity: agent(61), iat: 100, exp: 200 }),
-    )
+      identity: agent(61),
+      binding: await timedBinding({ identity: agent(61), iat: 100, exp: 200 }),
+    })
     await expect(
       commitWithEntries({
         ratchetTreeExtension: true,
@@ -660,17 +668,17 @@ describe('lifetime and admission boundaries', () => {
         const binding = await timedBinding({ identity: bob, iat: 100, exp: 100 + lifetime })
         let result: Promise<unknown>
         if (boundary === 'add') {
-          const added = await rawAdd(group, bob, binding)
+          const added = await rawAdd({ group, identity: bob, binding })
           result = group.processMessage({ message: added.message })
         } else if (boundary === 'welcome') {
-          const fixture = await welcomeBoundary(group, bob, binding)
+          const fixture = await welcomeBoundary({ group, identity: bob, binding })
           result = fixture.process()
         } else {
-          const { author, joined } = await lowLevelWelcome(
+          const { author, joined } = await lowLevelWelcome({
             group,
-            bob,
-            await timedBinding({ identity: bob, iat: 90, exp: 200 }),
-          )
+            identity: bob,
+            binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+          })
           result = author.processMessage({
             message:
               boundary === 'update'
@@ -713,17 +721,17 @@ describe('lifetime and admission boundaries', () => {
         })
         let result: Promise<unknown>
         if (boundary === 'add') {
-          const added = await rawAdd(group, bob, binding)
+          const added = await rawAdd({ group, identity: bob, binding })
           result = group.processMessage({ message: added.message })
         } else if (boundary === 'welcome') {
-          const fixture = await welcomeBoundary(group, bob, binding)
+          const fixture = await welcomeBoundary({ group, identity: bob, binding })
           result = fixture.process()
         } else {
-          const { author, joined } = await lowLevelWelcome(
+          const { author, joined } = await lowLevelWelcome({
             group,
-            bob,
-            await timedBinding({ identity: bob, iat: 90, exp: 200 }),
-          )
+            identity: bob,
+            binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+          })
           result = author.processMessage({
             message:
               boundary === 'update'
@@ -756,11 +764,11 @@ describe('lifetime and admission boundaries', () => {
   test('expiry equal to tree time is live for sending but cannot enter', async () => {
     const { group } = await pipelineGroup()
     const bob = agent(61)
-    const { author, joined } = await lowLevelWelcome(
+    const { author, joined } = await lowLevelWelcome({
       group,
-      bob,
-      await timedBinding({ identity: bob, iat: 90, exp: 100 }),
-    )
+      identity: bob,
+      binding: await timedBinding({ identity: bob, iat: 90, exp: 100 }),
+    })
     const message = await joined.encrypt({ plaintext: new Uint8Array([7]) })
     expect((await author.decrypt({ message })).payload).toEqual(new Uint8Array([7]))
   })
@@ -768,11 +776,11 @@ describe('lifetime and admission boundaries', () => {
   test('a renewal preserves delayed traffic from its old epoch', async () => {
     const { group, identity } = await pipelineGroup()
     const bob = agent(61)
-    const { author, joined } = await lowLevelWelcome(
+    const { author, joined } = await lowLevelWelcome({
       group,
-      bob,
-      await timedBinding({ identity: bob, iat: 90, exp: 200 }),
-    )
+      identity: bob,
+      binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+    })
     const delayed = await rawApplication(author)
     const renewal = await rawCommit({
       group: author,
@@ -800,16 +808,16 @@ describe('lifetime and admission boundaries', () => {
       genFloor: 99,
       timeFloor: 1000,
     })
-    expect(await treeTime(group, controllerID)).toBe(0)
+    expect(await treeTime({ group, controllerID })).toBe(0)
     await expect(
-      validateEntry(group, ownedLeaf(bound), ownedLeaf(leaf.leaf)),
+      validateEntry({ group, leaf: ownedLeaf(bound), previous: ownedLeaf(leaf.leaf) }),
     ).resolves.toBeUndefined()
   })
 
   test('entry refuses a revoked subject even when its leaf is floating in a standard group', async () => {
     const { group } = await pipelineGroup({ standard: true })
     const identity = agent(61)
-    const bundle = await rawAdd(group, identity)
+    const bundle = await rawAdd({ group, identity })
     ;(group.registry.devices as Map<string, { status: 'revoked'; controller: string }>).set(
       identity.id,
       { status: 'revoked', controller: controllerID },
@@ -836,22 +844,22 @@ describe('consensus history and composition', () => {
     let removedReceiver = group
     for (let index = 0; index < 11; index++) {
       const identity = agent(80 + index)
-      const fixture = await lowLevelWelcome(
-        current,
+      const fixture = await lowLevelWelcome({
+        group: current,
         identity,
-        await timedBinding({ identity, iat: 100, exp: index === 10 ? 101 : 200, prefix }),
-      )
+        binding: await timedBinding({ identity, iat: 100, exp: index === 10 ? 101 : 200, prefix }),
+      })
       current = fixture.author
       removedReceiver = fixture.joined
     }
     const beforeSize = historySize({ tree: current.members(), entries: [] })
     expect(beforeSize).toBeLessThan(HISTORY_HORIZON)
     const identity = agent(111)
-    const add = await rawAdd(
-      current,
+    const add = await rawAdd({
+      group: current,
       identity,
-      await timedBinding({ identity, iat: 102, exp: 200, prefix }),
-    )
+      binding: await timedBinding({ identity, iat: 102, exp: 200, prefix }),
+    })
     await expect(current.processMessage({ message: add.message })).rejects.toMatchObject({
       reason: 'binding',
     })
@@ -870,16 +878,16 @@ describe('consensus history and composition', () => {
       snapshot: await snapshotForChain(controllerID, [inception]),
       seal: 'h'.repeat(40000),
     })
-    const extra = await rawAdd(
-      oversized,
-      agent(112),
-      await timedBinding({
+    const extra = await rawAdd({
+      group: oversized,
+      identity: agent(112),
+      binding: await timedBinding({
         identity: agent(112),
         iat: 102,
         exp: 200,
         prefix: [inception, longerRotation],
       }),
-    )
+    })
     const malformed = await rawCommit({
       group: oversized,
       proposals: [
@@ -924,11 +932,11 @@ describe('consensus history and composition', () => {
       seal: 'h'.repeat(34000),
     })
     const identity = agent(61)
-    const bundle = await rawAdd(
+    const bundle = await rawAdd({
       group,
       identity,
-      await timedBinding({ identity, iat: 100, exp: 200, prefix: [inception, rotation] }),
-    )
+      binding: await timedBinding({ identity, iat: 100, exp: 200, prefix: [inception, rotation] }),
+    })
     for (let index = 0; index < 12; index++) {
       tree.push(undefined, { nodeType: nodeTypes.leaf, leaf: bundle.bundle.publicPackage.leafNode })
     }
@@ -967,11 +975,11 @@ describe('consensus history and composition', () => {
     })
     const renewed = await deriveGroup({ group, state: renewal.newState as EngineState })
     const bob = agent(61)
-    const { author } = await lowLevelWelcome(
-      renewed,
-      bob,
-      await timedBinding({ identity: bob, iat: 100, exp: 200, prefix }),
-    )
+    const { author } = await lowLevelWelcome({
+      group: renewed,
+      identity: bob,
+      binding: await timedBinding({ identity: bob, iat: 100, exp: 200, prefix }),
+    })
     const token = await signLedgerEntry({
       identity,
       entry: {
@@ -1004,11 +1012,11 @@ describe('consensus history and composition', () => {
       binding: await timedBinding({ identity: bob, iat: 100, exp: 200 }),
     })
     await expect(installed.processMessage({ message })).rejects.toMatchObject({ reason: 'floor' })
-    const stale = await rawAdd(
-      installed,
-      agent(71),
-      await timedBinding({ identity: agent(71), iat: 100, exp: 200 }),
-    )
+    const stale = await rawAdd({
+      group: installed,
+      identity: agent(71),
+      binding: await timedBinding({ identity: agent(71), iat: 100, exp: 200 }),
+    })
     await expect(installed.processMessage({ message: stale.message })).rejects.toMatchObject({
       reason: 'floor',
     })
@@ -1021,7 +1029,7 @@ describe('consensus history and composition', () => {
       managerKey: deviceIdentity.publicKey,
     })
     const target = agent(43)
-    const bundle = await rawAdd(deviceGroup, target)
+    const bundle = await rawAdd({ group: deviceGroup, identity: target })
     await expect(
       addDevice({
         now: Date.now,
@@ -1122,11 +1130,11 @@ test.each(['psk', 'reinit'] as const)('mandatory composition refuses %s', async 
 test('a chained renewal that lowers tree time requires its preserving clock', async () => {
   const { group, identity, tokens } = await pipelineGroup()
   const bob = agent(61)
-  const { author, joined } = await lowLevelWelcome(
+  const { author, joined } = await lowLevelWelcome({
     group,
-    bob,
-    await timedBinding({ identity: bob, iat: 90, exp: 200 }),
-  )
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+  })
   const trusted = agent(71)
   const parent = (await timedBinding({ identity: trusted, iat: 90, exp: 300 })).capability
   const binding = await timedBinding({ identity, iat: 100, exp: 201, parent, issuer: trusted })
@@ -1148,19 +1156,19 @@ test('a chained renewal that lowers tree time requires its preserving clock', as
   tokens.set(ledgerEntryDigest(clock), clock)
   const withClock = await rawCommit({ group: author, binding, tokens: [clock] })
   await joined.processMessage({ message: encode(mlsMessageEncoder, withClock.commit) })
-  expect(await treeTime(joined, controllerID)).toBe(100)
+  expect(await treeTime({ group: joined, controllerID })).toBe(100)
   expect(joined.registry.controllers.get(controllerID)?.timeFloor).toBe(100)
 })
 
 test('a newer direct grant advances tree time and any member can remove a lapsed target', async () => {
   const { group } = await pipelineGroup()
   const bob = agent(61)
-  const fixture = await lowLevelWelcome(
+  const fixture = await lowLevelWelcome({
     group,
-    bob,
-    await timedBinding({ identity: bob, iat: 201, exp: 300 }),
-  )
-  expect(await treeTime(fixture.author, controllerID)).toBe(201)
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 201, exp: 300 }),
+  })
+  expect(await treeTime({ group: fixture.author, controllerID })).toBe(201)
   await expect(fixture.author.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toMatchObject({
     reason: 'lapsed',
   })
@@ -1175,11 +1183,11 @@ test('a newer direct grant advances tree time and any member can remove a lapsed
 test('a lifecycle external replacement is refused when its subject is denied', async () => {
   const { group, identity } = await pipelineGroup()
   const bob = agent(61)
-  const { author } = await lowLevelWelcome(
+  const { author } = await lowLevelWelcome({
     group,
-    bob,
-    await timedBinding({ identity: bob, iat: 90, exp: 200 }),
-  )
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+  })
   const message = await lowLevelExternal({
     group: author,
     identity: bob,
@@ -1239,7 +1247,7 @@ test('management capability expiry is judged against its controller tree time', 
 
 test('the gates decide before the caller policy', async () => {
   const { group } = await pipelineGroup()
-  const added = await rawAdd(group, agent(61))
+  const added = await rawAdd({ group, identity: agent(61) })
   const caller = vi.fn(() => 'accept' as const)
   await expect(
     group.processMessage({ message: added.message, commitPolicy: caller }),
@@ -1269,16 +1277,16 @@ test.each([
       })
       let result: Promise<unknown>
       if (boundary === 'add') {
-        const fixture = await rawAdd(group, bob, binding)
+        const fixture = await rawAdd({ group, identity: bob, binding })
         result = group.processMessage({ message: fixture.message })
       } else if (boundary === 'welcome') {
-        result = (await welcomeBoundary(group, bob, binding)).process()
+        result = (await welcomeBoundary({ group, identity: bob, binding })).process()
       } else {
-        const fixture = await lowLevelWelcome(
+        const fixture = await lowLevelWelcome({
           group,
-          bob,
-          await timedBinding({ identity: bob, iat: 90, exp: 200 }),
-        )
+          identity: bob,
+          binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+        })
         result = fixture.author.processMessage({
           message:
             boundary === 'update'
@@ -1361,11 +1369,15 @@ test('delayed application frame gets the same verdict before and after a later r
   const b = f.members[0]
   if (b == null) throw new Error('Missing member')
   const { group, identity, tokens } = await pipelineGroup({ controllerLog: f.log })
-  const peer = await belowGateWelcome(group, b.identity, {
-    id: f.did,
-    prefix: f.log.chain,
-    member: { add: b.add, g: 0 },
-    iat: 100,
+  const peer = await belowGateWelcome({
+    group,
+    identity: b.identity,
+    binding: {
+      id: f.did,
+      prefix: f.log.chain,
+      member: { add: b.add, g: 0 },
+      iat: 100,
+    },
   })
   vi.spyOn(Date, 'now').mockReturnValue(1_500_000)
   const advanced = await renewLeaf({
@@ -1401,7 +1413,7 @@ test('delayed application frame gets the same verdict before and after a later r
   const published = await publishControllerLog({ group: advanced.newGroup, log: renewedLog })
   if (published == null) throw new Error('Missing renewal')
   await assertDelayed(published.newGroup)
-  const folded = await foldControllerLog(f.did, renewedLog)
+  const folded = await foldControllerLog({ did: f.did, log: renewedLog })
   if (!folded.ok) throw new Error(folded.reason)
   const removal = await createRemove({
     did: f.did,
@@ -1418,7 +1430,7 @@ test('delayed application frame gets the same verdict before and after a later r
   })
   if (removed.status !== 'built') throw new Error('Missing removal')
   await assertDelayed(removed.result.newGroup)
-  const finalFold = await foldControllerLog(f.did, removedLog)
+  const finalFold = await foldControllerLog({ did: f.did, log: removedLog })
   if (!finalFold.ok) throw new Error(finalFold.reason)
   const settled = await createRotate({
     seed: f.seed,
@@ -1452,7 +1464,7 @@ test('registryAt caches distinct authenticated heads and recomputes the evicted 
   let log = f.log
   const heads: Array<Uint8Array> = []
   for (let index = 0; index < 9; index++) {
-    const folded = await foldControllerLog(f.did, log)
+    const folded = await foldControllerLog({ did: f.did, log })
     if (!folded.ok) throw new Error(folded.reason)
     const renewal = await createRenew({
       did: f.did,
@@ -1475,7 +1487,7 @@ test('registryAt caches distinct authenticated heads and recomputes the evicted 
     const registry = await registryAt({ group, head })
     const recorded = registry.controllers.get(f.did)?.recordedLog
     if (recorded == null) throw new Error('Missing recorded log')
-    const folded = await foldControllerLog(f.did, recorded)
+    const folded = await foldControllerLog({ did: f.did, log: recorded })
     if (!folded.ok) throw new Error(folded.reason)
     expect(folded.head.members.get(member.add)?.lease).toBe(1001 + index)
     expect(recorded.events).toHaveLength(2 + index)

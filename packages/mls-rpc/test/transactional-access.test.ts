@@ -44,7 +44,7 @@ async function setup(name: string) {
   const receiver = group.members[0]
   if (receiver == null) throw new Error('missing receiver')
   const store = createTransactionalStore(receiver.handle)
-  const host = await createTransactionalAccess(receiver, store)
+  const host = await createTransactionalAccess({ member: receiver, store })
   const crypto = createGroupCrypto({ access: host.access, pending: host.pending })
   const sender = createGroupCrypto({
     access: simpleHandleAccess({ handle: () => group.committer.handle, adopt: () => {} }),
@@ -345,9 +345,13 @@ test('a bootstrap whose host callback throws after the write still publishes the
   await recovered.onAccepted()
 
   const store = createTransactionalStore(member.handle)
-  const host = await createTransactionalAccess(member, store, {
-    onLedgerEntries: () => {
-      throw new Error('host callback failed')
+  const host = await createTransactionalAccess({
+    member,
+    store,
+    callbacks: {
+      onLedgerEntries: () => {
+        throw new Error('host callback failed')
+      },
     },
   })
   const mls = createGroupMLS({

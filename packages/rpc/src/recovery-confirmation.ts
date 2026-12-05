@@ -37,6 +37,12 @@ export function createRecoveryCache<TValue>(
     release(held.value)
     entries.delete(key)
   }
+  type SetParams = {
+    key: string
+    value: TValue
+    expiresAt: number
+  }
+
   return {
     delete: remove,
     get(key: string): RecoveryCacheEntry<TValue> | undefined {
@@ -47,7 +53,7 @@ export function createRecoveryCache<TValue>(
       }
       return held
     },
-    set(key: string, value: TValue, expiresAt: number): void {
+    set({ key, value, expiresAt }: SetParams): void {
       remove(key)
       if (expiresAt <= monotonicNow()) {
         release(value)

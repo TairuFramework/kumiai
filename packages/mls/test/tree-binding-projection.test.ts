@@ -23,11 +23,11 @@ test.each([true, false])(
   async (standard) => {
     const setup = await pipelineGroup({ standard })
     const target = agent(51)
-    const { author: group } = await lowLevelWelcome(
-      setup.group,
-      target,
-      await timedBinding({ identity: target, iat: 100, exp: 200 }),
-    )
+    const { author: group } = await lowLevelWelcome({
+      group: setup.group,
+      identity: target,
+      binding: await timedBinding({ identity: target, iat: 100, exp: 200 }),
+    })
     const state = structuredClone(engineState(group))
     const own = state.ratchetTree[state.privatePath.leafIndex * 2]
     if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing own leaf')

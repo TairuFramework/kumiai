@@ -24,12 +24,14 @@ type Protocols = { room: typeof room }
 
 const MEMBERS = ['alice', 'bob', 'carol']
 
-function makeRoomPeer(
-  hub: LogHub,
-  localDID: string,
-  recoverySecret: Uint8Array,
-  handlers: Record<string, unknown>,
-) {
+type MakeRoomPeerParams = {
+  hub: LogHub
+  localDID: string
+  recoverySecret: Uint8Array
+  handlers: Record<string, unknown>
+}
+
+function makeRoomPeer({ hub, localDID, recoverySecret, handlers }: MakeRoomPeerParams) {
   const crypto = createFakeCrypto({ epoch: 1, localDID })
   const mls = createMemoryGroupMLS({
     recoverySecret,
@@ -67,14 +69,29 @@ describe('the rotation puts the group on a topic only the post-removal epoch sec
     const bobSaw: Array<unknown> = []
     const carolSaw: Array<unknown> = []
 
-    const alice = makeRoomPeer(hub, 'alice', recoverySecret, {
-      'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
+    const alice = makeRoomPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      handlers: {
+        'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
+      },
     })
-    const bob = makeRoomPeer(hub, 'bob', recoverySecret, {
-      'room/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data),
+    const bob = makeRoomPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      handlers: {
+        'room/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data),
+      },
     })
-    const carol = makeRoomPeer(hub, 'carol', recoverySecret, {
-      'room/posted': (ctx: { data: unknown }) => void carolSaw.push(ctx.data),
+    const carol = makeRoomPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret,
+      handlers: {
+        'room/posted': (ctx: { data: unknown }) => void carolSaw.push(ctx.data),
+      },
     })
     await flush()
 

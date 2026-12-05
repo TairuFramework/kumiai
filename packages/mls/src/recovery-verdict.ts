@@ -46,7 +46,7 @@ const VERDICT_REPLY: SealedReplyKind = {
   hpkeInfo: utf8.encode('kumiai/mls/recovery-verdict/v1'),
   aadDomain: utf8.encode('kumiai/mls/recovery-verdict-aad/v1'),
   version: 1,
-  fail: (_reason, message, options) => new Error(message, options),
+  fail: ({ message, options }) => new Error(message, options),
 }
 
 function frame(value: string): Uint8Array {
@@ -200,7 +200,7 @@ export async function recoverySignerEligible(
         registry.devices.get(normalizeDID(payload.iss))?.status === 'revoked')
     )
       return false
-    const folded = await foldChain(controller, binding.prefix, options)
+    const folded = await foldChain({ did: controller, chain: binding.prefix, options })
     const projection = registry.controllers.get(normalizeDID(controller))
     if (!folded.ok || (folded.states.at(-1)?.gen ?? 0) < (projection?.genFloor ?? 0)) return false
     const bound: ControllerBinding = { ...binding, id: controller, prefix: binding.prefix }

@@ -66,12 +66,19 @@ export function createBroadcastResponder(params: BroadcastResponderParams): {
     suppressTimers.set(rid, timer)
   }
 
-  const handleRequest = async (
-    prc: string,
-    request: RequestData,
-    handler: BroadcastHandler | SuppressibleHandler,
-    senderDID?: string,
-  ): Promise<void> => {
+  type HandleRequestParams = {
+    prc: string
+    request: RequestData
+    handler: BroadcastHandler | SuppressibleHandler
+    senderDID?: string
+  }
+
+  const handleRequest = async ({
+    prc,
+    request,
+    handler,
+    senderDID,
+  }: HandleRequestParams): Promise<void> => {
     const isGather = request.gather === true
     if (!isGather && isSuppressible(handler)) {
       const { jitterMs = DEFAULT_JITTER_MS } = handler.suppress
@@ -142,7 +149,12 @@ export function createBroadcastResponder(params: BroadcastResponderParams): {
         ) {
           const handler = requestHandlers[payload.prc]
           if (handler != null) {
-            void handleRequest(payload.prc, data as RequestData, handler, msg.senderDID)
+            void handleRequest({
+              prc: payload.prc,
+              request: data as RequestData,
+              handler,
+              senderDID: msg.senderDID,
+            })
           }
         }
         continue

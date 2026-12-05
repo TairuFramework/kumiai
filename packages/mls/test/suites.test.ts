@@ -50,16 +50,22 @@ test('seals and opens under a suite registered only in the test table', async ()
   const suiteID = new Uint8Array([72, 80, 75, 69, 255, 240, 0, 1, 0, 1])
   const prefix = new TextEncoder().encode('HPKE-v1')
   const label = (value: string): Uint8Array => new TextEncoder().encode(value)
-  const labeledExtract = (salt: Uint8Array, name: string, ikm: Uint8Array): Uint8Array =>
+  type LabeledExtractParams = {
+    salt: Uint8Array
+    name: string
+    ikm: Uint8Array
+  }
+
+  const labeledExtract = ({ salt, name, ikm }: LabeledExtractParams): Uint8Array =>
     extract(sha256, concatBytes(prefix, suiteID, label(name), ikm), salt)
   const empty = new Uint8Array(0)
   const context = concatBytes(
     new Uint8Array([0]),
-    labeledExtract(empty, 'psk_id_hash', empty),
-    labeledExtract(empty, 'info_hash', input),
+    labeledExtract({ salt: empty, name: 'psk_id_hash', ikm: empty }),
+    labeledExtract({ salt: empty, name: 'info_hash', ikm: input }),
   )
   const sharedSecret = testSuite.kem.decap({ enc, recipientPrivateKey: recipient.privateKey })
-  const secret = labeledExtract(sharedSecret, 'secret', empty)
+  const secret = labeledExtract({ salt: sharedSecret, name: 'secret', ikm: empty })
   const labeledExpand = (name: string, length: number): Uint8Array =>
     expand(
       sha256,

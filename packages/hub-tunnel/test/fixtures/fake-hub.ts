@@ -32,6 +32,12 @@ type DeliveryAction =
   | { kind: 'swap-hold' }
   | { kind: 'swap-flush' }
 
+export type DeliverParams = {
+  recipient: string
+  message: FakeHubMessage
+  action: DeliveryAction
+}
+
 export class FakeHub {
   #sequence = 0
   #subscribers = new Map<string, Set<Subscriber>>()
@@ -101,7 +107,7 @@ export class FakeHub {
       for (const recipient of recipients) {
         if (recipient === params.senderDID) continue
         const action = this.#nextAction()
-        this.#deliver(recipient, message, action)
+        this.#deliver({ recipient, message, action })
       }
     }
 
@@ -235,7 +241,7 @@ export class FakeHub {
     return { kind: 'normal' }
   }
 
-  #deliver(recipient: string, message: FakeHubMessage, action: DeliveryAction): void {
+  #deliver({ recipient, message, action }: DeliverParams): void {
     const subscribers = this.#subscribers.get(recipient)
     if (subscribers == null || subscribers.size === 0) return
 

@@ -49,33 +49,50 @@ async function wakeLane(hub: FakeHub, rs: Uint8Array): Promise<void> {
 }
 
 async function reenactFrom(member: TestPeer, reenact: Array<string>): Promise<void> {
-  if (reenact.length > 0) await member.peer.commit({ build: buildLedgerCommit(member, reenact) })
+  if (reenact.length > 0)
+    await member.peer.commit({ build: buildLedgerCommit({ member, tokens: reenact }) })
 }
 
 type Armed = { bob: TestPeer; responder?: TestPeer; staleEpoch: number }
-type Arm = (hub: FakeHub, rs: Uint8Array, withResponder: boolean) => Promise<Armed>
+type ArmParams = {
+  hub: FakeHub
+  rs: Uint8Array
+  withResponder: boolean
+}
 
-const armOwnUnmerged: Arm = async (hub, rs, withResponder) => {
+type Arm = (params: ArmParams) => Promise<Armed>
+
+const armOwnUnmerged: Arm = async ({ hub, rs, withResponder }) => {
   await publishCommit({ hub, senderDID: 'bob', recoverySecret: rs, epoch: 1 })
   let responder: TestPeer | undefined
   if (withResponder) {
-    responder = makeMLSPeer(hub, 'carol', rs, { epoch: 1, members, recovery })
+    responder = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await responder.peer.resync()
   }
   const events: Array<RecoveryEvent> = []
-  const bob = makeMLSPeer(hub, 'bob', rs, {
-    epoch: 1,
-    members,
-    recovery,
-    onRecovery: (event) => {
-      events.push(event)
+  const bob = makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: rs,
+    options: {
+      epoch: 1,
+      members,
+      recovery,
+      onRecovery: (event) => {
+        events.push(event)
+      },
     },
   })
   await waitForHeal({ bob, hub, events, withResponder })
   return { bob, responder, staleEpoch: 1 }
 }
 
-const armAhead: Arm = async (hub, rs, withResponder) => {
+const armAhead: Arm = async ({ hub, rs, withResponder }) => {
   await publishCommit({ hub, senderDID: 'zoe', recoverySecret: rs, epoch: 1 })
   await publishCommit({ hub, senderDID: 'zoe', recoverySecret: rs, epoch: 2 })
   const { sequenceID: s3 } = await publishCommit({
@@ -87,23 +104,33 @@ const armAhead: Arm = async (hub, rs, withResponder) => {
   hub.trim(commitTopic(rs), s3)
   let responder: TestPeer | undefined
   if (withResponder) {
-    responder = makeMLSPeer(hub, 'carol', rs, { epoch: 3, members, recovery })
+    responder = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: { epoch: 3, members, recovery },
+    })
     await responder.peer.resync()
   }
   const events: Array<RecoveryEvent> = []
-  const bob = makeMLSPeer(hub, 'bob', rs, {
-    epoch: 1,
-    members,
-    recovery,
-    onRecovery: (event) => {
-      events.push(event)
+  const bob = makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: rs,
+    options: {
+      epoch: 1,
+      members,
+      recovery,
+      onRecovery: (event) => {
+        events.push(event)
+      },
     },
   })
   await waitForHeal({ bob, hub, events, withResponder })
   return { bob, responder, staleEpoch: 1 }
 }
 
-const armForkLosing: Arm = async (hub, rs, withResponder) => {
+const armForkLosing: Arm = async ({ hub, rs, withResponder }) => {
   hub.acceptAtAnyHead()
   const winner = 'role:carol=admin'
   const loser = 'role:bob=admin'
@@ -128,16 +155,26 @@ const armForkLosing: Arm = async (hub, rs, withResponder) => {
   let responder: TestPeer | undefined
   if (withResponder) {
     hub.hideFrom('carol', loserSeq)
-    responder = makeMLSPeer(hub, 'carol', rs, { epoch: 1, members, recovery })
+    responder = makeMLSPeer({
+      hub,
+      localDID: 'carol',
+      recoverySecret: rs,
+      options: { epoch: 1, members, recovery },
+    })
     await responder.peer.resync()
   }
   const events: Array<RecoveryEvent> = []
-  const bob = makeMLSPeer(hub, 'bob', rs, {
-    epoch: 1,
-    members,
-    recovery,
-    onRecovery: (event) => {
-      events.push(event)
+  const bob = makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: rs,
+    options: {
+      epoch: 1,
+      members,
+      recovery,
+      onRecovery: (event) => {
+        events.push(event)
+      },
     },
   })
   await bob.peer.resync()
@@ -180,13 +217,15 @@ describe('heal strand', { concurrent: false }, () => {
       test(`${trigger.name}: no responder — commit() refuses, and nothing lands`, async () => {
         const hub = new FakeHub()
         const rs = new Uint8Array(32).fill(0x61)
-        const { bob, staleEpoch } = await trigger.arm(hub, rs, false)
+        const { bob, staleEpoch } = await trigger.arm({ hub, rs, withResponder: false })
 
         const headBefore = hub.head(commitTopic(rs))
         const framesBefore = commitFrames(hub, rs)
 
         await expect(
-          bob.peer.commit({ build: buildLedgerCommit(bob, ['role:zoe=admin']) }),
+          bob.peer.commit({
+            build: buildLedgerCommit({ member: bob, tokens: ['role:zoe=admin'] }),
+          }),
         ).rejects.toThrow(RecoveryRequiredError)
 
         expect(commitFrames(hub, rs)).toBe(framesBefore)
@@ -200,7 +239,7 @@ describe('heal strand', { concurrent: false }, () => {
       test(`${trigger.name}: a responder answers — the peer heals, then commits`, async () => {
         const hub = new FakeHub()
         const rs = new Uint8Array(32).fill(0x62)
-        const { bob, responder, staleEpoch } = await trigger.arm(hub, rs, true)
+        const { bob, responder, staleEpoch } = await trigger.arm({ hub, rs, withResponder: true })
 
         expect(responder).toBeDefined()
         const carol = responder as TestPeer
@@ -210,7 +249,9 @@ describe('heal strand', { concurrent: false }, () => {
         const { reenact = [] } = await bob.peer.replay()
         await reenactFrom(bob, reenact)
         await carol.peer.resync()
-        await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:zoe=admin']) })
+        await bob.peer.commit({
+          build: buildLedgerCommit({ member: bob, tokens: ['role:zoe=admin'] }),
+        })
         await carol.peer.resync()
         expect(bob.mls.fold().get('role:zoe')).toBe('admin')
 
@@ -231,16 +272,23 @@ describe('heal strand', { concurrent: false }, () => {
         senderDID: 'mallory',
         recoverySecret: rs,
         epoch: 1,
-        commit: encodeMemoryCommit(1, 'mallory', [orphan]),
+        commit: encodeMemoryCommit({ epoch: 1, committerDID: 'mallory', entryIDs: [orphan] }),
       })
-      const bob = makeMLSPeer(hub, 'bob', rs, {
-        epoch: 1,
-        members,
-        recovery,
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: {
+          epoch: 1,
+          members,
+          recovery,
+        },
       })
       await bob.peer.resync()
 
-      await bob.peer.commit({ build: buildLedgerCommit(bob, ['role:zoe=admin']) })
+      await bob.peer.commit({
+        build: buildLedgerCommit({ member: bob, tokens: ['role:zoe=admin'] }),
+      })
       await bob.peer.resync()
       expect(bob.mls.epoch()).toBe(2)
       expect(bob.mls.fold().get('role:zoe')).toBe('admin')

@@ -51,11 +51,17 @@ export type RecoveryCandidate = PendingRecovery & {
   signer: string
 }
 
-export function createRecoveryBindingState(
-  identity: OwnIdentity,
-  host: RecoveryBinding | undefined,
-  now: Now,
-) {
+export type CreateRecoveryBindingStateParams = {
+  identity: OwnIdentity
+  host: RecoveryBinding | undefined
+  now: Now
+}
+
+export function createRecoveryBindingState({
+  identity,
+  host,
+  now,
+}: CreateRecoveryBindingStateParams) {
   let binding: ControllerBinding | undefined
   let asked = false
   let prepared = false

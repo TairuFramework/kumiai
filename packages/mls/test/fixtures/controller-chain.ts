@@ -13,7 +13,7 @@ type RotateChainParams = {
 }
 
 export async function rotateChain(params: RotateChainParams): Promise<SignedEvent> {
-  const folded = await foldChain(params.did, params.chain)
+  const folded = await foldChain({ did: params.did, chain: params.chain })
   if (!folded.ok) throw new Error(folded.reason)
   const head = folded.states.at(-1)
   const prior = params.chain.at(-1)
@@ -35,7 +35,7 @@ export async function revokeChain(
 }
 
 export async function snapshotForChain(did: string, chain: Array<SignedEvent>) {
-  const folded = await foldChain(did, chain)
+  const folded = await foldChain({ did, chain })
   if (!folded.ok) throw new Error(folded.reason)
   const head = folded.states.at(-1)
   if (head == null) throw new Error('Missing controller head')

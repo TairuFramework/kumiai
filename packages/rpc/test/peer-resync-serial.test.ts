@@ -9,7 +9,7 @@ describe('resync() takes the commit mutex', () => {
   test('resync() does not rebuild while a commit holds the lane', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x11)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
     await flush()
 
     const order: Array<string> = []
@@ -18,7 +18,7 @@ describe('resync() takes the commit mutex', () => {
       releaseBuild = resolve
     })
 
-    const build = buildLedgerCommit(alice, [])
+    const build = buildLedgerCommit({ member: alice, tokens: [] })
     const committing = alice.peer.commit({
       build: async () => {
         order.push('build-start')

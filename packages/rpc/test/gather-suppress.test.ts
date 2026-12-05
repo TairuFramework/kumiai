@@ -13,7 +13,13 @@ const chat = {
 
 type Protocols = { chat: typeof chat }
 
-function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>) {
+type MakePeerParams = {
+  hub: FakeHub
+  localDID: string
+  handlers: Record<string, unknown>
+}
+
+function makePeer({ hub, localDID, handlers }: MakePeerParams) {
   return createGroupPeer<Protocols>({
     hub,
     crypto: createFakeCrypto({ epoch: 1, localDID }),
@@ -27,9 +33,9 @@ function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unkno
 describe('gather coexists with suppress config (footgun removed)', () => {
   test('gather collects all replies even when suppress is enabled', async () => {
     const hub = new FakeHub()
-    const alice = makePeer(hub, 'alice', {})
-    makePeer(hub, 'bob', { 'chat/census': () => ({ from: 'bob' }) })
-    makePeer(hub, 'carol', { 'chat/census': () => ({ from: 'carol' }) })
+    const alice = makePeer({ hub, localDID: 'alice', handlers: {} })
+    makePeer({ hub, localDID: 'bob', handlers: { 'chat/census': () => ({ from: 'bob' }) } })
+    makePeer({ hub, localDID: 'carol', handlers: { 'chat/census': () => ({ from: 'carol' }) } })
     await flush()
 
     const replies = await alice

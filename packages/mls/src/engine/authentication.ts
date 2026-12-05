@@ -153,9 +153,13 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
   if (
     !params.controllerID.startsWith('did:kokuin:') ||
     !(
-      await foldChain(params.controllerID, params.prefix, {
-        yield: params.yield,
-        crypto: params.crypto,
+      await foldChain({
+        did: params.controllerID,
+        chain: params.prefix,
+        options: {
+          yield: params.yield,
+          crypto: params.crypto,
+        },
       })
     ).ok
   ) {
@@ -379,7 +383,7 @@ export async function verifyLeafCredential({
     : (deps.deviceDenySet?.() ?? (registry == null ? EMPTY_DENY : denySetOf(registry)))
   if (
     isDenied(denied, parsed.id) &&
-    (registry == null || !(await mayReadmitResetDevice(registry, parsed, options)))
+    (registry == null || !(await mayReadmitResetDevice({ registry, parsed, options })))
   )
     throw new LeafBindingError('denied-id')
 
@@ -389,7 +393,7 @@ export async function verifyLeafCredential({
   const binding = parsed.controller
   if (binding == null) return
   if (!structural && registry != null) {
-    const folded = await foldChain(binding.id, binding.prefix, options)
+    const folded = await foldChain({ did: binding.id, chain: binding.prefix, options })
     if (!folded.ok) throw new LeafBindingError('controller-mismatch')
     if (
       (folded.states.at(-1)?.gen ?? 0) <
@@ -418,7 +422,7 @@ export async function verifyLeafCredential({
     if (binding.member != null) {
       if (
         !binding.id.startsWith('did:kokuin:') ||
-        !(await foldChain(binding.id, binding.prefix, options)).ok
+        !(await foldChain({ did: binding.id, chain: binding.prefix, options })).ok
       )
         throw new LeafBindingError('controller-mismatch')
       if (structural) return

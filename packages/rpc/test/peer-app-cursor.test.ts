@@ -19,13 +19,18 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
 
     await bob.peer.dispose()
@@ -35,7 +40,12 @@ describe('the app-lane drain reads from a durable position and reports what aged
     await flush()
     expect(seen).toEqual([])
 
-    const first = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const first = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     hub.reattach('bob')
     await flush()
     expect(seen).toEqual([{ text: 'one' }, { text: 'two' }])
@@ -45,7 +55,12 @@ describe('the app-lane drain reads from a durable position and reports what aged
     expect(bob.appCursorStore.stored(topicID)).toBe(posted[1]?.sequenceID)
 
     await first.peer.dispose()
-    const second = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: first, handlers })
+    const second = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: first, handlers },
+    })
     hub.reattach('bob')
     await flush()
 
@@ -61,7 +76,7 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
@@ -90,7 +105,12 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const posted = hub.published.filter((m) => m.topicID === topicID)
     expect(posted).toHaveLength(2)
 
-    const first = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers, recovery })
+    const first = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers, recovery },
+    })
     await flush(300)
     expect(first.mls.epoch()).toBe(1)
 
@@ -100,10 +120,15 @@ describe('the app-lane drain reads from a durable position and reports what aged
     let previous = first
     for (let restart = 0; restart < 2; restart++) {
       await previous.peer.dispose()
-      const next = makeMLSPeer(hub, 'bob', recoverySecret, {
-        restartOf: previous,
-        handlers,
-        recovery,
+      const next = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret,
+        options: {
+          restartOf: previous,
+          handlers,
+          recovery,
+        },
       })
       await flush(300)
       expect(next.mls.epoch()).toBe(1)
@@ -124,13 +149,18 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const pruned: Array<AppWindowPruned> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
 
     await bob.peer.dispose()
@@ -140,7 +170,12 @@ describe('the app-lane drain reads from a durable position and reports what aged
       .dispatch('chat/posted', { data: { text: 'read before the gap' } })
     await flush()
 
-    const first = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const first = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     hub.reattach('bob')
     await flush()
     expect(seen).toEqual([{ text: 'read before the gap' }])
@@ -156,10 +191,15 @@ describe('the app-lane drain reads from a durable position and reports what aged
     hub.trim(topicID, survivor)
     expect(hub.oldest(topicID)).toBe(survivor)
 
-    const second = makeMLSPeer(hub, 'bob', recoverySecret, {
-      restartOf: first,
-      handlers,
-      onAppWindowPruned: (event) => void pruned.push(event),
+    const second = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        restartOf: first,
+        handlers,
+        onAppWindowPruned: (event) => void pruned.push(event),
+      },
     })
     hub.reattach('bob')
     await flush()
@@ -181,15 +221,20 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const recoverySecret = new Uint8Array(32).fill(0x84)
     const pruned: Array<AppWindowPruned> = []
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      handlers: { 'chat/posted': () => {} },
-      onAppWindowPruned: (event) => void pruned.push(event),
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        handlers: { 'chat/posted': () => {} },
+        onAppWindowPruned: (event) => void pruned.push(event),
+      },
     })
     await flush()
 
@@ -222,15 +267,20 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const recoverySecret = new Uint8Array(32).fill(0x85)
     const pruned: Array<AppWindowPruned> = []
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      handlers: { 'chat/posted': () => {} },
-      onAppWindowPruned: (event) => void pruned.push(event),
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        handlers: { 'chat/posted': () => {} },
+        onAppWindowPruned: (event) => void pruned.push(event),
+      },
     })
     await flush()
 
@@ -259,18 +309,23 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const recoverySecret = new Uint8Array(32).fill(0x86)
     const pruned: Array<AppWindowPruned> = []
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'removed' } })
     await flush()
     hub.trim(topicID, '999999999999')
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      handlers: { 'chat/posted': () => {} },
-      onAppWindowPruned: (event) => void pruned.push(event),
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        handlers: { 'chat/posted': () => {} },
+        onAppWindowPruned: (event) => void pruned.push(event),
+      },
     })
     await flush()
 
@@ -334,14 +389,19 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const recoverySecret = new Uint8Array(32).fill(0x87)
     const pruned: Array<AppWindowPruned> = []
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const first = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      handlers: { 'chat/posted': () => {} },
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const first = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        handlers: { 'chat/posted': () => {} },
+      },
     })
     await flush()
 
@@ -351,10 +411,15 @@ describe('the app-lane drain reads from a durable position and reports what aged
     await flush()
     const cursor = hub.published.find((message) => message.topicID === topicID)?.sequenceID
     expect(cursor).toBeDefined()
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      restartOf: first,
-      handlers: { 'chat/posted': () => {} },
-      onAppWindowPruned: (event) => void pruned.push(event),
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        restartOf: first,
+        handlers: { 'chat/posted': () => {} },
+        onAppWindowPruned: (event) => void pruned.push(event),
+      },
     })
     hub.reattach('bob')
     await flush()

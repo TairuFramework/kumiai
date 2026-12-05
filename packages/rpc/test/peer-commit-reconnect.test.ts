@@ -36,7 +36,13 @@ const chat = {
 
 type Protocols = { chat: typeof chat }
 
-function makeDurablePeer(hub: DurableFakeHub, localDID: string, recoverySecret: Uint8Array) {
+type MakeDurablePeerParams = {
+  hub: DurableFakeHub
+  localDID: string
+  recoverySecret: Uint8Array
+}
+
+function makeDurablePeer({ hub, localDID, recoverySecret }: MakeDurablePeerParams) {
   const crypto = createFakeCrypto({ epoch: 1, localDID })
   const mls = createMemoryGroupMLS({
     recoverySecret,
@@ -66,7 +72,7 @@ describe('the commit lane across a disconnect', () => {
   test('a redelivered commit is not applied twice; a missed one is caught up by the pull', async () => {
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x66)
-    const bob = makeDurablePeer(hub, 'bob', recoverySecret)
+    const bob = makeDurablePeer({ hub, localDID: 'bob', recoverySecret })
     await flush()
 
     await publishCommit({ hub, senderDID: 'alice', recoverySecret, epoch: 1 })
@@ -97,10 +103,15 @@ describe('the commit lane across a disconnect', () => {
     const hub = new DurableFakeHub()
     const rs = new Uint8Array(32).fill(0x67)
     const topicID = commitTopic(rs)
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      epoch: 1,
-      members: ['alice', 'bob'],
-      recovery: fastRecovery,
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob'],
+        recovery: fastRecovery,
+      },
     })
     await flush()
 

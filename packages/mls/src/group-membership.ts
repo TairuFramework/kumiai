@@ -32,7 +32,7 @@ export async function removeMember({
       enacted,
     })
 
-    const newGroup = await deriveGroup(group, result.state, options)
+    const newGroup = await deriveGroup({ group, state: result.state, options })
     await newGroup.applyLedgerEntries(result.enacted, options)
 
     return {

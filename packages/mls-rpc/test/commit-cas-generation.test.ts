@@ -1,3 +1,4 @@
+import type { SigningIdentity } from '@kokuin/token'
 import {
   commitLedgerEntries,
   type GroupHandle,
@@ -57,10 +58,7 @@ async function generation(peer: IndependentPeer, frame: Uint8Array): Promise<num
     })
   ).generation
 }
-async function buildCheckpoint(
-  group: GroupHandle,
-  identity: Parameters<typeof signLedgerEntry>[0]['identity'],
-) {
+async function buildCheckpoint(group: GroupHandle, identity: SigningIdentity) {
   const token = await signLedgerEntry({
     identity,
     entry: { type: 'test.advance', groupID: group.groupID, subject: identity.id, value: 'advance' },

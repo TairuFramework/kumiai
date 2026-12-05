@@ -11,10 +11,15 @@ describe('the live lane replays a reconnecting member its mailbox backlog', () =
     const recoverySecret = new Uint8Array(32).fill(0x37)
     const seen: Array<unknown> = []
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      handlers: { 'chat/changed': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        handlers: { 'chat/changed': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      },
     })
     await flush()
 
@@ -22,7 +27,7 @@ describe('the live lane replays a reconnecting member its mailbox backlog', () =
 
     await alice.peer.protocol('chat').dispatch('chat/changed', { data: { text: 'before lunch' } })
     for (let i = 0; i < 10; i++) {
-      await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+      await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     }
     await flush()
     expect(alice.mls.epoch()).toBe(11)

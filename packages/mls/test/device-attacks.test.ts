@@ -304,7 +304,11 @@ describe('attack: history hidden in advisory or clock entries', async () => {
       for (const extra of fields) {
         const { group, identity, tokens } = await lifecycleGroup()
         const recipient = agent(51)
-        const members = await addMember(group, recipient, await bindingFor(recipient))
+        const members = await addMember({
+          group,
+          identity: recipient,
+          binding: await bindingFor({ identity: recipient }),
+        })
         const [seed] = structuredClone(members.joined.ledger)
         if (seed == null) throw new Error('Missing seed')
         expect(seed.verified.entry.value).toMatchObject({ op: 'seed' })
@@ -497,11 +501,14 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
     async ({ reason, recorded, floor, proof, controller, revoked }) => {
       const setup = await lifecycleGroup(floor ? [inception, reset] : [inception])
       const recipient = agent(51)
-      const members = await addMember(
-        setup.group,
-        recipient,
-        await bindingFor(recipient, floor ? [inception, reset] : [inception]),
-      )
+      const members = await addMember({
+        group: setup.group,
+        identity: recipient,
+        binding: await bindingFor({
+          identity: recipient,
+          prefix: floor ? [inception, reset] : [inception],
+        }),
+      })
       let group = members.group
       if (floor) {
         const token = await signLedgerEntry({
@@ -582,7 +589,11 @@ describe('attack: reserved lifecycle entries', () => {
     async (type) => {
       const { group, identity, tokens } = await lifecycleGroup()
       const recipient = agent(51)
-      const members = await addMember(group, recipient, await bindingFor(recipient))
+      const members = await addMember({
+        group,
+        identity: recipient,
+        binding: await bindingFor({ identity: recipient }),
+      })
       const [seed] = structuredClone(members.joined.ledger)
       if (seed == null) throw new Error('Missing seed')
       expect(seed.verified.entry.value).toMatchObject({ op: 'seed' })

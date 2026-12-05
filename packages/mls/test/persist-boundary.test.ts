@@ -31,11 +31,15 @@ test('restored handle takes its own admission from the replayed ledger', async (
     const member = epoch.members[0]
     if (member == null) throw new Error('Missing member')
     const { group, identity } = await pipelineGroup({ controllerLog: epoch.log })
-    const { joined } = await belowGateWelcome(group, member.identity, {
-      id: epoch.did,
-      prefix: epoch.log.chain,
-      member: { add: member.add, g: epoch.head.gen },
-      iat: 100,
+    const { joined } = await belowGateWelcome({
+      group,
+      identity: member.identity,
+      binding: {
+        id: epoch.did,
+        prefix: epoch.log.chain,
+        member: { add: member.add, g: epoch.head.gen },
+        iat: 100,
+      },
     })
     const params = { state: engineState(joined), credential: joined.credential }
     const unknown = await restoreFromState(params)

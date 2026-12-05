@@ -46,13 +46,21 @@ function createFixture(): Fixture {
   }
 }
 
-async function inviteMember(
-  fixture: Fixture,
-  admin: GroupHandle,
-  adminIdentity: OwnIdentity,
-  invitee: OwnIdentity,
-  others: Array<GroupHandle> = [],
-): Promise<{ admin: GroupHandle; group: GroupHandle }> {
+type InviteMemberParams = {
+  fixture: Fixture
+  admin: GroupHandle
+  adminIdentity: OwnIdentity
+  invitee: OwnIdentity
+  others?: Array<GroupHandle>
+}
+
+async function inviteMember({
+  fixture,
+  admin,
+  adminIdentity,
+  invitee,
+  others = [],
+}: InviteMemberParams): Promise<{ admin: GroupHandle; group: GroupHandle }> {
   const { invite } = await createInvite({
     group: admin,
     identity: adminIdentity,
@@ -92,8 +100,19 @@ async function threeMemberGroup(groupID: string) {
     groupID,
     resolveLedgerEntries: fixture.resolveLedgerEntries,
   })
-  const withBob = await inviteMember(fixture, created, alice, bob)
-  const withCarol = await inviteMember(fixture, withBob.admin, alice, carol, [withBob.group])
+  const withBob = await inviteMember({
+    fixture,
+    admin: created,
+    adminIdentity: alice,
+    invitee: bob,
+  })
+  const withCarol = await inviteMember({
+    fixture,
+    admin: withBob.admin,
+    adminIdentity: alice,
+    invitee: carol,
+    others: [withBob.group],
+  })
 
   return {
     fixture,
@@ -112,7 +131,13 @@ function ownLeafPrivateKey(state: ClientState): Uint8Array {
   return key
 }
 
-function ledgerAAD(groupID: string, requesterDID: string, requestID: string): Uint8Array {
+type LedgerAADParams = {
+  groupID: string
+  requesterDID: string
+  requestID: string
+}
+
+function ledgerAAD({ groupID, requesterDID, requestID }: LedgerAADParams): Uint8Array {
   const utf8 = new TextEncoder()
   const parts = [utf8.encode('kumiai/mls/recovery-ledger-aad/v1')]
   for (const field of [groupID, requesterDID, requestID]) {
@@ -149,7 +174,11 @@ async function sealLedgerPlaintext(opts: {
 }): Promise<Uint8Array> {
   const { hpke } = engineContext(opts.group).cipherSuite
   const info = new TextEncoder().encode('kumiai/mls/recovery-ledger/v1')
-  const aad = ledgerAAD(opts.group.groupID, opts.requesterDID, opts.requestID)
+  const aad = ledgerAAD({
+    groupID: opts.group.groupID,
+    requesterDID: opts.requesterDID,
+    requestID: opts.requestID,
+  })
   const { ct, enc } = await hpke.seal(
     await hpke.importPublicKey(opts.ephemeralPublicKey),
     opts.plaintext,
@@ -220,7 +249,7 @@ describe('sealed ledger gather', () => {
 
     const { hpke } = engineContext(aliceGroup).cipherSuite
     const info = new TextEncoder().encode('kumiai/mls/recovery-ledger/v1')
-    const aad = ledgerAAD(bobGroup.groupID, bob.id, 'req-1')
+    const aad = ledgerAAD({ groupID: bobGroup.groupID, requesterDID: bob.id, requestID: 'req-1' })
     const enc = sealed.slice(1, 33)
     const ct = sealed.slice(33)
     const hubKeyPair = await hpke.generateKeyPair()
@@ -609,7 +638,11 @@ test('a lifecycle reply authenticates the complete ordered ledger', async () => 
     expect(opened.ledger).toEqual(responder.ledgerTokens)
     expect(opened.signer).toBe(identity.id)
     const { hpke } = engineContext(group).cipherSuite
-    const aad = ledgerAAD(group.groupID, identity.id, 'authenticated-ledger')
+    const aad = ledgerAAD({
+      groupID: group.groupID,
+      requesterDID: identity.id,
+      requestID: 'authenticated-ledger',
+    })
     const domain = new TextEncoder().encode('kumiai/mls/recovery-ledger-aad/v1')
     const infoAAD = concatBytes([
       new TextEncoder().encode('kumiai/mls/recovery-aad/v1'),
@@ -670,7 +703,7 @@ test('a lifecycle reply with a valid ledger is refused when the attester did not
 
     const { hpke } = engineContext(group).cipherSuite
     const utf8 = new TextEncoder()
-    const aad = ledgerAAD(group.groupID, identity.id, requestID)
+    const aad = ledgerAAD({ groupID: group.groupID, requesterDID: identity.id, requestID })
     const infoAAD = concatBytes([
       utf8.encode('kumiai/mls/recovery-aad/v1'),
       aad.slice(utf8.encode('kumiai/mls/recovery-ledger-aad/v1').length),

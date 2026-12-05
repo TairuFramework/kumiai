@@ -1,3 +1,4 @@
+import type { OwnIdentity } from '@kokuin/token'
 import type * as Mls from 'ts-mls'
 import { defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
@@ -46,7 +47,7 @@ async function fixture() {
   const issuer = agent(51)
   const child = agent(61)
   const tokens = new Map<string, string>()
-  const binding = (identity: ReturnType<typeof agent>) =>
+  const binding = (identity: OwnIdentity) =>
     timedBinding({ identity, iat: now - 20, exp: now + 1000 })
   const { group } = await createGroup({
     now: Date.now,
@@ -71,7 +72,7 @@ async function fixture() {
       issuer,
       parent,
     })
-  const joined = await lowLevelWelcome(group, child, await childBinding())
+  const joined = await lowLevelWelcome({ group, identity: child, binding: await childBinding() })
   const deny = async (subject: string) => {
     const event = await revokeChain({
       seed: controllerSeed,
@@ -154,15 +155,15 @@ for (const direction of ['process', 'create'] as const) {
         const f = await fixture()
         const newcomer = agent(81)
         const revoked = await f.deny(newcomer.id)
-        const bundle = await rawBundle(
-          f.author,
-          newcomer,
-          await timedBinding({
+        const bundle = await rawBundle({
+          group: f.author,
+          identity: newcomer,
+          binding: await timedBinding({
             identity: newcomer,
             iat: Math.floor(Date.now() / 1000) - 10,
             exp: Math.floor(Date.now() / 1000) + 1000,
           }),
-        )
+        })
         const proposals = [
           { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
         ]
@@ -207,15 +208,15 @@ test('create refuses an inline Add whose device was already denied', async () =>
   const f = await fixture()
   const newcomer = agent(81)
   const revoked = await f.deny(newcomer.id)
-  const bundle = await rawBundle(
-    revoked.newGroup,
-    newcomer,
-    await timedBinding({
+  const bundle = await rawBundle({
+    group: revoked.newGroup,
+    identity: newcomer,
+    binding: await timedBinding({
       identity: newcomer,
       iat: Math.floor(Date.now() / 1000) - 10,
       exp: Math.floor(Date.now() / 1000) + 1000,
     }),
-  )
+  })
   await expect(
     commitWithEntries({
       ratchetTreeExtension: true,

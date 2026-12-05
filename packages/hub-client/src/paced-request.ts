@@ -7,12 +7,19 @@ import type { RequestPacer } from './request-pacer.js'
 const RATE_LIMITED_RETRIES = 3
 const RATE_LIMITED_BACKOFF: RetryBackoff = { initialMs: 500 }
 
-export async function pacedRequest<T>(
-  pacer: RequestPacer,
-  signal: AbortSignal,
-  request: () => Promise<T>,
+export type PacedRequestParams<T> = {
+  pacer: RequestPacer
+  signal: AbortSignal
+  request: () => Promise<T>
+  tokens?: number
+}
+
+export async function pacedRequest<T>({
+  pacer,
+  signal,
+  request,
   tokens = 1,
-): Promise<T> {
+}: PacedRequestParams<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     await pacer.acquire(tokens, signal)
     try {

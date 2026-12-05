@@ -60,17 +60,19 @@ export type EpochRuntimeParams<Protocols extends Record<string, ProtocolDefiniti
   requestAppPull: () => Promise<void>
 }
 
+export type SealForSegmentParams = {
+  name: string
+  bytes: Uint8Array
+  intent?: 'ephemeral' | 'log'
+}
+
 export type EpochRuntime = {
   buildEpoch: () => Promise<void>
   teardownEpoch: () => Promise<void>
   rebuildEpoch: () => Promise<void>
   epochSettled: () => Promise<void>
   surfaceFor: (name: string) => InternalSurface
-  sealForSegment: (
-    name: string,
-    bytes: Uint8Array,
-    intent?: 'ephemeral' | 'log',
-  ) => Promise<SegmentFrame>
+  sealForSegment: (params: SealForSegmentParams) => Promise<SegmentFrame>
   hasInboxLane: () => boolean
   releaseInboxLane: () => void
 }
@@ -134,7 +136,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         openedFrames.set(payload, { ...opened, senderDID: normalizeDID(senderDID) })
         return payload
       },
-      note: (message, failure) => params.note(name, topicID, message, failure),
+      note: (message, failure) => params.note({ name, topicID, message, failure }),
       wakeup: async (message) => {
         if (crypto.pending == null) return false
         const aad = crypto.frameAAD(message.payload)
@@ -145,11 +147,13 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     })
   }
 
-  const segmentBoundTransport = (
-    name: string,
-    topicID: string,
-    inbound: (onOpened: (payload: Uint8Array) => void) => () => void,
-  ) => {
+  type SegmentBoundTransportParams = {
+    name: string
+    topicID: string
+    inbound: (onOpened: (payload: Uint8Array) => void) => () => void
+  }
+
+  const segmentBoundTransport = ({ name, topicID, inbound }: SegmentBoundTransportParams) => {
     const sealedOn = new WeakMap<Uint8Array, string>()
     return createBroadcastTransport({
       topicID,
@@ -160,7 +164,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         subscribe: ({ topicID: _listenOn, onMessage }) => inbound(onMessage),
       },
       wrap: async (bytes) => {
-        const sealed = await sealForSegment(name, bytes)
+        const sealed = await sealForSegment({ name, bytes })
         sealedOn.set(sealed.payload, sealed.topicID)
         return sealed.payload
       },
@@ -205,16 +209,16 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
       mux.retainTopic(topicID, { retention: appLogRetentionSeconds })
       const inbound = createInboundPath(name, topicID)
       const client = new BroadcastClient({
-        transport: segmentBoundTransport(name, topicID, inbound),
+        transport: segmentBoundTransport({ name, topicID, inbound }),
         ...(params.runtime != null ? { runtime: params.runtime } : {}),
       })
-      const { events, requestHandlers } = adaptBusHandlers(
+      const { events, requestHandlers } = adaptBusHandlers({
         protocol,
-        handlers[name] as Record<string, unknown>,
+        handlers: handlers[name] as Record<string, unknown>,
         suppress,
-      )
+      })
       const busServer = createBroadcastResponder({
-        transport: segmentBoundTransport(name, topicID, inbound),
+        transport: segmentBoundTransport({ name, topicID, inbound }),
         from: localDID,
         requestHandlers,
         events,
@@ -255,11 +259,11 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     }
   }
 
-  const sealForSegment = async (
-    name: string,
-    bytes: Uint8Array,
-    intent: 'ephemeral' | 'log' = 'ephemeral',
-  ): Promise<SegmentFrame> => {
+  const sealForSegment = async ({
+    name,
+    bytes,
+    intent = 'ephemeral',
+  }: SealForSegmentParams): Promise<SegmentFrame> => {
     while (true) {
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       const refused = sealError()
@@ -306,11 +310,11 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         const protocol = protocols[name]
         if (protocol === undefined) throw new Error(`Unknown protocol: ${name}`)
         if (retentionOf({ protocol, procedureName: prc }) === 'log') {
-          const { topicID, payload } = await sealForSegment(
+          const { topicID, payload } = await sealForSegment({
             name,
-            encodeEventFrame({ prc, data }),
-            'log',
-          )
+            bytes: encodeEventFrame({ prc, data }),
+            intent: 'log',
+          })
           await mux.publish({ topicID, payload, retain: 'log' })
           return
         }

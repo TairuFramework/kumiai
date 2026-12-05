@@ -179,15 +179,20 @@ test('peer dispatch resolves only after durable put and never seals or publishes
   const hub = new FakeHub()
   const store = createMemoryAppOutbox()
   const gate = deferred<void>()
-  const member = makeMLSPeer(hub, 'alice', new Uint8Array(32).fill(1), {
-    appOutbox: {
-      ...store,
-      put: async (row) => {
-        await gate.promise
-        await store.put(row)
+  const member = makeMLSPeer({
+    hub,
+    localDID: 'alice',
+    recoverySecret: new Uint8Array(32).fill(1),
+    options: {
+      appOutbox: {
+        ...store,
+        put: async (row) => {
+          await gate.promise
+          await store.put(row)
+        },
       },
+      appOutboxLimit: 2,
     },
-    appOutboxLimit: 2,
   })
   const seal = vi.spyOn(member.crypto, 'wrap')
   let resolved = false
@@ -243,7 +248,11 @@ test('a live listing failure cannot erase accepted entries or pending reservatio
 })
 
 test('peer enforces the encoded plaintext boundary and lapsed admission before durable acceptance', async () => {
-  const member = makeMLSPeer(new FakeHub(), 'alice', new Uint8Array(32).fill(2))
+  const member = makeMLSPeer({
+    hub: new FakeHub(),
+    localDID: 'alice',
+    recoverySecret: new Uint8Array(32).fill(2),
+  })
   const overhead = encodeEventFrame({ prc: 'chat/posted', data: { text: '' } }).byteLength
   const text = 'x'.repeat(524_288 - overhead)
   await expect(
@@ -270,13 +279,18 @@ test('drained waits for a host outbox put already in flight', async () => {
   const store = createMemoryAppOutbox()
   const gate = deferred<void>()
   const entered = deferred<void>()
-  const member = makeMLSPeer(new FakeHub(), 'alice', new Uint8Array(32).fill(3), {
-    appOutbox: {
-      ...store,
-      put: async (row) => {
-        entered.resolve()
-        await gate.promise
-        await store.put(row)
+  const member = makeMLSPeer({
+    hub: new FakeHub(),
+    localDID: 'alice',
+    recoverySecret: new Uint8Array(32).fill(3),
+    options: {
+      appOutbox: {
+        ...store,
+        put: async (row) => {
+          entered.resolve()
+          await gate.promise
+          await store.put(row)
+        },
       },
     },
   })

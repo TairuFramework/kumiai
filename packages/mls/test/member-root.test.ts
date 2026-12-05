@@ -7,9 +7,10 @@ import {
   createRotate,
   digestOf,
   epochHeads,
+  type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
-import { normalizeDID, type SigningIdentity, stringifyToken } from '@kokuin/token'
+import { type DIDString, normalizeDID, type SigningIdentity, stringifyToken } from '@kokuin/token'
 import { beforeAll, expect, test } from 'vitest'
 
 import { foldControllerLog } from '../src/controller-log.js'
@@ -23,8 +24,13 @@ import {
   registryForLog,
   registrySeed,
 } from '../src/registry.js'
-import { buildEpoch, saturatedLog } from './fixtures/controller-epoch.js'
-import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
+import {
+  buildEpoch,
+  type Epoch,
+  type EpochMember,
+  saturatedLog,
+} from './fixtures/controller-epoch.js'
+import { type LeafCapabilityFixture, leafCapabilityFixture } from './fixtures/leaf-capability.js'
 
 test('memberRootsOf reads direct, parent, holder, membership and root roots', async () => {
   const f = await leafCapabilityFixture()
@@ -79,22 +85,38 @@ test('memberRootsOf reads direct, parent, holder, membership and root roots', as
 })
 
 async function head(did: string, log: ControllerLog) {
-  const folded = await foldControllerLog(did, log)
+  const folded = await foldControllerLog({ did, log })
   if (!folded.ok) throw new Error(folded.reason)
   return folded.head
 }
 
-async function authorityFixture() {
+type GrantParams = {
+  signer: SigningIdentity
+  audience: SigningIdentity
+  add: string
+  extra?: Record<string, unknown>
+}
+
+type AuthorityFixture = Epoch & {
+  a: EpochMember
+  b: EpochMember
+  tokens: LeafCapabilityFixture
+  grant: (params: GrantParams) => Promise<string>
+  direct: string
+  holder: string
+  leaf: LeafRef
+  binding: { id: DIDString; prefix: Array<SignedEvent> }
+  removedLog: ControllerLog
+  before: DeviceRegistry
+  after: DeviceRegistry
+}
+
+async function authorityFixture(): Promise<AuthorityFixture> {
   const f = await buildEpoch({ members: 2, renewEvery: 1000, until: 1000 })
   const [a, b] = f.members
   if (a == null || b == null) throw new Error('Missing members')
   const tokens = await leafCapabilityFixture()
-  const grant = async (
-    signer: SigningIdentity,
-    audience: SigningIdentity,
-    add: string,
-    extra: Record<string, unknown> = {},
-  ) =>
+  const grant = async ({ signer, audience, add, extra = {} }: GrantParams) =>
     stringifyToken(
       await signer.signToken({
         payload: {
@@ -110,14 +132,14 @@ async function authorityFixture() {
         },
       }),
     )
-  const parent = await grant(a.identity, tokens.trusted, a.add)
-  const direct = await grant(a.identity, tokens.trusted, a.add)
+  const parent = await grant({ signer: a.identity, audience: tokens.trusted, add: a.add })
+  const direct = await grant({ signer: a.identity, audience: tokens.trusted, add: a.add })
   const child = stringifyToken(
     await tokens.trusted.signToken({
       payload: { ...tokens.childPayload, sub: f.did, cap: parent },
     }),
   )
-  const holder = await grant(b.identity, tokens.device, b.add)
+  const holder = await grant({ signer: b.identity, audience: tokens.device, add: b.add })
   const binding = { id: f.did, prefix: f.log.chain }
   const leaf: LeafRef = {
     did: tokens.device.id,
@@ -137,7 +159,7 @@ async function authorityFixture() {
   return { ...f, a, b, tokens, grant, direct, holder, leaf, binding, removedLog, before, after }
 }
 
-let f: Awaited<ReturnType<typeof authorityFixture>>
+let f: AuthorityFixture
 let saturated: ControllerLog
 beforeAll(async () => {
   f = await authorityFixture()
@@ -355,11 +377,16 @@ test('effectiveAuthorityOf uses a registered survivor grant', async () => {
 test.each(['aud', 'cnf'] as const)(
   "effectiveAuthorityOf refuses a substitute whose %s is another leaf's",
   async (field) => {
-    const holder = await f.grant(f.b.identity, f.tokens.device, f.b.add, {
-      [field]:
-        field === 'aud'
-          ? f.tokens.trusted.id
-          : audienceConfirmation({ alg: 'EdDSA', publicKey: f.tokens.trusted.publicKey }),
+    const holder = await f.grant({
+      signer: f.b.identity,
+      audience: f.tokens.device,
+      add: f.b.add,
+      extra: {
+        [field]:
+          field === 'aud'
+            ? f.tokens.trusted.id
+            : audienceConfirmation({ alg: 'EdDSA', publicKey: f.tokens.trusted.publicKey }),
+      },
     })
     const leaf = { ...f.leaf, binding: { ...f.leaf.binding, holderGrant: holder } }
     expect(await api.effectiveAuthorityOf({ leaf, registry: f.after, controller: f.did })).toEqual({
@@ -554,7 +581,10 @@ test('cascadeOf: edge deny cascades its chained leaves only', async () => {
       did: f.b.did,
       leafKey: f.b.identity.publicKey,
       leafIndex: 2,
-      binding: { ...f.binding, capability: await f.grant(f.a.identity, f.b.identity, f.a.add) },
+      binding: {
+        ...f.binding,
+        capability: await f.grant({ signer: f.a.identity, audience: f.b.identity, add: f.a.add }),
+      },
     },
   ]
   expect(

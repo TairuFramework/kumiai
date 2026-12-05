@@ -27,7 +27,7 @@ describe('commit delivery during initialization', () => {
 
     const fake = new FakeHub()
     const appTopic = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
@@ -61,7 +61,7 @@ describe('commit delivery during initialization', () => {
         complete: async () => {},
       },
     })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { crypto, epoch: 1 })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret, options: { crypto, epoch: 1 } })
     await vi.waitFor(() => expect(delivered).toBe(true), { timeout: 300 })
     await vi.waitFor(() => expect(bob.mls.epoch()).toBe(2), { timeout: 300 })
     expect(await bob.mls.getLedger()).toContain(entry)
@@ -89,7 +89,7 @@ describe('commit delivery during initialization', () => {
       return load()
     })
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { anchorStore })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { anchorStore } })
     try {
       await expect(
         Promise.race([
@@ -111,7 +111,12 @@ describe('commit delivery during initialization', () => {
     const recoverySecret = new Uint8Array(32).fill(0xa3)
     const members = ['alice', 'bob']
     const recovery = { timeoutMs: 1000, getDelayMs: () => 0, deadlineMs: 2000 }
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { members, recovery })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { members, recovery },
+    })
     await bob.peer.replay()
 
     const mls = createMemoryGroupMLS({
@@ -130,7 +135,12 @@ describe('commit delivery during initialization', () => {
       await bootstrapGate
       await hostBootstrap(tokens)
     })
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { mls, members, recovery })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: { mls, members, recovery },
+    })
     let disposalSettled = false
     try {
       await vi.waitFor(() => expect(bootstrap).toHaveBeenCalled(), { timeout: 1000 })
@@ -186,7 +196,7 @@ describe('commit delivery during initialization', () => {
     const epochReads = vi.spyOn(mls, 'readEpoch')
     const applies = vi.spyOn(mls, 'processCommit')
     const bootstraps = vi.spyOn(mls, 'bootstrapLedger')
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { mls, journal })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret, options: { mls, journal } })
     try {
       await vi.waitFor(() => expect(journalRead).toHaveBeenCalled(), { timeout: 1000 })
       await bob.peer.dispose()
@@ -224,7 +234,7 @@ describe('commit delivery during initialization', () => {
     })
     const fetches = vi.spyOn(hub, 'fetchTopic')
     const applies = vi.spyOn(mls, 'processCommit')
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { mls })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret, options: { mls } })
     try {
       await vi.waitFor(() => expect(epochRead).toHaveBeenCalled(), { timeout: 1000 })
       await bob.peer.dispose()
@@ -262,7 +272,7 @@ describe('commit delivery during initialization', () => {
       return fetchTopic(params)
     })
     const applies = vi.spyOn(mls, 'processCommit')
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { mls })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret, options: { mls } })
     try {
       await vi.waitFor(() => expect(fetches).toHaveBeenCalled(), { timeout: 1000 })
       await bob.peer.dispose()
@@ -288,7 +298,7 @@ describe('commit delivery during initialization', () => {
     const recoverySecret = new Uint8Array(32).fill(0xa7)
     const mls = createMemoryGroupMLS({ recoverySecret, epoch: 1, localDID: 'bob' })
     const journal = createMemoryCommitJournal()
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { mls, journal })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret, options: { mls, journal } })
     let releaseRead = (): void => {}
     const readGate = new Promise<void>((resolve) => {
       releaseRead = resolve

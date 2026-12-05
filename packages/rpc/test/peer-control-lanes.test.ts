@@ -58,7 +58,11 @@ describe('control lane lifecycle', () => {
     const rendezvous = rendezvousTopic(recoverySecret)
     expect(commits).not.toBe(rendezvous)
     const chatTopic = (epoch: number): string =>
-      protocolTopic({ secret: fakeEpochSecret(epoch, APP_TOPIC_LABEL), epoch, protocol: 'chat' })
+      protocolTopic({
+        secret: fakeEpochSecret({ epoch, label: APP_TOPIC_LABEL }),
+        epoch,
+        protocol: 'chat',
+      })
     expect(hub.subscriberCount(commits)).toBe(1)
     expect(hub.subscriberCount(rendezvous)).toBe(1)
     expect(hub.subscriberCount(chatTopic(1))).toBe(1)
@@ -141,7 +145,11 @@ describe('control lane lifecycle', () => {
 
     expect(
       hub.requestedRetention(
-        protocolTopic({ secret: fakeEpochSecret(1, APP_TOPIC_LABEL), epoch: 1, protocol: 'chat' }),
+        protocolTopic({
+          secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
+          epoch: 1,
+          protocol: 'chat',
+        }),
       ),
     ).toBe(DEFAULT_APP_LOG_RETENTION_SECONDS)
     expect(hub.requestedRetention(commitTopic(recoverySecret))).toBe(
@@ -177,7 +185,11 @@ describe('control lane lifecycle', () => {
 
     expect(
       hub.requestedRetention(
-        protocolTopic({ secret: fakeEpochSecret(1, APP_TOPIC_LABEL), epoch: 1, protocol: 'chat' }),
+        protocolTopic({
+          secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
+          epoch: 1,
+          protocol: 'chat',
+        }),
       ),
     ).toBe(4321)
     expect(hub.requestedRetention(commitTopic(recoverySecret))).toBe(
@@ -222,12 +234,20 @@ describe('control lane lifecycle', () => {
 
     expect(
       hub.subscriberCount(
-        protocolTopic({ secret: fakeEpochSecret(2, APP_TOPIC_LABEL), epoch: 2, protocol: 'chat' }),
+        protocolTopic({
+          secret: fakeEpochSecret({ epoch: 2, label: APP_TOPIC_LABEL }),
+          epoch: 2,
+          protocol: 'chat',
+        }),
       ),
     ).toBe(1)
     expect(
       hub.requestedRetention(
-        protocolTopic({ secret: fakeEpochSecret(2, APP_TOPIC_LABEL), epoch: 2, protocol: 'chat' }),
+        protocolTopic({
+          secret: fakeEpochSecret({ epoch: 2, label: APP_TOPIC_LABEL }),
+          epoch: 2,
+          protocol: 'chat',
+        }),
       ),
     ).toBe(4321)
 
@@ -267,7 +287,11 @@ describe('control lane lifecycle', () => {
 
     expect(
       hub.requestedRetention(
-        protocolTopic({ secret: fakeEpochSecret(1, APP_TOPIC_LABEL), epoch: 1, protocol: 'chat' }),
+        protocolTopic({
+          secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
+          epoch: 1,
+          protocol: 'chat',
+        }),
       ),
     ).toBe(4321)
     await peer.dispose()
@@ -276,8 +300,8 @@ describe('control lane lifecycle', () => {
   test('a Commit advances and resyncs every receiver', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x44)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret)
-    const carol = makeMLSPeer(hub, 'carol', recoverySecret)
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
+    const carol = makeMLSPeer({ hub, localDID: 'carol', recoverySecret })
     await flush()
 
     const { secret } = await bob.crypto.exportSecret({ label: APP_TOPIC_LABEL })
@@ -291,7 +315,11 @@ describe('control lane lifecycle', () => {
     expect(hub.subscriberCount(protocolTopic({ secret, epoch: 1, protocol: 'chat' }))).toBe(2)
     expect(
       hub.subscriberCount(
-        protocolTopic({ secret: fakeEpochSecret(2, APP_TOPIC_LABEL), epoch: 2, protocol: 'chat' }),
+        protocolTopic({
+          secret: fakeEpochSecret({ epoch: 2, label: APP_TOPIC_LABEL }),
+          epoch: 2,
+          protocol: 'chat',
+        }),
       ),
     ).toBe(0)
 
@@ -302,7 +330,7 @@ describe('control lane lifecycle', () => {
   test('a no-op Commit does not resync', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x44)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret)
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
     await flush()
 
     const { secret } = await bob.crypto.exportSecret({ label: APP_TOPIC_LABEL })
@@ -325,14 +353,14 @@ describe('control lane lifecycle', () => {
   test('an accepted commit appends to the log and resyncs the sender', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x55)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret)
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
     await flush()
 
     const { secret } = await alice.crypto.exportSecret({ label: APP_TOPIC_LABEL })
     expect(hub.subscriberCount(protocolTopic({ secret, epoch: 1, protocol: 'chat' }))).toBe(2)
 
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
 
     expect(bob.mls.epoch()).toBe(2)

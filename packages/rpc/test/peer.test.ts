@@ -15,7 +15,13 @@ const chat = {
 
 type Protocols = { chat: typeof chat }
 
-function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>) {
+type MakePeerParams = {
+  hub: FakeHub
+  localDID: string
+  handlers: Record<string, unknown>
+}
+
+function makePeer({ hub, localDID, handlers }: MakePeerParams) {
   const crypto = createFakeCrypto({ epoch: 1, localDID })
   const peer = createGroupPeer<Protocols>({
     hub,
@@ -31,10 +37,14 @@ describe('createGroupPeer', () => {
   test('bus event reaches all subscribed members with the sender', async () => {
     const hub = new FakeHub()
     const seen: Array<{ data: unknown; from?: string }> = []
-    const alice = makePeer(hub, 'alice', {})
-    makePeer(hub, 'bob', {
-      'chat/changed': (ctx: { data: unknown; message: { payload: { iss?: string } } }) =>
-        void seen.push({ data: ctx.data, from: ctx.message.payload.iss }),
+    const alice = makePeer({ hub, localDID: 'alice', handlers: {} })
+    makePeer({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'chat/changed': (ctx: { data: unknown; message: { payload: { iss?: string } } }) =>
+          void seen.push({ data: ctx.data, from: ctx.message.payload.iss }),
+      },
     })
     await flush()
 
@@ -45,9 +55,13 @@ describe('createGroupPeer', () => {
 
   test('anycast request returns one reply', async () => {
     const hub = new FakeHub()
-    const alice = makePeer(hub, 'alice', {})
-    makePeer(hub, 'bob', {
-      'chat/echo': (ctx: { param: unknown }) => ({ from: 'bob', echoed: ctx.param }),
+    const alice = makePeer({ hub, localDID: 'alice', handlers: {} })
+    makePeer({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'chat/echo': (ctx: { param: unknown }) => ({ from: 'bob', echoed: ctx.param }),
+      },
     })
     await flush()
     const reply = await alice.peer
@@ -58,9 +72,9 @@ describe('createGroupPeer', () => {
 
   test('gather collects replies from multiple members', async () => {
     const hub = new FakeHub()
-    const alice = makePeer(hub, 'alice', {})
-    makePeer(hub, 'bob', { 'chat/echo': () => ({ from: 'bob' }) })
-    makePeer(hub, 'carol', { 'chat/echo': () => ({ from: 'carol' }) })
+    const alice = makePeer({ hub, localDID: 'alice', handlers: {} })
+    makePeer({ hub, localDID: 'bob', handlers: { 'chat/echo': () => ({ from: 'bob' }) } })
+    makePeer({ hub, localDID: 'carol', handlers: { 'chat/echo': () => ({ from: 'carol' }) } })
     await flush()
     const replies = await alice.peer
       .protocol('chat')
@@ -71,9 +85,13 @@ describe('createGroupPeer', () => {
 
   test('directed request via .to(memberDID)', async () => {
     const hub = new FakeHub()
-    const alice = makePeer(hub, 'alice', {})
-    makePeer(hub, 'bob', {
-      'chat/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+    const alice = makePeer({ hub, localDID: 'alice', handlers: {} })
+    makePeer({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'chat/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+      },
     })
     await flush()
     const client = await alice.peer.protocol('chat').to('bob')
@@ -84,9 +102,13 @@ describe('createGroupPeer', () => {
   test('resync rotates topics; only the new epoch delivers', async () => {
     const hub = new FakeHub()
     const seen: Array<unknown> = []
-    const alice = makePeer(hub, 'alice', {})
-    const bob = makePeer(hub, 'bob', {
-      'chat/changed': (ctx: { data: unknown }) => void seen.push(ctx.data),
+    const alice = makePeer({ hub, localDID: 'alice', handlers: {} })
+    const bob = makePeer({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'chat/changed': (ctx: { data: unknown }) => void seen.push(ctx.data),
+      },
     })
     await flush()
 

@@ -1,7 +1,7 @@
 import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
-import { decodeAppAAD } from '../src/app-aad.js'
+import { type AppAAD, decodeAppAAD } from '../src/app-aad.js'
 import type { GroupCryptoUnwrapParams, GroupCryptoWrapParams } from '../src/crypto.js'
 import { createGroupPeer } from '../src/peer.js'
 import { defineGroupProtocol } from '../src/protocol.js'
@@ -14,9 +14,15 @@ const room = defineGroupProtocol({
 })
 
 type Protocols = { room: typeof room }
-type Aad = ReturnType<typeof decodeAppAAD>
+type Aad = AppAAD | null
 
-function peer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>) {
+type PeerParams = {
+  hub: FakeHub
+  localDID: string
+  handlers: Record<string, unknown>
+}
+
+function peer({ hub, localDID, handlers }: PeerParams) {
   const base = createFakeCrypto({ epoch: 1, localDID })
   const sealed: Array<Aad> = []
   const opened: Array<Aad> = []
@@ -50,11 +56,15 @@ describe('versioned AAD through app and directed lanes', () => {
   test('publisher intent, live and retained opens, and directed requests/replies agree', async () => {
     const hub = new FakeHub()
     const seen: Array<string> = []
-    const alice = peer(hub, 'alice', {})
-    const bob = peer(hub, 'bob', {
-      'room/posted': () => seen.push('posted'),
-      'room/typing': () => seen.push('typing'),
-      'room/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+    const alice = peer({ hub, localDID: 'alice', handlers: {} })
+    const bob = peer({
+      hub,
+      localDID: 'bob',
+      handlers: {
+        'room/posted': () => seen.push('posted'),
+        'room/typing': () => seen.push('typing'),
+        'room/double': (ctx: { param: { n: number } }) => ({ n: ctx.param.n * 2 }),
+      },
     })
     await flush()
 

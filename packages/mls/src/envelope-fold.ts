@@ -80,12 +80,12 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
         return { ok: false, reason: 'device operation is not allowed in this group', entryID }
       }
       try {
-        workingRegistry = await registryApply(
-          { issuer, entry: { ...entry, value } },
-          workingRegistry,
-          context?.controllerID,
-          { crypto, yield: params.yield },
-        )
+        workingRegistry = await registryApply({
+          verified: { issuer, entry: { ...entry, value } },
+          state: workingRegistry,
+          controllerID: context?.controllerID,
+          options: { crypto, yield: params.yield },
+        })
       } catch (error) {
         return {
           ok: false,

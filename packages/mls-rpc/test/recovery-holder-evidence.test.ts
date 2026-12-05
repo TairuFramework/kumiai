@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { OwnIdentity } from '@kokuin/token'
 import * as mls from '@kumiai/mls'
 import {
   type ControllerBinding,
@@ -14,6 +15,7 @@ import {
   type SerializedGroupState,
   serializeGroupState,
 } from '@kumiai/mls'
+import type { GroupMLS } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
@@ -27,7 +29,20 @@ import {
 import { createRealBoundRecovery } from './fixtures/bound-group.js'
 import * as fixture from './fixtures/controller.js'
 
-async function chainedRecovery() {
+type HeldBinding = ControllerBinding & { holderGrant: string }
+
+type ChainedRecovery = {
+  bob: OwnIdentity
+  binding: HeldBinding
+  refreshed: HeldBinding
+  member: () => GroupHandle
+  reload: (next: GroupHandle) => void
+  requester: (recoveryBinding?: RecoveryBinding) => GroupMLS
+  responder: GroupMLS
+  source: () => GroupHandle
+}
+
+async function chainedRecovery(): Promise<ChainedRecovery> {
   const alice = fixture.agent(41)
   const bob = fixture.agent(61)
   const now = Date.now()
@@ -156,11 +171,13 @@ test('the real recovery fixture delivers an input invite with its preservation c
   }
 })
 
-async function recover(
-  fixture: Awaited<ReturnType<typeof chainedRecovery>>,
-  requester: ReturnType<typeof createGroupMLS>,
-  requestID: string,
-) {
+type RecoverParams = {
+  fixture: ChainedRecovery
+  requester: GroupMLS
+  requestID: string
+}
+
+async function recover({ fixture, requester, requestID }: RecoverParams) {
   const request = await requester.createRecoveryRequest({ requestID })
   const reply = await fixture.responder.sealGroupInfo(request)
   const pending = await requester.applyRecovery({ sealed: reply, requestID })
@@ -173,11 +190,8 @@ async function recover(
   return pending
 }
 
-async function acceptRecovery(
-  fixture: Awaited<ReturnType<typeof chainedRecovery>>,
-  requester: ReturnType<typeof createGroupMLS>,
-) {
-  const pending = await recover(fixture, requester, 'chained-recovery')
+async function acceptRecovery(fixture: ChainedRecovery, requester: GroupMLS) {
+  const pending = await recover({ fixture, requester, requestID: 'chained-recovery' })
   await expect(
     fixture.responder.processCommit({
       commit: pending.commit,
@@ -211,7 +225,7 @@ test('evidenceRefreshMakesNewBindingID', async () => {
   let offered = fixture.binding
   const host = vi.fn(async (_request: RecoveryBindingRequest) => offered)
   const requester = fixture.requester(host)
-  const first = await recover(fixture, requester, 'unusable-binding')
+  const first = await recover({ fixture, requester, requestID: 'unusable-binding' })
   first.markBindingUnusable()
   await expect(requester.prepareRecovery()).resolves.toBe('renewal-required')
   expect(host.mock.calls.at(-1)?.[0]).toMatchObject({
@@ -221,7 +235,7 @@ test('evidenceRefreshMakesNewBindingID', async () => {
   expect(offered.capability).toBe(fixture.binding.capability)
   expect(offered.holderGrant).not.toBe(fixture.binding.holderGrant)
   await expect(requester.prepareRecovery()).resolves.toBe('ready')
-  const refreshed = await recover(fixture, requester, 'refreshed-evidence')
+  const refreshed = await recover({ fixture, requester, requestID: 'refreshed-evidence' })
   await expect(
     fixture.responder.processCommit({
       commit: refreshed.commit,
@@ -289,7 +303,7 @@ test('recovery binding state carries a membership binding', async () => {
     sourceRegistry: group.registry,
   })
   try {
-    const state = createRecoveryBindingState(identity, host, Date.now)
+    const state = createRecoveryBindingState({ identity, host, now: Date.now })
     await expect(state.prepare(group)).resolves.toBe('ready')
     expect(validation).toHaveBeenLastCalledWith({
       now: Date.now,

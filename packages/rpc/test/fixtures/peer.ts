@@ -78,12 +78,19 @@ export type MakeMLSPeerOptions = {
   recovery?: { timeoutMs?: number; getDelayMs?: () => number; deadlineMs?: number }
 }
 
-export function makeMLSPeer(
-  hub: LogHub,
-  localDID: string,
-  recoverySecret: Uint8Array,
-  options: MakeMLSPeerOptions = {},
-): TestPeer {
+export type MakeMLSPeerParams = {
+  hub: LogHub
+  localDID: string
+  recoverySecret: Uint8Array
+  options?: MakeMLSPeerOptions
+}
+
+export function makeMLSPeer({
+  hub,
+  localDID,
+  recoverySecret,
+  options = {},
+}: MakeMLSPeerParams): TestPeer {
   const epoch = options.epoch ?? 1
   const restartOf = options.restartOf
   const crypto = options.crypto ?? restartOf?.crypto ?? createFakeCrypto({ epoch, localDID })
@@ -149,11 +156,17 @@ export type LedgerCommitOptions = {
   onBuild?: () => void | Promise<void>
 }
 
-export function buildLedgerCommit(
-  member: TestPeer,
-  tokens: Array<string>,
-  options: LedgerCommitOptions = {},
-): () => Promise<PendingCommit> {
+export type BuildLedgerCommitParams = {
+  member: TestPeer
+  tokens: Array<string>
+  options?: LedgerCommitOptions
+}
+
+export function buildLedgerCommit({
+  member,
+  tokens,
+  options = {},
+}: BuildLedgerCommitParams): () => Promise<PendingCommit> {
   return async () => {
     await options.onBuild?.()
     options.framedAt?.push(member.mls.epoch())
@@ -170,11 +183,17 @@ export function buildLedgerCommit(
   }
 }
 
-export function buildRemoveCommit(
-  member: TestPeer,
-  victimDID: string,
-  options: LedgerCommitOptions = {},
-): () => Promise<PendingCommit> {
+export type BuildRemoveCommitParams = {
+  member: TestPeer
+  victimDID: string
+  options?: LedgerCommitOptions
+}
+
+export function buildRemoveCommit({
+  member,
+  victimDID,
+  options = {},
+}: BuildRemoveCommitParams): () => Promise<PendingCommit> {
   return async () => {
     await options.onBuild?.()
     options.framedAt?.push(member.mls.epoch())
@@ -191,11 +210,17 @@ export function buildRemoveCommit(
   }
 }
 
-export function buildInviteCommit(
-  member: TestPeer,
-  inviteeDID: string,
-  options: LedgerCommitOptions = {},
-): () => Promise<PendingCommit> {
+export type BuildInviteCommitParams = {
+  member: TestPeer
+  inviteeDID: string
+  options?: LedgerCommitOptions
+}
+
+export function buildInviteCommit({
+  member,
+  inviteeDID,
+  options = {},
+}: BuildInviteCommitParams): () => Promise<PendingCommit> {
   return async () => {
     await options.onBuild?.()
     options.framedAt?.push(member.mls.epoch())
@@ -213,11 +238,17 @@ export function buildInviteCommit(
   }
 }
 
-export function buildReplaceCommit(
-  member: TestPeer,
-  inviteeDID: string,
-  options: LedgerCommitOptions = {},
-): () => Promise<PendingCommit> {
+export type BuildReplaceCommitParams = {
+  member: TestPeer
+  inviteeDID: string
+  options?: LedgerCommitOptions
+}
+
+export function buildReplaceCommit({
+  member,
+  inviteeDID,
+  options = {},
+}: BuildReplaceCommitParams): () => Promise<PendingCommit> {
   return async () => {
     await options.onBuild?.()
     options.framedAt?.push(member.mls.epoch())

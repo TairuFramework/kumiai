@@ -19,7 +19,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
 import * as fixture from './fixtures/controller.js'
-import { buildEpoch } from './fixtures/controller.js'
+import { buildEpoch, type Epoch } from './fixtures/controller.js'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -29,11 +29,13 @@ async function head(did: string, log: ControllerLog): Promise<KeyState> {
   return folded.head
 }
 
-function project(
-  registry: DeviceRegistry,
-  did: string,
-  fields: Partial<ControllerProjection>,
-): DeviceRegistry {
+type ProjectParams = {
+  registry: DeviceRegistry
+  did: string
+  fields: Partial<ControllerProjection>
+}
+
+function project({ registry, did, fields }: ProjectParams): DeviceRegistry {
   const projection = registry.controllers.get(did)
   if (projection == null) throw new Error('Missing projection')
   return { ...registry, controllers: new Map([[did, { ...projection, ...fields }]]) }
@@ -124,8 +126,12 @@ test.each(['attestation', 'timeFloor', 'genFloor'] as const)(
     if (member == null) throw new Error('Missing member')
     const key = encodeKey({ publicKey: member.identity.publicKey, alg: 'EdDSA' })
     const candidate = await mls.registryForLog({ controller: f.did, log: f.log })
-    const known = project(candidate, f.did, {
-      ...(kind === 'attestation' ? { attestations: new Map([[key, 1200]]) } : { [kind]: 1200 }),
+    const known = project({
+      registry: candidate,
+      did: f.did,
+      fields: {
+        ...(kind === 'attestation' ? { attestations: new Map([[key, 1200]]) } : { [kind]: 1200 }),
+      },
     })
     await expect(
       async () => await mls.assertRetainsKnownEffects({ controller: f.did, known, candidate }),
@@ -135,10 +141,7 @@ test.each(['attestation', 'timeFloor', 'genFloor'] as const)(
   },
 )
 
-async function settle(
-  f: Awaited<ReturnType<typeof buildEpoch>>,
-  log = f.log,
-): Promise<ControllerLog> {
+async function settle(f: Epoch, log = f.log): Promise<ControllerLog> {
   const prior = log.chain.at(-1)
   if (prior == null) throw new Error('Missing chain head')
   const rotation = await createRotate({
@@ -157,8 +160,12 @@ test('an unrelated settlement cannot revive a lapsed signer', async () => {
   const signer = f.members[1]
   if (signer == null) throw new Error('Missing signer')
   const candidate = await mls.registryForLog({ controller: f.did, log: await settle(f) })
-  const known = project(await mls.registryForLog({ controller: f.did, log: f.log }), f.did, {
-    timeFloor: 1200,
+  const known = project({
+    registry: await mls.registryForLog({ controller: f.did, log: f.log }),
+    did: f.did,
+    fields: {
+      timeFloor: 1200,
+    },
   })
   const { group } = await mls.createGroup({
     now: Date.now,
@@ -199,12 +206,16 @@ test('reply whose chain settles past the omitted epoch events is accepted (its f
   if (member == null) throw new Error('Missing member')
   const key = encodeKey({ publicKey: member.identity.publicKey, alg: 'EdDSA' })
   const clocks = { timeFloor: 1200, attestations: new Map([[key, 1100]]) }
-  const known = project(await mls.registryForLog({ controller: f.did, log: f.log }), f.did, clocks)
-  const candidate = project(
-    await mls.registryForLog({ controller: f.did, log: await settle(f) }),
-    f.did,
-    clocks,
-  )
+  const known = project({
+    registry: await mls.registryForLog({ controller: f.did, log: f.log }),
+    did: f.did,
+    fields: clocks,
+  })
+  const candidate = project({
+    registry: await mls.registryForLog({ controller: f.did, log: await settle(f) }),
+    did: f.did,
+    fields: clocks,
+  })
   await expect(
     mls.assertRetainsKnownEffects({ controller: f.did, known, candidate }),
   ).resolves.not.toThrow()
@@ -213,7 +224,11 @@ test('reply whose chain settles past the omitted epoch events is accepted (its f
       await mls.assertRetainsKnownEffects({
         controller: f.did,
         known,
-        candidate: project(candidate, f.did, { attestations: new Map() }),
+        candidate: project({
+          registry: candidate,
+          did: f.did,
+          fields: { attestations: new Map() },
+        }),
       }),
   ).rejects.toThrow(new mls.RecoveryKnowledgeError('attestation'))
 })
@@ -404,7 +419,7 @@ test('unapplied event bytes confer no recovery knowledge', async () => {
   ).resolves.not.toThrow()
 })
 
-async function recoveryGroup(f: Awaited<ReturnType<typeof buildEpoch>>, log = f.log) {
+async function recoveryGroup(f: Epoch, log = f.log) {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const identity = fixture.agent(41)
   const signer = f.members[1]

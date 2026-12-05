@@ -23,7 +23,7 @@ import { buildEpoch } from './fixtures/controller-epoch.js'
 vi.mock('@kokuin/controller', { spy: true })
 
 async function fold(did: string, log: ControllerLog) {
-  const result = await foldControllerLog(did, log)
+  const result = await foldControllerLog({ did, log })
   if (!result.ok) throw new Error(result.reason)
   return result
 }

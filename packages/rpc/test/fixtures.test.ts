@@ -35,12 +35,12 @@ describe('fake crypto', () => {
     expect(
       (await createFakeCrypto({ epoch: 2 }).exportSecret({ label: APP_TOPIC_LABEL })).secret,
     ).toEqual(atTwo)
-    expect(fakeEpochSecret(1, APP_TOPIC_LABEL)).toEqual(atOne)
+    expect(fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL })).toEqual(atOne)
   })
 
   test('an epoch export does not algebraically reveal the next epoch', async () => {
-    const atOne = fakeEpochSecret(1, APP_TOPIC_LABEL)
-    const atTwo = fakeEpochSecret(2, APP_TOPIC_LABEL)
+    const atOne = fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL })
+    const atTwo = fakeEpochSecret({ epoch: 2, label: APP_TOPIC_LABEL })
     const predicted = atOne.map((byte, index) => byte ^ ((1 + index) & 0xff) ^ ((2 + index) & 0xff))
     expect(atTwo).not.toEqual(predicted)
   })

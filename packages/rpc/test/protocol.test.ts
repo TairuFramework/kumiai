@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
-import { defineGroupProtocol, retentionOf } from '../src/protocol.js'
+import { defineGroupProtocol, type GroupProtocolDefinition, retentionOf } from '../src/protocol.js'
 
 const protocol = defineGroupProtocol({
   'room/typing': {
@@ -126,7 +126,7 @@ describe('retentionOf', () => {
   test('ignores retention smuggled onto a non-event', () => {
     const smuggled = {
       'room/ask': { type: 'request', retain: 'log', param: {}, result: {} },
-    } as unknown as Parameters<typeof retentionOf>[0]['protocol']
+    } as unknown as GroupProtocolDefinition
     expect(retentionOf({ protocol: smuggled, procedureName: 'room/ask' })).toBe('ephemeral')
   })
 })

@@ -1,4 +1,5 @@
-import type { StoredMessage } from '@kumiai/hub-protocol'
+import type { ProcedureHandlers } from '@enkaku/server'
+import type { HubProtocol, HubStore, StoredMessage } from '@kumiai/hub-protocol'
 import { reset, setup } from '@sozai/log'
 import { describe, expect, onTestFinished, test } from 'vitest'
 
@@ -22,7 +23,7 @@ function ackFeed() {
 }
 
 function open(params: {
-  handlers: ReturnType<typeof createHandlers>
+  handlers: ProcedureHandlers<HubProtocol>
   acks: ReadableStream<{ ack: Array<string> }>
   written: Array<Frame>
 }) {
@@ -44,11 +45,13 @@ function open(params: {
   return { controller, done }
 }
 
-async function seed(
-  store: ReturnType<typeof createMemoryStore>,
-  count: number,
-  bytes = 1,
-): Promise<Array<string>> {
+type SeedParams = {
+  store: HubStore
+  count: number
+  bytes?: number
+}
+
+async function seed({ store, count, bytes = 1 }: SeedParams): Promise<Array<string>> {
   await store.subscribe({ subscriberDID: DID, topicID: TOPIC })
   const ids: Array<string> = []
   for (let i = 0; i < count; i++) {
@@ -75,7 +78,7 @@ async function until(check: () => boolean | Promise<boolean>, timeoutMs = 2000):
 describe('hub/v1/receive ack window', () => {
   test('the drain stops at the frame window and resumes as acks arrive', async () => {
     const store = createMemoryStore()
-    const ids = await seed(store, 300)
+    const ids = await seed({ store, count: 300 })
     const handlers = createHandlers({ registry: new HubClientRegistry(), store, receiveWindow: 64 })
     const feed = ackFeed()
     const written: Array<Frame> = []
@@ -95,7 +98,7 @@ describe('hub/v1/receive ack window', () => {
 
   test('the drain stops at the byte budget, but always lets one frame through', async () => {
     const store = createMemoryStore()
-    const ids = await seed(store, 10, 3000)
+    const ids = await seed({ store, count: 10, bytes: 3000 })
     const handlers = createHandlers({
       registry: new HubClientRegistry(),
       store,
@@ -114,7 +117,7 @@ describe('hub/v1/receive ack window', () => {
     await done
 
     const big = createMemoryStore()
-    await seed(big, 2, 30_000)
+    await seed({ store: big, count: 2, bytes: 30_000 })
     const bigWritten: Array<Frame> = []
     const bigRun = open({
       handlers: createHandlers({
@@ -133,7 +136,7 @@ describe('hub/v1/receive ack window', () => {
 
   test('batched acks (10 at a time) drain a backlog many times the window, in order', async () => {
     const store = createMemoryStore()
-    const ids = await seed(store, 600)
+    const ids = await seed({ store, count: 600 })
     const handlers = createHandlers({ registry: new HubClientRegistry(), store, receiveWindow: 32 })
     const feed = ackFeed()
     const written: Array<Frame> = []
@@ -156,7 +159,7 @@ describe('hub/v1/receive ack window', () => {
 
   test('an ack releases every frame written before it (frames the client never acks do not hold the window)', async () => {
     const store = createMemoryStore()
-    const ids = await seed(store, 200)
+    const ids = await seed({ store, count: 200 })
     const handlers = createHandlers({ registry: new HubClientRegistry(), store, receiveWindow: 64 })
     const feed = ackFeed()
     const written: Array<Frame> = []
@@ -245,7 +248,7 @@ describe('hub/v1/receive ack window', () => {
     })
     onTestFinished(() => reset())
     const store = createMemoryStore()
-    const ids = await seed(store, 20)
+    const ids = await seed({ store, count: 20 })
     const registry = new HubClientRegistry()
     const handlers = createHandlers({
       registry,
@@ -285,7 +288,7 @@ describe('hub/v1/receive ack window', () => {
 
   test('acks that keep arriving keep resetting the ack timeout', async () => {
     const store = createMemoryStore()
-    const ids = await seed(store, 40)
+    const ids = await seed({ store, count: 40 })
     const handlers = createHandlers({
       registry: new HubClientRegistry(),
       store,
@@ -342,7 +345,7 @@ describe('hub/v1/receive ack window', () => {
 
   test('acks during the drain land (the ack loop runs from connect, not after the drain)', async () => {
     const store = createMemoryStore()
-    const ids = await seed(store, 100)
+    const ids = await seed({ store, count: 100 })
     const handlers = createHandlers({ registry: new HubClientRegistry(), store, receiveWindow: 10 })
     const feed = ackFeed()
     const written: Array<Frame> = []

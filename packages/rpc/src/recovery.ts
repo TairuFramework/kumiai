@@ -25,11 +25,17 @@ function encodeWithRequestID(params: EncodeWithRequestIDParams): Uint8Array {
   return out
 }
 
-function decodeWithRequestID(
-  payload: Uint8Array,
-  label: string,
+type DecodeWithRequestIDParams = {
+  payload: Uint8Array
+  label: string
+  maxBytes?: number
+}
+
+function decodeWithRequestID({
+  payload,
+  label,
   maxBytes = MAX_REQUEST_ID_BYTES,
-): RequestIDPrefixed {
+}: DecodeWithRequestIDParams): RequestIDPrefixed {
   if (payload.length < 2) {
     throw new Error(`${label} is too short`)
   }
@@ -65,7 +71,7 @@ export function decodeRecoveryRequest(payload: Uint8Array): {
   requestID: string
   request: Uint8Array
 } {
-  const { requestID, rest } = decodeWithRequestID(payload, 'recovery request')
+  const { requestID, rest } = decodeWithRequestID({ payload, label: 'recovery request' })
   return { requestID, request: rest }
 }
 
@@ -85,7 +91,7 @@ export function decodeRecoveryReply(payload: Uint8Array): {
   requestID: string
   groupInfo: Uint8Array
 } {
-  const { requestID, rest } = decodeWithRequestID(payload, 'recovery reply')
+  const { requestID, rest } = decodeWithRequestID({ payload, label: 'recovery reply' })
   return { requestID, groupInfo: rest }
 }
 
@@ -102,7 +108,7 @@ export function decodeLedgerRequest(payload: Uint8Array): {
   requestID: string
   request: Uint8Array
 } {
-  const { requestID, rest } = decodeWithRequestID(payload, 'ledger request')
+  const { requestID, rest } = decodeWithRequestID({ payload, label: 'ledger request' })
   return { requestID, request: rest }
 }
 
@@ -119,7 +125,7 @@ export function decodeLedgerReply(payload: Uint8Array): {
   requestID: string
   sealed: Uint8Array
 } {
-  const { requestID, rest } = decodeWithRequestID(payload, 'ledger reply')
+  const { requestID, rest } = decodeWithRequestID({ payload, label: 'ledger reply' })
   return { requestID, sealed: rest }
 }
 
@@ -148,17 +154,17 @@ export function encodeRecoveryConfirmRequest(value: RecoveryConfirmRequest): Uin
 }
 
 export function decodeRecoveryConfirmRequest(payload: Uint8Array): RecoveryConfirmRequest {
-  const outer = decodeWithRequestID(payload, 'recovery confirmation')
-  const position = decodeWithRequestID(
-    outer.rest,
-    'recovery confirmation',
-    MAX_CONFIRMATION_FIELD_BYTES,
-  )
-  const digest = decodeWithRequestID(
-    position.rest,
-    'recovery confirmation',
-    MAX_CONFIRMATION_FIELD_BYTES,
-  )
+  const outer = decodeWithRequestID({ payload, label: 'recovery confirmation' })
+  const position = decodeWithRequestID({
+    payload: outer.rest,
+    label: 'recovery confirmation',
+    maxBytes: MAX_CONFIRMATION_FIELD_BYTES,
+  })
+  const digest = decodeWithRequestID({
+    payload: position.rest,
+    label: 'recovery confirmation',
+    maxBytes: MAX_CONFIRMATION_FIELD_BYTES,
+  })
   if (digest.rest.length === 0) throw new Error('recovery confirmation has no signed request')
   return {
     requestID: outer.requestID,
@@ -183,6 +189,6 @@ export function encodeRecoveryVerdict({
 export type RecoveryVerdictFrame = { requestID: string; sealed: Uint8Array }
 
 export function decodeRecoveryVerdict(payload: Uint8Array): RecoveryVerdictFrame {
-  const { requestID, rest } = decodeWithRequestID(payload, 'recovery verdict')
+  const { requestID, rest } = decodeWithRequestID({ payload, label: 'recovery verdict' })
   return { requestID, sealed: rest }
 }

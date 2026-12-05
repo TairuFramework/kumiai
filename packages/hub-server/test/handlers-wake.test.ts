@@ -1,4 +1,4 @@
-import { Client } from '@enkaku/client'
+import { type ChannelCall, type ChannelDefinitionsType, Client } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
@@ -20,6 +20,8 @@ type HubTransports = DirectTransports<
   AnyServerMessageOf<HubProtocol>,
   AnyClientMessageOf<HubProtocol>
 >
+
+type ReceiveDefinition = ChannelDefinitionsType<HubProtocol>['hub/v1/receive']
 
 const NOOP_WAKE_SENDER: WakeSender = { send: async () => 'delivered' }
 
@@ -94,7 +96,13 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<vo
   }
 }
 
-async function expectStaysAt(read: () => number, value: number, forMs: number): Promise<void> {
+type ExpectStaysAtParams = {
+  read: () => number
+  value: number
+  forMs: number
+}
+
+async function expectStaysAt({ read, value, forMs }: ExpectStaysAtParams): Promise<void> {
   const deadline = Date.now() + forMs
   while (Date.now() < deadline) {
     expect(read()).toBe(value)
@@ -155,7 +163,13 @@ async function createTestHubPair(options: TestHubPairOptions): Promise<{
   await publisherClient.request('hub/v1/subscribe', { param: { topicID: PAIR_TOPIC } })
   await subscriberClient.request('hub/v1/subscribe', { param: { topicID: PAIR_TOPIC } })
 
-  let subscriberChannel: ReturnType<typeof subscriberClient.createChannel> | undefined
+  let subscriberChannel:
+    | ChannelCall<
+        ReceiveDefinition['Receive'],
+        ReceiveDefinition['Send'],
+        ReceiveDefinition['Result']
+      >
+    | undefined
 
   async function bringOnline(): Promise<void> {
     subscriberChannel = subscriberClient.createChannel('hub/v1/receive', { param: {} })
@@ -604,7 +618,7 @@ describe('wake on publish', () => {
     await bringOnline()
 
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
-    await expectStaysAt(() => sent.length, 0, 300)
+    await expectStaysAt({ read: () => sent.length, value: 0, forMs: 300 })
     await dispose()
   })
 
@@ -643,7 +657,7 @@ describe('wake on publish', () => {
     })
 
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
-    await expectStaysAt(() => sent.length, 0, 300)
+    await expectStaysAt({ read: () => sent.length, value: 0, forMs: 300 })
     await dispose()
   })
 
@@ -666,7 +680,7 @@ describe('wake on publish', () => {
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
 
     await bringOnline()
-    await expectStaysAt(() => sent.length, 1, 1500)
+    await expectStaysAt({ read: () => sent.length, value: 1, forMs: 1500 })
     await dispose()
   })
 
@@ -742,7 +756,7 @@ describe('createHub wake wiring', () => {
     await publisher.publish({ topicID: PAIR_TOPIC, payload: 'aGk' })
     await dispose()
 
-    await expectStaysAt(() => sent.length, 1, 1500)
+    await expectStaysAt({ read: () => sent.length, value: 1, forMs: 1500 })
   })
 })
 

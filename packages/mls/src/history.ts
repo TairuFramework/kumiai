@@ -25,11 +25,11 @@ export type EpochEventCountParams = {
 export async function epochEventCount({ log, ...options }: EpochEventCountParams): Promise<number> {
   const inception = log.chain[0]?.event
   if (inception?.t !== 'icp') throw new Error('Missing controller inception')
-  const folded = await foldControllerLog(
-    didFromInception(inception as InceptionEvent),
+  const folded = await foldControllerLog({
+    did: didFromInception(inception as InceptionEvent),
     log,
     options,
-  )
+  })
   if (!folded.ok) throw new Error(folded.reason)
   return folded.applied.length
 }

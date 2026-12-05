@@ -9,7 +9,12 @@ import type { EngineContext } from './state.js'
 const utf8 = new TextEncoder()
 const GROUP_INFO_TBS_LABEL = utf8.encode('MLS 1.0 GroupInfoTBS')
 
-export function decodeCanonicalGroupInfo(bytes: Uint8Array) {
+export type CanonicalGroupInfo = {
+  signature: Uint8Array
+  ledgerHeadData: Uint8Array | null
+}
+
+export function decodeCanonicalGroupInfo(bytes: Uint8Array): CanonicalGroupInfo {
   const message = decode(mlsMessageDecoder, bytes)
   if (message?.wireformat !== wireformats.mls_group_info) throw new Error('Invalid GroupInfo')
   if (!equalBytes(encode(mlsMessageEncoder, message), bytes))

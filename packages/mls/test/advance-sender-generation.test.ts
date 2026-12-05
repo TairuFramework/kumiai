@@ -168,17 +168,17 @@ async function lapsedSender(): Promise<GroupHandle> {
   vi.spyOn(Date, 'now').mockReturnValue(100_000)
   const { group } = await pipelineGroup()
   const bob = agent(61)
-  const first = await lowLevelWelcome(
+  const first = await lowLevelWelcome({
     group,
-    bob,
-    await timedBinding({ identity: bob, iat: 90, exp: 99 }),
-  )
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 90, exp: 99 }),
+  })
   const carol = agent(71)
-  const second = await lowLevelWelcome(
-    first.author,
-    carol,
-    await timedBinding({ identity: carol, iat: 95, exp: 200 }),
-  )
+  const second = await lowLevelWelcome({
+    group: first.author,
+    identity: carol,
+    binding: await timedBinding({ identity: carol, iat: 95, exp: 200 }),
+  })
   await first.joined.processMessage({ message: second.message })
   return first.joined
 }

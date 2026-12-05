@@ -27,13 +27,21 @@ const PROFILE = 'did:kokuin:profileP'
 const DEV_A = 'did:key:zDeviceA'
 const DEV_B = 'did:key:zDeviceB'
 
-function deviceInput(
-  issuer: string,
-  subject: string,
-  value: DeviceValue,
-  entryID: string,
+type DeviceInputParams = {
+  issuer: string
+  subject: string
+  value: DeviceValue
+  entryID: string
+  groupID?: string
+}
+
+function deviceInput({
+  issuer,
+  subject,
+  value,
+  entryID,
   groupID = GROUP,
-): FoldInput<DeviceValue> {
+}: DeviceInputParams): FoldInput<DeviceValue> {
   return {
     verified: {
       issuer: normalizeDID(issuer),
@@ -43,13 +51,21 @@ function deviceInput(
   }
 }
 
-function roleInput(
-  issuer: string,
-  subject: string,
-  value: RoleValue,
-  entryID: string,
+type RoleInputParams = {
+  issuer: string
+  subject: string
+  value: RoleValue
+  entryID: string
+  groupID?: string
+}
+
+function roleInput({
+  issuer,
+  subject,
+  value,
+  entryID,
   groupID = GROUP,
-): FoldInput<RoleValue> {
+}: RoleInputParams): FoldInput<RoleValue> {
   return {
     verified: {
       issuer: normalizeDID(issuer),
@@ -61,8 +77,8 @@ function roleInput(
 
 describe('registryApply', () => {
   test('register binds a device to a controller, active', async () => {
-    const r = await registryApply(
-      {
+    const r = await registryApply({
+      verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -71,15 +87,15 @@ describe('registryApply', () => {
           value: { op: 'register', controller: PROFILE },
         },
       },
-      registrySeed(),
-    )
+      state: registrySeed(),
+    })
     expect(controllerOf({ registry: r, deviceDID: DEV_A })).toBe(normalizeDID(PROFILE))
     expect(r.devices.get(normalizeDID(DEV_A))?.status).toBe('active')
   })
 
   test('revoke flips status and populates the deny set, keeping the controller', async () => {
-    let r = await registryApply(
-      {
+    let r = await registryApply({
+      verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -88,23 +104,23 @@ describe('registryApply', () => {
           value: { op: 'register', controller: PROFILE },
         },
       },
-      registrySeed(),
-    )
-    r = await registryApply(
-      {
+      state: registrySeed(),
+    })
+    r = await registryApply({
+      verified: {
         issuer: normalizeDID(PROFILE),
         entry: { type: DEVICE_ENTRY_TYPE, groupID: GROUP, subject: DEV_A, value: { op: 'revoke' } },
       },
-      r,
-    )
+      state: r,
+    })
     expect(r.devices.get(normalizeDID(DEV_A))?.status).toBe('revoked')
     expect(controllerOf({ registry: r, deviceDID: DEV_A })).toBe(normalizeDID(PROFILE))
     expect(denySetOf(r).has(normalizeDID(DEV_A))).toBe(true)
   })
 
   test('revocation is terminal: a later register/add does not re-activate a revoked subject', async () => {
-    let r = await registryApply(
-      {
+    let r = await registryApply({
+      verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -113,17 +129,17 @@ describe('registryApply', () => {
           value: { op: 'register', controller: PROFILE },
         },
       },
-      registrySeed(),
-    )
-    r = await registryApply(
-      {
+      state: registrySeed(),
+    })
+    r = await registryApply({
+      verified: {
         issuer: normalizeDID(PROFILE),
         entry: { type: DEVICE_ENTRY_TYPE, groupID: GROUP, subject: DEV_A, value: { op: 'revoke' } },
       },
-      r,
-    )
-    r = await registryApply(
-      {
+      state: r,
+    })
+    r = await registryApply({
+      verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -132,12 +148,12 @@ describe('registryApply', () => {
           value: { op: 'register', controller: PROFILE },
         },
       },
-      r,
-    )
+      state: r,
+    })
     expect(r.devices.get(normalizeDID(DEV_A))?.status).toBe('revoked')
     expect(denySetOf(r).has(normalizeDID(DEV_A))).toBe(true)
-    r = await registryApply(
-      {
+    r = await registryApply({
+      verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -146,15 +162,15 @@ describe('registryApply', () => {
           value: { op: 'add', controller: PROFILE },
         },
       },
-      r,
-    )
+      state: r,
+    })
     expect(r.devices.get(normalizeDID(DEV_A))?.status).toBe('revoked')
     expect(denySetOf(r).has(normalizeDID(DEV_A))).toBe(true)
   })
 
   test('label sets a label without changing binding or status', async () => {
-    let r = await registryApply(
-      {
+    let r = await registryApply({
+      verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -163,10 +179,10 @@ describe('registryApply', () => {
           value: { op: 'register', controller: PROFILE },
         },
       },
-      registrySeed(),
-    )
-    r = await registryApply(
-      {
+      state: registrySeed(),
+    })
+    r = await registryApply({
+      verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -175,8 +191,8 @@ describe('registryApply', () => {
           value: { op: 'label', label: 'laptop' },
         },
       },
-      r,
-    )
+      state: r,
+    })
     expect(r.devices.get(normalizeDID(DEV_A))?.label).toBe('laptop')
     expect(r.devices.get(normalizeDID(DEV_A))?.status).toBe('active')
   })
@@ -184,8 +200,8 @@ describe('registryApply', () => {
 
 describe('authority', () => {
   test('resolves a bound device to its controller', async () => {
-    const r = await registryApply(
-      {
+    const r = await registryApply({
+      verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -194,8 +210,8 @@ describe('authority', () => {
           value: { op: 'register', controller: PROFILE },
         },
       },
-      registrySeed(),
-    )
+      state: registrySeed(),
+    })
     expect(authority({ registry: r, issuer: DEV_A })).toBe(normalizeDID(PROFILE))
   })
 
@@ -204,8 +220,8 @@ describe('authority', () => {
   })
 
   test('a revoked device confers no authority, though its raw binding and deny-set membership persist', async () => {
-    let r = await registryApply(
-      {
+    let r = await registryApply({
+      verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -214,10 +230,10 @@ describe('authority', () => {
           value: { op: 'register', controller: PROFILE },
         },
       },
-      registrySeed(),
-    )
-    r = await registryApply(
-      {
+      state: registrySeed(),
+    })
+    r = await registryApply({
+      verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -226,8 +242,8 @@ describe('authority', () => {
           value: { op: 'revoke' },
         },
       },
-      r,
-    )
+      state: r,
+    })
     expect(authority({ registry: r, issuer: DEV_A })).toBe(normalizeDID(DEV_A))
     expect(controllerOf({ registry: r, deviceDID: DEV_A })).toBe(normalizeDID(PROFILE))
     expect(denySetOf(r).has(normalizeDID(DEV_A))).toBe(true)
@@ -246,9 +262,14 @@ describe('foldControl', () => {
   test('admin-as-controller: a device of an admin profile authors a role entry', async () => {
     const { roster } = await foldControl({
       entries: [
-        roleInput(CREATOR, PROFILE, 'admin', 'e1'),
-        deviceInput(DEV_A, DEV_A, { op: 'register', controller: PROFILE }, 'e2'),
-        roleInput(DEV_A, DEV_B, 'member', 'e3'),
+        roleInput({ issuer: CREATOR, subject: PROFILE, value: 'admin', entryID: 'e1' }),
+        deviceInput({
+          issuer: DEV_A,
+          subject: DEV_A,
+          value: { op: 'register', controller: PROFILE },
+          entryID: 'e2',
+        }),
+        roleInput({ issuer: DEV_A, subject: DEV_B, value: 'member', entryID: 'e3' }),
       ],
       anchor,
       groupID: GROUP,
@@ -260,8 +281,13 @@ describe('foldControl', () => {
     const drops: Array<{ entryID: string }> = []
     const { roster } = await foldControl({
       entries: [
-        deviceInput(DEV_A, DEV_A, { op: 'register', controller: PROFILE }, 'e1'),
-        roleInput(DEV_A, DEV_B, 'admin', 'e2'),
+        deviceInput({
+          issuer: DEV_A,
+          subject: DEV_A,
+          value: { op: 'register', controller: PROFILE },
+          entryID: 'e1',
+        }),
+        roleInput({ issuer: DEV_A, subject: DEV_B, value: 'admin', entryID: 'e2' }),
       ],
       anchor,
       groupID: GROUP,
@@ -274,9 +300,14 @@ describe('foldControl', () => {
   test('registry-so-far, not final: a role entry authored BEFORE its issuer registers is dropped', async () => {
     const { roster } = await foldControl({
       entries: [
-        roleInput(CREATOR, PROFILE, 'admin', 'a0'),
-        roleInput(DEV_A, DEV_B, 'member', 'e1'),
-        deviceInput(DEV_A, DEV_A, { op: 'register', controller: PROFILE }, 'e2'),
+        roleInput({ issuer: CREATOR, subject: PROFILE, value: 'admin', entryID: 'a0' }),
+        roleInput({ issuer: DEV_A, subject: DEV_B, value: 'member', entryID: 'e1' }),
+        deviceInput({
+          issuer: DEV_A,
+          subject: DEV_A,
+          value: { op: 'register', controller: PROFILE },
+          entryID: 'e2',
+        }),
       ],
       anchor,
       groupID: GROUP,
@@ -287,7 +318,7 @@ describe('foldControl', () => {
   test('a role entry that would empty the admin set is dropped; the last admin survives', async () => {
     const drops: Array<{ entryID: string }> = []
     const { roster } = await foldControl({
-      entries: [roleInput(CREATOR, CREATOR, 'member', 'e1')],
+      entries: [roleInput({ issuer: CREATOR, subject: CREATOR, value: 'member', entryID: 'e1' })],
       anchor,
       groupID: GROUP,
       onDrop: (d) => drops.push(d),
@@ -299,7 +330,13 @@ describe('foldControl', () => {
   test('a cross-group entry is dropped by both projections', async () => {
     const { roster, registry } = await foldControl({
       entries: [
-        deviceInput(DEV_A, DEV_A, { op: 'register', controller: PROFILE }, 'e1', 'other-group'),
+        deviceInput({
+          issuer: DEV_A,
+          subject: DEV_A,
+          value: { op: 'register', controller: PROFILE },
+          entryID: 'e1',
+          groupID: 'other-group',
+        }),
       ],
       anchor,
       groupID: GROUP,
@@ -311,8 +348,8 @@ describe('foldControl', () => {
 
 describe('beacon', () => {
   test('a beacon op records the controller log head in the controllers projection', async () => {
-    const r = await registryApply(
-      {
+    const r = await registryApply({
+      verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -321,8 +358,8 @@ describe('beacon', () => {
           value: { op: 'beacon', logLength: 7, headDigest: 'zHead1' },
         },
       },
-      registrySeed(),
-    )
+      state: registrySeed(),
+    })
     const expected: ControllerBeacon = { logLength: 7, headDigest: 'zHead1' }
     expect(beaconOf({ registry: r, controllerDID: PROFILE })).toEqual(expected)
     expect(r.devices.size).toBe(0)
@@ -330,8 +367,8 @@ describe('beacon', () => {
   })
 
   test('a later beacon overwrites the earlier one (last-write-wins)', async () => {
-    let r = await registryApply(
-      {
+    let r = await registryApply({
+      verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -340,10 +377,10 @@ describe('beacon', () => {
           value: { op: 'beacon', logLength: 3, headDigest: 'zOld' },
         },
       },
-      registrySeed(),
-    )
-    r = await registryApply(
-      {
+      state: registrySeed(),
+    })
+    r = await registryApply({
+      verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -352,8 +389,8 @@ describe('beacon', () => {
           value: { op: 'beacon', logLength: 9, headDigest: 'zNew' },
         },
       },
-      r,
-    )
+      state: r,
+    })
     expect(beaconOf({ registry: r, controllerDID: PROFILE })).toEqual({
       logLength: 9,
       headDigest: 'zNew',
@@ -361,8 +398,8 @@ describe('beacon', () => {
   })
 
   test('a device register/revoke leaves the controllers projection untouched', async () => {
-    let r = await registryApply(
-      {
+    let r = await registryApply({
+      verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -371,10 +408,10 @@ describe('beacon', () => {
           value: { op: 'register', controller: PROFILE },
         },
       },
-      registrySeed(),
-    )
-    r = await registryApply(
-      {
+      state: registrySeed(),
+    })
+    r = await registryApply({
+      verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
           type: DEVICE_ENTRY_TYPE,
@@ -383,15 +420,15 @@ describe('beacon', () => {
           value: { op: 'beacon', logLength: 2, headDigest: 'zH' },
         },
       },
-      r,
-    )
-    r = await registryApply(
-      {
+      state: r,
+    })
+    r = await registryApply({
+      verified: {
         issuer: normalizeDID(PROFILE),
         entry: { type: DEVICE_ENTRY_TYPE, groupID: GROUP, subject: DEV_A, value: { op: 'revoke' } },
       },
-      r,
-    )
+      state: r,
+    })
     expect(beaconOf({ registry: r, controllerDID: PROFILE })).toEqual({
       logLength: 2,
       headDigest: 'zH',
@@ -422,18 +459,18 @@ describe('authenticated lifecycle projections', async () => {
 
   test('records a leafless revocation from authenticated ledger data alone', async () => {
     const entries = [
-      deviceInput(
-        DEV_B,
-        controller,
-        {
+      deviceInput({
+        issuer: DEV_B,
+        subject: controller,
+        value: {
           effects: denyEffects([inception, rev], DEV_A),
           removed: [],
           op: 'revoke',
           proof: asControllerLog([inception, rev]),
           revoked: [{ did: DEV_A }],
         },
-        'revoke',
-      ),
+        entryID: 'revoke',
+      }),
     ]
     const { registry } = await foldControl({ entries, anchor, groupID: GROUP })
     expect(registry.devices.get(DEV_A)).toEqual({
@@ -454,20 +491,30 @@ describe('authenticated lifecycle projections', async () => {
 
   test('replays clock floors and keeps beacons independent of recorded proof', async () => {
     const entries = [
-      deviceInput(
-        DEV_B,
-        controller,
-        {
+      deviceInput({
+        issuer: DEV_B,
+        subject: controller,
+        value: {
           effects: denyEffects([inception, rev], DEV_A),
           removed: [],
           op: 'revoke',
           proof: asControllerLog([inception, rev]),
           revoked: [{ did: DEV_A }],
         },
-        'r',
-      ),
-      deviceInput(DEV_B, controller, { op: 'clock', time: 100 }, 'c'),
-      deviceInput(DEV_B, controller, { op: 'beacon', logLength: 999, headDigest: 'advisory' }, 'b'),
+        entryID: 'r',
+      }),
+      deviceInput({
+        issuer: DEV_B,
+        subject: controller,
+        value: { op: 'clock', time: 100 },
+        entryID: 'c',
+      }),
+      deviceInput({
+        issuer: DEV_B,
+        subject: controller,
+        value: { op: 'beacon', logLength: 999, headDigest: 'advisory' },
+        entryID: 'b',
+      }),
     ]
     const { registry } = await foldControl({ entries, anchor, groupID: GROUP })
     expect(registry.controllers.get(controller)).toMatchObject({
@@ -485,8 +532,13 @@ describe('authenticated lifecycle projections', async () => {
   test('a lifecycle replay cannot add a discretionary role or device binding', async () => {
     const { roster, registry } = await foldControl({
       entries: [
-        roleInput(controller, DEV_A, 'admin', 'role'),
-        deviceInput(DEV_A, DEV_A, { op: 'register', controller }, 'register'),
+        roleInput({ issuer: controller, subject: DEV_A, value: 'admin', entryID: 'role' }),
+        deviceInput({
+          issuer: DEV_A,
+          subject: DEV_A,
+          value: { op: 'register', controller },
+          entryID: 'register',
+        }),
       ],
       anchor,
       groupID: GROUP,

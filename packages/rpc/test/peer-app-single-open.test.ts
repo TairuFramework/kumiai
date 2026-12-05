@@ -22,11 +22,16 @@ describe('the app lane opens each live frame once', () => {
       },
     }
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      crypto: counting,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        crypto: counting,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      },
     })
     await flush()
 

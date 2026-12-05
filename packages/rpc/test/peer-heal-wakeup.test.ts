@@ -31,7 +31,12 @@ async function strandOnce(rs: Uint8Array, fault: 'throws' | 'dropped') {
     epoch: 3,
   })
   hub.trim(commitTopic(rs), s3)
-  const carol = makeMLSPeer(hub, 'carol', rs, { epoch: 3, members, recovery })
+  const carol = makeMLSPeer({
+    hub,
+    localDID: 'carol',
+    recoverySecret: rs,
+    options: { epoch: 3, members, recovery },
+  })
   await carol.peer.resync()
 
   let requests = 0
@@ -52,12 +57,17 @@ async function strandOnce(rs: Uint8Array, fault: 'throws' | 'dropped') {
   })
 
   const events: Array<RecoveryEvent> = []
-  const bob = makeMLSPeer(hub, 'bob', rs, {
-    epoch: 1,
-    members,
-    recovery,
-    onRecovery: (event) => {
-      events.push(event)
+  const bob = makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: rs,
+    options: {
+      epoch: 1,
+      members,
+      recovery,
+      onRecovery: (event) => {
+        events.push(event)
+      },
     },
   })
   await drainUntil({

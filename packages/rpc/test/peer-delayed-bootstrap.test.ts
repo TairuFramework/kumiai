@@ -28,8 +28,13 @@ async function setup(byte: number, onStrand?: (observation: StrandObservation) =
     onAdvance: (epoch) => bobCrypto.setEpoch(epoch),
   })
   const recovery = { timeoutMs: 400, deadlineMs: 1200, getDelayMs: () => 10 }
-  const bob = makeMLSPeer(hub, 'bob', rs, { mls: bobMLS, crypto: bobCrypto, members, recovery })
-  await bob.peer.commit({ build: buildLedgerCommit(bob, ['circle:x=Bob']) })
+  const bob = makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: rs,
+    options: { mls: bobMLS, crypto: bobCrypto, members, recovery },
+  })
+  await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: ['circle:x=Bob'] }) })
 
   const aliceCrypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
   const aliceMLS = createMemoryGroupMLS({
@@ -41,15 +46,20 @@ async function setup(byte: number, onStrand?: (observation: StrandObservation) =
   })
   aliceMLS.adopt(aliceMLS.buildCommit([owed]))
   const events: Array<RecoveryEvent> = []
-  const alice = makeMLSPeer(hub, 'alice', rs, {
-    mls: aliceMLS,
-    crypto: aliceCrypto,
-    members,
-    recovery,
-    onRecovery: (event) => {
-      events.push(event)
+  const alice = makeMLSPeer({
+    hub,
+    localDID: 'alice',
+    recoverySecret: rs,
+    options: {
+      mls: aliceMLS,
+      crypto: aliceCrypto,
+      members,
+      recovery,
+      onRecovery: (event) => {
+        events.push(event)
+      },
+      ...(onStrand != null ? { onStrand } : {}),
     },
-    ...(onStrand != null ? { onStrand } : {}),
   })
   const recoveryRequests = () =>
     hub.published.filter(
@@ -221,7 +231,9 @@ describe('delayed ledger bootstrap', () => {
     expect(events.filter((event) => event.phase === 'bootstrapped')).toHaveLength(1)
     expect(alice.peer.anchorEpoch()).toBe(alice.mls.epoch())
     await expect(
-      alice.peer.commit({ build: buildLedgerCommit(alice, ['circle:y=Alice']) }),
+      alice.peer.commit({
+        build: buildLedgerCommit({ member: alice, tokens: ['circle:y=Alice'] }),
+      }),
     ).resolves.toBeDefined()
     await alice.peer.dispose()
     await bob.peer.dispose()

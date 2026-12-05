@@ -77,20 +77,28 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function subscribing(
-  hub: ConformanceMailboxHub,
-  subscriberDID: string,
-  topicID: string,
-  options?: { retention?: number },
-): Promise<void> {
+type SubscribingParams = {
+  hub: ConformanceMailboxHub
+  subscriberDID: string
+  topicID: string
+  options?: { retention?: number }
+}
+
+function subscribing({ hub, subscriberDID, topicID, options }: SubscribingParams): Promise<void> {
   return Promise.resolve().then(() => hub.subscribe({ subscriberDID, topicID, ...options }))
 }
 
-async function drain(
-  subscription: ConformanceReceiveSubscription,
-  limit: number,
+type DrainParams = {
+  subscription: ConformanceReceiveSubscription
+  limit: number
+  timeoutMs?: number
+}
+
+async function drain({
+  subscription,
+  limit,
   timeoutMs = 50,
-): Promise<Array<StoredMessage>> {
+}: DrainParams): Promise<Array<StoredMessage>> {
   const iterator = subscription[Symbol.asyncIterator]()
   const collected: Array<StoredMessage> = []
   let gaveUpEarly = false
@@ -117,20 +125,22 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
   describe(`${label}: MailboxHub conformance`, () => {
     test('a publish is not echoed to its sender', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await subscribing(hub, ALICE, TOPIC)
-      await subscribing(hub, BOB, TOPIC)
+      await subscribing({ hub, subscriberDID: ALICE, topicID: TOPIC })
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
       const toAlice = hub.receive({ subscriberDID: ALICE })
       const toBob = hub.receive({ subscriberDID: BOB })
 
       await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1) })
 
-      expect(await drain(toAlice, 1)).toEqual([])
-      expect((await drain(toBob, 1)).map((message) => message.senderDID)).toEqual([ALICE])
+      expect(await drain({ subscription: toAlice, limit: 1 })).toEqual([])
+      expect(
+        (await drain({ subscription: toBob, limit: 1 })).map((message) => message.senderDID),
+      ).toEqual([ALICE])
     })
 
     test('sequenceIDs are lexicographically ordered across the 9 to 10 boundary', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await subscribing(hub, BOB, TOPIC)
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
 
       const minted: Array<string> = []
       for (let index = 0; index < 11; index++) {
@@ -153,19 +163,33 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
     test('a subscribe above the hub maximum is refused, never clamped', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
 
-      await expect(subscribing(hub, BOB, TOPIC, { retention: maxRetention + 1 })).rejects.toThrow(
-        RetentionExceededError,
-      )
+      await expect(
+        subscribing({
+          hub,
+          subscriberDID: BOB,
+          topicID: TOPIC,
+          options: { retention: maxRetention + 1 },
+        }),
+      ).rejects.toThrow(RetentionExceededError)
     })
 
     test('a subscribe exactly at the hub maximum is accepted', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
 
-      await expect(subscribing(hub, BOB, TOPIC, { retention: maxRetention })).resolves.not.toThrow()
+      await expect(
+        subscribing({
+          hub,
+          subscriberDID: BOB,
+          topicID: TOPIC,
+          options: { retention: maxRetention },
+        }),
+      ).resolves.not.toThrow()
 
       const toBob = hub.receive({ subscriberDID: BOB })
       await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1) })
-      expect((await drain(toBob, 1)).map((message) => message.topicID)).toEqual([TOPIC])
+      expect(
+        (await drain({ subscription: toBob, limit: 1 })).map((message) => message.topicID),
+      ).toEqual([TOPIC])
     })
   })
 }
@@ -181,8 +205,8 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
     test('publishes become visible across topics before acknowledgement returns', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
       const other = `${TOPIC}:other`
-      await subscribing(hub, BOB, TOPIC)
-      await subscribing(hub, BOB, other)
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
+      await subscribing({ hub, subscriberDID: BOB, topicID: other })
       const counts = new Map<string, number>()
       for (const topicID of [TOPIC, other, TOPIC, other]) {
         counts.set(topicID, (counts.get(topicID) ?? 0) + 1)
@@ -201,7 +225,7 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
 
     test('depth removal distinguishes the exclusive cursor and preserves a retained head', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await subscribing(hub, BOB, TOPIC)
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
       const publish = async (topicID = TOPIC, retain: 'log' | 'mailbox' = 'log') => {
         return (await hub.publish({ senderDID: ALICE, topicID, payload: payload(1), retain }))
           .sequenceID
@@ -234,7 +258,7 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
 
     test('fetchTopic refuses a non-subscriber', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await subscribing(hub, ALICE, TOPIC)
+      await subscribing({ hub, subscriberDID: ALICE, topicID: TOPIC })
       await hub.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -249,9 +273,14 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
 
     test('a refused subscribe leaves no subscription behind', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await expect(subscribing(hub, BOB, TOPIC, { retention: maxRetention + 1 })).rejects.toThrow(
-        RetentionExceededError,
-      )
+      await expect(
+        subscribing({
+          hub,
+          subscriberDID: BOB,
+          topicID: TOPIC,
+          options: { retention: maxRetention + 1 },
+        }),
+      ).rejects.toThrow(RetentionExceededError)
 
       await expect(hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).rejects.toThrow(
         NotSubscribedError,
@@ -260,7 +289,7 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
 
     test('a mailbox publish is delivered, stays out of the log, and does not move the head', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await subscribing(hub, BOB, TOPIC)
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
       const { sequenceID: logged } = await hub.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -276,7 +305,7 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
 
     test('two publishes at the same head: one accepted, one refused, nothing stored for the loser', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await subscribing(hub, BOB, TOPIC)
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
       const { sequenceID: first } = await hub.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -302,7 +331,7 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
 
     test('a replayed publishID returns the original sequenceID and appends nothing', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await subscribing(hub, BOB, TOPIC)
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
       const { sequenceID: first } = await hub.publish({
         senderDID: ALICE,
         topicID: TOPIC,
@@ -328,7 +357,7 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
 
     test('a re-published payload under a fresh publishID never lands below the original', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await subscribing(hub, BOB, TOPIC)
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
 
       const { sequenceID: original } = await hub.publish({
         senderDID: ALICE,
@@ -351,8 +380,8 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
 
     test('a pushed log frame names its place in the log, and a pushed mailbox frame names none', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await subscribing(hub, ALICE, TOPIC)
-      await subscribing(hub, BOB, TOPIC)
+      await subscribing({ hub, subscriberDID: ALICE, topicID: TOPIC })
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
       const toBob = hub.receive({ subscriberDID: BOB })
 
       const { sequenceID: first } = await hub.publish({
@@ -369,7 +398,7 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
         retain: 'log',
       })
 
-      const pushed = await drain(toBob, 3)
+      const pushed = await drain({ subscription: toBob, limit: 3 })
       expect(pushed).toHaveLength(3)
 
       const log = await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
@@ -382,7 +411,7 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
 
     test('a log topic trims itself once its depth bound is exceeded', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await subscribing(hub, BOB, TOPIC)
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
 
       const minted: Array<string> = []
       for (let index = 0; index <= maxDepth; index++) {
@@ -424,19 +453,19 @@ export function testMailboxAckConformance<Hub extends ConformanceMailboxHub>(
   describe(`${label}: mailbox ack conformance`, () => {
     test('an acked mailbox frame is not redelivered to a fresh receive', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await subscribing(hub, BOB, TOPIC)
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
       const subscription = hub.receive({ subscriberDID: BOB, topicID: TOPIC })
       await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1) })
       await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(2) })
 
-      const delivered = await drain(subscription, 2)
+      const delivered = await drain({ subscription, limit: 2 })
       expect(delivered).toHaveLength(2)
       expect(subscription.ack).toBeDefined()
       await subscription.ack?.(delivered[0]?.sequenceID as string)
 
       const replayed = hub.receive({ subscriberDID: BOB, topicID: TOPIC })
       await redeliver({ hub, subscriberDID: BOB })
-      const backlog = await drain(replayed, 1)
+      const backlog = await drain({ subscription: replayed, limit: 1 })
       expect(backlog.map((message) => message.sequenceID)).toEqual([delivered[1]?.sequenceID])
     })
   })
@@ -450,7 +479,7 @@ export function testLogAckConformance<Hub extends ConformanceLogHub>(
   describe(`${label}: log ack conformance`, () => {
     test('a log frame survives every ack', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      await subscribing(hub, BOB, TOPIC)
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
       const subscription = hub.receive({ subscriberDID: BOB, topicID: TOPIC })
       const { sequenceID: logged } = await hub.publish({
         senderDID: ALICE,
@@ -459,7 +488,7 @@ export function testLogAckConformance<Hub extends ConformanceLogHub>(
         retain: 'log',
       })
 
-      const delivered = await drain(subscription, 1)
+      const delivered = await drain({ subscription, limit: 1 })
       expect(delivered).toHaveLength(1)
       expect(subscription.ack).toBeDefined()
       await subscription.ack?.(delivered[0]?.sequenceID as string)

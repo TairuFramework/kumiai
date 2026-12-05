@@ -12,11 +12,21 @@ describe('a returning peer reads the retained app frames of every epoch it walks
     const recoverySecret = new Uint8Array(32).fill(0x71)
     const seen: Array<unknown> = []
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1, members: ['alice', 'bob'] })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      members: ['alice', 'bob'],
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: { epoch: 1, members: ['alice', 'bob'] },
+    })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob'],
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      },
     })
     await flush()
     expect(bob.peer.anchorEpoch()).toBe(1)
@@ -25,10 +35,10 @@ describe('a returning peer reads the retained app frames of every epoch it walks
     hub.detach('bob')
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at one' } })
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at two' } })
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at three' } })
     await flush()
@@ -37,9 +47,14 @@ describe('a returning peer reads the retained app frames of every epoch it walks
     expect(alice.peer.anchorEpoch()).toBe(1)
     expect(seen).toEqual([])
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, {
-      restartOf: bob,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        restartOf: bob,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      },
     })
     hub.reattach('bob')
     await flush()
@@ -57,14 +72,24 @@ describe('a returning peer reads the retained app frames of every epoch it walks
     const recoverySecret = new Uint8Array(32).fill(0x72)
     const seen: Array<unknown> = []
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      epoch: 1,
-      members: ['alice', 'bob', 'carol'],
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob', 'carol'],
+      },
     })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
-      epoch: 1,
-      members: ['alice', 'bob', 'carol'],
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob', 'carol'],
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      },
     })
     await flush()
     expect(bob.peer.anchorEpoch()).toBe(1)
@@ -75,7 +100,7 @@ describe('a returning peer reads the retained app frames of every epoch it walks
     await alice.peer
       .protocol('chat')
       .dispatch('chat/posted', { data: { text: 'first segment, epoch 1' } })
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
     await alice.peer
       .protocol('chat')
@@ -98,7 +123,7 @@ describe('a returning peer reads the retained app frames of every epoch it walks
     await alice.peer
       .protocol('chat')
       .dispatch('chat/posted', { data: { text: 'second segment, epoch 3' } })
-    await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+    await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     await flush()
     await alice.peer
       .protocol('chat')
@@ -108,9 +133,14 @@ describe('a returning peer reads the retained app frames of every epoch it walks
     expect(alice.peer.anchorEpoch()).toBe(3)
     expect(seen).toEqual([])
 
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, {
-      restartOf: bob,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        restartOf: bob,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      },
     })
     hub.reattach('bob')
     await flush()

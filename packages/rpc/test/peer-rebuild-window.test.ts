@@ -64,15 +64,25 @@ describe('calls landing mid-rebuild wait for the next epoch', () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xa4)
     const aliceSaw: Array<unknown> = []
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      epoch: 1,
-      members: MEMBERS,
-      handlers: {
-        'chat/changed': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
-        'chat/echo': (ctx: { param: unknown }) => ctx.param,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        handlers: {
+          'chat/changed': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
+          'chat/echo': (ctx: { param: unknown }) => ctx.param,
+        },
       },
     })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, members: MEMBERS })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, members: MEMBERS },
+    })
     await flush()
 
     const hold = await holdTeardownOf(bob)
@@ -104,12 +114,22 @@ describe('calls landing mid-rebuild wait for the next epoch', () => {
   test('a gather aborted while it waits resolves empty before the rebuild ends', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xa6)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, {
-      epoch: 1,
-      members: MEMBERS,
-      handlers: { 'chat/echo': (ctx: { param: unknown }) => ctx.param },
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        handlers: { 'chat/echo': (ctx: { param: unknown }) => ctx.param },
+      },
     })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, members: MEMBERS })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, members: MEMBERS },
+    })
     await flush()
 
     const hold = await holdTeardownOf(bob)
@@ -133,8 +153,18 @@ describe('calls landing mid-rebuild wait for the next epoch', () => {
   test('a peer disposed while a call waits rejects the call as disposed', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xa5)
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1, members: MEMBERS })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, members: MEMBERS })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: { epoch: 1, members: MEMBERS },
+    })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, members: MEMBERS },
+    })
     await flush()
 
     const hold = await holdTeardownOf(bob)

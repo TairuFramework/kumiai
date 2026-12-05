@@ -128,8 +128,12 @@ test('the app-lane invite build publishes its preservation clock and delivers th
       }),
     })
     let welcome: Uint8Array | undefined
-    const pending = await buildInviteCommit(alice, { invite, bundle }, (message) => {
-      welcome = message
+    const pending = await buildInviteCommit({
+      member: alice,
+      material: { invite, bundle },
+      deliverWelcome: (message) => {
+        welcome = message
+      },
     })()
     const result = await alice.peer.commit({ build: async () => pending })
     expect(result.lost).toBeUndefined()
@@ -189,7 +193,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       )
     }
 
-    let aliceHandle = await createFoundingGroup(aliceID, 'app-lane-e2e', aliceSlot)
+    let aliceHandle = await createFoundingGroup({
+      creator: aliceID,
+      groupID: 'app-lane-e2e',
+      entrySlot: aliceSlot,
+    })
 
     const bobMaterial = await mintInvite({
       admin: aliceHandle,
@@ -271,8 +279,12 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     })
     let daveWelcome: Uint8Array | undefined
     const addResult = await alice.peer.commit({
-      build: buildInviteCommit(alice, daveMaterial, (welcome) => {
-        daveWelcome = welcome
+      build: buildInviteCommit({
+        member: alice,
+        material: daveMaterial,
+        deliverWelcome: (welcome) => {
+          daveWelcome = welcome
+        },
       }),
     })
     expect(addResult.lost).toBeUndefined()
@@ -338,7 +350,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       )
     }
 
-    let aliceHandle = await createFoundingGroup(aliceID, 'removed-blind-e2e', aliceSlot)
+    let aliceHandle = await createFoundingGroup({
+      creator: aliceID,
+      groupID: 'removed-blind-e2e',
+      entrySlot: aliceSlot,
+    })
     const material = await mintInvite({
       admin: aliceHandle,
       adminIdentity: aliceID,
@@ -438,7 +454,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       )
     }
 
-    let aliceHandle = await createFoundingGroup(aliceID, 'restart-e2e', aliceSlot)
+    let aliceHandle = await createFoundingGroup({
+      creator: aliceID,
+      groupID: 'restart-e2e',
+      entrySlot: aliceSlot,
+    })
     const material = await mintInvite({
       admin: aliceHandle,
       adminIdentity: aliceID,
@@ -528,7 +548,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       )
     }
 
-    let aliceHandle = await createFoundingGroup(aliceID, 'mid-walk-e2e', aliceSlot)
+    let aliceHandle = await createFoundingGroup({
+      creator: aliceID,
+      groupID: 'mid-walk-e2e',
+      entrySlot: aliceSlot,
+    })
     const material = await mintInvite({
       admin: aliceHandle,
       adminIdentity: aliceID,
@@ -555,7 +579,12 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at epoch one' } })
     const advanced = await alice.peer.commit({
-      build: buildLedgerCommit(alice, aliceID, `did:key:subject-${Date.now()}`, 'member'),
+      build: buildLedgerCommit({
+        member: alice,
+        identity: aliceID,
+        subject: `did:key:subject-${Date.now()}`,
+        value: 'member',
+      }),
     })
     expect(advanced.lost).toBeUndefined()
     await flush()
@@ -609,7 +638,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       )
     }
 
-    let aliceHandle = await createFoundingGroup(aliceID, 'restart-mid-walk-e2e', aliceSlot)
+    let aliceHandle = await createFoundingGroup({
+      creator: aliceID,
+      groupID: 'restart-mid-walk-e2e',
+      entrySlot: aliceSlot,
+    })
     const material = await mintInvite({
       admin: aliceHandle,
       adminIdentity: aliceID,
@@ -637,7 +670,12 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at epoch one' } })
     for (const [index, value] of [['a', 'member'] as const, ['b', 'member'] as const].entries()) {
       const result = await alice.peer.commit({
-        build: buildLedgerCommit(alice, aliceID, `did:key:subject-${value[0]}-${index}`, value[1]),
+        build: buildLedgerCommit({
+          member: alice,
+          identity: aliceID,
+          subject: `did:key:subject-${value[0]}-${index}`,
+          value: value[1],
+        }),
       })
       expect(result.lost).toBeUndefined()
       await flush()
@@ -728,7 +766,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       )
     }
 
-    let aliceHandle = await createFoundingGroup(aliceID, 'restart-then-author-e2e', aliceSlot)
+    let aliceHandle = await createFoundingGroup({
+      creator: aliceID,
+      groupID: 'restart-then-author-e2e',
+      entrySlot: aliceSlot,
+    })
     const material = await mintInvite({
       admin: aliceHandle,
       adminIdentity: aliceID,
@@ -800,7 +842,12 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     })
 
     const result = await alice.peer.commit({
-      build: buildLedgerCommit(alice, aliceID, 'did:key:subject-after-restart', 'member'),
+      build: buildLedgerCommit({
+        member: alice,
+        identity: aliceID,
+        subject: 'did:key:subject-after-restart',
+        value: 'member',
+      }),
     })
     expect(result.lost).toBeUndefined()
     await flush()

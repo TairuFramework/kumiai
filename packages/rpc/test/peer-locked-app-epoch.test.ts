@@ -18,7 +18,14 @@ function lie(crypto: FakeCrypto, offset: number): FakeCrypto {
   return crypto
 }
 
-async function sealAt(epoch: number, topicID: string, text: string, intent: 'log' | 'ephemeral') {
+type SealAtParams = {
+  epoch: number
+  topicID: string
+  text: string
+  intent: 'log' | 'ephemeral'
+}
+
+async function sealAt({ epoch, topicID, text, intent }: SealAtParams) {
   return await createFakeCrypto({ epoch, localDID: 'alice' }).wrap({
     bytes: encodeEventFrame({ prc: 'chat/posted', data: { text } }),
     aad: encodeAppAAD({ topicID, intent }),
@@ -32,7 +39,7 @@ describe('app delivery, anchors and sealing ignore the epoch hint', () => {
       const hub = new DurableFakeHub()
       const secret = new Uint8Array(32).fill(0xc1)
       const topicID = protocolTopic({
-        secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+        secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
         epoch: 1,
         protocol: 'chat',
       })
@@ -44,15 +51,20 @@ describe('app delivery, anchors and sealing ignore the epoch hint', () => {
           senderDID: 'alice',
           topicID,
           retain: 'log',
-          payload: await sealAt(epoch, topicID, text, 'log'),
+          payload: await sealAt({ epoch, topicID, text, intent: 'log' }),
         })
       }
       const posted = hub.published.filter((m) => m.topicID === topicID)
       const seen: Array<unknown> = []
-      const bob = makeMLSPeer(hub, 'bob', secret, {
-        epoch: 1,
-        crypto: lie(createFakeCrypto({ epoch: 1, localDID: 'bob' }), offset),
-        handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: secret,
+        options: {
+          epoch: 1,
+          crypto: lie(createFakeCrypto({ epoch: 1, localDID: 'bob' }), offset),
+          handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+        },
       })
       await flush(200)
 
@@ -69,15 +81,20 @@ describe('app delivery, anchors and sealing ignore the epoch hint', () => {
       const hub = new DurableFakeHub()
       const secret = new Uint8Array(32).fill(0xc2)
       const topicID = protocolTopic({
-        secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+        secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
         epoch: 1,
         protocol: 'chat',
       })
       const seen: Array<unknown> = []
-      const bob = makeMLSPeer(hub, 'bob', secret, {
-        epoch: 1,
-        crypto: lie(createFakeCrypto({ epoch: 1, localDID: 'bob' }), offset),
-        handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: secret,
+        options: {
+          epoch: 1,
+          crypto: lie(createFakeCrypto({ epoch: 1, localDID: 'bob' }), offset),
+          handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+        },
       })
       await flush(200)
 
@@ -89,7 +106,7 @@ describe('app delivery, anchors and sealing ignore the epoch hint', () => {
           senderDID: 'alice',
           topicID,
           retain: 'log',
-          payload: await sealAt(epoch, topicID, text, 'log'),
+          payload: await sealAt({ epoch, topicID, text, intent: 'log' }),
         })
         await flush()
       }
@@ -108,14 +125,19 @@ describe('app delivery, anchors and sealing ignore the epoch hint', () => {
       const hub = new DurableFakeHub()
       const secret = new Uint8Array(32).fill(0xc4)
       const journal = createMemoryCommitJournal()
-      const alice = makeMLSPeer(hub, 'alice', secret, {
-        epoch: 1,
-        journal,
-        crypto: lie(createFakeCrypto({ epoch: 1, localDID: 'alice' }), offset),
+      const alice = makeMLSPeer({
+        hub,
+        localDID: 'alice',
+        recoverySecret: secret,
+        options: {
+          epoch: 1,
+          journal,
+          crypto: lie(createFakeCrypto({ epoch: 1, localDID: 'alice' }), offset),
+        },
       })
       await flush()
 
-      const build = buildLedgerCommit(alice, ['token'])
+      const build = buildLedgerCommit({ member: alice, tokens: ['token'] })
       await expect(
         alice.peer.commit({
           build: async () => ({
@@ -137,7 +159,12 @@ describe('app delivery, anchors and sealing ignore the epoch hint', () => {
     async (offset) => {
       const hub = new DurableFakeHub()
       const secret = new Uint8Array(32).fill(0xc5)
-      const first = makeMLSPeer(hub, 'alice', secret, { epoch: 1 })
+      const first = makeMLSPeer({
+        hub,
+        localDID: 'alice',
+        recoverySecret: secret,
+        options: { epoch: 1 },
+      })
       await flush()
       await first.peer.dispose()
 
@@ -154,7 +181,12 @@ describe('app delivery, anchors and sealing ignore the epoch hint', () => {
         },
       })
       lie(first.crypto, offset)
-      const second = makeMLSPeer(hub, 'alice', secret, { restartOf: first, journal })
+      const second = makeMLSPeer({
+        hub,
+        localDID: 'alice',
+        recoverySecret: secret,
+        options: { restartOf: first, journal },
+      })
       await flush(200)
 
       expect(hub.published.filter((m) => m.topicID === commitTopic(secret))).toHaveLength(1)

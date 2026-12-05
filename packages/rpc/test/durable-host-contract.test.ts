@@ -5,11 +5,11 @@ import { encodeAppAAD } from '../src/app-aad.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
-import { makeMLSPeer } from './fixtures/peer.js'
+import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 import { createSingleConnectionHost, deferred } from './fixtures/single-connection-host.js'
 
 const topicID = protocolTopic({
-  secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+  secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
   epoch: 1,
   protocol: 'chat',
 })
@@ -37,9 +37,14 @@ describe('single-connection durable host contract', () => {
     const hub = new DurableFakeHub()
     const before = deferred<void>()
     const handled = deferred<void>()
-    const peer = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(0x91), {
-      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: host.pending }),
-      handlers: { 'chat/posted': () => handled.promise },
+    const peer = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: new Uint8Array(32).fill(0x91),
+      options: {
+        crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: host.pending }),
+        handlers: { 'chat/posted': () => handled.promise },
+      },
     })
     await peer.peer.protocol('chat').to('alice')
     const earlierSave = host.saveEarlierState(before.promise)
@@ -66,19 +71,24 @@ describe('single-connection durable host contract', () => {
     const entered = deferred<void>()
     const release = deferred<void>()
     const applied: Array<string> = []
-    let peer: ReturnType<typeof makeMLSPeer>
-    peer = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(0x91), {
-      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: host.pending }),
-      handlers: {
-        'chat/posted': async ({ data }: { data: { text: string } }) => {
-          await host.transaction(async () => {
-            applied.push(data.text)
-            if (data.text === 'first') {
-              entered.resolve()
-              await release.promise
-            }
-          })
-          await peer.peer.replay()
+    let peer: TestPeer
+    peer = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: new Uint8Array(32).fill(0x91),
+      options: {
+        crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: host.pending }),
+        handlers: {
+          'chat/posted': async ({ data }: { data: { text: string } }) => {
+            await host.transaction(async () => {
+              applied.push(data.text)
+              if (data.text === 'first') {
+                entered.resolve()
+                await release.promise
+              }
+            })
+            await peer.peer.replay()
+          },
         },
       },
     })
@@ -101,18 +111,23 @@ describe('single-connection durable host contract', () => {
     const startAwait = deferred<void>()
     const abort = deferred<void>()
     const returned = deferred<void>()
-    let peer: ReturnType<typeof makeMLSPeer>
-    peer = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(0x91), {
-      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: host.pending }),
-      handlers: {
-        'chat/posted': async ({ data }: { data: { text: string } }) => {
-          if (data.text !== 'first') return
-          await host.transaction(async () => {
-            entered.resolve()
-            await startAwait.promise
-            await Promise.race([peer.peer.replay(), abort.promise])
-          })
-          returned.resolve()
+    let peer: TestPeer
+    peer = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: new Uint8Array(32).fill(0x91),
+      options: {
+        crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: host.pending }),
+        handlers: {
+          'chat/posted': async ({ data }: { data: { text: string } }) => {
+            if (data.text !== 'first') return
+            await host.transaction(async () => {
+              entered.resolve()
+              await startAwait.promise
+              await Promise.race([peer.peer.replay(), abort.promise])
+            })
+            returned.resolve()
+          },
         },
       },
     })

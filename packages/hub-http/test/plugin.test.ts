@@ -18,7 +18,7 @@ import { hozonDBPlugin } from '@teikyo/hozon'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { hubPlugin, KUMIAI_HUB } from '../src/plugin.js'
-import { composeHubServer } from '../src/server.js'
+import { type CreateHubServerParams, composeHubServer } from '../src/server.js'
 
 const TOPIC = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE'
 const PAYLOAD = 'aGVsbG8='
@@ -28,7 +28,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function start(params: Parameters<typeof composeHubServer>[0]) {
+async function start(params: CreateHubServerParams) {
   const composition = await composeHubServer({ port: 0, hostname: '127.0.0.1', ...params })
   cleanups.push(() => composition.server.dispose())
   await composition.server.listen()

@@ -44,6 +44,7 @@ import { PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
 import { adaptBusHandlers, type BusHandlerMaps } from './handlers.js'
 import {
+  type DecodedHandshakeFrame,
   decodeHandshakeFrame,
   encodeHandshakeFrame,
   HANDSHAKE_KIND,
@@ -270,7 +271,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   for (const [name, protocol] of Object.entries(protocols)) {
     appEventHandlers.set(
       name,
-      adaptBusHandlers(protocol, handlers[name] as Record<string, unknown>, suppress).events,
+      adaptBusHandlers({ protocol, handlers: handlers[name] as Record<string, unknown>, suppress })
+        .events,
     )
   }
 
@@ -501,7 +503,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     sealBarrier: () => sealBarrier,
     sealError: () => sealError,
     isDisposed: () => disposed,
-    note: (name, topicID, message, failure) => appLane.note(name, topicID, message, failure),
+    note: ({ name, topicID, message, failure }) =>
+      appLane.note({ name, topicID, message, failure }),
     requestAppPull: () =>
       new Promise<void>((resolve) => {
         if (disposed) {
@@ -577,7 +580,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           seal: async (entry) => {
             while (true) {
               const at = anchor
-              const frame = await sealForSegment(entry.protocol, entry.data, 'log')
+              const frame = await sealForSegment({
+                name: entry.protocol,
+                bytes: entry.data,
+                intent: 'log',
+              })
               const epoch = crypto.frameEpoch(frame.payload)
               const snapshot = floor
               const admission = mls.sendAdmission()
@@ -782,7 +789,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       if (outcome.kind === 'applied') outcome.key.fill(0)
       return
     }
-    commitOutcomes.set(position, outcome, monotonicNow() + recoveryDeadlineMs)
+    commitOutcomes.set({
+      key: position,
+      value: outcome,
+      expiresAt: monotonicNow() + recoveryDeadlineMs,
+    })
   }
   const verdictCache = createRecoveryCache<Promise<Uint8Array>>(undefined, monotonicNow)
   const verdictTimers = new Set<ReturnType<typeof setTimeout>>()
@@ -842,7 +853,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             if (verdictCache.get(cacheKey)?.value === sealed) verdictCache.delete(cacheKey)
             throw error
           })
-        verdictCache.set(cacheKey, sealed, record.expiresAt)
+        verdictCache.set({ key: cacheKey, value: sealed, expiresAt: record.expiresAt })
         cached = { value: sealed, expiresAt: record.expiresAt }
       }
       const sealed = await cached.value
@@ -1073,7 +1084,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       }
       for (const message of result.messages) {
         const position = asLogPosition(message.sequenceID)
-        let frame: ReturnType<typeof decodeHandshakeFrame>
+        let frame: DecodedHandshakeFrame
         try {
           frame = decodeHandshakeFrame(message.payload)
         } catch {
@@ -1360,7 +1371,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   const onRendezvousMessage = (message: StoredMessage, ack: () => void): void => {
     ack()
     if (mls == null) return
-    let frame: ReturnType<typeof decodeHandshakeFrame>
+    let frame: DecodedHandshakeFrame
     try {
       frame = decodeHandshakeFrame(message.payload)
     } catch {
@@ -1391,10 +1402,17 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (disposed) return
     commitTopicID = commitTopic(recoverySecret)
     rendezvousTopicID = rendezvousTopic(recoverySecret)
-    commitUnsubscribe = mux.onInbound(commitTopicID, onCommitDelivery, {
-      retention: commitLogRetentionSeconds,
+    commitUnsubscribe = mux.onInbound({
+      topicID: commitTopicID,
+      listener: onCommitDelivery,
+      options: {
+        retention: commitLogRetentionSeconds,
+      },
     })
-    rendezvousUnsubscribe = mux.onInbound(rendezvousTopicID, onRendezvousMessage)
+    rendezvousUnsubscribe = mux.onInbound({
+      topicID: rendezvousTopicID,
+      listener: onRendezvousMessage,
+    })
     if (anchorRecoveryPending) return
     await runSerial(async () => {
       if (disposed) return
@@ -1426,11 +1444,17 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     }).catch(() => {})
   }
 
-  const frameCommit = async (
-    commit: Uint8Array,
-    bodies: Array<string>,
-    framedAt: number | null,
-  ): Promise<{ payload: Uint8Array; epoch: number }> => {
+  type FrameCommitParams = {
+    commit: Uint8Array
+    bodies: Array<string>
+    framedAt: number | null
+  }
+
+  const frameCommit = async ({
+    commit,
+    bodies,
+    framedAt,
+  }: FrameCommitParams): Promise<{ payload: Uint8Array; epoch: number }> => {
     const { sealed: sealedEntries, epoch } = await crypto.sealEntries(encodeLedgerEntries(bodies))
     if (framedAt != null && epoch !== framedAt) {
       throw new Error(
@@ -1489,7 +1513,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       )
     }
 
-    const { payload } = await frameCommit(entry.commit, entry.bodies, entry.epoch)
+    const { payload } = await frameCommit({
+      commit: entry.commit,
+      bodies: entry.bodies,
+      framedAt: entry.epoch,
+    })
     if (disposed) return false
     let sequenceID: string
     try {
@@ -1715,11 +1743,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
         const publishID = newPublishID()
         const expectedHead = commitLogHead
-        const { payload, epoch: framedEpoch } = await frameCommit(
-          pending.commit,
-          pending.bodies,
-          crypto.frameEpoch(pending.commit),
-        )
+        const { payload, epoch: framedEpoch } = await frameCommit({
+          commit: pending.commit,
+          bodies: pending.bodies,
+          framedAt: crypto.frameEpoch(pending.commit),
+        })
         assertLive()
         if (options?.holdLogSends === true) await settleLogSubmissions()
         assertLive()
@@ -1805,12 +1833,19 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     })
   }
 
-  const requestGroupInfo = async (
-    request: Uint8Array,
-    requestID: string,
-    topicID: string,
-    deadline: number,
-  ): Promise<RendezvousOutcome> => {
+  type RequestGroupInfoParams = {
+    request: Uint8Array
+    requestID: string
+    topicID: string
+    deadline: number
+  }
+
+  const requestGroupInfo = async ({
+    request,
+    requestID,
+    topicID,
+    deadline,
+  }: RequestGroupInfoParams): Promise<RendezvousOutcome> => {
     const remaining = deadline - monotonicNow()
     const wait = Math.max(0, Math.min(recoveryTimeoutMs, remaining))
     const atDeadline = remaining <= recoveryTimeoutMs
@@ -1852,13 +1887,21 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     return result.head == null ? null : asLogPosition(result.head)
   }
 
-  const attemptBody = async (
-    trigger: RecoveryTrigger,
-    generation: number,
-    port: GroupMLS,
-    commits: string,
-    rendezvous: string,
-  ): Promise<{ advanced: boolean }> => {
+  type AttemptBodyParams = {
+    trigger: RecoveryTrigger
+    generation: number
+    port: GroupMLS
+    commits: string
+    rendezvous: string
+  }
+
+  const attemptBody = async ({
+    trigger,
+    generation,
+    port,
+    commits,
+    rendezvous,
+  }: AttemptBodyParams): Promise<{ advanced: boolean }> => {
     assertLive()
     const attemptID = newPublishID()
     const base = { groupID: commits, attemptID, trigger }
@@ -1917,7 +1960,12 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             deadlineMs: Math.max(0, deadline - monotonicNow()),
           })
           assertLive()
-          const outcome = await requestGroupInfo(request, requestID, rendezvous, deadline)
+          const outcome = await requestGroupInfo({
+            request,
+            requestID,
+            topicID: rendezvous,
+            deadline,
+          })
           if (outcome.kind === 'disposed' || disposed)
             throw new PeerDisposedError('Peer is disposed')
           if (outcome.kind === 'publish-failed') throw outcome.error
@@ -1953,7 +2001,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           const publishID = newPublishID()
           const epochBeforeRejoin = await port.readEpoch()
           const headBeforeRejoin = reconciledHead
-          const { payload } = await frameCommit(pending.commit, [], null)
+          const { payload } = await frameCommit({
+            commit: pending.commit,
+            bodies: [],
+            framedAt: null,
+          })
           assertLive()
           let sequenceID: string
           try {
@@ -2163,7 +2215,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       const commits = commitTopicID
       const rendezvous = rendezvousTopicID
       try {
-        return await attemptBody(trigger, generation, port, commits, rendezvous)
+        return await attemptBody({ trigger, generation, port, commits, rendezvous })
       } finally {
         if (retryRecoveryAdoption == null) pendingRecovery = null
         if (activeRecovery === attempt) activeRecovery = null

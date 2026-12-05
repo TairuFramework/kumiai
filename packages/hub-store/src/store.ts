@@ -103,11 +103,17 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     }
   }
 
-  async function advanceRemovedThrough(
-    executor: Kysely<HubTables>,
-    topicID: string,
-    sequenceID: string,
-  ): Promise<void> {
+  type AdvanceRemovedThroughParams = {
+    executor: Kysely<HubTables>
+    topicID: string
+    sequenceID: string
+  }
+
+  async function advanceRemovedThrough({
+    executor,
+    topicID,
+    sequenceID,
+  }: AdvanceRemovedThroughParams): Promise<void> {
     await executor
       .updateTable('hub_topics')
       .set({ removed_through: sequenceID })
@@ -150,7 +156,11 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     if (logRows.length <= maxDepth) return
     const evict = logRows.slice(0, logRows.length - maxDepth).map((r) => r.sequence_id)
     await deleteFrames(trx, evict)
-    await advanceRemovedThrough(trx, topicID, evict[evict.length - 1] as string)
+    await advanceRemovedThrough({
+      executor: trx,
+      topicID,
+      sequenceID: evict[evict.length - 1] as string,
+    })
   }
 
   async function publish(publishParams: PublishParams): Promise<PublishResult> {
@@ -441,7 +451,11 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       if (sequenceIDs.length === 0) return
 
       await deleteFrames(trx, sequenceIDs)
-      await advanceRemovedThrough(trx, trimParams.topicID, sequenceIDs.at(-1) as string)
+      await advanceRemovedThrough({
+        executor: trx,
+        topicID: trimParams.topicID,
+        sequenceID: sequenceIDs.at(-1) as string,
+      })
     })
   }
 
@@ -507,7 +521,11 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         await deleteFrames(trx, frameIDs)
         const lastLog = frames.findLast((frame) => frame.retain === 'log')
         if (lastLog != null) {
-          await advanceRemovedThrough(trx, topic_id, lastLog.sequence_id)
+          await advanceRemovedThrough({
+            executor: trx,
+            topicID: topic_id,
+            sequenceID: lastLog.sequence_id,
+          })
         }
         return frameIDs
       })

@@ -11,7 +11,12 @@ describe('a commit that changes the roster or rejoins a member rotates the app-l
   test('a remove-only commit is detected: the anchor advances', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x21)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { members: ['bob', 'carol'] })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { members: ['bob', 'carol'] },
+    })
     await flush()
     expect(bob.peer.anchorEpoch()).toBe(1)
 
@@ -28,7 +33,12 @@ describe('a commit that changes the roster or rejoins a member rotates the app-l
   test('an Add and a Remove in one commit is detected — the case a count check misses', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x22)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { members: ['bob', 'carol'] })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { members: ['bob', 'carol'] },
+    })
     await flush()
     expect(bob.peer.anchorEpoch()).toBe(1)
 
@@ -51,7 +61,7 @@ describe('a commit that changes the roster or rejoins a member rotates the app-l
   test("an add-only commit is detected: the anchor advances to the joiner's add epoch", async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x23)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { members: ['bob'] })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret, options: { members: ['bob'] } })
     await flush()
 
     await publishCommit({ hub, senderDID: 'alice', recoverySecret, epoch: 1, adds: ['dave'] })
@@ -67,7 +77,12 @@ describe('a commit that changes the roster or rejoins a member rotates the app-l
   test('an update / no-op commit is NOT detected, even as it advances the epoch', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x24)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { members: ['bob', 'carol'] })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { members: ['bob', 'carol'] },
+    })
     await flush()
 
     await publishCommit({ hub, senderDID: 'alice', recoverySecret, epoch: 1 })
@@ -83,7 +98,7 @@ describe('a commit that changes the roster or rejoins a member rotates the app-l
   test('an external-commit rejoin by a member the roster lost is detected: it brings a DID back', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x25)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { members: ['bob'] })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret, options: { members: ['bob'] } })
     await flush()
 
     await publishCommit({
@@ -106,7 +121,12 @@ describe('a commit that changes the roster or rejoins a member rotates the app-l
   test('an external-commit rejoin by a member still IN the roster is invisible to a DID diff, and rotates anyway', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x26)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { members: ['bob', 'dave'] })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { members: ['bob', 'dave'] },
+    })
     await flush()
 
     await publishCommit({
@@ -130,7 +150,12 @@ describe('a commit that changes the roster or rejoins a member rotates the app-l
   test('a same-DID leaf replacement is invisible to a DID diff, and rotates on the fresh leaf', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x27)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { members: ['bob', 'carol'] })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { members: ['bob', 'carol'] },
+    })
     await flush()
 
     await publishCommit({
@@ -154,7 +179,12 @@ describe('a commit that changes the roster or rejoins a member rotates the app-l
   test("the re-added member's own first commit is a path, not an Add: no rotation", async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x28)
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { members: ['bob', 'carol'] })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { members: ['bob', 'carol'] },
+    })
     await flush()
 
     await publishCommit({

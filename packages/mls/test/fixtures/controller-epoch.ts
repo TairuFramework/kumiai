@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { deserialize } from 'node:v8'
 import {
+  type AddEvent,
   authorityPath,
   type ControllerLog,
   canonicalBytes,
@@ -13,14 +14,37 @@ import {
   digestOf,
   encodeKey,
   epochHeads,
+  type InceptionEvent,
+  type KeyState,
   MAX_EPOCH_EVENTS,
+  type SignedEvent,
 } from '@kokuin/controller'
-import { createIdentity } from '@kokuin/token'
+import { createIdentity, type DIDString, type MultiKeyIdentity } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { toB64U } from '@sozai/codec'
 
 import { foldControllerLog } from '../../src/controller-log.js'
 import type { DeviceRegistry } from '../../src/registry.js'
+
+export type EpochMember = {
+  identity: MultiKeyIdentity
+  did: DIDString
+  privateKey: Uint8Array
+  add: string
+  event: SignedEvent<AddEvent>
+}
+
+export type Epoch = {
+  seed: Uint8Array
+  did: DIDString
+  inception: SignedEvent<InceptionEvent>
+  log: ControllerLog
+  genesis: ControllerLog
+  deltas: Array<ControllerLog>
+  members: Array<EpochMember>
+  head: KeyState
+  root: { root: { seed: Uint8Array; profile: number } }
+}
 
 export async function buildEpoch({
   members = 3,
@@ -32,14 +56,14 @@ export async function buildEpoch({
   renewEvery?: number
   until?: number
   revokes?: number
-} = {}) {
+} = {}): Promise<Epoch> {
   const seed = new Uint8Array(32).fill(31)
   const inception = await createInception({ seed: seed, profile: 0 })
   const did = didFromInception(inception.event)
   const log: ControllerLog = { chain: [inception], events: [] }
   const root = { root: { seed, profile: 0 } }
   const headOf = async () => {
-    const folded = await foldControllerLog(did, log)
+    const folded = await foldControllerLog({ did, log })
     if (!folded.ok) throw new Error(folded.reason)
     return folded.head
   }

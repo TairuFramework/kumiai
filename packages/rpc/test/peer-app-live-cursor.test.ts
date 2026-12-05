@@ -15,17 +15,17 @@ describe('the live lane and the drain share one read position', () => {
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
     await flush()
 
     const appTopic = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })
 
     for (let index = 0; index < 4; index++) {
-      await alice.peer.commit({ build: buildLedgerCommit(alice, []) })
+      await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [] }) })
     }
     await flush()
     expect(alice.mls.epoch()).toBe(5)
@@ -46,7 +46,12 @@ describe('the live lane and the drain share one read position', () => {
         return result
       }
 
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
     await flush()
 
@@ -63,8 +68,13 @@ describe('the live lane and the drain share one read position', () => {
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
 
-    const alice = makeMLSPeer(hub, 'alice', recoverySecret, { epoch: 1 })
-    const bob = makeMLSPeer(hub, 'bob', recoverySecret, { epoch: 1, handlers })
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret, options: { epoch: 1 } })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { epoch: 1, handlers },
+    })
     await flush()
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'read live' } })
@@ -74,7 +84,12 @@ describe('the live lane and the drain share one read position', () => {
     expect(bob.mls.epoch()).toBe(1)
 
     await bob.peer.dispose()
-    const restarted = makeMLSPeer(hub, 'bob', recoverySecret, { restartOf: bob, handlers })
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: { restartOf: bob, handlers },
+    })
     await flush()
     await flush()
 
@@ -82,7 +97,7 @@ describe('the live lane and the drain share one read position', () => {
     expect(seen).toEqual([{ text: 'read live' }])
 
     const topicID = protocolTopic({
-      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
       epoch: 1,
       protocol: 'chat',
     })

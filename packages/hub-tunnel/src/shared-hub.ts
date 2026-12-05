@@ -57,7 +57,13 @@ export function createSharedHub({
   const consumers = new Map<Sink, Lane>()
   let disposed = false
 
-  const stopSink = (lane: Lane, sink: Sink, failure?: { error: unknown }): void => {
+  type StopSinkParams = {
+    lane: Lane
+    sink: Sink
+    failure?: { error: unknown }
+  }
+
+  const stopSink = ({ lane, sink, failure }: StopSinkParams): void => {
     if (sink.stopped) return
     sink.stopped = true
     sink.failure = failure
@@ -75,10 +81,16 @@ export function createSharedHub({
     sink.pending.clear()
     if (failure != null) sink.controller.error(failure.error)
     else if (!sink.ended) sink.controller.close()
-    if (lane.sinks.size === 0) stopLane(lane)
+    if (lane.sinks.size === 0) stopLane({ lane })
   }
 
-  const stopLane = (lane: Lane, failure?: { error: unknown }, drainQueued = false): void => {
+  type StopLaneParams = {
+    lane: Lane
+    failure?: { error: unknown }
+    drainQueued?: boolean
+  }
+
+  const stopLane = ({ lane, failure, drainQueued = false }: StopLaneParams): void => {
     if (lane.stopped) return
     lane.stopped = true
     if (lanes.get(lane.subscriberDID) === lane) lanes.delete(lane.subscriberDID)
@@ -88,7 +100,7 @@ export function createSharedHub({
         sink.ended = true
         sink.controller.close()
       } else {
-        stopSink(lane, sink, failure)
+        stopSink({ lane, sink, failure })
       }
     }
     try {
@@ -115,8 +127,12 @@ export function createSharedHub({
     }
     for (const sink of sinks) {
       if ((sink.controller.desiredSize ?? 0) <= 0 || sink.pending.size > inboxCapacity) {
-        stopSink(lane, sink, {
-          error: new BackpressureError(`Shared hub inbox capacity exceeded: ${inboxCapacity}`),
+        stopSink({
+          lane,
+          sink,
+          failure: {
+            error: new BackpressureError(`Shared hub inbox capacity exceeded: ${inboxCapacity}`),
+          },
         })
       } else {
         sink.controller.enqueue(message)
@@ -142,17 +158,23 @@ export function createSharedHub({
         if (result.done) break
         deliver(lane, result.value)
       }
-      stopLane(lane, undefined, true)
+      stopLane({ lane, drainQueued: true })
     } catch (error) {
-      stopLane(lane, { error })
+      stopLane({ lane, failure: { error } })
     }
   }
 
-  const receive = (
-    { subscriberDID, topicID }: HubBaseReceiveParams,
-    accepts: (topicID: string) => boolean = () => true,
+  type ReceiveParams = {
+    subscription: HubBaseReceiveParams
+    accepts?: (topicID: string) => boolean
+    bufferUnmatched?: boolean
+  }
+
+  const receive = ({
+    subscription: { subscriberDID, topicID },
+    accepts = () => true,
     bufferUnmatched = false,
-  ): HubReceiveSubscription => {
+  }: ReceiveParams): HubReceiveSubscription => {
     if (disposed) throw new Error('Shared hub is disposed')
     let lane = lanes.get(subscriberDID)
     const starting = lane == null
@@ -191,7 +213,7 @@ export function createSharedHub({
     const consumer = sink
     const reader = stream.getReader()
     void reader.closed.catch(() => {})
-    const close = (): void => stopSink(current, consumer)
+    const close = (): void => stopSink({ lane: current, sink: consumer })
     const iterator: AsyncIterableIterator<StoredMessage> = {
       [Symbol.asyncIterator]() {
         return this
@@ -229,7 +251,7 @@ export function createSharedHub({
     publish: (publication: HubPublishParams) => hub.publish(publication),
     ...('fetchTopic' in hub ? { fetchTopic: hub.fetchTopic.bind(hub) } : {}),
     events: hub.events,
-    receive,
+    receive: (subscription) => receive({ subscription }),
   }
   const createView = (): MailboxHub | LogHub => {
     type Topic = { held: boolean; pending: Set<symbol> }
@@ -271,11 +293,11 @@ export function createSharedHub({
             },
           }),
       receive: (subscription) => {
-        return receive(
+        return receive({
           subscription,
-          (topicID) => topics.get(subscription.subscriberDID)?.has(topicID) === true,
-          true,
-        )
+          accepts: (topicID) => topics.get(subscription.subscriberDID)?.has(topicID) === true,
+          bufferUnmatched: true,
+        })
       },
     }
   }
@@ -284,7 +306,7 @@ export function createSharedHub({
     createView,
     dispose: () => {
       disposed = true
-      for (const [sink, lane] of consumers) stopSink(lane, sink)
+      for (const [sink, lane] of consumers) stopSink({ lane, sink })
     },
   }
 }

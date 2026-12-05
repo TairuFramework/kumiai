@@ -138,13 +138,23 @@ test('lifecycle adoption emits the listed revocation and cascade once with their
   const { group } = await lifecycleGroup()
   const issuer = agent(51)
   const child = agent(61)
-  const first = await lowLevelWelcome(group, issuer, await bindingFor(issuer))
+  const first = await lowLevelWelcome({
+    group,
+    identity: issuer,
+    binding: await bindingFor({ identity: issuer }),
+  })
   const parent = await trustedGrant(issuer)
-  const fixture = await belowGateWelcome(
-    first.author,
-    child,
-    withoutHolderEvidence(await bindingFor(child, [inception], { identity: issuer, parent })),
-  )
+  const fixture = await belowGateWelcome({
+    group: first.author,
+    identity: child,
+    binding: withoutHolderEvidence(
+      await bindingFor({
+        identity: child,
+        prefix: [inception],
+        issuer: { identity: issuer, parent },
+      }),
+    ),
+  })
   const seen: Array<unknown> = []
   fixture.author.events.on('deviceRevoked', (batch) => {
     seen.push(batch)
@@ -200,7 +210,11 @@ test('lifecycle adoption emits the listed revocation and cascade once with their
   expect(replayed).toHaveBeenCalledOnce()
   replayed.mockClear()
   const newcomer = agent(81)
-  const welcome = await welcomeBoundary(built.result.newGroup, newcomer, await bindingFor(newcomer))
+  const welcome = await welcomeBoundary({
+    group: built.result.newGroup,
+    identity: newcomer,
+    binding: await bindingFor({ identity: newcomer }),
+  })
   const joined = (await welcome.process()).group
   joined.events.on('deviceRevoked', replayed)
   joined.confirmAdopted()
@@ -213,11 +227,11 @@ test('admission is an epoch snapshot of lapse, independent of the wall clock', a
   try {
     const { group, identity } = await pipelineGroup()
     const peer = agent(51)
-    const fixture = await lowLevelWelcome(
+    const fixture = await lowLevelWelcome({
       group,
-      peer,
-      await timedBinding({ identity: peer, iat: 100, exp: 110 }),
-    )
+      identity: peer,
+      binding: await timedBinding({ identity: peer, iat: 100, exp: 110 }),
+    })
     const before = fixture.joined.sendAdmission()
     expect(before).toEqual({ epoch: Number(fixture.joined.epoch), admissible: true })
     clock.mockReturnValue(999_000)
@@ -258,12 +272,16 @@ test('admission is an epoch snapshot of lapse, independent of the wall clock', a
 test('an adopted reset reports its reason and proof reference only once', async () => {
   const { group, identity } = await lifecycleGroup()
   const peer = agent(51)
-  const fixture = await lowLevelWelcome(group, peer, await bindingFor(peer))
+  const fixture = await lowLevelWelcome({
+    group,
+    identity: peer,
+    binding: await bindingFor({ identity: peer }),
+  })
   const log = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
   const renewed = await renewLeaf({
     now: Date.now,
     group: fixture.author,
-    binding: await bindingFor(identity, log),
+    binding: await bindingFor({ identity, prefix: log }),
   })
   const seen: Array<unknown> = []
   renewed.newGroup.events.on('deviceRevoked', (batch) => {

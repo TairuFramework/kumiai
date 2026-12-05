@@ -23,7 +23,13 @@ const proto = {
 
 type Protocols = { proto: typeof proto }
 
-function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unknown> = {}) {
+type MakePeerParams = {
+  hub: FakeHub
+  localDID: string
+  handlers?: Record<string, unknown>
+}
+
+function makePeer({ hub, localDID, handlers = {} }: MakePeerParams) {
   const crypto = createFakeCrypto({ epoch: 1, localDID })
   return createGroupPeer<Protocols>({
     hub,
@@ -37,8 +43,8 @@ function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unkno
 describe('DID normalization at rpc ingress', () => {
   test('directed call to a long-form DID matches short-form MLS replies', async () => {
     const hub = new FakeHub()
-    const a = makePeer(hub, 'a')
-    const b = makePeer(hub, SHORT_B, { ping: () => ({ pong: true }) })
+    const a = makePeer({ hub, localDID: 'a' })
+    const b = makePeer({ hub, localDID: SHORT_B, handlers: { ping: () => ({ pong: true }) } })
     await flush()
 
     const client = await a.protocol('proto').to(LONG_B)
@@ -61,7 +67,7 @@ describe('DID normalization at rpc ingress', () => {
   test('self-echo suppression holds across DID forms in the app-lane drain', async () => {
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x77)
-    const anchorSecret = fakeEpochSecret(1, APP_TOPIC_LABEL)
+    const anchorSecret = fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL })
     const chatTopicID = protocolTopic({ secret: anchorSecret, epoch: 1, protocol: 'chat' })
 
     const echoCrypto = createFakeCrypto({ epoch: 1, localDID: LONG_B })
@@ -89,9 +95,14 @@ describe('DID normalization at rpc ingress', () => {
     })
 
     const seen: Array<unknown> = []
-    const bob = makeMLSPeer(hub, SHORT_B, recoverySecret, {
-      epoch: 1,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: SHORT_B,
+      recoverySecret,
+      options: {
+        epoch: 1,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
+      },
     })
     await flush()
 

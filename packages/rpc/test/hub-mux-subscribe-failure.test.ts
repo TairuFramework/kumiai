@@ -188,7 +188,7 @@ describe('a subscribe the hub refuses', () => {
     await flush()
     expect(hub.subscribeAttempts('topic:downgrade')).toBe(1)
 
-    mux.onInbound('topic:downgrade', () => {})
+    mux.onInbound({ topicID: 'topic:downgrade', listener: () => {} })
     await flush()
     expect(hub.subscribeAttempts('topic:downgrade')).toBe(1)
     expect(hub.subscriberCount('topic:downgrade')).toBe(0)

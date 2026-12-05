@@ -90,21 +90,32 @@ function switchable() {
 
 describe('controller fold', () => {
   test('foldChain and foldControllerLog judge with the given provider', async () => {
-    expect((await foldChain(controllerID, [inception])).ok).toBe(true)
+    expect((await foldChain({ did: controllerID, chain: [inception] })).ok).toBe(true)
     const { provider, calls } = counting()
-    expect((await foldChain(controllerID, [inception], { crypto: provider })).ok).toBe(true)
-    expect(calls.verify).toBeGreaterThan(0)
-    expect((await foldChain(controllerID, [inception], { crypto: refusing() })).ok).toBe(false)
     expect(
-      (await foldControllerLog(controllerID, asControllerLog([inception]), { crypto: refusing() }))
+      (await foldChain({ did: controllerID, chain: [inception], options: { crypto: provider } }))
         .ok,
+    ).toBe(true)
+    expect(calls.verify).toBeGreaterThan(0)
+    expect(
+      (await foldChain({ did: controllerID, chain: [inception], options: { crypto: refusing() } }))
+        .ok,
+    ).toBe(false)
+    expect(
+      (
+        await foldControllerLog({
+          did: controllerID,
+          log: asControllerLog([inception]),
+          options: { crypto: refusing() },
+        })
+      ).ok,
     ).toBe(false)
   })
 
   test('createGroup refuses a controller log its provider refuses', async () => {
     const identity = agent(81)
     const options = {
-      controller: await bindingFor(identity),
+      controller: await bindingFor({ identity }),
       controllerLog: asControllerLog([inception]),
     }
     await expect(
@@ -241,7 +252,9 @@ describe('capability check', () => {
     }
     expect(await verifyManagementCapability(params)).toBe(true)
     const crypto = refusingToken(cap.capability)
-    expect((await foldChain(cap.controllerID, cap.prefix, { crypto })).ok).toBe(true)
+    expect(
+      (await foldChain({ did: cap.controllerID, chain: cap.prefix, options: { crypto } })).ok,
+    ).toBe(true)
     expect(await verifyManagementCapability({ ...params, crypto })).toBe(false)
     expect(await verifyManagementCapability({ ...params, crypto: refusing() })).toBe(false)
   })
@@ -251,7 +264,7 @@ describe('leaf authentication', () => {
   const leaf = agent(83)
 
   test('verifyLeafCredential judges a direct capability with the given provider', async () => {
-    const binding = await bindingFor(leaf)
+    const binding = await bindingFor({ identity: leaf })
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
     await expect(
       verifyLeafCredential({ credential, signaturePublicKey: leaf.publicKey }),
@@ -276,9 +289,13 @@ describe('leaf authentication', () => {
 
   test('the delegated signature check uses the given provider', async () => {
     const issuer = agent(84)
-    const binding = await bindingFor(leaf, [inception], {
-      identity: issuer,
-      parent: await trustedGrant(issuer),
+    const binding = await bindingFor({
+      identity: leaf,
+      prefix: [inception],
+      issuer: {
+        identity: issuer,
+        parent: await trustedGrant(issuer),
+      },
     })
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
     await expect(
@@ -298,7 +315,11 @@ describe('leaf authentication', () => {
   test('the delegated parent grant is checked with the given provider', async () => {
     const issuer = agent(85)
     const parent = await trustedGrant(issuer)
-    const binding = await bindingFor(leaf, [inception], { identity: issuer, parent })
+    const binding = await bindingFor({
+      identity: leaf,
+      prefix: [inception],
+      issuer: { identity: issuer, parent },
+    })
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
     await expect(
       verifyLeafCredential({
@@ -320,7 +341,10 @@ describe('leaf authentication', () => {
   })
 
   test('the authentication services of a context and of deps use the provider', async () => {
-    const credential = makeMLSCredential({ identity: leaf, controller: await bindingFor(leaf) })
+    const credential = makeMLSCredential({
+      identity: leaf,
+      controller: await bindingFor({ identity: leaf }),
+    })
     const validate = async (service: AuthenticationService) =>
       await acceptsCredential(service, { credential, signaturePublicKey: leaf.publicKey })
     expect(await validate(createDIDAuthenticationService())).toBe(true)
@@ -346,7 +370,7 @@ describe('leaf authentication', () => {
   })
 
   test('createKeyPackageBundle refuses its own leaf under a refusing provider', async () => {
-    const options = { controller: await bindingFor(leaf) }
+    const options = { controller: await bindingFor({ identity: leaf }) }
     await expect(
       createKeyPackageBundle({ now: Date.now, identity: leaf, ...options }),
     ).resolves.toBeDefined()
@@ -369,11 +393,16 @@ describe('lifecycle proof', () => {
 
   test('authenticateLifecycleProof judges with the given provider', async () => {
     await expect(
-      authenticateLifecycleProof(controllerID, seedEntry(), registrySeed()),
+      authenticateLifecycleProof({ controllerID, verified: seedEntry(), registry: registrySeed() }),
     ).resolves.toBeDefined()
     await expect(
-      authenticateLifecycleProof(controllerID, seedEntry(), registrySeed(), {
-        crypto: refusing(),
+      authenticateLifecycleProof({
+        controllerID,
+        verified: seedEntry(),
+        registry: registrySeed(),
+        options: {
+          crypto: refusing(),
+        },
       }),
     ).rejects.toHaveProperty('reason', 'not-authority-signed')
   })
@@ -386,7 +415,7 @@ describe('lifecycle proof', () => {
         now: Date.now,
         identity,
         groupID: `lifecycle-handle-${refuse}`,
-        controller: await bindingFor(identity),
+        controller: await bindingFor({ identity }),
         controllerLog: asControllerLog([inception]),
         commitPolicy: () => 'accept',
         crypto: provider,
@@ -507,14 +536,16 @@ describe('recovery', () => {
 })
 
 describe('default provider', () => {
-  async function rotation(
-    seed: Uint8Array,
-    did: string,
-    chain: Array<SignedEvent>,
-    crypto: CryptoProvider,
-    deny: Array<string> = [],
-  ) {
-    const folded = await foldChain(did, chain, { crypto })
+  type RotationParams = {
+    seed: Uint8Array
+    did: string
+    chain: Array<SignedEvent>
+    crypto: CryptoProvider
+    deny?: Array<string>
+  }
+
+  async function rotation({ seed, did, chain, crypto, deny = [] }: RotationParams) {
+    const folded = await foldChain({ did, chain, options: { crypto } })
     if (!folded.ok) throw new Error(folded.reason)
     const head = folded.states.at(-1)
     const prior = chain.at(-1)
@@ -625,7 +656,7 @@ describe('default provider', () => {
         for (const held of handle.ledger) tokens.set(held.entryID, held.token)
       }
 
-      const settled = await rotation(seed, did, [first], crypto)
+      const settled = await rotation({ seed, did, chain: [first], crypto })
       const published = await publishControllerLog({
         group: added.newGroup,
         log: asControllerLog([first, settled]),
@@ -635,7 +666,7 @@ describe('default provider', () => {
       await joined.group.processMessage({ message: published.commitMessage })
 
       const target = randomIdentity().id
-      const denied = await rotation(seed, did, [first, settled], crypto, [target])
+      const denied = await rotation({ seed, did, chain: [first, settled], crypto, deny: [target] })
       const built = await revokeWithProof({
         group: published.newGroup,
         log: asControllerLog([first, settled, denied]),
@@ -683,7 +714,7 @@ describe('default provider', () => {
       expect(calls.verify).toBeGreaterThan(0)
       expect(reached()).toBe(0)
 
-      expect((await foldChain(did, [first])).ok).toBe(true)
+      expect((await foldChain({ did, chain: [first] })).ok).toBe(true)
       expect(reached()).toBeGreaterThan(0)
     } finally {
       verify.mockRestore()

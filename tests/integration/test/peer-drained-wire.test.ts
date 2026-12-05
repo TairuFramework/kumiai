@@ -13,7 +13,11 @@ describe('peer drain over the wire hub', () => {
     const connection = wire.connect(identity)
     const publisherIdentity = randomIdentity()
     const publisher = wire.connect(publisherIdentity)
-    const group = await createFoundingGroup(identity, 'peer-drain-wire', createLedgerEntrySlot())
+    const group = await createFoundingGroup({
+      creator: identity,
+      groupID: 'peer-drain-wire',
+      entrySlot: createLedgerEntrySlot(),
+    })
     const crypto = createGroupCrypto({
       access: simpleHandleAccess({ handle: () => group, adopt: () => {} }),
     })

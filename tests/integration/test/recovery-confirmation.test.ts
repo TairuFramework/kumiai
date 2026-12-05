@@ -87,7 +87,7 @@ async function completeRecovery(recovery: ReturnType<GroupPeer<Protocols>['recov
     settled = true
   })
   void completion.catch(() => {})
-  await drainUntil(() => settled, 'recovery settlement')
+  await drainUntil({ done: () => settled, description: 'recovery settlement' })
   return completion
 }
 
@@ -200,12 +200,14 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
   }
   const received: Array<string> = []
   const strands: Array<unknown> = []
-  function peer(
-    identity: typeof aliceID,
-    access: typeof aliceAccess,
-    mls: typeof aliceMLS,
-    connection: typeof aliceConnection,
-  ) {
+  type PeerParams = {
+    identity: typeof aliceID
+    access: typeof aliceAccess
+    mls: typeof aliceMLS
+    connection: typeof aliceConnection
+  }
+
+  function peer({ identity, access, mls, connection }: PeerParams) {
     return createGroupPeer<Protocols>({
       appOutbox: createMemoryAppOutbox(),
       appOutboxLimit: 128,
@@ -240,8 +242,13 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
       },
     })
   }
-  const alice = peer(aliceID, aliceAccess, aliceMLS, aliceConnection)
-  const bob = peer(bobID, bobAccess, bobMLS, bobConnection)
+  const alice = peer({
+    identity: aliceID,
+    access: aliceAccess,
+    mls: aliceMLS,
+    connection: aliceConnection,
+  })
+  const bob = peer({ identity: bobID, access: bobAccess, mls: bobMLS, connection: bobConnection })
   const carolAccess =
     carolGroup == null
       ? undefined
@@ -265,7 +272,12 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
   const carol =
     carolMLS == null || carolAccess == null
       ? undefined
-      : peer(carolID, carolAccess, carolMLS, connect(carolID))
+      : peer({
+          identity: carolID,
+          access: carolAccess,
+          mls: carolMLS,
+          connection: connect(carolID),
+        })
   cleanup.push(async () => {
     await Promise.all([alice.dispose(), bob.dispose(), carol?.dispose()])
     await hub.dispose()
@@ -311,7 +323,10 @@ test('publication keeps the old handle until a survivor confirms, then delivers 
     })
   const recovery = s.bob.recover()
   void recovery.catch(() => {})
-  await drainUntil(() => sealing.mock.calls.length > 0, 'survivor confirmation')
+  await drainUntil({
+    done: () => sealing.mock.calls.length > 0,
+    description: 'survivor confirmation',
+  })
   expect(s.published).toContain(HANDSHAKE_KIND.commit)
   expect(s.bobGroup()).toBe(s.initial)
   expect(s.bob.anchorEpoch()).toBe(Number(s.initial.epoch))
@@ -333,7 +348,7 @@ test('publication keeps the old handle until a survivor confirms, then delivers 
     payload: new Uint8Array([0]),
     retain: 'log',
   })
-  await drainUntil(() => pulledWakeup, 'pending recovery commit pull')
+  await drainUntil({ done: () => pulledWakeup, description: 'pending recovery commit pull' })
   await s.bob.resync()
   expect(s.strands).toHaveLength(0)
   expect(s.bobGroup()).toBe(s.initial)
@@ -348,7 +363,10 @@ test('publication keeps the old handle until a survivor confirms, then delivers 
       .filter((member) => member.id === s.bobID.id),
   ).toHaveLength(1)
   await s.bob.protocol('chat').dispatch('chat/posted', { data: { text: 'confirmed delivery' } })
-  await drainUntil(() => s.received.includes('confirmed delivery'), 'confirmed delivery')
+  await drainUntil({
+    done: () => s.received.includes('confirmed delivery'),
+    description: 'confirmed delivery',
+  })
 })
 
 test('lost confirmations through the deadline leave an orphan which the next rejoin collects', async () => {
@@ -366,7 +384,7 @@ test('lost confirmations through the deadline leave an orphan which the next rej
   }
   const recovery = s.bob.recover()
   void recovery.catch(() => {})
-  await drainUntil(() => dropped, 'recovery request drop')
+  await drainUntil({ done: () => dropped, description: 'recovery request drop' })
   await vi.advanceTimersByTimeAsync(450)
   expect((await recovery).advanced).toBe(false)
   expect(s.events).toContainEqual(
@@ -381,10 +399,10 @@ test('lost confirmations through the deadline leave an orphan which the next rej
   ).toHaveLength(1)
   dropping = false
   await vi.advanceTimersByTimeAsync(1000)
-  await drainUntil(
-    () => s.events.some((event) => event.phase === 'succeeded'),
-    'recovery success event',
-  )
+  await drainUntil({
+    done: () => s.events.some((event) => event.phase === 'succeeded'),
+    description: 'recovery success event',
+  })
   expect(s.bobGroup().epoch).toBe(s.aliceGroup().epoch)
   expect(s.events).toContainEqual(expect.objectContaining({ phase: 'succeeded' }))
   expect(
@@ -414,7 +432,7 @@ test('simultaneous recovery releases both lanes while a third member confirms', 
   }
   const recoveringBob = s.bob.recover()
   void recoveringBob.catch(() => {})
-  await drainUntil(() => waiting, 'Bob recovery head read')
+  await drainUntil({ done: () => waiting, description: 'Bob recovery head read' })
   const alice = await completeRecovery(s.alice.recover())
   pause.release()
   const bob = await completeRecovery(recoveringBob)
@@ -430,7 +448,10 @@ test('simultaneous recovery releases both lanes while a third member confirms', 
       .filter((member) => member.id === s.bobID.id),
   ).toHaveLength(1)
   await s.alice.protocol('chat').dispatch('chat/posted', { data: { text: 'both confirmed' } })
-  await drainUntil(() => s.received.includes('both confirmed'), 'both confirmed delivery')
+  await drainUntil({
+    done: () => s.received.includes('both confirmed'),
+    description: 'both confirmed delivery',
+  })
 })
 
 test('stale GroupInfo is superseded and retried without adopting the stale candidate', async () => {
@@ -489,9 +510,9 @@ test('stale GroupInfo is superseded and retried without adopting the stale candi
     settled = true
   })
   void recovery.catch(() => {})
-  await drainUntil(() => supersededOpened, 'superseded ledger open')
+  await drainUntil({ done: () => supersededOpened, description: 'superseded ledger open' })
   await vi.advanceTimersByTimeAsync(60)
-  await drainUntil(() => settled, 'recovery settlement')
+  await drainUntil({ done: () => settled, description: 'recovery settlement' })
   expect((await recovery).advanced).toBe(true)
   expect(adopted).toEqual([3])
   expect(s.published.filter((kind) => kind === HANDSHAKE_KIND.commit)).toHaveLength(2)
@@ -622,7 +643,7 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
   }
   const recovery = s.bob.recover()
   void recovery.catch(() => {})
-  await drainUntil(() => refusalOpened, 'refusal ledger open')
+  await drainUntil({ done: () => refusalOpened, description: 'refusal ledger open' })
   await vi.advanceTimersByTimeAsync(450)
   expect((await recovery).advanced).toBe(false)
   const outcome = s.events.find(
@@ -709,7 +730,10 @@ test('confirmation requests received during another recovery preflight pull afte
   })
   const bob = s.bob.recover()
   void bob.catch(() => {})
-  await drainUntil(() => preparing.mock.calls.length > 0, 'Bob recovery preflight')
+  await drainUntil({
+    done: () => preparing.mock.calls.length > 0,
+    description: 'Bob recovery preflight',
+  })
   expect((await completeRecovery(s.alice.recover())).advanced).toBe(true)
   pause.release()
   await completeRecovery(bob)

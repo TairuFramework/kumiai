@@ -147,9 +147,14 @@ test.each([
     binding,
     members: ['alice', 'bob'],
   })
-  const commit = encodeMemoryCommit(0, 'alice', [], {
-    adds: ['newcomer'],
-    bindings: { newcomer: binding },
+  const commit = encodeMemoryCommit({
+    epoch: 0,
+    committerDID: 'alice',
+    entryIDs: [],
+    options: {
+      adds: ['newcomer'],
+      bindings: { newcomer: binding },
+    },
   })
   expect(await receiver.processCommit({ commit, context: {} })).toMatchObject({
     advanced: false,
@@ -187,10 +192,15 @@ test.each([
     localDID: 'bob',
     members: ['alice', 'bob'],
   })
-  const commit = encodeMemoryCommit(0, 'alice', [], {
-    adds: ['newcomer'],
-    bindings: { newcomer: binding },
-    signatureKeys: key == null ? undefined : { newcomer: key },
+  const commit = encodeMemoryCommit({
+    epoch: 0,
+    committerDID: 'alice',
+    entryIDs: [],
+    options: {
+      adds: ['newcomer'],
+      bindings: { newcomer: binding },
+      signatureKeys: key == null ? undefined : { newcomer: key },
+    },
   })
   expect(await receiver.processCommit({ commit, context: {} })).toMatchObject({
     advanced: false,
@@ -263,10 +273,15 @@ async function createBoundRecovery(kind: 'root' | 'mbr' | 'membership' = 'root')
     requesterDID: 'bob',
     denialAliases: { long: newcomerLongForm, short: newcomer.id },
     buildRecoveryCommit: async () => ({
-      commit: encodeMemoryCommit(await responder.readEpoch(), 'bob', [], {
-        external: true,
-        bindings: { bob: binding },
-        signatureKeys: { bob: 'bob-key' },
+      commit: encodeMemoryCommit({
+        epoch: await responder.readEpoch(),
+        committerDID: 'bob',
+        entryIDs: [],
+        options: {
+          external: true,
+          bindings: { bob: binding },
+          signatureKeys: { bob: 'bob-key' },
+        },
       }),
       context: {},
     }),
@@ -314,20 +329,25 @@ async function createBoundRecovery(kind: 'root' | 'mbr' | 'membership' = 'root')
       return { commit, entries: [token], context: { resolveLedgerEntries: async () => [token] } }
     },
     buildAdmission: async (authority: 'effective' | 'removed' | 'unavailable' | 'foreign') => ({
-      commit: encodeMemoryCommit(await responder.readEpoch(), 'alice', [], {
-        adds: [newcomer.id],
-        signatureKeys: { [newcomer.id]: 'newcomer-key' },
-        bindings: {
-          [newcomer.id]:
-            authority === 'foreign'
-              ? binding
-              : {
-                  id: binding.id,
-                  prefix: binding.prefix,
-                  capability: admissionCapability(
-                    authority === 'unavailable' ? 'unknown-add' : 'member-add',
-                  ),
-                },
+      commit: encodeMemoryCommit({
+        epoch: await responder.readEpoch(),
+        committerDID: 'alice',
+        entryIDs: [],
+        options: {
+          adds: [newcomer.id],
+          signatureKeys: { [newcomer.id]: 'newcomer-key' },
+          bindings: {
+            [newcomer.id]:
+              authority === 'foreign'
+                ? binding
+                : {
+                    id: binding.id,
+                    prefix: binding.prefix,
+                    capability: admissionCapability(
+                      authority === 'unavailable' ? 'unknown-add' : 'member-add',
+                    ),
+                  },
+          },
         },
       }),
       context: {},
@@ -357,12 +377,12 @@ testGroupMLSConformance({
     let committerEpoch = 0
     let addCount = 0
 
-    const seed = encodeMemoryCommit(
-      committerEpoch,
-      COMMITTER_DID,
-      ledgerTokens.map(memoryEntryID),
-      {},
-    )
+    const seed = encodeMemoryCommit({
+      epoch: committerEpoch,
+      committerDID: COMMITTER_DID,
+      entryIDs: ledgerTokens.map(memoryEntryID),
+      options: {},
+    })
     committerEpoch += 1
     for (const member of members) {
       await member.mls.processCommit({
@@ -379,7 +399,7 @@ testGroupMLSConformance({
       sealVerdictPayload: async ({ member: index, request, verdict }) => {
         const member = members[index]
         if (member == null) throw new Error('missing member')
-        return sealMemoryRecoveryVerdict(request, member.did, verdict)
+        return sealMemoryRecoveryVerdict({ request, signer: member.did, verdict })
       },
       members: members.map((member) => ({
         did: member.did,
@@ -393,18 +413,33 @@ testGroupMLSConformance({
         const removes = options?.removes == null ? undefined : [didAt(options.removes)]
         const adds =
           options?.adds === true ? [`did:key:conformance-newcomer-${id}-${addCount++}`] : undefined
-        const commit = encodeMemoryCommit(committerEpoch, COMMITTER_DID, [], {
-          ...(removes != null && { removes }),
-          ...(adds != null && { adds }),
+        const commit = encodeMemoryCommit({
+          epoch: committerEpoch,
+          committerDID: COMMITTER_DID,
+          entryIDs: [],
+          options: {
+            ...(removes != null && { removes }),
+            ...(adds != null && { adds }),
+          },
         })
         committerEpoch += 1
         return { commit, context: { senderDID: COMMITTER_DID } }
       },
       buildExternalCommit: async ({ rejoining, forgeAs }) => ({
-        genuine: encodeMemoryCommit(committerEpoch, didAt(rejoining), [], { external: true }),
-        forged: encodeMemoryCommit(committerEpoch, forgeAs, [], {
-          external: true,
-          signerDID: didAt(rejoining),
+        genuine: encodeMemoryCommit({
+          epoch: committerEpoch,
+          committerDID: didAt(rejoining),
+          entryIDs: [],
+          options: { external: true },
+        }),
+        forged: encodeMemoryCommit({
+          epoch: committerEpoch,
+          committerDID: forgeAs,
+          entryIDs: [],
+          options: {
+            external: true,
+            signerDID: didAt(rejoining),
+          },
         }),
       }),
     }

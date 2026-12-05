@@ -9,10 +9,10 @@ import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
-import { buildLedgerCommit, chat, makeMLSPeer } from './fixtures/peer.js'
+import { buildLedgerCommit, chat, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 
 const topicID = protocolTopic({
-  secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+  secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }),
   epoch: 1,
   protocol: 'chat',
 })
@@ -42,7 +42,7 @@ function fixture(
   const sender2 = createFakeCrypto({ epoch: 2, localDID: 'alice' })
   const messages: Array<{ sequenceID: string; payload: Uint8Array }> = []
   const cursor = createMemoryAppCursorStore()
-  const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
+  const anchor = { epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }
   const lane = createAppLane({
     mux: {
       retainTopic() {},
@@ -58,13 +58,21 @@ function fixture(
     crypto: reader,
     localDID: 'bob',
     protocols: { chat },
-    eventHandlers: new Map([['chat', adaptBusHandlers(chat, { 'chat/posted': handler }).events]]),
+    eventHandlers: new Map([
+      ['chat', adaptBusHandlers({ protocol: chat, handlers: { 'chat/posted': handler } }).events],
+    ]),
     retentionSeconds: 60,
     appCursorStore: cursor,
     anchor: () => anchor,
     groupID: () => 'group',
   })
-  const append = async (position: string, text: string, epoch = 1) => {
+  type AppendParams = {
+    position: string
+    text: string
+    epoch?: number
+  }
+
+  const append = async ({ position, text, epoch = 1 }: AppendParams) => {
     messages.push({
       sequenceID: position,
       payload: await (epoch === 1 ? sender1 : sender2).wrap({
@@ -73,7 +81,13 @@ function fixture(
       }),
     })
   }
-  const appendRaw = async (position: string, bytes: Uint8Array, local = false) => {
+  type AppendRawParams = {
+    position: string
+    bytes: Uint8Array
+    local?: boolean
+  }
+
+  const appendRaw = async ({ position, bytes, local = false }: AppendRawParams) => {
     const sender = local ? createFakeCrypto({ epoch: 1, localDID: 'bob' }) : sender1
     messages.push({
       sequenceID: position,
@@ -90,8 +104,8 @@ describe('durable delivery queue', () => {
       expect(frame?.topicID).toBe(topicID)
       seen.push(data.text)
     })
-    await append('000000000001', 'A', 2)
-    await append('000000000002', 'B')
+    await append({ position: '000000000001', text: 'A', epoch: 2 })
+    await append({ position: '000000000002', text: 'B' })
     await lane.deliver()
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(seen).toEqual([])
@@ -110,8 +124,8 @@ describe('durable delivery queue', () => {
       seen.push(data.text)
       if (data.text === 'A' && attempts++ === 0) throw new Error('host failed')
     })
-    await append('000000000001', 'A')
-    await append('000000000002', 'B')
+    await append({ position: '000000000001', text: 'A' })
+    await append({ position: '000000000002', text: 'B' })
     await lane.deliver()
     await vi.waitFor(() => expect(seen).toEqual(['A']))
     expect(records.size).toBe(2)
@@ -127,7 +141,7 @@ describe('durable delivery queue', () => {
       seen.push(data.text)
     })
     complete.mockRejectedValueOnce(new Error('store failed'))
-    await append('000000000001', 'A')
+    await append({ position: '000000000001', text: 'A' })
     await lane.deliver()
     await vi.waitFor(() => expect(seen).toEqual(['A', 'A']), { timeout: 2500 })
     await vi.waitFor(() => expect(records.size).toBe(0))
@@ -140,8 +154,8 @@ describe('durable delivery queue', () => {
       seen,
       (record) => record.frame.position === '000000000002',
     )
-    await append('000000000001', 'A')
-    await append('000000000002', 'B')
+    await append({ position: '000000000001', text: 'A' })
+    await append({ position: '000000000002', text: 'B' })
     await expect(lane.deliver()).rejects.toThrow('failed to persist opened app frame')
     await vi.waitFor(() => expect(seen).toHaveBeenCalledTimes(1))
     expect(seen.mock.calls[0]?.[0].data.text).toBe('A')
@@ -177,9 +191,11 @@ describe('durable delivery queue', () => {
       }),
       localDID: 'bob',
       protocols: { chat, other: chat },
-      eventHandlers: new Map([['chat', adaptBusHandlers(chat, { 'chat/posted': seen }).events]]),
+      eventHandlers: new Map([
+        ['chat', adaptBusHandlers({ protocol: chat, handlers: { 'chat/posted': seen } }).events],
+      ]),
       retentionSeconds: 60,
-      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }),
       groupID: () => 'group',
     })
     await lane.restore([record])
@@ -196,7 +212,7 @@ describe('durable delivery queue', () => {
     })
     const seen = vi.fn(async () => held)
     const { lane, records, complete, append } = fixture(seen)
-    await append('000000000001', 'A')
+    await append({ position: '000000000001', text: 'A' })
     await lane.deliver()
     await vi.waitFor(() => expect(seen).toHaveBeenCalledTimes(1))
     lane.dispose()
@@ -217,18 +233,21 @@ describe('durable delivery queue', () => {
     const { lane, records, cursor, append, appendRaw } = fixture(({ data }) => {
       seen.push(data.text)
     })
-    await appendRaw('000000000001', fromUTF('{'))
-    await appendRaw('000000000002', fromUTF('{"payload":{"typ":"request","prc":"chat/posted"}}'))
-    await appendRaw(
-      '000000000003',
-      fromUTF('{"payload":{"typ":"event","prc":"chat/changed","data":{}}}'),
-    )
-    await appendRaw(
-      '000000000004',
-      fromUTF('{"payload":{"typ":"event","prc":"chat/posted","data":"invalid"}}'),
-    )
-    await appendRaw('000000000005', payload('echo'), true)
-    await append('000000000006', 'valid')
+    await appendRaw({ position: '000000000001', bytes: fromUTF('{') })
+    await appendRaw({
+      position: '000000000002',
+      bytes: fromUTF('{"payload":{"typ":"request","prc":"chat/posted"}}'),
+    })
+    await appendRaw({
+      position: '000000000003',
+      bytes: fromUTF('{"payload":{"typ":"event","prc":"chat/changed","data":{}}}'),
+    })
+    await appendRaw({
+      position: '000000000004',
+      bytes: fromUTF('{"payload":{"typ":"event","prc":"chat/posted","data":"invalid"}}'),
+    })
+    await appendRaw({ position: '000000000005', bytes: payload('echo'), local: true })
+    await append({ position: '000000000006', text: 'valid' })
     await lane.deliver()
     await vi.waitFor(() => expect(seen).toEqual(['valid']))
     await vi.waitFor(() => expect(records.size).toBe(0))
@@ -254,13 +273,18 @@ describe('durable delivery queue', () => {
         },
       },
     })
-    let bob: ReturnType<typeof makeMLSPeer>
+    let bob: TestPeer
     const seen = vi.fn(async () => {
-      await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
+      await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
     })
-    bob = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(0x91), {
-      crypto,
-      handlers: { 'chat/posted': seen },
+    bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: new Uint8Array(32).fill(0x91),
+      options: {
+        crypto,
+        handlers: { 'chat/posted': seen },
+      },
     })
     await bob.peer.protocol('chat').to('alice')
     const alice = createFakeCrypto({ epoch: 1, localDID: 'alice' })
@@ -297,9 +321,14 @@ describe('durable delivery queue', () => {
       },
     })
     const seen = vi.fn()
-    const bob = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(0x91), {
-      crypto,
-      handlers: { 'chat/posted': seen },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: new Uint8Array(32).fill(0x91),
+      options: {
+        crypto,
+        handlers: { 'chat/posted': seen },
+      },
     })
     await bob.peer.protocol('chat').to('alice')
     hub.detach('bob')
@@ -327,7 +356,7 @@ describe('durable delivery queue', () => {
       return originalRoster()
     })
     vi.useFakeTimers()
-    const committing = bob.peer.commit({ build: buildLedgerCommit(bob, []) })
+    const committing = bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) })
     await atRoster
     await vi.advanceTimersByTimeAsync(0)
     expect(seen).not.toHaveBeenCalled()
@@ -344,7 +373,7 @@ describe('durable delivery queue', () => {
       throw new Error('host failed')
     })
     const { lane, records, append } = fixture(seen)
-    await append('000000000001', 'A')
+    await append({ position: '000000000001', text: 'A' })
     await lane.deliver()
     await vi.waitFor(() => expect(seen).toHaveBeenCalledTimes(1))
     lane.dispose()
@@ -374,9 +403,14 @@ describe('durable delivery queue', () => {
     const seen = vi.fn(() => {
       throw new Error('host failed')
     })
-    const bob = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(0x91), {
-      crypto,
-      handlers: { 'chat/posted': seen },
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: new Uint8Array(32).fill(0x91),
+      options: {
+        crypto,
+        handlers: { 'chat/posted': seen },
+      },
     })
     await bob.peer.protocol('chat').to('alice')
     const alice = createFakeCrypto({ epoch: 1, localDID: 'alice' })

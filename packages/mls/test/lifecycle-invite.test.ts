@@ -73,11 +73,11 @@ async function admission(entries: Array<string> = []) {
   const { group, identity } = await pipelineGroup()
   const bob = agent(61)
   const { invite } = await createInvite({ group, identity, recipientDID: bob.id, entries })
-  const { bundle } = await rawAdd(
+  const { bundle } = await rawAdd({
     group,
-    bob,
-    await timedBinding({ identity: bob, iat: 100, exp: 200 }),
-  )
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 100, exp: 200 }),
+  })
   return { group, identity, bob, invite, bundle }
 }
 
@@ -146,17 +146,17 @@ test('consumer entries ride Add atomically and a concurrent consent loses the ep
   authorClock()
   const setup = await pipelineGroup()
   const carol = agent(62)
-  const { author: group, joined: receiver } = await lowLevelWelcome(
-    setup.group,
-    carol,
-    await timedBinding({ identity: carol, iat: 100, exp: 200 }),
-  )
+  const { author: group, joined: receiver } = await lowLevelWelcome({
+    group: setup.group,
+    identity: carol,
+    binding: await timedBinding({ identity: carol, iat: 100, exp: 200 }),
+  })
   const bob = agent(61)
-  const { bundle } = await rawAdd(
+  const { bundle } = await rawAdd({
     group,
-    bob,
-    await timedBinding({ identity: bob, iat: 100, exp: 200 }),
-  )
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 100, exp: 200 }),
+  })
   const token = await signLedgerEntry({
     identity: setup.identity,
     entry: {
@@ -241,7 +241,7 @@ test('an inviter and consumer issuer need a pre-commit leaf', async () => {
 
 test('Add refuses floating and malformed bindings and expired author capability', async () => {
   const { group, bob, invite } = await admission()
-  const floating = await rawAdd(group, bob)
+  const floating = await rawAdd({ group, identity: bob })
   await expect(
     commitInvite({
       now: Date.now,
@@ -252,9 +252,13 @@ test('Add refuses floating and malformed bindings and expired author capability'
   ).rejects.toMatchObject({
     reason: 'floating-refused',
   })
-  const malformed = await rawAdd(group, bob, {
-    ...(await timedBinding({ identity: bob, iat: 100, exp: 200 })),
-    id: 'did:key:wrong',
+  const malformed = await rawAdd({
+    group,
+    identity: bob,
+    binding: {
+      ...(await timedBinding({ identity: bob, iat: 100, exp: 200 })),
+      id: 'did:key:wrong',
+    },
   })
   await expect(
     commitInvite({
@@ -264,11 +268,11 @@ test('Add refuses floating and malformed bindings and expired author capability'
       invite,
     }),
   ).rejects.toThrow()
-  const expired = await rawAdd(
+  const expired = await rawAdd({
     group,
-    bob,
-    await timedBinding({ identity: bob, iat: 100, exp: 150 }),
-  )
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 100, exp: 150 }),
+  })
   await expect(
     commitInvite({
       now: Date.now,
@@ -281,7 +285,11 @@ test('Add refuses floating and malformed bindings and expired author capability'
 
 test('Add of a leaf lapsed at tree time rejects as lapsed before the author-time check', async () => {
   const { group, bob, invite } = await admission()
-  const lapsed = await rawAdd(group, bob, await timedBinding({ identity: bob, iat: 90, exp: 99 }))
+  const lapsed = await rawAdd({
+    group,
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 90, exp: 99 }),
+  })
   await expect(
     commitInvite({
       now: Date.now,
@@ -294,7 +302,11 @@ test('Add of a leaf lapsed at tree time rejects as lapsed before the author-time
 
 test('Welcome admits a live leaf while preserving a lapsed existing leaf', async () => {
   const { group, bob, invite } = await admission()
-  const added = await rawAdd(group, bob, await timedBinding({ identity: bob, iat: 201, exp: 300 }))
+  const added = await rawAdd({
+    group,
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 201, exp: 300 }),
+  })
   if (added.result.welcome == null) throw new Error('Missing Welcome')
   const { group: joined } = await processWelcome({
     identity: bob,
@@ -309,7 +321,11 @@ test('Welcome admits a live leaf while preserving a lapsed existing leaf', async
 
 test.each([99, 100])('Welcome refuses admitted expiry %s at tree time 100', async (exp) => {
   const { group, bob, invite } = await admission()
-  const added = await rawAdd(group, bob, await timedBinding({ identity: bob, iat: 90, exp }))
+  const added = await rawAdd({
+    group,
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 90, exp }),
+  })
   if (added.result.welcome == null) throw new Error('Missing Welcome')
   await expect(
     processWelcome({
@@ -342,7 +358,7 @@ test.each([
         ...(chained ? { parent, issuer: trusted } : {}),
       })
       const { invite } = await createInvite({ group, identity, recipientDID: bob.id })
-      const added = await rawAdd(group, bob, binding)
+      const added = await rawAdd({ group, identity: bob, binding })
       if (added.result.welcome == null) throw new Error('Missing Welcome')
       const welcome = processWelcome({
         identity: bob,
@@ -352,11 +368,11 @@ test.each([
       })
       if (accepted) await expect(welcome).resolves.toBeDefined()
       else await expect(welcome).rejects.toMatchObject({ reason: 'lifetime-cap' })
-      const { author, joined } = await lowLevelWelcome(
+      const { author, joined } = await lowLevelWelcome({
         group,
-        bob,
-        await timedBinding({ identity: bob, iat: 90, exp: 200 }),
-      )
+        identity: bob,
+        binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+      })
       const { groupInfo } = await exportGroupInfo({ group: author })
       const external = joinGroupExternal({
         now: Date.now,
@@ -396,7 +412,7 @@ test.each([
       issuer: trusted,
     })
     const { invite } = await createInvite({ group, identity, recipientDID: bob.id })
-    const added = await rawAdd(group, bob, binding)
+    const added = await rawAdd({ group, identity: bob, binding })
     if (added.result.welcome == null) throw new Error('Missing Welcome')
     const welcome = processWelcome({
       identity: bob,
@@ -406,11 +422,11 @@ test.each([
     })
     if (accepted) await expect(welcome).resolves.toBeDefined()
     else await expect(welcome).rejects.toMatchObject({ reason: 'lifetime-cap' })
-    const { author, joined } = await lowLevelWelcome(
+    const { author, joined } = await lowLevelWelcome({
       group,
-      bob,
-      await timedBinding({ identity: bob, iat: 90, exp: 200 }),
-    )
+      identity: bob,
+      binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
+    })
     const { groupInfo } = await exportGroupInfo({ group: author })
     const external = joinGroupExternal({
       now: Date.now,
@@ -440,13 +456,16 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
           ? undefined
           : { ...binding, id: kind === 'foreign' ? 'did:kokuin:foreign' : 'did:key:wrong' },
     })
-    const invalid = await deriveGroup(group, (await rawCommit({ group })).newState as EngineState)
+    const invalid = await deriveGroup({
+      group,
+      state: (await rawCommit({ group })).newState as EngineState,
+    })
     const bob = agent(61)
-    const added = await rawAdd(
-      invalid,
-      bob,
-      await timedBinding({ identity: bob, iat: 100, exp: 200 }),
-    )
+    const added = await rawAdd({
+      group: invalid,
+      identity: bob,
+      binding: await timedBinding({ identity: bob, iat: 100, exp: 200 }),
+    })
     if (added.result.welcome == null) throw new Error('Missing Welcome')
     const invite = {
       groupID: group.groupID,
@@ -479,11 +498,11 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
 test("Welcome refuses a recipient using another member's joining key package", async () => {
   const { group, bob, invite } = await admission()
   const other = agent(62)
-  const added = await rawAdd(
+  const added = await rawAdd({
     group,
-    other,
-    await timedBinding({ identity: other, iat: 100, exp: 200 }),
-  )
+    identity: other,
+    binding: await timedBinding({ identity: other, iat: 100, exp: 200 }),
+  })
   if (added.result.welcome == null) throw new Error('Missing Welcome')
   await expect(
     processWelcome({
@@ -539,16 +558,16 @@ async function oversizedJoinGroup() {
   let group = setup.group
   for (let index = 0; index < 3; index++) {
     const identity = agent(80 + index)
-    const fixture = await lowLevelWelcome(
+    const fixture = await lowLevelWelcome({
       group,
       identity,
-      await timedBinding({
+      binding: await timedBinding({
         identity,
         iat: index === 0 ? 102 : 100,
         exp: index === 2 ? 101 : 300,
         prefix,
       }),
-    )
+    })
     group = fixture.author
   }
   expect(historySize({ tree: group.members(), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
@@ -583,7 +602,11 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
   const sizeBefore = historySize({ tree: group.members(), entries: [] })
   const bob = agent(61)
   const { invite } = await createInvite({ group, identity, recipientDID: bob.id })
-  const added = await rawAdd(group, bob, await timedBinding({ identity: bob, iat: 102, exp: 300 }))
+  const added = await rawAdd({
+    group,
+    identity: bob,
+    binding: await timedBinding({ identity: bob, iat: 102, exp: 300 }),
+  })
   const removed = group.findMemberLeafIndex(target.id)
   if (removed == null) throw new Error('Missing target')
   const result = await commitWithEntries({
@@ -623,11 +646,11 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
 
 test('the commit gate still refuses growing history above the horizon', async () => {
   const { group } = await oversizedJoinGroup()
-  const added = await rawAdd(
+  const added = await rawAdd({
     group,
-    agent(61),
-    await timedBinding({ identity: agent(61), iat: 102, exp: 300 }),
-  )
+    identity: agent(61),
+    binding: await timedBinding({ identity: agent(61), iat: 102, exp: 300 }),
+  })
   expect(
     historySize({ tree: treeSnapshot(added.result.newState.ratchetTree), entries: [] }),
   ).toBeGreaterThan(historySize({ tree: group.members(), entries: [] }))
@@ -661,7 +684,8 @@ async function membershipLeaf(lease = 1000) {
     member: { add: member.add, g: epoch.head.gen },
     iat: 9_000_000,
   }
-  const leaf = (await rawBundle(group, member.identity, binding)).publicPackage.leafNode
+  const leaf = (await rawBundle({ group, identity: member.identity, binding })).publicPackage
+    .leafNode
   engineState(group).ratchetTree.push(undefined, { nodeType: nodeTypes.leaf, leaf })
   freezeRegistry(group.registry)
   const floor = (timeFloor: number) =>
@@ -734,15 +758,21 @@ test('membership leaf lapses at its lease end by tree time', async () => {
     await leafExpiry({ binding: f.binding, registry: f.group.registry, controller: f.did }),
   ).toBe(1000)
   const registry = f.floor(1000)
-  expect(await isLapsed(f.group, ownedLeaf(f.leaf), registry)).toBe(false)
+  expect(await isLapsed({ group: f.group, leaf: ownedLeaf(f.leaf), registry })).toBe(false)
   await expect(
-    validateEntry(f.group, ownedLeaf(f.leaf), undefined, {
-      registry,
-      stage: 'full',
-      mode: 'admit',
+    validateEntry({
+      group: f.group,
+      leaf: ownedLeaf(f.leaf),
+      judging: {
+        registry,
+        stage: 'full',
+        mode: 'admit',
+      },
     }),
   ).rejects.toMatchObject({ reason: 'lapsed' })
-  expect(await isLapsed(f.group, ownedLeaf(f.leaf), f.floor(1001))).toBe(true)
+  expect(await isLapsed({ group: f.group, leaf: ownedLeaf(f.leaf), registry: f.floor(1001) })).toBe(
+    true,
+  )
   expect(f.group.registry.controllers.get(f.did)?.timeFloor).toBe(0)
 })
 
@@ -769,12 +799,16 @@ test('renewal reaches a membership leaf through a log entry', async () => {
   ])
   const registry = f.floor(1500)
   expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBe(2000)
-  expect(await isLapsed(f.group, ownedLeaf(f.leaf), registry)).toBe(false)
+  expect(await isLapsed({ group: f.group, leaf: ownedLeaf(f.leaf), registry })).toBe(false)
   await expect(
-    validateEntry(f.group, ownedLeaf(f.leaf), undefined, {
-      registry,
-      stage: 'full',
-      mode: 'admit',
+    validateEntry({
+      group: f.group,
+      leaf: ownedLeaf(f.leaf),
+      judging: {
+        registry,
+        stage: 'full',
+        mode: 'admit',
+      },
     }),
   ).resolves.toBeUndefined()
 })
@@ -782,27 +816,34 @@ test('renewal reaches a membership leaf through a log entry', async () => {
 test('phone member keeps its leaf 30 days on a 90-day lease', async () => {
   const f = await membershipLeaf(7_776_000)
   const registry = f.floor(2_592_000)
-  expect(await isLapsed(f.group, ownedLeaf(f.leaf), registry)).toBe(false)
+  expect(await isLapsed({ group: f.group, leaf: ownedLeaf(f.leaf), registry })).toBe(false)
   await expect(
-    validateEntry(f.group, ownedLeaf(f.leaf), undefined, {
-      registry,
-      stage: 'full',
-      mode: 'admit',
+    validateEntry({
+      group: f.group,
+      leaf: ownedLeaf(f.leaf),
+      judging: {
+        registry,
+        stage: 'full',
+        mode: 'admit',
+      },
     }),
   ).resolves.toBeUndefined()
 })
 
 test('membership leaf attests no tree time', async () => {
   const f = await membershipLeaf()
-  expect(await treeTime(f.group, f.did)).toBe(100)
+  expect(await treeTime({ group: f.group, controllerID: f.did })).toBe(100)
   await expect(
-    verifyLifecycleProof(f.group, {
-      issuer: f.identity.id,
-      entry: {
-        type: DEVICE_ENTRY_TYPE,
-        groupID: f.group.groupID,
-        subject: f.did,
-        value: { op: 'clock', time: 101 },
+    verifyLifecycleProof({
+      group: f.group,
+      verified: {
+        issuer: f.identity.id,
+        entry: {
+          type: DEVICE_ENTRY_TYPE,
+          groupID: f.group.groupID,
+          subject: f.did,
+          value: { op: 'clock', time: 101 },
+        },
       },
     }),
   ).rejects.toMatchObject({ reason: 'effects-mismatch' })
@@ -812,12 +853,16 @@ test('an unavailable membership lease keeps existing leaves and refuses admissio
   const f = await membershipLeaf()
   const registry = { ...structuredClone(f.group.registry), controllers: new Map() }
   expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBeUndefined()
-  expect(await isLapsed(f.group, ownedLeaf(f.leaf), registry)).toBe(false)
+  expect(await isLapsed({ group: f.group, leaf: ownedLeaf(f.leaf), registry })).toBe(false)
   await expect(
-    validateEntry(f.group, ownedLeaf(f.leaf), undefined, {
-      registry,
-      stage: 'full',
-      mode: 'admit',
+    validateEntry({
+      group: f.group,
+      leaf: ownedLeaf(f.leaf),
+      judging: {
+        registry,
+        stage: 'full',
+        mode: 'admit',
+      },
     }),
   ).rejects.toMatchObject({
     reason: 'member-unavailable',
@@ -874,7 +919,7 @@ async function stagedWelcome(membership = false, carriesAdd = true) {
     identity,
     recipientDID: joiner.id,
   })
-  const bundle = await rawBundle(group, joiner, binding)
+  const bundle = await rawBundle({ group, identity: joiner, binding })
   const result = await rawCommit({
     group,
     proposals: [
@@ -930,14 +975,18 @@ test.each([
     expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBe(1000)
     const validate = async () => {
       if (path === 'entry')
-        return validateEntry(group, ownedLeaf(leaf), undefined, {
-          registry,
-          stage: 'full',
-          mode: 'admit',
+        return validateEntry({
+          group,
+          leaf: ownedLeaf(leaf),
+          judging: {
+            registry,
+            stage: 'full',
+            mode: 'admit',
+          },
         })
       if (path === 'Welcome')
         return validateWelcomeTree(group, { registry, stage: 'full', mode: 'rejudge' })
-      const bundle = await rawBundle(group, f.member.identity, f.binding)
+      const bundle = await rawBundle({ group, identity: f.member.identity, binding: f.binding })
       const gate = await prepareLifecycleGate({
         group,
         entries: [],

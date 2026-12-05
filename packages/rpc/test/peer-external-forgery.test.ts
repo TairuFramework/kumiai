@@ -32,10 +32,15 @@ describe('an external commit cannot name its reader as its author unless it auth
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x71)
 
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      epoch: 1,
-      members: ['alice', 'bob'],
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob'],
+        recovery,
+      },
     })
     await flush()
     expect(recoveryRequests(hub, rs)).toHaveLength(0)
@@ -73,10 +78,15 @@ describe('an external commit cannot name its reader as its author unless it auth
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x72)
 
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      epoch: 1,
-      members: ['alice', 'bob'],
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob'],
+        recovery,
+      },
     })
     await flush()
 
@@ -102,10 +112,15 @@ describe('an external commit cannot name its reader as its author unless it auth
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x73)
 
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      epoch: 1,
-      members: ['alice', 'bob'],
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob'],
+        recovery,
+      },
     })
     await flush()
     const anchorBefore = alice.peer.anchorEpoch()
@@ -133,10 +148,15 @@ describe('an external commit cannot name its reader as its author unless it auth
     const hub = new FakeHub()
     const rs = new Uint8Array(32).fill(0x74)
 
-    const alice = makeMLSPeer(hub, 'alice', rs, {
-      epoch: 1,
-      members: ['alice', 'bob'],
-      recovery,
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: rs,
+      options: {
+        epoch: 1,
+        members: ['alice', 'bob'],
+        recovery,
+      },
     })
     await flush()
 

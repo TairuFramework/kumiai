@@ -22,11 +22,13 @@ const recovery = { timeoutMs: 10, deadlineMs: 30, getDelayMs: () => 0 }
 const members = ['alice', 'bob', 'carol']
 const secret = (byte: number) => new Uint8Array(32).fill(byte)
 
-async function publishUnreadable(
-  hub: FakeHub,
-  rs: Uint8Array,
-  layer: 'handshake' | 'commit-frame',
-): Promise<string> {
+type PublishUnreadableParams = {
+  hub: FakeHub
+  rs: Uint8Array
+  layer: 'handshake' | 'commit-frame'
+}
+
+async function publishUnreadable({ hub, rs, layer }: PublishUnreadableParams): Promise<string> {
   const payload = encodeCommitFrame({
     commit: new Uint8Array([1]),
     sealedEntries: new Uint8Array(),
@@ -66,11 +68,16 @@ describe('commit strand observations', () => {
       const hidden = branch === 'losing' ? winner : loser
       hub.hideFrom('bob', hidden.sequenceID)
       const observations: Array<StrandObservation> = []
-      const bob = makeMLSPeer(hub, 'bob', rs, {
-        members,
-        recovery,
-        onStrand: (o) => {
-          observations.push(o)
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: {
+          members,
+          recovery,
+          onStrand: (o) => {
+            observations.push(o)
+          },
         },
       })
       await vi.waitFor(() => expect(bob.mls.epoch()).toBe(2))
@@ -110,14 +117,19 @@ describe('commit strand observations', () => {
     })
     const observations: Array<StrandObservation> = []
     const recoveries: Array<RecoveryEvent> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery,
-      onStrand: (o) => {
-        observations.push(o)
-      },
-      onRecovery: (event) => {
-        recoveries.push(event)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery,
+        onStrand: (o) => {
+          observations.push(o)
+        },
+        onRecovery: (event) => {
+          recoveries.push(event)
+        },
       },
     })
     await vi.waitFor(() => expect(observations).toHaveLength(1))
@@ -150,7 +162,7 @@ describe('commit strand observations', () => {
   test('tampered commit content with valid own sender data remains authenticated and heals', async () => {
     const hub = new FakeHub()
     const rs = secret(0x9a)
-    const original = decodeMemoryCommit(encodeMemoryCommit(1, 'bob'))
+    const original = decodeMemoryCommit(encodeMemoryCommit({ epoch: 1, committerDID: 'bob' }))
     if (original == null) throw new Error('missing memory commit')
     const tampered = new TextEncoder().encode(JSON.stringify({ ...original, invalidContent: true }))
     const reader = createMemoryGroupMLS({ recoverySecret: rs, epoch: 1, localDID: 'carol' })
@@ -170,14 +182,19 @@ describe('commit strand observations', () => {
     const recoveries: Array<RecoveryEvent> = []
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
     try {
-      const bob = makeMLSPeer(hub, 'bob', rs, {
-        members,
-        recovery,
-        onStrand: (observation) => {
-          observations.push(observation)
-        },
-        onRecovery: (event) => {
-          recoveries.push(event)
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: {
+          members,
+          recovery,
+          onStrand: (observation) => {
+            observations.push(observation)
+          },
+          onRecovery: (event) => {
+            recoveries.push(event)
+          },
         },
       })
       await vi.waitFor(() => expect(observations).toHaveLength(1))
@@ -211,14 +228,19 @@ describe('commit strand observations', () => {
     const second = await publishCommit({ hub, senderDID: 'zoe', recoverySecret: rs, epoch: 4 })
     const observations: Array<StrandObservation> = []
     const recoveries: Array<RecoveryEvent> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery,
-      onStrand: (o) => {
-        observations.push(o)
-      },
-      onRecovery: (event) => {
-        recoveries.push(event)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery,
+        onStrand: (o) => {
+          observations.push(o)
+        },
+        onRecovery: (event) => {
+          recoveries.push(event)
+        },
       },
     })
     await vi.waitFor(() => expect(observations).toHaveLength(1))
@@ -248,13 +270,18 @@ describe('commit strand observations', () => {
     async (layer) => {
       const hub = new FakeHub()
       const rs = secret(layer === 'handshake' ? 0x93 : 0x94)
-      const position = await publishUnreadable(hub, rs, layer)
+      const position = await publishUnreadable({ hub, rs, layer })
       const observations: Array<StrandObservation> = []
-      const bob = makeMLSPeer(hub, 'bob', rs, {
-        members,
-        recovery,
-        onStrand: (o) => {
-          observations.push(o)
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: {
+          members,
+          recovery,
+          onStrand: (o) => {
+            observations.push(o)
+          },
         },
       })
       await vi.waitFor(() => expect(observations).toHaveLength(1))
@@ -276,11 +303,16 @@ describe('commit strand observations', () => {
     const rs = secret(0x95)
     await publishCommit({ hub, senderDID: 'zoe', recoverySecret: rs, epoch: 3 })
     const observations: Array<StrandObservation> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery,
-      onStrand: (o) => {
-        observations.push(o)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery,
+        onStrand: (o) => {
+          observations.push(o)
+        },
       },
     })
     await vi.waitFor(() => expect(observations).toHaveLength(1))
@@ -313,11 +345,16 @@ describe('commit strand observations', () => {
       retain: 'log',
     })
     const observations: Array<StrandObservation> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery,
-      onStrand: (o) => {
-        observations.push(o)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery,
+        onStrand: (o) => {
+          observations.push(o)
+        },
       },
     })
     await bob.peer.replay()
@@ -338,11 +375,16 @@ describe('commit strand observations', () => {
       retain: 'log',
     })
     const observations: Array<StrandObservation> = []
-    const bob = makeMLSPeer(hub, 'bob', rs, {
-      members,
-      recovery,
-      onStrand: (o) => {
-        observations.push(o)
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: rs,
+      options: {
+        members,
+        recovery,
+        onStrand: (o) => {
+          observations.push(o)
+        },
       },
     })
     await vi.waitFor(() => expect(bob.mls.epoch()).toBe(2))

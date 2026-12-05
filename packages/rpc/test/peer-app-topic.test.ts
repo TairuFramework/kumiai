@@ -25,19 +25,31 @@ type Protocols = { room: typeof room }
 const MEMBERS = ['alice', 'bob', 'carol']
 
 const roomTopic = (epoch: number): string =>
-  protocolTopic({ secret: fakeEpochSecret(epoch, APP_TOPIC_LABEL), epoch, protocol: 'room' })
+  protocolTopic({
+    secret: fakeEpochSecret({ epoch, label: APP_TOPIC_LABEL }),
+    epoch,
+    protocol: 'room',
+  })
 
-function makeRoomPeer(
-  hub: LogHub,
-  localDID: string,
-  recoverySecret: Uint8Array,
-  handlers: Record<string, unknown>,
-  options: {
+type MakeRoomPeerParams = {
+  hub: LogHub
+  localDID: string
+  recoverySecret: Uint8Array
+  handlers: Record<string, unknown>
+  options?: {
     epoch?: number
     members?: Array<string>
     recovery?: { timeoutMs?: number; getDelayMs?: () => number; deadlineMs?: number }
-  } = {},
-) {
+  }
+}
+
+function makeRoomPeer({
+  hub,
+  localDID,
+  recoverySecret,
+  handlers,
+  options = {},
+}: MakeRoomPeerParams) {
   const epoch = options.epoch ?? 1
   const crypto = createFakeCrypto({ epoch, localDID })
   const mls = createMemoryGroupMLS({
@@ -77,11 +89,21 @@ describe('the app topic is stable within a roster-change-bounded segment', () =>
     const bobSaw: Array<unknown> = []
     const aliceSaw: Array<unknown> = []
 
-    const alice = makeRoomPeer(hub, 'alice', recoverySecret, {
-      'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
+    const alice = makeRoomPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      handlers: {
+        'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
+      },
     })
-    const bob = makeRoomPeer(hub, 'bob', recoverySecret, {
-      'room/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data),
+    const bob = makeRoomPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      handlers: {
+        'room/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data),
+      },
     })
     await flush()
 
@@ -137,11 +159,21 @@ describe('the app topic is stable within a roster-change-bounded segment', () =>
     const bobSaw: Array<unknown> = []
     const aliceSaw: Array<unknown> = []
 
-    const alice = makeRoomPeer(hub, 'alice', recoverySecret, {
-      'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
+    const alice = makeRoomPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      handlers: {
+        'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
+      },
     })
-    const bob = makeRoomPeer(hub, 'bob', recoverySecret, {
-      'room/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data),
+    const bob = makeRoomPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      handlers: {
+        'room/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data),
+      },
     })
     await flush()
 
@@ -191,11 +223,21 @@ describe('the app topic is stable within a roster-change-bounded segment', () =>
     const bobSaw: Array<unknown> = []
     const aliceSaw: Array<unknown> = []
 
-    const alice = makeRoomPeer(hub, 'alice', recoverySecret, {
-      'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
+    const alice = makeRoomPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      handlers: {
+        'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
+      },
     })
-    const bob = makeRoomPeer(hub, 'bob', recoverySecret, {
-      'room/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data),
+    const bob = makeRoomPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      handlers: {
+        'room/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data),
+      },
     })
     await flush()
 
@@ -242,13 +284,13 @@ describe('every member agrees on the anchor, including one that boots after it',
     const aliceSaw: Array<unknown> = []
     const daveSaw: Array<unknown> = []
 
-    const alice = makeRoomPeer(
+    const alice = makeRoomPeer({
       hub,
-      'alice',
+      localDID: 'alice',
       recoverySecret,
-      { 'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data) },
-      { members: ['alice', 'bob'] },
-    )
+      handlers: { 'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data) },
+      options: { members: ['alice', 'bob'] },
+    })
     await flush()
 
     expect(alice.peer.anchorEpoch()).toBe(1)
@@ -274,13 +316,13 @@ describe('every member agrees on the anchor, including one that boots after it',
     expect(alice.mls.leaves()).toContain('dave')
     expect(alice.peer.anchorEpoch()).toBe(4)
 
-    const dave = makeRoomPeer(
+    const dave = makeRoomPeer({
       hub,
-      'dave',
+      localDID: 'dave',
       recoverySecret,
-      { 'room/posted': (ctx: { data: unknown }) => void daveSaw.push(ctx.data) },
-      { epoch: 4, members: ['alice', 'bob', 'dave'] },
-    )
+      handlers: { 'room/posted': (ctx: { data: unknown }) => void daveSaw.push(ctx.data) },
+      options: { epoch: 4, members: ['alice', 'bob', 'dave'] },
+    })
     await flush()
 
     expect(dave.peer.anchorEpoch()).toBe(4)
@@ -314,13 +356,13 @@ describe('a rejoining member and the group agree on one app topic', () => {
     const eveSaw: Array<unknown> = []
     const members = ['alice', 'eve']
 
-    const alice = makeRoomPeer(
+    const alice = makeRoomPeer({
       hub,
-      'alice',
+      localDID: 'alice',
       recoverySecret,
-      { 'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data) },
-      { members, recovery: { getDelayMs: () => 5 } },
-    )
+      handlers: { 'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data) },
+      options: { members, recovery: { getDelayMs: () => 5 } },
+    })
     await flush()
 
     const anchoredTopic = roomTopic(1)
@@ -335,13 +377,13 @@ describe('a rejoining member and the group agree on one app topic', () => {
 
     hub.trim(commitTopic(recoverySecret), '999999999999')
 
-    const eve = makeRoomPeer(
+    const eve = makeRoomPeer({
       hub,
-      'eve',
+      localDID: 'eve',
       recoverySecret,
-      { 'room/posted': (ctx: { data: unknown }) => void eveSaw.push(ctx.data) },
-      { epoch: 1, members },
-    )
+      handlers: { 'room/posted': (ctx: { data: unknown }) => void eveSaw.push(ctx.data) },
+      options: { epoch: 1, members },
+    })
     await flush()
 
     expect(eve.mls.epoch()).toBe(1)

@@ -1,17 +1,21 @@
 import { createRuntime } from '@sozai/runtime'
 import { describe, expect, test, vi } from 'vitest'
 
-import { createMemoryBus } from '../src/bus.js'
+import { type BroadcastBus, createMemoryBus } from '../src/bus.js'
 import { BroadcastClient, type GatheredReply } from '../src/client.js'
 import { type BroadcastMessage, createBroadcastTransport } from '../src/transport.js'
 
 const TOPIC = 'gather-stream'
 
-function startResponder(
-  bus: ReturnType<typeof createMemoryBus>,
-  senderDID: string,
-  reply: () => { ok?: unknown; err?: string } | Promise<{ ok?: unknown; err?: string }>,
-): { dispose(): Promise<void> } {
+type StartResponderParams = {
+  bus: BroadcastBus
+  senderDID: string
+  reply: () => { ok?: unknown; err?: string } | Promise<{ ok?: unknown; err?: string }>
+}
+
+function startResponder({ bus, senderDID, reply }: StartResponderParams): {
+  dispose(): Promise<void>
+} {
   const transport = createBroadcastTransport({ topicID: TOPIC, bus })
   let running = true
   void (async () => {
@@ -59,12 +63,16 @@ describe('BroadcastClient.gather streaming', () => {
   test('onReply receives accepted replies in arrival order and the stored object', async () => {
     const bus = createMemoryBus()
     const responders = [
-      startResponder(bus, 'did:a', () => ({ ok: 1 })),
-      startResponder(bus, 'did:b', async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10))
-        return { ok: 2 }
+      startResponder({ bus, senderDID: 'did:a', reply: () => ({ ok: 1 }) }),
+      startResponder({
+        bus,
+        senderDID: 'did:b',
+        reply: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          return { ok: 2 }
+        },
       }),
-      startResponder(bus, 'did:c', () => ({ err: 'no' })),
+      startResponder({ bus, senderDID: 'did:c', reply: () => ({ err: 'no' }) }),
     ]
     const client = new BroadcastClient({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
@@ -73,7 +81,6 @@ describe('BroadcastClient.gather streaming', () => {
     const replies = await client.gather({
       prc: 'census',
       prm: {},
-
       quorum: 2,
       timeoutMs: 1000,
       onReply: (reply) => {
@@ -89,9 +96,9 @@ describe('BroadcastClient.gather streaming', () => {
   test('duplicate senders and error replies do not invoke onReply', async () => {
     const bus = createMemoryBus()
     const responders = [
-      startResponder(bus, 'did:a', () => ({ ok: 1 })),
-      startResponder(bus, 'did:a', () => ({ ok: 2 })),
-      startResponder(bus, 'did:err', () => ({ err: 'no' })),
+      startResponder({ bus, senderDID: 'did:a', reply: () => ({ ok: 1 }) }),
+      startResponder({ bus, senderDID: 'did:a', reply: () => ({ ok: 2 }) }),
+      startResponder({ bus, senderDID: 'did:err', reply: () => ({ err: 'no' }) }),
     ]
     const client = new BroadcastClient({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
@@ -111,7 +118,7 @@ describe('BroadcastClient.gather streaming', () => {
 
   test('the quorum reply invokes onReply before the promise resolves', async () => {
     const bus = createMemoryBus()
-    const responder = startResponder(bus, 'did:a', () => ({ ok: 1 }))
+    const responder = startResponder({ bus, senderDID: 'did:a', reply: () => ({ ok: 1 }) })
     const client = new BroadcastClient({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     })
@@ -120,7 +127,6 @@ describe('BroadcastClient.gather streaming', () => {
       .gather({
         prc: 'census',
         prm: {},
-
         quorum: 1,
         onReply: () => {
           order.push('reply')
@@ -184,10 +190,14 @@ describe('BroadcastClient.gather streaming', () => {
 
   test('abort resolves partial replies and ignores a later reply', async () => {
     const bus = createMemoryBus()
-    const fast = startResponder(bus, 'did:fast', () => ({ ok: 1 }))
-    const slow = startResponder(bus, 'did:slow', async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60))
-      return { ok: 2 }
+    const fast = startResponder({ bus, senderDID: 'did:fast', reply: () => ({ ok: 1 }) })
+    const slow = startResponder({
+      bus,
+      senderDID: 'did:slow',
+      reply: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        return { ok: 2 }
+      },
     })
     const client = new BroadcastClient({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
@@ -197,7 +207,6 @@ describe('BroadcastClient.gather streaming', () => {
     const replies = await client.gather({
       prc: 'census',
       prm: {},
-
       quorum: 3,
       timeoutMs: 1000,
       signal: controller.signal,
@@ -218,8 +227,8 @@ describe('BroadcastClient.gather streaming', () => {
     const secondBus = createMemoryBus()
     const buses = [firstBus, secondBus]
     const responders = [
-      startResponder(firstBus, 'did:a', () => ({ ok: 1 })),
-      startResponder(secondBus, 'did:b', () => ({ ok: 2 })),
+      startResponder({ bus: firstBus, senderDID: 'did:a', reply: () => ({ ok: 1 }) }),
+      startResponder({ bus: secondBus, senderDID: 'did:b', reply: () => ({ ok: 2 }) }),
     ]
     const clients = buses.map(
       (bus) =>
@@ -234,7 +243,6 @@ describe('BroadcastClient.gather streaming', () => {
         client.gather({
           prc: 'census',
           prm: {},
-
           quorum: 99,
           timeoutMs: 1000,
           signal: controller.signal,
@@ -255,7 +263,7 @@ describe('BroadcastClient.gather streaming', () => {
 
   test('timeout resolves collected replies and removes its abort listener', async () => {
     const bus = createMemoryBus()
-    const responder = startResponder(bus, 'did:a', () => ({ ok: 1 }))
+    const responder = startResponder({ bus, senderDID: 'did:a', reply: () => ({ ok: 1 }) })
     const controller = new AbortController()
     const listeners = countAbortListeners(controller.signal)
     const client = new BroadcastClient({
@@ -265,7 +273,6 @@ describe('BroadcastClient.gather streaming', () => {
       await client.gather({
         prc: 'census',
         prm: {},
-
         quorum: 2,
         timeoutMs: 40,
         signal: controller.signal,
@@ -296,7 +303,6 @@ describe('BroadcastClient.gather streaming', () => {
         client.gather({
           prc: 'census',
           prm: {},
-
           timeoutMs: 1000,
           signal: controller.signal,
           onReply,
@@ -320,7 +326,7 @@ describe('BroadcastClient.gather streaming', () => {
 
   test('dispose resolves partial replies and removes the abort listener', async () => {
     const bus = createMemoryBus()
-    const responder = startResponder(bus, 'did:a', () => ({ ok: 1 }))
+    const responder = startResponder({ bus, senderDID: 'did:a', reply: () => ({ ok: 1 }) })
     const controller = new AbortController()
     const listeners = countAbortListeners(controller.signal)
     const client = new BroadcastClient({
@@ -329,7 +335,6 @@ describe('BroadcastClient.gather streaming', () => {
     const gathered = client.gather({
       prc: 'census',
       prm: {},
-
       quorum: 2,
       timeoutMs: 1000,
       signal: controller.signal,
@@ -344,8 +349,8 @@ describe('BroadcastClient.gather streaming', () => {
   test('a throwing observer does not stop collection', async () => {
     const bus = createMemoryBus()
     const responders = [
-      startResponder(bus, 'did:a', () => ({ ok: 1 })),
-      startResponder(bus, 'did:b', () => ({ ok: 2 })),
+      startResponder({ bus, senderDID: 'did:a', reply: () => ({ ok: 1 }) }),
+      startResponder({ bus, senderDID: 'did:b', reply: () => ({ ok: 2 }) }),
     ]
     const client = new BroadcastClient({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
@@ -361,7 +366,7 @@ describe('BroadcastClient.gather streaming', () => {
 
   test('disposing from onReply includes the current reply and settles once', async () => {
     const bus = createMemoryBus()
-    const responder = startResponder(bus, 'did:a', () => ({ ok: 1 }))
+    const responder = startResponder({ bus, senderDID: 'did:a', reply: () => ({ ok: 1 }) })
     const client = new BroadcastClient({
       transport: createBroadcastTransport({ topicID: TOPIC, bus }),
     })
@@ -376,7 +381,7 @@ describe('BroadcastClient.gather streaming', () => {
 
   test('aborting from the quorum reply cleans up exactly once', async () => {
     const bus = createMemoryBus()
-    const responder = startResponder(bus, 'did:a', () => ({ ok: 1 }))
+    const responder = startResponder({ bus, senderDID: 'did:a', reply: () => ({ ok: 1 }) })
     const controller = new AbortController()
     const remove = vi.spyOn(controller.signal, 'removeEventListener')
     const client = new BroadcastClient({
@@ -387,7 +392,6 @@ describe('BroadcastClient.gather streaming', () => {
       .gather({
         prc: 'census',
         prm: {},
-
         quorum: 1,
         signal: controller.signal,
         onReply() {
@@ -406,7 +410,7 @@ describe('BroadcastClient.gather streaming', () => {
 
   test('one signal shared by many settled gathers has no listeners left', async () => {
     const bus = createMemoryBus()
-    const responder = startResponder(bus, 'did:a', () => ({ ok: 1 }))
+    const responder = startResponder({ bus, senderDID: 'did:a', reply: () => ({ ok: 1 }) })
     const controller = new AbortController()
     const listeners = countAbortListeners(controller.signal)
     const client = new BroadcastClient({
@@ -416,7 +420,6 @@ describe('BroadcastClient.gather streaming', () => {
       await client.gather({
         prc: 'census',
         prm: {},
-
         quorum: index % 2 === 0 ? 1 : 2,
         timeoutMs: 5,
         signal: controller.signal,

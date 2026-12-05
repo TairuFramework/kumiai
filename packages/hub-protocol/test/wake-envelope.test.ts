@@ -36,20 +36,20 @@ describe('sealWakeHint', () => {
     const record = buildRecord(
       new TextEncoder().encode('When I grow up, I want to be a watermelon'),
     )
-    const body = sealRecord(
+    const body = sealRecord({
       record,
-      4096,
-      {
+      recordSize: 4096,
+      recipient: {
         publicKey: b64uToBytes(
           'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4',
         ),
         authSecret: b64uToBytes('BTBZMqHH6r4Tts7J_aSIgg'),
       },
-      {
+      overrides: {
         senderPrivateKey: b64uToBytes('yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw'),
         salt: b64uToBytes('DGv6ra1nlYgDCS1FRnbzlw'),
       },
-    )
+    })
     expect(bytesToB64u(body)).toBe(
       'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN',
     )
@@ -253,7 +253,7 @@ describe('openWakeHint', () => {
         JSON.stringify({ v: WAKE_HINT_VERSION + 1, topicID: 'a', sequenceID: '1', count: 1 }),
       ),
     )
-    const body = sealRecord(record, WAKE_RECORD_SIZE, recipient)
+    const body = sealRecord({ record, recordSize: WAKE_RECORD_SIZE, recipient })
     expect(() => openWakeHint({ body, opener: recipient })).toThrow(/version/)
   })
 })
