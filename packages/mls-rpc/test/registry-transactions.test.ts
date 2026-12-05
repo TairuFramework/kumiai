@@ -30,6 +30,7 @@ import {
   MissingGroupMLSStateError,
 } from '@kumiai/mls-rpc'
 import { buildRealCommit, type MemoryScope } from '@kumiai/mls-rpc-testing'
+import { encodeAppAAD } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
@@ -636,6 +637,7 @@ test('a failed second replacement leaves the transaction intent guarded', async 
 test.each(['receive flush', 'staged open', 'durable mutation'] as const)(
   'a transaction reads the saved row while a base write sits between save and publish (%s)',
   async (writerKind) => {
+    const aad = encodeAppAAD({ intent: 'log', topicID: 'restore-count' })
     const s = await setup()
     const registry = s.alice.registry
     const receiver = createRegistryGroupCrypto({
@@ -649,9 +651,9 @@ test.each(['receive flush', 'staged open', 'durable mutation'] as const)(
         complete: (id) => s.store.completeOpened(s.groupID, id),
       },
     })
-    const frame = await s.bobCrypto.wrap({ bytes })
+    const frame = await s.bobCrypto.wrap({ bytes, aad })
     if (writerKind === 'receive flush')
-      expect((await receiver.unwrap({ bytes: frame })).payload).toEqual(bytes)
+      expect((await receiver.unwrap({ bytes: frame, expectedAAD: aad })).payload).toEqual(bytes)
     const before = await s.stored()
     const saved = Promise.withResolvers<void>()
     const publish = Promise.withResolvers<void>()
@@ -673,6 +675,7 @@ test.each(['receive flush', 'staged open', 'durable mutation'] as const)(
       writerKind === 'staged open'
         ? receiver.unwrap({
             bytes: frame,
+            expectedAAD: aad,
             frame: {
               id: 'publication',
               topicID: 'restore-count',
@@ -740,7 +743,7 @@ test.each(['receive flush', 'staged open', 'durable mutation'] as const)(
     const restarted = restart(s.alice)
     const crypto = s.crypto(restarted)
     if (writerKind !== 'durable mutation') {
-      await expect(crypto.unwrap({ bytes: frame })).rejects.toThrow()
+      await expect(crypto.unwrap({ bytes: frame, expectedAAD: aad })).rejects.toThrow()
       if (lateFrame == null) throw new Error('missing later receive')
       await expect(crypto.unwrap({ bytes: lateFrame })).rejects.toThrow()
     }
