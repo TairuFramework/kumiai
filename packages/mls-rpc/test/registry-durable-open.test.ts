@@ -78,6 +78,7 @@ async function setup(params: string | SetupParams) {
     ...overrides
   } = typeof params === 'string' ? { tag: params } : params
   const state = await createRegistryCryptoGroup(tag, {
+    yield: false,
     registry: { mutexTimeoutMs: 250, scheduleReceiveFlush: scheduler.schedule, ...overrides },
   })
   groups.push(state)

@@ -51,6 +51,7 @@ export type CreateRegistryGroupParams = {
   size: number
   registry?: RegistryOverrides
   includeCommitter?: boolean
+  yield?: false
 }
 export type RegistryGroup = { groupID: string; real: RealGroup; members: Array<RegistryMember> }
 
@@ -142,7 +143,10 @@ function probe(world: MemoryGroupStateWorld): StoreProbe {
 export async function createRegistryGroup(
   params: CreateRegistryGroupParams,
 ): Promise<RegistryGroup> {
-  const real = await createRealGroupFactory(createLedgerEntrySlot)(params.size, params.id)
+  const real = await createRealGroupFactory(createLedgerEntrySlot, { yield: params.yield })(
+    params.size,
+    params.id,
+  )
   const members: Array<RegistryMember> = []
   const participants = params.includeCommitter ? [real.committer, ...real.members] : real.members
   for (const member of participants) {
@@ -235,15 +239,21 @@ export function registryEpoch(
   return registry.readHandle({ groupID, fn: (handle) => Number(handle.epoch) })
 }
 
+export type CreateRegistryCryptoGroupOptions = {
+  registry?: RegistryOverrides
+  yield?: false
+}
+
 export async function createRegistryCryptoGroup(
   id: string,
-  options?: ((delayMs: number) => void) | { registry?: RegistryOverrides },
+  options?: ((delayMs: number) => void) | CreateRegistryCryptoGroupOptions,
 ): Promise<RegistryCryptoGroup> {
   const scheduler = createManualScheduler(typeof options === 'function' ? options : undefined)
   const group = await createRegistryGroup({
     id,
     size: 1,
     includeCommitter: true,
+    yield: typeof options === 'object' ? options.yield : undefined,
     registry: {
       scheduleReceiveFlush: scheduler.schedule,
       ...(typeof options === 'object' ? options.registry : undefined),
