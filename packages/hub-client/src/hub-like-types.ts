@@ -1,6 +1,12 @@
 import type { ChannelCall, Client } from '@enkaku/client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
-import type { HubReceiveSubscription, LogHub, MailboxHub } from '@kumiai/hub-tunnel'
+import type {
+  HubReceiveSubscription,
+  LogHub,
+  MailboxHub,
+  MailboxHubEvent,
+} from '@kumiai/hub-tunnel'
+import type { EventEmitter } from '@sozai/event'
 import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
@@ -45,8 +51,14 @@ export type DeviceHub = MailboxHub & {
   receive: (params: DeviceHubReceiveParams) => HubReceiveSubscription
 }
 
-export type ReconnectingDeviceHub = LogHub &
-  DeviceHub & {
-    retryNow: () => Promise<boolean>
-    dispose: () => Promise<void>
-  }
+export type HubLikeEvent =
+  | Exclude<MailboxHubEvent, { type: 'disconnected' }>
+  | { type: 'disconnected'; error?: unknown }
+
+export type HubLikeEvents = EventEmitter<{ status: HubLikeEvent }>
+
+export type ReconnectingDeviceHub = Omit<LogHub & DeviceHub, 'events'> & {
+  readonly events?: HubLikeEvents
+  retryNow: () => Promise<boolean>
+  dispose: () => Promise<void>
+}
