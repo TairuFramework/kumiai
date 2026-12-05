@@ -64,22 +64,46 @@ export type CreateLedgerEntryResolverParams = {
   openEntries: GroupCrypto['openEntries']
 }
 
+type CommitEntryResolvers = {
+  resolveLedgerEntries: (ids: Array<string>) => Promise<Array<string>>
+  resolveCarriedTokens: () => Promise<Array<string>>
+}
+
 export function createLedgerEntryResolver({
   sealedEntries,
   openEntries,
 }: CreateLedgerEntryResolverParams): (ids: Array<string>) => Promise<Array<string>> {
-  return async (_ids: Array<string>): Promise<Array<string>> => {
-    try {
-      return decodeLedgerEntries(await openEntries(sealedEntries)).entries
-    } catch {
-      return []
-    }
-  }
+  return createCommitEntryResolvers({ sealedEntries, openEntries }).resolveLedgerEntries
 }
 
 export function createCarriedTokenResolver({
   sealedEntries,
   openEntries,
 }: CreateLedgerEntryResolverParams): () => Promise<Array<string>> {
-  return async () => decodeLedgerEntries(await openEntries(sealedEntries)).tokens
+  return createCommitEntryResolvers({ sealedEntries, openEntries }).resolveCarriedTokens
+}
+
+export function createCommitEntryResolvers({
+  sealedEntries,
+  openEntries,
+}: CreateLedgerEntryResolverParams): CommitEntryResolvers {
+  let decoded: Promise<LedgerEntries> | undefined
+  const resolve = (): Promise<LedgerEntries> => {
+    decoded ??= Promise.resolve()
+      .then(() => openEntries(sealedEntries))
+      .then(decodeLedgerEntries)
+    return decoded
+  }
+  return {
+    async resolveLedgerEntries(_ids: Array<string>): Promise<Array<string>> {
+      try {
+        return (await resolve()).entries
+      } catch {
+        return []
+      }
+    },
+    async resolveCarriedTokens(): Promise<Array<string>> {
+      return (await resolve()).tokens
+    },
+  }
 }

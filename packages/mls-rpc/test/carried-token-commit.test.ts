@@ -83,6 +83,33 @@ test('processCommit opens carried tokens outside the mutation lock', async () =>
   }
 })
 
+test('processCommit classifies an unreadable carried-token companion as a binding refusal', async () => {
+  const f = await createDelegatedGroup()
+  const built = await renewLeaf({
+    now: Date.now,
+    group: f.member,
+    binding: f.bound.binding,
+    capabilityTokens: f.bound.capabilityTokens,
+  })
+  const access = simpleHandleAccess({ handle: () => f.source, adopt: () => {} })
+  const mls = createGroupMLS({ access, identity: f.creator, entrySlot: createLedgerEntrySlot() })
+  await expect(
+    mls.processCommit({
+      commit: built.commitMessage,
+      context: {
+        resolveCarriedTokens: async () => {
+          throw new Error('Undecodable sealed blob')
+        },
+      },
+    }),
+  ).resolves.toEqual({
+    advanced: false,
+    epochBefore: Number(f.source.epoch),
+    epochAfter: Number(f.source.epoch),
+    refusal: 'binding',
+  })
+})
+
 test('an external commit authenticates its envelope without opening the sealed companion', async () => {
   const f = await createDelegatedGroup()
   const { groupInfo } = await exportGroupInfo({ group: f.source })

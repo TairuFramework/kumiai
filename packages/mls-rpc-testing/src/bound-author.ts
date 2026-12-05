@@ -6,17 +6,20 @@ import {
   buildLedgerHeadExtension,
   CAPABILITY_TOKENS_EXTENSION_TYPE,
   type ControllerBinding,
+  citedTokenDigests,
   claimsFor,
   computeHead,
   DEVICE_ENTRY_TYPE,
   decodeControlEnvelope,
   encodeControlEnvelope,
   LEDGER_HEAD_EXTENSION_TYPE,
+  type LeafBinding,
   ledgerEntryDigest,
   makeMLSCredential,
   parseMLSCredentialIdentity,
   signLedgerEntry,
   tokenSetOf,
+  verifyLedgerEntry,
   verifyRecoveryRequest,
 } from '@kumiai/mls'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -86,24 +89,57 @@ export async function boundAuthor(params: {
   ]
 
   await peer.create(groupID, extensions)
-  const closure = (state = peer.state, carried: Array<string> = []): Array<string> => {
-    const leaves = state.ratchetTree.flatMap((node) => {
+  const closure = async (
+    state = peer.state,
+    carried: Array<string> = [],
+    ledgerTokens: Array<string> = tokens,
+    proposals: Array<DefaultProposal> = [],
+  ): Promise<Array<string>> => {
+    const removed = new Set(
+      proposals.flatMap((proposal) =>
+        proposal.proposalType === defaultProposalTypes.remove ? [proposal.remove.removed] : [],
+      ),
+    )
+    const leaves: Array<LeafBinding> = state.ratchetTree.flatMap((node, index) => {
       if (
+        removed.has(index / 2) ||
         node?.nodeType !== nodeTypes.leaf ||
         !isDefaultCredential(node.leaf.credential) ||
         node.leaf.credential.credentialType !== 1
       )
         return []
       const binding = parseMLSCredentialIdentity(node.leaf.credential.identity).controller
-      return [binding?.capabilityDigest, binding?.holderGrantDigest].filter(
-        (digest): digest is string => digest != null,
-      )
+      return [
+        {
+          capabilityDigest: binding?.capabilityDigest,
+          holderGrantDigest: binding?.holderGrantDigest,
+          leafKey: node.leaf.signaturePublicKey,
+        },
+      ]
     })
+    for (const proposal of proposals) {
+      if (proposal.proposalType !== defaultProposalTypes.add) continue
+      const leaf = proposal.add.keyPackage.leafNode
+      if (!isDefaultCredential(leaf.credential) || leaf.credential.credentialType !== 1) continue
+      const binding = parseMLSCredentialIdentity(leaf.credential.identity).controller
+      leaves.push({
+        capabilityDigest: binding?.capabilityDigest,
+        holderGrantDigest: binding?.holderGrantDigest,
+        leafKey: leaf.signaturePublicKey,
+      })
+    }
+    const ledger = await Promise.all(
+      ledgerTokens.map(async (token) => {
+        const verified = await verifyLedgerEntry({ token })
+        if (verified == null) throw new Error('Invalid ledger entry')
+        return { entryID: ledgerEntryDigest(token), token, verified }
+      }),
+    )
     return [
       ...advanceTokenSet({
         held: available,
         carried: tokenSetOf(carried),
-        cited: new Set(leaves),
+        cited: citedTokenDigests({ leaves, ledger }),
       }).values(),
     ]
   }
@@ -124,8 +160,8 @@ export async function boundAuthor(params: {
           })
         : [],
     )
-    const nextAvailable = new Map([...available, ...tokenSetOf(added)])
     const nextTokens = [...tokens, ...entries]
+    const nextClosure = await closure(peer.state, added, nextTokens, proposals)
     if (entries.length > 0) {
       const head = buildLedgerHeadExtension(
         computeHead({ groupID, entryIDs: nextTokens.map(ledgerEntryDigest) }),
@@ -146,7 +182,7 @@ export async function boundAuthor(params: {
       state: structuredClone(peer.state),
       extraProposals: proposals,
       ratchetTreeExtension: true,
-      groupInfoExtensions: [tokenExtension([...nextAvailable.values()])],
+      groupInfoExtensions: [tokenExtension(nextClosure)],
       ...(entries.length === 0
         ? {}
         : {
@@ -159,7 +195,7 @@ export async function boundAuthor(params: {
     if (adopt) {
       peer.adopt(result.newState)
       tokens.push(...entries)
-      available = tokenSetOf(closure(result.newState, added))
+      available = tokenSetOf(nextClosure)
     }
     return {
       message: encode(mlsMessageEncoder, result.commit),
@@ -181,7 +217,7 @@ export async function boundAuthor(params: {
           carried.push(...(decoded.envelope.tokens ?? []))
         }
         await peer.process(bytes)
-        available = tokenSetOf(closure(peer.state, carried))
+        available = tokenSetOf(await closure(peer.state, carried))
       },
     },
     commit,
@@ -191,7 +227,7 @@ export async function boundAuthor(params: {
         wireformat: wireformats.mls_group_info,
         groupInfo: await createGroupInfoWithExternalPubAndRatchetTree(
           peer.state,
-          [tokenExtension(closure())],
+          [tokenExtension(await closure())],
           peer.context.cipherSuite,
         ),
       })
@@ -238,7 +274,9 @@ export async function boundAuthor(params: {
         ratchetTreeExtension: true,
       })
       peer.adopt(result.newState)
-      available = tokenSetOf(closure(result.newState, capabilityTokens))
+      available = tokenSetOf(
+        await closure(result.newState, capabilityTokens, [...tokens, ...entries]),
+      )
       tokens.push(...entries)
     },
     tokens,
@@ -251,7 +289,7 @@ export async function boundAuthor(params: {
         wireformat: wireformats.mls_group_info,
         groupInfo: await createGroupInfoWithExternalPubAndRatchetTree(
           peer.state,
-          [tokenExtension(closure())],
+          [tokenExtension(await closure())],
           peer.context.cipherSuite,
         ),
       })

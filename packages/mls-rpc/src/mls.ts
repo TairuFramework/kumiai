@@ -254,9 +254,15 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
       if (!eligible.eligible) {
         return { advanced: false, epochBefore: eligible.epoch, epochAfter: eligible.epoch }
       }
+      let carriedTokens: Array<string> | undefined
+      try {
+        carriedTokens = eligible.external ? [] : await context.resolveCarriedTokens?.()
+      } catch {
+        const epoch = await access.read((group) => Number(group.epoch))
+        return { advanced: false, epochBefore: epoch, epochAfter: epoch, refusal: 'binding' }
+      }
       const ids = readCommitEntryIDs(commit)
       const tokens = ids.length === 0 ? [] : await context.resolveLedgerEntries?.(ids)
-      const carriedTokens = eligible.external ? [] : await context.resolveCarriedTokens?.()
       const resolved = new Map<string, string>()
       for (const token of tokens ?? []) resolved.set(ledgerEntryDigest(token), token)
       const ignored = Symbol('ignored commit')

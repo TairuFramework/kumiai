@@ -1,10 +1,11 @@
 import { FakeHub } from '@kumiai/rpc-testing'
 import { fromUTF } from '@sozai/codec'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { decodeCommitFrame } from '../src/commit-frame.js'
 import { decodeHandshakeFrame } from '../src/handshake.js'
 import { decodeLedgerEntries, encodeLedgerEntries } from '../src/ledger-entries.js'
+import { publishCommit } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
@@ -12,6 +13,33 @@ import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 test('the sealed commit blob round-trips ledger entries and carried capability tokens', () => {
   const blob = { entries: ['ledger-entry'], tokens: ['capability-token', 'holder-grant'] }
   expect(decodeLedgerEntries(encodeLedgerEntries(blob))).toEqual(blob)
+})
+
+test('peer opens a companion once when both token and ledger resolvers are consumed', async () => {
+  const hub = new FakeHub()
+  const recoverySecret = new Uint8Array(32).fill(0x42)
+  const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
+  const open = vi.spyOn(bob.crypto, 'openEntries')
+  const process = bob.mls.processCommit.bind(bob.mls)
+  vi.spyOn(bob.mls, 'processCommit').mockImplementation(async (params) => {
+    expect(await params.context.resolveCarriedTokens?.()).toEqual([])
+    return process(params)
+  })
+  try {
+    await bob.peer.resync()
+    await publishCommit({
+      hub,
+      senderDID: 'alice',
+      recoverySecret,
+      epoch: 1,
+      entries: ['new ledger entry'],
+    })
+    await bob.peer.resync()
+    expect(bob.mls.epoch()).toBe(2)
+    expect(open).toHaveBeenCalledOnce()
+  } finally {
+    await bob.peer.dispose()
+  }
 })
 
 test('a framed commit carries tokens privately and replays them after restart', async () => {

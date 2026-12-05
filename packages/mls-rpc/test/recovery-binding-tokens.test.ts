@@ -55,3 +55,30 @@ test.each(['cited', 'uncited'] as const)(
     }
   },
 )
+
+test.each(['prepare', 'join'] as const)(
+  'recovery %s requests renewal when the current held closure is missing',
+  async (operation) => {
+    const f = await createDelegatedGroup()
+    vi.spyOn(f.member, 'capabilityTokens', 'get').mockReturnValue(new Map())
+    const host = vi.fn(async () => null)
+    const recovery = createRecoveryBindingState({ identity: f.identity, host, now: Date.now })
+    try {
+      if (operation === 'prepare') {
+        await expect(recovery.prepare(f.member)).resolves.toBe('renewal-required')
+      } else {
+        const { groupInfo } = await exportGroupInfo({ group: f.source })
+        await expect(
+          recovery.join(f.member, {
+            groupInfo,
+            ledger: f.source.ledgerTokens,
+            signer: f.creator.id,
+          }),
+        ).resolves.toEqual({ renewalRequired: true })
+      }
+      expect(host).toHaveBeenCalledOnce()
+    } finally {
+      vi.restoreAllMocks()
+    }
+  },
+)

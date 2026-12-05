@@ -59,11 +59,7 @@ import {
 } from './host-boundary.js'
 import { notifyHost } from './host-notice.js'
 import { createHubMux, type HubMux } from './hub-mux.js'
-import {
-  createCarriedTokenResolver,
-  createLedgerEntryResolver,
-  encodeLedgerEntries,
-} from './ledger-entries.js'
+import { createCommitEntryResolvers, encodeLedgerEntries } from './ledger-entries.js'
 import { checkedFetchResult, createLogDelivery, type EpochFloor } from './log-delivery.js'
 import { createEpochRuntime } from './peer-epoch.js'
 import {
@@ -1156,6 +1152,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         }
 
         const commitDigest = digestAppliedCommit(commitFrame.commit)
+        const resolvers = createCommitEntryResolvers({
+          sealedEntries: commitFrame.sealedEntries,
+          openEntries: crypto.openEntries,
+        })
         if (pendingRecovery?.position === position && pendingRecovery.commitDigest === commitDigest)
           return advancedEpoch
         let localEpoch = await port.readEpoch()
@@ -1244,14 +1244,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
                   commit: commitFrame.commit,
                   context: {
                     senderDID: message.senderDID,
-                    resolveCarriedTokens: createCarriedTokenResolver({
-                      sealedEntries: commitFrame.sealedEntries,
-                      openEntries: crypto.openEntries,
-                    }),
-                    resolveLedgerEntries: createLedgerEntryResolver({
-                      sealedEntries: commitFrame.sealedEntries,
-                      openEntries: crypto.openEntries,
-                    }),
+                    ...resolvers,
                   },
                 })
                 if (header?.external && result.advanced && !stranded) {

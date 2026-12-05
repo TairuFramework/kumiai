@@ -594,7 +594,7 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
     await vi.waitFor(() => expect(host).toHaveBeenCalledTimes(2))
     expect(requests).toHaveBeenCalledTimes(0)
     fresh = await fixture.timedBinding({ identity: s.bob, iat: 250, exp: 350 })
-    expect(await bobPeer.recover(), JSON.stringify(events)).toMatchObject({ advanced: true })
+    expect(await bobPeer.recover()).toMatchObject({ advanced: true })
     expect(host).toHaveBeenCalledTimes(3)
     expect(
       events.filter((event) => event.phase === 'started' && event.trigger === 'consumer'),
@@ -863,7 +863,7 @@ test('a reply-ledger floor ends peer recovery without publication and holds late
     expect(requests).toHaveBeenCalledTimes(1)
     expect(s.bobGroup().epoch).toBe(1n)
     replacement = await fixture.timedBinding({ identity: s.bob, iat: 150, exp: 350 })
-    expect(await bobPeer.recover(), JSON.stringify(events)).toMatchObject({ advanced: true })
+    expect(await bobPeer.recover()).toMatchObject({ advanced: true })
     expect(host).toHaveBeenCalledTimes(2)
   } finally {
     await bobPeer.dispose()

@@ -134,12 +134,17 @@ export function createRecoveryBindingState({
   function held(group: GroupHandle): RecoveryBindingResult | undefined {
     const binding = current(group)
     if (binding == null) return undefined
-    const tokens = advanceTokenSet({
-      held: group.capabilityTokens,
-      carried: new Map(),
-      cited: citations(binding),
-    })
-    return { binding, capabilityTokens: [...tokens.values()] }
+    try {
+      const tokens = advanceTokenSet({
+        held: group.capabilityTokens,
+        carried: new Map(),
+        cited: citations(binding),
+      })
+      return { binding, capabilityTokens: [...tokens.values()] }
+    } catch (error) {
+      if (error instanceof LeafBindingError) return undefined
+      throw error
+    }
   }
   async function request(group: GroupHandle): Promise<RecoveryBindingResult | undefined> {
     if (asked) return undefined
