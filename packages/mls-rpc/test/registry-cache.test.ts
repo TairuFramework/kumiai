@@ -1,14 +1,15 @@
 import type * as GroupModule from '@kumiai/mls'
-import { type GroupHandle, restoreGroupState, serializeGroupState } from '@kumiai/mls'
+import { type GroupHandle, resolveToken, restoreGroupState, serializeGroupState } from '@kumiai/mls'
 import {
   GroupHandleConflictError,
-  type GroupHandleRegistry,
+  GroupHandleRegistry,
   MissingGroupMLSStateError,
 } from '@kumiai/mls-rpc'
-import type { MemoryScope } from '@kumiai/mls-rpc-testing'
+import { createMemoryGroupStateWorld, type MemoryScope } from '@kumiai/mls-rpc-testing'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { createDelegatedGroup } from './fixtures/delegated-group.js'
 import {
   createManualScheduler,
   createRegistryGroup,
@@ -427,6 +428,42 @@ test('readControlSnapshot returns a copy', async () => {
   expect(second.anchor?.creatorDID).toBe(creatorDID)
   expect(second.bindings).toEqual(bindings)
   expect(second.memberLongForms).toEqual(longForms)
+})
+
+test('a control snapshot resolves bound leaf digests and isolates token map mutations', async () => {
+  const fixture = await createDelegatedGroup()
+  const world = createMemoryGroupStateWorld()
+  const registry = new GroupHandleRegistry({ runtime: createRuntime(), scopes: world.scopes })
+  const groupID = fixture.member.groupID
+  const expected = new Map(fixture.member.capabilityTokens)
+  try {
+    await registry.seed({ groupID, handle: fixture.member, scope: world.scopes.base })
+    const snapshot = await registry.readControlSnapshot(groupID)
+    const member = snapshot.bindings.get(fixture.identity.id)
+    expect(member?.capabilityDigest).toBe(fixture.bound.binding.capabilityDigest)
+    expect(member?.holderGrantDigest).toBe(fixture.bound.binding.holderGrantDigest)
+    expect(member?.capabilityDigest).toBeDefined()
+    expect(member?.holderGrantDigest).toBeDefined()
+    const tokens = snapshot.capabilityTokens
+    expect(tokens).toEqual(expected)
+    for (const binding of snapshot.bindings.values()) {
+      for (const digest of [binding.capabilityDigest, binding.holderGrantDigest]) {
+        if (digest == null) continue
+        expect(resolveToken({ digest, lookup: { held: tokens, carried: new Map() } })).toBe(
+          expected.get(digest),
+        )
+      }
+    }
+    if (!(tokens instanceof Map)) throw new Error('Expected a mutable snapshot map copy')
+    tokens.clear()
+    expect(snapshot.capabilityTokens).toEqual(expected)
+    const later = await registry.readControlSnapshot(groupID)
+    expect(later.capabilityTokens).toEqual(expected)
+    expect(later.capabilityTokens).not.toBe(snapshot.capabilityTokens)
+    expect(fixture.member.capabilityTokens).toEqual(expected)
+  } finally {
+    await registry.dispose()
+  }
 })
 
 test('a mutex wait times out on the injected timer, not wall time', async () => {

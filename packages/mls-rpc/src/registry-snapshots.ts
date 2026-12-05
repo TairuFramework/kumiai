@@ -162,6 +162,9 @@ export class RegistrySnapshots<TScope> {
 
   #copyControlSnapshot(snapshot: ControlSnapshot): ControlSnapshot {
     return {
+      get capabilityTokens() {
+        return new Map(snapshot.capabilityTokens)
+      },
       get anchor() {
         return snapshot.anchor == null
           ? null
@@ -273,6 +276,7 @@ export class RegistrySnapshots<TScope> {
     const members = handle.listMembers()
     return {
       anchor: readGroupAnchor(handle),
+      capabilityTokens: new Map(handle.capabilityTokens),
       bindings: new Map(
         members.flatMap((member) => {
           const did = normalizeDID(member.id)

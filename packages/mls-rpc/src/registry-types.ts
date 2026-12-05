@@ -11,6 +11,7 @@ import {
   type LedgerLogEntry,
   type RosterState,
   type SerializedGroupState,
+  type TokenSet,
 } from '@kumiai/mls'
 import type { PendingAppFrame } from '@kumiai/rpc'
 import type { Mutex } from '@sozai/async'
@@ -328,6 +329,7 @@ export class NoPublishedAdmissionError extends Error {
 export class OpenCASConflictError extends Error {}
 
 export type ControlSnapshot = {
+  capabilityTokens: TokenSet
   anchor: GroupAnchor | null
   roster: RosterState
   ledger: ReadonlyArray<LedgerLogEntry>
