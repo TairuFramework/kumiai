@@ -249,10 +249,10 @@ test('withHandleReplacing saves and publishes the returned handle', async () => 
     },
   })
   expect(s.member.store.count('save') - saves).toBe(1)
-  await registry.withHandle({ groupID: s.groupID, fn: async () => undefined })
-  expect(s.member.store.count('get') - gets).toBe(1)
-  expect(s.member.store.count('save') - saves).toBe(2)
   expect((await s.stored()).serialized.epoch).toBe(Number(s.handle.epoch))
+  await registry.withHandle({ groupID: s.groupID, fn: async () => undefined })
+  expect(s.member.store.count('get') - gets - 1).toBe(1)
+  expect(s.member.store.count('save') - saves).toBe(2)
 })
 
 test('a throwing replacing callback saves nothing', async () => {
