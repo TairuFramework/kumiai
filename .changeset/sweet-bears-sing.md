@@ -9,7 +9,7 @@
 
 For the upcoming coordinated 0.14 release, move the MLS implementation behind packages/mls/src/engine and replace public ts-mls types with kumiai-owned APIs. This intent supplements the existing 0.14 band intent; no release is published by this change.
 
-WIRE BREAK: kumiai's DHKEM ExtractAndExpand used extract label 'shared_secret' instead of RFC 9180 'eae_prk' since the 2026-06-21 setup. This is now fixed, and X25519 private keys are clamped at serialization. Peers on old and new builds cannot open each other's Welcomes or HPKE-sealed recovery replies. Kubun and Yosura must upgrade together. Kumiai now interoperates with stock ts-mls.
+WIRE BREAK: kumiai's DHKEM ExtractAndExpand used extract label 'shared_secret' instead of RFC 9180 'eae_prk' since the 2026-06-21 setup. This is now fixed, and X25519 private keys are clamped at serialisation. Peers on old and new builds cannot open each other's Welcomes or HPKE-sealed recovery replies. All peers must upgrade together. Kumiai now interoperates with stock ts-mls.
 
 Persisted state uses the v4 engine envelope (engine ID 1, format 1). A v3 row raises UnsupportedStateVersionError. Old persisted groups do not restore: drop affected state and recover or rejoin. There is no legacy reader, compatibility path, rewrap or dual-read, per the no-legacy-data rule. This supersedes the earlier pending 0.14 intent's v3 codec description. GroupStateStore columns remain unchanged.
 
@@ -60,3 +60,29 @@ Preserve sender reservations, receive batching, staged opens and commit-time pub
 Add `createRegistryHandleAccess` and `createRegistryGroupCrypto` to `@kumiai/mls-rpc`.
 Support replacement preconditions, custom handle adoption, generic access refusals and a `beforeWrap` hook.
 Run the crypto, pending-frame and GroupMLS conformance suites over the registry and memory world.
+
+## Registry ports and scoped persistence
+
+`@kumiai/mls-rpc` exports `GroupHandleRegistry<TScope>`, `createRegistryHandleAccess` and `createRegistryGroupCrypto`.
+The registry errors are `MissingGroupMLSStateError`, `GroupHandleConflictError`, `GroupStateUncertainError` and `NoPublishedAdmissionError`.
+`DisplacedGroupHandleError` reports crypto access after a handle's lineage changes.
+The host ports are `GroupStateScopes<TScope>`, `GroupStateHooks<TScope>` and `GroupStatePrecondition<TScope>`.
+Hook arguments use `GroupStateSaveInfo`, `GroupStateSeedInfo`, `GroupStateSeededInfo` and `GroupStateDeleteInfo`.
+
+BREAKING: `GroupStateStore` requires `saveOpened`, which atomically saves state and its opened pending record.
+A known frame ID keeps its first record.
+BREAKING: `GroupStateStoreConformanceParams<TStore>` is generic over the store and requires `listOpened`.
+`ConformanceGroupStateStore` requires `saveOpened`.
+BREAKING: `createMemoryGroupStateStore` and `MemoryGroupStateStore` are available from the private `@kumiai/mls-rpc-testing` package instead of `@kumiai/rpc-conformance`.
+The memory store exposes `listOpened` and `completeOpened`.
+
+`GroupHandleRegistryParams<TScope>` accepts a `logger` with host context already bound and has no `deviceID` parameter.
+Registry methods take params objects: `readHandle({ groupID, fn, scope? })`, `withHandle({ groupID, fn, scope? })`,
+`withHandleReplacing({ groupID, fn, scope? })`, `withHandleReplacingInTransaction({ groupID, scope, fn, options? })`,
+`replaceHandle({ groupID, handle, scope?, requireNewerEpoch?, precondition?, guard? })`,
+`deleteHandle({ groupID, scope, expected?, authoritativeHandle? })`, `isPersistedEpoch({ groupID, epoch, scope })`
+and `seed({ groupID, handle, scope, replace? })`.
+The access factory's optional `adoptHandle({ handle, guard, precondition? })` callback also takes a params object.
+
+`@kumiai/rpc-conformance` exports `testGroupStateScopesConformance` with `concurrentBaseReads` and `concurrentTransactions` switches.
+`@kumiai/mls-rpc` depends on `@kokuin/crypto`, `@sozai/event` and `@sozai/log`.

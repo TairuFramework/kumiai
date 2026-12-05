@@ -1,38 +1,71 @@
 # @kumiai/mls-rpc
 
-The two consumer ports of `@kumiai/rpc` — `GroupCrypto` and `GroupMLS` — implemented over a live
+The two consumer ports of `@kumiai/rpc` - `GroupCrypto` and `GroupMLS` - implemented over a live
 `@kumiai/mls` `GroupHandle`. This is what a host wires when it wants group RPC over real MLS.
 
 ## Why it is its own package
 
 `@kumiai/rpc` does not depend on `@kumiai/mls` and must not: it owns transport and orchestration,
 and the two ports exist precisely so the consumer supplies the crypto half. `@kumiai/mls` does not
-depend on `@kumiai/rpc` either — a crypto core that imported an RPC package's types would invert
+depend on `@kumiai/rpc` either - a crypto core that imported an RPC package's types would invert
 the stack. So the implementation of one package's ports over the other's handle belongs above both.
 
 It is a real implementation, not a fixture. Until it existed, both ports had exactly one
-implementation apiece — a test double — and nothing had ever run them against MLS. This is also the
+implementation apiece - a test double - and nothing had ever run them against MLS. This is also the
 only place a compiler checks the two contracts against each other, and the only package that may
 depend on both.
 
 ## Exports
 
-- `simpleHandleAccess({ handle, adopt, persist? })` — serialised access to a live handle; the
+- `GroupHandleRegistry<TScope>` and `GroupHandleRegistryParams<TScope>` - scoped handle storage and serialised operations.
+- `GroupStateScopes<TScope>`, `GroupStateHooks<TScope>` and `GroupStatePrecondition<TScope>` - storage scopes and host callbacks.
+- `GroupStateSaveInfo`, `GroupStateSeedInfo`, `GroupStateSeededInfo` and `GroupStateDeleteInfo` - hook arguments.
+- `GroupStateStore` and `SaveOpenedGroupStateParams` - versioned persistence with atomic durable opens.
+- `createRegistryHandleAccess` and `RegistryHandleAccessParams<TScope>` - `HandleAccess` over a registry.
+- `AdoptHandleParams<TScope>` - arguments for the access factory's optional `adoptHandle` callback.
+- `createRegistryGroupCrypto`, `RegistryGroupCryptoParams<TScope>` and `RegistryPendingAppFrames<TScope>` - registry crypto with sender leases and receive batching.
+- `MissingGroupMLSStateError`, `GroupHandleConflictError`, `GroupStateUncertainError` and `NoPublishedAdmissionError` - registry failures.
+- `DisplacedGroupHandleError` - crypto access after a handle's lineage changes.
+- `simpleHandleAccess({ handle, adopt, persist? })` - serialised access to a live handle; the
   `HandleAccess` type for a host that brings its own.
-- `retainsKnownEffects(next)` — replacement guard refusing a handle that drops lifecycle effects the
-  live handle knows. `guardedReplace(access, next)` replaces through it, and throws afterwards if
+- `retainsKnownEffects(next)` - replacement guard refusing a handle that drops lifecycle effects the
+  live handle knows. `guardedReplace({ access, next })` replaces through it, and throws afterwards if
   `access` never invoked the guard (a broken adapter has then already adopted `next`).
-- `createGroupCrypto({ access, entryLabel?, runtime?, pending? })` — `GroupCrypto` over that access.
-- `createGroupMLS({ access, identity, entrySlot, recoverySecret? })` — `GroupMLS` over the same
+- `createGroupCrypto({ access, entryLabel?, runtime?, pending? })` - `GroupCrypto` over that access.
+- `createGroupMLS({ access, identity, entrySlot, recoverySecret? })` - `GroupMLS` over the same
   access.
-- `applyCommit({ handle, commit, entrySlot, ownDID, persist?, ... })` — apply a received Commit inside the host's own
+- `applyCommit({ handle, commit, entrySlot, ownDID, persist?, ... })` - apply a received Commit inside the host's own
   transaction (see below).
-- `createLedgerEntrySlot()` — the per-commit ledger-entry resolver seam (see below).
-- `deriveEntryKey`, `sealEntries`, `openEntries`, `ENTRY_SEAL_LABEL` — the ledger-entry seal.
-- `createRecoveryPending`, `deriveRecoverySecret`, `RECOVERY_LABEL` — recovery request keys and the
+- `createLedgerEntrySlot()` - the per-commit ledger-entry resolver seam (see below).
+- `deriveEntryKey`, `sealEntries`, `openEntries`, `ENTRY_SEAL_LABEL` - the ledger-entry seal.
+- `createRecoveryPending`, `deriveRecoverySecret`, `RECOVERY_LABEL` - recovery request keys and the
   default recovery secret.
-- `MLSEncryptor({ registry, groupID, peerDID, role })` — the `@kumiai/hub-tunnel` `Encryptor` for
+- `MLSEncryptor({ registry, groupID, peerDID, role })` - the `@kumiai/hub-tunnel` `Encryptor` for
   one peer of a group, over an `MLSEncryptorRegistry` (see below).
+
+## GroupHandleRegistry
+
+`GroupHandleRegistry<TScope>` takes `scopes`, optional `hooks`, a `runtime` and an optional `logger`.
+`GroupStateScopes` supplies a stable, non-transactional `base` and distinct scopes for separate transactions.
+Nested transactions run inline with the same transaction scope.
+`store(scope)` reads committed state and the transaction's own writes.
+Committed writes reach the base store. Rollback discards state and opened records.
+Base `onCommit` runs synchronously and propagates errors. Base `onRollback` never runs.
+Transaction commit callbacks run once, in registration order, after commit and before resolution.
+A throwing transaction commit callback does not prevent later callbacks.
+Rejected transactions run rollback callbacks and discard commit callbacks.
+Concurrent base reads, where supported, see committed state until commit.
+Concurrent writers, where supported, wait for locks and compare versions after release.
+A stale writer loses even when concurrent transactions are disabled.
+`saveNeedsTransaction(scope, info)` selects whether an ordinary save enters a transaction.
+`beforeSave` runs before the store save. `afterSave` runs after a successful save, in the same selected scope.
+`beforeSeedSave` and `afterSeedSave` surround the seed save inside its transaction.
+The latter receives `previous()` for the displaced handle, or `null`.
+`beforeDelete` runs before deletion inside the deletion transaction.
+A `GroupStatePrecondition` forces replacement into a transaction and checks the candidate there.
+A false precondition refuses replacement without saving.
+`settled(groupID)` waits for the current write gate and transaction intent.
+`refresh(groupID)` reloads through the base scope for host work after commit.
 
 ## `MLSEncryptor`
 
@@ -58,7 +91,7 @@ retires the request it carried, so a late reply to it is refused.
 
 Both factories take the same `access` instance. The adapter reads the current handle through
 `handle: () => GroupHandle`, because authored commits and recovery replace it wholesale. A host
-adopts an authored commit through `guardedReplace(access, next)` after acceptance. The adapter saves
+adopts an authored commit through `guardedReplace({ access, next })` after acceptance. The adapter saves
 before publishing the replacement and publishes its synchronous epoch hint after a successful save.
 
 Before every host commit build, `createGroupMLS` persists a handshake reservation through `access.mutate`.
@@ -104,13 +137,13 @@ const mls = createGroupMLS({ access, identity, entrySlot })
 A host with its own handle store implements the port instead:
 - `read(fn)` lends the handle for the callback only. `mutate(fn)` serialises with every other
   operation and resolves after the state is stored; `fn`'s `persist` argument goes to
-  `processMessage`, `bootstrapLedger` and `reserveHandshakeGeneration`. `replace(next, guard)`
+  `processMessage`, `bootstrapLedger` and `reserveHandshakeGeneration`. `replace({ next, guard })`
   must run `guard(live)` on the live handle under the lock, abort if it throws, then store before
   publishing. A transactional host may restore a fresh handle per mutation, discard it on rollback,
   and publish on commit.
 - `epoch()` is a synchronous hint. Publish it only after the outermost successful commit, and restore
   it on rollback. No port decision reads it: every one uses an epoch read under the lock.
-- `open(fn, persistOpened)` is the durable open. `fn` stages the open and hands its state and record
+- `open({ fn, persistOpened })` is the durable open. `fn` stages the open and hands its state and record
   to the callback it is given. A host may capture them, release its lock, and then call
   `persistOpened` to write both in one transaction guarded by the state row's revision, publishing
   the working handle only after that commits, and only if no newer write was published meanwhile.
@@ -121,7 +154,7 @@ A host with its own handle store implements the port instead:
 ## Durable logged app delivery
 
 Pass a `pending` adapter to `createGroupCrypto` to opt in. Its `persistOpened(stagedState, record)`
-must write the encoded post-open `ClientState` as the group's handle state **and** insert the
+must write the serialised post-open group state as the group's handle state **and** insert the
 `PendingAppFrame` in one atomic transaction. `list()` returns all uncompleted records after a
 restart, ordered by `(frame.segment, frame.position)` by this port. `complete(id)` clears one
 record and resolves for an unknown id. Deduplicate inserts by `record.frame.id`.
@@ -155,10 +188,10 @@ older state at the same epoch must be rejected. `persistOpened` runs under the h
 the peer's commit mutex: it must not call either object. Never hold a transaction or the sole
 database connection while awaiting a peer or handle call; a handler should commit its own
 transaction before awaiting `commit()` or `dispatch()`. A single-connection host that reverses
-this order can deadlock. Hosts adopting this in Kubun must first remove transaction-then-registry
-waits on paths overlapping app opens and prove the lock order against SQLite.
+this order can deadlock. Hosts must remove transaction-then-registry waits on paths overlapping app opens
+and prove the lock order against SQLite.
 
-With `pending`, `unwrap(bytes, { expectedAAD, frame })` calls `GroupHandle.decryptStaged` and
+With `pending`, `unwrap({ bytes, expectedAAD, frame })` calls `GroupHandle.decryptStaged` and
 resolves only after the atomic write. A persistence failure becomes `AppFrameStorageError` for
 the RPC lane to retry; an unopenable frame is classified dead. Without `pending`, the adapter saves
 the post-open ratchet state without a pending record, so a crash after `unwrap` and before the
@@ -169,7 +202,7 @@ with 0.10 peers. See the `@kumiai/rpc` README for the delivery and retention bou
 
 ## `createLedgerEntrySlot` is mandatory, and must be installed where the handle is built
 
-`GroupMLS.processCommit` is handed a `resolveLedgerEntries` scoped to **one** commit's frame — the
+`GroupMLS.processCommit` is handed a `resolveLedgerEntries` scoped to **one** commit's frame - the
 signed ledger-entry bodies ride that frame and nowhere else. But `GroupHandle` takes its resolver
 once, in `GroupOptions`, and offers no way to change it afterwards. So the indirection has to be
 installed when the group is _built_:
@@ -217,7 +250,7 @@ adoption throws, storage already holds the new handle and a restart loads it.
 ## Applying a commit inside a host transaction
 
 `processCommit` is `applyCommit` inside `access.mutate`, plus entry resolution before the lock. A host
-that projects commits into its own tables calls `applyCommit` inside its own transaction instead, from
+that records commit results in its own storage calls `applyCommit` inside its own transaction instead, from
 its own `GroupMLS.processCommit`, so the peer still sees each result and rotates its anchor:
 
 ```ts
@@ -255,13 +288,13 @@ is refused; the default is never tried as a fallback.
 `wrap`/`unwrap` carry app traffic and are ratchet-backed: each open consumes a message key and
 mutates the handle. `sealEntries`/`openEntries` carry a commit's ledger-entry blob under a key
 exported from the epoch, so opening is **pure** and may run from inside the apply of the commit that
-carries it — which is the only place it does run, and which the ratchet-backed pair cannot serve.
+carries it - which is the only place it does run, and which the ratchet-backed pair cannot serve.
 The two use different exporter labels deliberately: the topic secret names a topic and is handed to
 anything that derives one, while the entry key opens the group's control-ledger bodies.
 
 The sealed blob is `[ VERSION(1) | NONCE(24) | CIPHERTEXT ]`, XChaCha20-Poly1305. The version byte
-sits inside the blob rather than in the frame header so that an unknown version fails the _open_ —
-survivable, the commit is filed as poison and stepped over — rather than the _decode_, which would
+sits inside the blob rather than in the frame header so that an unknown version fails the _open_ -
+survivable, the commit is filed as poison and stepped over - rather than the _decode_, which would
 leave a peer stepping over frames without ever classifying one and never learning the group moved on.
 
 ## Where this diverges from the doubles
@@ -279,7 +312,7 @@ one. The ones a host is most likely to trip on:
 - **`exportRecoverySecret` is derived from the group's genesis anchor, which is public.** MLS has no
   lifelong group secret, so there is nothing confidential and epoch-independent to derive it from.
   Anyone who has seen a `GroupInfo` for the group can compute the rendezvous topic. That is tolerable
-  for what the topic is for — a stranded peer, and a removed one, must both be able to name it — but
+  for what the topic is for - a stranded peer, and a removed one, must both be able to name it - but
   a host must put nothing on it that confidentiality depends on.
 
 `applyCommit({ ..., yield: false })` forwards the per-call yield policy to header authentication
