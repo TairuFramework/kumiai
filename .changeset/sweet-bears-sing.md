@@ -54,3 +54,9 @@ The private memory world shares the memory store's cells and supports transactio
 Add `GroupHandleRegistry` to `@kumiai/mls-rpc` over `GroupStateScopes` and `GroupStateStore`.
 Expose save, seed and delete hooks, a replacement precondition, and explicit `settled` and `refresh` operations.
 Preserve sender reservations, receive batching, staged opens and commit-time publication.
+
+## Registry handle access and group crypto
+
+Add `createRegistryHandleAccess` and `createRegistryGroupCrypto` to `@kumiai/mls-rpc`.
+Support replacement preconditions, custom handle adoption, generic access refusals and a `beforeWrap` hook.
+Run the crypto, pending-frame and GroupMLS conformance suites over the registry and memory world.

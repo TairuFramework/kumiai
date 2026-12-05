@@ -26,6 +26,7 @@ export {
   type MLSEncryptorParams,
   type MLSEncryptorRegistry,
 } from './encryptor.js'
+export * from './group-handle-access.js'
 export * from './group-handle-registry.js'
 export type {
   GroupStateDeleteInfo,
@@ -56,6 +57,7 @@ export {
   RECOVERY_LABEL,
   type RecoveryPending,
 } from './mls.js'
+export * from './registry-crypto.js'
 export {
   type PublishRevokeProofParams,
   type PublishRevokeResult,
