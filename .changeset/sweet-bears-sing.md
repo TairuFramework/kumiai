@@ -92,4 +92,4 @@ Registry final-review fixes:
 - `seed` refuses a handle at the same or an older epoch than the group's tombstone.
 - Delete preserves the store method receiver and publishes a tombstone only after a successful delete.
 - A `withReceiveHandle` callback that finishes after disposal starts rejects with the exported `GroupHandleRegistryDisposedError` and does not deliver its decrypt result. Its message is `Group handle registry is disposed`.
-- The scopes conformance suite requires read-your-writes: a transaction sees its just-written value while the base scope keeps the old value until commit.
+- The scopes conformance suite requires read-your-writes. A transaction sees its just-written value, and the base scope sees it after commit. Base isolation during the transaction is checked only for stores with concurrent base reads.
