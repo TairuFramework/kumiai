@@ -13,7 +13,7 @@ import {
   joinGroupExternal,
   processWelcome,
 } from '../src/group.js'
-import { fixtureLookup, fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 
 async function twoMemberGroup() {
   const alice = randomIdentity()
@@ -198,7 +198,6 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
     const { bob, aliceAfterBob, bobCred } = await twoMemberGroup()
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -218,7 +217,6 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
     const { alice, bob, aliceAfterBob, bobCred } = await twoMemberGroup()
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -239,7 +237,6 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
     const { alice, bob, aliceAfterBob, bobCred } = await twoMemberGroup()
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -296,7 +293,6 @@ test('probing an external commit preserves live epoch decryption', async () => {
   const { bob, aliceAfterBob, bobGroup, bobCred } = await twoMemberGroup()
   const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
   const { commitMessage } = await joinGroupExternal({
-    capabilityTokens: [...fixtureLookup().held.values()],
     now: Date.now,
     identity: bob,
     groupInfo,

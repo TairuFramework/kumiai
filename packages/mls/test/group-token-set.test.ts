@@ -1,15 +1,22 @@
 import { capabilityDigest } from '@kokuin/capability'
 import {
   createCommit,
+  createGroupInfoWithExternalPubAndRatchetTree,
+  decode,
   defaultProposalTypes,
   encode,
   isDefaultProposal,
   makeCustomExtension,
+  mlsMessageDecoder,
   mlsMessageEncoder,
+  protocolVersions,
   unsafeTestingAuthenticationService,
+  wireformats,
 } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { CAPABILITY_TOKENS_EXTENSION_TYPE } from '../src/anchor.js'
+import { decodeCapabilityTokens, encodeCapabilityTokens } from '../src/capability-tokens.js'
 import { encodeControlEnvelope } from '../src/envelope.js'
 import { commitInvite, commitWithEntries, createInvite } from '../src/group-commit.js'
 import { createKeyPackageBundle } from '../src/group-credential.js'
@@ -80,7 +87,7 @@ async function inviteMember(group: GroupHandle, member: DelegatedMember) {
     group,
     identity: agent(41),
     recipientDID: member.identity.id,
-    permission: 'member',
+    ...(group.anchor.controller == null ? { permission: 'member' as const } : {}),
   })
   const result = await commitInvite({
     now: Date.now,
@@ -142,7 +149,7 @@ test('a KeyPackage without its closure is refused with capability-missing', asyn
     group,
     identity: agent(41),
     recipientDID: member.identity.id,
-    permission: 'member',
+    ...(group.anchor.controller == null ? { permission: 'member' as const } : {}),
   })
   await expect(
     commitInvite({
@@ -275,7 +282,6 @@ test('an external replacement admits a delegated credential from its signed enve
     groupInfo,
     credential: added.joined.credential,
     controller: renewal.binding,
-    capabilityTokens: [...added.newGroup.capabilityTokens.values()],
     ledgerEntries: added.newGroup.ledgerTokens,
     resync: true,
     options: { capabilityTokens: renewal.capabilityTokens },
@@ -294,7 +300,10 @@ test.each([true, false])(
     const added = await inviteMember(group, await delegatedMember())
     const renewal = await delegatedMember(61, 140)
     const extra = await delegatedMember(81)
-    const { groupInfo } = await exportGroupInfo({ group: added.newGroup })
+    const groupInfo = await groupInfoWithTokens(added.newGroup, [
+      ...added.newGroup.capabilityTokens.values(),
+      ...extra.capabilityTokens,
+    ])
     await expect(
       joinGroupExternal({
         now: Date.now,
@@ -302,11 +311,95 @@ test.each([true, false])(
         groupInfo,
         credential: added.joined.credential,
         controller: renewal.binding,
-        capabilityTokens: [...added.newGroup.capabilityTokens.values(), ...extra.capabilityTokens],
         ...(withLedger ? { ledgerEntries: added.newGroup.ledgerTokens } : {}),
         resync: true,
         options: { capabilityTokens: renewal.capabilityTokens },
       }),
     ).rejects.toMatchObject({ reason: 'capability-invalid' })
+  },
+)
+
+async function groupInfoWithTokens(
+  group: GroupHandle,
+  tokens?: Array<string>,
+): Promise<Uint8Array> {
+  const groupInfo = await createGroupInfoWithExternalPubAndRatchetTree(
+    engineState(group),
+    tokens == null
+      ? []
+      : [
+          makeCustomExtension({
+            extensionType: CAPABILITY_TOKENS_EXTENSION_TYPE,
+            extensionData: encodeCapabilityTokens(tokens),
+          }),
+        ],
+    engineContext(group).cipherSuite,
+  )
+  return encode(mlsMessageEncoder, {
+    version: protocolVersions.mls10,
+    wireformat: wireformats.mls_group_info,
+    groupInfo,
+  })
+}
+
+test('exported delegated GroupInfo contains exactly the current capability closure', async () => {
+  historicalClock()
+  const { group } = await pipelineGroup()
+  const added = await inviteMember(group, await delegatedMember())
+  const { groupInfo } = await exportGroupInfo({ group: added.newGroup })
+  const message = decode(mlsMessageDecoder, groupInfo)
+  if (message?.wireformat !== wireformats.mls_group_info) throw new Error('Expected GroupInfo')
+  const extension = message.groupInfo.extensions.find(
+    (item) => item.extensionType === CAPABILITY_TOKENS_EXTENSION_TYPE,
+  )
+  expect(extension).toBeDefined()
+  if (!(extension?.extensionData instanceof Uint8Array)) throw new Error('Missing token extension')
+  expect(decodeCapabilityTokens(extension.extensionData).map(capabilityDigest).sort()).toEqual(
+    added.newGroup.capabilityTokenDigests().sort(),
+  )
+  const result = await joinGroupExternal({
+    now: Date.now,
+    identity: agent(61),
+    groupInfo,
+    credential: added.joined.credential,
+    controller: (await delegatedMember()).binding,
+    ledgerEntries: added.newGroup.ledgerTokens,
+    resync: true,
+  })
+  await added.newGroup.processMessage({ message: result.commitMessage })
+  expect(result.group.capabilityTokenDigests().sort()).toEqual(
+    added.newGroup.capabilityTokenDigests().sort(),
+  )
+})
+
+test.each(['tampered', 'stripped', 'uncited'] as const)(
+  'external GroupInfo refuses a %s capability closure',
+  async (kind) => {
+    historicalClock()
+    const { group } = await pipelineGroup()
+    const member = await delegatedMember()
+    const added = await inviteMember(group, member)
+    const tokens = [...added.newGroup.capabilityTokens.values()]
+    const extra = await delegatedMember(81)
+    const carried =
+      kind === 'stripped'
+        ? undefined
+        : kind === 'tampered'
+          ? tokens.map((token, index) => (index === 0 ? `${token}x` : token))
+          : [...tokens, ...extra.capabilityTokens]
+    const groupInfo = await groupInfoWithTokens(added.newGroup, carried)
+    await expect(
+      joinGroupExternal({
+        now: Date.now,
+        identity: member.identity,
+        groupInfo,
+        credential: added.joined.credential,
+        controller: member.binding,
+        ledgerEntries: added.newGroup.ledgerTokens,
+        resync: true,
+      }),
+    ).rejects.toMatchObject({
+      reason: kind === 'stripped' ? 'capability-missing' : 'capability-invalid',
+    })
   },
 )

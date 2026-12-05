@@ -142,7 +142,6 @@ export type JoinGroupExternalParams = YieldOptions & {
   identity: OwnIdentity
   groupInfo: Uint8Array
   credential: MemberCredential
-  capabilityTokens: Array<string>
   resync: true
   ledgerEntries?: Array<string>
   controller?: ControllerBinding
@@ -184,16 +183,13 @@ export async function joinGroupExternal(
       tokens: options?.capabilityTokens ?? [],
     }),
   })
-  const { state: newState, context, anchor, commitMessage } = joined
+  const { state: newState, context, anchor, commitMessage, capabilityTokens } = joined
 
   const group = await createGroupHandle({
     crypto: options?.crypto,
     yield: params.yield,
     state: newState,
-    capabilityTokens: tokenSetOf([
-      ...params.capabilityTokens,
-      ...(options?.capabilityTokens ?? []),
-    ]),
+    capabilityTokens: tokenSetOf([...capabilityTokens, ...(options?.capabilityTokens ?? [])]),
     credential,
     context,
     commitPolicy: options?.commitPolicy,
@@ -207,7 +203,7 @@ export async function joinGroupExternal(
     crypto: options?.crypto,
     yield: params.yield,
     state: sourceState,
-    capabilityTokens: tokenSetOf(params.capabilityTokens),
+    capabilityTokens: tokenSetOf(capabilityTokens),
     credential,
     context: await resolveMLSContext(options, anchor),
   })
@@ -217,7 +213,7 @@ export async function joinGroupExternal(
   }
   advanceTokenSet({
     held: new Map(),
-    carried: tokenSetOf(params.capabilityTokens),
+    carried: tokenSetOf(capabilityTokens),
     cited: citedTokenDigests({
       leaves: treeBindings(before.members()),
       ledger: [...before.ledger],

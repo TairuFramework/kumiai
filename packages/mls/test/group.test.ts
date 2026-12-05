@@ -57,11 +57,7 @@ import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import type { GroupExtension, GroupOptions, Invite } from '../src/types.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
-import {
-  fixtureCarriedTokens,
-  fixtureLookup,
-  fixtureOptions,
-} from './fixtures/capability-tokens.js'
+import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
 import {
   encodeEngine,
   engineCheckpoint,
@@ -3711,7 +3707,6 @@ describe('GroupHandle external-join commit enforcement', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAdvanced })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,

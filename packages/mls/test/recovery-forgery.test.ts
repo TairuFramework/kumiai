@@ -56,7 +56,6 @@ import {
 import type { GroupExtension, Invite } from '../src/types.js'
 import {
   fixtureCarriedTokens,
-  fixtureLookup,
   fixtureOptions,
   fixtureTokenExtensions,
 } from './fixtures/capability-tokens.js'
@@ -483,7 +482,6 @@ describe('a forged GroupInfo reply is refused', () => {
       ephemeralPrivateKey,
     })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,

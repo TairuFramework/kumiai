@@ -11,7 +11,7 @@ import {
   joinGroupExternal,
   processWelcome,
 } from '../src/group.js'
-import { fixtureLookup, fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 
 describe('inspectGroupInfo', () => {
   test('round-trips epoch and treeHash matching the source handle', async () => {
@@ -98,7 +98,6 @@ describe('inspectGroupInfo', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,

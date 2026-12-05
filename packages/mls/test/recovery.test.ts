@@ -24,11 +24,7 @@ import {
   sealGroupInfo,
 } from '../src/recovery.js'
 import type { Invite } from '../src/types.js'
-import {
-  fixtureCarriedTokens,
-  fixtureLookup,
-  fixtureOptions,
-} from './fixtures/capability-tokens.js'
+import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 type Fixture = {
@@ -201,7 +197,6 @@ describe('sealed GroupInfo recovery', () => {
     expect(groupInfo).toEqual((await exportGroupInfo({ group: aliceGroup })).groupInfo)
 
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -613,7 +608,6 @@ describe('sealed GroupInfo recovery', () => {
     expect(inspectGroupInfo(groupInfo).epoch).toBe(bobGroup.epoch)
 
     const { commitMessage, group: aliceRejoined } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: alice,
       groupInfo,

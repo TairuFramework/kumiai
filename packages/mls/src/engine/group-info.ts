@@ -4,13 +4,14 @@ import {
   decode,
   encode,
   type MlsGroupInfo,
+  makeCustomExtension,
   mlsMessageDecoder,
   mlsMessageEncoder,
   protocolVersions,
   wireformats,
 } from 'ts-mls'
 
-import { GROUP_ANCHOR_EXTENSION_TYPE } from '../anchor.js'
+import { CAPABILITY_TOKENS_EXTENSION_TYPE, GROUP_ANCHOR_EXTENSION_TYPE } from '../anchor.js'
 import { decodeControlEnvelope } from '../envelope.js'
 import { nativeContext, nativeState } from './native-state.js'
 import type { EngineContext, EngineState } from './state.js'
@@ -105,10 +106,16 @@ export function readGroupInfoBinding(groupInfoBytes: Uint8Array): GroupInfoBindi
 export async function exportEngineGroupInfo(
   state: EngineState,
   context: EngineContext,
+  capabilityTokens: Uint8Array,
 ): Promise<{ groupInfo: Uint8Array }> {
   const groupInfo = await createGroupInfoWithExternalPubAndRatchetTree(
     nativeState(state),
-    [],
+    [
+      makeCustomExtension({
+        extensionType: CAPABILITY_TOKENS_EXTENSION_TYPE,
+        extensionData: capabilityTokens,
+      }),
+    ],
     nativeContext(context).cipherSuite,
   )
   const framed: MlsGroupInfo = {

@@ -16,11 +16,7 @@ import {
 import { computeHead, genesisHead, LedgerIncompleteError, readLedgerHead } from '../src/head.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
-import {
-  fixtureCarriedTokens,
-  fixtureLookup,
-  fixtureOptions,
-} from './fixtures/capability-tokens.js'
+import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
 import { engineState, restoreFromState } from './fixtures/engine.js'
 
 type Fixture = {
@@ -146,7 +142,6 @@ async function rejoin({
 }: RejoinParams): Promise<GroupHandle> {
   const { groupInfo } = await exportGroupInfo({ group: live })
   const { commitMessage, group } = await joinGroupExternal({
-    capabilityTokens: [...fixtureLookup().held.values()],
     now: Date.now,
     identity,
     groupInfo,
