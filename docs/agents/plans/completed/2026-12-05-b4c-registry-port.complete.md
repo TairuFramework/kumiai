@@ -24,7 +24,7 @@ Move the group handle registry, its handle-access adapter and its crypto fast pa
 
 ## Key decisions
 
-- Port exactly; the pinned source wins over the brief. Each assertion keeps its place in the flow, and call arguments that equal the defaults are still passed.
+- Port exactly. The pinned source wins over the brief. Each assertion keeps its place in the flow, and call arguments that equal the defaults are still passed.
 - No Kubun concept enters package code, tests, doubles, README or changeset. Only the adoption brief names Kubun.
 - The final whole-branch review found defects inherited from the source. They were fixed here as recorded divergences:
   - `seed` refuses an epoch at or below a tombstone, so revival cannot reuse sender generations.

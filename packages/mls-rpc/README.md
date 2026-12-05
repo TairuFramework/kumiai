@@ -26,7 +26,7 @@ depend on both.
 - `createRegistryGroupCrypto`, `RegistryGroupCryptoParams<TScope>` and `RegistryPendingAppFrames<TScope>` - registry crypto with sender leases and receive batching.
 - `MissingGroupMLSStateError`, `GroupHandleConflictError`, `GroupStateUncertainError` and `NoPublishedAdmissionError` - registry failures.
 - `DisplacedGroupHandleError` - crypto access after a handle's lineage changes.
-- `simpleHandleAccess({ handle, adopt, persist? })` - serialised access to a live handle; the
+- `simpleHandleAccess({ handle, adopt, persist? })` - serialised access to a live handle, plus the
   `HandleAccess` type for a host that brings its own.
 - `retainsKnownEffects(next)` - replacement guard refusing a handle that drops lifecycle effects the
   live handle knows. `guardedReplace({ access, next })` replaces through it, and throws afterwards if
@@ -49,7 +49,7 @@ depend on both.
 `GroupStateScopes` supplies a stable, non-transactional `base` and distinct scopes for separate transactions.
 Nested transactions run inline with the same transaction scope.
 `store(scope)` reads committed state and the transaction's own writes (read-your-writes).
-A just-written value is visible inside its transaction; the base scope keeps the old value until commit.
+A just-written value is visible inside its transaction. The base scope keeps the old value until commit.
 Committed writes reach the base store. Rollback discards state and opened records.
 Base `onCommit` runs synchronously and propagates errors. Base `onRollback` never runs.
 Transaction commit callbacks run once, in registration order, after commit and before resolution.
@@ -67,9 +67,9 @@ A `GroupStatePrecondition` forces replacement into a transaction and checks the 
 A false precondition refuses replacement without saving.
 `settled(groupID)` waits for the current write gate and transaction intent.
 `refresh(groupID)` reloads through the base scope for host work after commit.
-Cold transaction-scope reads publish restored state to the shared cache before commit; rollback can leave that state cached, including a tombstone.
+Cold transaction-scope reads publish restored state to the shared cache before commit. A rollback can leave that state cached, including a tombstone.
 `seed` rejects with `GroupHandleConflictError` when the supplied epoch is at or below the group's tombstone epoch.
-A newer epoch can revive a deleted group; a replayed old Welcome cannot.
+A newer epoch can revive a deleted group. A replayed old Welcome cannot.
 
 `dispose()` does not wait for host receive callbacks to finish.
 A `withReceiveHandle` callback that finishes after disposal starts rejects with the exported
