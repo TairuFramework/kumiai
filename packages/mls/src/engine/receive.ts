@@ -20,14 +20,19 @@ import {
   wireformats,
 } from 'ts-mls'
 
+import type { TokenLookup } from '../capability-tokens.js'
+import { advanceTokenSet, citedTokenDigests, tokenSetOf } from '../capability-tokens.js'
 import { parseMLSCredentialIdentity } from '../credential.js'
+import { decodeControlEnvelope } from '../envelope.js'
 import { DecryptSenderMismatchError, StandaloneProposalRefusedError } from '../errors.js'
 import { deviceDenyHolderFor, withJudging } from '../group-context.js'
 import type {
   GroupHandle,
   GroupHandleDecryptParams,
   GroupHandleDecryptStagedParams,
+  LedgerLogEntry,
 } from '../group-handle.js'
+import { treeBindings } from '../group-tokens.js'
 import { assertSenderNotLapsed } from '../lifecycle.js'
 import type { YieldOptions } from '../types.js'
 import { encodeEnvelope } from './codec.js'
@@ -218,6 +223,8 @@ export function readExternalCommit(
 }
 
 export type ExternalCommitAuthenticatesParams = {
+  tokens: TokenLookup
+  ledger: Array<LedgerLogEntry>
   state: EngineState
   context: EngineContext
   decoded: unknown
@@ -225,18 +232,43 @@ export type ExternalCommitAuthenticatesParams = {
 }
 
 export async function externalCommitAuthenticates({
+  tokens,
+  ledger,
   state,
   context,
   decoded,
   opts,
 }: ExternalCommitAuthenticatesParams): Promise<boolean> {
   try {
+    const external = readExternalCommit(decoded)
+    const leaf = readExternalLeaf(decoded)
+    if (external == null || leaf?.identity == null) return false
+    const envelope = decodeControlEnvelope(external.authenticatedData)
+    if (!envelope.ok) return false
+    const lookup: TokenLookup = {
+      held: tokens.held,
+      carried: tokenSetOf(envelope.envelope.tokens ?? []),
+    }
+    const pathBinding = {
+      ...parseMLSCredentialIdentity(leaf.identity).controller,
+      leafKey: leaf.signaturePublicKey,
+    }
     const run = (context: EngineContext) =>
       mlsProcessMessage({
         context: nativeContext(context),
         state: nativeState(state),
         message: decoded as MlsFramedMessage,
-        callback: (): IncomingMessageAction => 'reject',
+        callback: (incoming): IncomingMessageAction => {
+          const facts = incomingFacts(state, incoming)
+          advanceTokenSet({
+            ...lookup,
+            cited: citedTokenDigests({
+              leaves: [...treeBindings(facts.candidate), pathBinding],
+              ledger,
+            }),
+          })
+          return 'reject'
+        },
       })
     const holder = deviceDenyHolderFor(nativeContext(context))
     const result =
@@ -244,8 +276,10 @@ export async function externalCommitAuthenticates({
         ? await run(nativeContext(context))
         : await withJudging({
             context: nativeContext(context),
+            tokens: lookup,
             judging: {
               ...(holder.judging?.() ?? { stage: 'full', mode: 'admit' }),
+              tokens: lookup,
               yield: opts.yield,
             },
             fn: run,
@@ -376,6 +410,8 @@ export async function decryptStaged({
 }
 
 export type AuthenticatedCommitHeaderParams = {
+  tokens: TokenLookup
+  ledger: Array<LedgerLogEntry>
   state: EngineState
   context: EngineContext
   commit: Uint8Array
@@ -384,6 +420,8 @@ export type AuthenticatedCommitHeaderParams = {
 }
 
 export async function authenticatedCommitHeader({
+  tokens,
+  ledger,
   state,
   context,
   commit,
@@ -405,6 +443,8 @@ export async function authenticatedCommitHeader({
     const authentic =
       external.did != null &&
       (await externalCommitAuthenticates({
+        tokens,
+        ledger,
         state: nativeState(state),
         context: nativeContext(context),
         decoded,

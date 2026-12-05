@@ -1711,6 +1711,8 @@ export class GroupHandle {
   ): Promise<{ epoch: bigint; committerDID?: string; external?: boolean } | null> {
     return mutexFor(this).run(async () => {
       return await authenticatedCommitHeader({
+        tokens: this.tokenLookup(),
+        ledger: this.#ledger,
         state: this.#checkpoint.state,
         context: this.#context,
         commit,
