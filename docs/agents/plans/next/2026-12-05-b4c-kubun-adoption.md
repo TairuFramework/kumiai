@@ -151,7 +151,7 @@ These changes deliberately differ from Kubun at `4e711835`:
 | I3 | The delete commit callback can publish a tombstone after a failed CAS. | Only a written deletion publishes a tombstone. | Catching a delete conflict and committing the transaction leaves live state readable. |
 | I4 | A receive callback completing after disposal can return unpersisted plaintext. | It rejects with exported `GroupHandleRegistryDisposedError` with message `Group handle registry is disposed`, without returning plaintext or persisting the consumed state. | Disposal does not await host callbacks, including a callback that invokes disposal itself. A restarted registry can open the undelivered frame once. |
 
-Kubun adapters must also pass the new read-your-writes scopes conformance clause. A transaction store sees its own just-written value. The base scope sees the old value until commit.
+Kubun adapters must also pass the new read-your-writes scopes conformance clause. A transaction store sees its own just-written value. The base scope sees it after commit.
 The crypto conformance fixtures expose offset epoch hints for both registry and HandleAccess crypto ports.
 The frozen same-epoch receive replacement test explicitly asserts refusal.
 

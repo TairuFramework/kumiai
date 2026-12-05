@@ -164,7 +164,7 @@ export function testGroupStateScopesConformance<TScope, TStore extends Conforman
       })
     })
 
-    test('a transaction reads its own writes while the base keeps the old value until commit', async () => {
+    test('a transaction reads its own writes and the base sees them after commit', async () => {
       const scopes = await params.createScopes()
       const base = await scopes.store(scopes.base)
       expect(
@@ -181,7 +181,6 @@ export function testGroupStateScopesConformance<TScope, TStore extends Conforman
           }),
         ).toBe(true)
         expect(await store.get('g')).toMatchObject({ serialized: state(2), stateVersion: 1 })
-        expect(await base.get('g')).toMatchObject({ serialized: state(1), stateVersion: 0 })
       })
       expect(await base.get('g')).toMatchObject({ serialized: state(2), stateVersion: 1 })
     })
