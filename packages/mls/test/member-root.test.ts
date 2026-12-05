@@ -24,6 +24,7 @@ import {
   registryForLog,
   registrySeed,
 } from '../src/registry.js'
+import { fixtureLookup, rememberToken } from './fixtures/capability-tokens.js'
 import {
   buildEpoch,
   type Epoch,
@@ -38,28 +39,34 @@ test('memberRootsOf reads direct, parent, holder, membership and root roots', as
     await f.trusted.signToken({
       payload: {
         ...f.childPayload,
-        cap: undefined,
+        capDigest: undefined,
         mbr: { add: 'member-add', g: 2 },
       },
     }),
   )
   const child = stringifyToken(
-    await f.device.signToken({ payload: { ...f.childPayload, cap: memberToken } }),
+    await f.device.signToken({
+      payload: { ...f.childPayload, capDigest: rememberToken(memberToken) },
+    }),
   )
   const binding = { id: f.controller.id, prefix: [] }
   const member = { kind: 'member', did: f.trusted.id, add: 'member-add', gen: 2 }
   const root = { kind: 'root', controller: f.controller.id }
   const cases: Array<{ binding: ControllerBinding; expected: unknown }> = [
     {
-      binding: { ...binding, capability: memberToken },
+      binding: { ...binding, capabilityDigest: rememberToken(memberToken) },
       expected: [{ slot: 'capability', root: member }],
     },
     {
-      binding: { ...binding, capability: child },
+      binding: { ...binding, capabilityDigest: rememberToken(child) },
       expected: [{ slot: 'parent', root: member }],
     },
     {
-      binding: { ...binding, capability: child, holderGrant: f.parent },
+      binding: {
+        ...binding,
+        capabilityDigest: rememberToken(child),
+        holderGrantDigest: rememberToken(f.parent),
+      },
       expected: [
         { slot: 'parent', root: member },
         { slot: 'holder', root },
@@ -72,7 +79,11 @@ test('memberRootsOf reads direct, parent, holder, membership and root roots', as
       ],
     },
     {
-      binding: { ...binding, capability: f.parent, holderGrant: memberToken },
+      binding: {
+        ...binding,
+        capabilityDigest: rememberToken(f.parent),
+        holderGrantDigest: rememberToken(memberToken),
+      },
       expected: [
         { slot: 'capability', root },
         { slot: 'holder', root: member },
@@ -80,7 +91,9 @@ test('memberRootsOf reads direct, parent, holder, membership and root roots', as
     },
   ]
   for (const entry of cases) {
-    expect(memberRootsOf({ binding: entry.binding, leafDID: f.device.id })).toEqual(entry.expected)
+    expect(
+      memberRootsOf({ tokens: fixtureLookup(), binding: entry.binding, leafDID: f.device.id }),
+    ).toEqual(entry.expected)
   }
 })
 
@@ -136,14 +149,14 @@ async function authorityFixture(): Promise<AuthorityFixture> {
   const direct = await grant({ signer: a.identity, audience: tokens.trusted, add: a.add })
   const child = stringifyToken(
     await tokens.trusted.signToken({
-      payload: { ...tokens.childPayload, sub: f.did, cap: parent },
+      payload: { ...tokens.childPayload, sub: f.did, capDigest: rememberToken(parent) },
     }),
   )
   const holder = await grant({ signer: b.identity, audience: tokens.device, add: b.add })
   const binding = { id: f.did, prefix: f.log.chain }
   const leaf: LeafRef = {
     did: tokens.device.id,
-    binding: { ...binding, capability: child },
+    binding: { ...binding, capabilityDigest: rememberToken(child) },
     leafKey: tokens.device.publicKey,
   }
   const rmv = await createRemove({
@@ -346,12 +359,29 @@ test('memberRootStatus treats a canonically denied member as removed', async () 
 })
 
 test("effectiveAuthorityOf uses the holder substitute when the parent's member is removed", async () => {
-  const leaf = { ...f.leaf, binding: { ...f.leaf.binding, holderGrant: f.holder } }
-  expect(await api.effectiveAuthorityOf({ leaf, registry: f.before, controller: f.did })).toEqual({
+  const leaf = {
+    ...f.leaf,
+    binding: { ...f.leaf.binding, holderGrantDigest: rememberToken(f.holder) },
+  }
+  expect(
+    await api.effectiveAuthorityOf({
+      tokens: fixtureLookup(),
+      leaf,
+      registry: f.before,
+      controller: f.did,
+    }),
+  ).toEqual({
     root: { kind: 'member', did: f.a.did, add: f.a.add, gen: 0 },
     slot: 'parent',
   })
-  expect(await api.effectiveAuthorityOf({ leaf, registry: f.after, controller: f.did })).toEqual({
+  expect(
+    await api.effectiveAuthorityOf({
+      tokens: fixtureLookup(),
+      leaf,
+      registry: f.after,
+      controller: f.did,
+    }),
+  ).toEqual({
     root: { kind: 'member', did: f.b.did, add: f.b.add, gen: 0 },
     slot: 'holder',
     expiry: 900,
@@ -367,7 +397,14 @@ test('effectiveAuthorityOf uses a registered survivor grant', async () => {
       [f.did, { ...projection, survivorGrants: new Map([[normalizeDID(f.leaf.did), f.holder]]) }],
     ]),
   }
-  expect(await api.effectiveAuthorityOf({ leaf: f.leaf, registry, controller: f.did })).toEqual({
+  expect(
+    await api.effectiveAuthorityOf({
+      tokens: fixtureLookup(),
+      leaf: f.leaf,
+      registry,
+      controller: f.did,
+    }),
+  ).toEqual({
     root: { kind: 'member', did: f.b.did, add: f.b.add, gen: 0 },
     slot: 'survivor',
     expiry: 900,
@@ -388,8 +425,18 @@ test.each(['aud', 'cnf'] as const)(
             : audienceConfirmation({ alg: 'EdDSA', publicKey: f.tokens.trusted.publicKey }),
       },
     })
-    const leaf = { ...f.leaf, binding: { ...f.leaf.binding, holderGrant: holder } }
-    expect(await api.effectiveAuthorityOf({ leaf, registry: f.after, controller: f.did })).toEqual({
+    const leaf = {
+      ...f.leaf,
+      binding: { ...f.leaf.binding, holderGrantDigest: rememberToken(holder) },
+    }
+    expect(
+      await api.effectiveAuthorityOf({
+        tokens: fixtureLookup(),
+        leaf,
+        registry: f.after,
+        controller: f.did,
+      }),
+    ).toEqual({
       status: 'removed',
     })
     const projection = f.after.controllers.get(f.did)
@@ -400,7 +447,14 @@ test.each(['aud', 'cnf'] as const)(
         [f.did, { ...projection, survivorGrants: new Map([[f.leaf.did, holder]]) }],
       ]),
     }
-    expect(await api.effectiveAuthorityOf({ leaf: f.leaf, registry, controller: f.did })).toEqual({
+    expect(
+      await api.effectiveAuthorityOf({
+        tokens: fixtureLookup(),
+        leaf: f.leaf,
+        registry,
+        controller: f.did,
+      }),
+    ).toEqual({
       status: 'removed',
     })
   },
@@ -417,12 +471,30 @@ test('effectiveAuthorityOf reports a prefix absent from the recorded chain as un
   })
   const leaf = {
     ...f.leaf,
-    binding: { ...f.leaf.binding, prefix: [f.inception, fork], holderGrant: f.holder },
+    binding: {
+      ...f.leaf.binding,
+      prefix: [f.inception, fork],
+      holderGrantDigest: rememberToken(f.holder),
+    },
   }
-  expect(await api.effectiveAuthorityOf({ leaf, registry: f.before, controller: f.did })).toEqual({
+  expect(
+    await api.effectiveAuthorityOf({
+      tokens: fixtureLookup(),
+      leaf,
+      registry: f.before,
+      controller: f.did,
+    }),
+  ).toEqual({
     status: 'unavailable',
   })
-  expect(await api.effectiveAuthorityOf({ leaf, registry: f.after, controller: f.did })).toEqual({
+  expect(
+    await api.effectiveAuthorityOf({
+      tokens: fixtureLookup(),
+      leaf,
+      registry: f.after,
+      controller: f.did,
+    }),
+  ).toEqual({
     status: 'removed',
   })
 })
@@ -441,7 +513,7 @@ function removalLeaves() {
       did: f.tokens.trusted.id,
       leafKey: f.tokens.trusted.publicKey,
       leafIndex: 3,
-      binding: { ...f.binding, capability: f.direct },
+      binding: { ...f.binding, capabilityDigest: rememberToken(f.direct) },
     },
     { ...f.leaf, leafIndex: 4 },
     {
@@ -471,6 +543,7 @@ test('reset-only member loss emits no remove claim and cascades its leaves', asy
   const after = await registryForLog({ controller: f.did, log })
   expect(
     await api.cascadeOf({
+      tokens: fixtureLookup(),
       leaves: removalLeaves(),
       claims,
       before: f.before,
@@ -514,6 +587,7 @@ test('root denial of an effective member emits only a deny claim and cascades it
   const after = await registryForLog({ controller: f.did, log })
   expect(
     await api.cascadeOf({
+      tokens: fixtureLookup(),
       leaves: removalLeaves(),
       claims,
       before: f.before,
@@ -533,6 +607,7 @@ test('root denial of an effective member emits only a deny claim and cascades it
 test("cascadeOf: rmv cascades a direct mbr leaf, a leaf whose parent came from the removed member, and the member's own membership leaf", async () => {
   const leaves = removalLeaves()
   const result = await api.cascadeOf({
+    tokens: fixtureLookup(),
     leaves,
     claims: [removal()],
     before: f.before,
@@ -550,9 +625,14 @@ test("cascadeOf: rmv cascades a direct mbr leaf, a leaf whose parent came from t
 })
 
 test('cascadeOf: rmv keeps a leaf whose holder grant came from another effective member', async () => {
-  const leaf = { ...f.leaf, leafIndex: 1, binding: { ...f.leaf.binding, holderGrant: f.holder } }
+  const leaf = {
+    ...f.leaf,
+    leafIndex: 1,
+    binding: { ...f.leaf.binding, holderGrantDigest: rememberToken(f.holder) },
+  }
   expect(
     await api.cascadeOf({
+      tokens: fixtureLookup(),
       leaves: [leaf],
       claims: [removal()],
       before: f.before,
@@ -583,12 +663,21 @@ test('cascadeOf: edge deny cascades its chained leaves only', async () => {
       leafIndex: 2,
       binding: {
         ...f.binding,
-        capability: await f.grant({ signer: f.a.identity, audience: f.b.identity, add: f.a.add }),
+        capabilityDigest: rememberToken(
+          await f.grant({ signer: f.a.identity, audience: f.b.identity, add: f.a.add }),
+        ),
       },
     },
   ]
   expect(
-    await api.cascadeOf({ leaves, claims, before: f.before, after, controller: f.did }),
+    await api.cascadeOf({
+      tokens: fixtureLookup(),
+      leaves,
+      claims,
+      before: f.before,
+      after,
+      controller: f.did,
+    }),
   ).toEqual({
     revoked: [{ did: target }, { did: f.leaf.did, cascadedFrom: target }],
     removed: [],
@@ -598,10 +687,17 @@ test('cascadeOf: edge deny cascades its chained leaves only', async () => {
     ...leaves[0],
     ...f.leaf,
     leafIndex: 1,
-    binding: { ...f.leaf.binding, holderGrant: f.holder },
+    binding: { ...f.leaf.binding, holderGrantDigest: rememberToken(f.holder) },
   }
   expect(
-    await api.cascadeOf({ leaves, claims, before: f.before, after, controller: f.did }),
+    await api.cascadeOf({
+      tokens: fixtureLookup(),
+      leaves,
+      claims,
+      before: f.before,
+      after,
+      controller: f.did,
+    }),
   ).toEqual({
     revoked: [{ did: target }],
     removed: [],
@@ -615,6 +711,7 @@ test('cascadeOf: rmv writes no revoked device records', async () => {
   expect(
     (
       await api.cascadeOf({
+        tokens: fixtureLookup(),
         leaves: removalLeaves(),
         claims: [removal()],
         before,
@@ -635,7 +732,11 @@ test('unavailable holder authority cannot keep a leaf with a tombstoned primary'
     ...f.after,
     controllers: new Map([[f.did, { ...projection, recordedLog: saturated }]]),
   }
-  const leaf = { ...f.leaf, leafIndex: 1, binding: { ...f.leaf.binding, holderGrant: f.holder } }
+  const leaf = {
+    ...f.leaf,
+    leafIndex: 1,
+    binding: { ...f.leaf.binding, holderGrantDigest: rememberToken(f.holder) },
+  }
   expect(
     await api.memberRootStatus({
       registry: after,
@@ -660,11 +761,19 @@ test('unavailable holder authority cannot keep a leaf with a tombstoned primary'
       },
     }),
   ).toEqual({ status: 'unavailable', why: 'saturated' })
-  expect(await api.effectiveAuthorityOf({ leaf, registry: after, controller: f.did })).toEqual({
+  expect(
+    await api.effectiveAuthorityOf({
+      tokens: fixtureLookup(),
+      leaf,
+      registry: after,
+      controller: f.did,
+    }),
+  ).toEqual({
     status: 'removed',
   })
   expect(
     await api.cascadeOf({
+      tokens: fixtureLookup(),
       leaves: [leaf],
       claims: [removal()],
       before: f.before,
@@ -707,12 +816,22 @@ test('registered survivor authority exempts a leaf when its former immediate iss
     slot: 'survivor',
     expiry: 900,
   }
-  expect(await api.effectiveAuthorityOf({ leaf, registry: before, controller: f.did })).toEqual(
-    authority,
-  )
-  expect(await api.effectiveAuthorityOf({ leaf, registry: after, controller: f.did })).toEqual(
-    authority,
-  )
+  expect(
+    await api.effectiveAuthorityOf({
+      tokens: fixtureLookup(),
+      leaf,
+      registry: before,
+      controller: f.did,
+    }),
+  ).toEqual(authority)
+  expect(
+    await api.effectiveAuthorityOf({
+      tokens: fixtureLookup(),
+      leaf,
+      registry: after,
+      controller: f.did,
+    }),
+  ).toEqual(authority)
   const claims = await api.claimsFor({
     controller: f.did,
     recorded: f.removedLog,
@@ -726,11 +845,18 @@ test('registered survivor authority exempts a leaf when its former immediate iss
     await expect(
       api.effectOf({ controller: f.did, log, claim, genFloor: 0 }),
     ).resolves.not.toThrow()
-  expect(await api.cascadeOf({ leaves: [leaf], claims, before, after, controller: f.did })).toEqual(
-    {
-      revoked: [{ did: f.tokens.trusted.id }],
-      removed: [],
-      removeLeafIndices: [],
-    },
-  )
+  expect(
+    await api.cascadeOf({
+      tokens: fixtureLookup(),
+      leaves: [leaf],
+      claims,
+      before,
+      after,
+      controller: f.did,
+    }),
+  ).toEqual({
+    revoked: [{ did: f.tokens.trusted.id }],
+    removed: [],
+    removeLeafIndices: [],
+  })
 })

@@ -10,7 +10,7 @@ import {
   isDefaultCredential,
   isDefaultProposal,
   type LeafIndex,
-  joinGroup as mlsJoinGroup,
+  joinGroupWithExtensions as mlsJoinGroup,
   joinGroupExternal as mlsJoinGroupExternal,
   mlsMessageDecoder,
   mlsMessageEncoder,
@@ -19,7 +19,12 @@ import {
   wireformats,
 } from 'ts-mls'
 
-import { decodeGroupAnchor, GROUP_ANCHOR_EXTENSION_TYPE } from '../anchor.js'
+import {
+  CAPABILITY_TOKENS_EXTENSION_TYPE,
+  decodeGroupAnchor,
+  GROUP_ANCHOR_EXTENSION_TYPE,
+} from '../anchor.js'
+import { decodeCapabilityTokens, tokenSetOf } from '../capability-tokens.js'
 import { parseMLSCredentialIdentity } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
 import { buildLeafCapabilities, resolveMLSContext } from '../group-context.js'
@@ -45,7 +50,7 @@ export async function joinEngineWelcome(
     options?: GroupOptions
   } & YieldOptions,
 ) {
-  const { context, welcome, keyPackageBundle, invite, options } = params
+  const { context, welcome, keyPackageBundle, invite } = params
   const decodedWelcome = mlsMessageDecoder(welcome, 0)
   if (
     decodedWelcome == null ||
@@ -55,20 +60,10 @@ export async function joinEngineWelcome(
     throw new Error('processWelcome: expected a framed MLSMessage(Welcome)')
   }
 
-  const state = await mlsJoinGroup({
+  const { state, groupInfoExtensions } = await mlsJoinGroup({
     context: {
       ...nativeContext(context),
-      authService: batchAuthService(async (item) => {
-        const { credential, signaturePublicKey } = item
-        await verifyLeafCredential({
-          credential,
-          signaturePublicKey,
-          deps: {
-            crypto: options?.crypto,
-            yield: params.yield,
-            judging: () => ({ stage: 'structural', mode: 'rejudge' }),
-          },
-        })
+      authService: batchAuthService(async () => {
         return true
       }),
     },
@@ -77,6 +72,13 @@ export async function joinEngineWelcome(
     privateKeys: decodePrivatePackage(keyPackageBundle.privatePackage),
   })
 
+  const extension = groupInfoExtensions.find(
+    (item) => item.extensionType === CAPABILITY_TOKENS_EXTENSION_TYPE,
+  )
+  const capabilityTokens =
+    extension?.extensionData instanceof Uint8Array
+      ? decodeCapabilityTokens(extension.extensionData)
+      : []
   const joinedLeaf = state.ratchetTree[state.privatePath.leafIndex * 2]
   if (
     joinedLeaf?.nodeType !== nodeTypes.leaf ||
@@ -88,7 +90,7 @@ export async function joinEngineWelcome(
     throw new Error('processWelcome: the joined leaf does not name the invite recipient')
   }
 
-  return { state: state as NativeState }
+  return { state: state as NativeState, capabilityTokens }
 }
 
 export async function joinEngineExternal(params: JoinGroupExternalParams) {
@@ -152,6 +154,10 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
         credential: leafCredential,
         signaturePublicKey,
         deps: {
+          tokens: () => ({
+            held: new Map(),
+            carried: tokenSetOf([...params.capabilityTokens, ...(options?.capabilityTokens ?? [])]),
+          }),
           crypto: options?.crypto,
           yield: params.yield,
           judging: () => ({ stage: 'structural', mode: 'rejudge' }),

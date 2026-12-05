@@ -80,7 +80,10 @@ test("joins from addDevice's Welcome without a side tree", async () => {
     tokens: roleInvite.ledgerEntries.filter((token) => !creatorGroup.ledgerTokens.includes(token)),
   })
   publishTokens(tokens, grant.newGroup)
-  await deviceGroup.processMessage({ message: grant.commitMessage })
+  await deviceGroup.processMessage({
+    resolveCarriedTokens: async () => grant.carriedTokens,
+    message: grant.commitMessage,
+  })
   const { newGroup: inviter, welcomeMessage } = await addDevice({
     now: Date.now,
     group: deviceGroup,

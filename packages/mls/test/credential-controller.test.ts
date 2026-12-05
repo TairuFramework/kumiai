@@ -12,6 +12,7 @@ import {
   createLastResortKeyPackageBundle,
 } from '../src/group-credential.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
+import { fixtureLookup, fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
 import {
   reconstructGroup as deriveGroup,
   engineKeyPackage,
@@ -23,7 +24,7 @@ const enc = (obj: unknown) => new TextEncoder().encode(JSON.stringify(obj))
 const validController = {
   id: 'did:kokuin:abc',
   prefix: [{ event: { v: 1, t: 'icp' }, sigs: ['x'] }],
-  capability: 'ey.token',
+  capabilityDigest: rememberToken('ey.token'),
 }
 
 const membershipController = {
@@ -38,7 +39,7 @@ test('parser accepts a membership binding', () => {
     enc({ id: 'did:key:zDevice', controller: membershipController }),
   )
   expect(parsed.controller).toEqual(membershipController)
-  expect(parsed.controller?.capability).toBeUndefined()
+  expect(parsed.controller?.capabilityDigest).toBeUndefined()
 })
 
 test.each([
@@ -46,7 +47,10 @@ test.each([
     'parser refuses a binding with neither capability nor member',
     { ...membershipController, member: undefined },
   ],
-  ['parser refuses a binding with both', { ...membershipController, capability: 'ey.token' }],
+  [
+    'parser refuses a binding with both',
+    { ...membershipController, capabilityDigest: rememberToken('ey.token') },
+  ],
   ['parser refuses a membership binding without iat', { ...membershipController, iat: undefined }],
 ])('%s', (_, controller) => {
   expect(() => parseMLSCredentialIdentity(enc({ id: 'did:key:zDevice', controller }))).toThrow(
@@ -73,7 +77,7 @@ test.each([
 })
 
 test.each([
-  { ...membershipController, holderGrant: 'ey.token' },
+  { ...membershipController, holderGrantDigest: rememberToken('ey.token') },
   { ...membershipController, iat: '100' },
   { ...membershipController, iat: null },
 ])('parser refuses invalid membership evidence %j', (controller) => {
@@ -87,7 +91,9 @@ test('bindingOfDID returns the membership form', async () => {
     keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(41) }],
     didMethod: 'key',
   })
-  const { group } = await createGroup({ now: Date.now, identity, groupID: 'membership-reader' })
+  const { group } = await createGroup(
+    fixtureOptions({ now: Date.now, identity, groupID: 'membership-reader' }),
+  )
   const controller = { ...membershipController, prefix: [] }
   const ratchetTree = engineState(group).ratchetTree.map((node) =>
     node?.nodeType === nodeTypes.leaf
@@ -95,6 +101,7 @@ test('bindingOfDID returns the membership form', async () => {
       : node,
   )
   const bound = await deriveGroup({
+    capabilityTokens: [...fixtureLookup().held.values()],
     group,
     state: { ...engineState(group), ratchetTree } as EngineState,
   })
@@ -105,14 +112,20 @@ test('bindingOfDID returns the membership form', async () => {
     iat: 100,
     leafKey: identity.publicKey,
   })
-  expect(bound.bindingOfDID(identity.id)?.capability).toBeUndefined()
+  expect(bound.bindingOfDID(identity.id)?.capabilityDigest).toBeUndefined()
 })
 
 test('assertBindingAuthorTime checks membership issuance without a capability expiry', () => {
   const controller = { ...membershipController, prefix: [], iat: now() }
-  expect(() => assertBindingAuthorTime({ controller, nowSeconds: now() })).not.toThrow()
   expect(() =>
-    assertBindingAuthorTime({ controller: { ...controller, iat: now() + 600 }, nowSeconds: now() }),
+    assertBindingAuthorTime({ tokens: fixtureLookup(), controller, nowSeconds: now() }),
+  ).not.toThrow()
+  expect(() =>
+    assertBindingAuthorTime({
+      tokens: fixtureLookup(),
+      controller: { ...controller, iat: now() + 600 },
+      nowSeconds: now(),
+    }),
   ).toThrow()
 })
 
@@ -144,7 +157,7 @@ describe('parseMLSCredentialIdentity controller', () => {
   test('rejects a controller with a non-string capability', () => {
     expect(() =>
       parseMLSCredentialIdentity(
-        enc({ id: 'did:key:z', controller: { ...validController, capability: 5 } }),
+        enc({ id: 'did:key:z', controller: { ...validController, capabilityDigest: 5 } }),
       ),
     ).toThrow()
   })
@@ -171,7 +184,7 @@ test('bound constructors preserve the authenticated controller binding', async (
     parseMLSCredentialIdentity((credential as { identity: Uint8Array }).identity).controller,
   ).toEqual(controller)
   for (const construct of [createKeyPackageBundle, createLastResortKeyPackageBundle]) {
-    const bundle = await construct({ now: Date.now, identity, controller })
+    const bundle = await construct(fixtureOptions({ now: Date.now, identity, controller }))
     expect(
       parseMLSCredentialIdentity(
         (engineKeyPackage(bundle.publicPackage).leafNode.credential as { identity: Uint8Array })
@@ -196,10 +209,31 @@ test('bound constructors refuse expired and future-issued capabilities', async (
     const controller = parseMLSCredentialIdentity(leaf.identity).controller
     if (controller == null) throw new Error('fixture has no controller binding')
     await expect(
-      createGroup({ now: Date.now, identity, groupID: 'bad-time', controller }),
+      createGroup(fixtureOptions({ now: Date.now, identity, groupID: 'bad-time', controller })),
     ).rejects.toThrow()
     for (const construct of [createKeyPackageBundle, createLastResortKeyPackageBundle]) {
-      await expect(construct({ now: Date.now, identity, controller })).rejects.toThrow()
+      await expect(
+        construct(fixtureOptions({ now: Date.now, identity, controller })),
+      ).rejects.toThrow()
     }
   }
 })
+
+test.each(['holderGrant', 'capability'])('parser rejects the old %s field', (field) => {
+  expect(() =>
+    parseMLSCredentialIdentity(
+      enc({ id: 'did:key:zDevice', controller: { ...validController, [field]: 'old-token' } }),
+    ),
+  ).toThrow('Invalid MLS credential')
+})
+
+test.each(['A'.repeat(64), 'a'.repeat(63), 'not-a-digest'])(
+  'parser rejects non-pattern digests',
+  (capabilityDigest) => {
+    expect(() =>
+      parseMLSCredentialIdentity(
+        enc({ id: 'did:key:zDevice', controller: { ...validController, capabilityDigest } }),
+      ),
+    ).toThrow('Invalid MLS credential')
+  },
+)

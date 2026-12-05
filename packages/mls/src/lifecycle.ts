@@ -11,6 +11,7 @@ import {
   MAX_TRUSTED_GRANT_LIFETIME,
   readCapability,
 } from './capability.js'
+import { resolveToken, type TokenLookup } from './capability-tokens.js'
 import { foldChain } from './controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
 import { prefixRelation } from './embedded-resolver.js'
@@ -94,6 +95,7 @@ function sameLeaf(a: LeafCredentialFacts, b: LeafCredentialFacts): boolean {
 }
 
 export type AttestedTreeTimeParams = {
+  tokens: TokenLookup
   tree: TreeView
   registry: DeviceRegistry
   controllerID: string
@@ -106,6 +108,7 @@ export async function attestedTreeTime({
   controllerID,
   ...options
 }: AttestedTreeTimeParams): Promise<number> {
+  const tokens = options.tokens
   const controller = normalizeDID(controllerID)
   const projection = registry.controllers.get(controller)
   const folded = await projectionFold({ controller, projection, options })
@@ -118,13 +121,18 @@ export async function attestedTreeTime({
   for (const leaf of tree.leaves()) {
     const binding = parseMLSCredentialIdentity(leaf.identity).controller
     if (
-      binding?.capability == null ||
+      binding?.capabilityDigest == null ||
       binding.member != null ||
       normalizeDID(binding.id) !== controller
     )
       continue
-    const payload = readCapability(binding.capability).payload
-    const parent = Array.isArray(payload.cap) ? payload.cap[0] : payload.cap
+    const payload = readCapability(
+      resolveToken({ digest: binding.capabilityDigest, lookup: tokens }),
+    ).payload
+    const parent =
+      payload.capDigest == null
+        ? undefined
+        : resolveToken({ digest: payload.capDigest, lookup: tokens })
     const attested = parent == null ? payload : readCapability(parent).payload
     if (attested.mbr == null) {
       if (normalizeDID(attested.iss) === controller) rootTime = Math.max(rootTime, attested.iat)
@@ -145,10 +153,10 @@ export async function attestedTreeTime({
 }
 
 export type TreeTimeParams = {
-  group: Pick<GroupHandle, 'members' | 'anchor' | 'registry'> & CryptoOptions
+  group: Pick<GroupHandle, 'members' | 'anchor' | 'registry' | 'tokenLookup'> & CryptoOptions
   controllerID: string
   registry?: DeviceRegistry
-  options?: YieldOptions
+  options?: YieldOptions & { tokens?: TokenLookup }
 }
 
 export async function treeTime({
@@ -158,6 +166,7 @@ export async function treeTime({
   options,
 }: TreeTimeParams): Promise<number> {
   return await attestedTreeTime({
+    tokens: options?.tokens ?? group.tokenLookup(),
     tree: group.members(),
     registry: group.anchor.controller == null ? { ...registry, controllers: new Map() } : registry,
     controllerID,
@@ -167,10 +176,10 @@ export async function treeTime({
 }
 
 export type IsLapsedParams = {
-  group: Pick<GroupHandle, 'members' | 'anchor' | 'registry'> & CryptoOptions
+  group: Pick<GroupHandle, 'members' | 'anchor' | 'registry' | 'tokenLookup'> & CryptoOptions
   leaf: OwnedLeaf
   registry?: DeviceRegistry
-  options?: YieldOptions
+  options?: YieldOptions & { tokens?: TokenLookup }
 }
 
 export async function isLapsed({
@@ -186,6 +195,7 @@ export async function isLapsed({
     binding == null
       ? undefined
       : await leafExpiry({
+          tokens: options?.tokens ?? group.tokenLookup(),
           binding,
           registry,
           controller,
@@ -199,6 +209,7 @@ export async function isLapsed({
 }
 
 export type LeafExpiryParams = {
+  tokens: TokenLookup
   binding: ControllerBinding
   registry: DeviceRegistry
   controller: string
@@ -211,11 +222,14 @@ export async function leafExpiry({
   controller,
   ...options
 }: LeafExpiryParams): Promise<number | undefined> {
+  const tokens = options.tokens
   const did = normalizeDID(controller)
   const projection = registry.controllers.get(did)
   if (binding.member == null) {
-    if (binding.capability == null) throw new LeafBindingError('controller-mismatch')
-    const { payload } = readCapability(binding.capability)
+    if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
+    const { payload } = readCapability(
+      resolveToken({ digest: binding.capabilityDigest, lookup: tokens }),
+    )
     const authority = await effectiveAuthorityOf({
       leaf: { did: payload.aud, binding, leafKey: capabilityKey(payload).publicKey },
       registry,
@@ -266,20 +280,32 @@ export async function leafExpiry({
 }
 
 type ReplacesRevokedIssuerParams = {
+  tokens: TokenLookup
   group: GroupHandle
   binding: ControllerBinding
   old: ControllerBinding
 }
 
-function replacesRevokedIssuer({ group, binding, old }: ReplacesRevokedIssuerParams): boolean {
+function replacesRevokedIssuer({
+  tokens,
+  group,
+  binding,
+  old,
+}: ReplacesRevokedIssuerParams): boolean {
   const controller = group.anchor.controller
   if (controller == null || normalizeDID(binding.id) !== normalizeDID(controller)) return false
-  if (binding.member != null || old.member != null || old.capability == null) return false
-  if (binding.capability == null) throw new LeafBindingError('controller-mismatch')
-  if (readCapability(binding.capability).payload.cap !== undefined) return false
-  const current = readCapability(old.capability).payload
+  if (binding.member != null || old.member != null || old.capabilityDigest == null) return false
+  if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
+  if (
+    readCapability(resolveToken({ digest: binding.capabilityDigest, lookup: tokens })).payload
+      .capDigest !== undefined
+  )
+    return false
+  const current = readCapability(
+    resolveToken({ digest: old.capabilityDigest, lookup: tokens }),
+  ).payload
   return (
-    current.cap !== undefined &&
+    current.capDigest !== undefined &&
     group.registry.devices.get(normalizeDID(current.iss))?.status === 'revoked'
   )
 }
@@ -299,6 +325,7 @@ async function checkBinding({
   welcome = false,
   judging = { registry: group.registry, stage: 'full', mode: 'admit' },
 }: CheckBindingParams): Promise<void> {
+  const tokens = judging.tokens ?? group.tokenLookup()
   const parsed = identity(leaf)
   const binding = parsed.controller
   const controller = group.anchor.controller
@@ -312,7 +339,9 @@ async function checkBinding({
   if (
     controller == null &&
     binding != null &&
-    memberRootsOf({ binding, leafDID: parsed.id }).some(({ root }) => root.kind === 'member')
+    memberRootsOf({ tokens, binding, leafDID: parsed.id }).some(
+      ({ root }) => root.kind === 'member',
+    )
   )
     throw new LeafBindingError('controller-mismatch')
   const registry = judging.registry
@@ -345,13 +374,14 @@ async function checkBinding({
     if (
       binding != null &&
       old.controller != null &&
-      bindingIssuedAt(binding) < bindingIssuedAt(old.controller) &&
-      !replacesRevokedIssuer({ group, binding, old: old.controller })
+      bindingIssuedAt(binding, tokens) < bindingIssuedAt(old.controller, tokens) &&
+      !replacesRevokedIssuer({ tokens, group, binding, old: old.controller })
     )
       throw new LeafBindingError('renewal-order')
   }
   if (binding == null) return
   checkHolderEvidence({
+    tokens,
     parsed,
     signaturePublicKey: leaf.signaturePublicKey,
     trustedGrantLifetime:
@@ -360,13 +390,18 @@ async function checkBinding({
         : (group.anchor.trustedGrantLifetime ?? 2_592_000),
   })
   if (binding.member == null) {
-    if (binding.capability == null) throw new LeafBindingError('controller-mismatch')
-    const payload = readCapability(binding.capability).payload
+    if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
+    const payload = readCapability(
+      resolveToken({ digest: binding.capabilityDigest, lookup: tokens }),
+    ).payload
     assertCapabilityLifetime(
       payload,
       controller == null ? MAX_LEAF_LIFETIME : (group.anchor.leafLifetime ?? 86_400),
     )
-    const parent = Array.isArray(payload.cap) ? payload.cap[0] : payload.cap
+    const parent =
+      payload.capDigest == null
+        ? undefined
+        : resolveToken({ digest: payload.capDigest, lookup: tokens })
     if (parent != null)
       assertCapabilityLifetime(
         readCapability(parent).payload,
@@ -375,9 +410,9 @@ async function checkBinding({
           : (group.anchor.trustedGrantLifetime ?? 2_592_000),
       )
     if (
-      payload.cap != null &&
+      payload.capDigest != null &&
       denied.has(normalizeDID(payload.iss)) &&
-      !((welcome || judging.mode === 'retain') && isEvidencedChild({ group, leaf, denied }))
+      !((welcome || judging.mode === 'retain') && isEvidencedChild({ group, leaf, denied, tokens }))
     )
       throw new LeafBindingError('denied-issuer')
   }
@@ -403,7 +438,7 @@ type CheckAdmissionExpiryParams = {
   group: GroupHandle
   leaf: LeafCredentialFacts
   registry?: DeviceRegistry
-  options?: YieldOptions
+  options?: YieldOptions & { tokens?: TokenLookup }
 }
 
 async function checkAdmissionExpiry({
@@ -415,6 +450,7 @@ async function checkAdmissionExpiry({
   const binding = identity(leaf).controller
   if (binding == null) return
   const expiry = await leafExpiry({
+    tokens: options?.tokens ?? group.tokenLookup(),
     binding,
     registry,
     controller: binding.id,
@@ -459,6 +495,7 @@ async function validateBoundLeaf({
   welcome = false,
   judging = { registry: group.registry, stage: 'full', mode: 'admit' },
 }: ValidateBoundLeafParams): Promise<void> {
+  const tokens = judging.tokens ?? group.tokenLookup()
   await checkBinding({
     group,
     leaf: leafFacts(leaf),
@@ -467,6 +504,7 @@ async function validateBoundLeaf({
     judging,
   })
   await leaf.verify({
+    tokens: () => tokens,
     crypto: group.crypto,
     yield: judging.yield,
     judging: () => ({
@@ -532,6 +570,7 @@ export function isUnchangedLeaf({ tree, index, leaf }: IsUnchangedLeafParams): b
 type SurvivorOrigin = { kind: 'commit'; before: OwnedTree } | { kind: 'welcome' }
 
 type CheckSurvivorsParams = {
+  tokens?: TokenLookup
   group: GroupHandle
   tree: TreeView
   registry: DeviceRegistry
@@ -545,10 +584,11 @@ async function checkSurvivors({
   registry,
   origin,
   policy,
+  tokens = group.tokenLookup(),
 }: CheckSurvivorsParams): Promise<void> {
   const denied = denySetOf(registry)
   const controller = group.anchor.controller
-  const options = { crypto: group.crypto, yield: policy?.yield }
+  const options = { crypto: group.crypto, yield: policy?.yield, tokens }
   for (const member of tree.leaves()) {
     const leaf = member
     const old = origin.kind === 'commit' ? leafAt(origin.before, member.leafIndex) : undefined
@@ -565,13 +605,16 @@ async function checkSurvivors({
     }
     const binding = parsed.controller
     const payload =
-      binding.member != null || binding.capability == null
+      binding.member != null || binding.capabilityDigest == null
         ? undefined
-        : readCapability(binding.capability).payload
+        : readCapability(resolveToken({ digest: binding.capabilityDigest, lookup: tokens })).payload
     if (
-      payload?.cap != null &&
+      payload?.capDigest != null &&
       denied.has(normalizeDID(payload.iss)) &&
-      !((origin.kind === 'welcome' || unchanged) && isEvidencedChild({ group, leaf, denied }))
+      !(
+        (origin.kind === 'welcome' || unchanged) &&
+        isEvidencedChild({ group, leaf, denied, tokens })
+      )
     )
       throw new LeafBindingError('denied-issuer')
     if (controller != null) {
@@ -599,6 +642,7 @@ export async function validateWelcomeTree(
   group: GroupHandle,
   judging: JudgingContext = { registry: group.registry, stage: 'full', mode: 'rejudge' },
 ): Promise<void> {
+  const tokens = group.tokenLookup()
   for (const { leafIndex, leaf } of stateLeaves(engineStateFor(group))) {
     await validateBoundLeaf({ group, leaf, welcome: true, judging })
     if (judging.stage === 'full' && leafIndex === group.ownLeafIndex)
@@ -611,6 +655,7 @@ export async function validateWelcomeTree(
   }
   if (judging.stage === 'full')
     await checkSurvivors({
+      tokens,
       group,
       tree: treeView(engineStateFor(group)),
       registry: judging.registry ?? group.registry,
@@ -622,6 +667,7 @@ export async function validateWelcomeTree(
 }
 
 export type PrepareLifecycleGateParams = YieldOptions & {
+  tokens?: TokenLookup
   group: GroupHandle
   entries: Array<VerifiedLedgerEntry>
   candidateRegistry: DeviceRegistry
@@ -639,7 +685,8 @@ export async function prepareLifecycleGate(
 ): Promise<LifecycleGate> {
   const { group, entries, candidateRegistry, context, externalLeaf } = params
   const controller = group.anchor.controller
-  const options = { crypto: group.crypto, yield: params.yield }
+  const tokens = params.tokens ?? group.tokenLookup()
+  const options = { crypto: group.crypto, yield: params.yield, tokens }
   if (controller == null) {
     for (const { entry, issuer } of entries) {
       if (entry.type !== DEVICE_ENTRY_TYPE) continue
@@ -717,8 +764,15 @@ export async function prepareLifecycleGate(
     let registry = group.registry
     for (const entry of lifecycleEntries) {
       const verified = entry as VerifiedLedgerEntry<DeviceValue>
-      const effects = await verifyLifecycleProof({ group, verified, registry, policy: options })
+      const effects = await verifyLifecycleProof({
+        tokens,
+        group,
+        verified,
+        registry,
+        policy: options,
+      })
       registry = await registryApply({
+        tokens,
         verified,
         state: registry,
         controllerID: controller,
@@ -731,6 +785,7 @@ export async function prepareLifecycleGate(
   const judging = (index: number | undefined, leaf: LeafCredentialFacts): JudgingContext => {
     const held = index == null ? undefined : leafAt(before, index)
     return {
+      tokens,
       registry: candidateRegistry,
       stage: 'full',
       mode: held != null && sameLeaf(leafFacts(held), leaf) ? 'retain' : 'admit',
@@ -906,7 +961,7 @@ export async function prepareLifecycleGate(
               previous: leafFacts(old),
               judging: judging(target, replacement),
             })
-            assertNewerBinding(replacement, leafFacts(old))
+            assertNewerBinding(replacement, leafFacts(old), tokens)
           }
           if (controller != null && (old == null || !(authorised || replacement != null)))
             throw new Error('Unauthorised Remove')
@@ -940,6 +995,7 @@ export async function prepareLifecycleGate(
     if (incoming.kind === 'commit') await checkTime(incoming.candidate)
     checkSize(incoming.candidate)
     await checkSurvivors({
+      tokens,
       group,
       tree: incoming.candidate,
       registry: candidateRegistry,
@@ -1002,6 +1058,7 @@ export async function prepareLifecycleGate(
     await checkTime(treeView(state))
     checkSize(treeView(state))
     await checkSurvivors({
+      tokens,
       group,
       tree: treeView(state),
       registry: candidateRegistry,
@@ -1013,6 +1070,7 @@ export async function prepareLifecycleGate(
 }
 
 export type AssertSenderNotLapsedParams = YieldOptions & {
+  tokens?: TokenLookup
   group: GroupHandle
   tree: OwnedTree
   leafIndex: number | null | undefined
@@ -1029,7 +1087,8 @@ export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams)
   const expected = data instanceof Uint8Array ? decodeLedgerHead(data) : null
   if (expected == null) throw new Error('Missing epoch ledger head')
   const registry = await registryAt({ group, head: expected.head, yield: params.yield })
-  const options = { crypto: group.crypto, yield: params.yield }
+  const tokens = params.tokens ?? group.tokenLookup()
+  const options = { crypto: group.crypto, yield: params.yield, tokens }
   const binding = identity(leafFacts(leaf)).controller
   const expiry =
     binding == null ? undefined : await leafExpiry({ binding, registry, controller, ...options })
@@ -1057,6 +1116,7 @@ export type AssertRecoveryBindingParams = YieldOptions & {
 export async function assertRecoveryBinding(params: AssertRecoveryBindingParams): Promise<void> {
   const { group, identity: ownIdentity, controller } = params
   assertBindingAuthorTime({
+    tokens: group.tokenLookup(),
     controller: controller,
     nowSeconds: Math.floor(params.now() / 1000),
   })
@@ -1086,6 +1146,7 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
   if (
     (await attestedTreeTime({
       tree: tree,
+      tokens: group.tokenLookup(),
       registry: group.registry,
       controllerID,
       crypto: group.crypto,

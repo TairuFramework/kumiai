@@ -35,7 +35,7 @@ import { didFromCredential } from './credential.js'
 import { fromEngineExtensionList } from './extensions.js'
 import { type IncomingFacts, incomingFacts } from './incoming.js'
 import { leafAt } from './lifecycle.js'
-import { type NativeState, nativeContext, nativeState } from './native-state.js'
+import { type NativeContext, type NativeState, nativeContext, nativeState } from './native-state.js'
 import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
 import type { EngineCheckpoint, EngineContext, EngineState } from './state.js'
 import { ownedLeaf, stateLeafTree } from './state-access.js'
@@ -187,26 +187,33 @@ export function readPrivateFrame(
   }
 }
 
-export function readExternalCommit(decoded: unknown): { did: string | undefined } | undefined {
+export function readExternalCommit(
+  decoded: unknown,
+): { did: string | undefined; authenticatedData: Uint8Array } | undefined {
   if (decoded == null || typeof decoded !== 'object') return undefined
   const frame = decoded as { wireformat?: unknown; publicMessage?: unknown }
   if (frame.wireformat !== wireformats.mls_public_message) return undefined
   const pm = frame.publicMessage as { senderType?: unknown; content?: unknown } | undefined
   if (pm == null || pm.senderType !== senderTypes.new_member_commit) return undefined
-  const content = pm.content as { contentType?: unknown; commit?: unknown } | undefined
+  const content = pm.content as
+    | { contentType?: unknown; commit?: unknown; authenticatedData: Uint8Array }
+    | undefined
   if (content == null || content.contentType !== contentTypes.commit) return undefined
   const commit = content.commit as { path?: unknown } | undefined
   const path = commit?.path as { leafNode?: unknown } | undefined
-  if (path == null) return { did: undefined }
+  if (path == null) return { did: undefined, authenticatedData: content.authenticatedData }
   const leafNode = path.leafNode as { credential?: unknown } | undefined
   const credential = leafNode?.credential as { identity?: unknown } | undefined
   if (credential == null || !(credential.identity instanceof Uint8Array)) {
-    return { did: undefined }
+    return { did: undefined, authenticatedData: content.authenticatedData }
   }
   try {
-    return { did: parseMLSCredentialIdentity(credential.identity).id }
+    return {
+      did: parseMLSCredentialIdentity(credential.identity).id,
+      authenticatedData: content.authenticatedData,
+    }
   } catch {
-    return { did: undefined }
+    return { did: undefined, authenticatedData: content.authenticatedData }
   }
 }
 
@@ -283,6 +290,7 @@ export async function decrypt({
     pm,
   })
   await assertSenderNotLapsed({
+    tokens: group.tokenLookup(pm.epoch),
     group,
     tree: stateLeafTree({ ...nativeState(state), ratchetTree: epochTree } as NativeState),
     leafIndex,
@@ -339,6 +347,7 @@ export async function decryptStaged({
     pm,
   })
   await assertSenderNotLapsed({
+    tokens: group.tokenLookup(pm.epoch),
     group,
     tree: stateLeafTree({ ...nativeState(state), ratchetTree: epochTree } as NativeState),
     leafIndex,
@@ -460,7 +469,10 @@ export async function prejudge({
   let incoming: IncomingFacts | undefined
   await runFrame({
     state: nativeState(state),
-    context: nativeContext(context),
+    context: {
+      ...nativeContext(context),
+      authService: { batchSize: 1, validateCredentialBatch: async () => ({ kind: 'ok' as const }) },
+    } as NativeContext,
     frame,
     action: (seen) => {
       incoming = seen
@@ -500,4 +512,17 @@ export async function processFrame({
   return result.kind === 'newState'
     ? { ...base, kind: 'newState', actionTaken: result.actionTaken }
     : { ...base, kind: 'applicationMessage', message: result.message }
+}
+
+export function readPublicCommitData(decoded: unknown): Uint8Array | undefined {
+  const frame = decoded as {
+    wireformat?: number
+    publicMessage?: { content?: { contentType?: number; authenticatedData?: Uint8Array } }
+  }
+  if (
+    frame.wireformat !== wireformats.mls_public_message ||
+    frame.publicMessage?.content?.contentType !== contentTypes.commit
+  )
+    return undefined
+  return frame.publicMessage.content.authenticatedData
 }

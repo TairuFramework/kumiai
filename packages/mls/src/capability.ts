@@ -1,4 +1,9 @@
-import { audienceConfirmation, type CapabilityPayload, hasPermission } from '@kokuin/capability'
+import {
+  audienceConfirmation,
+  type CapabilityPayload,
+  capabilityDigest,
+  hasPermission,
+} from '@kokuin/capability'
 import { tryDecodeKey } from '@kokuin/controller'
 import {
   isSignedToken,
@@ -24,7 +29,7 @@ type LeafCapabilityPayload = CapabilityPayload & {
   iat: number
   exp: number
   nbf?: number
-  cap?: string | Array<string>
+  capDigest?: string
 }
 
 export function readCapability(raw: string): SignedToken<LeafCapabilityPayload> {
@@ -165,7 +170,8 @@ export async function mintLeafCapability(params: MintLeafCapabilityParams): Prom
     }
   } else {
     const parent = readCapability(params.parent)
-    if (parent.payload.cap !== undefined) throw new LeafBindingError('chain-depth')
+    if (parent.payload.capDigest !== undefined || parent.payload.cap !== undefined)
+      throw new LeafBindingError('chain-depth')
     assertControllerGrant(parent.payload, params.controllerID)
     if (
       !hasPermission({
@@ -192,7 +198,9 @@ export async function mintLeafCapability(params: MintLeafCapabilityParams): Prom
       throw new Error('Parent capability is not valid at issuance')
     }
     return stringifyToken(
-      await params.signer.signToken({ payload: { ...payload, cap: params.parent } }),
+      await params.signer.signToken({
+        payload: { ...payload, capDigest: capabilityDigest(params.parent) },
+      }),
     )
   }
   return stringifyToken(await params.signer.signToken({ payload: payload }))

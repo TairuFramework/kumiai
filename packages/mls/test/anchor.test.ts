@@ -23,6 +23,7 @@ import {
   processWelcome,
 } from '../src/group.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 
 describe('group anchor', () => {
   test('an anchor with a structured app survives createGroup → readGroupAnchor', async () => {
@@ -35,13 +36,15 @@ describe('group anchor', () => {
     }
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1, app }
 
-    const { group } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'anchored',
-      extensions: [buildGroupAnchorExtension(anchor)],
-      capabilities: controlCapabilities(),
-    })
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'anchored',
+        extensions: [buildGroupAnchorExtension(anchor)],
+        capabilities: controlCapabilities(),
+      }),
+    )
 
     const read = readGroupAnchor(group)
     expect(read).not.toBeNull()
@@ -54,13 +57,15 @@ describe('group anchor', () => {
     const alice = randomIdentity()
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 2 }
 
-    const { group } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'no-app',
-      extensions: [buildGroupAnchorExtension(anchor)],
-      capabilities: controlCapabilities(),
-    })
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'no-app',
+        extensions: [buildGroupAnchorExtension(anchor)],
+        capabilities: controlCapabilities(),
+      }),
+    )
 
     const read = readGroupAnchor(group)
     expect(read?.creatorDID).toBe(alice.id)
@@ -73,13 +78,15 @@ describe('group anchor', () => {
     const app = { recoverySecret: 'v2-seed', shape: 'unknown-to-v1' }
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 2, app }
 
-    const { group } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'future-anchor',
-      extensions: [buildGroupAnchorExtension(anchor)],
-      capabilities: controlCapabilities(),
-    })
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'future-anchor',
+        extensions: [buildGroupAnchorExtension(anchor)],
+        capabilities: controlCapabilities(),
+      }),
+    )
 
     const read = readGroupAnchor(group)
     expect(read?.creatorDID).toBe(alice.id)
@@ -89,7 +96,9 @@ describe('group anchor', () => {
 
   test('createGroup without extensions auto-anchors with the default creator anchor', async () => {
     const alice = randomIdentity()
-    const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'plain' })
+    const { group } = await createGroup(
+      fixtureOptions({ now: Date.now, identity: alice, groupID: 'plain' }),
+    )
     const read = readGroupAnchor(group)
     expect(read?.creatorDID).toBe(alice.id)
     expect(read?.version).toBe(1)
@@ -104,13 +113,15 @@ describe('group anchor', () => {
       data: new Uint8Array([0xff, 0xff, 0xff]),
     }
     await expect(
-      createGroup({
-        now: Date.now,
-        identity: alice,
-        groupID: 'corrupt',
-        extensions: [corrupt],
-        capabilities: controlCapabilities(),
-      }),
+      createGroup(
+        fixtureOptions({
+          now: Date.now,
+          identity: alice,
+          groupID: 'corrupt',
+          extensions: [corrupt],
+          capabilities: controlCapabilities(),
+        }),
+      ),
     ).rejects.toThrow(/group anchor extension present but could not be decoded/)
   })
 
@@ -120,13 +131,15 @@ describe('group anchor', () => {
     const anchor: GroupAnchor = { creatorDID: mallory.id, version: 1 }
 
     await expect(
-      createGroup({
-        now: Date.now,
-        identity: alice,
-        groupID: 'wrong-creator',
-        extensions: [buildGroupAnchorExtension(anchor)],
-        capabilities: controlCapabilities(),
-      }),
+      createGroup(
+        fixtureOptions({
+          now: Date.now,
+          identity: alice,
+          groupID: 'wrong-creator',
+          extensions: [buildGroupAnchorExtension(anchor)],
+          capabilities: controlCapabilities(),
+        }),
+      ),
     ).rejects.toThrow(
       new RegExp(
         `createGroup: the anchor's creatorDID \\(${mallory.id}\\) must be the creating identity \\(${alice.id}\\)`,
@@ -203,19 +216,23 @@ describe('group anchor', () => {
     const app = { recoverySecret: 'seed', epoch0Admin: 'alice' }
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1, app }
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'anchored-shared',
-      extensions: [buildGroupAnchorExtension(anchor)],
-      capabilities: controlCapabilities(),
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'anchored-shared',
+        extensions: [buildGroupAnchorExtension(anchor)],
+        capabilities: controlCapabilities(),
+      }),
+    )
 
-    const bobBundle = await createKeyPackageBundle({
-      now: Date.now,
-      identity: bob,
-      capabilities: controlCapabilities(),
-    })
+    const bobBundle = await createKeyPackageBundle(
+      fixtureOptions({
+        now: Date.now,
+        identity: bob,
+        capabilities: controlCapabilities(),
+      }),
+    )
 
     const { invite } = await createInvite({
       group: aliceGroup,
@@ -248,13 +265,15 @@ describe('group anchor', () => {
   test('a GCE builder copies the anchor extension verbatim, never a re-encode', async () => {
     const alice = randomIdentity()
     const anchor: GroupAnchor = { creatorDID: alice.id, version: 1, app: { recoverySecret: 's' } }
-    const { group } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'verbatim',
-      extensions: [buildGroupAnchorExtension(anchor)],
-      capabilities: controlCapabilities(),
-    })
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'verbatim',
+        extensions: [buildGroupAnchorExtension(anchor)],
+        capabilities: controlCapabilities(),
+      }),
+    )
 
     const extension = readGroupAnchorExtension(group)
     expect(extension).not.toBeNull()
@@ -320,14 +339,16 @@ test('a binding enriches an app-bearing supplied anchor with explicit lifecycle 
   const { identity, controller } = await suppliedAnchorFixture()
   const app = { recoverySecret: 'c2VjcmV0', nested: { label: 'agents' } }
   const supplied = buildCurrentGroupAnchorExtension({ creatorDID: identity.id, app })
-  const { group } = await createGroup({
-    now: Date.now,
-    identity,
-    groupID: 'supplied-lifecycle',
-    controller,
-    controllerLog: { chain: controller.prefix, events: [] },
-    extensions: [supplied],
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'supplied-lifecycle',
+      controller,
+      controllerLog: { chain: controller.prefix, events: [] },
+      extensions: [supplied],
+    }),
+  )
   expect(readGroupAnchor(group)).toEqual({
     creatorDID: identity.id,
     version: 1,
@@ -342,23 +363,25 @@ test('a binding enriches an app-bearing supplied anchor with explicit lifecycle 
 test('enrichment preserves a supplied version and app while materialising missing lifetimes', async () => {
   const { identity, controller } = await suppliedAnchorFixture()
   const app = { recoverySecret: 'future-seed' }
-  const { group } = await createGroup({
-    now: Date.now,
-    identity,
-    groupID: 'supplied-partial-lifecycle',
-    controller,
-    controllerLog: { chain: controller.prefix, events: [] },
-    leafLifetime: 7200,
-    trustedGrantLifetime: 86_400,
-    extensions: [
-      buildGroupAnchorExtension({
-        creatorDID: identity.id,
-        version: 2,
-        app,
-        controller: controller.id,
-      }),
-    ],
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'supplied-partial-lifecycle',
+      controller,
+      controllerLog: { chain: controller.prefix, events: [] },
+      leafLifetime: 7200,
+      trustedGrantLifetime: 86_400,
+      extensions: [
+        buildGroupAnchorExtension({
+          creatorDID: identity.id,
+          version: 2,
+          app,
+          controller: controller.id,
+        }),
+      ],
+    }),
+  )
   const bytes = readGroupAnchorExtension(group)?.data
   if (!(bytes instanceof Uint8Array)) throw new Error('expected anchor bytes')
   expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual({
@@ -378,14 +401,16 @@ test.each([
 ])('supplied lifecycle fields must agree with creation defaults: %j', async (fields) => {
   const { identity, controller } = await suppliedAnchorFixture()
   await expect(
-    createGroup({
-      now: Date.now,
-      identity,
-      groupID: 'supplied-default-conflict',
-      controller,
-      controllerLog: { chain: controller.prefix, events: [] },
-      extensions: [buildGroupAnchorExtension({ creatorDID: identity.id, version: 1, ...fields })],
-    }),
+    createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'supplied-default-conflict',
+        controller,
+        controllerLog: { chain: controller.prefix, events: [] },
+        extensions: [buildGroupAnchorExtension({ creatorDID: identity.id, version: 1, ...fields })],
+      }),
+    ),
   ).rejects.toThrow()
 })
 
@@ -394,23 +419,25 @@ test.each([{ leafLifetime: 86_400 }, { trustedGrantLifetime: 2_592_000 }])(
   async (fields) => {
     const { identity, controller } = await suppliedAnchorFixture()
     await expect(
-      createGroup({
-        now: Date.now,
-        identity,
-        groupID: 'supplied-option-conflict',
-        controller,
-        controllerLog: { chain: controller.prefix, events: [] },
-        leafLifetime: 7200,
-        trustedGrantLifetime: 86_400,
-        extensions: [
-          buildGroupAnchorExtension({
-            creatorDID: identity.id,
-            version: 1,
-            controller: controller.id,
-            ...fields,
-          }),
-        ],
-      }),
+      createGroup(
+        fixtureOptions({
+          now: Date.now,
+          identity,
+          groupID: 'supplied-option-conflict',
+          controller,
+          controllerLog: { chain: controller.prefix, events: [] },
+          leafLifetime: 7200,
+          trustedGrantLifetime: 86_400,
+          extensions: [
+            buildGroupAnchorExtension({
+              creatorDID: identity.id,
+              version: 1,
+              controller: controller.id,
+              ...fields,
+            }),
+          ],
+        }),
+      ),
     ).rejects.toThrow()
   },
 )
@@ -418,18 +445,20 @@ test.each([{ leafLifetime: 86_400 }, { trustedGrantLifetime: 2_592_000 }])(
 test('a supplied controller refuses creation without a binding', async () => {
   const { identity, controller } = await suppliedAnchorFixture()
   await expect(
-    createGroup({
-      now: Date.now,
-      identity,
-      groupID: 'supplied-floating-creator',
-      extensions: [
-        buildGroupAnchorExtension({
-          creatorDID: identity.id,
-          version: 1,
-          controller: controller.id,
-        }),
-      ],
-    }),
+    createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'supplied-floating-creator',
+        extensions: [
+          buildGroupAnchorExtension({
+            creatorDID: identity.id,
+            version: 1,
+            controller: controller.id,
+          }),
+        ],
+      }),
+    ),
   ).rejects.toThrow('floating-refused')
 })
 
@@ -442,11 +471,13 @@ test('a supplied standard anchor keeps its exact bytes without a binding', async
       2,
     ),
   )
-  const { group } = await createGroup({
-    now: Date.now,
-    identity,
-    groupID: 'supplied-standard-bytes',
-    extensions: [{ type: GROUP_ANCHOR_EXTENSION_TYPE, data: bytes }],
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'supplied-standard-bytes',
+      extensions: [{ type: GROUP_ANCHOR_EXTENSION_TYPE, data: bytes }],
+    }),
+  )
   expect(readGroupAnchorExtension(group)?.data).toEqual(bytes)
 })

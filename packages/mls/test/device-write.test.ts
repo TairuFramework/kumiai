@@ -27,6 +27,7 @@ import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { controllerOf, DEVICE_ENTRY_TYPE } from '../src/registry.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
+import { fixtureCarriedTokens, fixtureLookup } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import {
   buildBoundKeyPackageBundle,
@@ -118,7 +119,11 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   })
   if (winner.status !== 'built') throw new Error('Missing winning revoke')
   publishTokens(tokens, winner.result.newGroup)
-  await group.processMessage({ message: winner.result.commitMessage, persist: async () => {} })
+  await group.processMessage({
+    resolveCarriedTokens: async () => winner.result.carriedTokens,
+    message: winner.result.commitMessage,
+    persist: async () => {},
+  })
   expect(
     await acceptsCredential(engineContext(group).authService, {
       credential,
@@ -133,6 +138,7 @@ test.each(['leafLifetime', 'trustedGrantLifetime'] as const)(
   async (limit) => {
     const { group } = await lifecycleGroup()
     const candidate = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
       group,
       state: structuredClone(engineState(group)) as EngineState,
     })
@@ -247,7 +253,10 @@ describe('deny seam', () => {
     expect(res.newGroup.currentDenySet().has(normalizeDID(g.targetDeviceID))).toBe(true)
 
     publishTokens(g.tokens, res.newGroup)
-    await g.creatorGroup.processMessage({ message: res.commitMessage })
+    await g.creatorGroup.processMessage({
+      resolveCarriedTokens: async () => res.carriedTokens,
+      message: res.commitMessage,
+    })
     expect(g.creatorGroup.findMemberLeafIndex(g.targetDeviceID)).toBeUndefined()
     expect(g.creatorGroup.currentDenySet().has(normalizeDID(g.targetDeviceID))).toBe(true)
   })
@@ -274,7 +283,10 @@ describe('deny seam', () => {
       capability,
     })
     publishTokens(tokens, added)
-    await creatorGroup.processMessage({ message: addCommit })
+    await creatorGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(addCommit),
+      message: addCommit,
+    })
 
     const { newGroup: revoked } = await revokeDevice({
       group: added,
@@ -321,7 +333,10 @@ describe('receive-path acceptance (the symmetric device carve-out)', () => {
     })
 
     publishTokens(tokens, newGroup)
-    await creatorGroup.processMessage({ message: commitMessage })
+    await creatorGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
 
     expect(controllerOf({ registry: creatorGroup.registry, deviceDID: deviceID })).toBe(
       normalizeDID(controllerID),
@@ -355,7 +370,10 @@ describe('receive-path acceptance (the symmetric device carve-out)', () => {
     })
 
     publishTokens(tokens, newGroup)
-    await creatorGroup.processMessage({ message: commitMessage })
+    await creatorGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
 
     expect(creatorGroup.findMemberLeafIndex(targetIdentity.id)).toBeTypeOf('number')
     expect(controllerOf({ registry: creatorGroup.registry, deviceDID: targetIdentity.id })).toBe(
@@ -375,7 +393,10 @@ describe('receive-path acceptance (the symmetric device carve-out)', () => {
     })
 
     publishTokens(tokens, newGroup)
-    await creatorGroup.processMessage({ message: commitMessage })
+    await creatorGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
 
     expect(creatorGroup.findMemberLeafIndex(targetDeviceID)).toBeUndefined()
     expect(creatorGroup.currentDenySet().has(normalizeDID(targetDeviceID))).toBe(true)
@@ -423,9 +444,12 @@ describe('receive-path acceptance (the symmetric device carve-out)', () => {
 
     g.tokens.set(entryID, token)
     const epochBefore = g.creatorGroup.epoch
-    await expect(g.creatorGroup.processMessage({ message: craftedCommit })).rejects.toThrow(
-      CommitRejectedError,
-    )
+    await expect(
+      g.creatorGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(craftedCommit),
+        message: craftedCommit,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(g.creatorGroup.epoch).toBe(epochBefore)
     expect(
       controllerOf({ registry: g.creatorGroup.registry, deviceDID: forgedSubject }),
@@ -447,9 +471,12 @@ describe('receive-path acceptance (the symmetric device carve-out)', () => {
     const bareRemoveCommit = encode(mlsMessageEncoder, result.commit)
 
     const epochBefore = creatorGroup.epoch
-    await expect(creatorGroup.processMessage({ message: bareRemoveCommit })).rejects.toThrow(
-      CommitRejectedError,
-    )
+    await expect(
+      creatorGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(bareRemoveCommit),
+        message: bareRemoveCommit,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(creatorGroup.epoch).toBe(epochBefore)
     expect(creatorGroup.findMemberLeafIndex(targetDeviceID)).toBeTypeOf('number')
   })

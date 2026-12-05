@@ -41,6 +41,7 @@ import {
   MLS_LEAF_RES,
   readCapability,
 } from '../capability.js'
+import { resolveToken, type TokenLookup } from '../capability-tokens.js'
 import { foldChain } from '../controller-log.js'
 import { type MLSCredentialIdentity, parseMLSCredentialIdentity } from '../credential.js'
 import { createRegistryControllerResolver, prefixRelation } from '../embedded-resolver.js'
@@ -107,6 +108,7 @@ function matchesLeafKey(parsed: MLSCredentialIdentity, signaturePublicKey: Uint8
 }
 
 export type JudgingContext = YieldOptions & {
+  tokens?: TokenLookup
   registry?: DeviceRegistry
   stage: 'structural' | 'full'
   mode: 'admit' | 'retain' | 'rejudge'
@@ -119,6 +121,7 @@ export type DIDAuthenticationDependenciesMayKeepDeniedIssuerParams = {
 
 export type DIDAuthenticationDependencies = CryptoOptions &
   YieldOptions & {
+    tokens: () => TokenLookup
     deviceDenySet?: () => ReadonlySet<string>
     judging?: () => JudgingContext
     leafLifetime?: () => number | undefined
@@ -134,6 +137,7 @@ function isDenied(denied: ReadonlySet<string>, did: string): boolean {
 
 type VerifyPinnedCapabilityParams = CryptoOptions &
   YieldOptions & {
+    tokens?: TokenLookup
     capability: string
     resolver?: DIDMethodResolver
     stage?: JudgingContext['stage']
@@ -167,6 +171,7 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
   }
   const token = readCapability(params.capability)
   const payload = token.payload
+  if (payload.cap !== undefined) throw new LeafBindingError('capability-invalid')
   const ceiling = params.trustedGrant ? MAX_TRUSTED_GRANT_LIFETIME : MAX_LEAF_LIFETIME
   const lifetime = params.trustedGrant ? params.trustedGrantLifetime : params.leafLifetime
   assertCapabilityLifetime(payload, Math.min(lifetime ?? ceiling, ceiling))
@@ -211,7 +216,7 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
       maxMemberGrantLifetime: MAX_TRUSTED_GRANT_LIFETIME,
     })
   }
-  if (payload.cap === undefined) {
+  if (payload.capDigest === undefined) {
     assertControllerGrant(payload, params.controllerID)
     const verified = await verifyToken({
       yield: params.yield,
@@ -227,11 +232,11 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
     return
   }
   if (params.directOnly) throw new LeafBindingError('chain-depth')
-  const parents = Array.isArray(payload.cap) ? payload.cap : [payload.cap]
-  const parentRaw = parents[0]
-  if (parents.length !== 1 || parentRaw == null) throw new LeafBindingError('chain-depth')
+  if (params.tokens == null) throw new LeafBindingError('capability-missing')
+  const parentRaw = resolveToken({ digest: payload.capDigest, lookup: params.tokens })
   const parent = readCapability(parentRaw)
-  if (parent.payload.cap !== undefined) throw new LeafBindingError('chain-depth')
+  if (parent.payload.capDigest !== undefined || parent.payload.cap !== undefined)
+    throw new LeafBindingError('chain-depth')
   assertControllerGrant(parent.payload, params.controllerID)
   assertCapabilityLifetime(
     parent.payload,
@@ -277,7 +282,7 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
   assertValidDelegation({ from: verifiedParent.payload, to: payload, atTime: payload.iat })
 
   if (normalizeDID(payload.iss) === normalizeDID(payload.sub)) await check(parent.payload)
-  await check(payload)
+  await check({ ...payload, cap: parentRaw })
 }
 
 function withoutIssuer(denied: ReadonlySet<string>, capability: string): ReadonlySet<string> {
@@ -286,12 +291,14 @@ function withoutIssuer(denied: ReadonlySet<string>, capability: string): Readonl
 }
 
 export type CheckHolderEvidenceParams = {
+  tokens: TokenLookup
   parsed: MLSCredentialIdentity
   signaturePublicKey: Uint8Array
   trustedGrantLifetime?: number
 }
 
 export function checkHolderEvidence({
+  tokens,
   parsed,
   signaturePublicKey,
   trustedGrantLifetime = MAX_TRUSTED_GRANT_LIFETIME,
@@ -299,19 +306,23 @@ export function checkHolderEvidence({
   const binding = parsed.controller
   if (binding == null) return
   if (binding.member != null) return
-  if (binding.capability == null) throw new LeafBindingError('controller-mismatch')
-  const leafPayload = readCapability(binding.capability).payload
-  if (leafPayload.cap === undefined) {
-    if (binding.holderGrant != null) throw new LeafBindingError('holder-evidence-mismatch')
+  if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
+  const leafPayload = readCapability(
+    resolveToken({ digest: binding.capabilityDigest, lookup: tokens }),
+  ).payload
+  if (leafPayload.capDigest === undefined) {
+    if (binding.holderGrantDigest != null) throw new LeafBindingError('holder-evidence-mismatch')
     return
   }
-  if (binding.holderGrant == null) throw new LeafBindingError('missing-holder-evidence')
+  if (binding.holderGrantDigest == null) throw new LeafBindingError('missing-holder-evidence')
   try {
-    const grant = readCapability(binding.holderGrant).payload
+    const grant = readCapability(
+      resolveToken({ digest: binding.holderGrantDigest, lookup: tokens }),
+    ).payload
     assertControllerGrant(grant, binding.id)
     assertCapabilityLifetime(grant, Math.min(trustedGrantLifetime, MAX_TRUSTED_GRANT_LIFETIME))
     if (
-      grant.cap !== undefined ||
+      grant.capDigest !== undefined ||
       grant.iat > leafPayload.iat ||
       grant.exp <= leafPayload.iat ||
       (grant.nbf != null && grant.nbf > leafPayload.iat) ||
@@ -324,17 +335,19 @@ export function checkHolderEvidence({
     if (
       cause instanceof LeafBindingError &&
       cause.reason === 'lifetime-cap' &&
-      readCapability(binding.holderGrant).payload.mbr != null
+      readCapability(resolveToken({ digest: binding.holderGrantDigest, lookup: tokens })).payload
+        .mbr != null
     )
       throw cause
     const error = new LeafBindingError('holder-evidence-mismatch')
     error.cause = cause
     throw error
   }
-  return binding.holderGrant
+  return resolveToken({ digest: binding.holderGrantDigest, lookup: tokens })
 }
 
 export type HasHolderEvidenceParams = {
+  tokens: TokenLookup
   parsed: MLSCredentialIdentity
   signaturePublicKey: Uint8Array
   denied: ReadonlySet<string>
@@ -342,6 +355,7 @@ export type HasHolderEvidenceParams = {
 }
 
 export function hasHolderEvidence({
+  tokens,
   parsed,
   signaturePublicKey,
   denied,
@@ -349,10 +363,14 @@ export function hasHolderEvidence({
 }: HasHolderEvidenceParams): boolean {
   const binding = parsed.controller
   if (binding == null || binding.member != null || isDenied(denied, parsed.id)) return false
-  if (binding.capability == null) throw new LeafBindingError('controller-mismatch')
+  if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
   try {
-    if (readCapability(binding.capability).payload.cap === undefined) return false
-    return checkHolderEvidence({ parsed, signaturePublicKey, trustedGrantLifetime }) != null
+    if (
+      readCapability(resolveToken({ digest: binding.capabilityDigest, lookup: tokens })).payload
+        .capDigest === undefined
+    )
+      return false
+    return checkHolderEvidence({ tokens, parsed, signaturePublicKey, trustedGrantLifetime }) != null
   } catch {
     return false
   }
@@ -361,13 +379,13 @@ export function hasHolderEvidence({
 export type VerifyLeafCredentialParams = {
   credential: Credential
   signaturePublicKey: Uint8Array
-  deps?: DIDAuthenticationDependencies
+  deps: DIDAuthenticationDependencies
 }
 
 export async function verifyLeafCredential({
   credential,
   signaturePublicKey,
-  deps = {},
+  deps,
 }: VerifyLeafCredentialParams): Promise<void> {
   if (credential.credentialType !== defaultCredentialTypes.basic) {
     throw new Error('Unsupported MLS credential type')
@@ -377,7 +395,8 @@ export async function verifyLeafCredential({
   const judging: JudgingContext = deps.judging?.() ?? { stage: 'full', mode: 'admit' }
   const registry = judging.registry
   const structural = judging.stage === 'structural'
-  const options: CryptoOptions & YieldOptions = { yield: deps.yield, crypto: deps.crypto }
+  const tokens = deps.tokens()
+  const options = { yield: deps.yield, crypto: deps.crypto, tokens }
   const denied = structural
     ? EMPTY_DENY
     : (deps.deviceDenySet?.() ?? (registry == null ? EMPTY_DENY : denySetOf(registry)))
@@ -402,7 +421,7 @@ export async function verifyLeafCredential({
       throw new LeafBindingError('generation-floor')
   }
   try {
-    const roots = memberRootsOf({ binding, leafDID: parsed.id })
+    const roots = memberRootsOf({ tokens, binding, leafDID: parsed.id })
     const primary = roots[0]
     const checkEpochCap = async () => {
       if (judging.mode !== 'admit' || primary?.root.kind !== 'member' || registry == null) return
@@ -441,7 +460,9 @@ export async function verifyLeafCredential({
         if (!('root' in authority)) throw new LeafBindingError('member-removed')
         const substitute =
           authority.slot === 'holder'
-            ? binding.holderGrant
+            ? binding.holderGrantDigest == null
+              ? undefined
+              : resolveToken({ digest: binding.holderGrantDigest, lookup: tokens })
             : registry.controllers
                 .get(normalizeDID(binding.id))
                 ?.survivorGrants.get(normalizeDID(parsed.id))
@@ -494,8 +515,9 @@ export async function verifyLeafCredential({
       await checkEpochCap()
       return
     }
-    if (binding.capability == null) throw new LeafBindingError('controller-mismatch')
+    if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
     const common = {
+      tokens,
       yield: deps.yield,
       crypto: deps.crypto,
       prefix: binding.prefix,
@@ -525,8 +547,13 @@ export async function verifyLeafCredential({
       }
     }
 
-    await verifyPinnedCapability({ ...common, capability: binding.capability, stage: 'structural' })
+    await verifyPinnedCapability({
+      ...common,
+      capability: resolveToken({ digest: binding.capabilityDigest, lookup: tokens }),
+      stage: 'structural',
+    })
     const holderGrant = checkHolderEvidence({
+      tokens,
       parsed,
       signaturePublicKey,
       trustedGrantLifetime: common.trustedGrantLifetime,
@@ -586,16 +613,17 @@ export async function verifyLeafCredential({
     const leafDenySet =
       deps.mayKeepDeniedIssuer?.({ credential, signaturePublicKey }) &&
       hasHolderEvidence({
+        tokens,
         parsed,
         signaturePublicKey,
         denied: denySet,
         trustedGrantLifetime: common.trustedGrantLifetime,
       })
-        ? withoutIssuer(denySet, binding.capability)
+        ? withoutIssuer(denySet, resolveToken({ digest: binding.capabilityDigest, lookup: tokens }))
         : denySet
     await verifyPinnedCapability({
       ...common,
-      capability: binding.capability,
+      capability: resolveToken({ digest: binding.capabilityDigest, lookup: tokens }),
       denySet: leafDenySet,
     })
     if (holderGrant != null) {
@@ -673,7 +701,7 @@ export function batchAuthService(
 }
 
 export function createDIDAuthenticationService(
-  deps: DIDAuthenticationDependencies = {},
+  deps: DIDAuthenticationDependencies,
 ): AuthenticationService & {
   validateCredential(credential: Credential, key: Uint8Array): Promise<boolean>
 } {

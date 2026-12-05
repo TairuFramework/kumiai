@@ -20,6 +20,7 @@ import {
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { MissingLedgerEntriesError } from '../src/policy.js'
 import { DEVICE_ENTRY_TYPE } from '../src/registry.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { engineContext, engineState, restoreFromState } from './fixtures/engine.js'
 import { belowGateWelcome, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
@@ -76,12 +77,14 @@ describe('received commit persistence boundary', () => {
         if (token == null) throw new Error(`missing ${id}`)
         return token
       })
-    const { group: created } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'persist-received',
-      resolveLedgerEntries,
-    })
+    const { group: created } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'persist-received',
+        resolveLedgerEntries,
+      }),
+    )
     const bobInvite = await createInvite({
       group: created,
       identity: alice,
@@ -89,7 +92,7 @@ describe('received commit persistence boundary', () => {
       permission: 'member',
     })
     for (const token of bobInvite.invite.ledgerEntries) bodies.set(ledgerEntryDigest(token), token)
-    const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobBundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const addedBob = await commitInvite({
       now: Date.now,
       group: created,
@@ -127,7 +130,11 @@ describe('received commit persistence boundary', () => {
       throw new Error('disk failed')
     })
     await expect(
-      receiver.processMessage({ message: addedNote.commitMessage, persist: failed }),
+      receiver.processMessage({
+        resolveCarriedTokens: async () => addedNote.carriedTokens,
+        message: addedNote.commitMessage,
+        persist: failed,
+      }),
     ).rejects.toThrow('disk failed')
     expect(failed).toHaveBeenCalledOnce()
     expect(engineState(receiver)).toBe(before.state)
@@ -148,7 +155,11 @@ describe('received commit persistence boundary', () => {
       expect(notified).not.toHaveBeenCalled()
       await pending
     })
-    const applying = receiver.processMessage({ message: addedNote.commitMessage, persist })
+    const applying = receiver.processMessage({
+      resolveCarriedTokens: async () => addedNote.carriedTokens,
+      message: addedNote.commitMessage,
+      persist,
+    })
     await vi.waitFor(() => expect(persist).toHaveBeenCalledOnce())
     expect(notified).not.toHaveBeenCalled()
     expect(controlEvents).not.toHaveBeenCalled()
@@ -161,18 +172,20 @@ describe('received commit persistence boundary', () => {
   test('persists a public member commit and rolls it back on failure', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
-    const { group: original } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'persist-public-member',
-    })
+    const { group: original } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'persist-public-member',
+      }),
+    )
     const { invite } = await createInvite({
       group: original,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const added = await commitInvite({
       now: Date.now,
       group: original,
@@ -208,18 +221,20 @@ describe('received commit persistence boundary', () => {
   test('persists an accepted standalone proposal and rolls it back on failure', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
-    const { group: original } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'persist-proposal',
-    })
+    const { group: original } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'persist-proposal',
+      }),
+    )
     const { invite } = await createInvite({
       group: original,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const added = await commitInvite({
       now: Date.now,
       group: original,
@@ -265,12 +280,14 @@ describe('received commit persistence boundary', () => {
         const body = bodies.get(id)
         return body == null ? [] : [body]
       })
-    const { group: original } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'persist-body-rollback',
-      resolveLedgerEntries,
-    })
+    const { group: original } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'persist-body-rollback',
+        resolveLedgerEntries,
+      }),
+    )
     const { invite } = await createInvite({
       group: original,
       identity: alice,
@@ -278,7 +295,7 @@ describe('received commit persistence boundary', () => {
       permission: 'member',
     })
     for (const token of invite.ledgerEntries) bodies.set(ledgerEntryDigest(token), token)
-    const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const added = await commitInvite({
       now: Date.now,
       group: original,
@@ -306,6 +323,7 @@ describe('received commit persistence boundary', () => {
     const committed = await commitLedgerEntries({ group: added.newGroup, tokens: [note] })
     await expect(
       receiver.processMessage({
+        resolveCarriedTokens: async () => committed.carriedTokens,
         message: committed.commitMessage,
         persist: () => {
           throw new Error('disk failed')
@@ -313,10 +331,16 @@ describe('received commit persistence boundary', () => {
       }),
     ).rejects.toThrow('disk failed')
     bodies.delete(id)
-    await expect(receiver.processMessage({ message: committed.commitMessage })).rejects.toThrow(
-      MissingLedgerEntriesError,
-    )
+    await expect(
+      receiver.processMessage({
+        resolveCarriedTokens: async () => committed.carriedTokens,
+        message: committed.commitMessage,
+      }),
+    ).rejects.toThrow(MissingLedgerEntriesError)
     bodies.set(id, note)
-    await receiver.processMessage({ message: committed.commitMessage })
+    await receiver.processMessage({
+      resolveCarriedTokens: async () => committed.carriedTokens,
+      message: committed.commitMessage,
+    })
   })
 })

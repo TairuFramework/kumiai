@@ -23,6 +23,7 @@ import { attestTreeTime } from '../src/group-lifecycle.js'
 import { authenticateLifecycleProof, verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { memberRootStatus } from '../src/member-root.js'
 import * as registry from '../src/registry.js'
+import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { engineState } from './fixtures/engine.js'
 import { belowGateWelcome, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
@@ -50,6 +51,7 @@ function entry({ did, op, proof }: EntryParams): FoldInput<registry.DeviceValue>
 async function replay(did: string, entries: Array<FoldInput>) {
   const drops: Array<FoldDrop> = []
   const folded = await registry.foldControl({
+    tokens: fixtureLookup(),
     entries,
     anchor: { creatorDID: did, controller: did, version: 1 },
     groupID,
@@ -141,6 +143,7 @@ test.each(['re-added', 'concurrent'] as const)(
       timeFloor: 0,
     })
     const applied = await registry.registryApply({
+      tokens: fixtureLookup(),
       verified: clock,
       state: group.registry,
       controllerID: f.did,
@@ -217,7 +220,12 @@ test('attest clock is refused when the issuer has no effective incarnation', asy
   })
   await expect(
     async () =>
-      await registry.registryApply({ verified: clock, state: group.registry, controllerID: f.did }),
+      await registry.registryApply({
+        tokens: fixtureLookup(),
+        verified: clock,
+        state: group.registry,
+        controllerID: f.did,
+      }),
   ).rejects.toThrow(expect.objectContaining({ reason: 'effects-mismatch' }))
 })
 
@@ -244,6 +252,7 @@ test('seed at a later position, or into a recorded log, is refused', async () =>
   await expect(
     async () =>
       await registry.registryApply({
+        tokens: fixtureLookup(),
         verified: entry({ did, op: 'seed', proof: log }).verified,
         state,
         controllerID: did,
@@ -635,6 +644,7 @@ test('seed from [icp, reset(snapshot with a denial)] installs the denial with a 
     events: [],
   }
   const state = await registry.registryApply({
+    tokens: fixtureLookup(),
     verified: entry({ did: f.did, op: 'seed', proof: log }).verified,
     state: registry.registrySeed(),
     controllerID: f.did,
@@ -673,6 +683,7 @@ test('genesis seed with an effective creator and a prior denial installs both at
   const log = { ...f.log, events: [...f.log.events, rmv] }
   const seed = entry({ did: f.did, op: 'seed', proof: log })
   const state = await registry.registryApply({
+    tokens: fixtureLookup(),
     verified: seed.verified,
     state: registry.registrySeed(),
     controllerID: f.did,
@@ -726,6 +737,7 @@ test('seed tombstones a member dropped by settlement without denying its DID', a
   })
   const log = { chain: [f.inception, snapshot, drop], events: [] }
   const state = await registry.registryApply({
+    tokens: fixtureLookup(),
     verified: entry({ did: f.did, op: 'seed', proof: log }).verified,
     state: registry.registrySeed(),
     controllerID: f.did,

@@ -1,6 +1,7 @@
 import { normalizeDID } from '@kokuin/token'
 
 import { readCapability } from './capability.js'
+import { resolveToken, type TokenLookup } from './capability-tokens.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
 import { type LeafFacts, leafFacts, type ProposalFacts } from './engine/incoming.js'
 import { leafFromTree as leafAt } from './engine/lifecycle.js'
@@ -31,21 +32,26 @@ function leafDID(leaf: LeafFacts): string | undefined {
   }
 }
 
-export function bindingIssuedAt(binding: ControllerBinding): number {
+export function bindingIssuedAt(binding: ControllerBinding, tokens: TokenLookup): number {
   if (binding.member != null && binding.iat != null) return binding.iat
-  if (binding.capability == null) throw new LeafBindingError('controller-mismatch')
-  return readCapability(binding.capability).payload.iat
+  if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
+  return readCapability(resolveToken({ digest: binding.capabilityDigest, lookup: tokens })).payload
+    .iat
 }
 
-function leafBindingIssuedAt(leaf: LeafFacts): number | undefined {
+function leafBindingIssuedAt(leaf: LeafFacts, tokens: TokenLookup): number | undefined {
   if (leaf.identity == null) return undefined
   const binding = parseMLSCredentialIdentity(leaf.identity).controller
-  return binding == null ? undefined : bindingIssuedAt(binding)
+  return binding == null ? undefined : bindingIssuedAt(binding, tokens)
 }
 
-export function assertNewerBinding(leaf: LeafFacts, replaced: LeafFacts): void {
-  const next = leafBindingIssuedAt(leaf)
-  const previous = leafBindingIssuedAt(replaced)
+export function assertNewerBinding(
+  leaf: LeafFacts,
+  replaced: LeafFacts,
+  tokens: TokenLookup,
+): void {
+  const next = leafBindingIssuedAt(leaf, tokens)
+  const previous = leafBindingIssuedAt(replaced, tokens)
   if (next == null || previous == null || next <= previous)
     throw new LeafBindingError('renewal-order')
 }

@@ -1,7 +1,10 @@
 import { CAPABILITY_DIGEST_PATTERN, capabilityDigest } from '@kokuin/capability'
 import { b64uToJSON } from '@sozai/json'
 
+import type { LeafBinding } from './device-proof.js'
 import { LeafBindingError } from './errors.js'
+import type { LedgerLogEntry } from './group-handle.js'
+import type { DeviceValue } from './registry.js'
 
 export type TokenSet = ReadonlyMap<string, string>
 
@@ -75,4 +78,40 @@ export function missingTokens({ held, closure, source }: MissingTokensParams): A
   return Array.from(source)
     .filter(([digest]) => digests.has(digest) && !held.has(digest))
     .map(([, token]) => token)
+}
+
+export type CitedTokenDigestsParams = { leaves: Array<LeafBinding>; ledger: Array<LedgerLogEntry> }
+
+export function citedTokenDigests({
+  leaves,
+  ledger,
+}: CitedTokenDigestsParams): ReadonlySet<string> {
+  const cited = new Set<string>()
+  for (const leaf of leaves) {
+    if (leaf.capabilityDigest != null) cited.add(leaf.capabilityDigest)
+    if (leaf.holderGrantDigest != null) cited.add(leaf.holderGrantDigest)
+  }
+  for (const {
+    verified: { entry },
+  } of ledger) {
+    if (entry.type === 'kumiai.device')
+      for (const digest of (entry.value as DeviceValue).survivors ?? []) cited.add(digest)
+  }
+  return cited
+}
+
+export function decodeCapabilityTokens(data: Uint8Array): Array<string> {
+  let value: unknown
+  try {
+    value = JSON.parse(new TextDecoder().decode(data))
+  } catch (cause) {
+    throw new LeafBindingError('capability-invalid', { cause })
+  }
+  if (!Array.isArray(value) || !value.every((token) => typeof token === 'string'))
+    throw new LeafBindingError('capability-invalid')
+  return value
+}
+
+export function encodeCapabilityTokens(tokens: Array<string>): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify(tokens))
 }

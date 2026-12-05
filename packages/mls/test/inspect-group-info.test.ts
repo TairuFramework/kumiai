@@ -11,11 +11,14 @@ import {
   joinGroupExternal,
   processWelcome,
 } from '../src/group.js'
+import { fixtureLookup, fixtureOptions } from './fixtures/capability-tokens.js'
 
 describe('inspectGroupInfo', () => {
   test('round-trips epoch and treeHash matching the source handle', async () => {
     const alice = randomIdentity()
-    const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'inspect-rt' })
+    const { group } = await createGroup(
+      fixtureOptions({ now: Date.now, identity: alice, groupID: 'inspect-rt' }),
+    )
 
     const { groupInfo } = await exportGroupInfo({ group })
     const result = inspectGroupInfo(groupInfo)
@@ -29,11 +32,13 @@ describe('inspectGroupInfo', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'inspect-advance',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'inspect-advance',
+      }),
+    )
     const before = inspectGroupInfo((await exportGroupInfo({ group: aliceGroup })).groupInfo)
 
     const { invite } = await createInvite({
@@ -42,7 +47,7 @@ describe('inspectGroupInfo', () => {
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { newGroup: aliceAfterBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -64,18 +69,20 @@ describe('inspectGroupInfo', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'inspect-wf',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'inspect-wf',
+      }),
+    )
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage, newGroup: aliceAfterBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -91,6 +98,7 @@ describe('inspectGroupInfo', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,

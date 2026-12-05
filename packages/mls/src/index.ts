@@ -4,6 +4,7 @@ export type { BuildCurrentGroupAnchorExtensionParams } from './anchor.js'
 export {
   buildCurrentGroupAnchorExtension,
   buildGroupAnchorExtension,
+  CAPABILITY_TOKENS_EXTENSION_TYPE,
   controlCapabilities,
   decodeGroupAnchor,
   encodeGroupAnchor,
@@ -22,6 +23,8 @@ export {
 export {
   type AdvanceTokenSetParams,
   advanceTokenSet,
+  type CitedTokenDigestsParams,
+  citedTokenDigests,
   type MissingTokensParams,
   missingTokens,
   type ResolveTokenParams,

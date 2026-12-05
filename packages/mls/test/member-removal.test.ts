@@ -1,4 +1,8 @@
-import { audienceConfirmation } from '@kokuin/capability'
+import {
+  audienceConfirmation,
+  CAPABILITY_DIGEST_PATTERN,
+  capabilityDigest,
+} from '@kokuin/capability'
 import {
   type ControllerLog,
   createAdd,
@@ -43,6 +47,13 @@ import { authenticateLifecycleProof } from '../src/lifecycle-proof.js'
 import { claimsFor, effectiveAuthorityOf, effectOf } from '../src/member-root.js'
 import { recoverySignerEligible } from '../src/recovery-verdict.js'
 import { DEVICE_ENTRY_TYPE, denySetOf, registryForLog } from '../src/registry.js'
+import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+  fixtureToken,
+  rememberToken,
+} from './fixtures/capability-tokens.js'
 import { buildEpoch, type Epoch, type EpochMember } from './fixtures/controller-epoch.js'
 import { bundleBytes, engineState, restoreFromState, welcomeBytes } from './fixtures/engine.js'
 import {
@@ -116,7 +127,9 @@ async function fixture(
   const device = kind === 'membership' ? a.identity : agent(61)
   const parent =
     kind === 'root-holder'
-      ? (await timedBinding({ identity: agent(71), iat: 100, exp: 900 })).capability
+      ? fixtureToken(
+          (await timedBinding({ identity: agent(71), iat: 100, exp: 900 })).capabilityDigest,
+        )
       : await grant({ pin: a, audience: agent(71) })
   const capability =
     kind === 'parent' || kind === 'holder' || kind === 'root-holder'
@@ -126,7 +139,7 @@ async function fixture(
               ...readCapability(await grant({ pin: a, audience: device })).payload,
               iss: agent(71).id,
               mbr: undefined,
-              cap: parent,
+              capDigest: rememberToken(parent),
             },
           }),
         )
@@ -134,9 +147,15 @@ async function fixture(
   const binding: ControllerBinding = {
     id: epoch.did,
     prefix: epoch.log.chain,
-    ...(kind === 'membership' ? { member: { add: a.add, g: 0 }, iat: 100 } : { capability }),
+    ...(kind === 'membership'
+      ? { member: { add: a.add, g: 0 }, iat: 100 }
+      : { capabilityDigest: rememberToken(capability) }),
     ...(kind === 'holder' || kind === 'root-holder'
-      ? { holderGrant: await grant({ pin: kind === 'holder' ? b : a, audience: device }) }
+      ? {
+          holderGrantDigest: rememberToken(
+            await grant({ pin: kind === 'holder' ? b : a, audience: device }),
+          ),
+        }
       : {}),
   }
   const joined = await belowGateWelcome({ group: setup.group, identity: device, binding })
@@ -234,6 +253,7 @@ test('rmv keeps a leaf whose holder grant came from another effective member', a
   expect(result.newGroup.findMemberLeafIndex(f.device.id)).toBeDefined()
   expect(
     await effectiveAuthorityOf({
+      tokens: fixtureLookup(),
       leaf: { did: f.device.id, binding: f.binding, leafKey: f.device.publicKey },
       registry: result.newGroup.registry,
       controller: f.did,
@@ -273,7 +293,10 @@ test('settled rmv of a never-snapshotted incarnation is proved by its tombstone'
     effects: [{ kind: 'remove', ref: { chainIndex: 1 } }],
   })
   f.publish(result.newGroup)
-  await f.receiver.processMessage({ message: result.commitMessage })
+  await f.receiver.processMessage({
+    resolveCarriedTokens: async () => result.carriedTokens,
+    message: result.commitMessage,
+  })
   for (const group of [result.newGroup, f.receiver]) {
     expect(group.findMemberLeafIndex(f.device.id)).toBeUndefined()
     expect(group.registry.controllers.get(f.did)?.removedMembers.get(f.a.add)).toEqual({
@@ -460,7 +483,10 @@ test('revokeWithProof with retained removal evidence lands after a tombstone-dro
   })
   const received = built(await api.revokeWithProof({ group: observer.author, ...inputs }))
   f.publish(received.newGroup)
-  await observer.joined.processMessage({ message: received.commitMessage })
+  await observer.joined.processMessage({
+    resolveCarriedTokens: async () => received.carriedTokens,
+    message: received.commitMessage,
+  })
   const welcome = await welcomeBoundary({
     group: received.newGroup,
     identity: agent(82),
@@ -494,7 +520,7 @@ test('losing a managing device is rmv only', async () => {
       binding: {
         id: f.did,
         prefix: f.log.chain,
-        capability: earlierGrant,
+        capabilityDigest: rememberToken(earlierGrant),
       },
     })
   ).publicPackage.leafNode
@@ -503,6 +529,7 @@ test('losing a managing device is rmv only', async () => {
       credential: leaf.credential,
       signaturePublicKey: leaf.signaturePublicKey,
       deps: {
+        tokens: fixtureLookup,
         judging: () => ({ registry: result.newGroup.registry, stage: 'full', mode: 'admit' }),
       },
     }),
@@ -523,7 +550,7 @@ test("removed member's earlier-signed leaf arriving after the removal is refused
     binding: {
       id: f.did,
       prefix: f.log.chain,
-      capability: await f.grant({ pin: f.a, audience: agent(83) }),
+      capabilityDigest: rememberToken(await f.grant({ pin: f.a, audience: agent(83) })),
     },
   })
   for (const mode of ['admit', 'retain', 'rejudge'] as const) {
@@ -532,6 +559,7 @@ test("removed member's earlier-signed leaf arriving after the removal is refused
         credential: stale.publicPackage.leafNode.credential,
         signaturePublicKey: agent(83).publicKey,
         deps: {
+          tokens: fixtureLookup,
           judging: () => ({ registry: published.newGroup.registry, stage: 'full', mode }),
         },
       }),
@@ -573,7 +601,7 @@ test.each([
     binding = {
       id: f.did,
       prefix: f.log.chain,
-      capability: await f.grant({ pin: f.b, audience: f.device }),
+      capabilityDigest: rememberToken(await f.grant({ pin: f.b, audience: f.device })),
     }
   else {
     const add = await createAdd({
@@ -616,6 +644,11 @@ test('survivor grant keeps a direct mbr leaf; one from the removed member is ref
   ])
   const survivor = await f.grant({ pin: f.b, audience: f.device })
   const result = built(await f.build([survivor]))
+  const survivorDigests = result.newGroup.ledger.flatMap(
+    ({ verified }) => (verified.entry.value as { survivors?: Array<string> }).survivors ?? [],
+  )
+  expect(survivorDigests).toContain(capabilityDigest(survivor))
+  expect(survivorDigests.every((digest) => CAPABILITY_DIGEST_PATTERN.test(digest))).toBe(true)
   expect(result.newGroup.registry.controllers.get(f.did)?.survivorGrants.get(f.device.id)).toBe(
     survivor,
   )
@@ -655,7 +688,10 @@ test.each([
   },
   { extra: { exp: 100 + 2_592_001 }, error: new LeafBindingError('lifetime-cap') },
   { extra: { mbr: undefined }, error: new LeafBindingError('issuer-mismatch') },
-  { extra: { cap: 'delegated' }, error: new LeafBindingError('issuer-mismatch') },
+  {
+    extra: { capDigest: rememberToken('delegated') },
+    error: new LeafBindingError('issuer-mismatch'),
+  },
   {
     extra: { exp: 2001 },
     error: new Error("Invalid capability: member grant expires after the issuer's lease: 2000"),
@@ -705,6 +741,7 @@ test('removed membership with a registered survivor refuses admission but keeps 
       credential: leaf.credential,
       signaturePublicKey: leaf.signaturePublicKey,
       deps: {
+        tokens: fixtureLookup,
         judging: () => ({ registry: newGroup.registry, stage: 'full', mode }),
       },
     })
@@ -723,6 +760,7 @@ test.each(['direct', 'membership'] as const)(
     const candidateRegistry = newGroup.registry
     expect(
       await effectiveAuthorityOf({
+        tokens: fixtureLookup(),
         leaf: { did: f.device.id, binding: f.binding, leafKey: f.device.publicKey },
         registry: candidateRegistry,
         controller: f.did,
@@ -780,6 +818,7 @@ test('a substituted capability expires at the earlier of its own and substitute 
     )
     expect(
       await leafExpiry({
+        tokens: fixtureLookup(),
         binding: f.binding,
         registry: result.newGroup.registry,
         controller: f.did,
@@ -820,7 +859,10 @@ test.each(['survivor authors its next commit', 'survivor appears in a later Welc
     const f = await fixture('membership')
     const result = built(await f.build([await f.grant({ pin: f.b, audience: f.device })]))
     f.publish(result.newGroup)
-    await f.receiver.processMessage({ message: result.commitMessage })
+    await f.receiver.processMessage({
+      resolveCarriedTokens: async () => result.carriedTokens,
+      message: result.commitMessage,
+    })
     if (name.includes('authors')) {
       const note = await signLedgerEntry({
         identity: f.device,
@@ -833,7 +875,10 @@ test.each(['survivor authors its next commit', 'survivor appears in a later Welc
       })
       const commit = await commitLedgerEntries({ group: f.receiver, tokens: [note] })
       f.publish(commit.newGroup)
-      await result.newGroup.processMessage({ message: commit.commitMessage })
+      await result.newGroup.processMessage({
+        resolveCarriedTokens: async () => commit.carriedTokens,
+        message: commit.commitMessage,
+      })
       expect(result.newGroup.epoch).toBe(commit.epoch)
     } else {
       const welcome = await welcomeBoundary({
@@ -852,7 +897,10 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
     await f.build([await f.grant({ pin: f.b, audience: f.device, extra: { exp: 250 } })]),
   )
   f.publish(result.newGroup)
-  await f.receiver.processMessage({ message: result.commitMessage })
+  await f.receiver.processMessage({
+    resolveCarriedTokens: async () => result.carriedTokens,
+    message: result.commitMessage,
+  })
   const early = await rawApplication(f.receiver)
   expect(
     await recoverySignerEligible({
@@ -868,7 +916,12 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
   )
   if (leaf == null) throw new Error('Missing survivor')
   expect(
-    await leafExpiry({ binding: f.binding, registry: result.newGroup.registry, controller: f.did }),
+    await leafExpiry({
+      tokens: fixtureLookup(),
+      binding: f.binding,
+      registry: result.newGroup.registry,
+      controller: f.did,
+    }),
   ).toBe(250)
   const clocker = agent(84)
   const later = await belowGateWelcome({
@@ -877,7 +930,10 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
     binding: await timedBinding({ identity: clocker, iat: 251, exp: 900 }),
   })
   const group = later.author
-  await f.receiver.processMessage({ message: later.message })
+  await f.receiver.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(later.message),
+    message: later.message,
+  })
   const late = await rawApplication(f.receiver)
   expect(await isLapsed({ group, leaf: ownedLeaf(leaf) })).toBe(true)
   expect(
@@ -888,8 +944,18 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
       now: () => 252000,
     }),
   ).toBe(false)
-  await expect(group.processMessage({ message: early })).resolves.toBeDefined()
-  await expect(group.processMessage({ message: late })).rejects.toMatchObject({ reason: 'lapsed' })
+  await expect(
+    group.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(early),
+      message: early,
+    }),
+  ).resolves.toBeDefined()
+  await expect(
+    group.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(late),
+      message: late,
+    }),
+  ).rejects.toMatchObject({ reason: 'lapsed' })
   const welcome = await welcomeBoundary({
     group,
     identity: agent(85),
@@ -1038,11 +1104,13 @@ test('a new denial after reset is not mistaken for an earlier-generation record'
     chain: [f.inception, await createReset({ seed: f.seed, profile: 0, gen: 1 })],
     events: [],
   }
-  const renewed = await api.renewLeaf({
-    now: Date.now,
-    group: first.newGroup,
-    binding: await timedBinding({ identity: f.identity, iat: 150, exp: 900, prefix: log.chain }),
-  })
+  const renewed = await api.renewLeaf(
+    fixtureOptions({
+      now: Date.now,
+      group: first.newGroup,
+      binding: await timedBinding({ identity: f.identity, iat: 150, exp: 900, prefix: log.chain }),
+    }),
+  )
   const reset = built(await api.revokeWithProof({ group: renewed.newGroup, reset: true, log }))
   const next = await createRevoke({
     did: f.did,
@@ -1182,6 +1250,7 @@ test.each(['retain', 'Welcome rejudge'] as const)(
         credential: leaf.credential,
         signaturePublicKey: leaf.signaturePublicKey,
         deps: {
+          tokens: fixtureLookup,
           judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
         },
       }),
@@ -1215,3 +1284,84 @@ test.each(['retain', 'Welcome rejudge'] as const)(
     }
   },
 )
+
+test('Welcome retains ledger-cited survivor tokens after their leaves leave', async () => {
+  const f = await fixture()
+  const survivor = await f.grant({ pin: f.b, audience: f.device })
+  const first = built(await f.build([survivor]))
+  vi.mocked(Date.now).mockReturnValue(950_000)
+  const binding = await timedBinding({
+    identity: f.identity,
+    iat: 950,
+    exp: 1050,
+    prefix: f.log.chain,
+  })
+  const renewed = await api.renewLeaf(
+    fixtureOptions({ now: Date.now, group: first.newGroup, binding }),
+  )
+  const removal = await api.removeLapsedLeaves(renewed.newGroup)
+  if (removal.result == null) throw new Error('Missing removal')
+  const group = removal.result.newGroup
+  expect(group.findMemberLeafIndex(f.device.id)).toBeUndefined()
+  expect(group.capabilityTokenDigests()).toContain(capabilityDigest(survivor))
+  const newcomer = agent(91)
+  const controller = await timedBinding({
+    identity: newcomer,
+    iat: 950,
+    exp: 1050,
+    prefix: f.log.chain,
+  })
+  const { createInvite, commitInvite } = await import('../src/group-commit.js')
+  const { createKeyPackageBundle } = await import('../src/group-credential.js')
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity: newcomer, controller }),
+  )
+  const { invite } = await createInvite({ group, identity: f.identity, recipientDID: newcomer.id })
+  const { createCommit, makeCustomExtension, encode, mlsMessageEncoder } = await import('ts-mls')
+  const { engineContext, engineKeyPackage } = await import('./fixtures/engine.js')
+  const { bindingTokens } = await import('./fixtures/capability-tokens.js')
+  const incomplete = await createCommit({
+    state: structuredClone(engineState(group)),
+    context: engineContext(group),
+    ratchetTreeExtension: true,
+    extraProposals: [
+      { proposalType: 1, add: { keyPackage: engineKeyPackage(bundle.publicPackage) } },
+    ],
+    groupInfoExtensions: [
+      makeCustomExtension({
+        extensionType: 0xf103,
+        extensionData: new TextEncoder().encode(
+          JSON.stringify(
+            [...group.capabilityTokens.values(), ...bindingTokens(controller)].filter(
+              (token) => capabilityDigest(token) !== capabilityDigest(survivor),
+            ),
+          ),
+        ),
+      }),
+    ],
+  })
+  if (incomplete.welcome == null) throw new Error('Missing Welcome')
+  await expect(
+    processWelcome({
+      identity: newcomer,
+      invite,
+      welcome: encode(mlsMessageEncoder, incomplete.welcome),
+      keyPackageBundle: bundle,
+    }),
+  ).rejects.toMatchObject({ reason: 'capability-missing' })
+  const added = await commitInvite({
+    now: Date.now,
+    group,
+    invite,
+    keyPackage: bundle.publicPackage,
+  })
+  const joined = await processWelcome({
+    identity: newcomer,
+    invite,
+    welcome: added.welcomeMessage,
+    keyPackageBundle: bundle,
+  })
+  expect(joined.group.capabilityTokenDigests().sort()).toEqual(
+    added.newGroup.capabilityTokenDigests().sort(),
+  )
+})

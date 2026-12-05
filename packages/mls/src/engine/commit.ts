@@ -4,6 +4,7 @@ import {
   defaultProposalTypes,
   encode,
   isDefaultProposal,
+  makeCustomExtension,
   mlsMessageEncoder,
 } from 'ts-mls'
 
@@ -45,6 +46,7 @@ export type CreateEngineCommitParams = {
   context: EngineContext
   proposals: Array<EngineProposal>
   extensions?: Array<GroupExtension>
+  groupInfoExtensions?: Array<GroupExtension>
   ratchetTreeExtension: boolean
   authenticatedData: Uint8Array
 }
@@ -56,6 +58,12 @@ export async function createEngineCommit(params: CreateEngineCommitParams): Prom
     state: nativeState(params.state),
     context: nativeContext(params.context),
     extraProposals: proposalsForCommit(params.proposals, params.extensions),
+    groupInfoExtensions:
+      params.groupInfoExtensions == null
+        ? undefined
+        : params.groupInfoExtensions.map((extension) =>
+            makeCustomExtension({ extensionType: extension.type, extensionData: extension.data }),
+          ),
     ratchetTreeExtension: params.ratchetTreeExtension,
     authenticatedData: params.authenticatedData,
   })

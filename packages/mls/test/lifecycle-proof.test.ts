@@ -34,6 +34,12 @@ import * as registryModule from '../src/registry.js'
 import { DEVICE_ENTRY_TYPE, type DeviceValue, registrySeed, revocationOf } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureToken,
+  rememberToken,
+} from './fixtures/capability-tokens.js'
+import {
   denyEffects,
   revokeChain,
   rotateChain,
@@ -68,7 +74,13 @@ type AddUnevidencedParams = {
 
 async function addUnevidenced({ group, identity, binding }: AddUnevidencedParams) {
   const added = await rawAdd({ group, identity, binding: withoutHolderEvidence(binding) })
-  return { group: await deriveGroup({ group, state: added.result.newState as EngineState }) }
+  return {
+    group: await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
+      group,
+      state: added.result.newState as EngineState,
+    }),
+  }
 }
 
 const target = agent(61).id
@@ -156,6 +168,7 @@ describe('lifecycle envelope authority', () => {
     expect(
       (
         await foldEnvelope({
+          tokens: fixtureLookup(),
           baseRoster: group.roster,
           baseRegistry: group.registry,
           entries: [{ verified, entryID: 'entry' }],
@@ -178,6 +191,7 @@ describe('lifecycle envelope authority', () => {
     expect(
       (
         await foldEnvelope({
+          tokens: fixtureLookup(),
           baseRoster: group.roster,
           baseRegistry: group.registry,
           entries: [{ verified, entryID: 'entry' }],
@@ -203,6 +217,7 @@ describe('lifecycle envelope authority', () => {
         entry: { type: 'consumer.event', groupID: group.groupID, subject: target, value: 1 },
       }
       const result = await foldEnvelope({
+        tokens: fixtureLookup(),
         baseRoster: group.roster,
         baseRegistry: group.registry,
         entries: [{ verified, entryID: 'entry' }],
@@ -299,7 +314,10 @@ describe('authenticated proof attachment', () => {
       if (kind === 'capability') {
         proof = [
           inception,
-          { ...rev, event: { ...rev.event, cap: 'delegated-management' } } as SignedEvent,
+          {
+            ...rev,
+            event: { ...rev.event, capDigest: rememberToken('delegated-management') },
+          } as SignedEvent,
         ]
       } else if (kind === 'signature') {
         proof = [inception, { ...rev, sigs: [] }]
@@ -520,7 +538,10 @@ describe('recorded log replay', () => {
         })
         const first = await enact(members.group, [firstToken])
         publish(initial.tokens, [firstToken])
-        await members.joined.processMessage({ message: first.message })
+        await members.joined.processMessage({
+          resolveCarriedTokens: async () => fixtureCarriedTokens(first.message),
+          message: first.message,
+        })
         const proofSuffix = log.slice(2)
         expect(proofSuffix).toHaveLength(51)
         const secondToken = await signLedgerEntry({
@@ -548,12 +569,16 @@ describe('recorded log replay', () => {
           proofRef: { chainIndex: 52 },
         })
         if (path === 'receive') {
-          await members.joined.processMessage({ message: live.message })
+          await members.joined.processMessage({
+            resolveCarriedTokens: async () => fixtureCarriedTokens(live.message),
+            message: live.message,
+          })
           expect(members.joined.registry).toEqual(live.group.registry)
         } else if (path === 'derivation') {
           expect(
             (
               await deriveGroup({
+                capabilityTokens: [...fixtureLookup().held.values()],
                 group: live.group,
                 state: engineState(live.group) as EngineState,
               })
@@ -654,8 +679,8 @@ describe('recorded log replay', () => {
     })
     expect(next.group.registry.controllers.get(controllerID)?.genFloor).toBe(0)
     const binding = group.bindingOfDID(identity.id)
-    if (binding?.capability == null) throw new Error('Missing leaf capability')
-    expect(readCapability(binding.capability).payload.iss).toBe(controllerID)
+    if (binding?.capabilityDigest == null) throw new Error('Missing leaf capability')
+    expect(readCapability(fixtureToken(binding.capabilityDigest)).payload.iss).toBe(controllerID)
   })
 })
 
@@ -725,7 +750,11 @@ describe('live effect derivation', () => {
     expect(effects.removeLeafIndices).toEqual([0])
     expect(effects.genFloor).toBe(1)
     const token = await signLedgerEntry({ identity, entry: verified.entry })
-    const replay = await deriveGroup({ group, state: engineState(group) as EngineState })
+    const replay = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
+      group,
+      state: engineState(group) as EngineState,
+    })
     await replay.applyLedgerEntries([token])
     expect(replay.registry.controllers.get(controllerID)).toMatchObject({
       recordedLog: { chain: [inception, reset], events: [] },
@@ -768,8 +797,8 @@ describe('live effect derivation', () => {
   test('clock raises only to authenticated pre-commit tree time', async () => {
     const { group, identity } = await lifecycleGroup()
     const binding = group.bindingOfDID(identity.id)
-    if (binding?.capability == null) throw new Error('Missing leaf capability')
-    const time = readCapability(binding.capability).payload.iat
+    if (binding?.capabilityDigest == null) throw new Error('Missing leaf capability')
+    const time = readCapability(fixtureToken(binding.capabilityDigest)).payload.iat
     const effects = await verifyLifecycleProof({
       group,
       verified: proofEntry({
@@ -824,7 +853,13 @@ describe('proof boundary cases', () => {
     expect(group.roster).toEqual(roster)
     await expect(group.applyLedgerEntries([])).resolves.toEqual([])
     expect(
-      (await deriveGroup({ group, state: engineState(group) as EngineState })).registry,
+      (
+        await deriveGroup({
+          capabilityTokens: [...fixtureLookup().held.values()],
+          group,
+          state: engineState(group) as EngineState,
+        })
+      ).registry,
     ).toEqual(registry)
     const honest = await enact(group, [clock])
     expect(honest.group.registry.controllers.get(controllerID)?.timeFloor).toBe(100)
@@ -836,6 +871,7 @@ describe('proof boundary cases', () => {
       const identity = agent(41)
       const binding = await bindingFor({ identity })
       const verifying = verifyLeafCredential({
+        deps: { tokens: fixtureLookup },
         credential: makeMLSCredential({
           identity,
           controller: {
@@ -875,6 +911,7 @@ describe('proof boundary cases', () => {
       ),
     ]
     const verifying = verifyLeafCredential({
+      deps: { tokens: fixtureLookup },
       credential: makeMLSCredential({
         identity,
         controller: { ...binding, prefix: [inception, { event, sigs }] },
@@ -1013,6 +1050,7 @@ describe('proof boundary cases', () => {
     })
     await expect(
       verifyLeafCredential({
+        deps: { tokens: fixtureLookup },
         credential: makeMLSCredential({
           identity,
           controller: {
@@ -1084,6 +1122,7 @@ describe('proof boundary cases', () => {
       }).entry,
     })
     const replay = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
       group: withChild.group,
       state: engineState(withChild.group) as EngineState,
     })
@@ -1116,8 +1155,8 @@ describe('proof boundary cases', () => {
     })
     const resetGroup = await enact(group, [resetToken])
     const binding = resetGroup.group.bindingOfDID(identity.id)
-    if (binding?.capability == null) throw new Error('Missing leaf capability')
-    const time = readCapability(binding.capability).payload.iat
+    if (binding?.capabilityDigest == null) throw new Error('Missing leaf capability')
+    const time = readCapability(fixtureToken(binding.capabilityDigest)).payload.iat
     const clock = await signLedgerEntry({
       identity,
       entry: proofEntry({
@@ -1140,8 +1179,13 @@ describe('proof boundary cases', () => {
     })
     expect(restored.registry).toEqual(live.group.registry)
     expect(
-      (await deriveGroup({ group: live.group, state: engineState(live.group) as EngineState }))
-        .registry,
+      (
+        await deriveGroup({
+          capabilityTokens: [...fixtureLookup().held.values()],
+          group: live.group,
+          state: engineState(live.group) as EngineState,
+        })
+      ).registry,
     ).toEqual(live.group.registry)
     expect(welcome.joined.registry).toEqual(live.group.registry)
     expect(welcome.joined.registry.controllers.get(controllerID)).toMatchObject({
@@ -1171,7 +1215,10 @@ describe('lifecycle ledger pipeline', () => {
     })
     const result = await enact(members.group, [token])
     publish(tokens, [token])
-    await members.joined.processMessage({ message: result.message })
+    await members.joined.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(result.message),
+      message: result.message,
+    })
     expect(members.joined.ledgerTokens).toEqual([...group.ledgerTokens, token])
     expect(members.joined.registry).toEqual(result.group.registry)
     const absentToken = await signLedgerEntry({
@@ -1486,6 +1533,7 @@ describe('controller-log deny proofs', () => {
     const result = await verifyLifecycleProof({ group: f.group, verified: f.entry })
     expect(result.revoked).toEqual([{ did: target }])
     const registry = await registryModule.registryApply({
+      tokens: fixtureLookup(),
       verified: f.entry,
       state: f.group.registry,
       controllerID: f.did,
@@ -1638,6 +1686,7 @@ describe('controller-log deny proofs', () => {
       snapshot: snapshotOf({ state: folded.head }),
     })
     const before = await registryModule.registryApply({
+      tokens: fixtureLookup(),
       verified: f.entry,
       state: f.group.registry,
       controllerID: f.did,
@@ -1651,6 +1700,7 @@ describe('controller-log deny proofs', () => {
       },
     })
     const registry = await registryModule.registryApply({
+      tokens: fixtureLookup(),
       verified: entry,
       state: before,
       controllerID: f.did,
@@ -1686,6 +1736,7 @@ test('reset carrying a new denial in its snapshot is ingested with a snapshot re
     removeLeafIndices: [0],
   })
   const registry = await registryModule.registryApply({
+    tokens: fixtureLookup(),
     verified: entry,
     state: group.registry,
     controllerID,
@@ -1783,6 +1834,7 @@ test('a denial after reset gives its current-generation cascade the denial refer
   })
   const token = await signLedgerEntry({ identity, entry: entry.entry })
   const replay = await deriveGroup({
+    capabilityTokens: [...fixtureLookup().held.values()],
     group: added.group,
     state: engineState(added.group) as EngineState,
   })

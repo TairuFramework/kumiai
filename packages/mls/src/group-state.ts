@@ -1,20 +1,35 @@
 import type { CryptoProvider } from '@kokuin/crypto'
 
+import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
+import {
+  advanceTokenSet,
+  citedTokenDigests,
+  decodeCapabilityTokens,
+  tokenSetOf,
+} from './capability-tokens.js'
 import type { MemberCredential } from './credential.js'
 import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
 import { handleInternals } from './engine/handle-internals.js'
 import { mergeReceiveEngineState } from './engine/persistence.js'
 import type { EngineCheckpoint } from './engine/state.js'
-import { stateCiphersuiteName, stateSummary } from './engine/state-access.js'
-import { GroupStateMismatchError } from './errors.js'
+import {
+  historicalTokenContext,
+  stateCiphersuiteName,
+  stateSummary,
+} from './engine/state-access.js'
+import { GroupStateMismatchError, LeafBindingError } from './errors.js'
 import { resolveMLSContext } from './group-context.js'
 import { createGroupHandle, type GroupHandle } from './group-handle.js'
+import { treeBindings } from './group-tokens.js'
+import { decodeLedgerHead, extendHead, genesisHead, headsMatch } from './head.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 
 export type SerializedGroupState = {
   mlsState: Uint8Array
   credential: string
   epoch: number
+  capabilityTokenHistory: string
+  capabilityTokens: string
   ledgerEntries: string
 }
 
@@ -40,6 +55,7 @@ export type LedgerEntryResolver = (ids: Array<string>) => Promise<Array<string>>
 export type LedgerEntrySink = (entries: Array<VerifiedLedgerEntry>) => void
 
 export type RestoreGroupStateParams = {
+  resolveCarriedTokens?: () => Promise<Array<string>>
   crypto?: CryptoProvider
   yield?: boolean
   serialized: SerializedGroupState
@@ -53,6 +69,13 @@ export function serializeGroupState(group: GroupHandle): SerializedGroupState {
     credential: JSON.stringify(group.credential),
     epoch: Number(group.epoch),
     ledgerEntries: JSON.stringify(group.ledgerTokens),
+    capabilityTokenHistory: JSON.stringify(
+      [...group.capabilityTokenHistory].map(([epoch, tokens]) => [
+        String(epoch),
+        [...tokens.values()],
+      ]),
+    ),
+    capabilityTokens: JSON.stringify([...group.capabilityTokens.values()]),
   }
 }
 
@@ -89,6 +112,7 @@ export async function restoreGroupState(params: RestoreGroupStateParams): Promis
   checkSerializedEpoch(params.serialized, checkpoint)
   const { credential, ledgerEntries } = deserializeColumns(params.serialized)
   const group = await createGroupHandle({
+    resolveCarriedTokens: params.resolveCarriedTokens,
     yield: params.yield,
     ...checkpoint,
     context: await resolveMLSContext({
@@ -96,6 +120,10 @@ export async function restoreGroupState(params: RestoreGroupStateParams): Promis
       ciphersuiteName: stateCiphersuiteName(checkpoint.state),
     }),
     credential,
+    capabilityTokenHistory: decodeTokenHistory(params.serialized.capabilityTokenHistory),
+    capabilityTokens: tokenSetOf(
+      decodeCapabilityTokens(new TextEncoder().encode(params.serialized.capabilityTokens)),
+    ),
     crypto: params.crypto,
     ...(params.resolveLedgerEntries != null
       ? { resolveLedgerEntries: params.resolveLedgerEntries }
@@ -103,6 +131,34 @@ export async function restoreGroupState(params: RestoreGroupStateParams): Promis
     ...(params.onLedgerEntries != null ? { onLedgerEntries: params.onLedgerEntries } : {}),
   })
   await group.applyLedgerEntries(ledgerEntries, params)
+  advanceTokenSet({
+    held: new Map(),
+    carried: tokenSetOf(
+      decodeCapabilityTokens(new TextEncoder().encode(params.serialized.capabilityTokens)),
+    ),
+    cited: citedTokenDigests({ leaves: treeBindings(group.members()), ledger: [...group.ledger] }),
+  })
+  for (const [epoch, held] of group.capabilityTokenHistory) {
+    const historical = historicalTokenContext(checkpoint.state, epoch)
+    if (historical == null) throw new LeafBindingError('capability-invalid')
+    const extension = historical.extensions.find((item) => item.type === LEDGER_HEAD_EXTENSION_TYPE)
+    const expected = extension == null ? null : decodeLedgerHead(extension.data)
+    if (expected == null) throw new LeafBindingError('capability-invalid')
+    let head = genesisHead(group.groupID)
+    const ledger = []
+    for (const entry of group.ledger) {
+      if (headsMatch({ expected: expected.head, actual: head })) break
+      ledger.push(entry)
+      head = extendHead({ head, entryIDs: [entry.entryID] })
+    }
+    if (!headsMatch({ expected: expected.head, actual: head }))
+      throw new LeafBindingError('capability-invalid')
+    advanceTokenSet({
+      held,
+      carried: new Map(),
+      cited: citedTokenDigests({ leaves: treeBindings(historical.tree), ledger }),
+    })
+  }
   return group
 }
 
@@ -125,4 +181,18 @@ function checkSerializedEpoch(serialized: SerializedGroupState, state: EngineChe
   ) {
     throw new GroupStateMismatchError('serializedEpoch')
   }
+}
+
+function decodeTokenHistory(
+  raw: string,
+): ReadonlyMap<bigint, import('./capability-tokens.js').TokenSet> {
+  const value: unknown = JSON.parse(raw)
+  if (!Array.isArray(value)) throw new Error('Invalid capability token history')
+  const history = new Map<bigint, import('./capability-tokens.js').TokenSet>()
+  for (const entry of value) {
+    if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string')
+      throw new Error('Invalid capability token history')
+    history.set(BigInt(entry[0]), tokenSetOf(parseLedgerEntries(entry[1])))
+  }
+  return history
 }

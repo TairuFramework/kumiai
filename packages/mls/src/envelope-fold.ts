@@ -1,5 +1,6 @@
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
+import type { TokenLookup } from './capability-tokens.js'
 import { RevokeProofError } from './errors.js'
 import type { FoldInput } from './fold.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
@@ -40,6 +41,7 @@ export type FoldEnvelopeContext = {
 
 export type FoldEnvelopeParams = CryptoOptions &
   YieldOptions & {
+    tokens: TokenLookup
     baseRoster: RosterState
     baseRegistry: DeviceRegistry
     entries: Array<FoldInput>
@@ -81,6 +83,7 @@ export async function foldEnvelope(params: FoldEnvelopeParams): Promise<Envelope
       }
       try {
         workingRegistry = await registryApply({
+          tokens: params.tokens,
           verified: { issuer, entry: { ...entry, value } },
           state: workingRegistry,
           controllerID: context?.controllerID,

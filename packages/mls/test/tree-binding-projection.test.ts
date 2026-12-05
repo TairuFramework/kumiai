@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import type { NativeState as EngineState } from '../src/engine/native-state.js'
+import { fixtureLookup } from './fixtures/capability-tokens.js'
 import {
   reconstructGroup as deriveGroup,
   engineState,
@@ -19,7 +20,7 @@ beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(150_000))
 afterEach(() => vi.restoreAllMocks())
 
 test.each([true, false])(
-  'restoring an unparseable leaf preserves the ledger registry (standard: %s)',
+  'restoring an unparseable leaf refuses the token projection without mutating the source registry (standard: %s)',
   async (standard) => {
     const setup = await pipelineGroup({ standard })
     const target = agent(51)
@@ -39,15 +40,21 @@ test.each([true, false])(
       throw new Error('Missing basic credential')
     }
     node.leaf.credential.identity = new TextEncoder().encode('not-json-garbage')
-    const constructed = await deriveGroup({ group, state: structuredClone(state) as EngineState })
-    expect(constructed.registry).toEqual(group.registry)
-    const restored = await restoreFromState({
-      state,
-      credential: group.credential,
-      ledgerEntries: group.ledgerTokens,
-    })
-    expect(restored.registry).toEqual(group.registry)
-    await restored.applyLedgerEntries([])
-    expect(restored.registry).toEqual(group.registry)
+    const registry = structuredClone(group.registry)
+    await expect(
+      deriveGroup({
+        capabilityTokens: [...fixtureLookup().held.values()],
+        group,
+        state: structuredClone(state) as EngineState,
+      }),
+    ).rejects.toThrow('Invalid MLS credential')
+    await expect(
+      restoreFromState({
+        state,
+        credential: group.credential,
+        ledgerEntries: group.ledgerTokens,
+      }),
+    ).rejects.toThrow('Invalid MLS credential')
+    expect(group.registry).toEqual(registry)
   },
 )

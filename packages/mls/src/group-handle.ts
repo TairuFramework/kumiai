@@ -11,6 +11,13 @@ import { EventEmitter, type EventsSource } from '@sozai/event'
 
 import { encodeGroupAnchor, type GroupAnchor, readGroupAnchor } from './anchor.js'
 import {
+  advanceTokenSet,
+  citedTokenDigests,
+  type TokenLookup,
+  type TokenSet,
+  tokenSetOf,
+} from './capability-tokens.js'
+import {
   type GroupMember,
   type MemberCredential,
   type MLSCredentialIdentity,
@@ -43,6 +50,7 @@ import {
   readExternalLeaf,
   readPrivateCommit,
   readProposalEpoch,
+  readPublicCommitData,
   selfRemovalFacts,
 } from './engine/receive.js'
 import { deriveRecoverySecret } from './engine/recovery.js'
@@ -65,11 +73,13 @@ import {
   applicationSenderFacts,
   type OwnedTree,
   ownLeaf,
+  retainedEpochs,
   stateEpoch,
   stateLeafTree,
   stateLeaves,
   stateMemberCount,
   statePendingProposals,
+  stateRemoved,
   stateSummary,
 } from './engine/state-access.js'
 import {
@@ -90,6 +100,7 @@ import {
 } from './errors.js'
 import type { FoldInput } from './fold.js'
 import { deviceDenyHolderFor } from './group-context.js'
+import { treeBindings } from './group-tokens.js'
 import {
   assertHeadMatches,
   computeHead,
@@ -155,7 +166,9 @@ type FoldedControl = {
 type FoldedGroupHandleParams = GroupHandleParams & { [FOLDED_CONTROL]: FoldedControl }
 
 async function computeAdmission(
-  view: Pick<GroupHandle, 'anchor' | 'registry'> & { state: EngineState } & CryptoOptions &
+  view: Pick<GroupHandle, 'anchor' | 'registry' | 'tokenLookup'> & {
+    state: EngineState
+  } & CryptoOptions &
     YieldOptions,
 ): Promise<SendAdmission> {
   const leaf = ownLeaf(view.state)
@@ -206,6 +219,7 @@ export async function registryAt({
       ledger: group.ledger.slice(0, length),
       anchor: group.anchor,
       groupID: group.groupID,
+      tokens: group.tokenLookup(),
       options: {
         crypto: group.crypto,
         yield: options?.yield,
@@ -304,12 +318,13 @@ type CommitCapture = {
 }
 
 type CommitPipeline = {
+  tokens: TokenLookup
   candidateRegistry: DeviceRegistry
   callback: ReceiveCallback | undefined
   prejudge: (incoming: IncomingFacts) => Promise<void>
   capture: CommitCapture
   applyOnAccept: (notify?: boolean) => Promise<() => void>
-  postApply: (state: EngineState) => Promise<void>
+  postApply: (state: EngineState, bindings: ReadonlyMap<string, LeafBinding>) => Promise<void>
 }
 
 function wrapCommitPolicy(
@@ -456,6 +471,7 @@ type FoldLedgerControlParams = {
   ledger: ReadonlyArray<LedgerLogEntry>
   anchor: GroupAnchor
   groupID: string
+  tokens: TokenLookup
   options?: CryptoOptions & YieldOptions
 }
 
@@ -463,14 +479,18 @@ async function foldLedgerControl({
   ledger,
   anchor,
   groupID,
+  tokens,
   options,
 }: FoldLedgerControlParams): Promise<{ roster: RosterState; registry: DeviceRegistry }> {
   const entries = ledger.map(({ verified, entryID }) => ({ verified, entryID }) as FoldInput)
-  return await foldControl({ entries, anchor, groupID, ...options })
+  return await foldControl({ entries, anchor, groupID, tokens, ...options })
 }
 
 export type GroupHandleParams = CryptoOptions &
   YieldOptions & {
+    capabilityTokenHistory?: ReadonlyMap<bigint, TokenSet>
+    capabilityTokens?: TokenSet
+    resolveCarriedTokens?: () => Promise<Array<string>>
     state: EngineState
     reservation?: HandshakeReservation | null
     credential: MemberCredential
@@ -534,11 +554,15 @@ export type GroupHandleDecryptStagedParams = {
 
 export type GroupHandleProcessMessageParams = YieldOptions & {
   message: Uint8Array
+  resolveCarriedTokens?: () => Promise<Array<string>>
   commitPolicy?: CommitPolicy
   persist?: (handle: GroupHandle) => Promise<void> | void
 }
 
 export class GroupHandle {
+  #capabilityTokenHistory: ReadonlyMap<bigint, TokenSet>
+  #capabilityTokens: TokenSet
+  #resolveCarriedTokens?: () => Promise<Array<string>>
   #checkpoint: EngineCheckpoint
   #credential: MemberCredential
   #context: EngineContext
@@ -560,6 +584,9 @@ export class GroupHandle {
     CONSTRUCTION_PARAMS.delete(token)
     this.#checkpoint = { state: params.state, reservation: params.reservation ?? null }
     HANDLE_INTERNALS.set(this, { checkpoint: () => this.#checkpoint, context: () => this.#context })
+    this.#capabilityTokenHistory = params.capabilityTokenHistory ?? new Map()
+    this.#capabilityTokens = params.capabilityTokens ?? new Map()
+    this.#resolveCarriedTokens = params.resolveCarriedTokens
     this.#credential = params.credential
     this.#context = params.context
     ensureClientConfig(this.#context)
@@ -569,6 +596,8 @@ export class GroupHandle {
     this.#onLedgerEntries = params.onLedgerEntries
     const source = (params as Partial<CloneGroupHandleParams>)[CLONE_SOURCE]
     if (source != null) {
+      this.#capabilityTokens = new Map(source.#capabilityTokens)
+      this.#capabilityTokenHistory = structuredClone(source.#capabilityTokenHistory)
       const snapshot = structuredClone({
         anchor: source.#anchor,
         ledger: source.#ledger,
@@ -604,6 +633,7 @@ export class GroupHandle {
     const anchor = this.#anchor
     const denyHolder = deviceDenyHolderFor(this.#context)
     if (denyHolder != null) {
+      denyHolder.tokens = () => this.tokenLookup()
       denyHolder.crypto = this.#crypto
       denyHolder.provider = () => this.currentDenySet()
       denyHolder.judging = () => ({
@@ -621,6 +651,7 @@ export class GroupHandle {
   }
 
   clone(options?: {
+    resolveCarriedTokens?: () => Promise<Array<string>>
     resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
     onLedgerEntries?: (entries: Array<VerifiedLedgerEntry>) => void
   }): GroupHandle {
@@ -633,6 +664,7 @@ export class GroupHandle {
     if (checkpoint == null) throw new Error('Could not decode ClientState')
     const params: CloneGroupHandleParams = {
       [CLONE_SOURCE]: this,
+      resolveCarriedTokens: options?.resolveCarriedTokens ?? this.#resolveCarriedTokens,
       crypto: this.#crypto,
       ...checkpoint,
       credential: structuredClone(this.#credential),
@@ -696,6 +728,29 @@ export class GroupHandle {
 
   get canAdvanceSender(): boolean {
     return canAdvanceSender(this.#checkpoint.state)
+  }
+
+  get capabilityTokens(): TokenSet {
+    return new Map(this.#capabilityTokens)
+  }
+
+  get capabilityTokenHistory(): ReadonlyMap<bigint, TokenSet> {
+    return structuredClone(this.#capabilityTokenHistory)
+  }
+
+  tokenLookup(epoch = this.epoch): TokenLookup {
+    const held =
+      epoch === this.epoch ? this.#capabilityTokens : this.#capabilityTokenHistory.get(epoch)
+    if (held == null) throw new LeafBindingError('capability-missing')
+    return { held, carried: new Map() }
+  }
+
+  capabilityTokenDigests(): Array<string> {
+    return [...this.#capabilityTokens.keys()]
+  }
+
+  get resolveCarriedTokens(): (() => Promise<Array<string>>) | undefined {
+    return this.#resolveCarriedTokens
   }
 
   get credential(): MemberCredential {
@@ -885,6 +940,7 @@ export class GroupHandle {
         ledger,
         anchor: this.#anchor,
         groupID: this.groupID,
+        tokens: this.tokenLookup(),
         options: {
           crypto: this.#crypto,
           yield: options?.yield,
@@ -898,10 +954,19 @@ export class GroupHandle {
       })
       const admission = await computeAdmission({
         state: this.#checkpoint.state,
+        tokenLookup: () => this.tokenLookup(),
         anchor: this.#anchor,
         registry,
         crypto: this.#crypto,
         yield: options?.yield,
+      })
+      this.#capabilityTokens = advanceTokenSet({
+        held: this.#capabilityTokens,
+        carried: new Map(),
+        cited: citedTokenDigests({
+          leaves: treeBindings(treeView(this.#checkpoint.state)),
+          ledger,
+        }),
       })
       this.#ledger = ledger
       for (const { entryID, token, verified } of candidates) {
@@ -982,6 +1047,7 @@ export class GroupHandle {
         .map(({ verified }) => verified)
 
       const previous = {
+        capabilityTokens: this.#capabilityTokens,
         state: this.#checkpoint.state,
         ledger: this.#ledger,
         entryBodies: this.#entryBodies,
@@ -993,6 +1059,7 @@ export class GroupHandle {
         ledger: log,
         anchor: this.#anchor,
         groupID: this.groupID,
+        tokens: this.tokenLookup(),
         options: {
           crypto: this.#crypto,
           yield: opts?.yield,
@@ -1006,10 +1073,19 @@ export class GroupHandle {
       })
       const admission = await computeAdmission({
         state: this.#checkpoint.state,
+        tokenLookup: () => this.tokenLookup(),
         anchor: this.#anchor,
         registry,
         crypto: this.#crypto,
         yield: opts?.yield,
+      })
+      this.#capabilityTokens = advanceTokenSet({
+        held: this.#capabilityTokens,
+        carried: new Map(),
+        cited: citedTokenDigests({
+          leaves: treeBindings(treeView(this.#checkpoint.state)),
+          ledger: log,
+        }),
       })
       this.#ledger = log
       this.#entryBodies = new Map(
@@ -1021,6 +1097,7 @@ export class GroupHandle {
       try {
         await opts?.persist?.(this)
       } catch (error) {
+        this.#capabilityTokens = previous.capabilityTokens
         this.#checkpoint.state = previous.state
         this.#ledger = previous.ledger
         this.#entryBodies = previous.entryBodies
@@ -1269,7 +1346,10 @@ export class GroupHandle {
 
   async #prepareCommitPipeline(
     decoded: unknown,
-    opts?: YieldOptions & { commitPolicy?: CommitPolicy },
+    opts?: YieldOptions & {
+      commitPolicy?: CommitPolicy
+      resolveCarriedTokens?: () => Promise<Array<string>>
+    },
   ): Promise<CommitPipeline> {
     const callerPolicy = opts?.commitPolicy ?? this.#commitPolicy
     const capture: CommitCapture = {}
@@ -1285,6 +1365,27 @@ export class GroupHandle {
       }
     }
 
+    const tokens: TokenLookup = { held: this.#capabilityTokens, carried: new Map() }
+    const resolver = opts?.resolveCarriedTokens ?? this.#resolveCarriedTokens
+    if (isCommitMessage && resolver != null) {
+      try {
+        tokens.carried = tokenSetOf(await resolver())
+      } catch (cause) {
+        throw new LeafBindingError('capability-invalid', { cause })
+      }
+    }
+    const external = readExternalCommit(decoded)
+    const publicData = readPublicCommitData(decoded)
+    if (external == null && publicData != null) {
+      const envelope = decodeControlEnvelope(publicData)
+      if (envelope.ok && envelope.envelope.tokens !== undefined)
+        throw new LeafBindingError('capability-invalid')
+    }
+    if (external != null) {
+      const env = decodeControlEnvelope(external.authenticatedData)
+      if (!env.ok) throw new LeafBindingError('capability-invalid')
+      tokens.carried = tokenSetOf([...tokens.carried.values(), ...(env.envelope.tokens ?? [])])
+    }
     let precomputedReject = false
     let candidateRoster: RosterState = this.#roster
     let candidateRegistry: DeviceRegistry = this.#registry
@@ -1300,6 +1401,7 @@ export class GroupHandle {
         if (!env.ok) {
           precomputedReject = true
         } else {
+          if (env.envelope.tokens !== undefined) throw new LeafBindingError('capability-invalid')
           const ids = env.envelope.entries ?? []
           envelopeIDs = ids
           const resolved = new Map<string, LedgerLogEntry>()
@@ -1340,6 +1442,7 @@ export class GroupHandle {
           })
 
           const foldResult = await foldEnvelope({
+            tokens,
             crypto: this.#crypto,
             yield: opts?.yield,
             baseRoster: this.#roster,
@@ -1408,6 +1511,7 @@ export class GroupHandle {
     try {
       const externalLeaf = readExternalLeaf(decoded)
       gate = await prepareLifecycleGate({
+        tokens,
         group: this,
         yield: opts?.yield,
         entries: acceptedEntries.map(({ verified }) => verified),
@@ -1427,6 +1531,26 @@ export class GroupHandle {
       judged = incoming
       if (precomputedReject) return
       try {
+        if (incoming.kind === 'commit') {
+          for (const proposal of incoming.proposals) {
+            if (proposal.kind !== 'add' || proposal.leaf.identity == null) continue
+            const binding = parseMLSCredentialIdentity(proposal.leaf.identity).controller
+            advanceTokenSet({
+              held: new Map(),
+              carried: tokenSetOf(proposal.tokens),
+              cited: citedTokenDigests({
+                leaves: [{ ...binding, leafKey: proposal.leaf.signaturePublicKey }],
+                ledger: [],
+              }),
+            })
+          }
+          tokens.carried = tokenSetOf([
+            ...tokens.carried.values(),
+            ...incoming.proposals.flatMap((proposal) =>
+              proposal.kind === 'add' ? proposal.tokens : [],
+            ),
+          ])
+        }
         await gate?.check(incoming)
       } catch (error) {
         gateRejection = { error }
@@ -1465,6 +1589,7 @@ export class GroupHandle {
         ledger,
         anchor: this.#anchor,
         groupID: this.groupID,
+        tokens,
         options: {
           crypto: this.#crypto,
           yield: opts?.yield,
@@ -1478,10 +1603,20 @@ export class GroupHandle {
       })
       const admission = await computeAdmission({
         state: this.#checkpoint.state,
+        tokenLookup: () => tokens,
         anchor: this.#anchor,
         registry,
         crypto: this.#crypto,
         yield: opts?.yield,
+      })
+      this.#capabilityTokens = advanceTokenSet({
+        ...(stateRemoved(this.#checkpoint.state)
+          ? { held: new Map([...tokens.held, ...tokens.carried]), carried: new Map() }
+          : tokens),
+        cited: citedTokenDigests({
+          leaves: treeBindings(treeView(this.#checkpoint.state)),
+          ledger,
+        }),
       })
       this.#ledger = ledger
       for (const { token, verified, entryID } of acceptedEntries) {
@@ -1503,13 +1638,32 @@ export class GroupHandle {
     }
 
     return {
+      tokens,
       candidateRegistry,
       callback: wrapCommitPolicy(combined, capture),
       prejudge,
       capture,
       applyOnAccept,
-      postApply: async (state) => {
+      postApply: async (state, bindings) => {
         await gate?.postApply(state)
+        const leaves = stateRemoved(state)
+          ? [...treeView(state).leaves()].map((leaf) => {
+              const parsed = parseMLSCredentialIdentity(leaf.identity)
+              return (
+                bindings.get(normalizeDID(parsed.id)) ?? {
+                  ...parsed.controller,
+                  leafKey: leaf.signaturePublicKey,
+                }
+              )
+            })
+          : treeBindings(treeView(state))
+        advanceTokenSet({
+          ...tokens,
+          cited: citedTokenDigests({
+            leaves,
+            ledger: [...this.#ledger, ...acceptedEntries],
+          }),
+        })
       },
     }
   }
@@ -1538,12 +1692,12 @@ export class GroupHandle {
           ? {
               controller: parsed.controller.id,
               prefix: parsed.controller.prefix,
-              capability: parsed.controller.capability,
+              capabilityDigest: parsed.controller.capabilityDigest,
               ...(parsed.controller.member == null ? {} : { member: parsed.controller.member }),
               ...(parsed.controller.iat == null ? {} : { iat: parsed.controller.iat }),
-              ...(parsed.controller.holderGrant == null
+              ...(parsed.controller.holderGrantDigest == null
                 ? {}
-                : { holderGrant: parsed.controller.holderGrant }),
+                : { holderGrantDigest: parsed.controller.holderGrantDigest }),
             }
           : {}),
       }
@@ -1576,7 +1730,7 @@ export class GroupHandle {
       if (isCommitFrame(decoded)) assertStateHasNoPendingLeafProposals(this.#checkpoint.state)
       const proposalEpoch = readProposalEpoch(decoded)
       if (proposalEpoch != null && proposalEpoch < this.epoch) return null
-      const { callback, prejudge, capture, applyOnAccept, postApply, candidateRegistry } =
+      const { tokens, callback, prejudge, capture, applyOnAccept, postApply, candidateRegistry } =
         await this.#prepareCommitPipeline(decoded, opts)
       const previousCheckpoint = this.#checkpoint
       const previousState = previousCheckpoint.state
@@ -1588,9 +1742,15 @@ export class GroupHandle {
           context: this.#context,
           application,
         })
-        await assertSenderNotLapsed({ group: this, yield: opts.yield, ...facts })
+        await assertSenderNotLapsed({
+          group: this,
+          tokens: this.tokenLookup(application.epoch),
+          yield: opts.yield,
+          ...facts,
+        })
       }
       let result: ProcessedFrame
+      const verifiedBindings = new Map<string, LeafBinding>()
       try {
         result = await processFrame({
           state: this.#checkpoint.state,
@@ -1599,6 +1759,7 @@ export class GroupHandle {
               const retained =
                 item.previous != null && isUnchangedCredential(item.previous, item.leaf)
               await item.leaf.verify({
+                tokens: () => tokens,
                 crypto: this.#crypto,
                 yield: opts?.yield,
                 deviceDenySet: () => denySetOf(candidateRegistry),
@@ -1617,6 +1778,13 @@ export class GroupHandle {
                     ? undefined
                     : (this.#anchor.trustedGrantLifetime ?? 2_592_000),
               })
+              if (item.leaf.identity != null) {
+                const parsed = parseMLSCredentialIdentity(item.leaf.identity)
+                verifiedBindings.set(normalizeDID(parsed.id), {
+                  ...parsed.controller,
+                  leafKey: item.leaf.signaturePublicKey,
+                })
+              }
               return true
             } catch (error) {
               capture.reason = rejectionReason(error)
@@ -1655,7 +1823,7 @@ export class GroupHandle {
       }
       if (result.kind === 'newState') {
         try {
-          await postApply(result.newState)
+          await postApply(result.newState, verifiedBindings)
         } catch (error) {
           zeroFreshSecrets(previousState, result.newState)
           const rejection = new CommitRejectedError({
@@ -1678,6 +1846,8 @@ export class GroupHandle {
         zeroAll(result.consumed)
         return result.message
       }
+      const previousTokenHistory = this.#capabilityTokenHistory
+      const previousTokens = this.#capabilityTokens
       const previousLedger = this.#ledger
       const previousEntryBodies = this.#entryBodies
       const previousRoster = this.#roster
@@ -1687,10 +1857,18 @@ export class GroupHandle {
       let notify: () => void
       try {
         notify = await applyOnAccept(false)
+        this.#capabilityTokenHistory = tokenHistoryFor({
+          group: this,
+          state: result.newState,
+          epoch: stateEpoch(previousState),
+          tokens: previousTokens,
+        })
         await opts.persist?.(this)
       } catch (error) {
         zeroFreshSecrets(previousState, this.#checkpoint.state)
         this.#checkpoint = previousCheckpoint
+        this.#capabilityTokenHistory = previousTokenHistory
+        this.#capabilityTokens = previousTokens
         this.#ledger = previousLedger
         this.#entryBodies = previousEntryBodies
         this.#roster = previousRoster
@@ -1745,17 +1923,28 @@ export function buildCommitPolicyContext(
 export type DeriveGroupParams = {
   group: GroupHandle
   state: EngineState
+  capabilityTokens?: Array<string>
   options?: YieldOptions
 }
 
 export async function deriveGroup({
   group,
   state,
+  capabilityTokens,
   options,
 }: DeriveGroupParams): Promise<GroupHandle> {
   if (stateEpoch(state) <= group.epoch) throw new Error('Derived group epoch must advance')
   return await createGroupHandle({
     state: structuredClone(state),
+    capabilityTokenHistory: tokenHistoryFor({
+      group,
+      state,
+      epoch: group.epoch,
+      tokens: group.capabilityTokens,
+    }),
+    capabilityTokens:
+      capabilityTokens == null ? group.capabilityTokens : tokenSetOf(capabilityTokens),
+    resolveCarriedTokens: group.resolveCarriedTokens,
     credential: group.credential,
     context: deriveEngineContext({
       source: engineContextFor(group),
@@ -1788,6 +1977,7 @@ export async function createGroupHandle(params: InternalHandleParams): Promise<G
     ledger: [...(params.ledger ?? [])],
     anchor,
     groupID: params.credential.groupID,
+    tokens: { held: params.capabilityTokens ?? new Map(), carried: new Map() },
     options: { crypto, yield: params.yield },
   })
   const registry = await registryWithTreeBindings({
@@ -1798,6 +1988,7 @@ export async function createGroupHandle(params: InternalHandleParams): Promise<G
   })
   const admission = await computeAdmission({
     state: params.state,
+    tokenLookup: () => ({ held: params.capabilityTokens ?? new Map(), carried: new Map() }),
     anchor,
     registry,
     crypto,
@@ -1816,4 +2007,23 @@ export function engineStateFor(group: GroupHandle): EngineState {
 }
 export function engineContextFor(group: GroupHandle): EngineContext {
   return handleInternals(group).context()
+}
+
+export type TokenHistoryForParams = {
+  group: GroupHandle
+  state: EngineState
+  epoch: bigint
+  tokens: TokenSet
+}
+
+function tokenHistoryFor({
+  group,
+  state,
+  epoch,
+  tokens,
+}: TokenHistoryForParams): ReadonlyMap<bigint, TokenSet> {
+  const history = new Map(group.capabilityTokenHistory)
+  history.set(epoch, tokens)
+  const retained = new Set(retainedEpochs(state))
+  return new Map([...history].filter(([epoch]) => retained.has(epoch)))
 }

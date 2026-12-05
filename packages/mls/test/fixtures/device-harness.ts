@@ -16,6 +16,12 @@ import { addDevice } from '../../src/group-device.js'
 import { ledgerEntryDigest } from '../../src/ledger.js'
 import type { GroupOptions, KeyPackageBundle } from '../../src/types.js'
 import { type BoundLeaf, buildBoundLeaf } from './bound-leaf.js'
+import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+  fixtureTokenExtensions,
+} from './capability-tokens.js'
 import { bundleBytes } from './engine.js'
 import { buildManagementCapability } from './management-capability.js'
 
@@ -35,8 +41,16 @@ export async function buildBoundKeyPackageBundle(
   leaf: BoundLeaf,
   deviceSeed: Uint8Array,
 ): Promise<KeyPackageBundle> {
-  const context = nativeContext(nativeContext(await resolveMLSContext()))
+  const context = nativeContext(
+    nativeContext(
+      await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+    ),
+  )
   const keyPackage = await generateKeyPackageWithKey({
+    extensions: fixtureTokenExtensions({
+      credentialType: defaultCredentialTypes.basic,
+      identity: leaf.identity,
+    }),
     lifetime: defaultKeyPackageLifetime(),
     credential: { credentialType: defaultCredentialTypes.basic, identity: leaf.identity },
     signatureKeyPair: { signKey: deviceSeed, publicKey: leaf.deviceKey },
@@ -58,12 +72,14 @@ export async function joinBoundDevice(): Promise<{
 }> {
   const tokens = new Map<string, string>()
   const creator = randomIdentity()
-  const { group: creatorGroup } = await createGroup({
-    now: Date.now,
-    identity: creator,
-    groupID: GROUP,
-    resolveLedgerEntries: mapResolver(tokens),
-  })
+  const { group: creatorGroup } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: creator,
+      groupID: GROUP,
+      resolveLedgerEntries: mapResolver(tokens),
+    }),
+  )
 
   const deviceSeed = new Uint8Array(32).fill(41)
   const leaf = await buildBoundLeaf({ deviceSeed })
@@ -153,7 +169,10 @@ export async function twoDeviceProfileGroup(): Promise<{
   })
 
   publishTokens(tokens, managerGroup)
-  await creatorGroup.processMessage({ message: addCommitMessage })
+  await creatorGroup.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(addCommitMessage),
+    message: addCommitMessage,
+  })
   managerGroup.confirmAdopted()
 
   return {

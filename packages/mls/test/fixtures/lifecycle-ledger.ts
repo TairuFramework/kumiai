@@ -12,6 +12,7 @@ import { createCommit, defaultProposalTypes, encode, joinGroup, mlsMessageEncode
 import { mintLeafCapability, mintTrustedGrant } from '../../src/capability.js'
 import { asControllerLog } from '../../src/controller-log.js'
 import type { ControllerBinding } from '../../src/credential.js'
+import { createDIDAuthenticationService } from '../../src/engine/authentication.js'
 import { toEngineExtensions } from '../../src/engine/extensions.js'
 import {
   type NativeState as EngineState,
@@ -27,11 +28,18 @@ import { deriveGroup, type GroupHandle } from '../../src/group-handle.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../../src/head.js'
 import { ledgerEntryDigest } from '../../src/ledger.js'
 import {
+  fixtureLookup,
+  fixtureOptions,
+  rememberRawToken,
+  rememberToken,
+} from './capability-tokens.js'
+import {
   constructFromEngine,
   engineContext,
   engineKeyPackage,
   enginePrivatePackage,
   engineState,
+  fixtureStateTokens,
 } from './engine.js'
 
 export const controllerSeed = new Uint8Array(32).fill(31)
@@ -76,8 +84,8 @@ export async function bindingFor({
   return {
     id: controllerID,
     prefix,
-    capability,
-    ...(holderGrant == null ? {} : { holderGrant }),
+    capabilityDigest: rememberToken(capability),
+    ...(holderGrant == null ? {} : { holderGrantDigest: rememberToken(holderGrant) }),
   }
 }
 
@@ -85,18 +93,20 @@ export async function trustedGrant(
   identity: OwnIdentity,
   prefix: Array<SignedEvent> = [inception],
 ) {
-  return mintTrustedGrant({
-    now: Date.now,
-    signer: await createControllerIdentity({
-      seed: controllerSeed,
-      profile: 0,
-      log: asControllerLog(prefix),
+  return rememberRawToken(
+    await mintTrustedGrant({
+      now: Date.now,
+      signer: await createControllerIdentity({
+        seed: controllerSeed,
+        profile: 0,
+        log: asControllerLog(prefix),
+      }),
+      controllerID,
+      audience: identity.id,
+      leafKey: identity.publicKey,
+      exp: now() + 7200,
     }),
-    controllerID,
-    audience: identity.id,
-    leafKey: identity.publicKey,
-    exp: now() + 7200,
-  })
+  )
 }
 
 export async function lifecycleGroup(
@@ -105,20 +115,22 @@ export async function lifecycleGroup(
 ) {
   const identity = agent(41)
   const tokens = new Map<string, string>()
-  const { group } = await createGroup({
-    now: Date.now,
-    identity,
-    groupID: 'lifecycle-ledger',
-    controller: await bindingFor({ identity, prefix }),
-    controllerLog,
-    commitPolicy: () => 'accept',
-    resolveLedgerEntries: async (ids) =>
-      ids.map((id) => {
-        const token = tokens.get(id)
-        if (token == null) throw new Error('Missing test token')
-        return token
-      }),
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'lifecycle-ledger',
+      controller: await bindingFor({ identity, prefix }),
+      controllerLog,
+      commitPolicy: () => 'accept',
+      resolveLedgerEntries: async (ids) =>
+        ids.map((id) => {
+          const token = tokens.get(id)
+          if (token == null) throw new Error('Missing test token')
+          return token
+        }),
+    }),
+  )
   return { group, identity, tokens }
 }
 
@@ -129,9 +141,17 @@ export type AddMemberParams = {
 }
 
 export async function addMember({ group, identity, binding }: AddMemberParams) {
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity, controller: binding })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity, controller: binding }),
+  )
   const result = await createCommit({
-    context: engineContext(group),
+    context: {
+      ...engineContext(group),
+      authService: createDIDAuthenticationService({
+        tokens: fixtureLookup,
+        judging: () => ({ registry: group.registry, stage: 'full', mode: 'admit' }),
+      }),
+    },
     state: engineState(group),
     ratchetTreeExtension: true,
     extraProposals: [
@@ -142,7 +162,11 @@ export async function addMember({ group, identity, binding }: AddMemberParams) {
     ],
   })
   if (result.welcome == null) throw new Error('Missing Welcome')
-  const context = nativeContext(nativeContext(await resolveMLSContext()))
+  const context = nativeContext(
+    nativeContext(
+      await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+    ),
+  )
   const joinedState = await joinGroup({
     context,
     welcome: result.welcome.welcome,
@@ -157,7 +181,20 @@ export async function addMember({ group, identity, binding }: AddMemberParams) {
     resolveLedgerEntries: group.resolveLedgerEntries,
   })
   await joined.bootstrapLedger({ tokens: group.ledgerTokens })
-  return { group: await deriveGroup({ group, state: result.newState as EngineState }), joined }
+  return {
+    group: await deriveGroup({
+      group,
+      state: result.newState as EngineState,
+      capabilityTokens: [
+        ...fixtureStateTokens({
+          state: result.newState,
+          ledger: group.ledger,
+          available: new Map([...fixtureLookup().held, ...group.capabilityTokens]),
+        }).values(),
+      ],
+    }),
+    joined,
+  }
 }
 
 export async function enact(group: GroupHandle, tokens: Array<string>) {
@@ -167,7 +204,11 @@ export async function enact(group: GroupHandle, tokens: Array<string>) {
     enacted: tokens,
     requireAdmin: false,
   })
-  const derived = await deriveGroup({ group, state: nativeState(nativeState(result.state)) })
+  const derived = await deriveGroup({
+    capabilityTokens: [...fixtureLookup().held.values()],
+    group,
+    state: nativeState(nativeState(result.state)),
+  })
   await derived.applyLedgerEntries(result.enacted)
   return { group: derived, message: result.commit }
 }

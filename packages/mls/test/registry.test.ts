@@ -19,6 +19,7 @@ import {
   registrySeed,
 } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE, type RoleValue } from '../src/roster.js'
+import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
 
 const GROUP = 'group-1'
@@ -78,6 +79,7 @@ function roleInput({
 describe('registryApply', () => {
   test('register binds a device to a controller, active', async () => {
     const r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
@@ -95,6 +97,7 @@ describe('registryApply', () => {
 
   test('revoke flips status and populates the deny set, keeping the controller', async () => {
     let r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
@@ -107,6 +110,7 @@ describe('registryApply', () => {
       state: registrySeed(),
     })
     r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(PROFILE),
         entry: { type: DEVICE_ENTRY_TYPE, groupID: GROUP, subject: DEV_A, value: { op: 'revoke' } },
@@ -120,6 +124,7 @@ describe('registryApply', () => {
 
   test('revocation is terminal: a later register/add does not re-activate a revoked subject', async () => {
     let r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
@@ -132,6 +137,7 @@ describe('registryApply', () => {
       state: registrySeed(),
     })
     r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(PROFILE),
         entry: { type: DEVICE_ENTRY_TYPE, groupID: GROUP, subject: DEV_A, value: { op: 'revoke' } },
@@ -139,6 +145,7 @@ describe('registryApply', () => {
       state: r,
     })
     r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
@@ -153,6 +160,7 @@ describe('registryApply', () => {
     expect(r.devices.get(normalizeDID(DEV_A))?.status).toBe('revoked')
     expect(denySetOf(r).has(normalizeDID(DEV_A))).toBe(true)
     r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
@@ -170,6 +178,7 @@ describe('registryApply', () => {
 
   test('label sets a label without changing binding or status', async () => {
     let r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
@@ -182,6 +191,7 @@ describe('registryApply', () => {
       state: registrySeed(),
     })
     r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
@@ -201,6 +211,7 @@ describe('registryApply', () => {
 describe('authority', () => {
   test('resolves a bound device to its controller', async () => {
     const r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
@@ -221,6 +232,7 @@ describe('authority', () => {
 
   test('a revoked device confers no authority, though its raw binding and deny-set membership persist', async () => {
     let r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
@@ -233,6 +245,7 @@ describe('authority', () => {
       state: registrySeed(),
     })
     r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(PROFILE),
         entry: {
@@ -254,13 +267,19 @@ describe('foldControl', () => {
   const anchor: GroupAnchor = { creatorDID: CREATOR, version: 1 }
 
   test('empty ledger seeds creator-admin and an empty registry', async () => {
-    const { roster, registry } = await foldControl({ entries: [], anchor, groupID: GROUP })
+    const { roster, registry } = await foldControl({
+      tokens: fixtureLookup(),
+      entries: [],
+      anchor,
+      groupID: GROUP,
+    })
     expect(roster.roles.get(normalizeDID(CREATOR))).toBe('admin')
     expect(registry.devices.size).toBe(0)
   })
 
   test('admin-as-controller: a device of an admin profile authors a role entry', async () => {
     const { roster } = await foldControl({
+      tokens: fixtureLookup(),
       entries: [
         roleInput({ issuer: CREATOR, subject: PROFILE, value: 'admin', entryID: 'e1' }),
         deviceInput({
@@ -280,6 +299,7 @@ describe('foldControl', () => {
   test('a device of a NON-admin profile cannot author a role entry (dropped)', async () => {
     const drops: Array<{ entryID: string }> = []
     const { roster } = await foldControl({
+      tokens: fixtureLookup(),
       entries: [
         deviceInput({
           issuer: DEV_A,
@@ -299,6 +319,7 @@ describe('foldControl', () => {
 
   test('registry-so-far, not final: a role entry authored BEFORE its issuer registers is dropped', async () => {
     const { roster } = await foldControl({
+      tokens: fixtureLookup(),
       entries: [
         roleInput({ issuer: CREATOR, subject: PROFILE, value: 'admin', entryID: 'a0' }),
         roleInput({ issuer: DEV_A, subject: DEV_B, value: 'member', entryID: 'e1' }),
@@ -318,6 +339,7 @@ describe('foldControl', () => {
   test('a role entry that would empty the admin set is dropped; the last admin survives', async () => {
     const drops: Array<{ entryID: string }> = []
     const { roster } = await foldControl({
+      tokens: fixtureLookup(),
       entries: [roleInput({ issuer: CREATOR, subject: CREATOR, value: 'member', entryID: 'e1' })],
       anchor,
       groupID: GROUP,
@@ -329,6 +351,7 @@ describe('foldControl', () => {
 
   test('a cross-group entry is dropped by both projections', async () => {
     const { roster, registry } = await foldControl({
+      tokens: fixtureLookup(),
       entries: [
         deviceInput({
           issuer: DEV_A,
@@ -349,6 +372,7 @@ describe('foldControl', () => {
 describe('beacon', () => {
   test('a beacon op records the controller log head in the controllers projection', async () => {
     const r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
@@ -368,6 +392,7 @@ describe('beacon', () => {
 
   test('a later beacon overwrites the earlier one (last-write-wins)', async () => {
     let r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
@@ -380,6 +405,7 @@ describe('beacon', () => {
       state: registrySeed(),
     })
     r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
@@ -399,6 +425,7 @@ describe('beacon', () => {
 
   test('a device register/revoke leaves the controllers projection untouched', async () => {
     let r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
@@ -411,6 +438,7 @@ describe('beacon', () => {
       state: registrySeed(),
     })
     r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(DEV_A),
         entry: {
@@ -423,6 +451,7 @@ describe('beacon', () => {
       state: r,
     })
     r = await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: normalizeDID(PROFILE),
         entry: { type: DEVICE_ENTRY_TYPE, groupID: GROUP, subject: DEV_A, value: { op: 'revoke' } },
@@ -472,7 +501,12 @@ describe('authenticated lifecycle projections', async () => {
         entryID: 'revoke',
       }),
     ]
-    const { registry } = await foldControl({ entries, anchor, groupID: GROUP })
+    const { registry } = await foldControl({
+      tokens: fixtureLookup(),
+      entries,
+      anchor,
+      groupID: GROUP,
+    })
     expect(registry.devices.get(DEV_A)).toEqual({
       controller,
       status: 'revoked',
@@ -516,7 +550,12 @@ describe('authenticated lifecycle projections', async () => {
         entryID: 'b',
       }),
     ]
-    const { registry } = await foldControl({ entries, anchor, groupID: GROUP })
+    const { registry } = await foldControl({
+      tokens: fixtureLookup(),
+      entries,
+      anchor,
+      groupID: GROUP,
+    })
     expect(registry.controllers.get(controller)).toMatchObject({
       recordedLog: { chain: [inception, rev], events: [] },
       genFloor: 0,
@@ -531,6 +570,7 @@ describe('authenticated lifecycle projections', async () => {
 
   test('a lifecycle replay cannot add a discretionary role or device binding', async () => {
     const { roster, registry } = await foldControl({
+      tokens: fixtureLookup(),
       entries: [
         roleInput({ issuer: controller, subject: DEV_A, value: 'admin', entryID: 'role' }),
         deviceInput({

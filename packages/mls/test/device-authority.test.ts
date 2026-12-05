@@ -16,6 +16,7 @@ import {
   foldControl,
 } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
+import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { publishTokens, twoDeviceProfileGroup } from './fixtures/device-harness.js'
 import { engineState, restoreFromState } from './fixtures/engine.js'
 
@@ -43,7 +44,10 @@ async function enactDeviceHistoryThenAuthorLeaves(): Promise<{ live: GroupHandle
   })
   deviceGroup = selfReg.newGroup
   publishTokens(tokens, deviceGroup)
-  await creatorGroup.processMessage({ message: selfReg.commitMessage })
+  await creatorGroup.processMessage({
+    resolveCarriedTokens: async () => selfReg.carriedTokens,
+    message: selfReg.commitMessage,
+  })
 
   const roleToken = await signLedgerEntry({
     identity: creatorIdentity,
@@ -57,7 +61,10 @@ async function enactDeviceHistoryThenAuthorLeaves(): Promise<{ live: GroupHandle
   const roleGrant = await commitLedgerEntries({ group: creatorGroup, tokens: [roleToken] })
   creatorGroup = roleGrant.newGroup
   publishTokens(tokens, creatorGroup)
-  await deviceGroup.processMessage({ message: roleGrant.commitMessage })
+  await deviceGroup.processMessage({
+    resolveCarriedTokens: async () => roleGrant.carriedTokens,
+    message: roleGrant.commitMessage,
+  })
 
   const revoke = await revokeDevice({
     group: deviceGroup,
@@ -67,7 +74,10 @@ async function enactDeviceHistoryThenAuthorLeaves(): Promise<{ live: GroupHandle
   })
   deviceGroup = revoke.newGroup
   publishTokens(tokens, deviceGroup)
-  await creatorGroup.processMessage({ message: revoke.commitMessage })
+  await creatorGroup.processMessage({
+    resolveCarriedTokens: async () => revoke.carriedTokens,
+    message: revoke.commitMessage,
+  })
 
   const dLeaf = creatorGroup.findMemberLeafIndex(managerIdentity.id)
   if (dLeaf === undefined) throw new Error('test setup: D has no leaf to remove')
@@ -102,7 +112,12 @@ describe('GroupHandle device registry', () => {
       },
       entryID: 'e1',
     }
-    const { registry } = await foldControl({ entries: [input], anchor, groupID: GROUP })
+    const { registry } = await foldControl({
+      tokens: fixtureLookup(),
+      entries: [input],
+      anchor,
+      groupID: GROUP,
+    })
     expect(controllerOf({ registry, deviceDID: 'did:key:zDeviceX' })).toBe('did:kokuin:profileP')
     expect(denySetOf(registry).size).toBe(0)
   })
@@ -147,7 +162,12 @@ describe('GroupHandle device registry', () => {
         entryID: 'e3',
       },
     ]
-    const { registry } = await foldControl({ entries, anchor, groupID: GROUP })
+    const { registry } = await foldControl({
+      tokens: fixtureLookup(),
+      entries,
+      anchor,
+      groupID: GROUP,
+    })
     const deny = denySetOf(registry)
     expect(deny.has('did:key:zDeviceY')).toBe(true)
     expect(deny.has('did:key:zDeviceX')).toBe(false)

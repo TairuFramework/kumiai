@@ -22,6 +22,7 @@ import {
   generateKeyPackageWithKey,
   joinGroup,
   joinGroupExternal,
+  makeCustomExtension,
   mlsMessageDecoder,
   mlsMessageEncoder,
   nodeTypes,
@@ -30,19 +31,36 @@ import {
   wireformats,
 } from 'ts-mls'
 
+import { CAPABILITY_TOKENS_EXTENSION_TYPE } from '../../src/anchor.js'
+import {
+  advanceTokenSet,
+  citedTokenDigests,
+  encodeCapabilityTokens,
+  tokenSetOf,
+} from '../../src/capability-tokens.js'
 import { asControllerLog, foldControllerLog } from '../../src/controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from '../../src/credential.js'
 import { makeEngineCredential as makeMLSCredential } from '../../src/engine/credential.js'
 import { toEngineExtensions } from '../../src/engine/extensions.js'
+import { proposedTree } from '../../src/engine/incoming.js'
 import { type NativeState as EngineState, nativeContext } from '../../src/engine/native-state.js'
+import { treeView } from '../../src/engine/tree.js'
 import { encodeControlEnvelope } from '../../src/envelope.js'
 import { resolveMLSContext } from '../../src/group-context.js'
 import { createGroup } from '../../src/group-create.js'
 import { defaultKeyPackageLifetime } from '../../src/group-credential.js'
 import { deriveGroup, type GroupHandle } from '../../src/group-handle.js'
+import { treeBindings } from '../../src/group-tokens.js'
 import { processWelcome } from '../../src/group-welcome.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../../src/head.js'
 import { ledgerEntryDigest } from '../../src/ledger.js'
+import {
+  bindingTokens,
+  fixtureLookup,
+  fixtureOptions,
+  rememberCommitTokens,
+  rememberToken,
+} from './capability-tokens.js'
 import { snapshotForChain } from './controller-chain.js'
 import { buildEpoch } from './controller-epoch.js'
 import {
@@ -50,6 +68,7 @@ import {
   constructFromEngine,
   engineContext,
   engineState,
+  fixtureStateTokens,
   welcomeBytes,
 } from './engine.js'
 import { agent, controllerID, controllerSeed, inception } from './lifecycle-ledger.js'
@@ -85,20 +104,22 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
   const grant = async ({ identity, pin = member, iat = now - 20 }: GrantParams) => ({
     id: epoch.did,
     prefix: log.chain,
-    capability: stringifyToken(
-      await pin.identity.signToken({
-        payload: {
-          sub: epoch.did,
-          aud: identity.id,
-          act: 'authenticate',
-          res: 'kumiai/mls-leaf',
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
-          iat,
-          exp: now + 1000,
-          mbr: { add: pin.add, g: 0 },
-        },
-        embedLongForm: true,
-      }),
+    capabilityDigest: rememberToken(
+      stringifyToken(
+        await pin.identity.signToken({
+          payload: {
+            sub: epoch.did,
+            aud: identity.id,
+            act: 'authenticate',
+            res: 'kumiai/mls-leaf',
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            iat,
+            exp: now + 1000,
+            mbr: { add: pin.add, g: 0 },
+          },
+          embedLongForm: true,
+        }),
+      ),
     ),
   })
   return {
@@ -163,21 +184,24 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
     ...(params.parent == null
       ? {}
       : {
-          holderGrant: (await timedBinding({ identity, iat, exp: iat + 1000, prefix })).capability,
+          holderGrantDigest: (await timedBinding({ identity, iat, exp: iat + 1000, prefix }))
+            .capabilityDigest,
         }),
-    capability: stringifyToken(
-      await signer.signToken({
-        payload: {
-          sub: controllerID,
-          aud: identity.id,
-          act: 'authenticate',
-          res: 'kumiai/mls-leaf',
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
-          iat,
-          exp,
-          ...(params.parent == null ? {} : { cap: params.parent }),
-        },
-      }),
+    capabilityDigest: rememberToken(
+      stringifyToken(
+        await signer.signToken({
+          payload: {
+            sub: controllerID,
+            aud: identity.id,
+            act: 'authenticate',
+            res: 'kumiai/mls-leaf',
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            iat,
+            exp,
+            ...(params.parent == null ? {} : { capDigest: rememberToken(params.parent) }),
+          },
+        }),
+      ),
     ),
   }
 }
@@ -192,31 +216,33 @@ export type PipelineGroupOptions = {
 export async function pipelineGroup(options: PipelineGroupOptions = {}) {
   const identity = agent(41)
   const tokens = new Map<string, string>()
-  const { group } = await createGroup({
-    now: Date.now,
-    identity,
-    groupID: 'lifecycle-pipeline',
-    ...(options.standard
-      ? {}
-      : {
-          controller: await timedBinding({
-            identity,
-            iat: 100,
-            exp: 200,
-            prefix: options.controllerLog?.chain,
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'lifecycle-pipeline',
+      ...(options.standard
+        ? {}
+        : {
+            controller: await timedBinding({
+              identity,
+              iat: 100,
+              exp: 200,
+              prefix: options.controllerLog?.chain,
+            }),
+            controllerLog: options.controllerLog ?? asControllerLog([inception]),
           }),
-          controllerLog: options.controllerLog ?? asControllerLog([inception]),
+      leafLifetime: options.leafLifetime,
+      trustedGrantLifetime: options.trustedGrantLifetime,
+      commitPolicy: () => 'accept',
+      resolveLedgerEntries: async (ids) =>
+        ids.map((id) => {
+          const token = tokens.get(id)
+          if (token == null) throw new Error('Missing test token')
+          return token
         }),
-    leafLifetime: options.leafLifetime,
-    trustedGrantLifetime: options.trustedGrantLifetime,
-    commitPolicy: () => 'accept',
-    resolveLedgerEntries: async (ids) =>
-      ids.map((id) => {
-        const token = tokens.get(id)
-        if (token == null) throw new Error('Missing test token')
-        return token
-      }),
-  })
+    }),
+  )
   return { group, identity, tokens }
 }
 
@@ -224,11 +250,18 @@ export type RawBundleParams = {
   group: GroupHandle
   identity: OwnIdentity
   binding?: ControllerBinding
+  extensions?: Array<ReturnType<typeof makeCustomExtension>>
 }
 
-export async function rawBundle({ group, identity, binding }: RawBundleParams) {
+export async function rawBundle({ group, identity, binding, extensions }: RawBundleParams) {
   const own = engineState(group).ratchetTree[0]
   return generateKeyPackageWithKey({
+    extensions: extensions ?? [
+      makeCustomExtension({
+        extensionType: CAPABILITY_TOKENS_EXTENSION_TYPE,
+        extensionData: encodeCapabilityTokens(bindingTokens(binding)),
+      }),
+    ],
     lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity, controller: binding }),
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
@@ -278,13 +311,64 @@ export async function rawCommit(params: RawCommitParams) {
     })
     authenticatedData = encodeControlEnvelope({ v: 1, entries: ids })
   }
-  return createCommit({
+  const result = await createCommit({
     authenticatedData,
     context: { ...engineContext(group), authService: unsafeTestingAuthenticationService },
     state,
     extraProposals,
     ratchetTreeExtension: true,
+    groupInfoExtensions: [
+      makeCustomExtension({
+        extensionType: CAPABILITY_TOKENS_EXTENSION_TYPE,
+        extensionData: encodeCapabilityTokens([
+          ...advanceTokenSet({
+            held: new Map([...fixtureLookup().held, ...group.capabilityTokens]),
+            carried: new Map(),
+            cited: citedTokenDigests({
+              leaves: treeBindings(
+                treeView({
+                  ...state,
+                  ratchetTree: proposedTree({
+                    state: state as EngineState,
+                    entries: extraProposals.map((proposal) => ({
+                      proposal,
+                      senderLeafIndex: state.privatePath.leafIndex,
+                    })),
+                  }),
+                } as EngineState),
+              ),
+              ledger: [...group.ledger],
+            }),
+          }).values(),
+        ]),
+      }),
+    ],
   })
+  const nextTokens = advanceTokenSet({
+    held: new Map([...fixtureLookup().held, ...group.capabilityTokens]),
+    carried: new Map(),
+    cited: citedTokenDigests({
+      leaves: treeBindings(treeView(result.newState as EngineState)),
+      ledger: [...group.ledger],
+    }),
+  })
+  const added = tokenSetOf(
+    extraProposals.flatMap((proposal) =>
+      proposal.proposalType === 1 && 'add' in proposal
+        ? proposal.add.keyPackage.extensions.flatMap((extension) =>
+            extension.extensionType === CAPABILITY_TOKENS_EXTENSION_TYPE &&
+            extension.extensionData instanceof Uint8Array
+              ? (JSON.parse(new TextDecoder().decode(extension.extensionData)) as Array<string>)
+              : [],
+          )
+        : [],
+    ),
+  )
+  const carriedTokens = [...nextTokens]
+    .filter(([digest]) => !group.capabilityTokens.has(digest) && !added.has(digest))
+    .map(([, token]) => token)
+  rememberCommitTokens(encode(mlsMessageEncoder, result.commit), carriedTokens)
+  return { ...result, carriedTokens }
 }
 
 export type RawAddParams = {
@@ -313,7 +397,11 @@ export type LowLevelWelcomeParams = {
 export async function lowLevelWelcome({ group, identity, binding }: LowLevelWelcomeParams) {
   const added = await rawAdd({ group, identity, binding })
   if (added.result.welcome == null) throw new Error('Missing Welcome')
-  const context = nativeContext(nativeContext(await resolveMLSContext()))
+  const context = nativeContext(
+    nativeContext(
+      await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+    ),
+  )
   const state = await joinGroup({
     context,
     welcome: added.result.welcome.welcome,
@@ -323,6 +411,7 @@ export async function lowLevelWelcome({ group, identity, binding }: LowLevelWelc
   const joined = await constructFromEngine({
     state,
     context,
+    capabilityTokens: new Map([...fixtureLookup().held, ...group.capabilityTokens]),
     credential: { id: identity.id, groupID: group.groupID },
     commitPolicy: () => 'accept',
     resolveLedgerEntries: group.resolveLedgerEntries,
@@ -331,7 +420,17 @@ export async function lowLevelWelcome({ group, identity, binding }: LowLevelWelc
   return {
     ...added,
     joined,
-    author: await deriveGroup({ group, state: added.result.newState as EngineState }),
+    author: await deriveGroup({
+      group,
+      state: added.result.newState as EngineState,
+      capabilityTokens: [
+        ...fixtureStateTokens({
+          state: added.result.newState,
+          ledger: group.ledger,
+          available: new Map([...fixtureLookup().held, ...group.capabilityTokens]),
+        }).values(),
+      ],
+    }),
   }
 }
 
@@ -344,7 +443,11 @@ export type BelowGateWelcomeParams = {
 export async function belowGateWelcome({ group, identity, binding }: BelowGateWelcomeParams) {
   const added = await rawAdd({ group, identity, binding })
   if (added.result.welcome == null) throw new Error('Missing Welcome')
-  const context = nativeContext(nativeContext(await resolveMLSContext()))
+  const context = nativeContext(
+    nativeContext(
+      await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+    ),
+  )
   const state = await joinGroup({
     context: { ...nativeContext(context), authService: unsafeTestingAuthenticationService },
     welcome: added.result.welcome.welcome,
@@ -354,6 +457,7 @@ export async function belowGateWelcome({ group, identity, binding }: BelowGateWe
   const joined = await constructFromEngine({
     state,
     context,
+    capabilityTokens: new Map([...fixtureLookup().held, ...group.capabilityTokens]),
     credential: { id: identity.id, groupID: group.groupID },
     commitPolicy: () => 'accept',
     resolveLedgerEntries: group.resolveLedgerEntries,
@@ -362,12 +466,22 @@ export async function belowGateWelcome({ group, identity, binding }: BelowGateWe
   return {
     ...added,
     joined,
-    author: await deriveGroup({ group, state: added.result.newState as EngineState }),
+    author: await deriveGroup({
+      group,
+      state: added.result.newState as EngineState,
+      capabilityTokens: [
+        ...fixtureStateTokens({
+          state: added.result.newState,
+          ledger: group.ledger,
+          available: new Map([...fixtureLookup().held, ...group.capabilityTokens]),
+        }).values(),
+      ],
+    }),
   }
 }
 
 export function withoutHolderEvidence(binding: ControllerBinding): ControllerBinding {
-  const { holderGrant: _, ...rest } = binding
+  const { holderGrantDigest: _, ...rest } = binding
   return rest
 }
 
@@ -380,7 +494,11 @@ export type LowLevelExternalParams = {
 
 export async function lowLevelExternal(params: LowLevelExternalParams) {
   const { group, identity, binding, resync = true } = params
-  const context = nativeContext(nativeContext(await resolveMLSContext()))
+  const context = nativeContext(
+    nativeContext(
+      await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+    ),
+  )
   const bundle = await rawBundle({ group, identity, binding })
   const groupInfo = await createGroupInfoWithExternalPubAndRatchetTree(
     engineState(group),
@@ -390,6 +508,7 @@ export async function lowLevelExternal(params: LowLevelExternalParams) {
   const result = await joinGroupExternal({
     context,
     groupInfo,
+    authenticatedData: encodeControlEnvelope({ v: 1, tokens: bindingTokens(binding) }),
     keyPackage: bundle.publicPackage,
     privateKeys: bundle.privatePackage,
     resync,
@@ -468,7 +587,17 @@ export async function lowLevelApply(group: GroupHandle, message: Uint8Array) {
     state: engineState(group),
     message: decoded,
   })
-  return deriveGroup({ group, state: result.newState as EngineState })
+  return deriveGroup({
+    capabilityTokens: [
+      ...fixtureStateTokens({
+        state: result.newState,
+        ledger: group.ledger,
+        available: new Map([...fixtureLookup().held, ...group.capabilityTokens]),
+      }).values(),
+    ],
+    group,
+    state: result.newState as EngineState,
+  })
 }
 
 export type OversizedBindingParams = {

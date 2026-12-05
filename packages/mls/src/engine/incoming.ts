@@ -8,6 +8,8 @@ import {
   type ProposalWithSender,
 } from 'ts-mls'
 
+import { CAPABILITY_TOKENS_EXTENSION_TYPE } from '../anchor.js'
+import { decodeCapabilityTokens } from '../capability-tokens.js'
 import type { IncomingChange, IncomingProposal, PendingProposal, ProposalSender } from '../types.js'
 import { type NativeState, nativeState } from './native-state.js'
 import { toPendingProposals } from './proposals.js'
@@ -39,7 +41,7 @@ export function leafFacts(leaf: EngineLeaf | LeafFacts): LeafFacts {
 }
 
 export type ProposalFacts =
-  | { kind: 'add'; leaf: LeafFacts; sender: ProposalSender }
+  | { kind: 'add'; leaf: LeafFacts; tokens: Array<string>; sender: ProposalSender }
   | {
       kind: 'update'
       leafIndex: number
@@ -70,7 +72,14 @@ export function incomingFacts(state: EngineState, change: unknown): IncomingFact
     if (isDefaultProposal(proposal)) {
       if (proposal.proposalType === 1) {
         const leaf = proposal.add.keyPackage.leafNode
-        return { kind: 'add', leaf: leafFacts(leaf), sender }
+        const extension = proposal.add.keyPackage.extensions.find(
+          (item) => item.extensionType === CAPABILITY_TOKENS_EXTENSION_TYPE,
+        )
+        const tokens =
+          extension?.extensionData instanceof Uint8Array
+            ? decodeCapabilityTokens(extension.extensionData)
+            : []
+        return { kind: 'add', leaf: leafFacts(leaf), tokens, sender }
       }
       if (proposal.proposalType === 2) {
         const leafIndex =

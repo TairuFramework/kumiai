@@ -35,6 +35,13 @@ import {
   registrySeed,
 } from '../src/registry.js'
 import { acceptsCredential } from './fixtures/authentication.js'
+import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+  rememberRawToken,
+  rememberToken,
+} from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import {
   bundleBytes,
@@ -77,11 +84,13 @@ async function resetRemoved() {
   const old = await timedBinding({ identity: target, iat: 100, exp: 200 })
   const fixture = await lowLevelWelcome({ group: setup.group, identity: target, binding: old })
   const log = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
-  const renewed = await renewLeaf({
-    now: Date.now,
-    group: fixture.author,
-    binding: await timedBinding({ identity: setup.identity, iat: 150, exp: 250, prefix: log }),
-  })
+  const renewed = await renewLeaf(
+    fixtureOptions({
+      now: Date.now,
+      group: fixture.author,
+      binding: await timedBinding({ identity: setup.identity, iat: 150, exp: 250, prefix: log }),
+    }),
+  )
   const reset = await revokeWithProof({
     group: renewed.newGroup,
     reset: true,
@@ -110,10 +119,14 @@ test('reset keeps reset-only readmission', async () => {
     invite,
   })
   const receiver = await deriveGroup({
+    capabilityTokens: [...fixtureLookup().held.values()],
     group,
     state: structuredClone(engineState(group)) as EngineState,
   })
-  await receiver.processMessage({ message: added.commitMessage })
+  await receiver.processMessage({
+    resolveCarriedTokens: async () => added.carriedTokens,
+    message: added.commitMessage,
+  })
   const { group: joined } = await processWelcome({
     identity: target,
     invite,
@@ -133,7 +146,10 @@ test('reset keeps reset-only readmission', async () => {
     enacted: [],
     requireAdmin: false,
   })
-  await added.newGroup.processMessage({ message: commit.commit })
+  await added.newGroup.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(commit.commit),
+    message: commit.commit,
+  })
   expect(added.newGroup.epoch).toBe(joined.epoch + 1n)
 })
 
@@ -177,11 +193,29 @@ test('authentication validateCredential agrees with checkBinding for reset evide
     ).toBe(accepted)
     if (accepted)
       await expect(
-        validateEntry({ group, leaf: ownedLeaf(bundle.publicPackage.leafNode) }),
+        validateEntry({
+          judging: {
+            tokens: fixtureLookup(),
+            registry: group.registry,
+            stage: 'full',
+            mode: 'admit',
+          },
+          group,
+          leaf: ownedLeaf(bundle.publicPackage.leafNode),
+        }),
       ).resolves.toBeUndefined()
     else
       await expect(
-        validateEntry({ group, leaf: ownedLeaf(bundle.publicPackage.leafNode) }),
+        validateEntry({
+          judging: {
+            tokens: fixtureLookup(),
+            registry: group.registry,
+            stage: 'full',
+            mode: 'admit',
+          },
+          group,
+          leaf: ownedLeaf(bundle.publicPackage.leafNode),
+        }),
       ).rejects.toMatchObject({
         reason: 'denied-id',
       })
@@ -206,6 +240,12 @@ test('subjectRevokedDeviceStillRefused', async () => {
   })
   await expect(
     validateEntry({
+      judging: {
+        tokens: fixtureLookup(),
+        registry: result.result.newGroup.registry,
+        stage: 'full',
+        mode: 'admit',
+      },
       group: result.result.newGroup,
       leaf: ownedLeaf(bundle.publicPackage.leafNode),
     }),
@@ -244,7 +284,11 @@ test('cascadeRevokedDeviceStillRefused', async () => {
   const binding = await timedBinding({ identity: target, iat: 150, exp: 250 })
   const bundle = await rawBundle({ group, identity: target, binding })
   await expect(
-    validateEntry({ group, leaf: ownedLeaf(bundle.publicPackage.leafNode) }),
+    validateEntry({
+      judging: { tokens: fixtureLookup(), registry: group.registry, stage: 'full', mode: 'admit' },
+      group,
+      leaf: ownedLeaf(bundle.publicPackage.leafNode),
+    }),
   ).rejects.toMatchObject({
     reason: 'denied-id',
   })
@@ -256,6 +300,7 @@ test('cascadeRevokedDeviceStillRefused', async () => {
   ).toBe(false)
   const resetLog = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
   const resetCascade = await registryApply({
+    tokens: fixtureLookup(),
     verified: {
       issuer: group.credential.id,
       entry: {
@@ -283,6 +328,7 @@ test('cascadeRevokedDeviceStillRefused', async () => {
   ).toBe(false)
   expect(
     await createDIDAuthenticationService({
+      tokens: fixtureLookup,
       judging: () => ({ registry: resetCascade, stage: 'full', mode: 'admit' }),
     }).validateCredential(
       makeMLSCredential({ identity: target, controller: fresh }),
@@ -290,6 +336,7 @@ test('cascadeRevokedDeviceStillRefused', async () => {
     ),
   ).toBe(false)
   const registry = await registryApply({
+    tokens: fixtureLookup(),
     verified: {
       issuer: group.credential.id,
       entry: {
@@ -309,6 +356,7 @@ test('cascadeRevokedDeviceStillRefused', async () => {
     controllerID,
   })
   const added = await registryApply({
+    tokens: fixtureLookup(),
     verified: {
       issuer: group.credential.id,
       entry: {
@@ -333,18 +381,20 @@ test('cascadeRevokedDeviceStillRefused', async () => {
 })
 
 async function trustedGrant(identity: OwnIdentity, prefix: Array<SignedEvent>) {
-  return mintTrustedGrant({
-    now: Date.now,
-    signer: await createControllerIdentity({
-      seed: controllerSeed,
-      profile: 0,
-      log: asControllerLog(prefix),
+  return rememberRawToken(
+    await mintTrustedGrant({
+      now: Date.now,
+      signer: await createControllerIdentity({
+        seed: controllerSeed,
+        profile: 0,
+        log: asControllerLog(prefix),
+      }),
+      controllerID,
+      audience: identity.id,
+      leafKey: identity.publicKey,
+      exp: 1000,
     }),
-    controllerID,
-    audience: identity.id,
-    leafKey: identity.publicKey,
-    exp: 1000,
-  })
+  )
 }
 
 test('chained post-reset holder evidence permits re-entry and authentication agrees', async () => {
@@ -381,11 +431,29 @@ test('chained post-reset holder evidence permits re-entry and authentication agr
     const bundle = await rawBundle({ group, identity: target, binding })
     if (accepted)
       await expect(
-        validateEntry({ group, leaf: ownedLeaf(bundle.publicPackage.leafNode) }),
+        validateEntry({
+          judging: {
+            tokens: fixtureLookup(),
+            registry: group.registry,
+            stage: 'full',
+            mode: 'admit',
+          },
+          group,
+          leaf: ownedLeaf(bundle.publicPackage.leafNode),
+        }),
       ).resolves.toBeUndefined()
     else
       await expect(
-        validateEntry({ group, leaf: ownedLeaf(bundle.publicPackage.leafNode) }),
+        validateEntry({
+          judging: {
+            tokens: fixtureLookup(),
+            registry: group.registry,
+            stage: 'full',
+            mode: 'admit',
+          },
+          group,
+          leaf: ownedLeaf(bundle.publicPackage.leafNode),
+        }),
       ).rejects.toThrow()
   }
   const bundle = await rawBundle({ group, identity: target, binding: fresh })
@@ -406,6 +474,7 @@ test('chained post-reset holder evidence permits re-entry and authentication agr
   expect(group.registry.devices.get(target.id)?.status).toBe('revoked')
   expect(
     await createDIDAuthenticationService({
+      tokens: fixtureLookup,
       deviceDenySet: () => group.currentDenySet(),
     }).validateCredential(bundle.publicPackage.leafNode.credential, target.publicKey),
   ).toBe(false)
@@ -428,11 +497,18 @@ test('resetThenSubjectRevokedStaysTerminal', async () => {
   })
   await expect(
     validateEntry({
+      judging: {
+        tokens: fixtureLookup(),
+        registry: result.result.newGroup.registry,
+        stage: 'full',
+        mode: 'admit',
+      },
       group: result.result.newGroup,
       leaf: ownedLeaf(bundle.publicPackage.leafNode),
     }),
   ).rejects.toMatchObject({ reason: 'denied-id' })
   const plain = await registryApply({
+    tokens: fixtureLookup(),
     verified: {
       issuer: group.credential.id,
       entry: {
@@ -447,6 +523,7 @@ test('resetThenSubjectRevokedStaysTerminal', async () => {
   expect(plain.devices.get(target.id)?.reason).toBeUndefined()
   const add = async (registry: typeof group.registry) =>
     await registryApply({
+      tokens: fixtureLookup(),
       verified: {
         issuer: group.credential.id,
         entry: {
@@ -505,7 +582,10 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
       keyPackage: publicPackageBytes(bundle.publicPackage),
       invite,
     })
-    await receiver.processMessage({ message: added.commitMessage })
+    await receiver.processMessage({
+      resolveCarriedTokens: async () => added.carriedTokens,
+      message: added.commitMessage,
+    })
     const { group: joined } = await processWelcome({
       identity: target,
       invite,
@@ -515,19 +595,30 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
     let author = added.newGroup
     if (removal === 'ordinary Remove') {
       vi.spyOn(Date, 'now').mockReturnValue(210_000)
-      const renewal = await renewLeaf({
-        now: Date.now,
-        group: author,
-        binding: await timedBinding({ identity, iat: 210, exp: 310, prefix: log }),
-      })
+      const renewal = await renewLeaf(
+        fixtureOptions({
+          now: Date.now,
+          group: author,
+          binding: await timedBinding({ identity, iat: 210, exp: 310, prefix: log }),
+        }),
+      )
       for (const held of renewal.newGroup.ledger) tokens.set(held.entryID, held.token)
-      await receiver.processMessage({ message: renewal.commitMessage })
+      await receiver.processMessage({
+        resolveCarriedTokens: async () => renewal.carriedTokens,
+        message: renewal.commitMessage,
+      })
       author = renewal.newGroup
     }
     if (removal === 'self-removal') {
       const proposal = await proposeSelfRemoval(joined, { persist: () => {} })
-      await author.processMessage({ message: proposal.frame })
-      await receiver.processMessage({ message: proposal.frame })
+      await author.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(proposal.frame),
+        message: proposal.frame,
+      })
+      await receiver.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(proposal.frame),
+        message: proposal.frame,
+      })
     }
     const removed =
       removal === 'ordinary Remove'
@@ -535,9 +626,13 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
         : await commitSelfRemovals(author)
     if (removed == null) throw new Error('Missing removal')
     for (const held of removed.newGroup.ledger) tokens.set(held.entryID, held.token)
-    await receiver.processMessage({ message: removed.commitMessage })
+    await receiver.processMessage({
+      resolveCarriedTokens: async () => removed.carriedTokens,
+      message: removed.commitMessage,
+    })
     author = removed.newGroup
     const reconstructed = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
       group: author,
       state: structuredClone(engineState(author)) as EngineState,
     })
@@ -585,11 +680,13 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
 test('ordinary Add refuses expired post-reset evidence', async () => {
   const { group, identity, target, log } = await resetRemoved()
   vi.spyOn(Date, 'now').mockReturnValue(210_000)
-  const renewed = await renewLeaf({
-    now: Date.now,
-    group,
-    binding: await timedBinding({ identity, iat: 210, exp: 310, prefix: log }),
-  })
+  const renewed = await renewLeaf(
+    fixtureOptions({
+      now: Date.now,
+      group,
+      binding: await timedBinding({ identity, iat: 210, exp: 310, prefix: log }),
+    }),
+  )
   const binding = await timedBinding({ identity: target, iat: 150, exp: 200, prefix: log })
   const bundle = await rawBundle({ group: renewed.newGroup, identity: target, binding })
   await expect(
@@ -615,23 +712,28 @@ test('authentication refuses reset readmission under a different genuine control
   const binding = {
     id,
     prefix,
-    capability: stringifyToken(
-      await signer.signToken({
-        payload: {
-          sub: id,
-          aud: target.id,
-          act: 'authenticate',
-          res: 'kumiai/mls-leaf',
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: target.publicKey }),
-          iat: 150,
-          exp: 250,
-        },
-      }),
+    capabilityDigest: rememberToken(
+      stringifyToken(
+        await signer.signToken({
+          payload: {
+            sub: id,
+            aud: target.id,
+            act: 'authenticate',
+            res: 'kumiai/mls-leaf',
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: target.publicKey }),
+            iat: 150,
+            exp: 250,
+          },
+        }),
+      ),
     ),
   }
   const credential = makeMLSCredential({ identity: target, controller: binding })
   expect(
-    await createDIDAuthenticationService().validateCredential(credential, target.publicKey),
+    await createDIDAuthenticationService({ tokens: fixtureLookup }).validateCredential(
+      credential,
+      target.publicKey,
+    ),
   ).toBe(true)
   expect(
     await acceptsCredential(engineContext(group).authService, {
@@ -641,7 +743,11 @@ test('authentication refuses reset readmission under a different genuine control
   ).toBe(false)
   const bundle = await rawBundle({ group, identity: target, binding })
   await expect(
-    validateEntry({ group, leaf: ownedLeaf(bundle.publicPackage.leafNode) }),
+    validateEntry({
+      judging: { tokens: fixtureLookup(), registry: group.registry, stage: 'full', mode: 'admit' },
+      group,
+      leaf: ownedLeaf(bundle.publicPackage.leafNode),
+    }),
   ).rejects.toMatchObject({
     reason: 'controller-mismatch',
   })

@@ -11,6 +11,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import type { Now } from '@sozai/runtime'
 
 import { readCapability } from './capability.js'
+import { resolveToken } from './capability-tokens.js'
 import { foldChain } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
 import { treeView } from './engine/tree.js'
@@ -191,12 +192,14 @@ export async function recoverySignerEligible(
     const binding = group.bindingOfDID(signer)
     if (binding?.controller !== controller || binding.prefix == null) return false
     const payload =
-      binding.member != null || binding.capability == null
+      binding.member != null || binding.capabilityDigest == null
         ? undefined
-        : readCapability(binding.capability).payload
+        : readCapability(
+            resolveToken({ digest: binding.capabilityDigest, lookup: group.tokenLookup() }),
+          ).payload
     if (
       registry.devices.get(normalizeDID(signer))?.status === 'revoked' ||
-      (payload?.cap != null &&
+      (payload?.capDigest != null &&
         registry.devices.get(normalizeDID(payload.iss))?.status === 'revoked')
     )
       return false
@@ -205,6 +208,7 @@ export async function recoverySignerEligible(
     if (!folded.ok || (folded.states.at(-1)?.gen ?? 0) < (projection?.genFloor ?? 0)) return false
     const bound: ControllerBinding = { ...binding, id: controller, prefix: binding.prefix }
     const authority = await effectiveAuthorityOf({
+      tokens: group.tokenLookup(),
       leaf: { did: signer, binding: bound, leafKey: binding.leafKey },
       registry,
       controller,
@@ -230,9 +234,16 @@ export async function recoverySignerEligible(
       )
         return false
     }
-    const expiry = await leafExpiry({ binding: bound, registry, controller, ...options })
+    const expiry = await leafExpiry({
+      tokens: group.tokenLookup(),
+      binding: bound,
+      registry,
+      controller,
+      ...options,
+    })
     if (expiry == null) return false
     const time = await attestedTreeTime({
+      tokens: group.tokenLookup(),
       tree: treeView(engineStateFor(group)),
       registry,
       controllerID: controller,

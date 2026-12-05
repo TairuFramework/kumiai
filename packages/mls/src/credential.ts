@@ -1,7 +1,9 @@
+import { CAPABILITY_DIGEST_PATTERN } from '@kokuin/capability'
 import type { SignedEvent } from '@kokuin/controller'
 import type { CryptoProvider as KokuinCryptoProvider } from '@kokuin/crypto'
 import { normalizeDID } from '@kokuin/token'
 
+import { tokenSetOf } from './capability-tokens.js'
 import { createDIDAuthenticationService } from './engine/authentication.js'
 import type { ControllerBeacon } from './registry.js'
 
@@ -13,8 +15,8 @@ export type MemberCredential = {
 export type ControllerBinding = {
   id: string
   prefix: Array<SignedEvent>
-  capability?: string
-  holderGrant?: string
+  capabilityDigest?: string
+  holderGrantDigest?: string
   member?: { add: string; g: number }
   iat?: number
 }
@@ -68,14 +70,20 @@ export function parseMLSCredentialIdentity(identity: Uint8Array): MLSCredentialI
       throw new Error('Invalid MLS credential: controller must be an object when present')
     }
     const cc = c as Record<string, unknown>
+    if ('capability' in cc || 'holderGrant' in cc)
+      throw new Error('Invalid MLS credential: legacy token fields')
     if (typeof cc.id !== 'string') {
       throw new Error('Invalid MLS credential: controller.id must be a string')
     }
-    if ('capability' in cc === 'member' in cc) {
+    if ('capabilityDigest' in cc === 'member' in cc) {
       throw new Error('Invalid MLS credential: controller requires exactly one binding form')
     }
-    if ('capability' in cc && typeof cc.capability !== 'string') {
-      throw new Error('Invalid MLS credential: controller.capability must be a string')
+    if (
+      'capabilityDigest' in cc &&
+      (typeof cc.capabilityDigest !== 'string' ||
+        !CAPABILITY_DIGEST_PATTERN.test(cc.capabilityDigest))
+    ) {
+      throw new Error('Invalid MLS credential: controller.capabilityDigest must be a string')
     }
     let member: ControllerBinding['member']
     if ('member' in cc) {
@@ -94,8 +102,8 @@ export function parseMLSCredentialIdentity(identity: Uint8Array): MLSCredentialI
         throw new Error('Invalid MLS credential: controller.member must be a member claim')
       }
       member = { add: claim.add, g: claim.g }
-      if (!('iat' in cc) || 'holderGrant' in cc) {
-        throw new Error('Invalid MLS credential: membership requires iat and no holderGrant')
+      if (!('iat' in cc) || 'holderGrantDigest' in cc) {
+        throw new Error('Invalid MLS credential: membership requires iat and no holderGrantDigest')
       }
     }
     if ('iat' in cc && (typeof cc.iat !== 'number' || !Number.isFinite(cc.iat))) {
@@ -104,14 +112,20 @@ export function parseMLSCredentialIdentity(identity: Uint8Array): MLSCredentialI
     if (!Array.isArray(cc.prefix)) {
       throw new Error('Invalid MLS credential: controller.prefix must be an array')
     }
-    if ('holderGrant' in cc && typeof cc.holderGrant !== 'string') {
-      throw new Error('Invalid MLS credential: controller.holderGrant must be a string')
+    if (
+      'holderGrantDigest' in cc &&
+      (typeof cc.holderGrantDigest !== 'string' ||
+        !CAPABILITY_DIGEST_PATTERN.test(cc.holderGrantDigest))
+    ) {
+      throw new Error('Invalid MLS credential: controller.holderGrantDigest must be a string')
     }
     result.controller = {
       id: cc.id,
       prefix: cc.prefix as Array<SignedEvent>,
-      ...(typeof cc.capability === 'string' ? { capability: cc.capability } : {}),
-      ...(typeof cc.holderGrant === 'string' ? { holderGrant: cc.holderGrant } : {}),
+      ...(typeof cc.capabilityDigest === 'string' ? { capabilityDigest: cc.capabilityDigest } : {}),
+      ...(typeof cc.holderGrantDigest === 'string'
+        ? { holderGrantDigest: cc.holderGrantDigest }
+        : {}),
       ...(member == null ? {} : { member }),
       ...(typeof cc.iat === 'number' ? { iat: cc.iat } : {}),
     }
@@ -124,6 +138,7 @@ export function didFromCredential(identity: Uint8Array): string {
 }
 
 export type ValidateMemberCredentialParams = {
+  tokens: Array<string>
   identity: Uint8Array
   signaturePublicKey: Uint8Array
   crypto?: KokuinCryptoProvider
@@ -135,11 +150,12 @@ export type ValidateMemberCredentialParams = {
 
 export function validateMemberCredential({
   identity,
+  tokens,
   signaturePublicKey,
   ...deps
 }: ValidateMemberCredentialParams): Promise<boolean> {
-  return createDIDAuthenticationService(deps).validateCredential(
-    { credentialType: 1, identity },
-    signaturePublicKey,
-  )
+  return createDIDAuthenticationService({
+    ...deps,
+    tokens: () => ({ held: new Map(), carried: tokenSetOf(tokens) }),
+  }).validateCredential({ credentialType: 1, identity }, signaturePublicKey)
 }

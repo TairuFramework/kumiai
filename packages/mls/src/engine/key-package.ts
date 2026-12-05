@@ -9,8 +9,16 @@ import {
   makeCustomExtension,
 } from 'ts-mls'
 
-import { controlCapabilities } from '../anchor.js'
+import { CAPABILITY_TOKENS_EXTENSION_TYPE, controlCapabilities } from '../anchor.js'
 import { readCapability } from '../capability.js'
+import {
+  advanceTokenSet,
+  citedTokenDigests,
+  encodeCapabilityTokens,
+  resolveToken,
+  type TokenLookup,
+  tokenSetOf,
+} from '../capability-tokens.js'
 import type { ControllerBinding } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
 import { resolveMLSContext } from '../group-context.js'
@@ -24,11 +32,13 @@ import { encodePrivatePackage, encodePublicPackage } from './key-package-codec.j
 import { nativeContext } from './native-state.js'
 
 export type AssertBindingAuthorTimeParams = {
+  tokens: TokenLookup
   controller?: ControllerBinding
   nowSeconds: number
 }
 
 export function assertBindingAuthorTime({
+  tokens,
   controller,
   nowSeconds,
 }: AssertBindingAuthorTimeParams): void {
@@ -39,8 +49,10 @@ export function assertBindingAuthorTime({
     }
     return
   }
-  if (controller.capability == null) throw new LeafBindingError('controller-mismatch')
-  const { iat, exp } = readCapability(controller.capability).payload
+  if (controller.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
+  const { iat, exp } = readCapability(
+    resolveToken({ digest: controller.capabilityDigest, lookup: tokens }),
+  ).payload
   const timestamp = nowSeconds
   if (exp <= timestamp || iat > timestamp) {
     throw new Error('Leaf capability is not valid at authoring time')
@@ -60,12 +72,26 @@ async function buildBundle({
   overrides,
   nowSeconds,
 }: BuildBundleParams): Promise<KeyPackageBundle> {
-  assertBindingAuthorTime({ controller: options?.controller, nowSeconds })
+  const lookup = {
+    held: new Map<string, string>(),
+    carried: tokenSetOf(options.capabilityTokens ?? []),
+  }
+  const controller = options.controller
+  const source = advanceTokenSet({
+    ...lookup,
+    cited: citedTokenDigests({
+      leaves: controller == null ? [] : [{ ...controller, leafKey: identity.publicKey }],
+      ledger: [],
+    }),
+  })
+  assertBindingAuthorTime({ tokens: lookup, controller, nowSeconds })
   const credential = makeMLSCredential({ identity, controller: options?.controller })
   if (options?.controller != null) {
-    const memberRooted = memberRootsOf({ binding: options.controller, leafDID: identity.id }).some(
-      ({ root }) => root.kind === 'member',
-    )
+    const memberRooted = memberRootsOf({
+      tokens: lookup,
+      binding: options.controller,
+      leafDID: identity.id,
+    }).some(({ root }) => root.kind === 'member')
     if (memberRooted && options.controllerLog == null)
       throw new LeafBindingError('member-unavailable')
     const registry =
@@ -80,6 +106,7 @@ async function buildBundle({
       credential,
       signaturePublicKey: identity.publicKey,
       deps: {
+        tokens: () => lookup,
         crypto: options.crypto,
         judging: () => ({ registry, stage: 'full', mode: 'admit' }),
       },
@@ -91,7 +118,13 @@ async function buildBundle({
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
     cipherSuite,
     capabilities: toEngineCapabilities(options?.capabilities ?? controlCapabilities()),
-    ...(overrides.extensions != null ? { extensions: overrides.extensions } : {}),
+    extensions: [
+      ...(overrides.extensions ?? greaseExtensions({ probabilityPerGreaseValue: 0.1 })),
+      makeCustomExtension({
+        extensionType: CAPABILITY_TOKENS_EXTENSION_TYPE,
+        extensionData: encodeCapabilityTokens([...source.values()]),
+      }),
+    ],
     ...(overrides.lifetime != null ? { lifetime: overrides.lifetime } : {}),
   })
   return {

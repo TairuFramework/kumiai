@@ -9,6 +9,8 @@ export const LEDGER_HEAD_EXTENSION_TYPE = 0xf101
 
 export const RESERVED_EXTENSION_TYPE = 0xf102
 
+export const CAPABILITY_TOKENS_EXTENSION_TYPE = 0xf103
+
 const CURRENT_VERSION = 1
 
 const encoder = new TextEncoder()
@@ -94,6 +96,7 @@ export function controlCapabilities(): LeafCapabilities {
   extensions.add(GROUP_ANCHOR_EXTENSION_TYPE)
   extensions.add(LEDGER_HEAD_EXTENSION_TYPE)
   extensions.add(RESERVED_EXTENSION_TYPE)
+  extensions.add(CAPABILITY_TOKENS_EXTENSION_TYPE)
   return { ...base, extensions: [...extensions] }
 }
 

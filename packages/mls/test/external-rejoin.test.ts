@@ -30,6 +30,13 @@ import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { rejectionReason } from '../src/lifecycle.js'
 import type { GroupOptions, Invite } from '../src/types.js'
 import { acceptsCredential } from './fixtures/authentication.js'
+import {
+  bindingTokens,
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+  rememberToken,
+} from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { engineContext, engineState } from './fixtures/engine.js'
@@ -81,7 +88,7 @@ async function membershipRecovery(carriesAdd = true) {
       binding: {
         id: epoch.did,
         prefix: epoch.log.chain,
-        capability,
+        capabilityDigest: rememberToken(capability),
       },
     })
     author = source.author
@@ -106,6 +113,7 @@ test('external rejoin judges an mbr source tree after the ledger bootstrap', asy
     const f = await membershipRecovery()
     let bootstrapped = false
     const { group, commitMessage } = await joinGroupExternal({
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       ...f.params,
       beforeBinding: async ({ pending, source }) => {
@@ -116,7 +124,10 @@ test('external rejoin judges an mbr source tree after the ledger bootstrap', asy
     })
     expect(bootstrapped).toBe(true)
     expect(group.sendAdmission()).toMatchObject({ admissible: true })
-    await f.author.processMessage({ message: commitMessage })
+    await f.author.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
     expect(f.author.epoch).toBe(group.epoch)
   } finally {
     clock.mockRestore()
@@ -129,6 +140,7 @@ test('external rejoin whose membership binding the reply ledger cannot support i
     const f = await membershipRecovery(false)
     let bootstrapped = false
     const error: unknown = await joinGroupExternal({
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       ...f.params,
       beforeBinding: async () => {
@@ -146,11 +158,13 @@ test('external rejoin whose membership binding the reply ledger cannot support i
 describe('external rejoin codec round-trip', () => {
   test('mlsMessage(GroupInfo) encode → decode preserves version + wireformat', async () => {
     const alice = randomIdentity()
-    const { group } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'codec-rt-group',
-    })
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'codec-rt-group',
+      }),
+    )
 
     const { groupInfo } = await exportGroupInfo({ group })
     expect(groupInfo).toBeInstanceOf(Uint8Array)
@@ -178,18 +192,20 @@ describe('joinGroupExternal — stale device recovery', () => {
     const bob = randomIdentity()
     const carol = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'stale-rejoin-group',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'stale-rejoin-group',
+      }),
+    )
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage: bobWelcome, newGroup: aliceAfterBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -210,7 +226,7 @@ describe('joinGroupExternal — stale device recovery', () => {
       recipientDID: carol.id,
       permission: 'member',
     })
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const { newGroup: aliceAfterCarol } = await commitInvite({
       now: Date.now,
       group: aliceAfterBob,
@@ -227,10 +243,16 @@ describe('joinGroupExternal — stale device recovery', () => {
     expect(bobGroup.epoch).toBe(1n)
 
     const staleMsg = await aliceAdvanced.encrypt({ plaintext: new TextEncoder().encode('locked') })
-    await expect(bobGroup.processMessage({ message: staleMsg })).rejects.toThrow()
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(staleMsg),
+        message: staleMsg,
+      }),
+    ).rejects.toThrow()
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAdvanced })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -247,17 +269,27 @@ describe('joinGroupExternal — stale device recovery', () => {
     if (decodedRejoin?.wireformat !== wireformats.mls_public_message) {
       throw new Error('failed to decode rejoin commit')
     }
-    await aliceAdvanced.processMessage({ message: encode(mlsMessageEncoder, decodedRejoin) })
+    await aliceAdvanced.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, decodedRejoin)),
+      message: encode(mlsMessageEncoder, decodedRejoin),
+    })
     expect(aliceAdvanced.epoch).toBe(bobRejoined.epoch)
 
     const msgAB = await aliceAdvanced.encrypt({
       plaintext: new TextEncoder().encode('welcome back'),
     })
-    const got = await bobRejoined.processMessage({ message: msgAB })
+    const got = await bobRejoined.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(msgAB),
+      message: msgAB,
+    })
     expect(new TextDecoder().decode(got as Uint8Array)).toBe('welcome back')
 
     const msgBA = await bobRejoined.encrypt({ plaintext: new TextEncoder().encode('thanks') })
-    const gotBA = await aliceAdvanced.processMessage({ message: msgBA })
+    const gotBA = await aliceAdvanced.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(msgBA),
+      message: msgBA,
+    })
     expect(new TextDecoder().decode(gotBA as Uint8Array)).toBe('thanks')
 
     const bobLeafIndex = aliceAdvanced.findMemberLeafIndex(bob.id)
@@ -292,23 +324,27 @@ describe('joinGroupExternal — stale device recovery', () => {
       extensions: [...base.extensions, customExtensionType],
     }
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'ext-rejoin-group',
-      extensions: [customExtension],
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'ext-rejoin-group',
+        extensions: [customExtension],
+      }),
+    )
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({
-      now: Date.now,
-      identity: bob,
-      capabilities: extensionAwareCapabilities,
-    })
+    const bobKP = await createKeyPackageBundle(
+      fixtureOptions({
+        now: Date.now,
+        identity: bob,
+        capabilities: extensionAwareCapabilities,
+      }),
+    )
     const { welcomeMessage: bobWelcome, newGroup: aliceAfterBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -329,11 +365,13 @@ describe('joinGroupExternal — stale device recovery', () => {
       recipientDID: carol.id,
       permission: 'member',
     })
-    const carolKP = await createKeyPackageBundle({
-      now: Date.now,
-      identity: carol,
-      capabilities: extensionAwareCapabilities,
-    })
+    const carolKP = await createKeyPackageBundle(
+      fixtureOptions({
+        now: Date.now,
+        identity: carol,
+        capabilities: extensionAwareCapabilities,
+      }),
+    )
     const { newGroup: aliceAfterCarol } = await commitInvite({
       now: Date.now,
       group: aliceAfterBob,
@@ -350,6 +388,7 @@ describe('joinGroupExternal — stale device recovery', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAdvanced })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -362,7 +401,11 @@ describe('joinGroupExternal — stale device recovery', () => {
     if (decodedRejoin?.wireformat !== wireformats.mls_public_message) {
       throw new Error('failed to decode rejoin commit')
     }
-    await aliceAdvanced.processMessage({ message: encode(mlsMessageEncoder, decodedRejoin) })
+    await aliceAdvanced.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, decodedRejoin)),
+      message: encode(mlsMessageEncoder, decodedRejoin),
+    })
     const message = await aliceAdvanced.encrypt({
       plaintext: new TextEncoder().encode('back with ext'),
     })
@@ -373,18 +416,20 @@ describe('joinGroupExternal — stale device recovery', () => {
   test('rejects when identity.id does not match credential.id (resync guard)', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'mismatch-guard-group',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'mismatch-guard-group',
+      }),
+    )
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { newGroup: aliceAfterBob, welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -402,6 +447,7 @@ describe('joinGroupExternal — stale device recovery', () => {
     const eve = randomIdentity()
     await expect(
       joinGroupExternal({
+        capabilityTokens: [...fixtureLookup().held.values()],
         now: Date.now,
         identity: eve,
         groupInfo,
@@ -414,18 +460,20 @@ describe('joinGroupExternal — stale device recovery', () => {
   test('a member an admin actually removed cannot resync back in', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'evicted-resync-group',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'evicted-resync-group',
+      }),
+    )
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { newGroup: aliceAfterBob, welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -451,6 +499,7 @@ describe('joinGroupExternal — stale device recovery', () => {
 
     await expect(
       joinGroupExternal({
+        capabilityTokens: [...fixtureLookup().held.values()],
         now: Date.now,
         identity: bob,
         groupInfo,
@@ -470,18 +519,20 @@ describe('joinGroupExternal — stale device recovery', () => {
       didMethod: 'peer:4',
     })
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'g-rejoin-peer4',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'g-rejoin-peer4',
+      }),
+    )
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { newGroup: aliceAfterBob, welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -506,6 +557,7 @@ describe('joinGroupExternal — stale device recovery', () => {
     expect(bobRedux.id).toBe(bob.id)
 
     const { group: rejoined, commitMessage } = await joinGroupExternal({
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bobRedux,
       groupInfo,
@@ -523,11 +575,13 @@ describe('joinGroupExternal — stale device recovery', () => {
     const bob = randomIdentity()
     const carol = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'trio-group',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'trio-group',
+      }),
+    )
 
     const tokens = new Map<string, string>()
     const memberOptions: GroupOptions = {
@@ -547,7 +601,7 @@ describe('joinGroupExternal — stale device recovery', () => {
       permission: 'member',
     })
     publish(bobInvite)
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage: bobWelcome, newGroup: aliceA } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -569,7 +623,7 @@ describe('joinGroupExternal — stale device recovery', () => {
       permission: 'member',
     })
     publish(carolInvite)
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const {
       commitMessage: addCarolCommit,
       welcomeMessage: carolWelcome,
@@ -580,7 +634,10 @@ describe('joinGroupExternal — stale device recovery', () => {
       keyPackage: carolKP.publicPackage,
       invite: carolInvite,
     })
-    await bobGroup.processMessage({ message: addCarolCommit })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(addCarolCommit),
+      message: addCarolCommit,
+    })
     const { group: carolGroup } = await processWelcome({
       identity: carol,
       invite: carolInvite,
@@ -600,27 +657,34 @@ describe('joinGroupExternal — stale device recovery', () => {
       permission: 'member',
     })
     publish(daveInvite)
-    const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
+    const daveKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: dave }))
     const { commitMessage: addDave, newGroup: aliceC } = await commitInvite({
       now: Date.now,
       group: aliceB,
       keyPackage: daveKP.publicPackage,
       invite: daveInvite,
     })
-    await carolGroup.processMessage({ message: addDave })
+    await carolGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(addDave),
+      message: addDave,
+    })
 
     const daveLeaf = aliceC.findMemberLeafIndex(dave.id)
     const { commitMessage: rmDave, newGroup: aliceD } = await removeMember({
       group: aliceC,
       leafIndex: daveLeaf as number,
     })
-    await carolGroup.processMessage({ message: rmDave })
+    await carolGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(rmDave),
+      message: rmDave,
+    })
     expect(aliceD.epoch).toBe(4n)
     expect(carolGroup.epoch).toBe(4n)
     expect(bobGroup.epoch).toBe(2n)
 
     const { groupInfo } = await exportGroupInfo({ group: aliceD })
     const { commitMessage: rejoinCommit, group: bobRejoined } = await joinGroupExternal({
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -632,8 +696,16 @@ describe('joinGroupExternal — stale device recovery', () => {
     if (decodedRejoin?.wireformat !== wireformats.mls_public_message) {
       throw new Error('failed to decode rejoin commit')
     }
-    await aliceD.processMessage({ message: encode(mlsMessageEncoder, decodedRejoin) })
-    await carolGroup.processMessage({ message: encode(mlsMessageEncoder, decodedRejoin) })
+    await aliceD.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, decodedRejoin)),
+      message: encode(mlsMessageEncoder, decodedRejoin),
+    })
+    await carolGroup.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, decodedRejoin)),
+      message: encode(mlsMessageEncoder, decodedRejoin),
+    })
     expect(aliceD.epoch).toBe(bobRejoined.epoch)
     expect(carolGroup.epoch).toBe(bobRejoined.epoch)
 
@@ -666,6 +738,7 @@ test('public external join requires a bound replacement and survivors refuse a f
     const { groupInfo } = await exportGroupInfo({ group: author })
     await expect(
       joinGroupExternal({
+        capabilityTokens: [...fixtureLookup().held.values()],
         now: Date.now,
         identity: bob,
         groupInfo,
@@ -674,9 +747,17 @@ test('public external join requires a bound replacement and survivors refuse a f
       }),
     ).rejects.toMatchObject({ reason: 'floating-refused' })
     await expect(
-      author.processMessage({ message: await lowLevelExternal({ group: author, identity: bob }) }),
+      author.processMessage({
+        resolveCarriedTokens: async () =>
+          fixtureCarriedTokens(await lowLevelExternal({ group: author, identity: bob })),
+        message: await lowLevelExternal({ group: author, identity: bob }),
+      }),
     ).rejects.toThrow()
     const result = await joinGroupExternal({
+      options: {
+        capabilityTokens: bindingTokens(await timedBinding({ identity: bob, iat: 150, exp: 250 })),
+      },
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -685,7 +766,10 @@ test('public external join requires a bound replacement and survivors refuse a f
       resync: true,
     })
     expect(result.group.bindingOfDID(bob.id)?.controller).toBe(controllerID)
-    await author.processMessage({ message: result.commitMessage })
+    await author.processMessage({
+      resolveCarriedTokens: async () => result.carriedTokens,
+      message: result.commitMessage,
+    })
     expect(author.epoch).toBe(result.group.epoch)
     expect(now()).toBe(150)
   } finally {
@@ -705,6 +789,10 @@ test('an external join authentication context follows the returned handle ledger
     })
     const { groupInfo } = await exportGroupInfo({ group: author })
     const result = await joinGroupExternal({
+      options: {
+        capabilityTokens: bindingTokens(await timedBinding({ identity: bob, iat: 150, exp: 250 })),
+      },
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,

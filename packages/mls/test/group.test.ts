@@ -58,6 +58,11 @@ import type { GroupExtension, GroupOptions, Invite } from '../src/types.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+} from './fixtures/capability-tokens.js'
+import {
   encodeEngine,
   engineCheckpoint,
   engineContext,
@@ -107,11 +112,13 @@ function roleToken(invite: Invite): string {
 describe('GroupHandle lifecycle', () => {
   test('creates a group with single member', async () => {
     const alice = randomIdentity()
-    const { group, credential } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'test-group-1',
-    })
+    const { group, credential } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'test-group-1',
+      }),
+    )
 
     expect(group.groupID).toBe('test-group-1')
     expect(group.epoch).toBe(0n)
@@ -124,11 +131,13 @@ describe('GroupHandle lifecycle', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'invite-group',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'invite-group',
+      }),
+    )
 
     const { invite } = await createInvite({
       group: aliceGroup,
@@ -139,7 +148,9 @@ describe('GroupHandle lifecycle', () => {
     expect(invite.groupID).toBe('invite-group')
     expect(invite.inviterID).toBe(alice.id)
 
-    const bobKeyBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKeyBundle = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: bob }),
+    )
     const { welcomeMessage, newGroup: updatedAliceGroup } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -167,18 +178,22 @@ describe('GroupHandle lifecycle', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'msg-group',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'msg-group',
+      }),
+    )
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKeyBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKeyBundle = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: bob }),
+    )
     const { welcomeMessage, newGroup: updatedAliceGroup } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -199,7 +214,10 @@ describe('GroupHandle lifecycle', () => {
     expect(new TextDecoder().decode(decrypted as Uint8Array)).toBe('hello bob')
 
     const replyMsg = await bobGroup.encrypt({ plaintext: new TextEncoder().encode('hello alice') })
-    const decryptedReply = await updatedAliceGroup.processMessage({ message: replyMsg })
+    const decryptedReply = await updatedAliceGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(replyMsg),
+      message: replyMsg,
+    })
     expect(new TextDecoder().decode(decryptedReply as Uint8Array)).toBe('hello alice')
   })
 
@@ -207,18 +225,22 @@ describe('GroupHandle lifecycle', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'remove-group',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'remove-group',
+      }),
+    )
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKeyBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKeyBundle = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: bob }),
+    )
     const { welcomeMessage, newGroup: groupWithBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -242,25 +264,34 @@ describe('GroupHandle lifecycle', () => {
     const secretMsg = await groupAfterRemoval.encrypt({
       plaintext: new TextEncoder().encode('secret'),
     })
-    await expect(bobGroup.processMessage({ message: secretMsg })).rejects.toThrow()
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(secretMsg),
+        message: secretMsg,
+      }),
+    ).rejects.toThrow()
   })
 
   test('add device (self-invite)', async () => {
     const alice = randomIdentity()
     const aliceDevice2 = randomIdentity()
 
-    const { group } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'alice-devices',
-    })
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'alice-devices',
+      }),
+    )
     const { invite } = await createInvite({
       group,
       identity: alice,
       recipientDID: aliceDevice2.id,
       permission: 'admin',
     })
-    const device2KeyBundle = await createKeyPackageBundle({ now: Date.now, identity: aliceDevice2 })
+    const device2KeyBundle = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: aliceDevice2 }),
+    )
     const { welcomeMessage, newGroup: updatedGroup } = await commitInvite({
       now: Date.now,
       group,
@@ -285,11 +316,13 @@ describe('GroupHandle lifecycle', () => {
     const bob = randomIdentity()
     const charlie = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: '3-member',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: '3-member',
+      }),
+    )
 
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
@@ -297,7 +330,7 @@ describe('GroupHandle lifecycle', () => {
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage: bobWelcome, newGroup: groupWithBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -317,7 +350,9 @@ describe('GroupHandle lifecycle', () => {
       recipientDID: charlie.id,
       permission: 'member',
     })
-    const charlieKP = await createKeyPackageBundle({ now: Date.now, identity: charlie })
+    const charlieKP = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: charlie }),
+    )
     const { welcomeMessage: charlieWelcome, newGroup: groupWith3 } = await commitInvite({
       now: Date.now,
       group: groupWithBob,
@@ -346,18 +381,20 @@ describe('GroupHandle lifecycle', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'epoch-test',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'epoch-test',
+      }),
+    )
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage, newGroup: epoch1Group } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -373,7 +410,12 @@ describe('GroupHandle lifecycle', () => {
 
     const msg1 = await epoch1Group.encrypt({ plaintext: new TextEncoder().encode('epoch-1-msg') })
     expect(
-      new TextDecoder().decode((await bobGroup.processMessage({ message: msg1 })) as Uint8Array),
+      new TextDecoder().decode(
+        (await bobGroup.processMessage({
+          resolveCarriedTokens: async () => fixtureCarriedTokens(msg1),
+          message: msg1,
+        })) as Uint8Array,
+      ),
     ).toBe('epoch-1-msg')
 
     const charlie = randomIdentity()
@@ -383,7 +425,9 @@ describe('GroupHandle lifecycle', () => {
       recipientDID: charlie.id,
       permission: 'member',
     })
-    const charlieKP = await createKeyPackageBundle({ now: Date.now, identity: charlie })
+    const charlieKP = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: charlie }),
+    )
     const { newGroup: epoch2Group } = await commitInvite({
       now: Date.now,
       group: epoch1Group,
@@ -393,7 +437,12 @@ describe('GroupHandle lifecycle', () => {
     expect(epoch2Group.epoch).toBe(2n)
 
     const msg2 = await epoch2Group.encrypt({ plaintext: new TextEncoder().encode('epoch-2-msg') })
-    await expect(bobGroup.processMessage({ message: msg2 })).rejects.toThrow()
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(msg2),
+        message: msg2,
+      }),
+    ).rejects.toThrow()
   })
 
   test('commitInvite returns wire bytes + epoch; receiver joins and processes via bytes', async () => {
@@ -402,18 +451,20 @@ describe('GroupHandle lifecycle', () => {
     const charlie = randomIdentity()
 
     const tokens = new Map<string, string>()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'wire-add',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'wire-add',
+      }),
+    )
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const addBob = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -447,7 +498,9 @@ describe('GroupHandle lifecycle', () => {
       permission: 'member',
     })
     publishInvite(tokens, charlieInvite)
-    const charlieKP = await createKeyPackageBundle({ now: Date.now, identity: charlie })
+    const charlieKP = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: charlie }),
+    )
     const addCharlie = await commitInvite({
       now: Date.now,
       group: addBob.newGroup,
@@ -456,7 +509,10 @@ describe('GroupHandle lifecycle', () => {
     })
     expect(addCharlie.commitMessage).toBeInstanceOf(Uint8Array)
 
-    await bobGroup.processMessage({ message: addCharlie.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => addCharlie.carriedTokens,
+      message: addCharlie.commitMessage,
+    })
     expect(bobGroup.epoch).toBe(2n)
     expect(bobGroup.findMemberLeafIndex(charlie.id)).toBeDefined()
   })
@@ -467,18 +523,20 @@ describe('GroupHandle lifecycle', () => {
     const charlie = randomIdentity()
 
     const tokens = new Map<string, string>()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'wire-remove',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'wire-remove',
+      }),
+    )
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const addBob = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -500,14 +558,19 @@ describe('GroupHandle lifecycle', () => {
       permission: 'member',
     })
     publishInvite(tokens, charlieInvite)
-    const charlieKP = await createKeyPackageBundle({ now: Date.now, identity: charlie })
+    const charlieKP = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: charlie }),
+    )
     const addCharlie = await commitInvite({
       now: Date.now,
       group: addBob.newGroup,
       keyPackage: charlieKP.publicPackage,
       invite: charlieInvite,
     })
-    await bobGroup.processMessage({ message: addCharlie.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => addCharlie.carriedTokens,
+      message: addCharlie.commitMessage,
+    })
 
     const charlieLeaf = addCharlie.newGroup.findMemberLeafIndex(charlie.id)
     expect(charlieLeaf).toBeDefined()
@@ -522,7 +585,10 @@ describe('GroupHandle lifecycle', () => {
     const decoded = decode(mlsMessageDecoder, removeRes.commitMessage)
     expect(decoded?.wireformat).toBe(wireformats.mls_private_message)
 
-    await bobGroup.processMessage({ message: removeRes.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => removeRes.carriedTokens,
+      message: removeRes.commitMessage,
+    })
     expect(bobGroup.epoch).toBe(3n)
     expect(bobGroup.findMemberLeafIndex(charlie.id)).toBeUndefined()
   })
@@ -532,18 +598,20 @@ describe('GroupHandle lifecycle', () => {
     const bob = randomIdentity()
     const mallory = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'nonadmin-invite',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'nonadmin-invite',
+      }),
+    )
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -581,18 +649,20 @@ describe('GroupHandle lifecycle', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'peek-epoch',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'peek-epoch',
+      }),
+    )
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const addBob = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -619,18 +689,20 @@ describe('GroupHandle lifecycle', () => {
     const charlie = randomIdentity()
 
     const tokens = new Map<string, string>()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'wire-stale',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'wire-stale',
+      }),
+    )
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const addBob = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -652,7 +724,9 @@ describe('GroupHandle lifecycle', () => {
       permission: 'member',
     })
     publishInvite(tokens, charlieInvite)
-    const charlieKP = await createKeyPackageBundle({ now: Date.now, identity: charlie })
+    const charlieKP = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: charlie }),
+    )
     const addCharlie = await commitInvite({
       now: Date.now,
       group: addBob.newGroup,
@@ -660,10 +734,18 @@ describe('GroupHandle lifecycle', () => {
       invite: charlieInvite,
     })
 
-    await bobGroup.processMessage({ message: addCharlie.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => addCharlie.carriedTokens,
+      message: addCharlie.commitMessage,
+    })
     expect(bobGroup.epoch).toBe(2n)
 
-    await expect(bobGroup.processMessage({ message: addCharlie.commitMessage })).rejects.toThrow()
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => addCharlie.carriedTokens,
+        message: addCharlie.commitMessage,
+      }),
+    ).rejects.toThrow()
   })
 })
 
@@ -672,18 +754,20 @@ describe('ratchet tree extension', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'ext-join',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'ext-join',
+      }),
+    )
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage, newGroup: updatedAlice } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -712,7 +796,9 @@ describe('ratchet tree extension', () => {
     const bob = randomIdentity()
     const charlie = randomIdentity()
 
-    const { group: g1 } = await createGroup({ now: Date.now, identity: alice, groupID: 'ext-3m' })
+    const { group: g1 } = await createGroup(
+      fixtureOptions({ now: Date.now, identity: alice, groupID: 'ext-3m' }),
+    )
 
     const { invite: bobInvite } = await createInvite({
       group: g1,
@@ -720,7 +806,7 @@ describe('ratchet tree extension', () => {
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage: bobWelcome, newGroup: g2 } = await commitInvite({
       now: Date.now,
       group: g1,
@@ -740,7 +826,9 @@ describe('ratchet tree extension', () => {
       recipientDID: charlie.id,
       permission: 'member',
     })
-    const charlieKP = await createKeyPackageBundle({ now: Date.now, identity: charlie })
+    const charlieKP = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: charlie }),
+    )
     const { welcomeMessage: charlieWelcome, newGroup: g3 } = await commitInvite({
       now: Date.now,
       group: g2,
@@ -768,18 +856,20 @@ describe('Welcome with embedded tree blanks', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'null-2m',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'null-2m',
+      }),
+    )
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage, newGroup: updatedAlice } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -806,11 +896,13 @@ describe('Welcome with embedded tree blanks', () => {
     const bob = randomIdentity()
     const charlie = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'null-3m',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'null-3m',
+      }),
+    )
 
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
@@ -818,7 +910,7 @@ describe('Welcome with embedded tree blanks', () => {
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage: bobWelcome, newGroup: groupWithBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -838,7 +930,9 @@ describe('Welcome with embedded tree blanks', () => {
       recipientDID: charlie.id,
       permission: 'member',
     })
-    const charlieKP = await createKeyPackageBundle({ now: Date.now, identity: charlie })
+    const charlieKP = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: charlie }),
+    )
     const { welcomeMessage: charlieWelcome, newGroup: groupWith3 } = await commitInvite({
       now: Date.now,
       group: groupWithBob,
@@ -868,11 +962,13 @@ describe('Welcome with embedded tree blanks', () => {
     const charlie = randomIdentity()
     const dave = randomIdentity()
 
-    const { group: g1 } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'null-remove',
-    })
+    const { group: g1 } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'null-remove',
+      }),
+    )
 
     const { invite: bobInvite } = await createInvite({
       group: g1,
@@ -880,7 +976,7 @@ describe('Welcome with embedded tree blanks', () => {
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage: bobWelcome, newGroup: g2 } = await commitInvite({
       now: Date.now,
       group: g1,
@@ -900,7 +996,9 @@ describe('Welcome with embedded tree blanks', () => {
       recipientDID: charlie.id,
       permission: 'member',
     })
-    const charlieKP = await createKeyPackageBundle({ now: Date.now, identity: charlie })
+    const charlieKP = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: charlie }),
+    )
     const { newGroup: g3 } = await commitInvite({
       now: Date.now,
       group: g2,
@@ -917,7 +1015,7 @@ describe('Welcome with embedded tree blanks', () => {
       recipientDID: dave.id,
       permission: 'member',
     })
-    const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
+    const daveKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: dave }))
     const { welcomeMessage: daveWelcome, newGroup: g5 } = await commitInvite({
       now: Date.now,
       group: g4,
@@ -945,18 +1043,20 @@ describe('Welcome with embedded tree blanks', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'null-find',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'null-find',
+      }),
+    )
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -983,11 +1083,13 @@ describe('GroupHandle.listMembers', () => {
     const bob = randomIdentity()
     const charlie = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'list-members',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'list-members',
+      }),
+    )
 
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
@@ -995,7 +1097,7 @@ describe('GroupHandle.listMembers', () => {
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { newGroup: groupWithBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -1009,7 +1111,9 @@ describe('GroupHandle.listMembers', () => {
       recipientDID: charlie.id,
       permission: 'member',
     })
-    const charlieKP = await createKeyPackageBundle({ now: Date.now, identity: charlie })
+    const charlieKP = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: charlie }),
+    )
     const { newGroup: groupWith3 } = await commitInvite({
       now: Date.now,
       group: groupWithBob,
@@ -1035,18 +1139,20 @@ describe('GroupHandle.listMembers', () => {
     const charlie = randomIdentity()
 
     const tokens = new Map<string, string>()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'diff-group',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'diff-group',
+      }),
+    )
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage: bobWelcome, newGroup: aliceWithBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -1068,7 +1174,9 @@ describe('GroupHandle.listMembers', () => {
       permission: 'member',
     })
     publishInvite(tokens, charlieInvite)
-    const charlieKP = await createKeyPackageBundle({ now: Date.now, identity: charlie })
+    const charlieKP = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: charlie }),
+    )
     const { commitMessage: addCommit, newGroup: aliceWith3 } = await commitInvite({
       now: Date.now,
       group: aliceWithBob,
@@ -1077,7 +1185,10 @@ describe('GroupHandle.listMembers', () => {
     })
 
     const beforeAdd = new Set(bobGroup.listMembers().map((m) => m.id))
-    await bobGroup.processMessage({ message: addCommit })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(addCommit),
+      message: addCommit,
+    })
     const afterAdd = new Set(bobGroup.listMembers().map((m) => m.id))
     const added = [...afterAdd].filter((id) => !beforeAdd.has(id))
     expect(added).toEqual([charlie.id])
@@ -1090,7 +1201,10 @@ describe('GroupHandle.listMembers', () => {
     })
 
     const beforeRemove = new Set(bobGroup.listMembers().map((m) => m.id))
-    await bobGroup.processMessage({ message: removeCommit })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(removeCommit),
+      message: removeCommit,
+    })
     const afterRemove = new Set(bobGroup.listMembers().map((m) => m.id))
     const removed = [...beforeRemove].filter((id) => !afterRemove.has(id))
     expect(removed).toEqual([charlie.id])
@@ -1100,18 +1214,20 @@ describe('GroupHandle.listMembers', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'garbage-leaf',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'garbage-leaf',
+      }),
+    )
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { newGroup: groupWithBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -1147,13 +1263,15 @@ describe('peer4 MLS group end-to-end', () => {
   it('two peer4 members exchange application messages', async () => {
     const alice = await makePeer4()
     const bob = await makePeer4()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'g-peer4-1',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'g-peer4-1',
+      }),
+    )
 
-    const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobBundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -1186,12 +1304,14 @@ describe('peer4 MLS group end-to-end', () => {
       keys: [{ purpose: 'sig', alg: 'EdDSA' }],
       didMethod: 'key',
     })
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'g-mixed-1',
-    })
-    const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'g-mixed-1',
+      }),
+    )
+    const bobBundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { invite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -1218,11 +1338,13 @@ describe('peer4 MLS group end-to-end', () => {
 
   it('binds an MLS leaf for a peer4 identity with multiple sig keys', async () => {
     const alice = await makePeer4(2)
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'g-multisig-1',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'g-multisig-1',
+      }),
+    )
     expect(aliceGroup.memberCount).toBe(1)
     expect(aliceGroup.findMemberLeafIndex(alice.id)).toBe(0)
   })
@@ -1230,12 +1352,14 @@ describe('peer4 MLS group end-to-end', () => {
   it('removes a peer4 member and rejects subsequent traffic from them', async () => {
     const alice = await makePeer4()
     const bob = await makePeer4()
-    const { group: aliceGroup0 } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'g-remove-1',
-    })
-    const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const { group: aliceGroup0 } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'g-remove-1',
+      }),
+    )
+    const bobBundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { invite } = await createInvite({
       group: aliceGroup0,
       identity: alice,
@@ -1273,7 +1397,9 @@ function creatorLeafExtensions(state: { ratchetTree: ReadonlyArray<unknown> }): 
 describe('GroupHandle control state', () => {
   test('createGroup seeds the roster, anchor, and ledger head from the genesis anchor', async () => {
     const alice = randomIdentity()
-    const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'seeded' })
+    const { group } = await createGroup(
+      fixtureOptions({ now: Date.now, identity: alice, groupID: 'seeded' }),
+    )
 
     expect([...group.roster.roles.entries()]).toEqual([[normalizeDID(alice.id), 'admin']])
     expect(group.anchor.creatorDID).toBe(alice.id)
@@ -1288,7 +1414,9 @@ describe('GroupHandle control state', () => {
   test('applyLedgerEntries promotes a member and appends a repeated token', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
-    const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'promote' })
+    const { group } = await createGroup(
+      fixtureOptions({ now: Date.now, identity: alice, groupID: 'promote' }),
+    )
 
     const token = await signLedgerEntry({
       identity: alice,
@@ -1313,7 +1441,9 @@ describe('GroupHandle control state', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const charlie = randomIdentity()
-    const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'defensive' })
+    const { group } = await createGroup(
+      fixtureOptions({ now: Date.now, identity: alice, groupID: 'defensive' }),
+    )
 
     const crossGroup = await signLedgerEntry({
       identity: alice,
@@ -1343,11 +1473,13 @@ describe('GroupHandle control state', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const carol = randomIdentity()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'derived-ledger',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'derived-ledger',
+      }),
+    )
 
     const promoteBob = await signLedgerEntry({
       identity: alice,
@@ -1370,7 +1502,7 @@ describe('GroupHandle control state', () => {
       recipientDID: carol.id,
       permission: 'member',
     })
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const { newGroup } = await commitInvite({
       now: Date.now,
       group: alicePromoted,
@@ -1384,11 +1516,13 @@ describe('GroupHandle control state', () => {
 
   test('restoreGroup over an anchorless state fails closed', async () => {
     const alice = randomIdentity()
-    const { group, credential } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'strip-anchor',
-    })
+    const { group, credential } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'strip-anchor',
+      }),
+    )
 
     const stripped = {
       ...engineState(group),
@@ -1406,11 +1540,13 @@ describe('GroupHandle control state', () => {
   test('restoreGroup rehydrates the roster from persisted ledger entries', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
-    const { group, credential } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'rehydrate',
-    })
+    const { group, credential } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'rehydrate',
+      }),
+    )
 
     const token = await signLedgerEntry({
       identity: alice,
@@ -1438,19 +1574,21 @@ async function twoMemberGroup(opts?: { aliceOptions?: GroupOptions; bobOptions?:
   const alice = randomIdentity()
   const bob = randomIdentity()
   const groupID = `enforce-${Math.random().toString(36).slice(2)}`
-  const { group: aliceGroup0 } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID,
-    ...opts?.aliceOptions,
-  })
+  const { group: aliceGroup0 } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID,
+      ...opts?.aliceOptions,
+    }),
+  )
   const { invite } = await createInvite({
     group: aliceGroup0,
     identity: alice,
     recipientDID: bob.id,
     permission: 'member',
   })
-  const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const { welcomeMessage, newGroup: aliceGroup } = await commitInvite({
     now: Date.now,
     group: aliceGroup0,
@@ -1572,14 +1710,17 @@ describe('GroupHandle commit enforcement (default-on)', () => {
     const { bob, aliceGroup, bobGroup } = await twoMemberGroup()
     const carol = randomIdentity()
 
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const bobCommit = await addCommitBytes({ group: bobGroup, keyPackage: carolKP.publicPackage })
 
     const epochBefore = aliceGroup.epoch
     const rosterBefore = [...aliceGroup.roster.roles.entries()]
-    await expect(aliceGroup.processMessage({ message: bobCommit })).rejects.toThrow(
-      CommitRejectedError,
-    )
+    await expect(
+      aliceGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(bobCommit),
+        message: bobCommit,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(aliceGroup.epoch).toBe(epochBefore)
     expect([...aliceGroup.roster.roles.entries()]).toEqual(rosterBefore)
     expect(aliceGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
@@ -1599,7 +1740,7 @@ describe('GroupHandle commit enforcement (default-on)', () => {
       permission: 'member',
     })
     publishInvite(tokens, invite)
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -1607,7 +1748,10 @@ describe('GroupHandle commit enforcement (default-on)', () => {
       invite,
     })
 
-    await bobGroup.processMessage({ message: addCarol.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => addCarol.carriedTokens,
+      message: addCarol.commitMessage,
+    })
     expect(bobGroup.epoch).toBe(2n)
     expect(bobGroup.findMemberLeafIndex(carol.id)).toBeDefined()
   })
@@ -1615,12 +1759,17 @@ describe('GroupHandle commit enforcement (default-on)', () => {
   test("rejects an admin's Add of a DID the roster never granted a role to, on receipt", async () => {
     const { aliceGroup, carolGroup } = await threeMemberGroup()
     const dave = randomIdentity()
-    const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
+    const daveKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: dave }))
 
     const bytes = await addCommitBytes({ group: aliceGroup, keyPackage: daveKP.publicPackage })
 
     const epochBefore = carolGroup.epoch
-    await expect(carolGroup.processMessage({ message: bytes })).rejects.toThrow(CommitRejectedError)
+    await expect(
+      carolGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(bytes),
+        message: bytes,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(carolGroup.epoch).toBe(epochBefore)
     expect(carolGroup.findMemberLeafIndex(dave.id)).toBeUndefined()
   })
@@ -1664,7 +1813,10 @@ describe('GroupHandle commit enforcement (default-on)', () => {
       tokens: [roleToken, appToken],
     })
 
-    await bobGroup.processMessage({ message: commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
 
     expect(bobGroup.epoch).toBe(2n)
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
@@ -1688,14 +1840,22 @@ describe('GroupHandle commit enforcement (default-on)', () => {
     const { commitMessage } = await commitLedgerEntries({ group: aliceGroup, tokens: [roleToken] })
 
     const epochBefore = bobGroup.epoch
-    await expect(bobGroup.processMessage({ message: commitMessage })).rejects.toMatchObject({
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+        message: commitMessage,
+      }),
+    ).rejects.toMatchObject({
       name: 'MissingLedgerEntriesError',
       ids: [roleID],
     })
     expect(bobGroup.epoch).toBe(epochBefore)
 
     await bobGroup.applyLedgerEntries([roleToken])
-    await bobGroup.processMessage({ message: commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
     expect(bobGroup.epoch).toBe(2n)
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
   })
@@ -1707,7 +1867,12 @@ describe('GroupHandle commit enforcement (default-on)', () => {
     const bytes = await pathCommitBytes(aliceGroup, ad)
 
     const epochBefore = bobGroup.epoch
-    await expect(bobGroup.processMessage({ message: bytes })).rejects.toThrow(CommitRejectedError)
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(bytes),
+        message: bytes,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(bobGroup.epoch).toBe(epochBefore)
   })
 
@@ -1741,7 +1906,12 @@ describe('GroupHandle commit enforcement (default-on)', () => {
     )
 
     const epochBefore = bobGroup.epoch
-    await expect(bobGroup.processMessage({ message: bytes })).rejects.toThrow(CommitRejectedError)
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(bytes),
+        message: bytes,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(bobGroup.epoch).toBe(epochBefore)
     expect(surfaced).toEqual([])
   })
@@ -1773,7 +1943,12 @@ describe('GroupHandle commit enforcement (default-on)', () => {
 
     const epochBefore = bobGroup.epoch
     const rosterBefore = [...bobGroup.roster.roles.entries()]
-    await expect(bobGroup.processMessage({ message: bytes })).rejects.toThrow(CommitRejectedError)
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(bytes),
+        message: bytes,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(bobGroup.epoch).toBe(epochBefore)
     expect([...bobGroup.roster.roles.entries()]).toEqual(rosterBefore)
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
@@ -1873,7 +2048,7 @@ describe('GroupHandle commit enforcement (caller policy override)', () => {
       permission: 'member',
     })
     publishInvite(tokens, invite)
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -1882,9 +2057,12 @@ describe('GroupHandle commit enforcement (caller policy override)', () => {
     })
 
     const epochBefore = bobGroup.epoch
-    await expect(bobGroup.processMessage({ message: addCarol.commitMessage })).rejects.toThrow(
-      CommitRejectedError,
-    )
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => addCarol.carriedTokens,
+        message: addCarol.commitMessage,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(bobGroup.epoch).toBe(epochBefore)
   })
 
@@ -1894,10 +2072,13 @@ describe('GroupHandle commit enforcement (caller policy override)', () => {
     })
     const carol = randomIdentity()
 
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const bobCommit = await addCommitBytes({ group: bobGroup, keyPackage: carolKP.publicPackage })
 
-    await aliceGroup.processMessage({ message: bobCommit })
+    await aliceGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(bobCommit),
+      message: bobCommit,
+    })
     expect(aliceGroup.epoch).toBe(2n)
     expect(aliceGroup.findMemberLeafIndex(carol.id)).toBeDefined()
   })
@@ -1924,9 +2105,12 @@ describe('GroupHandle commit enforcement (caller policy override)', () => {
     )
 
     const epochBefore = bobGroup.epoch
-    await expect(bobGroup.processMessage({ message: bytes })).rejects.toThrow(
-      MissingLedgerEntriesError,
-    )
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(bytes),
+        message: bytes,
+      }),
+    ).rejects.toThrow(MissingLedgerEntriesError)
     expect(bobGroup.epoch).toBe(epochBefore)
   })
 })
@@ -1954,7 +2138,12 @@ describe('GroupHandle authority is state-so-far, not post-commit', () => {
     )
 
     const epochBefore = aliceGroup.epoch
-    await expect(aliceGroup.processMessage({ message: bytes })).rejects.toThrow(CommitRejectedError)
+    await expect(
+      aliceGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(bytes),
+        message: bytes,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(aliceGroup.epoch).toBe(epochBefore)
     expect(aliceGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
   })
@@ -1977,7 +2166,7 @@ describe('GroupHandle authority is state-so-far, not post-commit', () => {
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
 
     const carol = randomIdentity()
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const bobAddCommit = await addCommitBytes({
       group: bobGroup,
       keyPackage: carolKP.publicPackage,
@@ -1985,9 +2174,12 @@ describe('GroupHandle authority is state-so-far, not post-commit', () => {
     })
 
     const epochBefore = aliceGroup.epoch
-    await expect(aliceGroup.processMessage({ message: bobAddCommit })).rejects.toThrow(
-      CommitRejectedError,
-    )
+    await expect(
+      aliceGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(bobAddCommit),
+        message: bobAddCommit,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(aliceGroup.epoch).toBe(epochBefore)
     expect(aliceGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
   })
@@ -2021,7 +2213,7 @@ describe('GroupHandle authority is state-so-far, not post-commit', () => {
       ledgerEntries: [...invite.ledgerEntries.slice(0, -1), promoteBob, roleToken(invite)],
     }
     publishInvite(tokens, withPromotion)
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -2029,7 +2221,10 @@ describe('GroupHandle authority is state-so-far, not post-commit', () => {
       invite: withPromotion,
     })
 
-    await bobGroup.processMessage({ message: addCarol.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => addCarol.carriedTokens,
+      message: addCarol.commitMessage,
+    })
     expect(bobGroup.epoch).toBe(2n)
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
     expect(bobGroup.listMembers().some((m) => normalizeDID(m.id) === normalizeDID(carol.id))).toBe(
@@ -2066,7 +2261,7 @@ describe('an invite seeds the roster', () => {
       permission: 'member',
     })
     publishInvite(tokens, invite)
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -2074,7 +2269,10 @@ describe('an invite seeds the roster', () => {
       invite,
     })
 
-    const outcome = await bobGroup.processMessage({ message: addCarol.commitMessage })
+    const outcome = await bobGroup.processMessage({
+      resolveCarriedTokens: async () => addCarol.carriedTokens,
+      message: addCarol.commitMessage,
+    })
     expect(outcome).toBeNull()
     expect(bobGroup.roster.roles.get(normalizeDID(carol.id))).toBe('member')
     expect(addCarol.newGroup.roster.roles.get(normalizeDID(carol.id))).toBe('member')
@@ -2090,7 +2288,7 @@ describe('an invite seeds the roster', () => {
       recipientDID: carol.id,
       permission: 'member',
     })
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -2100,7 +2298,10 @@ describe('an invite seeds the roster', () => {
 
     const epochBefore = bobGroup.epoch
     await expect(
-      bobGroup.processMessage({ message: addCarol.commitMessage }),
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => addCarol.carriedTokens,
+        message: addCarol.commitMessage,
+      }),
     ).rejects.toMatchObject({
       name: 'MissingLedgerEntriesError',
       ids: [ledgerEntryDigest(roleToken(invite))],
@@ -2127,11 +2328,13 @@ describe('an invite seeds the roster', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const carol = randomIdentity()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'wrong-invitee',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'wrong-invitee',
+      }),
+    )
 
     const { invite: carolInvite } = await createInvite({
       group: aliceGroup,
@@ -2139,7 +2342,7 @@ describe('an invite seeds the roster', () => {
       recipientDID: carol.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
 
     await expect(
       commitInvite({
@@ -2155,11 +2358,13 @@ describe('an invite seeds the roster', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const carol = randomIdentity()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'wrong-invite-at-joiner',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'wrong-invite-at-joiner',
+      }),
+    )
 
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
@@ -2167,7 +2372,7 @@ describe('an invite seeds the roster', () => {
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -2202,11 +2407,13 @@ describe('an invite carries the group ledger', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const carol = randomIdentity()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'ledger-before-join',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'ledger-before-join',
+      }),
+    )
 
     const promoteBob = await signLedgerEntry({
       identity: alice,
@@ -2228,7 +2435,7 @@ describe('an invite carries the group ledger', () => {
       recipientDID: carol.id,
       permission: 'member',
     })
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
       now: Date.now,
       group: alicePromoted,
@@ -2266,7 +2473,10 @@ describe('an invite carries the group ledger', () => {
     })
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
     const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
-    await bobGroup.processMessage({ message: promotion.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => promotion.carriedTokens,
+      message: promotion.commitMessage,
+    })
 
     const { invite: carolInvite } = await createInvite({
       group: promotion.newGroup,
@@ -2275,7 +2485,7 @@ describe('an invite carries the group ledger', () => {
       permission: 'member',
     })
     publishInvite(tokens, carolInvite)
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
       now: Date.now,
       group: promotion.newGroup,
@@ -2289,7 +2499,10 @@ describe('an invite carries the group ledger', () => {
       keyPackageBundle: carolKP,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
-    await bobGroup.processMessage({ message: addCarol.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => addCarol.carriedTokens,
+      message: addCarol.commitMessage,
+    })
 
     const { invite: daveInvite } = await createInvite({
       group: bobGroup,
@@ -2298,7 +2511,7 @@ describe('an invite carries the group ledger', () => {
       permission: 'member',
     })
     publishInvite(tokens, daveInvite)
-    const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
+    const daveKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: dave }))
     const addDave = await commitInvite({
       now: Date.now,
       group: bobGroup,
@@ -2306,7 +2519,10 @@ describe('an invite carries the group ledger', () => {
       invite: daveInvite,
     })
 
-    await carolGroup.processMessage({ message: addDave.commitMessage })
+    await carolGroup.processMessage({
+      resolveCarriedTokens: async () => addDave.carriedTokens,
+      message: addDave.commitMessage,
+    })
     expect(carolGroup.epoch).toBe(addDave.newGroup.epoch)
     expect(carolGroup.findMemberLeafIndex(dave.id)).toBeDefined()
     expect(rosterEntries(carolGroup)).toEqual(rosterEntries(addDave.newGroup))
@@ -2330,7 +2546,10 @@ describe('an invite carries the group ledger', () => {
     })
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
     const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
-    await bobGroup.processMessage({ message: promotion.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => promotion.carriedTokens,
+      message: promotion.commitMessage,
+    })
 
     const { invite } = await createInvite({
       group: promotion.newGroup,
@@ -2339,7 +2558,7 @@ describe('an invite carries the group ledger', () => {
       permission: 'member',
     })
     publishInvite(tokens, invite)
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
       now: Date.now,
       group: promotion.newGroup,
@@ -2352,7 +2571,10 @@ describe('an invite carries the group ledger', () => {
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
     })
-    await bobGroup.processMessage({ message: addCarol.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => addCarol.carriedTokens,
+      message: addCarol.commitMessage,
+    })
 
     const expected = [
       [normalizeDID(alice.id), 'admin'],
@@ -2368,11 +2590,13 @@ describe('an invite carries the group ledger', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const carol = randomIdentity()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'token-roundtrip',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'token-roundtrip',
+      }),
+    )
 
     const promoteBob = await signLedgerEntry({
       identity: alice,
@@ -2393,7 +2617,7 @@ describe('an invite carries the group ledger', () => {
       recipientDID: carol.id,
       permission: 'member',
     })
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const { newGroup } = await commitInvite({
       now: Date.now,
       group: alicePromoted,
@@ -2438,7 +2662,7 @@ describe('an invite carries the group ledger', () => {
       ledgerEntries: [...invite.ledgerEntries.slice(0, -1), bobPromotesCarol, roleToken(invite)],
     }
 
-    const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
+    const daveKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: dave }))
     await expect(
       commitInvite({
         now: Date.now,
@@ -2454,11 +2678,13 @@ describe('an invite carries the group ledger', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const carol = randomIdentity()
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'ordered-ledger',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'ordered-ledger',
+      }),
+    )
 
     const promoteBob = await signLedgerEntry({
       identity: alice,
@@ -2492,7 +2718,7 @@ describe('an invite carries the group ledger', () => {
     })
     expect(invite.ledgerEntries.slice(0, 2)).toEqual([promoteBob, demoteBob])
 
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceRotated,
@@ -2519,12 +2745,14 @@ describe('an invite carries the group ledger', () => {
       for (const token of list) tokens.set(ledgerEntryDigest(token), token)
     }
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'rotation-group',
-      ...options,
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'rotation-group',
+        ...options,
+      }),
+    )
     const promoteBob = await signLedgerEntry({
       identity: alice,
       entry: {
@@ -2547,7 +2775,7 @@ describe('an invite carries the group ledger', () => {
       permission: 'admin',
     })
     publish(bobInvite.ledgerEntries)
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const addBob = await commitInvite({
       now: Date.now,
       group: alicePromoted,
@@ -2573,7 +2801,10 @@ describe('an invite carries the group ledger', () => {
     })
     publish([demoteAlice])
     const demotion = await commitLedgerEntries({ group: bobGroup, tokens: [demoteAlice] })
-    await addBob.newGroup.processMessage({ message: demotion.commitMessage })
+    await addBob.newGroup.processMessage({
+      resolveCarriedTokens: async () => demotion.carriedTokens,
+      message: demotion.commitMessage,
+    })
     expect(demotion.newGroup.roster.roles.get(normalizeDID(alice.id))).toBe('member')
     expect(addBob.newGroup.roster.roles.get(normalizeDID(alice.id))).toBe('member')
 
@@ -2584,7 +2815,7 @@ describe('an invite carries the group ledger', () => {
       permission: 'member',
     })
     publish(carolInvite.ledgerEntries)
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
       now: Date.now,
       group: demotion.newGroup,
@@ -2592,7 +2823,10 @@ describe('an invite carries the group ledger', () => {
       invite: carolInvite,
     })
 
-    await addBob.newGroup.processMessage({ message: addCarol.commitMessage })
+    await addBob.newGroup.processMessage({
+      resolveCarriedTokens: async () => addCarol.carriedTokens,
+      message: addCarol.commitMessage,
+    })
     expect(addBob.newGroup.epoch).toBe(addCarol.newGroup.epoch)
     expect(addBob.newGroup.roster.roles.get(normalizeDID(carol.id))).toBe('member')
     expect(addBob.newGroup.roster.roles.get(normalizeDID(alice.id))).toBe('member')
@@ -2614,7 +2848,7 @@ async function threeMemberGroup() {
     permission: 'member',
   })
   publishInvite(tokens, invite)
-  const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+  const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
   const addCarol = await commitInvite({
     now: Date.now,
     group: aliceGroup,
@@ -2628,7 +2862,10 @@ async function threeMemberGroup() {
     keyPackageBundle: carolKP,
     options,
   })
-  await bobGroup.processMessage({ message: addCarol.commitMessage })
+  await bobGroup.processMessage({
+    resolveCarriedTokens: async () => addCarol.carriedTokens,
+    message: addCarol.commitMessage,
+  })
   return {
     alice,
     bob,
@@ -2660,7 +2897,10 @@ describe("a non-creator admin's invite authority follows the roster", () => {
     })
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
     const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
-    await bobGroup.processMessage({ message: promotion.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => promotion.carriedTokens,
+      message: promotion.commitMessage,
+    })
 
     const { invite } = await createInvite({
       group: bobGroup,
@@ -2669,7 +2909,7 @@ describe("a non-creator admin's invite authority follows the roster", () => {
       permission: 'member',
     })
     publishInvite(tokens, invite)
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
       now: Date.now,
       group: bobGroup,
@@ -2718,9 +2958,15 @@ describe("a non-creator admin's invite authority follows the roster", () => {
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
     tokens.set(ledgerEntryDigest(demoteBob), demoteBob)
     const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
-    await bobGroup.processMessage({ message: promotion.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => promotion.carriedTokens,
+      message: promotion.commitMessage,
+    })
     const demotion = await commitLedgerEntries({ group: promotion.newGroup, tokens: [demoteBob] })
-    await bobGroup.processMessage({ message: demotion.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => demotion.carriedTokens,
+      message: demotion.commitMessage,
+    })
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
 
     await expect(
@@ -2755,8 +3001,14 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
       group: aliceGroup,
       tokens: [promoteBob],
     })
-    await bobGroup.processMessage({ message: commitMessage })
-    await carolGroup.processMessage({ message: commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
+    await carolGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
 
     expect(newGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
@@ -2782,7 +3034,10 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
     })
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
     const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
-    await bobGroup.processMessage({ message: promotion.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => promotion.carriedTokens,
+      message: promotion.commitMessage,
+    })
 
     const { invite } = await createInvite({
       group: promotion.newGroup,
@@ -2791,7 +3046,7 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
       permission: 'member',
     })
     publishInvite(tokens, invite)
-    const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
+    const daveKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: dave }))
     const addDave = await commitInvite({
       now: Date.now,
       group: promotion.newGroup,
@@ -2805,7 +3060,10 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
       keyPackageBundle: daveKP,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
-    await bobGroup.processMessage({ message: addDave.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => addDave.carriedTokens,
+      message: addDave.commitMessage,
+    })
 
     const expected = computeHead({ groupID, entryIDs: invite.ledgerEntries.map(ledgerEntryDigest) })
     expect(head(addDave.newGroup)).toEqual(expected)
@@ -2865,7 +3123,7 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
       recipientDID: dave.id,
       permission: 'member',
     })
-    const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
+    const daveKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: dave }))
     const addDave = await commitInvite({
       now: Date.now,
       group: afterPromotion,
@@ -2914,7 +3172,7 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
       recipientDID: dave.id,
       permission: 'member',
     })
-    const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
+    const daveKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: dave }))
     const addDave = await commitInvite({
       now: Date.now,
       group: afterPromotion,
@@ -2958,7 +3216,12 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
     )
 
     const epochBefore = bobGroup.epoch
-    await expect(bobGroup.processMessage({ message: forged })).rejects.toThrow(CommitRejectedError)
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(forged),
+        message: forged,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(bobGroup.epoch).toBe(epochBefore)
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
   })
@@ -2991,7 +3254,12 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
     })
 
     const epochBefore = bobGroup.epoch
-    await expect(bobGroup.processMessage({ message: forged })).rejects.toThrow(CommitRejectedError)
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(forged),
+        message: forged,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(bobGroup.epoch).toBe(epochBefore)
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
   })
@@ -3011,16 +3279,25 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
     })
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
     const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
-    await bobGroup.processMessage({ message: promotion.commitMessage })
-    await carolGroup.processMessage({ message: promotion.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => promotion.carriedTokens,
+      message: promotion.commitMessage,
+    })
+    await carolGroup.processMessage({
+      resolveCarriedTokens: async () => promotion.carriedTokens,
+      message: promotion.commitMessage,
+    })
 
     const bobLeaf = promotion.newGroup.findMemberLeafIndex(bob.id)
     expect(bobLeaf).toBeDefined()
     const bare = await removeMember({ group: promotion.newGroup, leafIndex: bobLeaf as number })
     const epochBefore = bobGroup.epoch
-    await expect(bobGroup.processMessage({ message: bare.commitMessage })).rejects.toThrow(
-      CommitRejectedError,
-    )
+    await expect(
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => bare.carriedTokens,
+        message: bare.commitMessage,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(bobGroup.epoch).toBe(epochBefore)
 
     const demoteBob = await signLedgerEntry({
@@ -3039,7 +3316,10 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
       ledgerEntries: [demoteBob],
     })
 
-    await carolGroup.processMessage({ message: removal.commitMessage })
+    await carolGroup.processMessage({
+      resolveCarriedTokens: async () => removal.carriedTokens,
+      message: removal.commitMessage,
+    })
     expect(carolGroup.epoch).toBe(removal.epoch)
     expect(carolGroup.findMemberLeafIndex(bob.id)).toBeUndefined()
     expect(carolGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
@@ -3054,7 +3334,9 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
 async function demotedThroughRepeat(groupID: string) {
   const alice = randomIdentity()
   const bob = randomIdentity()
-  const { group, credential } = await createGroup({ now: Date.now, identity: alice, groupID })
+  const { group, credential } = await createGroup(
+    fixtureOptions({ now: Date.now, identity: alice, groupID }),
+  )
   const role = async (value: 'admin' | 'member') =>
     await signLedgerEntry({
       identity: alice,
@@ -3077,7 +3359,9 @@ describe('the ledger is an ordered log, not a set of claims', () => {
   test('an admin can be demoted back to a role they previously held', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
-    const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'redemotion' })
+    const { group } = await createGroup(
+      fixtureOptions({ now: Date.now, identity: alice, groupID: 'redemotion' }),
+    )
 
     const grantMember = await signLedgerEntry({
       identity: alice,
@@ -3138,8 +3422,14 @@ describe('the ledger is an ordered log, not a set of claims', () => {
     })
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
     const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
-    await bobGroup.processMessage({ message: promotion.commitMessage })
-    await carolGroup.processMessage({ message: promotion.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => promotion.carriedTokens,
+      message: promotion.commitMessage,
+    })
+    await carolGroup.processMessage({
+      resolveCarriedTokens: async () => promotion.carriedTokens,
+      message: promotion.commitMessage,
+    })
     expect(bobGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
 
     const demoteBob = await signLedgerEntry({
@@ -3153,8 +3443,14 @@ describe('the ledger is an ordered log, not a set of claims', () => {
     })
     tokens.set(ledgerEntryDigest(demoteBob), demoteBob)
     const demotion = await commitLedgerEntries({ group: promotion.newGroup, tokens: [demoteBob] })
-    await bobGroup.processMessage({ message: demotion.commitMessage })
-    await carolGroup.processMessage({ message: demotion.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => demotion.carriedTokens,
+      message: demotion.commitMessage,
+    })
+    await carolGroup.processMessage({
+      resolveCarriedTokens: async () => demotion.carriedTokens,
+      message: demotion.commitMessage,
+    })
 
     for (const receiver of [demotion.newGroup, bobGroup, carolGroup]) {
       expect(receiver.roster.roles.get(normalizeDID(bob.id))).toBe('member')
@@ -3194,8 +3490,14 @@ describe('the ledger is an ordered log, not a set of claims', () => {
     })
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
     const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
-    await bobGroup.processMessage({ message: promotion.commitMessage })
-    await carolGroup.processMessage({ message: promotion.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => promotion.carriedTokens,
+      message: promotion.commitMessage,
+    })
+    await carolGroup.processMessage({
+      resolveCarriedTokens: async () => promotion.carriedTokens,
+      message: promotion.commitMessage,
+    })
 
     const demoteAlice = await signLedgerEntry({
       identity: bob,
@@ -3208,8 +3510,14 @@ describe('the ledger is an ordered log, not a set of claims', () => {
     })
     tokens.set(ledgerEntryDigest(demoteAlice), demoteAlice)
     const demotion = await commitLedgerEntries({ group: bobGroup, tokens: [demoteAlice] })
-    await carolGroup.processMessage({ message: demotion.commitMessage })
-    await promotion.newGroup.processMessage({ message: demotion.commitMessage })
+    await carolGroup.processMessage({
+      resolveCarriedTokens: async () => demotion.carriedTokens,
+      message: demotion.commitMessage,
+    })
+    await promotion.newGroup.processMessage({
+      resolveCarriedTokens: async () => demotion.carriedTokens,
+      message: demotion.commitMessage,
+    })
     expect(carolGroup.roster.roles.get(normalizeDID(alice.id))).toBe('member')
 
     await expect(
@@ -3219,9 +3527,12 @@ describe('the ledger is an ordered log, not a set of claims', () => {
 
     const forged = await entryCommitBytes(demotion.newGroup, [alicePromotesDave])
     const epochBefore = carolGroup.epoch
-    await expect(carolGroup.processMessage({ message: forged })).rejects.toThrow(
-      CommitRejectedError,
-    )
+    await expect(
+      carolGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(forged),
+        message: forged,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(carolGroup.epoch).toBe(epochBefore)
     expect(carolGroup.roster.roles.get(normalizeDID(dave.id))).toBeUndefined()
   })
@@ -3246,9 +3557,12 @@ describe('the ledger is an ordered log, not a set of claims', () => {
     )
 
     const epochBefore = carolGroup.epoch
-    await expect(carolGroup.processMessage({ message: forged })).rejects.toThrow(
-      CommitRejectedError,
-    )
+    await expect(
+      carolGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(forged),
+        message: forged,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(carolGroup.epoch).toBe(epochBefore)
     expect(carolGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
   })
@@ -3283,7 +3597,7 @@ describe('the ledger is an ordered log, not a set of claims', () => {
     })
     expect(invite.ledgerEntries.slice(0, 3)).toEqual(group.ledgerTokens)
 
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const addCarol = await commitInvite({
       now: Date.now,
       group,
@@ -3318,7 +3632,9 @@ describe('GroupHandle external-join commit enforcement', () => {
     const mallory = randomIdentity()
 
     const { groupInfo } = await exportGroupInfo({ group: aliceGroup })
-    const malloryKP = await createKeyPackageBundle({ now: Date.now, identity: mallory })
+    const malloryKP = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: mallory }),
+    )
     const { commit } = await mlsJoinGroupExternal({
       context: engineContext(aliceGroup),
       groupInfo: decodeGroupInfo(groupInfo),
@@ -3330,9 +3646,12 @@ describe('GroupHandle external-join commit enforcement', () => {
 
     const epochBefore = aliceGroup.epoch
     const rosterBefore = [...aliceGroup.roster.roles.entries()]
-    await expect(aliceGroup.processMessage({ message: commitBytes })).rejects.toThrow(
-      CommitRejectedError,
-    )
+    await expect(
+      aliceGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(commitBytes),
+        message: commitBytes,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(aliceGroup.epoch).toBe(epochBefore)
     expect(aliceGroup.findMemberLeafIndex(mallory.id)).toBeUndefined()
     expect([...aliceGroup.roster.roles.entries()]).toEqual(rosterBefore)
@@ -3343,18 +3662,20 @@ describe('GroupHandle external-join commit enforcement', () => {
     const bob = randomIdentity()
     const carol = randomIdentity()
 
-    const { group: aliceGroup } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'resync-accept-group',
-    })
+    const { group: aliceGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'resync-accept-group',
+      }),
+    )
     const { invite: bobInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const { welcomeMessage: bobWelcome, newGroup: aliceAfterBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -3374,7 +3695,7 @@ describe('GroupHandle external-join commit enforcement', () => {
       recipientDID: carol.id,
       permission: 'member',
     })
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
     const { newGroup: aliceAfterCarol } = await commitInvite({
       now: Date.now,
       group: aliceAfterBob,
@@ -3390,6 +3711,7 @@ describe('GroupHandle external-join commit enforcement', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAdvanced })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -3398,7 +3720,10 @@ describe('GroupHandle external-join commit enforcement', () => {
     })
 
     const epochBefore = aliceAdvanced.epoch
-    await aliceAdvanced.processMessage({ message: commitMessage })
+    await aliceAdvanced.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
     expect(aliceAdvanced.epoch).toBe(epochBefore + 1n)
     expect(aliceAdvanced.epoch).toBe(bobRejoined.epoch)
     expect(aliceAdvanced.findMemberLeafIndex(bob.id)).toBeDefined()
@@ -3440,7 +3765,10 @@ describe('a handle serializes its state mutations', () => {
     })
     tokens.set(ledgerEntryDigest(promoteBob), promoteBob)
     const promotion = await commitLedgerEntries({ group: aliceGroup, tokens: [promoteBob] })
-    await bobGroup.processMessage({ message: promotion.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => promotion.carriedTokens,
+      message: promotion.commitMessage,
+    })
 
     const carolLeaf = bobGroup.findMemberLeafIndex(carol.id)
     const removal = await removeMember({ group: bobGroup, leafIndex: carolLeaf as number })
@@ -3448,7 +3776,10 @@ describe('a handle serializes its state mutations', () => {
     const epochBefore = promotion.newGroup.epoch
 
     const [, ciphertext] = await Promise.all([
-      promotion.newGroup.processMessage({ message: removal.commitMessage }),
+      promotion.newGroup.processMessage({
+        resolveCarriedTokens: async () => removal.carriedTokens,
+        message: removal.commitMessage,
+      }),
       promotion.newGroup.encrypt({ plaintext: enc.encode('after the race') }),
     ])
 
@@ -3456,7 +3787,10 @@ describe('a handle serializes its state mutations', () => {
     expect(promotion.newGroup.findMemberLeafIndex(carol.id)).toBeUndefined()
     expect(readMessageEpoch(ciphertext)).toBe(promotion.newGroup.epoch)
 
-    const plaintext = await removal.newGroup.processMessage({ message: ciphertext })
+    const plaintext = await removal.newGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(ciphertext),
+      message: ciphertext,
+    })
     expect(dec.decode(plaintext as Uint8Array)).toBe('after the race')
   })
 
@@ -3484,7 +3818,7 @@ describe('standalone proposal admission', () => {
   it("rejects a non-admin member's standalone add on receipt and never stores it", async () => {
     const { bobGroup, aliceGroup } = await threeMemberGroup()
     const dave = randomIdentity()
-    const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
+    const daveKP = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: dave }))
     const bobAdd = await createProposal({
       context: engineContext(bobGroup),
       state: engineState(bobGroup),
@@ -3492,9 +3826,12 @@ describe('standalone proposal admission', () => {
     })
     const bobAddBytes = encode(mlsMessageEncoder, bobAdd.message)
 
-    await expect(aliceGroup.processMessage({ message: bobAddBytes })).rejects.toThrow(
-      StandaloneProposalRefusedError,
-    )
+    await expect(
+      aliceGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(bobAddBytes),
+        message: bobAddBytes,
+      }),
+    ).rejects.toThrow(StandaloneProposalRefusedError)
     expect(aliceGroup.pendingProposals()).toHaveLength(0)
   })
 
@@ -3510,9 +3847,12 @@ describe('standalone proposal admission', () => {
     })
     const gceBytes = encode(mlsMessageEncoder, gce.message)
 
-    await expect(aliceGroup.processMessage({ message: gceBytes })).rejects.toThrow(
-      CommitRejectedError,
-    )
+    await expect(
+      aliceGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(gceBytes),
+        message: gceBytes,
+      }),
+    ).rejects.toThrow(CommitRejectedError)
     expect(aliceGroup.pendingProposals()).toHaveLength(0)
   })
 
@@ -3523,7 +3863,11 @@ describe('standalone proposal admission', () => {
       state: engineState(bobGroup),
     })
     await expect(
-      aliceGroup.processMessage({ message: encode(mlsMessageEncoder, update.message) }),
+      aliceGroup.processMessage({
+        resolveCarriedTokens: async () =>
+          fixtureCarriedTokens(encode(mlsMessageEncoder, update.message)),
+        message: encode(mlsMessageEncoder, update.message),
+      }),
     ).rejects.toThrow(StandaloneProposalRefusedError)
     expect(aliceGroup.pendingProposals()).toHaveLength(0)
   })
@@ -3533,7 +3877,9 @@ describe('the committer refuses pending Add proposals', () => {
   for (const sender of ['admin', 'member'] as const) {
     it(`refuses a pending add from an ${sender}`, async () => {
       const { bob, bobGroup, aliceGroup } = await threeMemberGroup()
-      const daveKP = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
+      const daveKP = await createKeyPackageBundle(
+        fixtureOptions({ now: Date.now, identity: randomIdentity() }),
+      )
       const group = sender === 'admin' ? aliceGroup : bobGroup
       const pending = await createProposal({
         context: engineContext(group),
@@ -3558,13 +3904,15 @@ test('lifecycleGenesisPinsControllerAndCeilings', async () => {
   })
   const controller = parseMLSCredentialIdentity(leaf.identity).controller
   if (controller == null) throw new Error('fixture has no controller binding')
-  const { group } = await createGroup({
-    now: Date.now,
-    identity,
-    groupID: 'lifecycle-genesis',
-    controller,
-    controllerLog: { chain: controller.prefix, events: [] },
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'lifecycle-genesis',
+      controller,
+      controllerLog: { chain: controller.prefix, events: [] },
+    }),
+  )
   const anchor = readGroupAnchor(group)
   if (anchor == null) throw new Error('group has no anchor')
   expect(anchor.controller).toBe(leaf.controllerID)
@@ -3573,24 +3921,28 @@ test('lifecycleGenesisPinsControllerAndCeilings', async () => {
   expect(anchor.version).toBe(1)
   expect([...group.roster.roles]).toEqual([[leaf.controllerID, 'admin']])
   expect(group.listMembers()[0]?.controller).toBe(leaf.controllerID)
-  const { group: maximum } = await createGroup({
-    now: Date.now,
-    identity,
-    groupID: 'maximum-genesis',
-    controller,
-    controllerLog: { chain: controller.prefix, events: [] },
-    leafLifetime: 604_800,
-    trustedGrantLifetime: 31_536_000,
-  })
+  const { group: maximum } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'maximum-genesis',
+      controller,
+      controllerLog: { chain: controller.prefix, events: [] },
+      leafLifetime: 604_800,
+      trustedGrantLifetime: 31_536_000,
+    }),
+  )
   expect(readGroupAnchor(maximum)).toMatchObject({
     leafLifetime: 604_800,
     trustedGrantLifetime: 31_536_000,
   })
-  const { group: standard } = await createGroup({
-    now: Date.now,
-    identity,
-    groupID: 'standard-genesis',
-  })
+  const { group: standard } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'standard-genesis',
+    }),
+  )
   expect([...standard.roster.roles]).toEqual([[identity.id, 'admin']])
   expect(readGroupAnchor(standard)?.controller).toBeUndefined()
   for (const [field, maximum] of [
@@ -3599,26 +3951,30 @@ test('lifecycleGenesisPinsControllerAndCeilings', async () => {
   ] as const) {
     for (const value of [0, maximum + 1, Number.POSITIVE_INFINITY, Number.NaN, 1.5]) {
       await expect(
-        createGroup({
-          now: Date.now,
-          identity,
-          groupID: 'invalid-genesis',
-          controller,
-          controllerLog: { chain: controller.prefix, events: [] },
-          [field]: value,
-        }),
+        createGroup(
+          fixtureOptions({
+            now: Date.now,
+            identity,
+            groupID: 'invalid-genesis',
+            controller,
+            controllerLog: { chain: controller.prefix, events: [] },
+            [field]: value,
+          }),
+        ),
       ).rejects.toThrow()
     }
   }
   await expect(
-    createGroup({
-      now: Date.now,
-      identity,
-      groupID: 'short-genesis',
-      controller,
-      controllerLog: { chain: controller.prefix, events: [] },
-      leafLifetime: 3599,
-    }),
+    createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'short-genesis',
+        controller,
+        controllerLog: { chain: controller.prefix, events: [] },
+        leafLifetime: 3599,
+      }),
+    ),
   ).rejects.toThrow()
 })
 
@@ -3631,13 +3987,15 @@ test('lifecycle authentication uses anchored lifetimes after creation and restor
   const leaf = await buildBoundLeaf()
   const controller = parseMLSCredentialIdentity(leaf.identity).controller
   if (controller == null) throw new Error('fixture has no controller binding')
-  const created = await createGroup({
-    now: Date.now,
-    identity,
-    groupID: 'anchored-auth',
-    controller,
-    controllerLog: { chain: controller.prefix, events: [] },
-  })
+  const created = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'anchored-auth',
+      controller,
+      controllerLog: { chain: controller.prefix, events: [] },
+    }),
+  )
   const restored = await restoreFromState({
     state: engineState(created.group),
     credential: created.credential,

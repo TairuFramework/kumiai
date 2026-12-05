@@ -7,6 +7,7 @@ import {
 } from 'ts-mls'
 
 import type { GroupAnchor } from '../anchor.js'
+import { type TokenLookup, tokenSetOf } from '../capability-tokens.js'
 import { denySetOf } from '../registry.js'
 import type { GroupExtension, GroupOptions, LeafCapabilities, YieldOptions } from '../types.js'
 import { createDIDAuthenticationService, type JudgingContext } from './authentication.js'
@@ -63,6 +64,7 @@ export function copyClientConfig(config: ClientConfig): ClientConfig {
 
 export type DeviceDenyHolder = CryptoOptions &
   YieldOptions & {
+    tokens: () => TokenLookup
     provider: () => ReadonlySet<string>
     judging?: () => JudgingContext
     leafLifetime?: number
@@ -78,15 +80,22 @@ export function deviceDenyHolderFor(context: EngineContext): DeviceDenyHolder | 
 export type WithJudgingParams<T> = {
   context: EngineContext
   judging: JudgingContext
+  tokens?: TokenLookup
   fn: (context: EngineContext) => Promise<T>
 }
 
-export async function withJudging<T>({ context, judging, fn }: WithJudgingParams<T>): Promise<T> {
+export async function withJudging<T>({
+  context,
+  judging,
+  tokens,
+  fn,
+}: WithJudgingParams<T>): Promise<T> {
   const holder = deviceDenyHolderFor(nativeContext(context))
   if (holder == null) throw new Error('Missing judging holder')
   const registry = judging.registry
   const scopedHolder: DeviceDenyHolder = {
     ...holder,
+    tokens: tokens == null ? holder.tokens : () => tokens,
     yield: judging.yield,
     provider: registry == null ? holder.provider : () => denySetOf(registry),
     judging: () => judging,
@@ -104,6 +113,7 @@ function authenticationFor(holder: DeviceDenyHolder): NativeContext['authService
     get yield() {
       return holder.yield
     },
+    tokens: () => holder.tokens(),
     deviceDenySet: () => holder.provider(),
     judging: () => holder.judging?.() ?? { stage: 'full', mode: 'admit' },
     mayKeepDeniedIssuer: () => holder.judging?.().mode === 'retain',
@@ -130,7 +140,7 @@ export type CreateMLSContextParams = {
   cipherSuite: NativeContext['cipherSuite']
   anchor?: GroupAnchor
   clientConfig?: ClientConfig
-  options?: CryptoOptions
+  options?: GroupOptions
 }
 
 export function createMLSContext({
@@ -160,9 +170,10 @@ export function buildLeafCapabilities(
   return { ...base, extensions: [...types] }
 }
 
-function createDenyHolder(anchor?: GroupAnchor, options?: CryptoOptions): DeviceDenyHolder {
+function createDenyHolder(anchor?: GroupAnchor, options?: GroupOptions): DeviceDenyHolder {
   return {
     crypto: options?.crypto,
+    tokens: () => ({ held: new Map(), carried: tokenSetOf(options?.capabilityTokens ?? []) }),
     provider: () => EMPTY_DENY,
     leafLifetime: anchor?.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
     trustedGrantLifetime:
@@ -177,7 +188,7 @@ export function ensureClientConfig(context: EngineContext): void {
 export type CloneEngineContextParams = {
   source: EngineContext
   anchor: GroupAnchor
-  options?: CryptoOptions
+  options?: GroupOptions
 }
 
 export function cloneEngineContext({
@@ -213,7 +224,7 @@ export function cloneEngineContext({
 export type DeriveEngineContextParams = {
   source: EngineContext
   anchor: GroupAnchor
-  options?: CryptoOptions
+  options?: GroupOptions
 }
 
 export function deriveEngineContext({

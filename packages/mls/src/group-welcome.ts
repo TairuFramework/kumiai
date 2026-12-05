@@ -1,9 +1,11 @@
 import { normalizeDID, type OwnIdentity } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 
+import { advanceTokenSet, citedTokenDigests, tokenSetOf } from './capability-tokens.js'
 import type { ControllerBinding, MemberCredential } from './credential.js'
 import { joinEngineExternal, joinEngineWelcome } from './engine/join.js'
 import type { TreeView } from './engine/tree.js'
+import { decodeControlEnvelope, encodeControlEnvelope } from './envelope.js'
 import { LeafBindingError } from './errors.js'
 import { resolveMLSContext } from './group-context.js'
 import { assertBindingAuthorTime } from './group-credential.js'
@@ -13,6 +15,7 @@ import {
   engineStateFor,
   type GroupHandle,
 } from './group-handle.js'
+import { treeBindings } from './group-tokens.js'
 import { assertHeadMatches, computeHead, readLedgerHead } from './head.js'
 import { ledgerEntryDigest, verifyLedgerEntry } from './ledger.js'
 import { validateWelcomeTree } from './lifecycle.js'
@@ -41,7 +44,7 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
     throw new Error('processWelcome: the invite recipient is not this identity')
   }
 
-  const { state } = await joinEngineWelcome({
+  const { state, capabilityTokens } = await joinEngineWelcome({
     context,
     welcome,
     keyPackageBundle,
@@ -59,10 +62,12 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
     crypto: options?.crypto,
     yield: params.yield,
     state,
+    capabilityTokens: tokenSetOf(capabilityTokens),
     credential,
     context,
     commitPolicy: options?.commitPolicy,
     resolveLedgerEntries: options?.resolveLedgerEntries,
+    resolveCarriedTokens: options?.resolveCarriedTokens,
     onLedgerEntries: options?.onLedgerEntries,
   })
   const authenticated = readLedgerHead(group)
@@ -103,6 +108,11 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
     yield: params.yield,
   })
 
+  advanceTokenSet({
+    held: new Map(),
+    carried: tokenSetOf(capabilityTokens),
+    cited: citedTokenDigests({ leaves: treeBindings(group.members()), ledger: [...group.ledger] }),
+  })
   return { group, credential }
 }
 
@@ -132,6 +142,7 @@ export type JoinGroupExternalParams = YieldOptions & {
   identity: OwnIdentity
   groupInfo: Uint8Array
   credential: MemberCredential
+  capabilityTokens: Array<string>
   resync: true
   ledgerEntries?: Array<string>
   controller?: ControllerBinding
@@ -142,6 +153,7 @@ export type JoinGroupExternalParams = YieldOptions & {
 }
 
 export type JoinGroupExternalResult = {
+  carriedTokens: Array<string>
   commitMessage: Uint8Array
   group: GroupHandle
   /** @internal */
@@ -160,17 +172,33 @@ export async function joinGroupExternal(
     )
   }
 
-  const joined = await joinEngineExternal(params)
+  const env =
+    params.authenticatedData == null
+      ? { ok: true as const, envelope: { v: 1 as const } }
+      : decodeControlEnvelope(params.authenticatedData)
+  if (!env.ok) throw new LeafBindingError('capability-invalid')
+  const joined = await joinEngineExternal({
+    ...params,
+    authenticatedData: encodeControlEnvelope({
+      ...env.envelope,
+      tokens: options?.capabilityTokens ?? [],
+    }),
+  })
   const { state: newState, context, anchor, commitMessage } = joined
 
   const group = await createGroupHandle({
     crypto: options?.crypto,
     yield: params.yield,
     state: newState,
+    capabilityTokens: tokenSetOf([
+      ...params.capabilityTokens,
+      ...(options?.capabilityTokens ?? []),
+    ]),
     credential,
     context,
     commitPolicy: options?.commitPolicy,
     resolveLedgerEntries: options?.resolveLedgerEntries,
+    resolveCarriedTokens: options?.resolveCarriedTokens,
     onLedgerEntries: options?.onLedgerEntries,
   })
 
@@ -179,6 +207,7 @@ export async function joinGroupExternal(
     crypto: options?.crypto,
     yield: params.yield,
     state: sourceState,
+    capabilityTokens: tokenSetOf(params.capabilityTokens),
     credential,
     context: await resolveMLSContext(options, anchor),
   })
@@ -190,10 +219,12 @@ export async function joinGroupExternal(
   if (anchor.controller != null && controller == null)
     throw new LeafBindingError('floating-refused')
   assertBindingAuthorTime({
+    tokens: group.tokenLookup(),
     controller: controller,
     nowSeconds: Math.floor(params.now() / 1000),
   })
   const gate = await prepareGate({
+    tokens: { held: before.capabilityTokens, carried: tokenSetOf(options?.capabilityTokens ?? []) },
     yield: params.yield,
     group: before,
     entries: [],
@@ -214,6 +245,7 @@ export async function joinGroupExternal(
     yield: params.yield,
   })
   return {
+    carriedTokens: [],
     commitMessage,
     group,
     sourceTree: before.members(),

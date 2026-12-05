@@ -1,3 +1,4 @@
+import { capabilityDigest } from '@kokuin/capability'
 import {
   type ControllerLog,
   didFromInception,
@@ -8,6 +9,7 @@ import {
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 
+import { type TokenLookup, tokenSetOf } from './capability-tokens.js'
 import { effectDelta, ingestControllerLog } from './controller-ingest.js'
 import { closureOf, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
@@ -189,6 +191,7 @@ export async function commitSelfRemovals(
     const newGroup = await deriveGroup({ group, state: result.state, options })
     await newGroup.applyLedgerEntries(result.enacted, options)
     return {
+      carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
@@ -207,6 +210,7 @@ function ownIdentity(group: GroupHandle) {
 }
 
 export type PreservationClockParams = YieldOptions & {
+  tokens?: TokenLookup
   group: GroupHandle
   candidateTree: TreeView
   candidateRegistry: DeviceRegistry
@@ -216,6 +220,7 @@ export async function preservationClock({
   group,
   candidateTree,
   candidateRegistry,
+  tokens = group.tokenLookup(),
   ...options
 }: PreservationClockParams): Promise<Array<string>> {
   const controller = group.anchor.controller
@@ -228,6 +233,7 @@ export async function preservationClock({
   })
   if (
     (await attestedTreeTime({
+      tokens,
       tree: candidateTree,
       registry: candidateRegistry,
       controllerID: controller,
@@ -300,6 +306,7 @@ type BuildResultParams = YieldOptions & {
   proposals: Array<EngineProposal>
   tokens: Array<string>
   commitState?: EngineState
+  capabilityTokens?: Array<string>
 }
 
 async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult> {
@@ -311,15 +318,22 @@ async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult
     enacted: tokens,
     requireAdmin: false,
     commitState,
+    capabilityTokens: params.capabilityTokens,
   })
   restoreRenewalHistory({
     state: result.state,
     previous: engineStateFor(group),
     renewed: commitState,
   })
-  const newGroup = await deriveGroup({ group, state: result.state, options: params })
+  const newGroup = await deriveGroup({
+    group,
+    state: result.state,
+    options: params,
+    capabilityTokens: result.capabilityTokens,
+  })
   await newGroup.applyLedgerEntries(result.enacted, params)
   return {
+    carriedTokens: result.carriedTokens,
     commitMessage: result.commit,
     newGroup,
     epoch: newGroup.epoch,
@@ -330,6 +344,7 @@ export type RenewLeafParams = YieldOptions & {
   now: Now
   group: GroupHandle
   binding: ControllerBinding
+  capabilityTokens: Array<string>
   controllerLog?: ControllerLog
 }
 
@@ -341,6 +356,7 @@ export async function renewLeaf({
 }: RenewLeafParams): Promise<DeviceWriteResult> {
   return mutexFor(group).run(async () => {
     assertBindingAuthorTime({
+      tokens: { held: group.capabilityTokens, carried: tokenSetOf(options.capabilityTokens) },
       controller: binding,
       nowSeconds: Math.floor(now() / 1000),
     })
@@ -371,6 +387,7 @@ export async function renewLeaf({
         })
         if (verified == null) throw new Error('Invalid authored log entry')
         const folded = await foldEnvelope({
+          tokens: { held: group.capabilityTokens, carried: tokenSetOf(options.capabilityTokens) },
           crypto: group.crypto,
           yield: options.yield,
           baseRoster: group.roster,
@@ -395,6 +412,7 @@ export async function renewLeaf({
       leaf: own,
       previous: original,
       judging: {
+        tokens: { held: group.capabilityTokens, carried: tokenSetOf(options.capabilityTokens) },
         yield: options.yield,
         registry: candidate,
         stage: 'full',
@@ -414,6 +432,7 @@ export async function renewLeaf({
       group,
       proposals: [],
       tokens,
+      capabilityTokens: options.capabilityTokens,
       commitState: renewed,
       yield: options.yield,
     })
@@ -504,6 +523,7 @@ export async function survivorTargets({
     const binding = group.bindingOfDID(id)
     if (binding?.controller !== normalizeDID(controller) || binding.prefix == null) continue
     const authority = await effectiveAuthorityOf({
+      tokens: group.tokenLookup(),
       leaf: {
         did: id,
         binding: { ...binding, id: binding.controller, prefix: binding.prefix },
@@ -647,7 +667,9 @@ export async function revokeWithProof({
         effects,
         revoked: [],
         removed: [],
-        ...(!reset && params.survivors != null ? { survivors: [...params.survivors] } : {}),
+        ...(!reset && params.survivors != null
+          ? { survivors: params.survivors.map(capabilityDigest) }
+          : {}),
       }
       const verified: VerifiedLedgerEntry<DeviceValue> = {
         issuer: group.credential.id,
@@ -659,7 +681,12 @@ export async function revokeWithProof({
         registry: group.registry,
         options,
       })
+      const lookup = {
+        held: group.capabilityTokens,
+        carried: tokenSetOf('survivors' in params ? (params.survivors ?? []) : []),
+      }
       const derived = await lifecycleProofEffects({
+        tokens: lookup,
         group,
         verified,
         registry: group.registry,
@@ -669,7 +696,13 @@ export async function revokeWithProof({
       value.removed = derived.removed
       if (derived.removeLeafIndices.includes(group.ownLeafIndex))
         return { status: 'self-affected', subject: group.credential.id }
-      await verifyLifecycleProof({ group, verified, registry: group.registry, policy: params })
+      await verifyLifecycleProof({
+        tokens: lookup,
+        group,
+        verified,
+        registry: group.registry,
+        policy: params,
+      })
       const proposals: Array<EngineProposal> = derived.removeLeafIndices.map(removeProposal)
       const tokens = [
         await signLedgerEntry({
@@ -681,7 +714,13 @@ export async function revokeWithProof({
       return {
         status: 'built',
         effects,
-        result: await buildResult({ group, proposals, tokens, yield: params.yield }),
+        result: await buildResult({
+          group,
+          proposals,
+          tokens,
+          capabilityTokens: 'survivors' in params ? params.survivors : [],
+          yield: params.yield,
+        }),
       }
     } catch (error) {
       if (error instanceof RevokeProofError) return { status: 'not-provable', reason: error.reason }

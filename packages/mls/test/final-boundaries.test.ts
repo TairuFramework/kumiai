@@ -22,6 +22,7 @@ import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import * as authentication from '../src/registry.js'
 import type { Invite } from '../src/types.js'
+import { fixtureLookup, fixtureOptions } from './fixtures/capability-tokens.js'
 import {
   engineCheckpoint,
   engineContext,
@@ -30,11 +31,13 @@ import {
 } from './fixtures/engine.js'
 
 test('restore refuses a reservation without its own handshake leaf', async () => {
-  const { group } = await createGroup({
-    identity: randomIdentity(),
-    groupID: 'missing-handshake',
-    now: Date.now,
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      identity: randomIdentity(),
+      groupID: 'missing-handshake',
+      now: Date.now,
+    }),
+  )
   const state = structuredClone(engineState(group))
   delete state.secretTree.leafNodes[state.privatePath.leafIndex * 2]
   const bytes = encodeEnvelope({
@@ -45,13 +48,19 @@ test('restore refuses a reservation without its own handshake leaf', async () =>
 })
 
 test('derive requires an advanced epoch', async () => {
-  const { group } = await createGroup({
-    identity: randomIdentity(),
-    groupID: 'derive-epoch',
-    now: Date.now,
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      identity: randomIdentity(),
+      groupID: 'derive-epoch',
+      now: Date.now,
+    }),
+  )
   await expect(
-    deriveGroup({ group, state: engineCheckpoint(group).state as EngineState }),
+    deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
+      group,
+      state: engineCheckpoint(group).state as EngineState,
+    }),
   ).rejects.toThrow('epoch')
 })
 
@@ -64,7 +73,7 @@ test('derived handles retain independent historical receive secrets', async () =
     recipientDID: carol.id,
     permission: 'member',
   })
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: carol })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
   const added = await commitInvite({
     now: Date.now,
     group: aliceGroup,
@@ -72,7 +81,10 @@ test('derived handles retain independent historical receive secrets', async () =
     invite,
   })
   for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
-  await bobGroup.processMessage({ message: added.commitMessage })
+  await bobGroup.processMessage({
+    resolveCarriedTokens: async () => added.carriedTokens,
+    message: added.commitMessage,
+  })
   const source = added.newGroup
   const token = await signLedgerEntry({
     identity: alice,
@@ -86,12 +98,14 @@ test('derived handles retain independent historical receive secrets', async () =
 })
 
 test('restores the persisted non-default ciphersuite', async () => {
-  const { group } = await createGroup({
-    identity: randomIdentity(),
-    groupID: 'restore-suite',
-    now: Date.now,
-    ciphersuiteName: 'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519',
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      identity: randomIdentity(),
+      groupID: 'restore-suite',
+      now: Date.now,
+      ciphersuiteName: 'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519',
+    }),
+  )
   const restored = await restoreGroupState({ serialized: serializeGroupState(group) })
   const message = await restored.encrypt({ plaintext: new Uint8Array([23]) })
   expect((await group.decrypt({ message })).payload).toEqual(new Uint8Array([23]))
@@ -111,12 +125,14 @@ async function twoMemberGroup(groupID: string) {
     for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
   }
 
-  const { group: created } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID,
-    resolveLedgerEntries,
-  })
+  const { group: created } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID,
+      resolveLedgerEntries,
+    }),
+  )
   const { invite } = await createInvite({
     group: created,
     identity: alice,
@@ -124,7 +140,7 @@ async function twoMemberGroup(groupID: string) {
     permission: 'member',
   })
   publish(invite)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const added = await commitInvite({
     now: Date.now,
     group: created,
@@ -161,7 +177,11 @@ test('acceptance folding failure restores the durable checkpoint', async () => {
   const persist = vi.fn()
   try {
     await expect(
-      bobGroup.processMessage({ message: commit.commitMessage, persist }),
+      bobGroup.processMessage({
+        resolveCarriedTokens: async () => commit.carriedTokens,
+        message: commit.commitMessage,
+        persist,
+      }),
     ).rejects.toThrow('acceptance folding failure')
     expect(persist).not.toHaveBeenCalled()
     expect(serializeGroupState(bobGroup)).toEqual(before)
@@ -169,7 +189,11 @@ test('acceptance folding failure restores the durable checkpoint', async () => {
   } finally {
     spy.mockRestore()
   }
-  await bobGroup.processMessage({ message: commit.commitMessage, persist })
+  await bobGroup.processMessage({
+    resolveCarriedTokens: async () => commit.carriedTokens,
+    message: commit.commitMessage,
+    persist,
+  })
   expect(persist).toHaveBeenCalledOnce()
 })
 
@@ -187,11 +211,13 @@ test('self-removal persists a reservation before consuming a handshake', async (
 })
 
 test('rollback wipes abandoned epoch keys while preserving the previous checkpoint', async () => {
-  const { group } = await createGroup({
-    identity: randomIdentity(),
-    groupID: 'rollback-keys',
-    now: Date.now,
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      identity: randomIdentity(),
+      groupID: 'rollback-keys',
+      now: Date.now,
+    }),
+  )
   const before = serializeGroupState(group)
   const made = await createEngineCommit({
     state: engineState(group) as EngineState,
@@ -209,10 +235,12 @@ test('rollback wipes abandoned epoch keys while preserving the previous checkpoi
 })
 
 test('self-removal refuses a missing persistence callback', async () => {
-  const { group } = await createGroup({
-    identity: randomIdentity(),
-    groupID: 'self-removal-persist-required',
-    now: Date.now,
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      identity: randomIdentity(),
+      groupID: 'self-removal-persist-required',
+      now: Date.now,
+    }),
+  )
   await expect(group.proposeSelfRemoval(undefined as never)).rejects.toThrow('requires persistence')
 })

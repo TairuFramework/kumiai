@@ -19,6 +19,7 @@ import {
 } from '../src/group-state.js'
 import { GroupStateMismatchError, type GroupStateMismatchField } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import {
   decodeEngine,
   encodeEngine,
@@ -37,12 +38,14 @@ async function twoMemberGroup(groupID: string) {
       if (token == null) throw new Error(`unknown ledger entry ${id}`)
       return token
     })
-  const { group: created } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID,
-    resolveLedgerEntries,
-  })
+  const { group: created } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID,
+      resolveLedgerEntries,
+    }),
+  )
   const { invite } = await createInvite({
     group: created,
     identity: alice,
@@ -50,7 +53,7 @@ async function twoMemberGroup(groupID: string) {
     permission: 'member',
   })
   for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const added = await commitInvite({
     now: Date.now,
     group: created,
@@ -68,7 +71,9 @@ async function twoMemberGroup(groupID: string) {
 }
 
 async function soloGroup(groupID: string) {
-  const { group } = await createGroup({ now: Date.now, identity: randomIdentity(), groupID })
+  const { group } = await createGroup(
+    fixtureOptions({ now: Date.now, identity: randomIdentity(), groupID }),
+  )
   return group
 }
 
@@ -114,7 +119,9 @@ async function inviteAnother(group: GroupHandle, identity: SigningIdentity) {
     recipientDID: recipient.id,
     permission: 'member',
   })
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: recipient })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity: recipient }),
+  )
   return await commitInvite({ now: Date.now, group, invite, keyPackage: bundle.publicPackage })
 }
 
@@ -276,7 +283,10 @@ test('states of different epochs are refused', async () => {
   const before = serializeGroupState(bobGroup)
   const commit = await inviteAnother(aliceGroup, aliceIdentity)
   for (const token of commit.invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
-  await bobGroup.processMessage({ message: commit.commitMessage })
+  await bobGroup.processMessage({
+    resolveCarriedTokens: async () => commit.carriedTokens,
+    message: commit.commitMessage,
+  })
   expectMismatch({
     durable: before,
     volatile: serializeGroupState(bobGroup).mlsState,
@@ -296,7 +306,9 @@ test('states of different groups are refused', async () => {
 
 test('forked states of the same epoch are refused', async () => {
   const identity = randomIdentity()
-  const { group: alice } = await createGroup({ now: Date.now, identity, groupID: 'merge-fork' })
+  const { group: alice } = await createGroup(
+    fixtureOptions({ now: Date.now, identity, groupID: 'merge-fork' }),
+  )
   const left = await inviteAnother(alice.clone(), identity)
   const right = await inviteAnother(alice.clone(), identity)
   expect(left.newGroup.epoch).toBe(right.newGroup.epoch)

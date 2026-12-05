@@ -37,6 +37,14 @@ import {
 import { verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { DEVICE_ENTRY_TYPE } from '../src/registry.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
+import {
+  bindingTokens,
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+  fixtureToken,
+  rememberToken,
+} from './fixtures/capability-tokens.js'
 import { snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { buildBoundKeyPackageBundle, joinBoundDevice } from './fixtures/device-harness.js'
@@ -192,8 +200,16 @@ test('consumer entries ride Add atomically and a concurrent consent loses the ep
     keyPackageBundle: bundleBytes({ ...bundle, ownerDID: bob.id }),
   })
   expect(consumer.group.ledgerTokens).toEqual([...group.ledgerTokens, token])
-  await receiver.processMessage({ message: first.commitMessage })
-  await expect(receiver.processMessage({ message: second.commitMessage })).rejects.toThrow()
+  await receiver.processMessage({
+    resolveCarriedTokens: async () => first.carriedTokens,
+    message: first.commitMessage,
+  })
+  await expect(
+    receiver.processMessage({
+      resolveCarriedTokens: async () => second.carriedTokens,
+      message: second.commitMessage,
+    }),
+  ).rejects.toThrow()
   const consentConsumptions = receiver.ledger.filter(
     ({ verified }) => verified.entry.type === 'app.consumed',
   ).length
@@ -350,7 +366,9 @@ test.each([
       const { group, identity } = await pipelineGroup({ leafLifetime: limit })
       const bob = agent(61)
       const trusted = agent(71)
-      const parent = (await timedBinding({ identity: trusted, iat: 90, exp: 2592090 })).capability
+      const parent = fixtureToken(
+        (await timedBinding({ identity: trusted, iat: 90, exp: 2592090 })).capabilityDigest,
+      )
       const binding = await timedBinding({
         identity: bob,
         iat: 100,
@@ -375,6 +393,8 @@ test.each([
       })
       const { groupInfo } = await exportGroupInfo({ group: author })
       const external = joinGroupExternal({
+        options: { capabilityTokens: bindingTokens(binding) },
+        capabilityTokens: [...fixtureLookup().held.values()],
         now: Date.now,
         identity: bob,
         groupInfo,
@@ -384,7 +404,12 @@ test.each([
       })
       if (accepted) {
         const result = await external
-        await expect(author.processMessage({ message: result.commitMessage })).resolves.toBeNull()
+        await expect(
+          author.processMessage({
+            resolveCarriedTokens: async () => result.carriedTokens,
+            message: result.commitMessage,
+          }),
+        ).resolves.toBeNull()
       } else await expect(external).rejects.toMatchObject({ reason: 'lifetime-cap' })
     }
   },
@@ -402,8 +427,9 @@ test.each([
     const { group, identity } = await pipelineGroup({ trustedGrantLifetime: limit })
     const bob = agent(61)
     const trusted = agent(71)
-    const parent = (await timedBinding({ identity: trusted, iat: 90, exp: 90 + lifetime }))
-      .capability
+    const parent = fixtureToken(
+      (await timedBinding({ identity: trusted, iat: 90, exp: 90 + lifetime })).capabilityDigest,
+    )
     const binding = await timedBinding({
       identity: bob,
       iat: 100,
@@ -429,6 +455,8 @@ test.each([
     })
     const { groupInfo } = await exportGroupInfo({ group: author })
     const external = joinGroupExternal({
+      options: { capabilityTokens: bindingTokens(binding) },
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -457,6 +485,7 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
           : { ...binding, id: kind === 'foreign' ? 'did:kokuin:foreign' : 'did:key:wrong' },
     })
     const invalid = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
       group,
       state: (await rawCommit({ group })).newState as EngineState,
     })
@@ -484,6 +513,8 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
     const { groupInfo } = await exportGroupInfo({ group: invalid })
     await expect(
       joinGroupExternal({
+        options: { capabilityTokens: bindingTokens(binding) },
+        capabilityTokens: [...fixtureLookup().held.values()],
         now: Date.now,
         identity,
         groupInfo,
@@ -537,7 +568,7 @@ test.each([
       keyPackage: bundle.publicPackage,
       device: leaf.deviceID,
       controller: setup.controllerID,
-      capability,
+      capability: capability,
     }),
   ).rejects.toThrow(/authoring time/)
   expect(engineState(setup.deviceGroup)).toBe(previous)
@@ -579,6 +610,10 @@ test('external replacement may shrink history while remaining above the horizon'
   const sizeBefore = historySize({ tree: group.members(), entries: [] })
   const { groupInfo } = await exportGroupInfo({ group })
   const result = await joinGroupExternal({
+    options: {
+      capabilityTokens: bindingTokens(await timedBinding({ identity: target, iat: 150, exp: 300 })),
+    },
+    capabilityTokens: [...fixtureLookup().held.values()],
     now: Date.now,
     identity: target,
     groupInfo,
@@ -589,7 +624,10 @@ test('external replacement may shrink history while remaining above the horizon'
   const sizeAfter = historySize({ tree: result.group.members(), entries: [] })
   expect(sizeAfter).toBeGreaterThan(HISTORY_HORIZON)
   expect(sizeAfter).toBeLessThan(sizeBefore)
-  await group.processMessage({ message: result.commitMessage })
+  await group.processMessage({
+    resolveCarriedTokens: async () => result.carriedTokens,
+    message: result.commitMessage,
+  })
   expect(group.epoch).toBe(result.group.epoch)
   expect(engineState(group).groupContext.treeHash).toEqual(
     engineState(result.group).groupContext.treeHash,
@@ -622,7 +660,14 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
   if (result.welcome == null) throw new Error('Missing Welcome')
   expect(result.commit).toBeInstanceOf(Uint8Array)
   expect(result.welcome).toBeInstanceOf(Uint8Array)
-  expect(Object.keys(result).sort()).toEqual(['commit', 'enacted', 'state', 'welcome'])
+  expect(Object.keys(result).sort()).toEqual([
+    'capabilityTokens',
+    'carriedTokens',
+    'commit',
+    'enacted',
+    'state',
+    'welcome',
+  ])
   const sizeAfter = historySize({
     tree: treeSnapshot(nativeState(nativeState(result.state)).ratchetTree),
     entries: [],
@@ -655,7 +700,12 @@ test('the commit gate still refuses growing history above the horizon', async ()
     historySize({ tree: treeSnapshot(added.result.newState.ratchetTree), entries: [] }),
   ).toBeGreaterThan(historySize({ tree: group.members(), entries: [] }))
   const previous = engineState(group)
-  await expect(group.processMessage({ message: added.message })).rejects.toMatchObject({
+  await expect(
+    group.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(added.message),
+      message: added.message,
+    }),
+  ).rejects.toMatchObject({
     reason: 'binding',
   })
   expect(engineState(group)).toBe(previous)
@@ -715,12 +765,19 @@ test('judging the same projection again does not re-verify its controller log', 
   const live = structuredClone(f.group.registry)
   const judge = async () => {
     await attestedTreeTime({
+      tokens: fixtureLookup(),
       tree: f.group.members(),
       registry,
       controllerID: f.did,
       crypto,
     })
-    return await leafExpiry({ binding: f.binding, registry, controller: f.did, crypto })
+    return await leafExpiry({
+      tokens: fixtureLookup(),
+      binding: f.binding,
+      registry,
+      controller: f.did,
+      crypto,
+    })
   }
   expect(await judge()).toBe(1000)
   const first = verified
@@ -755,7 +812,12 @@ test('judging the same projection again does not re-verify its controller log', 
 test('membership leaf lapses at its lease end by tree time', async () => {
   const f = await membershipLeaf()
   expect(
-    await leafExpiry({ binding: f.binding, registry: f.group.registry, controller: f.did }),
+    await leafExpiry({
+      tokens: fixtureLookup(),
+      binding: f.binding,
+      registry: f.group.registry,
+      controller: f.did,
+    }),
   ).toBe(1000)
   const registry = f.floor(1000)
   expect(await isLapsed({ group: f.group, leaf: ownedLeaf(f.leaf), registry })).toBe(false)
@@ -763,11 +825,7 @@ test('membership leaf lapses at its lease end by tree time', async () => {
     validateEntry({
       group: f.group,
       leaf: ownedLeaf(f.leaf),
-      judging: {
-        registry,
-        stage: 'full',
-        mode: 'admit',
-      },
+      judging: { tokens: fixtureLookup(), registry, stage: 'full', mode: 'admit' },
     }),
   ).rejects.toMatchObject({ reason: 'lapsed' })
   expect(await isLapsed({ group: f.group, leaf: ownedLeaf(f.leaf), registry: f.floor(1001) })).toBe(
@@ -798,17 +856,15 @@ test('renewal reaches a membership leaf through a log entry', async () => {
     }),
   ])
   const registry = f.floor(1500)
-  expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBe(2000)
+  expect(
+    await leafExpiry({ tokens: fixtureLookup(), binding: f.binding, registry, controller: f.did }),
+  ).toBe(2000)
   expect(await isLapsed({ group: f.group, leaf: ownedLeaf(f.leaf), registry })).toBe(false)
   await expect(
     validateEntry({
       group: f.group,
       leaf: ownedLeaf(f.leaf),
-      judging: {
-        registry,
-        stage: 'full',
-        mode: 'admit',
-      },
+      judging: { tokens: fixtureLookup(), registry, stage: 'full', mode: 'admit' },
     }),
   ).resolves.toBeUndefined()
 })
@@ -821,11 +877,7 @@ test('phone member keeps its leaf 30 days on a 90-day lease', async () => {
     validateEntry({
       group: f.group,
       leaf: ownedLeaf(f.leaf),
-      judging: {
-        registry,
-        stage: 'full',
-        mode: 'admit',
-      },
+      judging: { tokens: fixtureLookup(), registry, stage: 'full', mode: 'admit' },
     }),
   ).resolves.toBeUndefined()
 })
@@ -852,17 +904,15 @@ test('membership leaf attests no tree time', async () => {
 test('an unavailable membership lease keeps existing leaves and refuses admission', async () => {
   const f = await membershipLeaf()
   const registry = { ...structuredClone(f.group.registry), controllers: new Map() }
-  expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBeUndefined()
+  expect(
+    await leafExpiry({ tokens: fixtureLookup(), binding: f.binding, registry, controller: f.did }),
+  ).toBeUndefined()
   expect(await isLapsed({ group: f.group, leaf: ownedLeaf(f.leaf), registry })).toBe(false)
   await expect(
     validateEntry({
       group: f.group,
       leaf: ownedLeaf(f.leaf),
-      judging: {
-        registry,
-        stage: 'full',
-        mode: 'admit',
-      },
+      judging: { tokens: fixtureLookup(), registry, stage: 'full', mode: 'admit' },
     }),
   ).rejects.toMatchObject({
     reason: 'member-unavailable',
@@ -884,20 +934,22 @@ async function stagedWelcome(membership = false, carriesAdd = true) {
     ...(membership
       ? { member: { add: member.add, g: epoch.head.gen }, iat: 100 }
       : {
-          capability: stringifyToken(
-            await member.identity.signToken({
-              payload: {
-                sub: epoch.did,
-                aud: joiner.id,
-                act: 'authenticate',
-                res: 'kumiai/mls-leaf',
-                cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: joiner.publicKey }),
-                iat: 100,
-                exp: 200,
-                mbr: { add: member.add, g: epoch.head.gen },
-              },
-              embedLongForm: true,
-            }),
+          capabilityDigest: rememberToken(
+            stringifyToken(
+              await member.identity.signToken({
+                payload: {
+                  sub: epoch.did,
+                  aud: joiner.id,
+                  act: 'authenticate',
+                  res: 'kumiai/mls-leaf',
+                  cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: joiner.publicKey }),
+                  iat: 100,
+                  exp: 200,
+                  mbr: { add: member.add, g: epoch.head.gen },
+                },
+                embedLongForm: true,
+              }),
+            ),
           ),
         }),
   }
@@ -972,17 +1024,20 @@ test.each([
     if (current == null || judging == null) throw new Error('Missing projection')
     const leaf = leafAt(engineState(group).ratchetTree, group.ownLeafIndex)
     if (leaf == null) throw new Error('Missing joiner')
-    expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBe(1000)
+    expect(
+      await leafExpiry({
+        tokens: fixtureLookup(),
+        binding: f.binding,
+        registry,
+        controller: f.did,
+      }),
+    ).toBe(1000)
     const validate = async () => {
       if (path === 'entry')
         return validateEntry({
           group,
           leaf: ownedLeaf(leaf),
-          judging: {
-            registry,
-            stage: 'full',
-            mode: 'admit',
-          },
+          judging: { tokens: fixtureLookup(), registry, stage: 'full', mode: 'admit' },
         })
       if (path === 'Welcome')
         return validateWelcomeTree(group, { registry, stage: 'full', mode: 'rejudge' })
@@ -1076,16 +1131,18 @@ test('membership key package needs controllerLog', async () => {
   const f = await stagedWelcome(true)
   for (const build of [createKeyPackageBundle, createLastResortKeyPackageBundle]) {
     await expect(
-      build({ now: Date.now, identity: f.member.identity, controller: f.binding }),
+      build(fixtureOptions({ now: Date.now, identity: f.member.identity, controller: f.binding })),
     ).rejects.toMatchObject({
       reason: 'member-unavailable',
     })
-    const bundle = await build({
-      now: Date.now,
-      identity: f.member.identity,
-      controller: f.binding,
-      controllerLog: f.log,
-    })
+    const bundle = await build(
+      fixtureOptions({
+        now: Date.now,
+        identity: f.member.identity,
+        controller: f.binding,
+        controllerLog: f.log,
+      }),
+    )
     expect(bundle.ownerDID).toBe(f.member.identity.id)
   }
 })
@@ -1094,24 +1151,28 @@ test('mbr key package verifies against controllerLog', async () => {
   const f = await stagedWelcome()
   for (const build of [createKeyPackageBundle, createLastResortKeyPackageBundle]) {
     await expect(
-      build({ now: Date.now, identity: f.params.identity, controller: f.binding }),
+      build(fixtureOptions({ now: Date.now, identity: f.params.identity, controller: f.binding })),
     ).rejects.toMatchObject({
       reason: 'member-unavailable',
     })
-    const bundle = await build({
-      now: Date.now,
-      identity: f.params.identity,
-      controller: f.binding,
-      controllerLog: f.log,
-    })
-    expect(bundle.ownerDID).toBe(f.params.identity.id)
-    await expect(
-      build({
+    const bundle = await build(
+      fixtureOptions({
         now: Date.now,
         identity: f.params.identity,
         controller: f.binding,
-        controllerLog: { chain: f.log.chain, events: [] },
+        controllerLog: f.log,
       }),
+    )
+    expect(bundle.ownerDID).toBe(f.params.identity.id)
+    await expect(
+      build(
+        fixtureOptions({
+          now: Date.now,
+          identity: f.params.identity,
+          controller: f.binding,
+          controllerLog: { chain: f.log.chain, events: [] },
+        }),
+      ),
     ).rejects.toMatchObject({ reason: 'member-unavailable' })
   }
 })

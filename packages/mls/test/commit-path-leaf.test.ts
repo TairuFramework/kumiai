@@ -8,6 +8,7 @@ import { nativeState } from '../src/engine/native-state.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { createGroup } from '../src/group-create.js'
 import { renewLeaf, revokeWithProof } from '../src/group-lifecycle.js'
+import { fixtureCarriedTokens, fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { commitProposals } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
@@ -49,21 +50,23 @@ async function fixture() {
   const tokens = new Map<string, string>()
   const binding = (identity: OwnIdentity) =>
     timedBinding({ identity, iat: now - 20, exp: now + 1000 })
-  const { group } = await createGroup({
-    now: Date.now,
-    identity: publisher,
-    groupID: 'commit-path-leaf',
-    controller: await binding(publisher),
-    controllerLog: asControllerLog([inception]),
-    commitPolicy: () => 'accept',
-    resolveLedgerEntries: async (ids) =>
-      ids.map((id) => {
-        const token = tokens.get(id)
-        if (token == null) throw new Error('Missing ledger token')
-        return token
-      }),
-  })
-  const parent = (await binding(issuer)).capability
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: publisher,
+      groupID: 'commit-path-leaf',
+      controller: await binding(publisher),
+      controllerLog: asControllerLog([inception]),
+      commitPolicy: () => 'accept',
+      resolveLedgerEntries: async (ids) =>
+        ids.map((id) => {
+          const token = tokens.get(id)
+          if (token == null) throw new Error('Missing ledger token')
+          return token
+        }),
+    }),
+  )
+  const parent = fixtureToken((await binding(issuer)).capabilityDigest)
   const childBinding = (iat = now - 10) =>
     timedBinding({
       identity: child,
@@ -102,7 +105,10 @@ for (const direction of ['process', 'create'] as const) {
       async () => {
         const f = await fixture()
         const revoked = await f.deny(f.issuer.id)
-        await f.joined.processMessage({ message: revoked.commitMessage })
+        await f.joined.processMessage({
+          resolveCarriedTokens: async () => revoked.carriedTokens,
+          message: revoked.commitMessage,
+        })
         const committed = await commitWithEntries({
           group: f.joined,
           proposals: [],
@@ -114,6 +120,7 @@ for (const direction of ['process', 'create'] as const) {
         )
         if (direction === 'process') {
           await revoked.newGroup.processMessage({
+            resolveCarriedTokens: async () => fixtureCarriedTokens(committed.commit),
             message: committed.commit,
           })
           expect(revoked.newGroup.epoch).toBe(
@@ -130,18 +137,25 @@ for (const direction of ['process', 'create'] as const) {
       async () => {
         const f = await fixture()
         const revoked = await f.deny(f.issuer.id)
-        await f.joined.processMessage({ message: revoked.commitMessage })
+        await f.joined.processMessage({
+          resolveCarriedTokens: async () => revoked.carriedTokens,
+          message: revoked.commitMessage,
+        })
         const binding = await f.childBinding(Math.floor(Date.now() / 1000) - 5)
         if (direction === 'create') {
           await expect(
-            renewLeaf({ now: Date.now, group: f.joined, binding }),
+            renewLeaf(fixtureOptions({ now: Date.now, group: f.joined, binding })),
           ).rejects.toMatchObject({
             reason: 'denied-issuer',
           })
         } else {
           const commit = await rawCommit({ group: f.joined, binding })
           await expect(
-            revoked.newGroup.processMessage({ message: encode(mlsMessageEncoder, commit.commit) }),
+            revoked.newGroup.processMessage({
+              resolveCarriedTokens: async () =>
+                fixtureCarriedTokens(encode(mlsMessageEncoder, commit.commit)),
+              message: encode(mlsMessageEncoder, commit.commit),
+            }),
           ).rejects.toMatchObject({ reason: 'binding', cause: { reason: 'denied-issuer' } })
         }
       },
@@ -182,7 +196,11 @@ for (const direction of ['process', 'create'] as const) {
         } else {
           const commit = await rawCommit({ group: f.author, proposals, tokens })
           await expect(
-            f.joined.processMessage({ message: encode(mlsMessageEncoder, commit.commit) }),
+            f.joined.processMessage({
+              resolveCarriedTokens: async () =>
+                fixtureCarriedTokens(encode(mlsMessageEncoder, commit.commit)),
+              message: encode(mlsMessageEncoder, commit.commit),
+            }),
           ).rejects.toMatchObject({ name: 'CommitRejectedError', cause: { reason: 'denied-id' } })
         }
       },
@@ -234,7 +252,10 @@ test('create refuses an inline Add whose device was already denied', async () =>
 test('a credential without prior authentication evidence must pass admission', async () => {
   const f = await fixture()
   const revoked = await f.deny(f.issuer.id)
-  await f.joined.processMessage({ message: revoked.commitMessage })
+  await f.joined.processMessage({
+    resolveCarriedTokens: async () => revoked.carriedTokens,
+    message: revoked.commitMessage,
+  })
   authenticationBatch.omitOldCredential = true
   try {
     await expect(

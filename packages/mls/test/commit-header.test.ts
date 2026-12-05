@@ -13,21 +13,26 @@ import {
   joinGroupExternal,
   processWelcome,
 } from '../src/group.js'
+import { fixtureLookup, fixtureOptions } from './fixtures/capability-tokens.js'
 
 async function twoMemberGroup() {
   const alice = randomIdentity()
   const bob = randomIdentity()
-  const { group: aliceGroup } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID: 'g',
-    capabilities: controlCapabilities(),
-  })
-  const bobBundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: bob,
-    capabilities: controlCapabilities(),
-  })
+  const { group: aliceGroup } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID: 'g',
+      capabilities: controlCapabilities(),
+    }),
+  )
+  const bobBundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: bob,
+      capabilities: controlCapabilities(),
+    }),
+  )
   const { invite } = await createInvite({
     group: aliceGroup,
     identity: alice,
@@ -55,11 +60,13 @@ async function twoMemberGroup() {
 
 async function addSomeone(group: GroupHandle, alice: OwnIdentity) {
   const newcomer = randomIdentity()
-  const bundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: newcomer,
-    capabilities: controlCapabilities(),
-  })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: newcomer,
+      capabilities: controlCapabilities(),
+    }),
+  )
   const { invite } = await createInvite({
     group,
     identity: alice,
@@ -106,11 +113,13 @@ describe('GroupHandle.readCommitHeader — member commit', () => {
   test('returns the MLS-authenticated committer DID and epoch', async () => {
     const { alice, aliceAfterBob, bobGroup } = await twoMemberGroup()
     const carol = randomIdentity()
-    const carolBundle = await createKeyPackageBundle({
-      now: Date.now,
-      identity: carol,
-      capabilities: controlCapabilities(),
-    })
+    const carolBundle = await createKeyPackageBundle(
+      fixtureOptions({
+        now: Date.now,
+        identity: carol,
+        capabilities: controlCapabilities(),
+      }),
+    )
     const { invite: carolInvite } = await createInvite({
       group: aliceAfterBob,
       identity: alice,
@@ -135,11 +144,13 @@ describe('GroupHandle.readCommitHeader — member commit', () => {
   test('is non-mutating — the handle epoch is unchanged after a read', async () => {
     const { alice, aliceAfterBob, bobGroup } = await twoMemberGroup()
     const carol = randomIdentity()
-    const carolBundle = await createKeyPackageBundle({
-      now: Date.now,
-      identity: carol,
-      capabilities: controlCapabilities(),
-    })
+    const carolBundle = await createKeyPackageBundle(
+      fixtureOptions({
+        now: Date.now,
+        identity: carol,
+        capabilities: controlCapabilities(),
+      }),
+    )
     const { invite: carolInvite } = await createInvite({
       group: aliceAfterBob,
       identity: alice,
@@ -187,6 +198,7 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
     const { bob, aliceAfterBob, bobCred } = await twoMemberGroup()
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -206,6 +218,7 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
     const { alice, bob, aliceAfterBob, bobCred } = await twoMemberGroup()
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -226,6 +239,7 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
     const { alice, bob, aliceAfterBob, bobCred } = await twoMemberGroup()
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
+      capabilityTokens: [...fixtureLookup().held.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -252,11 +266,13 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
   test('returns null (does not reject) for a truncated commit frame that makes ts-mls decode throw', async () => {
     const { alice, aliceAfterBob, bobGroup } = await twoMemberGroup()
     const carol = randomIdentity()
-    const carolBundle = await createKeyPackageBundle({
-      now: Date.now,
-      identity: carol,
-      capabilities: controlCapabilities(),
-    })
+    const carolBundle = await createKeyPackageBundle(
+      fixtureOptions({
+        now: Date.now,
+        identity: carol,
+        capabilities: controlCapabilities(),
+      }),
+    )
     const { invite: carolInvite } = await createInvite({
       group: aliceAfterBob,
       identity: alice,
@@ -280,6 +296,7 @@ test('probing an external commit preserves live epoch decryption', async () => {
   const { bob, aliceAfterBob, bobGroup, bobCred } = await twoMemberGroup()
   const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
   const { commitMessage } = await joinGroupExternal({
+    capabilityTokens: [...fixtureLookup().held.values()],
     now: Date.now,
     identity: bob,
     groupInfo,
