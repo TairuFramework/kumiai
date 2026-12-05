@@ -8,6 +8,7 @@
 
 ## Reference
 
+- [MLS standards mapping](./reference/mls-standards-mapping.md) - current mechanisms, standards counterparts and installed ts-mls support
 - [Reserved namespaces](./reference/reserved-namespaces.md) — the `kumiai.` / `kumiai/` prefixes and the MLS extension types a host must not collide with
 - [Lanes and retention](./reference/lanes-and-retention.md) — `mailbox` vs `log`, the four lanes, the retention window
 - [The app lane](./reference/app-lane.md) — the anchor, segments, the returning-member drain, the cursor
