@@ -48,3 +48,9 @@ The memory store supports listing and completing opened frames, with copied payl
 
 Add the `GroupStateScopes` port and its reusable conformance suite.
 The private memory world shares the memory store's cells and supports transaction overlays, group write locks and lock timeouts.
+
+## Group handle registry
+
+Add `GroupHandleRegistry` to `@kumiai/mls-rpc` over `GroupStateScopes` and `GroupStateStore`.
+Expose save, seed and delete hooks, a replacement precondition, and explicit `settled` and `refresh` operations.
+Preserve sender reservations, receive batching, staged opens and commit-time publication.

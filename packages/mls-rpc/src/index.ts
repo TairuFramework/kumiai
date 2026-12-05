@@ -26,7 +26,16 @@ export {
   type MLSEncryptorParams,
   type MLSEncryptorRegistry,
 } from './encryptor.js'
-export type { GroupStateScopes } from './group-state-scopes.js'
+export * from './group-handle-registry.js'
+export type {
+  GroupStateDeleteInfo,
+  GroupStateHooks,
+  GroupStatePrecondition,
+  GroupStateSaveInfo,
+  GroupStateScopes,
+  GroupStateSeededInfo,
+  GroupStateSeedInfo,
+} from './group-state-scopes.js'
 export type {
   DeleteGroupStateParams,
   GroupStateStore,
