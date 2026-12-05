@@ -2,14 +2,32 @@ import { capabilityDigest } from '@kokuin/capability'
 import {
   createCommit,
   defaultProposalTypes,
+  encode,
   isDefaultProposal,
   makeCustomExtension,
+  mlsMessageEncoder,
   unsafeTestingAuthenticationService,
 } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { serializeGroupState } from '../src/group-state.js'
-import { engineContext, engineState } from './fixtures/engine.js'
+import { encodeControlEnvelope } from '../src/envelope.js'
+import { commitInvite, commitWithEntries, createInvite } from '../src/group-commit.js'
+import { createKeyPackageBundle } from '../src/group-credential.js'
+import type { GroupHandle } from '../src/group-handle.js'
+import { exportGroupInfo } from '../src/group-info.js'
+import { renewLeaf } from '../src/group-lifecycle.js'
+import { removeMember } from '../src/group-membership.js'
+import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
+import { joinGroupExternal, processWelcome } from '../src/group-welcome.js'
+import { ledgerEntryDigest } from '../src/ledger.js'
+import type { DelegatedMember } from './fixtures/delegated-member.js'
+import { delegatedMember } from './fixtures/delegated-member.js'
+import {
+  engineContext,
+  engineKeyPackage,
+  engineState,
+  publicPackageBytes,
+} from './fixtures/engine.js'
 import { agent, pipelineGroup, rawBundle } from './fixtures/lifecycle-pipeline.js'
 
 afterEach(() => vi.useRealTimers())
@@ -51,25 +69,7 @@ test('a bound creator persists its capability token set', async () => {
   expect(group.capabilityTokenDigests().sort()).toEqual(tokens.map(capabilityDigest).sort())
 })
 
-async function delegatedMember(seed = 61, iat = 100) {
-  const { timedBinding } = await import('./fixtures/lifecycle-pipeline.js')
-  const { fixtureToken, bindingTokens } = await import('./fixtures/capability-tokens.js')
-  const holder = agent(71)
-  const identity = agent(seed)
-  const parent = fixtureToken(
-    (await timedBinding({ identity: holder, iat, exp: iat + 1000 })).capabilityDigest,
-  )
-  const binding = await timedBinding({ identity, issuer: holder, parent, iat, exp: iat + 500 })
-  return { identity, binding, capabilityTokens: bindingTokens(binding) }
-}
-
-async function inviteMember(
-  group: import('../src/group-handle.js').GroupHandle,
-  member: Awaited<ReturnType<typeof delegatedMember>>,
-) {
-  const { createKeyPackageBundle } = await import('../src/group-credential.js')
-  const { createInvite, commitInvite } = await import('../src/group-commit.js')
-  const { processWelcome } = await import('../src/group-welcome.js')
+async function inviteMember(group: GroupHandle, member: DelegatedMember) {
   const bundle = await createKeyPackageBundle({
     now: Date.now,
     identity: member.identity,
@@ -111,7 +111,6 @@ test('Add carries the delegated closure only in its KeyPackage; peers and Welcom
   const member = await delegatedMember()
   const receiver = existing.joined
   const added = await inviteMember(group, member)
-  const { engineKeyPackage } = await import('./fixtures/engine.js')
   const extension = engineKeyPackage(added.bundle.publicPackage).extensions.find(
     (item) => item.extensionType === 0xf103,
   )
@@ -119,7 +118,6 @@ test('Add carries the delegated closure only in its KeyPackage; peers and Welcom
     new TextEncoder().encode(JSON.stringify(member.capabilityTokens)),
   )
   expect(added.carriedTokens).toEqual([])
-  const { ledgerEntryDigest } = await import('../src/ledger.js')
   for (const token of added.newGroup.ledgerTokens) tokens.set(ledgerEntryDigest(token), token)
   await receiver.processMessage({ message: added.commitMessage })
   expect(receiver.capabilityTokenDigests().sort()).toEqual(
@@ -140,8 +138,6 @@ test('a KeyPackage without its closure is refused with capability-missing', asyn
     binding: member.binding,
     extensions: [],
   })
-  const { createInvite, commitInvite } = await import('../src/group-commit.js')
-  const { publicPackageBytes } = await import('./fixtures/engine.js')
   const { invite } = await createInvite({
     group,
     identity: agent(41),
@@ -163,7 +159,6 @@ test('renewal carries new tokens; missing and uncited companions reject atomical
   const { group } = await pipelineGroup({ standard: true })
   const added = await inviteMember(group, await delegatedMember())
   const renewal = await delegatedMember(61, 140)
-  const { renewLeaf } = await import('../src/group-lifecycle.js')
   const result = await renewLeaf({
     now: Date.now,
     group: added.joined,
@@ -171,7 +166,6 @@ test('renewal carries new tokens; missing and uncited companions reject atomical
     capabilityTokens: renewal.capabilityTokens,
   })
   expect(result.carriedTokens.length).toBeGreaterThan(0)
-  const { restoreGroupState } = await import('../src/group-state.js')
   const serialized = serializeGroupState(result.newGroup)
   const restored = await restoreGroupState({ serialized })
   expect([...restored.capabilityTokenHistory.keys()]).toEqual([
@@ -208,7 +202,6 @@ test('renewal carries new tokens; missing and uncited companions reject atomical
   expect(added.newGroup.capabilityTokenDigests().sort()).toEqual(
     result.newGroup.capabilityTokenDigests().sort(),
   )
-  const { commitWithEntries } = await import('../src/group-commit.js')
   const path = await commitWithEntries({
     group: result.newGroup,
     proposals: [],
@@ -222,7 +215,6 @@ test('restore rehashes tokens and member removal drops unreferenced closure toke
   historicalClock()
   const { group } = await pipelineGroup({ standard: true })
   const added = await inviteMember(group, await delegatedMember())
-  const { restoreGroupState } = await import('../src/group-state.js')
   const serialized = serializeGroupState(added.newGroup)
   const restored = await restoreGroupState({ serialized })
   expect(restored.capabilityTokenDigests().sort()).toEqual(
@@ -233,7 +225,6 @@ test('restore rehashes tokens and member removal drops unreferenced closure toke
   await expect(
     restoreGroupState({ serialized: { ...serialized, capabilityTokens: JSON.stringify(tokens) } }),
   ).rejects.toMatchObject({ reason: 'capability-missing' })
-  const { removeMember } = await import('../src/group-membership.js')
   const index = restored.findMemberLeafIndex(agent(61).id)
   if (index == null) throw new Error('Missing member')
   const removed = await removeMember({ group: restored, leafIndex: index })
@@ -247,11 +238,9 @@ test('a lagging peer applies add then remove with the epoch token sets', async (
   const { group, tokens } = await pipelineGroup({ standard: true })
   const first = await inviteMember(group, await delegatedMember())
   const second = await inviteMember(first.newGroup, await delegatedMember(81))
-  const { removeMember } = await import('../src/group-membership.js')
   const index = second.newGroup.findMemberLeafIndex(agent(81).id)
   if (index == null) throw new Error('Missing member')
   const removed = await removeMember({ group: second.newGroup, leafIndex: index })
-  const { ledgerEntryDigest } = await import('../src/ledger.js')
   for (const token of second.newGroup.ledgerTokens) tokens.set(ledgerEntryDigest(token), token)
   await first.joined.processMessage({ message: second.commitMessage })
   await first.joined.processMessage({ message: removed.commitMessage })
@@ -262,8 +251,6 @@ test('a lagging peer applies add then remove with the epoch token sets', async (
 
 test('PrivateMessage commits reject token fields in the control envelope', async () => {
   const { group } = await pipelineGroup({ standard: true })
-  const { encodeControlEnvelope } = await import('../src/envelope.js')
-  const { encode, mlsMessageEncoder } = await import('ts-mls')
   const result = await createCommit({
     state: structuredClone(engineState(group)),
     context: engineContext(group),
@@ -281,8 +268,6 @@ test('an external replacement admits a delegated credential from its signed enve
   const member = await delegatedMember()
   const added = await inviteMember(group, member)
   const renewal = await delegatedMember(61, 140)
-  const { exportGroupInfo } = await import('../src/group-info.js')
-  const { joinGroupExternal } = await import('../src/group-welcome.js')
   const { groupInfo } = await exportGroupInfo({ group: added.newGroup })
   const result = await joinGroupExternal({
     now: Date.now,
@@ -300,3 +285,28 @@ test('an external replacement admits a delegated credential from its signed enve
     added.newGroup.capabilityTokenDigests().sort(),
   )
 })
+
+test.each([true, false])(
+  'external bootstrap rejects uncited tokens with ledgerEntries=%s',
+  async (withLedger) => {
+    historicalClock()
+    const { group } = await pipelineGroup({ standard: true })
+    const added = await inviteMember(group, await delegatedMember())
+    const renewal = await delegatedMember(61, 140)
+    const extra = await delegatedMember(81)
+    const { groupInfo } = await exportGroupInfo({ group: added.newGroup })
+    await expect(
+      joinGroupExternal({
+        now: Date.now,
+        identity: renewal.identity,
+        groupInfo,
+        credential: added.joined.credential,
+        controller: renewal.binding,
+        capabilityTokens: [...added.newGroup.capabilityTokens.values(), ...extra.capabilityTokens],
+        ...(withLedger ? { ledgerEntries: added.newGroup.ledgerTokens } : {}),
+        resync: true,
+        options: { capabilityTokens: renewal.capabilityTokens },
+      }),
+    ).rejects.toMatchObject({ reason: 'capability-invalid' })
+  },
+)

@@ -1,6 +1,7 @@
 import type { CryptoProvider } from '@kokuin/crypto'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
+import type { TokenSet } from './capability-tokens.js'
 import {
   advanceTokenSet,
   citedTokenDigests,
@@ -183,12 +184,10 @@ function checkSerializedEpoch(serialized: SerializedGroupState, state: EngineChe
   }
 }
 
-function decodeTokenHistory(
-  raw: string,
-): ReadonlyMap<bigint, import('./capability-tokens.js').TokenSet> {
+function decodeTokenHistory(raw: string): ReadonlyMap<bigint, TokenSet> {
   const value: unknown = JSON.parse(raw)
   if (!Array.isArray(value)) throw new Error('Invalid capability token history')
-  const history = new Map<bigint, import('./capability-tokens.js').TokenSet>()
+  const history = new Map<bigint, TokenSet>()
   for (const entry of value) {
     if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string')
       throw new Error('Invalid capability token history')

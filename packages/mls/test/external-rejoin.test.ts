@@ -33,7 +33,6 @@ import { acceptsCredential } from './fixtures/authentication.js'
 import {
   bindingTokens,
   fixtureCarriedTokens,
-  fixtureLookup,
   fixtureOptions,
   rememberToken,
 } from './fixtures/capability-tokens.js'
@@ -113,7 +112,7 @@ test('external rejoin judges an mbr source tree after the ledger bootstrap', asy
     const f = await membershipRecovery()
     let bootstrapped = false
     const { group, commitMessage } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
+      capabilityTokens: [...f.author.capabilityTokens.values()],
       now: Date.now,
       ...f.params,
       beforeBinding: async ({ pending, source }) => {
@@ -140,7 +139,7 @@ test('external rejoin whose membership binding the reply ledger cannot support i
     const f = await membershipRecovery(false)
     let bootstrapped = false
     const error: unknown = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
+      capabilityTokens: [...f.author.capabilityTokens.values()],
       now: Date.now,
       ...f.params,
       beforeBinding: async () => {
@@ -252,7 +251,7 @@ describe('joinGroupExternal — stale device recovery', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAdvanced })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
+      capabilityTokens: [...aliceAdvanced.capabilityTokens.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -388,7 +387,7 @@ describe('joinGroupExternal — stale device recovery', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAdvanced })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
+      capabilityTokens: [...aliceAdvanced.capabilityTokens.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -447,7 +446,7 @@ describe('joinGroupExternal — stale device recovery', () => {
     const eve = randomIdentity()
     await expect(
       joinGroupExternal({
-        capabilityTokens: [...fixtureLookup().held.values()],
+        capabilityTokens: [...aliceAfterBob.capabilityTokens.values()],
         now: Date.now,
         identity: eve,
         groupInfo,
@@ -499,7 +498,7 @@ describe('joinGroupExternal — stale device recovery', () => {
 
     await expect(
       joinGroupExternal({
-        capabilityTokens: [...fixtureLookup().held.values()],
+        capabilityTokens: [...aliceAfterRemove.capabilityTokens.values()],
         now: Date.now,
         identity: bob,
         groupInfo,
@@ -557,7 +556,7 @@ describe('joinGroupExternal — stale device recovery', () => {
     expect(bobRedux.id).toBe(bob.id)
 
     const { group: rejoined, commitMessage } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
+      capabilityTokens: [...aliceAfterBob.capabilityTokens.values()],
       now: Date.now,
       identity: bobRedux,
       groupInfo,
@@ -684,7 +683,7 @@ describe('joinGroupExternal — stale device recovery', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceD })
     const { commitMessage: rejoinCommit, group: bobRejoined } = await joinGroupExternal({
-      capabilityTokens: [...fixtureLookup().held.values()],
+      capabilityTokens: [...aliceD.capabilityTokens.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -738,7 +737,7 @@ test('public external join requires a bound replacement and survivors refuse a f
     const { groupInfo } = await exportGroupInfo({ group: author })
     await expect(
       joinGroupExternal({
-        capabilityTokens: [...fixtureLookup().held.values()],
+        capabilityTokens: [...author.capabilityTokens.values()],
         now: Date.now,
         identity: bob,
         groupInfo,
@@ -757,7 +756,7 @@ test('public external join requires a bound replacement and survivors refuse a f
       options: {
         capabilityTokens: bindingTokens(await timedBinding({ identity: bob, iat: 150, exp: 250 })),
       },
-      capabilityTokens: [...fixtureLookup().held.values()],
+      capabilityTokens: [...author.capabilityTokens.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -792,7 +791,7 @@ test('an external join authentication context follows the returned handle ledger
       options: {
         capabilityTokens: bindingTokens(await timedBinding({ identity: bob, iat: 150, exp: 250 })),
       },
-      capabilityTokens: [...fixtureLookup().held.values()],
+      capabilityTokens: [...author.capabilityTokens.values()],
       now: Date.now,
       identity: bob,
       groupInfo,

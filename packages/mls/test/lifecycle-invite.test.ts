@@ -394,7 +394,7 @@ test.each([
       const { groupInfo } = await exportGroupInfo({ group: author })
       const external = joinGroupExternal({
         options: { capabilityTokens: bindingTokens(binding) },
-        capabilityTokens: [...fixtureLookup().held.values()],
+        capabilityTokens: [...author.capabilityTokens.values()],
         now: Date.now,
         identity: bob,
         groupInfo,
@@ -456,7 +456,7 @@ test.each([
     const { groupInfo } = await exportGroupInfo({ group: author })
     const external = joinGroupExternal({
       options: { capabilityTokens: bindingTokens(binding) },
-      capabilityTokens: [...fixtureLookup().held.values()],
+      capabilityTokens: [...author.capabilityTokens.values()],
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -514,7 +514,7 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
     await expect(
       joinGroupExternal({
         options: { capabilityTokens: bindingTokens(binding) },
-        capabilityTokens: [...fixtureLookup().held.values()],
+        capabilityTokens: [...invalid.capabilityTokens.values()],
         now: Date.now,
         identity,
         groupInfo,
@@ -613,7 +613,7 @@ test('external replacement may shrink history while remaining above the horizon'
     options: {
       capabilityTokens: bindingTokens(await timedBinding({ identity: target, iat: 150, exp: 300 })),
     },
-    capabilityTokens: [...fixtureLookup().held.values()],
+    capabilityTokens: [...group.capabilityTokens.values()],
     now: Date.now,
     identity: target,
     groupInfo,

@@ -215,6 +215,14 @@ export async function joinGroupExternal(
     await before.bootstrapLedger({ tokens: ledgerEntries, yield: params.yield })
     await group.bootstrapLedger({ tokens: ledgerEntries, yield: params.yield })
   }
+  advanceTokenSet({
+    held: new Map(),
+    carried: tokenSetOf(params.capabilityTokens),
+    cited: citedTokenDigests({
+      leaves: treeBindings(before.members()),
+      ledger: [...before.ledger],
+    }),
+  })
   await params.beforeBinding?.({ pending: group, source: before })
   if (anchor.controller != null && controller == null)
     throw new LeafBindingError('floating-refused')

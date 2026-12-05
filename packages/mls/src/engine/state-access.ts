@@ -10,6 +10,7 @@ import { CAPABILITY_TOKENS_EXTENSION_TYPE } from '../anchor.js'
 import { decodeCapabilityTokens } from '../capability-tokens.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
+import type { GroupExtension } from '../types.js'
 import { type VerifyLeafCredentialParams, verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential } from './credential.js'
 import { fromEngineExtensionList } from './extensions.js'
@@ -240,7 +241,7 @@ export function retainedEpochs(state: EngineState): Array<bigint> {
 
 export type HistoricalTokenContext = {
   tree: TreeView
-  extensions: Array<import('../types.js').GroupExtension>
+  extensions: Array<GroupExtension>
 }
 
 export function historicalTokenContext(

@@ -467,12 +467,13 @@ export async function prejudge({
   frame: EngineFrame
 }): Promise<IncomingFacts | undefined> {
   let incoming: IncomingFacts | undefined
+  const judgingContext: NativeContext = {
+    ...nativeContext(context),
+    authService: { batchSize: 1, validateCredentialBatch: async () => ({ kind: 'ok' }) },
+  }
   await runFrame({
     state: nativeState(state),
-    context: {
-      ...nativeContext(context),
-      authService: { batchSize: 1, validateCredentialBatch: async () => ({ kind: 'ok' as const }) },
-    } as NativeContext,
+    context: judgingContext,
     frame,
     action: (seen) => {
       incoming = seen
