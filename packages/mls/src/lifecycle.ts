@@ -11,7 +11,7 @@ import {
   MAX_TRUSTED_GRANT_LIFETIME,
   readCapability,
 } from './capability.js'
-import { resolveToken, type TokenLookup } from './capability-tokens.js'
+import { resolveToken, type TokenLookup, tokenSetOf } from './capability-tokens.js'
 import { foldChain } from './controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
 import { prefixRelation } from './embedded-resolver.js'
@@ -1106,6 +1106,7 @@ export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams)
 }
 
 export type AssertRecoveryBindingParams = YieldOptions & {
+  capabilityTokens?: Array<string>
   now: Now
   group: GroupHandle
   identity: OwnIdentity
@@ -1115,8 +1116,12 @@ export type AssertRecoveryBindingParams = YieldOptions & {
 /** @internal */
 export async function assertRecoveryBinding(params: AssertRecoveryBindingParams): Promise<void> {
   const { group, identity: ownIdentity, controller } = params
+  const tokens: TokenLookup = {
+    held: group.tokenLookup().held,
+    carried: tokenSetOf(params.capabilityTokens ?? []),
+  }
   assertBindingAuthorTime({
-    tokens: group.tokenLookup(),
+    tokens,
     controller: controller,
     nowSeconds: Math.floor(params.now() / 1000),
   })
@@ -1134,6 +1139,7 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
     leaf,
     previous: old,
     judging: {
+      tokens,
       registry: group.registry,
       stage: 'full',
       mode: 'admit',
@@ -1146,12 +1152,18 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
   if (
     (await attestedTreeTime({
       tree: tree,
-      tokens: group.tokenLookup(),
+      tokens,
       registry: group.registry,
       controllerID,
       crypto: group.crypto,
       yield: params.yield,
-    })) < (await treeTime({ group, controllerID, registry: group.registry, options: params }))
+    })) <
+    (await treeTime({
+      group,
+      controllerID,
+      registry: group.registry,
+      options: { tokens, yield: params.yield },
+    }))
   )
     throw new RevokeProofError('effects-mismatch')
   const ledger = group.ledger.map(({ verified }) => verified)
