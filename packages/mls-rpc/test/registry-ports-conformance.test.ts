@@ -44,31 +44,40 @@ for (const fast of [true, false]) {
           initialEpoch: Number(group.real.committer.handle.epoch),
         }),
       )
+      const ports = group.members.map((member) => {
+        const initialEpoch = Number(group.real.committer.handle.epoch)
+        return fast
+          ? createRegistryGroupCrypto({
+              registry: member.registry,
+              groupID: group.groupID,
+              initialEpoch,
+              runtime,
+            })
+          : createGroupCrypto({
+              access: createRegistryHandleAccess({
+                registry: member.registry,
+                groupID: group.groupID,
+                scope: member.world.scopes.base,
+                initialEpoch,
+              }),
+            })
+      })
+      const members = group.members.map((member, index) => {
+        const port = ports[index]
+        if (port == null) throw new Error('missing crypto port')
+        return { did: member.did, crypto: port }
+      })
       return {
         setEpochHintOffset: (offset) => {
           hintOffset = offset
+          for (const [index, member] of members.entries()) {
+            const port = ports[index]
+            if (port == null) throw new Error('missing crypto port')
+            member.crypto = { ...port, epoch: () => port.epoch() + hintOffset }
+            expect(member.crypto.epoch()).toBe(port.epoch() + offset)
+          }
         },
-        members: group.members.map((member) => ({
-          did: member.did,
-          get crypto() {
-            const initialEpoch = Number(group.real.committer.handle.epoch) + hintOffset
-            return fast
-              ? createRegistryGroupCrypto({
-                  registry: member.registry,
-                  groupID: group.groupID,
-                  initialEpoch,
-                  runtime,
-                })
-              : createGroupCrypto({
-                  access: createRegistryHandleAccess({
-                    registry: member.registry,
-                    groupID: group.groupID,
-                    scope: member.world.scopes.base,
-                    initialEpoch,
-                  }),
-                })
-          },
-        })),
+        members,
         advance: async () => {
           const commit = await buildRealCommit(group.real, {})
           for (const access of accesses)

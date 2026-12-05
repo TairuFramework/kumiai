@@ -48,7 +48,8 @@ depend on both.
 `GroupHandleRegistry<TScope>` takes `scopes`, optional `hooks`, a `runtime` and an optional `logger`.
 `GroupStateScopes` supplies a stable, non-transactional `base` and distinct scopes for separate transactions.
 Nested transactions run inline with the same transaction scope.
-`store(scope)` reads committed state and the transaction's own writes.
+`store(scope)` reads committed state and the transaction's own writes (read-your-writes).
+A just-written value is visible inside its transaction; the base scope keeps the old value until commit.
 Committed writes reach the base store. Rollback discards state and opened records.
 Base `onCommit` runs synchronously and propagates errors. Base `onRollback` never runs.
 Transaction commit callbacks run once, in registration order, after commit and before resolution.
@@ -66,6 +67,14 @@ A `GroupStatePrecondition` forces replacement into a transaction and checks the 
 A false precondition refuses replacement without saving.
 `settled(groupID)` waits for the current write gate and transaction intent.
 `refresh(groupID)` reloads through the base scope for host work after commit.
+Transaction-scope reads publish restored handles to the shared cache only on commit.
+`seed` rejects with `GroupHandleConflictError` when the supplied epoch is at or below the group's tombstone epoch.
+A newer epoch can revive a deleted group; a replayed old Welcome cannot.
+
+`dispose()` does not wait for host receive callbacks to finish.
+A `withReceiveHandle` callback that finishes after disposal starts rejects with the exported
+`GroupHandleRegistryDisposedError` (`Group handle registry is disposed`) and never returns its decrypt result.
+That callback's consumed state is not persisted, so a restarted registry can open the frame once.
 
 ## `MLSEncryptor`
 

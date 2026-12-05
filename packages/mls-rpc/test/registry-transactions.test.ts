@@ -1367,3 +1367,117 @@ test.each(['replacement', 'private mutation', 'seed'] as const)(
     expect(seen).toHaveLength(1)
   },
 )
+
+test('a cold transactional read must not publish rolled-back state', async () => {
+  const g = await createRegistryGroup({ id: 'review-tx-read', size: 1, yield: false })
+  const member = g.members[0]
+  if (member == null) throw new Error('missing member')
+  const { scopes } = member.world
+  const registry = member.restart()
+  const groupID = g.groupID
+  const base = await scopes.store(scopes.base)
+  const before = await base.get(groupID)
+  if (before == null || before.deleted) throw new Error('missing state')
+  const advanced = g.real.members[0]?.handle.clone()
+  if (advanced == null) throw new Error('missing handle')
+  await advanced.processMessage({ message: await buildRealCommit(g.real, {}) })
+  const rollback = new Error('rollback')
+  try {
+    await expect(
+      scopes.withTransaction(scopes.base, async (tx) => {
+        expect(
+          await (await scopes.store(tx)).save({
+            groupID,
+            serialized: serializeGroupState(advanced),
+            stateVersion: before.stateVersion + 1,
+            expected: { epoch: before.serialized.epoch, stateVersion: before.stateVersion },
+          }),
+        ).toBe(true)
+        expect(await registry.readHandle({ groupID, scope: tx, fn: (h) => Number(h.epoch) })).toBe(
+          Number(advanced.epoch),
+        )
+        throw rollback
+      }),
+    ).rejects.toBe(rollback)
+    expect(await base.get(groupID)).toEqual(before)
+    expect(await registry.readHandle({ groupID, fn: (h) => Number(h.epoch) })).toBe(
+      before.serialized.epoch,
+    )
+  } finally {
+    await registry.dispose()
+    for (const entry of g.members) await entry.registry.dispose()
+  }
+})
+
+test('a failed delete CAS must not publish a tombstone on commit', async () => {
+  const g = await createRegistryGroup({ id: 'review-delete-cas', size: 1, yield: false })
+  const member = g.members[0]
+  if (member == null) throw new Error('missing member')
+  const { scopes } = member.world
+  const groupID = g.groupID
+  const stop = member.store.intercept('delete', (next) => async (params) => {
+    const base = await scopes.store(scopes.base)
+    const row = await base.get(groupID)
+    if (row == null || row.deleted) throw new Error('missing state')
+    expect(
+      await base.save({
+        groupID,
+        serialized: row.serialized,
+        stateVersion: row.stateVersion + 1,
+        expected: { epoch: row.serialized.epoch, stateVersion: row.stateVersion },
+      }),
+    ).toBe(true)
+    return next(params)
+  })
+  try {
+    await scopes.withTransaction(scopes.base, async (scope) => {
+      await expect(member.registry.deleteHandle({ groupID, scope })).rejects.toBeInstanceOf(
+        GroupHandleConflictError,
+      )
+    })
+    expect(await (await scopes.store(scopes.base)).get(groupID)).toMatchObject({ deleted: false })
+    await expect(member.registry.readHandle({ groupID, fn: (h) => Number(h.epoch) })).resolves.toBe(
+      Number(g.real.committer.handle.epoch),
+    )
+  } finally {
+    stop()
+    for (const entry of g.members) await entry.registry.dispose()
+  }
+})
+
+test('a cold transactional read publishes state on commit', async () => {
+  const g = await createRegistryGroup({ id: 'review-tx-read', size: 1, yield: false })
+  const member = g.members[0]
+  if (member == null) throw new Error('missing member')
+  const { scopes } = member.world
+  const registry = member.restart()
+  const groupID = g.groupID
+  const base = await scopes.store(scopes.base)
+  const before = await base.get(groupID)
+  if (before == null || before.deleted) throw new Error('missing state')
+  const advanced = g.real.members[0]?.handle.clone()
+  if (advanced == null) throw new Error('missing handle')
+  await advanced.processMessage({ message: await buildRealCommit(g.real, {}) })
+  try {
+    await scopes.withTransaction(scopes.base, async (tx) => {
+      expect(
+        await (await scopes.store(tx)).save({
+          groupID,
+          serialized: serializeGroupState(advanced),
+          stateVersion: before.stateVersion + 1,
+          expected: { epoch: before.serialized.epoch, stateVersion: before.stateVersion },
+        }),
+      ).toBe(true)
+      expect(await registry.readHandle({ groupID, scope: tx, fn: (h) => Number(h.epoch) })).toBe(
+        Number(advanced.epoch),
+      )
+    })
+    expect(await base.get(groupID)).toMatchObject({ serialized: { epoch: Number(advanced.epoch) } })
+    expect(await registry.readHandle({ groupID, fn: (h) => Number(h.epoch) })).toBe(
+      Number(advanced.epoch),
+    )
+  } finally {
+    await registry.dispose()
+    for (const entry of g.members) await entry.registry.dispose()
+  }
+})

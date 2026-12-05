@@ -164,6 +164,28 @@ export function testGroupStateScopesConformance<TScope, TStore extends Conforman
       })
     })
 
+    test('a transaction reads its own writes while the base keeps the old value until commit', async () => {
+      const scopes = await params.createScopes()
+      const base = await scopes.store(scopes.base)
+      expect(
+        await base.save({ groupID: 'g', serialized: state(1), stateVersion: 0, expected: null }),
+      ).toBe(true)
+      await scopes.withTransaction(scopes.base, async (tx) => {
+        const store = await scopes.store(tx)
+        expect(
+          await store.save({
+            groupID: 'g',
+            serialized: state(2),
+            stateVersion: 1,
+            expected: { epoch: 1, stateVersion: 0 },
+          }),
+        ).toBe(true)
+        expect(await store.get('g')).toMatchObject({ serialized: state(2), stateVersion: 1 })
+        expect(await base.get('g')).toMatchObject({ serialized: state(1), stateVersion: 0 })
+      })
+      expect(await base.get('g')).toMatchObject({ serialized: state(2), stateVersion: 1 })
+    })
+
     test('a committed transaction write reaches the base store', async () => {
       const scopes = await params.createScopes()
       await scopes.withTransaction(scopes.base, async (tx) => {

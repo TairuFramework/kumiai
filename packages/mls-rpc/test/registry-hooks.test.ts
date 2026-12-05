@@ -2,6 +2,7 @@ import { type GroupHandle, serializeGroupState } from '@kumiai/mls'
 import {
   createRegistryGroupCrypto,
   createRegistryHandleAccess,
+  type DeleteGroupStateParams,
   type GroupStateHooks,
   type GroupStateSaveInfo,
   MissingGroupMLSStateError,
@@ -640,4 +641,31 @@ test('the durable open saves through saveOpened', async () => {
   expect(s.alice.store.count('saveOpened')).toBe(1)
   expect(s.alice.store.count('save') - saves).toBe(0)
   expect(await store.listOpened(s.groupID)).toMatchObject([{ frame }])
+})
+
+test('delete must preserve the store method receiver', async () => {
+  const g = await createRegistryGroup({ id: 'review-store-receiver', size: 1, yield: false })
+  const member = g.members[0]
+  if (member == null) throw new Error('missing member')
+  const { scopes } = member.world
+  const original = scopes.store
+  scopes.store = async (scope) => {
+    const store = await original(scope)
+    return {
+      ...store,
+      sentinel: true,
+      async delete(this: { sentinel: boolean }, params: DeleteGroupStateParams) {
+        if (this?.sentinel !== true) throw new Error('delete lost its receiver')
+        return store.delete(params)
+      },
+    }
+  }
+  try {
+    await expect(
+      member.registry.deleteHandle({ groupID: g.groupID, scope: scopes.base }),
+    ).resolves.toBeUndefined()
+  } finally {
+    scopes.store = original
+    for (const entry of g.members) await entry.registry.dispose()
+  }
 })

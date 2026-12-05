@@ -14,8 +14,15 @@ import {
   restoreGroupState,
   serializeGroupState,
 } from '@kumiai/mls'
-import { type GroupHandleRegistry, MLSEncryptor } from '@kumiai/mls-rpc'
+import {
+  createRegistryGroupCrypto,
+  GroupHandleConflictError,
+  type GroupHandleRegistry,
+  MissingGroupMLSStateError,
+  MLSEncryptor,
+} from '@kumiai/mls-rpc'
 import { buildRealCommit, type MemoryScope } from '@kumiai/mls-rpc-testing'
+import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import {
@@ -355,7 +362,7 @@ test('restore resumes the sender at the stored high-water mark', async () => {
 })
 
 test.each([false, true])(
-  'delete then same-epoch seed revives the tombstone (missing-row load: %s)',
+  'delete refuses same-epoch seed and a newer epoch revives the tombstone (missing-row load: %s)',
   async (loadMissingRow) => {
     const s = await setup()
     const handle = await s.read()
@@ -367,6 +374,10 @@ test.each([false, true])(
         s.registry.readHandle({ groupID: s.groupID, fn: (handle) => handle.epoch }),
       ).rejects.toThrow('No MLS state')
     }
+    await expect(
+      s.registry.seed({ groupID: s.groupID, handle, scope: s.scopes.base }),
+    ).rejects.toBeInstanceOf(GroupHandleConflictError)
+    await handle.processMessage({ message: await buildRealCommit(s.group.real, {}) })
     await s.registry.seed({ groupID: s.groupID, handle, scope: s.scopes.base })
     expect(
       await s.registry.readHandle({ groupID: s.groupID, fn: (handle) => Number(handle.epoch) }),
@@ -437,4 +448,40 @@ test('a replace with an older handle is refused after a newer commit', async () 
   })
   expect(s.member.store.count('save')).toBe(saves)
   expect(await s.stored()).toEqual(accepted)
+})
+
+test('same-epoch revival is refused before a sender generation can be reused', async () => {
+  const g = await createRegistryGroup({
+    id: 'review-revival',
+    size: 1,
+    includeCommitter: true,
+    yield: false,
+  })
+  const [sender, receiver] = g.members
+  if (sender == null || receiver == null) throw new Error('missing members')
+  const { registry, world } = sender
+  const groupID = g.groupID
+  const crypto = createRegistryGroupCrypto({
+    registry,
+    groupID,
+    initialEpoch: 1,
+    runtime: createRuntime(),
+  })
+  try {
+    const old = await registry.readHandle({ groupID, fn: (h) => h })
+    const first = await crypto.wrap({ bytes: new TextEncoder().encode('first') })
+    await receiver.registry.withReceiveHandle(groupID, async (h) => ({
+      result: await h.decrypt({ message: first }),
+      accepted: 1,
+    }))
+    await registry.deleteHandle({ groupID, scope: world.scopes.base })
+    await expect(
+      registry.seed({ groupID, handle: old, scope: world.scopes.base }),
+    ).rejects.toBeInstanceOf(GroupHandleConflictError)
+    await expect(crypto.wrap({ bytes: new TextEncoder().encode('second') })).rejects.toBeInstanceOf(
+      MissingGroupMLSStateError,
+    )
+  } finally {
+    for (const member of g.members) await member.registry.dispose()
+  }
 })

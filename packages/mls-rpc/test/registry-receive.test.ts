@@ -1,11 +1,13 @@
 import { restoreGroupState, serializeGroupState } from '@kumiai/mls'
-import { createRegistryGroupCrypto } from '@kumiai/mls-rpc'
+import { createRegistryGroupCrypto, GroupHandleRegistryDisposedError } from '@kumiai/mls-rpc'
 import { APP_TOPIC_LABEL } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import {
+  createManualScheduler,
   createRegistryCryptoGroup,
+  createRegistryGroup,
   registryEpoch as currentEpoch,
   type RegistryCryptoGroup,
 } from './fixtures/registry-world.js'
@@ -58,7 +60,7 @@ test('a reopened receiver cannot decrypt a consumed application frame again', as
   await expect(reopenedCrypto.unwrap({ bytes: frame })).rejects.toThrow()
 })
 
-test('replacing with a frozen same-epoch handle preserves consumed receives', async () => {
+test('replacing with a frozen same-epoch handle is refused and consumed receives stay spent', async () => {
   const s = await setup()
   const { groupID, aliceRegistry, bobRegistry } = s
   const epoch = await currentEpoch(bobRegistry, groupID)
@@ -82,12 +84,14 @@ test('replacing with a frozen same-epoch handle preserves consumed receives', as
     bytes: new TextEncoder().encode('consumed before replacement'),
   })
   await bobCrypto.unwrap({ bytes: frame })
-  await bobRegistry.replaceHandle({
-    groupID,
-    handle: await restoreGroupState({ serialized: frozen }),
-    scope: s.bobMember.world.scopes.base,
-    requireNewerEpoch: true,
-  })
+  expect(
+    await bobRegistry.replaceHandle({
+      groupID,
+      handle: await restoreGroupState({ serialized: frozen }),
+      scope: s.bobMember.world.scopes.base,
+      requireNewerEpoch: true,
+    }),
+  ).toBe(false)
   const reopened = createRegistryGroupCrypto({
     registry: s.restart(),
     groupID,
@@ -784,4 +788,53 @@ test('sender leases and explicit receive flush boundaries retain their persist c
   expect(reserves()).toBe(8)
   await Promise.all([aliceRegistry.dispose(), bobRegistry.dispose()])
   vi.restoreAllMocks()
+})
+
+test('a receive callback that finishes after dispose is rejected and its frame stays deliverable once', async () => {
+  const scheduler = createManualScheduler()
+  const g = await createRegistryGroup({
+    id: 'review-dispose',
+    size: 1,
+    includeCommitter: true,
+    yield: false,
+    registry: { scheduleReceiveFlush: scheduler.schedule },
+  })
+  const [sender, receiver] = g.members
+  if (sender == null || receiver == null) throw new Error('missing members')
+  const groupID = g.groupID
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const frame = await sender.registry.withSenderHandle(groupID, (h) =>
+    h.encrypt({ plaintext: new TextEncoder().encode('message') }),
+  )
+  const receive = receiver.registry.withReceiveHandle(groupID, async (h) => {
+    entered.resolve()
+    await release.promise
+    return { result: await h.decrypt({ message: frame }), accepted: 1 }
+  })
+  const restarted = receiver.restart()
+  try {
+    await entered.promise
+    await receiver.registry.dispose()
+    release.resolve()
+    await expect(receive).rejects.toBeInstanceOf(GroupHandleRegistryDisposedError)
+    await expect(receive).rejects.toThrow('Group handle registry is disposed')
+    await expect(
+      restarted.withReceiveHandle(groupID, async (h) => ({
+        result: await h.decrypt({ message: frame }),
+        accepted: 1,
+      })),
+    ).resolves.toMatchObject({ payload: new TextEncoder().encode('message') })
+    await expect(
+      restarted.withReceiveHandle(groupID, async (h) => ({
+        result: await h.decrypt({ message: frame }),
+        accepted: 1,
+      })),
+    ).rejects.toThrow()
+  } finally {
+    release.resolve()
+    await receive.catch(() => {})
+    await restarted.dispose()
+    for (const member of g.members) await member.registry.dispose()
+  }
 })
