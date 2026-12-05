@@ -3,7 +3,11 @@ import type {
   ConformancePendingAppFrame,
 } from '@kumiai/rpc-conformance'
 
-import { createGroupStateCells } from './memory-group-state-cells.js'
+import {
+  cellsStore,
+  createGroupStateCells,
+  createGroupStateWriter,
+} from './memory-group-state-cells.js'
 
 export type MemoryGroupStateStore = ConformanceGroupStateStore & {
   listOpened(groupID: string): Promise<Array<ConformancePendingAppFrame>>
@@ -11,5 +15,5 @@ export type MemoryGroupStateStore = ConformanceGroupStateStore & {
 }
 
 export function createMemoryGroupStateStore(): MemoryGroupStateStore {
-  return createGroupStateCells()
+  return cellsStore({ cells: createGroupStateCells(), writer: createGroupStateWriter('base') })
 }

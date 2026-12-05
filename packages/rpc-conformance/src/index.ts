@@ -53,6 +53,11 @@ export {
   testGroupMLSConformance,
 } from './group-mls.js'
 export {
+  type ConformanceGroupStateScopes,
+  type GroupStateScopesConformanceParams,
+  testGroupStateScopesConformance,
+} from './group-state-scopes.js'
+export {
   type ConformanceGroupState,
   type ConformanceGroupStateStore,
   type ConformanceGroupStateVersion,

@@ -43,3 +43,8 @@ Add `GroupStateStore.saveOpened` to atomically save the expected group state and
 Extend storage conformance coverage for successful saves, stale versions and duplicate frame IDs.
 Move `createMemoryGroupStateStore` and `MemoryGroupStateStore` from `@kumiai/rpc-conformance` to the private `@kumiai/mls-rpc-testing` package.
 The memory store supports listing and completing opened frames, with copied payloads.
+
+## Group state transaction scopes
+
+Add the `GroupStateScopes` port and its reusable conformance suite.
+The private memory world shares the memory store's cells and supports transaction overlays, group write locks and lock timeouts.
