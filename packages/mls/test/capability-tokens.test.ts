@@ -98,15 +98,18 @@ describe('capability token sets', () => {
     expect(advanceTokenSet({ held, carried: tokenSetOf([]), cited: new Set() }).size).toBe(0)
   })
 
-  test.each(['ABC', null, 1, ['a'.repeat(64)]])('rejects an invalid parent claim %j', async (capDigest) => {
-    const leaf = await signedToken({ capDigest })
-    expect(() =>
-      tokenClosure({
-        digest: capabilityDigest(leaf),
-        lookup: { held: tokenSetOf([leaf]), carried: tokenSetOf([]) },
-      }),
-    ).toThrow(new LeafBindingError('capability-invalid'))
-  })
+  test.each(['ABC', null, 1, ['a'.repeat(64)]])(
+    'rejects an invalid parent claim %j',
+    async (capDigest) => {
+      const leaf = await signedToken({ capDigest })
+      expect(() =>
+        tokenClosure({
+          digest: capabilityDigest(leaf),
+          lookup: { held: tokenSetOf([leaf]), carried: tokenSetOf([]) },
+        }),
+      ).toThrow(new LeafBindingError('capability-invalid'))
+    },
+  )
 
   test('keeps closure depth at one', async () => {
     const ancestorDigest = capabilityDigest('ancestor')
