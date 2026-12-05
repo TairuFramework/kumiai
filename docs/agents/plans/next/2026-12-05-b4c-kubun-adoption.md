@@ -147,7 +147,6 @@ These changes deliberately differ from Kubun at `4e711835`:
 | Item | Kubun behaviour | New behaviour | What Kubun must expect |
 | --- | --- | --- | --- |
 | C | A same-epoch seed revives a tombstone and can reuse sender generations. | `seed` refuses same-or-older epochs with `GroupHandleConflictError`; newer epochs can revive. | Any same-epoch seed test in the pinned group-handle-registry tests now expects refusal. A replayed old Welcome into `joinGroup` (`manager.ts:827-859`) is refused by the registry. Fresh Welcome rejoins use a newer epoch. |
-| I1 | A cold transaction read publishes restored state before commit, including state later rolled back. | Transaction-scope restores remain private until an onCommit callback publishes them. Base reads retain their existing behaviour. | Rolled-back reads cannot warm the shared cache; committed reads can. |
 | I2 | Delete detaches the store method from its receiver. | Both delete paths call the method through the store. | Store adapters may use `this` in `delete`. |
 | I3 | The delete commit callback can publish a tombstone after a failed CAS. | Only a written deletion publishes a tombstone. | Catching a delete conflict and committing the transaction leaves live state readable. |
 | I4 | A receive callback completing after disposal can return unpersisted plaintext. | It rejects with exported `GroupHandleRegistryDisposedError` with message `Group handle registry is disposed`, without returning plaintext or persisting the consumed state. | Disposal does not await host callbacks, including a callback that invokes disposal itself. A restarted registry can open the undelivered frame once. |
@@ -155,3 +154,7 @@ These changes deliberately differ from Kubun at `4e711835`:
 Kubun adapters must also pass the new read-your-writes scopes conformance clause: a transaction store sees its own just-written value, while the base scope sees the old value until commit.
 The crypto conformance fixtures expose offset epoch hints for both registry and HandleAccess crypto ports.
 The frozen same-epoch receive replacement test explicitly asserts refusal.
+
+## Known limitation
+
+A cold read inside a transaction publishes the restored state to the shared cache before commit, as in the pinned source. A rolled-back transaction can therefore leave state in the cache, including a tombstone. Fixing this needs a version-consistent design in a follow-up slice.

@@ -90,7 +90,6 @@ The access factory's optional `adoptHandle({ handle, guard, precondition? })` ca
 Registry final-review fixes:
 
 - `seed` refuses a handle at the same or an older epoch than the group's tombstone.
-- Transaction-scope reads publish restored state to the shared cache only on commit.
 - Delete preserves the store method receiver and publishes a tombstone only after a successful delete.
 - A `withReceiveHandle` callback that finishes after disposal starts rejects with the exported `GroupHandleRegistryDisposedError` and does not deliver its decrypt result. Its message is `Group handle registry is disposed`.
 - The scopes conformance suite requires read-your-writes: a transaction sees its just-written value while the base scope keeps the old value until commit.

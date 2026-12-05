@@ -136,7 +136,7 @@ type InstallCommittedIntentParams<TScope> = {
   intent: TransactionIntent<TScope>
 }
 type LoadRequiredParams<TScope> = { scope: TScope; groupID: string; generation: number }
-type LoadRowParams<TScope> = { scope: TScope; groupID: string; generation: number; yield?: false }
+type LoadRowParams<TScope> = { scope: TScope; groupID: string; generation: number }
 type PersistParams<TScope> = {
   scope: TScope
   groupID: string
@@ -1354,9 +1354,8 @@ export class GroupHandleRegistry<TScope> {
       const entry = this.#getOrCreateEntry(groupID)
       this.#throwIfUncertainOpen(groupID)
       const generation = this.#generation(groupID)
-      let restored: RestoredHandle | undefined
       if (entry.handle == null && entry.intent == null) {
-        restored = await this.#restoreShared({ scope, groupID, generation })
+        await this.#restoreShared({ scope, groupID, generation })
       }
       let transactionRow: StoredGroupState | undefined
       if (this.#scopes.isTransactionBound(scope) && entry.intent == null) {
@@ -1379,11 +1378,11 @@ export class GroupHandleRegistry<TScope> {
           if (isBase && entry.writeGate != null) {
             return { wait: entry.writeGate }
           }
-          let source = entry.intent?.handle ?? entry.handle ?? restored?.handle
+          let source = entry.intent?.handle ?? entry.handle
           if (source == null) return { retry: true as const }
           let expected = {
             epoch: entry.durableEpoch ?? Number(source.epoch),
-            stateVersion: restored?.stateVersion ?? entry.durableVersion,
+            stateVersion: entry.durableVersion,
           }
           let refreshed = false
           if (
@@ -2287,12 +2286,7 @@ export class GroupHandleRegistry<TScope> {
     return restored
   }
 
-  async #loadRow({
-    scope,
-    groupID,
-    generation,
-    yield: yieldRestore,
-  }: LoadRowParams<TScope>): Promise<{
+  async #loadRow({ scope, groupID, generation }: LoadRowParams<TScope>): Promise<{
     row: StoredGroupState | undefined
     restored: RestoredHandle | null
   }> {
@@ -2323,14 +2317,6 @@ export class GroupHandleRegistry<TScope> {
         },
       })
       return { row, restored: null }
-    }
-    if (
-      scope !== this.#scopes.base &&
-      this.#entries.get(groupID)?.handle == null &&
-      this.#entries.get(groupID)?.intent == null
-    ) {
-      await this.#loadRow({ scope: this.#scopes.base, groupID, generation, yield: false })
-      generation = this.#generation(groupID)
     }
     const entry = this.#getOrCreateEntry(groupID)
     const cachedHandle = await this.#runLocked({
@@ -2370,7 +2356,7 @@ export class GroupHandleRegistry<TScope> {
     })
     const handle = await restoreGroupState({
       serialized: row.serialized,
-      yield: yieldRestore ?? !this.#scopes.isTransactionBound(scope),
+      yield: !this.#scopes.isTransactionBound(scope),
       crypto: this.#crypto,
     })
     await advanceRestoredSender(handle, senderTarget)
@@ -2379,35 +2365,21 @@ export class GroupHandleRegistry<TScope> {
       groupID,
       entry,
       fn: async () => {
-        const publish = () => {
-          if (
-            this.#entries.get(groupID) !== entry ||
-            this.#generation(groupID) !== generation ||
-            entry.intent != null
-          )
-            return
-          this.#publishCommitted(groupID, {
-            handle:
-              entry.durableEpoch === storedEpoch(row) &&
-              entry.durableVersion === restored.stateVersion
-                ? (entry.handle ?? handle)
-                : handle,
-            version: { epoch: storedEpoch(row), stateVersion: restored.stateVersion },
-            senderHWM,
-          })
-        }
-        if (scope === this.#scopes.base) publish()
-        else {
-          const published = this.#publishedVersions.get(groupID)
-          if (
-            published != null &&
-            (published.epoch > storedEpoch(row) ||
-              (published.epoch === storedEpoch(row) &&
-                published.stateVersion > restored.stateVersion))
-          )
-            return
-          this.#scopes.onCommit(scope, publish)
-        }
+        if (
+          this.#entries.get(groupID) !== entry ||
+          this.#generation(groupID) !== generation ||
+          entry.intent != null
+        )
+          return
+        this.#publishCommitted(groupID, {
+          handle:
+            entry.durableEpoch === storedEpoch(row) &&
+            entry.durableVersion === restored.stateVersion
+              ? (entry.handle ?? handle)
+              : handle,
+          version: { epoch: storedEpoch(row), stateVersion: restored.stateVersion },
+          senderHWM,
+        })
       },
     })
     return { row, restored }
