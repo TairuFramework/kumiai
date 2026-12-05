@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest'
 
+import type { ConformancePendingAppFrame } from './pending-group-crypto.js'
+
 export type ConformanceGroupState = {
   mlsState: Uint8Array
   credential: string
@@ -29,6 +31,13 @@ export type ConformanceGroupStateStore = {
     stateVersion: number
     expected: ConformanceGroupStateVersion | null
   }): Promise<boolean>
+  saveOpened(params: {
+    groupID: string
+    serialized: ConformanceGroupState
+    stateVersion: number
+    expected: ConformanceGroupStateVersion
+    record: ConformancePendingAppFrame
+  }): Promise<boolean>
   delete(params: { groupID: string; expected: ConformanceGroupStateVersion }): Promise<boolean>
   listGroupIDs(): Promise<Array<string>>
   reserveSenderGenerations(params: {
@@ -41,9 +50,10 @@ export type ConformanceGroupStateStore = {
   }): Promise<number | null>
 }
 
-export type GroupStateStoreConformanceParams = {
+export type GroupStateStoreConformanceParams<TStore extends ConformanceGroupStateStore> = {
   label: string
-  createStore(): ConformanceGroupStateStore | Promise<ConformanceGroupStateStore>
+  createStore(): TStore | Promise<TStore>
+  listOpened(store: TStore, groupID: string): Promise<Array<ConformancePendingAppFrame>>
 }
 
 function state(epoch: number, byte: number): ConformanceGroupState {
@@ -55,8 +65,89 @@ function state(epoch: number, byte: number): ConformanceGroupState {
   }
 }
 
-export function testGroupStateStoreConformance(params: GroupStateStoreConformanceParams): void {
+function record(frameID: string, byte: number): ConformancePendingAppFrame {
+  return {
+    frame: { id: frameID, topicID: 'topic', protocol: 'protocol', segment: 0, position: '1' },
+    payload: new Uint8Array([byte]),
+    senderDID: 'did:key:sender',
+  }
+}
+
+export function testGroupStateStoreConformance<TStore extends ConformanceGroupStateStore>(
+  params: GroupStateStoreConformanceParams<TStore>,
+): void {
   describe(`GroupStateStore conformance — ${params.label}`, () => {
+    test('a saveOpened at the expected version stores the state and the record together', async () => {
+      const store = await params.createStore()
+      await store.save({ groupID: 'g', serialized: state(1, 10), stateVersion: 0, expected: null })
+      await store.reserveSenderGenerations({
+        groupID: 'g',
+        epoch: 1,
+        current: 0,
+        size: 64,
+        expectedHWM: 0,
+      })
+      const r1 = record('f1', 1)
+      expect(
+        await store.saveOpened({
+          groupID: 'g',
+          serialized: state(1, 20),
+          stateVersion: 1,
+          expected: { epoch: 1, stateVersion: 0 },
+          record: r1,
+        }),
+      ).toBe(true)
+      expect(await store.get('g')).toMatchObject({
+        deleted: false,
+        serialized: state(1, 20),
+        stateVersion: 1,
+        senderGenerationHWM: 64,
+      })
+      expect(await params.listOpened(store, 'g')).toEqual([r1])
+    })
+
+    test('a saveOpened at a stale version stores neither the state nor the record', async () => {
+      const store = await params.createStore()
+      await store.save({ groupID: 'g', serialized: state(1, 10), stateVersion: 0, expected: null })
+      expect(
+        await store.saveOpened({
+          groupID: 'g',
+          serialized: state(1, 20),
+          stateVersion: 6,
+          expected: { epoch: 1, stateVersion: 5 },
+          record: record('f1', 1),
+        }),
+      ).toBe(false)
+      expect(await store.get('g')).toMatchObject({ serialized: state(1, 10), stateVersion: 0 })
+      expect(await params.listOpened(store, 'g')).toEqual([])
+    })
+
+    test('a saveOpened with a known frame ID keeps the first record', async () => {
+      const store = await params.createStore()
+      await store.save({ groupID: 'g', serialized: state(1, 10), stateVersion: 0, expected: null })
+      const first = record('f1', 1)
+      expect(
+        await store.saveOpened({
+          groupID: 'g',
+          serialized: state(1, 20),
+          stateVersion: 1,
+          expected: { epoch: 1, stateVersion: 0 },
+          record: first,
+        }),
+      ).toBe(true)
+      expect(
+        await store.saveOpened({
+          groupID: 'g',
+          serialized: state(1, 30),
+          stateVersion: 2,
+          expected: { epoch: 1, stateVersion: 1 },
+          record: record('f1', 2),
+        }),
+      ).toBe(true)
+      expect(await store.get('g')).toMatchObject({ serialized: state(1, 30), stateVersion: 2 })
+      expect(await params.listOpened(store, 'g')).toEqual([first])
+    })
+
     test('a save with a credential or ledger column that is not JSON is refused', async () => {
       const store = await params.createStore()
       await expect(

@@ -32,6 +32,7 @@ export type {
   GroupStateVersion,
   ReserveSenderGenerationsParams,
   SaveGroupStateParams,
+  SaveOpenedGroupStateParams,
   StoredGroupState,
 } from './group-state-store.js'
 export type { RecoveryPendingPutParams } from './mls.js'

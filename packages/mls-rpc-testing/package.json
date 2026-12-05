@@ -20,7 +20,9 @@
     "@kokuin/controller": "catalog:",
     "@kokuin/token": "catalog:",
     "@kumiai/mls": "workspace:^",
+    "@kumiai/rpc-conformance": "workspace:^",
     "@noble/hashes": "catalog:",
+    "@sozai/async": "catalog:",
     "@sozai/bytes": "catalog:",
     "ts-mls": "catalog:"
   }

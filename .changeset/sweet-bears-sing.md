@@ -36,3 +36,10 @@ Functions with three or more parameters take one named parameters object. Change
 - `@kumiai/hub-client` publishWithin: `(sent, timeoutMs, peerDID, operation?)` -> `({ sent, timeoutMs, peerDID, operation? }: PublishWithinParams<T>)`, with PublishWithinParams exported.
 
 Export named type DecodedHandshakeFrame from @kumiai/rpc.
+
+## Atomic opened-frame persistence
+
+Add `GroupStateStore.saveOpened` to atomically save the expected group state and an opened application frame.
+Extend storage conformance coverage for successful saves, stale versions and duplicate frame IDs.
+Move `createMemoryGroupStateStore` and `MemoryGroupStateStore` from `@kumiai/rpc-conformance` to the private `@kumiai/mls-rpc-testing` package.
+The memory store supports listing and completing opened frames, with copied payloads.
