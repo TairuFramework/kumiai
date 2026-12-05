@@ -1,3 +1,4 @@
+import { randomIdentity } from '@kokuin/token'
 import type * as Mls from '@kumiai/mls'
 import {
   commitInvite,
@@ -15,11 +16,11 @@ import {
 import {
   createRegistryGroupCrypto,
   GroupHandleConflictError,
-  type GroupHandleRegistry,
+  GroupHandleRegistry,
   type StoredGroupState,
 } from '@kumiai/mls-rpc'
-import { buildRealCommit, type MemoryScope } from '@kumiai/mls-rpc-testing'
-import { encodeAppAAD } from '@kumiai/rpc'
+import { createMemoryGroupStateWorld, type MemoryScope } from '@kumiai/mls-rpc-testing'
+import { encodeAppAAD, type GroupCrypto } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 import { createProposal, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -219,77 +220,116 @@ test('a restore after a crash starts past the reserved generations', async () =>
   expect(text((await s.bobCrypto.unwrap({ bytes: sealed })).payload)).toBe('after crash')
 })
 
+type AdvanceSetup = {
+  group: RegistryGroup
+  groupID: string
+}
+
+async function prepareAdvance(s: AdvanceSetup) {
+  const authorWorld = createMemoryGroupStateWorld()
+  const restart = () => {
+    const registry = new GroupHandleRegistry({ runtime, scopes: authorWorld.scopes })
+    registries.push(registry)
+    return registry
+  }
+  const authorRegistry = restart()
+  await authorRegistry.seed({
+    groupID: s.groupID,
+    handle: s.group.real.committer.handle,
+    scope: authorWorld.scopes.base,
+  })
+  const store = await authorWorld.scopes.store(authorWorld.scopes.base)
+  const newcomer = randomIdentity()
+  const bundle = await createKeyPackageBundle({ now: Date.now, identity: newcomer })
+  const built = await authorRegistry.readHandle({
+    groupID: s.groupID,
+    fn: async (handle) => {
+      const { invite } = await createInvite({
+        group: handle,
+        identity: s.group.real.committer.identity,
+        recipientDID: newcomer.id,
+        permission: 'member',
+      })
+      return {
+        ...(await commitInvite({
+          now: Date.now,
+          group: handle,
+          keyPackage: bundle.publicPackage,
+          invite,
+        })),
+        invite,
+      }
+    },
+  })
+  const world = createMemoryGroupStateWorld()
+  const registry = new GroupHandleRegistry({ runtime, scopes: world.scopes })
+  registries.push(registry)
+  const joined = await processWelcome({
+    identity: newcomer,
+    invite: built.invite,
+    welcome: built.welcomeMessage,
+    keyPackageBundle: bundle,
+  })
+  await registry.seed({ groupID: s.groupID, handle: joined.group, scope: world.scopes.base })
+  return { ...built, registry, authorRegistry, authorWorld, store, restart }
+}
+
+type AssertRestartParams = {
+  groupID: string
+  restart: () => GroupHandleRegistry<MemoryScope>
+  sender: GroupCrypto
+  epoch: number
+  members: Array<string>
+}
+
+async function assertRestart({ groupID, restart, sender, epoch, members }: AssertRestartParams) {
+  const registry = restart()
+  const first = await registry.readHandle({ groupID, fn: (handle) => handle })
+  expect(Number(first.epoch)).toBe(epoch)
+  expect(
+    first
+      .listMembers()
+      .map((member) => member.id)
+      .sort(),
+  ).toEqual(members.toSorted())
+  const second = await registry.readHandle({ groupID, fn: (handle) => handle })
+  expect(first).not.toBe(second)
+  const crypto = createRegistryGroupCrypto({ registry, groupID, initialEpoch: epoch, runtime })
+  const sealed = await sender.wrap({ bytes: bytes('after restart') })
+  expect(text((await crypto.unwrap({ bytes: sealed })).payload)).toBe('after restart')
+}
+
 test.each(['restore count', 'restart state'])(
   'replacing a cached handle preserves %s',
   async (check) => {
     const s = await setup()
-    const commit = await buildRealCommit(s.group.real)
-    const next = await s.alice.registry.readHandle({
-      groupID: s.groupID,
-      fn: async (handle) => {
-        await handle.processMessage({ message: commit })
-        return handle
-      },
-    })
-    await s.bob.registry.withHandleReplacing({
-      groupID: s.groupID,
-      fn: async (handle) => {
-        await handle.processMessage({ message: commit })
-        return { result: undefined, updated: handle }
-      },
-    })
+    const built = await prepareAdvance(s)
     restores.mockClear()
-    await s.alice.registry.seed({
+    await built.authorRegistry.seed({
       groupID: s.groupID,
-      handle: next,
-      scope: s.alice.world.scopes.base,
+      handle: built.newGroup,
+      scope: built.authorWorld.scopes.base,
       replace: true,
     })
     if (check === 'restore count') expect(restores).toHaveBeenCalledTimes(0)
-    const restarted = s.restart()
-    const first = await restarted.readHandle({ groupID: s.groupID, fn: (handle) => handle })
-    expect(Number(first.epoch)).toBe(3)
-    expect(
-      first
-        .listMembers()
-        .map((member) => member.id)
-        .sort(),
-    ).toEqual(
-      next
-        .listMembers()
-        .map((member) => member.id)
-        .toSorted(),
-    )
-    const second = await restarted.readHandle({ groupID: s.groupID, fn: (handle) => handle })
-    expect(first).not.toBe(second)
-    const sender = s.crypto(s.bob.registry, 3)
-    const frame = await sender.wrap({ bytes: bytes('after restart') })
-    expect(text((await s.crypto(restarted, 3).unwrap({ bytes: frame })).payload)).toBe(
-      'after restart',
-    )
+    const sender = s.crypto(built.registry, 3)
+    await assertRestart({
+      groupID: s.groupID,
+      restart: built.restart,
+      sender,
+      epoch: 3,
+      members: built.newGroup.listMembers().map((member) => member.id),
+    })
   },
 )
 
 test('a newer row version beats a warm cache', async () => {
   const s = await setup()
-  const commit = await buildRealCommit(s.group.real)
-  const next = await s.alice.registry.readHandle({
-    groupID: s.groupID,
-    fn: async (handle) => {
-      await handle.processMessage({ message: commit })
-      return handle
-    },
-  })
-  await s.bob.registry.withHandleReplacing({
-    groupID: s.groupID,
-    fn: async (handle) => {
-      await handle.processMessage({ message: commit })
-      return { result: undefined, updated: handle }
-    },
-  })
-  const state = await s.stored()
+  const built = await prepareAdvance(s)
+  const state = await built.store.get(s.groupID)
+  if (state == null || state.deleted) throw new Error('missing live state')
   expect(
-    await s.store.save({
+    await built.store.save({
       groupID: s.groupID,
       serialized: state.serialized,
       stateVersion: state.stateVersion + 1,
@@ -297,32 +337,21 @@ test('a newer row version beats a warm cache', async () => {
     }),
   ).toBe(true)
   restores.mockClear()
-  await s.alice.registry.seed({
+  await built.authorRegistry.seed({
     groupID: s.groupID,
-    handle: next,
-    scope: s.alice.world.scopes.base,
+    handle: built.newGroup,
+    scope: built.authorWorld.scopes.base,
     replace: true,
   })
   expect(restores).toHaveBeenCalledTimes(1)
-  const restarted = s.restart()
-  const first = await restarted.readHandle({ groupID: s.groupID, fn: (handle) => handle })
-  expect(Number(first.epoch)).toBe(3)
-  expect(
-    first
-      .listMembers()
-      .map((member) => member.id)
-      .sort(),
-  ).toEqual(
-    next
-      .listMembers()
-      .map((member) => member.id)
-      .toSorted(),
-  )
-  expect(first).not.toBe(await restarted.readHandle({ groupID: s.groupID, fn: (handle) => handle }))
-  const frame = await s.crypto(s.bob.registry, 3).wrap({ bytes: bytes('after restart') })
-  expect(text((await s.crypto(restarted, 3).unwrap({ bytes: frame })).payload)).toBe(
-    'after restart',
-  )
+  const sender = s.crypto(built.registry, 3)
+  await assertRestart({
+    groupID: s.groupID,
+    restart: built.restart,
+    sender,
+    epoch: 3,
+    members: built.newGroup.listMembers().map((member) => member.id),
+  })
 })
 
 test('an obsolete state surfaces UnsupportedStateVersionError', async () => {
