@@ -1,4 +1,5 @@
 import { type GroupHandle, readMessageAAD, readMessageEpoch } from '@kumiai/mls'
+import type { SealEntriesResult } from '@kumiai/rpc'
 import {
   AppFrameStorageError,
   FrameEpochError,
@@ -62,6 +63,25 @@ export function sealEntries({
   sealed.set(nonce, 1)
   sealed.set(ciphertext, 1 + nonce.length)
   return sealed
+}
+
+export type SealEntriesForHandleParams = DeriveEntryKeyParams & {
+  entries: Uint8Array
+  runtime: Runtime
+}
+
+export async function sealEntriesForHandle({
+  handle,
+  entries,
+  runtime,
+  label,
+}: SealEntriesForHandleParams): Promise<SealEntriesResult> {
+  const key = await deriveEntryKey({ handle, label })
+  try {
+    return { sealed: sealEntries({ key, entries, runtime }), epoch: Number(handle.epoch) }
+  } finally {
+    key.fill(0)
+  }
 }
 
 function assertSealedEntryBlob(sealed: Uint8Array): void {

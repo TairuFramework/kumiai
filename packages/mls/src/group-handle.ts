@@ -475,6 +475,8 @@ type FoldLedgerControlParams = {
   options?: CryptoOptions & YieldOptions
 }
 
+type FoldedLedgerControl = { roster: RosterState; registry: DeviceRegistry }
+
 async function foldLedgerControl({
   ledger,
   anchor,
@@ -520,6 +522,11 @@ function constructionToken(
 export type GroupHandleBootstrapLedgerParams = YieldOptions & {
   tokens: Array<string>
   persist?: (handle: GroupHandle) => Promise<void> | void
+}
+
+type BootstrapLedgerWithPendingParams = YieldOptions & {
+  tokens: Array<string>
+  pending: GroupHandle
 }
 
 export type GroupHandleExportSecretParams = {
@@ -1004,6 +1011,21 @@ export class GroupHandle {
   }
 
   async bootstrapLedger({ tokens, ...opts }: GroupHandleBootstrapLedgerParams): Promise<void> {
+    await this.#bootstrapLedger({ tokens, ...opts })
+  }
+
+  async bootstrapLedgerWithPending({
+    pending,
+    ...params
+  }: BootstrapLedgerWithPendingParams): Promise<void> {
+    const folded = await this.#bootstrapLedger(params)
+    await pending.#bootstrapLedger(params, folded)
+  }
+
+  async #bootstrapLedger(
+    { tokens, ...opts }: GroupHandleBootstrapLedgerParams,
+    sharedFold?: FoldedLedgerControl,
+  ): Promise<FoldedLedgerControl> {
     return mutexFor(this).run(async () => {
       const authenticated = readLedgerHead(this)
       if (authenticated == null) {
@@ -1055,16 +1077,18 @@ export class GroupHandle {
         registry: this.#registry,
         admission: this.#admission,
       }
-      const folded = await foldLedgerControl({
-        ledger: log,
-        anchor: this.#anchor,
-        groupID: this.groupID,
-        tokens: this.tokenLookup(),
-        options: {
-          crypto: this.#crypto,
-          yield: opts?.yield,
-        },
-      })
+      const folded =
+        sharedFold ??
+        (await foldLedgerControl({
+          ledger: log,
+          anchor: this.#anchor,
+          groupID: this.groupID,
+          tokens: this.tokenLookup(),
+          options: {
+            crypto: this.#crypto,
+            yield: opts?.yield,
+          },
+        }))
       const registry = await registryWithTreeBindings({
         registry: folded.registry,
         tree: stateLeafTree(this.#checkpoint.state),
@@ -1108,6 +1132,7 @@ export class GroupHandle {
       }
 
       this.#notifyAccepted(surfaced, enactedDevice)
+      return folded
     })
   }
 

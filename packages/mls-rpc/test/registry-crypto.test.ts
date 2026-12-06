@@ -1,5 +1,11 @@
 import { GroupHandle, serializeGroupState } from '@kumiai/mls'
-import { createRegistryGroupCrypto, ENTRY_SEAL_LABEL } from '@kumiai/mls-rpc'
+import {
+  createRegistryGroupCrypto,
+  deriveEntryKey,
+  ENTRY_SEAL_LABEL,
+  openEntries,
+  sealEntriesForHandle,
+} from '@kumiai/mls-rpc'
 import { APP_TOPIC_LABEL, FrameEpochError } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -133,6 +139,22 @@ test('unwrap refuses another epoch before spending a receive key', async () => {
   expect(
     await bobRegistry.readHandle({ groupID, fn: (handle) => serializeGroupState(handle).mlsState }),
   ).toEqual(before)
+})
+
+test('sealing for a supplied handle retains its epoch after the registry advances', async () => {
+  const s = await setup()
+  const handle = await s.aliceRegistry.readHandle({ groupID: s.groupID, fn: (handle) => handle })
+  const epoch = Number(handle.epoch)
+  const key = await deriveEntryKey({ handle })
+  await s.invite()
+  expect(await currentEpoch(s.aliceRegistry, s.groupID)).toBe(epoch + 1)
+  const read = vi.spyOn(s.aliceRegistry, 'readHandle')
+  const entries = new TextEncoder().encode('companion for the captured epoch')
+  const result = await sealEntriesForHandle({ handle, entries, runtime: createRuntime() })
+  expect(read).not.toHaveBeenCalled()
+  expect(result.epoch).toBe(epoch)
+  expect(openEntries({ key, sealed: result.sealed })).toEqual(entries)
+  key.fill(0)
 })
 
 test('sealEntries draws a fresh nonce for every seal', async () => {

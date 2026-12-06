@@ -28,6 +28,7 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { rejectionReason } from '../src/lifecycle.js'
+import * as registryModule from '../src/registry.js'
 import type { GroupOptions, Invite } from '../src/types.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import {
@@ -105,6 +106,31 @@ async function membershipRecovery(carriesAdd = true) {
     },
   }
 }
+
+test('external rejoin folds the bootstrap ledger once for both trees', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(150000)
+  try {
+    const f = await membershipRecovery()
+    const fold = vi.spyOn(registryModule, 'foldControl')
+    try {
+      await joinGroupExternal({
+        now: Date.now,
+        ...f.params,
+        beforeBinding: async ({ source, pending }) => {
+          expect(fold.mock.calls.filter(([params]) => params.entries.length > 0)).toHaveLength(1)
+          expect(source.ledgerTokens).toEqual(f.params.ledgerEntries)
+          expect(pending.ledgerTokens).toEqual(f.params.ledgerEntries)
+          expect(pending.sendAdmission()).toMatchObject({ admissible: true })
+        },
+      })
+      expect(fold.mock.calls.filter(([params]) => params.entries.length > 0)).toHaveLength(1)
+    } finally {
+      fold.mockRestore()
+    }
+  } finally {
+    clock.mockRestore()
+  }
+})
 
 test('external rejoin judges an mbr source tree after the ledger bootstrap', async () => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(150000)
