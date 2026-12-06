@@ -31,6 +31,24 @@ export {
   type PendingCommit,
   RecoveryRequiredError,
 } from './commit.js'
+export {
+  type CommitBuildRetry,
+  type CommitDriverPeer,
+  type CommitThroughPeerParams,
+  type CommitWithRecoveryParams,
+  commitThroughPeer,
+  commitWithRecovery,
+  isRecoveryRequired,
+  type LaneResultHandlers,
+  type PeerRecoveryResult,
+  type RecoverThroughPeerParams,
+  type RecoveryDriverPeer,
+  type ReissueLedgerTokensParams,
+  recoverThroughPeer,
+  reissueLedgerTokens,
+  type SettleLaneResultParams,
+  settleLaneResult,
+} from './commit-driver.js'
 export type { EncodeCommitFrameParams } from './commit-frame.js'
 export {
   COMMIT_FRAME_VERSION,
@@ -167,6 +185,13 @@ export {
   type RecoveryConfirmRequest,
   type RecoveryVerdictFrame,
 } from './recovery.js'
+export {
+  type CreateRecoverySchedulerParams,
+  createRecoveryScheduler,
+  DEFAULT_RECOVERY_COOLDOWN_MS,
+  type RecoveryReport,
+  type RecoveryScheduler,
+} from './recovery-scheduler.js'
 export type { DetectLeafAdmissionParams, DetectRosterChangeParams } from './roster.js'
 export { detectLeafAdmission, detectRosterChange } from './roster.js'
 export type { InboxTopicParams, ProtocolTopicParams } from './topic.js'

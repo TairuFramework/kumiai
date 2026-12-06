@@ -36,6 +36,14 @@ export function isGenerationExpired(error: unknown): boolean {
   )
 }
 
+export function isRatchetWindowExceeded(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === 'ValidationError' &&
+    error.message === 'Desired generation too far in the future'
+  )
+}
+
 export function kumiaiClientConfig(): ClientConfig {
   return {
     keyRetentionConfig: {

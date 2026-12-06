@@ -3,6 +3,7 @@ export {
   type DeviceDenyHolder,
   deviceDenyHolderFor,
   isGenerationExpired,
+  isRatchetWindowExceeded,
   KUMIAI_KEY_RETENTION_CONFIG,
   resolveMLSContext,
   withJudging,
