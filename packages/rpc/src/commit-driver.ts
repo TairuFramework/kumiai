@@ -55,7 +55,8 @@ async function commitRebuilding(params: CommitRebuildingParams): Promise<LaneRes
     try {
       return await params.peer.commit({ build: params.build })
     } catch (error) {
-      if ((await params.retryBuild?.({ error })) !== true) throw error
+      if (params.retryBuild == null) throw error
+      if ((await params.retryBuild({ error })) !== true) throw error
     }
   }
 }
@@ -92,8 +93,9 @@ export async function settleLaneResult({
         await handlers.onLostLedger(lost)
       }
     }
-    if (result.reenact != null && result.reenact.length > 0) {
-      await handlers.onReenact(result.reenact)
+    const reenact = result.reenact
+    if (reenact != null && reenact.length > 0) {
+      await handlers.onReenact(reenact)
     }
   } catch (error) {
     handlers.onHousekeepingError?.(error)
@@ -107,27 +109,38 @@ export async function commitThroughPeer(params: CommitThroughPeerParams): Promis
 }
 
 export async function commitWithRecovery(params: CommitWithRecoveryParams): Promise<LaneResult> {
+  const {
+    peer,
+    build,
+    handlers,
+    retryBuild,
+    loadAnchor,
+    gatherLedger,
+    recoveryHeld,
+    onRecoveryError,
+  } = params
+  const commitParams = { peer, build, handlers, retryBuild }
   try {
-    return await commitThroughPeer(params)
+    return await commitThroughPeer(commitParams)
   } catch (error) {
     if (!isRecoveryRequired(error)) throw error
-    const anchor = await params.loadAnchor()
+    const anchor = await loadAnchor()
     if (anchor?.pending == null) {
-      await params.gatherLedger()
+      await gatherLedger()
       try {
-        return await commitThroughPeer(params)
+        return await commitThroughPeer(commitParams)
       } catch (afterGather) {
         if (!isRecoveryRequired(afterGather)) throw afterGather
       }
     }
-    if (params.recoveryHeld?.() === true) throw error
-    const recovery = await params.peer.recover().catch((recoveryError: unknown) => {
-      params.onRecoveryError?.(recoveryError)
+    if (recoveryHeld?.() === true) throw error
+    const recovery = await peer.recover().catch((recoveryError: unknown) => {
+      onRecoveryError?.(recoveryError)
       throw error
     })
-    await settleLaneResult({ result: { reenact: recovery.reenact }, handlers: params.handlers })
+    await settleLaneResult({ result: { reenact: recovery.reenact }, handlers })
     if (!recovery.advanced) throw error
-    return await commitThroughPeer(params)
+    return await commitThroughPeer(commitParams)
   }
 }
 

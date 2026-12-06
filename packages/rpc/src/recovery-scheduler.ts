@@ -24,17 +24,17 @@ export function createRecoveryScheduler<TReason extends string>(
   let disposed = false
   return {
     report(report): void {
-      const { groupID } = report
+      const { groupID, reason } = report
       if (disposed || running.has(groupID)) return
       const last = lastStarted.get(groupID)
       if (last != null && monotonicNow() - last < cooldownMs) return
       running.add(groupID)
       lastStarted.set(groupID, monotonicNow())
-      params.onStarted?.(report)
+      params.onStarted?.({ groupID, reason })
       void params
-        .recover(report)
+        .recover({ groupID, reason })
         .catch((error: unknown) => {
-          params.onError?.({ ...report, error })
+          params.onError?.({ groupID, reason, error })
         })
         .finally(() => {
           running.delete(groupID)

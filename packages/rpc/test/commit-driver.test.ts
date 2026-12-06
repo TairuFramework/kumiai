@@ -1,7 +1,9 @@
+import { setImmediate } from 'node:timers/promises'
 import { describe, expect, test, vi } from 'vitest'
 
 import { type LaneResult, type PendingCommit, RecoveryRequiredError } from '../src/commit.js'
 import {
+  type CommitWithRecoveryParams,
   commitThroughPeer,
   commitWithRecovery,
   isRecoveryRequired,
@@ -119,6 +121,83 @@ describe('commitWithRecovery', () => {
     expect(f.commit).toHaveBeenCalledTimes(2)
   })
 
+  test.each([true, false])(
+    'awaits recovery reenact completion when advanced is %s',
+    async (advanced) => {
+      const original = gate()
+      const f = fixture({
+        steps: [{ error: original }, { error: gate() }, { result: landed }],
+        recovery: { advanced, reenact: ['token-1'] },
+      })
+      const reenact = Promise.withResolvers<void>()
+      f.handlers.onReenact = async (tokens) => {
+        expect(tokens).toEqual(['token-1'])
+        f.events.push('reenact')
+        await reenact.promise
+        f.events.push('reenact settled')
+      }
+      let settled = false
+      const outcome = commitWithRecovery(f).then(
+        (result) => {
+          settled = true
+          return result
+        },
+        (error: unknown) => {
+          settled = true
+          return error
+        },
+      )
+      await setImmediate()
+      expect(f.events).toEqual(['commit', 'gather', 'commit', 'recover', 'reenact'])
+      expect(settled).toBe(false)
+      reenact.resolve()
+      expect(await outcome).toBe(advanced ? landed : original)
+      expect(f.events).toEqual([
+        'commit',
+        'gather',
+        'commit',
+        'recover',
+        'reenact',
+        'reenact settled',
+        ...(advanced ? ['commit'] : []),
+      ])
+    },
+  )
+
+  test.each(['gather', 'recovery'] as const)(
+    'settles the %s retry result before returning it',
+    async (stage) => {
+      const result: LaneResult = {
+        lost: { kind: 'ledger', tokens: ['lost'], journal: new Uint8Array() },
+        reenact: ['reenact'],
+      }
+      const f = fixture({
+        steps: [
+          { error: gate() },
+          ...(stage === 'recovery' ? [{ error: gate() }] : []),
+          { result },
+        ],
+      })
+      f.handlers.onLostLedger = async (lost) => {
+        expect(lost).toBe(result.lost)
+        f.events.push('lost')
+      }
+      f.handlers.onReenact = async (tokens) => {
+        expect(tokens).toEqual(['reenact'])
+        f.events.push('reenact')
+      }
+      expect(await commitWithRecovery(f)).toBe(result)
+      expect(f.events).toEqual([
+        'commit',
+        'gather',
+        'commit',
+        ...(stage === 'recovery' ? ['recover', 'commit'] : []),
+        'lost',
+        'reenact',
+      ])
+    },
+  )
+
   test('reports a rejected recovery and preserves the original error', async () => {
     const original = gate()
     const failure = new Error('recover failed')
@@ -158,8 +237,52 @@ describe('commitWithRecovery', () => {
   test('a recovery hold preserves the original error without recovering', async () => {
     const original = gate()
     const f = fixture({ steps: [{ error: original }, { error: gate() }] })
-    await expect(commitWithRecovery({ ...f, recoveryHeld: () => true })).rejects.toBe(original)
+    await expect(
+      commitWithRecovery({
+        ...f,
+        recoveryHeld: () => {
+          f.events.push('hold')
+          return true
+        },
+      }),
+    ).rejects.toBe(original)
+    expect(f.events).toEqual(['commit', 'gather', 'commit', 'hold'])
     expect(f.recover).not.toHaveBeenCalled()
+  })
+
+  test('gather success returns its retry result while recovery is held', async () => {
+    const result: LaneResult = { reenact: [] }
+    const f = fixture({ steps: [{ error: gate() }, { result }] })
+    const recoveryHeld = vi.fn(() => true)
+    expect(await commitWithRecovery({ ...f, recoveryHeld })).toBe(result)
+    expect(f.events).toEqual(['commit', 'gather', 'commit'])
+    expect(recoveryHeld).not.toHaveBeenCalled()
+  })
+
+  test('an explicit false hold permits recovery', async () => {
+    const f = fixture({ steps: [{ error: gate() }, { error: gate() }, { result: landed }] })
+    const recoveryHeld = () => {
+      f.events.push('hold')
+      return false
+    }
+    expect(await commitWithRecovery({ ...f, recoveryHeld })).toBe(landed)
+    expect(f.events).toEqual(['commit', 'gather', 'commit', 'hold', 'recover', 'commit'])
+  })
+
+  test('captures dependencies before awaiting the initial commit', async () => {
+    const f = fixture({ steps: [{ error: gate() }, { error: gate() }, { result: landed }] })
+    const params: CommitWithRecoveryParams = { ...f }
+    const outcome = commitWithRecovery(params)
+    const unexpected = async (): Promise<never> => {
+      throw new Error('mutated dependency')
+    }
+    params.peer = { commit: unexpected, recover: unexpected }
+    params.build = unexpected
+    params.loadAnchor = unexpected
+    params.gatherLedger = unexpected
+    params.handlers = { ...f.handlers, onReenact: unexpected }
+    expect(await outcome).toBe(landed)
+    expect(f.events).toEqual(['commit', 'gather', 'commit', 'recover', 'commit'])
   })
 
   test.each(['anchor', 'gather', 'retry'] as const)(
@@ -177,6 +300,7 @@ describe('commitWithRecovery', () => {
 
 test('recovery recognition accepts only an instance or matching object name', () => {
   expect(isRecoveryRequired(gate())).toBe(true)
+  expect(isRecoveryRequired(Object.assign(gate(), { name: 'RenamedError' }))).toBe(true)
   expect(isRecoveryRequired({ name: 'RecoveryRequiredError' })).toBe(true)
   for (const value of [
     null,
@@ -398,4 +522,39 @@ test('token reissue uses the build retry loop', async () => {
     }),
   ).toBe(true)
   expect(f.commit).toHaveBeenCalledTimes(2)
+})
+
+test('advanced raw recovery waits for reenact before returning its result', async () => {
+  const recovery = { advanced: true, reenact: ['token'] }
+  const f = fixture({ steps: [], recovery })
+  const reenact = Promise.withResolvers<void>()
+  f.handlers.onReenact = async (tokens) => {
+    expect(tokens).toEqual(['token'])
+    f.events.push('reenact')
+    await reenact.promise
+  }
+  let settled = false
+  const outcome = recoverThroughPeer(f).then((result) => {
+    settled = true
+    return result
+  })
+  await setImmediate()
+  expect(f.events).toEqual(['recover', 'reenact'])
+  expect(settled).toBe(false)
+  reenact.resolve()
+  expect(await outcome).toBe(recovery)
+})
+
+test('reads reenact once while settling a lane result', async () => {
+  const f = fixture({ steps: [] })
+  let reads = 0
+  const result: LaneResult = {
+    get reenact() {
+      reads += 1
+      return reads === 1 ? ['token'] : []
+    },
+  }
+  await settleLaneResult({ result, handlers: f.handlers })
+  expect(f.handlers.onReenact).toHaveBeenCalledWith(['token'])
+  expect(reads).toBe(1)
 })

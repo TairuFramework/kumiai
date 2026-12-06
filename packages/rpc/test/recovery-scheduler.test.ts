@@ -1,6 +1,10 @@
 import { expect, test, vi } from 'vitest'
 
-import { createRecoveryScheduler, DEFAULT_RECOVERY_COOLDOWN_MS } from '../src/recovery-scheduler.js'
+import {
+  createRecoveryScheduler,
+  DEFAULT_RECOVERY_COOLDOWN_MS,
+  type RecoveryReport,
+} from '../src/recovery-scheduler.js'
 
 test('one attempt per group with a shared cooldown from start and no trailing attempt', async () => {
   let clock = 0
@@ -87,4 +91,39 @@ test('default cooldown is sixty seconds', async () => {
   clock = 60_000
   scheduler.report({ groupID: 'g', reason: 'second' })
   expect(recover).toHaveBeenCalledTimes(2)
+})
+
+test('captures report primitives and isolates observer payloads', async () => {
+  const error = new Error('recovery failed')
+  const failure = Promise.withResolvers<void>()
+  const received = Promise.withResolvers<RecoveryReport<string>>()
+  const onError = vi.fn()
+  const report = { groupID: 'original-group', reason: 'original-reason' }
+  const scheduler = createRecoveryScheduler({
+    monotonicNow: () => 0,
+    onStarted: (started) => {
+      expect(started).toEqual({ groupID: 'original-group', reason: 'original-reason' })
+      started.groupID = 'observer-group'
+      started.reason = 'observer-reason'
+    },
+    recover: async (target) => {
+      await failure.promise
+      received.resolve({ ...target })
+      target.groupID = 'recover-group'
+      target.reason = 'recover-reason'
+      throw error
+    },
+    onError,
+  })
+  scheduler.report(report)
+  report.groupID = 'caller-group'
+  report.reason = 'caller-reason'
+  failure.resolve()
+  expect(await received.promise).toEqual({ groupID: 'original-group', reason: 'original-reason' })
+  await Promise.resolve()
+  expect(onError).toHaveBeenCalledWith({
+    groupID: 'original-group',
+    reason: 'original-reason',
+    error,
+  })
 })
