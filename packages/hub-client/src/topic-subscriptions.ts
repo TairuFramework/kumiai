@@ -96,7 +96,7 @@ export class TopicSubscriptions {
           throw error
         }
       })
-      this.retain(topicID, this.#topicOptions.get(topicID))
+      this.retain(topicID, options)
       return true
     } catch (error) {
       const hubError = asHubError(error)
