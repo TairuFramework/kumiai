@@ -139,10 +139,17 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
     },
     wrap: ({ bytes, ...opts }) =>
       access.mutate((group) => group.encrypt({ plaintext: bytes, ...opts })),
-    sealEntries: (entries) =>
-      access.read((handle) =>
-        sealEntriesForHandle({ handle, entries, runtime, label: entryLabel }),
-      ),
+    sealEntries: async (bytes) => {
+      const { key, epoch } = await access.read(async (group) => ({
+        key: await deriveEntryKey({ handle: group, label: entryLabel }),
+        epoch: Number(group.epoch),
+      }))
+      try {
+        return { sealed: sealEntries({ key, entries: bytes, runtime }), epoch }
+      } finally {
+        key.fill(0)
+      }
+    },
     openEntries: async (sealed) => {
       assertSealedEntryBlob(sealed)
       const key = await access.read((group) => deriveEntryKey({ handle: group, label: entryLabel }))

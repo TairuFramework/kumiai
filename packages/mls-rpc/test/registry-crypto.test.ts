@@ -1,10 +1,15 @@
 import { GroupHandle, serializeGroupState } from '@kumiai/mls'
-import { createRegistryGroupCrypto, ENTRY_SEAL_LABEL } from '@kumiai/mls-rpc'
+import {
+  createRegistryGroupCrypto,
+  deriveEntryKey,
+  ENTRY_SEAL_LABEL,
+  openEntries,
+  sealEntriesForHandle,
+} from '@kumiai/mls-rpc'
 import { APP_TOPIC_LABEL, FrameEpochError } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { deriveEntryKey, openEntries, sealEntriesForHandle } from '../src/index.js'
 import {
   createRegistryCryptoGroup,
   registryEpoch as currentEpoch,
