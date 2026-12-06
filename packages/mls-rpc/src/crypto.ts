@@ -1,4 +1,5 @@
 import { type GroupHandle, readMessageAAD, readMessageEpoch } from '@kumiai/mls'
+import type { SealEntriesResult } from '@kumiai/rpc'
 import {
   AppFrameStorageError,
   FrameEpochError,
@@ -64,6 +65,25 @@ export function sealEntries({
   return sealed
 }
 
+export type SealEntriesForHandleParams = DeriveEntryKeyParams & {
+  entries: Uint8Array
+  runtime: Runtime
+}
+
+export async function sealEntriesForHandle({
+  handle,
+  entries,
+  runtime,
+  label,
+}: SealEntriesForHandleParams): Promise<SealEntriesResult> {
+  const key = await deriveEntryKey({ handle, label })
+  try {
+    return { sealed: sealEntries({ key, entries, runtime }), epoch: Number(handle.epoch) }
+  } finally {
+    key.fill(0)
+  }
+}
+
 function assertSealedEntryBlob(sealed: Uint8Array): void {
   if (sealed.length <= 1 + ENTRY_NONCE_BYTES)
     throw new MalformedCommitCompanionError('openEntries: not a sealed blob')
@@ -119,17 +139,10 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
     },
     wrap: ({ bytes, ...opts }) =>
       access.mutate((group) => group.encrypt({ plaintext: bytes, ...opts })),
-    sealEntries: async (bytes) => {
-      const { key, epoch } = await access.read(async (group) => ({
-        key: await deriveEntryKey({ handle: group, label: entryLabel }),
-        epoch: Number(group.epoch),
-      }))
-      try {
-        return { sealed: sealEntries({ key, entries: bytes, runtime }), epoch }
-      } finally {
-        key.fill(0)
-      }
-    },
+    sealEntries: (entries) =>
+      access.read((handle) =>
+        sealEntriesForHandle({ handle, entries, runtime, label: entryLabel }),
+      ),
     openEntries: async (sealed) => {
       assertSealedEntryBlob(sealed)
       const key = await access.read((group) => deriveEntryKey({ handle: group, label: entryLabel }))

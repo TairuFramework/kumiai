@@ -14,7 +14,7 @@ import {
   deriveEntryKey,
   ENTRY_SEAL_LABEL,
   openEntries as openLedgerEntries,
-  sealEntries as sealLedgerEntries,
+  sealEntriesForHandle,
 } from './crypto.js'
 import { createRegistryHandleAccess } from './group-handle-access.js'
 import type { GroupHandleRegistry } from './group-handle-registry.js'
@@ -204,20 +204,11 @@ export function createRegistryGroupCrypto<TScope>(
     return epochValue == null ? null : Number(epochValue)
   }
 
-  const sealEntries: GroupCrypto['sealEntries'] = async (bytes) => {
-    const { key, epoch } = await registry.readHandle({
+  const sealEntries: GroupCrypto['sealEntries'] = (entries) =>
+    registry.readHandle({
       groupID,
-      fn: async (handle) => ({
-        key: await deriveEntryKey({ handle }),
-        epoch: Number(handle.epoch),
-      }),
+      fn: (handle) => sealEntriesForHandle({ handle, entries, runtime }),
     })
-    try {
-      return { sealed: sealLedgerEntries({ key, entries: bytes, runtime }), epoch }
-    } finally {
-      key.fill(0)
-    }
-  }
 
   const openEntries = async (sealed: Uint8Array): Promise<Uint8Array> => {
     const key = await registry.readHandle({ groupID, fn: (handle) => deriveEntryKey({ handle }) })

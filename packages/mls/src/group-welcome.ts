@@ -208,8 +208,11 @@ export async function joinGroupExternal(
     context: await resolveMLSContext(options, anchor),
   })
   if (ledgerEntries != null) {
-    await before.bootstrapLedger({ tokens: ledgerEntries, yield: params.yield })
-    await group.bootstrapLedger({ tokens: ledgerEntries, yield: params.yield })
+    await before.bootstrapLedgerWithPending({
+      tokens: ledgerEntries,
+      yield: params.yield,
+      pending: group,
+    })
   }
   advanceTokenSet({
     held: new Map(),
@@ -248,7 +251,7 @@ export async function joinGroupExternal(
     mode: 'rejudge',
     yield: params.yield,
   })
-  await group.applyLedgerEntries([], params)
+  if (ledgerEntries == null) await group.applyLedgerEntries([], params)
   return {
     carriedTokens: [],
     commitMessage,

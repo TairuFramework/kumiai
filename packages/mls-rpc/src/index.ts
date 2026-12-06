@@ -24,7 +24,12 @@ export {
   type PreparedInviteCommit,
   type PreparedRemoveCommit,
 } from './commit-builders.js'
-export type { DeriveEntryKeyParams, OpenEntriesParams, SealEntriesParams } from './crypto.js'
+export type {
+  DeriveEntryKeyParams,
+  OpenEntriesParams,
+  SealEntriesForHandleParams,
+  SealEntriesParams,
+} from './crypto.js'
 export {
   createGroupCrypto,
   deriveEntryKey,
@@ -32,6 +37,7 @@ export {
   type GroupCryptoParams,
   openEntries,
   sealEntries,
+  sealEntriesForHandle,
 } from './crypto.js'
 export {
   type DecryptFailure,
