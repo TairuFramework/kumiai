@@ -24,7 +24,6 @@ import {
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
-  type GroupMLS,
   HANDSHAKE_KIND,
   type PendingCommit,
 } from '@kumiai/rpc'
@@ -119,10 +118,10 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
     )
     const build =
       kind === 'ledger'
-        ? buildLedgerCommit({ mls: f.mls, tokens: entries, options: { serializeJournal } })
+        ? buildLedgerCommit({ access: f.access, tokens: entries, options: { serializeJournal } })
         : kind === 'invite'
           ? buildInviteCommit({
-              mls: f.mls,
+              access: f.access,
               now: Date.now,
               prepare: async ({ group }) => {
                 const { invite } = await f.prepareInvite({ group })
@@ -133,7 +132,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
               },
             })
           : buildRemoveCommit({
-              mls: f.mls,
+              access: f.access,
               memberDID: f.target.identity.id,
               prepare: prepareRemove,
             })
@@ -190,10 +189,10 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
       }
       const build =
         kind === 'ledger'
-          ? buildLedgerCommit({ mls: f.mls, tokens: [f.token], options })
+          ? buildLedgerCommit({ access: f.access, tokens: [f.token], options })
           : kind === 'invite'
             ? buildInviteCommit({
-                mls: f.mls,
+                access: f.access,
                 now: Date.now,
                 prepare: async ({ group }) => ({
                   ...(await f.prepareInvite({ group })),
@@ -202,7 +201,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
                 }),
               })
             : buildRemoveCommit({
-                mls: f.mls,
+                access: f.access,
                 memberDID: f.target.identity.id,
                 prepare: async () => ({ ledgerEntries: [f.token], options }),
               })
@@ -260,10 +259,10 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
     }
     const build =
       kind === 'ledger'
-        ? buildLedgerCommit({ mls: f.mls, tokens: [f.token], options: options() })
+        ? buildLedgerCommit({ access: f.access, tokens: [f.token], options: options() })
         : kind === 'invite'
           ? buildInviteCommit({
-              mls: f.mls,
+              access: f.access,
               now: Date.now,
               prepare: async ({ group }) => {
                 seen.push({ group })
@@ -275,7 +274,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
               },
             })
           : buildRemoveCommit({
-              mls: f.mls,
+              access: f.access,
               memberDID: f.target.identity.id,
               prepare: async (params) => {
                 seen.push(params)
@@ -356,8 +355,8 @@ for (const kind of ['invite', 'remove'] as const) {
     })
     const build =
       kind === 'invite'
-        ? buildInviteCommit({ mls: f.mls, now: Date.now, prepare })
-        : buildRemoveCommit({ mls: f.mls, memberDID: f.target.identity.id, prepare })
+        ? buildInviteCommit({ access: f.access, now: Date.now, prepare })
+        : buildRemoveCommit({ access: f.access, memberDID: f.target.identity.id, prepare })
     await expect(build()).rejects.toBe(fault)
     expect(prepare).toHaveBeenCalledOnce()
     expect(f.author.handle).toBe(before)
@@ -462,11 +461,11 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
       }
       const inner =
         kind === 'ledger'
-          ? buildLedgerCommit({ mls: f.mls, tokens: [f.token], options })
+          ? buildLedgerCommit({ access: f.access, tokens: [f.token], options })
           : kind === 'invite'
-            ? buildInviteCommit({ mls: f.mls, now: Date.now, prepare })
+            ? buildInviteCommit({ access: f.access, now: Date.now, prepare })
             : buildRemoveCommit({
-                mls: f.mls,
+                access: f.access,
                 memberDID: f.target.identity.id,
                 prepare: async () => ({ ledgerEntries: [f.token], options }),
               })
@@ -587,11 +586,10 @@ test('invite bodies exclude preservation entries appended by MLS', async () => {
     )
     const before = new Set(source.ledgerTokens)
     const access = simpleHandleAccess({ handle: () => source, adopt: () => {} })
-    const mls = createGroupMLS({ access, identity: creator, entrySlot: createLedgerEntrySlot() })
     let additions: Array<string> = []
     let built: InviteCommitResult | undefined
     const pending = await buildInviteCommit({
-      mls,
+      access,
       now: Date.now,
       prepare: async ({ group }) => {
         const { invite } = await createInvite({
@@ -623,14 +621,15 @@ test('invite bodies exclude preservation entries appended by MLS', async () => {
 })
 
 for (const kind of ['ledger', 'invite', 'remove'] as const) {
-  test(`${kind} requires adapter access and enforces the default replacement guard`, async () => {
+  test(`${kind} enforces the default replacement guard`, async () => {
     const f = await fixture()
-    const build = (mls: GroupMLS) => {
+    const build = () => {
+      const access = f.access
       const options = { serializeJournal: () => new Uint8Array([5]) }
-      if (kind === 'ledger') return buildLedgerCommit({ mls, tokens: [f.token], options })
+      if (kind === 'ledger') return buildLedgerCommit({ access, tokens: [f.token], options })
       if (kind === 'invite')
         return buildInviteCommit({
-          mls,
+          access,
           now: Date.now,
           prepare: async ({ group }) => ({
             ...(await f.prepareInvite({ group })),
@@ -639,14 +638,13 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
           }),
         })
       return buildRemoveCommit({
-        mls,
+        access,
         memberDID: f.target.identity.id,
         prepare: async () => ({ ledgerEntries: [], options }),
       })
     }
-    await expect(build({ ...f.mls })()).rejects.toThrow('requires an adapter-created GroupMLS')
     const before = f.author.handle
-    const pending = await build(f.mls)()
+    const pending = await build()()
     f.replace.mockImplementation(async () => {})
     await expect(pending.onAccepted()).rejects.toThrow('HandleAccess.replace did not run its guard')
     expect(f.author.handle).toBe(before)
@@ -670,14 +668,13 @@ test('an adoption override rolls back persisted state and can retry without defa
     initialEpoch: Number(f.author.handle.epoch),
   })
   const replace = vi.spyOn(access, 'replace')
-  const mls = createGroupMLS({ access, identity: f.author.identity, entrySlot: f.author.slot })
   const before = registry.groupEpoch(groupID)
   const fault = new Error('transaction failed')
   let fail = true
   const journal = new Uint8Array([6])
   try {
     const pending = await buildLedgerCommit({
-      mls,
+      access,
       tokens: [f.token],
       options: {
         serializeJournal: () => journal,
@@ -713,6 +710,62 @@ test('an adoption override rolls back persisted state and can retry without defa
     const committed = await store.get(groupID)
     if (committed == null || committed.deleted === true) throw new Error('Missing stored group')
     expect(committed.serialized.epoch).toBe(Number(f.author.handle.epoch + 1n))
+  } finally {
+    await registry.dispose()
+  }
+})
+
+test('a registry-backed ledger commit advances and persists the handle on acceptance', async () => {
+  const real = await createRealGroup(1, 'registry-commit-builder')
+  const author = real.committer
+  const groupID = author.handle.groupID
+  const { registry, world } = await createRegistryMember({
+    groupID,
+    did: author.identity.id,
+    handle: author.handle,
+  })
+  try {
+    const token = await signLedgerEntry({
+      identity: author.identity,
+      entry: {
+        type: 'test.value',
+        groupID,
+        subject: author.identity.id,
+        value: 'registered',
+      },
+    })
+    const access = createRegistryHandleAccess({
+      registry,
+      groupID,
+      scope: world.scopes.base,
+      initialEpoch: Number(author.handle.epoch),
+    })
+    const before = await access.read((handle) => handle)
+    const journal = new Uint8Array([3])
+    const pending = await buildLedgerCommit({
+      access,
+      tokens: [token],
+      options: { serializeJournal: () => journal },
+    })()
+    expect(pending.kind).toBe('ledger')
+    expect(pending.bodies).toEqual([token])
+    expect(pending.journal).toBe(journal)
+    expect(readMessageEpoch(pending.commit)).toBe(before.epoch)
+    expect(access.epoch()).toBe(Number(before.epoch))
+    expect(await access.read((handle) => serializeGroupState(handle))).toEqual(
+      serializeGroupState(before),
+    )
+    await pending.onAccepted()
+    const advanced = await access.read((handle) => handle)
+    expect(advanced.epoch).toBe(before.epoch + 1n)
+    expect(advanced.ledgerTokens).toContain(token)
+    expect(access.epoch()).toBe(Number(advanced.epoch))
+    expect(registry.groupEpoch(groupID)).toBe(Number(advanced.epoch))
+    const store = await world.scopes.store(world.scopes.base)
+    const stored = await store.get(groupID)
+    if (stored == null || stored.deleted === true) throw new Error('Missing stored group')
+    expect(stored.serialized.epoch).toBe(Number(advanced.epoch))
+    expect(stored.serialized).toEqual(serializeGroupState(advanced))
   } finally {
     await registry.dispose()
   }

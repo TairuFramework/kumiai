@@ -9,10 +9,9 @@ import {
   type RemoveMemberResult,
   removeMember,
 } from '@kumiai/mls'
-import type { GroupMLS, PendingCommit } from '@kumiai/rpc'
+import type { PendingCommit } from '@kumiai/rpc'
 
-import { guardedReplace } from './access.js'
-import { groupHandleAccess } from './mls.js'
+import { guardedReplace, type HandleAccess } from './access.js'
 
 export type CommitBuild = () => Promise<PendingCommit>
 
@@ -22,7 +21,7 @@ export type PendingCommitOptions<TResult> = {
 }
 
 export type BuildLedgerCommitParams = {
-  mls: GroupMLS
+  access: HandleAccess
   tokens: Array<string>
   options: PendingCommitOptions<CommitLedgerEntriesResult>
 }
@@ -36,7 +35,7 @@ export type PreparedInviteCommit = {
 }
 
 export type BuildInviteCommitParams = {
-  mls: GroupMLS
+  access: HandleAccess
   now: CommitInviteParams['now']
   prepare: (params: { group: GroupHandle }) => Promise<PreparedInviteCommit>
 }
@@ -47,15 +46,14 @@ export type PreparedRemoveCommit = {
 }
 
 export type BuildRemoveCommitParams = {
-  mls: GroupMLS
+  access: HandleAccess
   memberDID: string
   prepare: (params: { group: GroupHandle; leafIndex: number }) => Promise<PreparedRemoveCommit>
 }
 
 export function buildLedgerCommit(params: BuildLedgerCommitParams): CommitBuild {
   return async () => {
-    const access = groupHandleAccess.get(params.mls)
-    if (access == null) throw new Error('buildLedgerCommit requires an adapter-created GroupMLS')
+    const access = params.access
     return await access.read(async (group) => {
       const result = await commitLedgerEntries({ group, tokens: params.tokens })
       const journal = await params.options.serializeJournal({ result })
@@ -76,8 +74,7 @@ export function buildLedgerCommit(params: BuildLedgerCommitParams): CommitBuild 
 
 export function buildInviteCommit(params: BuildInviteCommitParams): CommitBuild {
   return async () => {
-    const access = groupHandleAccess.get(params.mls)
-    if (access == null) throw new Error('buildInviteCommit requires an adapter-created GroupMLS')
+    const access = params.access
     return await access.read(async (group) => {
       const held = new Set(group.ledgerTokens)
       const { invite, keyPackage, options } = await params.prepare({ group })
@@ -104,8 +101,7 @@ export function buildInviteCommit(params: BuildInviteCommitParams): CommitBuild 
 
 export function buildRemoveCommit(params: BuildRemoveCommitParams): CommitBuild {
   return async () => {
-    const access = groupHandleAccess.get(params.mls)
-    if (access == null) throw new Error('buildRemoveCommit requires an adapter-created GroupMLS')
+    const access = params.access
     return await access.read(async (group) => {
       const leafIndex = group.findMemberLeafIndex(params.memberDID)
       if (leafIndex == null) throw new Error(`Member ${params.memberDID} not found in MLS group`)
