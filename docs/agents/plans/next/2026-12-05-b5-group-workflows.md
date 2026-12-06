@@ -26,8 +26,11 @@ Each slice is one kumiai PR plus one Kubun adoption PR that deletes the replaced
 | Order | Slice | Kubun source | Destination | Approximate size (source / test lines) |
 | --- | --- | --- | --- | --- |
 | 1 | Retry, lost-work and recovery driver | `group-peer-manager.ts` (commit wrapper, lost invite or remove, reenact, recover-once) and `ratchet-window-recovery.ts` | `@kumiai/rpc` if the driver needs only ports, otherwise `@kumiai/mls-rpc`. `rpc` never imports `mls`. | 230-300 / 750-1,050 |
-| 2 | Pending-commit builders for ledger, add and remove, with lifecycle renew and lapse shells | `manager.ts` and `group-peer-manager.ts` | `@kumiai/mls-rpc`, following the `publishRevokeProof` shape | 250-400 / 700-1,000 |
+| 2 | Pending-commit builders and lifecycle publishers, split into 2a and 2b below | `manager.ts` and `group-peer-manager.ts` | `@kumiai/mls-rpc`, following the `publishRevokeProof` shape | 250-400 / 700-1,000 |
 | 3 | Group creation and Welcome intake | `manager.ts` | `@kumiai/mls-rpc`, plus a pure credential helper in `@kumiai/mls` | 100-350 / 350-650 |
+
+Slice 2a - ledger, invite and remove pending-commit builders.
+Slice 2b - renewal and lapse publishers.
 
 ## Behaviour to preserve
 

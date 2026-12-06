@@ -11,6 +11,19 @@ export {
   simpleHandleAccess,
 } from './access.js'
 export { type ApplyCommitParams, type ApplyCommitResult, applyCommit } from './apply-commit.js'
+export {
+  type BuildInviteCommitParams,
+  type BuildLedgerCommitParams,
+  type BuildRemoveCommitParams,
+  buildInviteCommit,
+  buildLedgerCommit,
+  buildRemoveCommit,
+  type CommitBuild,
+  type InviteCommitResult,
+  type PendingCommitOptions,
+  type PreparedInviteCommit,
+  type PreparedRemoveCommit,
+} from './commit-builders.js'
 export type { DeriveEntryKeyParams, OpenEntriesParams, SealEntriesParams } from './crypto.js'
 export {
   createGroupCrypto,
