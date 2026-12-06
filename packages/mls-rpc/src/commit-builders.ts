@@ -4,10 +4,14 @@ import {
   type CommitLedgerEntriesResult,
   commitInvite,
   commitLedgerEntries,
+  type DeviceWriteResult,
   type GroupHandle,
   type Invite,
   type RemoveMemberResult,
+  type RenewLeafParams,
+  removeLapsedLeaves,
   removeMember,
+  renewLeaf,
 } from '@kumiai/mls'
 import type { PendingCommit } from '@kumiai/rpc'
 
@@ -121,4 +125,103 @@ export function buildRemoveCommit(params: BuildRemoveCommitParams): CommitBuild 
       }
     })
   }
+}
+
+export type LifecycleCommit = (build: CommitBuild) => Promise<void>
+
+export type RenewalCommitResult = DeviceWriteResult & { bodies: Array<string> }
+
+export type PublishLeafRenewalParams = {
+  access: HandleAccess
+  commit: LifecycleCommit
+  input: Omit<RenewLeafParams, 'group'>
+  options: PendingCommitOptions<RenewalCommitResult>
+}
+
+export type LapseRemovalCommitResult = DeviceWriteResult & {
+  removedDIDs: Array<string>
+  bodies: Array<string>
+}
+
+export type PublishLapseRemovalParams = {
+  access: HandleAccess
+  commit: LifecycleCommit
+  beforeBuild?: () => Promise<void>
+  beforeJournal?: (params: {
+    group: GroupHandle
+    result: LapseRemovalCommitResult
+  }) => Promise<void>
+  options: PendingCommitOptions<LapseRemovalCommitResult>
+}
+
+export async function publishLeafRenewal(params: PublishLeafRenewalParams): Promise<number> {
+  const { access, options } = params
+  let epoch: number | undefined
+  await params.commit(async () => {
+    return await access.read(async (group) => {
+      const prior = new Set(group.ledgerTokens)
+      const built = await renewLeaf({ ...params.input, group })
+      const result: RenewalCommitResult = {
+        ...built,
+        bodies: built.newGroup.ledgerTokens.filter((token) => !prior.has(token)),
+      }
+      const journal = await options.serializeJournal({ result })
+      return {
+        commit: result.commitMessage,
+        tokens: result.carriedTokens,
+        bodies: result.bodies,
+        kind: 'ledger',
+        journal,
+        onAccepted: async () => {
+          if (options.adopt != null) await options.adopt({ result, journal })
+          else await guardedReplace({ access, next: result.newGroup })
+          epoch = Number(result.epoch)
+        },
+      }
+    })
+  })
+  if (epoch == null) throw new Error('Leaf renewal was not adopted')
+  return epoch
+}
+
+export async function publishLapseRemoval(
+  params: PublishLapseRemovalParams,
+): Promise<Array<string>> {
+  class NoLapsedLeaves extends Error {}
+  const { access, options } = params
+  if ((await access.read(removeLapsedLeaves)).result == null) return []
+  let removed: Array<string> | undefined
+  try {
+    await params.commit(async () => {
+      await params.beforeBuild?.()
+      return access.read(async (group) => {
+        const prior = new Set(group.ledgerTokens)
+        const built = await removeLapsedLeaves(group)
+        if (built.result == null) throw new NoLapsedLeaves()
+        const result: LapseRemovalCommitResult = {
+          ...built.result,
+          removedDIDs: built.removed,
+          bodies: built.result.newGroup.ledgerTokens.filter((token) => !prior.has(token)),
+        }
+        await params.beforeJournal?.({ group, result })
+        const journal = await options.serializeJournal({ result })
+        return {
+          commit: result.commitMessage,
+          tokens: result.carriedTokens,
+          bodies: result.bodies,
+          kind: 'remove',
+          journal,
+          onAccepted: async () => {
+            if (options.adopt != null) await options.adopt({ result, journal })
+            else await guardedReplace({ access, next: result.newGroup })
+            removed = result.removedDIDs
+          },
+        }
+      })
+    })
+    if (removed == null) throw new Error('Lapse removal was not adopted')
+  } catch (error) {
+    if (!(error instanceof NoLapsedLeaves)) throw error
+  }
+  return removed ?? []
 }
