@@ -598,7 +598,7 @@ class HubLikeAdapter {
   }: HubBaseSubscribeParams): Promise<void> => {
     this.#assertActive()
     if (this.#reconnectGate != null && this.#recoveryClient == null) {
-      this.#topics.retain(topicID)
+      this.#topics.retain(topicID, options)
       return
     }
     if (this.#recoveryClient == null) await this.#ready()

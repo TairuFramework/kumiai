@@ -23,6 +23,7 @@ export class TopicSubscriptions {
   #isDisposed: () => boolean
   #logger?: Logger
   #activeTopics = new Map<string, number>()
+  #topicOptions = new Map<string, HubSubscribeOptions | undefined>()
   #pendingRemovals = new Map<
     string,
     { generation?: string; failedClient?: Client<HubProtocol>; error?: unknown }
@@ -49,6 +50,7 @@ export class TopicSubscriptions {
 
   forget(topicID: string): void {
     this.#activeTopics.delete(topicID)
+    this.#topicOptions.delete(topicID)
   }
 
   resubscribe(topicID: string, onAttempt?: (topicID: string) => void): Promise<void> {
@@ -59,7 +61,7 @@ export class TopicSubscriptions {
         request: async () => {
           if (this.#activeTopics.has(topicID)) {
             onAttempt?.(topicID)
-            await this.#subscribeTopic(topicID)
+            await this.#subscribeTopic(topicID, this.#topicOptions.get(topicID))
           }
         },
       }),
@@ -67,6 +69,7 @@ export class TopicSubscriptions {
   }
 
   async subscribe(topicID: string, options?: HubSubscribeOptions): Promise<boolean> {
+    this.#topicOptions.set(topicID, options)
     this.#subscribingTopics.set(topicID, (this.#subscribingTopics.get(topicID) ?? 0) + 1)
     try {
       this.#pendingRemovals.delete(topicID)
@@ -115,6 +118,7 @@ export class TopicSubscriptions {
     }
     this.#activeTopics.delete(topicID)
     if (this.#subscribingTopics.has(topicID)) return false
+    this.#topicOptions.delete(topicID)
     this.#pendingRemovals.set(topicID, { generation: this.#topicGenerations.get(topicID) })
     return true
   }
@@ -172,13 +176,15 @@ export class TopicSubscriptions {
     }
   }
 
-  retain(topicID: string): void {
+  retain(topicID: string, options = this.#topicOptions.get(topicID)): void {
+    this.#topicOptions.set(topicID, options)
     this.#pendingRemovals.delete(topicID)
     this.#activeTopics.set(topicID, (this.#activeTopics.get(topicID) ?? 0) + 1)
   }
 
   clear(): void {
     this.#activeTopics.clear()
+    this.#topicOptions.clear()
     this.#pendingRemovals.clear()
     this.#topicGenerations.clear()
   }

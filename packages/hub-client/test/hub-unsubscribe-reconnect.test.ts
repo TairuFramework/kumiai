@@ -36,6 +36,7 @@ async function setup(backoffBaseMs = 5) {
   const topic = { subscriberDID: identity.id, topicID }
   const clients: Array<Client<HubProtocol>> = []
   const requests: Array<string> = []
+  const subscribeRequests: Array<{ topicID?: string; retention?: number }> = []
   const logger = getLogger('unsubscribe-regression')
   const warnings = vi.spyOn(logger, 'warn')
   const removalGates = new Map<string, Gate>()
@@ -48,10 +49,11 @@ async function setup(backoffBaseMs = 5) {
   const transportFetch: Fetch = async (input, init) => {
     if (typeof init?.body === 'string') {
       const message = JSON.parse(init.body) as {
-        payload?: { prc?: string; prm?: { topicID?: string } }
+        payload?: { prc?: string; prm?: { topicID?: string; retention?: number } }
       }
       const procedure = message.payload?.prc
       if (procedure != null) requests.push(procedure)
+      if (procedure === 'hub/v1/subscribe') subscribeRequests.push(message.payload?.prm ?? {})
       if (procedure === 'hub/v1/unsubscribe') {
         await unsubscribeGate?.promise
         const id = message.payload?.prm?.topicID
@@ -108,6 +110,7 @@ async function setup(backoffBaseMs = 5) {
     adapter,
     topic,
     requests,
+    subscribeRequests,
     dialCount: () => dials,
     warnings,
     store: relay.store,
@@ -181,6 +184,94 @@ async function setup(backoffBaseMs = 5) {
 }
 
 describe('durable hub unsubscribe across reconnect', () => {
+  test('reconnect resubscribe preserves the original subscribe options', async () => {
+    const fixture = await setup()
+    const topic = fixture.otherTopic('retained-on-reconnect')
+    try {
+      await fixture.adapter.subscribe({ ...topic, retention: 3600 })
+      const original = fixture.subscribeRequests.filter(
+        (request) => request.topicID === topic.topicID,
+      )
+      expect(original).toEqual([{ topicID: topic.topicID, retention: 3600 }])
+      const outage = await fixture.reconnect()
+      outage.recover()
+      await vi.waitFor(() => {
+        expect(
+          fixture.subscribeRequests.filter((request) => request.topicID === topic.topicID),
+        ).toHaveLength(2)
+      })
+      expect(
+        fixture.subscribeRequests.filter((request) => request.topicID === topic.topicID),
+      ).toEqual([original[0], original[0]])
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  test('same-connection recovery resubscribe preserves subscribe options', async () => {
+    const fixture = await setup()
+    const topic = fixture.otherTopic('retained-on-recovery')
+    const subscribe = fixture.store.subscribe.bind(fixture.store)
+    let refused = false
+    try {
+      await fixture.adapter.subscribe({ ...topic, retention: 3600 })
+      vi.spyOn(fixture.store, 'subscribe').mockImplementation(async (params) => {
+        if (params.topicID === topic.topicID && !refused) {
+          refused = true
+          throw new NotSubscribedError('temporary subscription failure')
+        }
+        return await subscribe(params)
+      })
+      const outage = await fixture.reconnect()
+      outage.recover()
+      await vi.waitFor(() => {
+        expect(
+          fixture.subscribeRequests.filter((request) => request.topicID === topic.topicID),
+        ).toHaveLength(3)
+      })
+      expect(
+        fixture.subscribeRequests.filter((request) => request.topicID === topic.topicID),
+      ).toEqual([
+        { topicID: topic.topicID, retention: 3600 },
+        { topicID: topic.topicID, retention: 3600 },
+        { topicID: topic.topicID, retention: 3600 },
+      ])
+      expect(fixture.dialCount()).toBe(2)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  test.each(['online', 'outage'] as const)(
+    'reconnect resubscribe uses the latest options from a second %s subscriber',
+    async (mode) => {
+      const fixture = await setup()
+      const topic = fixture.otherTopic('latest-retention')
+      try {
+        await fixture.adapter.subscribe({ ...topic, retention: 3600 })
+        const outage = mode === 'outage' ? await fixture.reconnect() : undefined
+        await fixture.adapter.subscribe({ ...topic, retention: 7200 })
+        await fixture.adapter.unsubscribe?.(topic)
+        const reconnect = outage ?? (await fixture.reconnect())
+        const before = fixture.subscribeRequests.filter(
+          (request) => request.topicID === topic.topicID,
+        )
+        reconnect.recover()
+        await vi.waitFor(() => {
+          expect(
+            fixture.subscribeRequests.filter((request) => request.topicID === topic.topicID),
+          ).toHaveLength(before.length + 1)
+        })
+        expect(fixture.subscribeRequests.at(-1)).toEqual({
+          topicID: topic.topicID,
+          retention: 7200,
+        })
+      } finally {
+        await fixture.close()
+      }
+    },
+  )
+
   test('default pacing removes 40 inherited subscriptions concurrently within real hub rate limits', async () => {
     const identity = randomIdentity()
     const serverIdentity = randomIdentity()
