@@ -38,7 +38,7 @@ Each item below is a known way the port could turn into a redesign.
 - The direct transactional invite path keeps its current semantics, and does not become asynchronous.
 - Standard leave (advisory, with self-demotion) and lifecycle durable self-removal stay separate.
 - The random recovery secret in the group anchor stays as it is. An exporter-derived default would change topic derivation.
-- The recovery driver gathers before it recovers, recovers once, keeps the original error identity, and redrives once without processing a nested result. It swallows housekeeping failures that occur after a commit has been accepted.
+- After a recovery-required error, the recovery driver loads the anchor. It gathers and retries once only when the anchor has no pending work. A pending anchor skips both actions. Each call recovers at most once, and a recovery hold prevents recovery. Held, rejected or nonadvancing recovery rethrows the original error. A recovery-required gather-retry error yields to recovery. Other errors propagate unchanged. Recovery reenact runs before checking advance. Token reissue filters against a held-ledger snapshot by token ID, preserving order and duplicates. Empty survivors return false without committing. Otherwise, reissue uses the build retry loop, ignores the nested result and returns true. Housekeeping processes lost work before reenact within one catch. A failure skips remaining housekeeping, reports to the observer and returns the original result. Observer calls remain unguarded.
 - Journal bytes, at-least-once adoption, rollback atomicity and commit-hub rules stay unchanged.
 - Kubun names (`group.settings`, circles, `ownAgents.*` entries, capability records, the handoff format) stay out of kumiai.
 

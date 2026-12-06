@@ -8,7 +8,11 @@ import {
   createKeyPackageBundle,
   processWelcome,
 } from '../src/group.js'
-import { isGenerationExpired, KUMIAI_KEY_RETENTION_CONFIG } from '../src/group-context.js'
+import {
+  isGenerationExpired,
+  isRatchetWindowExceeded,
+  KUMIAI_KEY_RETENTION_CONFIG,
+} from '../src/group-context.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 
 const utf8 = new TextEncoder()
@@ -97,4 +101,23 @@ test('a group decrypts a frame 512 generations ahead but not 513', async () => {
       expect((await bobGroup.decrypt({ message })).payload).toEqual(utf8.encode('boundary'))
     else await expect(bobGroup.decrypt({ message })).rejects.toThrow()
   }
+})
+
+describe('isRatchetWindowExceeded', () => {
+  test('recognises only the exact forward-window validation error', () => {
+    const message = 'Desired generation too far in the future'
+    expect(
+      isRatchetWindowExceeded(Object.assign(new Error(message), { name: 'ValidationError' })),
+    ).toBe(true)
+    for (const value of [
+      new Error(message),
+      Object.assign(new Error('Cannot decrypt'), { name: 'ValidationError' }),
+      Object.assign(new Error('Desired gen in the past'), { name: 'ValidationError' }),
+      { name: 'ValidationError', message },
+      message,
+      null,
+      undefined,
+    ])
+      expect(isRatchetWindowExceeded(value)).toBe(false)
+  })
 })
