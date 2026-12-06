@@ -10,6 +10,7 @@ import {
   HUB_ERROR_CODES,
   type HubProtocol,
   NotSubscribedError,
+  RetentionExceededError,
 } from '@kumiai/hub-protocol'
 import { getHubStore } from '@kumiai/hub-store'
 import { getLogger } from '@sozai/log'
@@ -17,6 +18,8 @@ import { createRuntime as createClockRuntime, type Fetch } from '@sozai/runtime'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createHubLike } from '../src/hub-like.js'
+import { createRequestPacer, HUB_REQUEST_PACE } from '../src/request-pacer.js'
+import { TopicSubscriptions } from '../src/topic-subscriptions.js'
 import { startTestRelay } from './support/relay.js'
 
 type Gate = { promise: Promise<void>; release: () => void }
@@ -184,6 +187,83 @@ async function setup(backoffBaseMs = 5) {
 }
 
 describe('durable hub unsubscribe across reconnect', () => {
+  test('permanently rejected subscribe preserves the working options across reconnect', async () => {
+    const fixture = await setup()
+    const topic = fixture.otherTopic('rejected-retention-with-holder')
+    const subscribe = fixture.store.subscribe.bind(fixture.store)
+    vi.spyOn(fixture.store, 'subscribe').mockImplementation(async (params) => {
+      if (params.retention === 7200) throw new RetentionExceededError('retention refused')
+      return await subscribe(params)
+    })
+    try {
+      await fixture.adapter.subscribe({ ...topic, retention: 3600 })
+      await expect(fixture.adapter.subscribe({ ...topic, retention: 7200 })).rejects.toBeInstanceOf(
+        RetentionExceededError,
+      )
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const outage = await fixture.reconnect()
+        outage.recover()
+        await fixture.adapter.fetchTopic(topic)
+        expect(
+          fixture.subscribeRequests.filter((request) => request.topicID === topic.topicID),
+        ).toEqual([
+          { topicID: topic.topicID, retention: 3600 },
+          { topicID: topic.topicID, retention: 7200 },
+          ...Array.from({ length: attempt + 1 }, () => ({
+            topicID: topic.topicID,
+            retention: 3600,
+          })),
+        ])
+      }
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  test('permanently rejected subscribe leaves no stale options after release during the request', async () => {
+    const fixture = await setup()
+    const topic = fixture.otherTopic('rejected-retention-without-holder')
+    const client = fixture.createClient()
+    const subscriptions = new TopicSubscriptions({
+      pacer: createRequestPacer({ ...HUB_REQUEST_PACE, monotonicNow: () => performance.now() }),
+      signal: new AbortController().signal,
+      getClient: () => client,
+      isDisposed: () => false,
+    })
+    const entered = gate()
+    const held = gate()
+    const retentions: Array<number | undefined> = []
+    const subscribe = fixture.store.subscribe.bind(fixture.store)
+    vi.spyOn(fixture.store, 'subscribe').mockImplementation(async (params) => {
+      retentions.push(params.retention)
+      if (params.retention === 7200 && retentions.length === 1) {
+        entered.release()
+        await held.promise
+        throw new RetentionExceededError('retention refused')
+      }
+      return await subscribe(params)
+    })
+    try {
+      const pending = expect(
+        subscriptions.subscribe(topic.topicID, { retention: 7200 }),
+      ).rejects.toBeInstanceOf(RetentionExceededError)
+      await entered.promise
+      expect(subscriptions.release(topic.topicID)).toBe(false)
+      held.release()
+      await pending
+      subscriptions.retain(topic.topicID)
+      await subscriptions.resubscribe(topic.topicID)
+      expect(retentions).toEqual([7200, undefined])
+      await expect(
+        client.request('hub/v1/topic/fetch', { param: { topicID: topic.topicID } }),
+      ).resolves.toMatchObject({ messages: [] })
+    } finally {
+      held.release()
+      await client.dispose()
+      await fixture.close()
+    }
+  })
+
   test('reconnect resubscribe preserves the original subscribe options', async () => {
     const fixture = await setup()
     const topic = fixture.otherTopic('retained-on-reconnect')

@@ -69,21 +69,35 @@ export class TopicSubscriptions {
   }
 
   async subscribe(topicID: string, options?: HubSubscribeOptions): Promise<boolean> {
-    this.#topicOptions.set(topicID, options)
     this.#subscribingTopics.set(topicID, (this.#subscribingTopics.get(topicID) ?? 0) + 1)
     try {
       this.#pendingRemovals.delete(topicID)
-      await this.#topicOperations.run(topicID, () =>
-        pacedRequest({
-          pacer: this.#pacer,
-          signal: this.#signal,
-          request: async () => {
-            if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
-              await this.#subscribeTopic(topicID, options)
-            }
-          },
-        }),
-      )
+      await this.#topicOperations.run(topicID, async () => {
+        const previousOptions = this.#topicOptions.get(topicID)
+        this.#topicOptions.set(topicID, options)
+        try {
+          await pacedRequest({
+            pacer: this.#pacer,
+            signal: this.#signal,
+            request: async () => {
+              if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
+                await this.#subscribeTopic(topicID, options)
+              }
+            },
+          })
+        } catch (error) {
+          if (
+            error instanceof RequestError &&
+            isPermanentSubscribeFailure(asHubError(error)) &&
+            this.#topicOptions.get(topicID) === options
+          ) {
+            this.#topicOptions.set(topicID, previousOptions)
+          }
+          throw error
+        }
+      })
+      this.retain(topicID, this.#topicOptions.get(topicID))
+      return true
     } catch (error) {
       const hubError = asHubError(error)
       if (!(error instanceof RequestError)) {
@@ -104,10 +118,9 @@ export class TopicSubscriptions {
         this.#subscribingTopics.set(topicID, subscribing)
       } else {
         this.#subscribingTopics.delete(topicID)
+        if (!this.#activeTopics.has(topicID)) this.#topicOptions.delete(topicID)
       }
     }
-    this.retain(topicID)
-    return true
   }
 
   release(topicID: string): boolean {
@@ -176,7 +189,7 @@ export class TopicSubscriptions {
     }
   }
 
-  retain(topicID: string, options = this.#topicOptions.get(topicID)): void {
+  retain(topicID: string, options?: HubSubscribeOptions): void {
     this.#topicOptions.set(topicID, options)
     this.#pendingRemovals.delete(topicID)
     this.#activeTopics.set(topicID, (this.#activeTopics.get(topicID) ?? 0) + 1)
