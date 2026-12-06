@@ -1,4 +1,10 @@
-import { exportGroupInfo, restoreGroupState, serializeGroupState } from '@kumiai/mls'
+import {
+  commitSelfRemovals,
+  exportGroupInfo,
+  proposeSelfRemoval,
+  restoreGroupState,
+  serializeGroupState,
+} from '@kumiai/mls'
 import { expect, test, vi } from 'vitest'
 
 import type { RecoveryBindingResult } from '../src/recovery.js'
@@ -41,7 +47,13 @@ test.each(['cited', 'uncited', 'tampered'] as const)(
       expect(await recovery.prepare(f.member)).toBe(kind === 'cited' ? 'ready' : 'renewal-required')
       expect(host).toHaveBeenCalledOnce()
       expect(f.member.capabilityTokens).toEqual(held)
-      if (kind !== 'cited') return
+      if (kind !== 'cited') {
+        expect(await recovery.join(f.member, reply)).toEqual(
+          kind === 'uncited' ? { renewalRequired: true } : null,
+        )
+        expect(f.member.capabilityTokens).toEqual(held)
+        return
+      }
       const candidate = await recovery.join(f.member, reply)
       if (candidate == null || 'renewalRequired' in candidate)
         throw new Error('Missing fresh candidate')
@@ -67,5 +79,49 @@ test('restoring a member without its current closure refuses the state before re
       serialized: { ...serialized, capabilityTokens: JSON.stringify([]) },
     }),
   ).rejects.toMatchObject({ reason: 'capability-missing' })
-  expect(f.member.capabilityTokenDigests().length).toBeGreaterThan(0)
+  const recovery = createRecoveryBindingState({
+    identity: f.identity,
+    host: undefined,
+    now: Date.now,
+  })
+  expect(await recovery.prepare(f.member)).toBe('ready')
+  const { groupInfo } = await exportGroupInfo({ group: f.source })
+  const candidate = await recovery.join(f.member, {
+    groupInfo,
+    ledger: f.source.ledgerTokens,
+    signer: f.creator.id,
+  })
+  if (candidate == null || 'renewalRequired' in candidate)
+    throw new Error('Missing recovery after rejected restore')
+  await f.source.processMessage({ message: candidate.commitMessage })
+  expect(candidate.group.capabilityTokenDigests().sort()).toEqual(
+    f.source.capabilityTokenDigests().sort(),
+  )
+})
+
+test('recovery preparation requires renewal and join refuses a removed member', async () => {
+  const f = await createDelegatedGroup()
+  const proposal = await proposeSelfRemoval(f.member, { persist: () => {} })
+  await f.source.processMessage({ message: proposal.frame })
+  const removed = await commitSelfRemovals(f.source)
+  if (removed == null) throw new Error('Missing removal commit')
+  await f.member.processMessage({ message: removed.commitMessage })
+  for (const digest of [f.bound.binding.capabilityDigest, f.bound.binding.holderGrantDigest]) {
+    if (digest == null) throw new Error('Missing bound member digest')
+    expect(f.member.capabilityTokens.has(digest)).toBe(false)
+  }
+  const recovery = createRecoveryBindingState({
+    identity: f.identity,
+    host: undefined,
+    now: Date.now,
+  })
+  expect(await recovery.prepare(f.member)).toBe('renewal-required')
+  const { groupInfo } = await exportGroupInfo({ group: removed.newGroup })
+  expect(
+    await recovery.join(f.member, {
+      groupInfo,
+      ledger: removed.newGroup.ledgerTokens,
+      signer: f.creator.id,
+    }),
+  ).toBeNull()
 })
