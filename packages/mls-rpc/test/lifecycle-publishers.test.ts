@@ -34,7 +34,7 @@ import { agent, managementFixture, timedBinding } from './fixtures/controller.js
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 
-async function fixture(lapsed = false) {
+async function fixture({ lapsed }: { lapsed?: boolean } = {}) {
   const time = Math.floor(Date.now() / 1000) - 160
   const identity = agent(41)
   const target = agent(51)
@@ -193,6 +193,10 @@ test('renewal rebuilds from an advanced handle without adopting the discarded at
   const f = await fixture()
   const before = f.access.epoch()
   const results: Array<RenewalCommitResult> = []
+  const journals: Array<Uint8Array> = []
+  const adopt = vi.fn(async ({ result }: { result: RenewalCommitResult; journal: Uint8Array }) => {
+    await guardedReplace({ access: f.access, next: result.newGroup })
+  })
   await expect(
     publishLeafRenewal({
       access: f.access,
@@ -204,6 +208,9 @@ test('renewal rebuilds from an advanced handle without adopting the discarded at
         const accepted = await build()
         expect(readMessageEpoch(discarded.commit)).toBe(BigInt(before))
         expect(readMessageEpoch(accepted.commit)).toBe(current.epoch)
+        expect(discarded.journal).toEqual(new Uint8Array([1]))
+        expect(accepted.journal).toEqual(new Uint8Array([2]))
+        expect(accepted.journal).toBe(journals[1])
         expect(results[1]?.bodies).toEqual(
           results[1]?.newGroup.ledgerTokens.filter(
             (token) => !current.ledgerTokens.includes(token),
@@ -215,17 +222,23 @@ test('renewal rebuilds from an advanced handle without adopting the discarded at
       options: {
         serializeJournal: ({ result }) => {
           results.push(result)
-          return journal
+          const bytes = new Uint8Array([results.length])
+          journals.push(bytes)
+          return bytes
         },
+        adopt,
       },
     }),
   ).resolves.toBe(before + 2)
   expect(results).toHaveLength(2)
+  expect(adopt).toHaveBeenCalledTimes(1)
+  expect(adopt.mock.calls[0]?.[0].result).toBe(results[1])
+  expect(adopt.mock.calls[0]?.[0].journal).toBe(journals[1])
 })
 
 for (const kind of ['renewal', 'lapse'] as const) {
   test(`${kind} reports a built commit without acceptance`, async () => {
-    const f = await fixture(kind === 'lapse')
+    const f = await fixture({ lapsed: kind === 'lapse' })
     const before = await f.access.read((group) => serializeGroupState(group))
     const params = {
       access: f.access,
@@ -246,7 +259,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
   })
 
   test(`${kind} aborts serialization before adoption`, async () => {
-    const f = await fixture(kind === 'lapse')
+    const f = await fixture({ lapsed: kind === 'lapse' })
     const fault = new Error('serialization failed')
     const params = {
       access: f.access,
@@ -268,7 +281,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
   })
 
   test(`${kind} uses the host adoption override as a full replacement`, async () => {
-    const f = await fixture(kind === 'lapse')
+    const f = await fixture({ lapsed: kind === 'lapse' })
     const before = f.access.epoch()
     let adopted: GroupHandle | undefined
     const adopt = vi.fn(
@@ -301,7 +314,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
   })
 
   test(`${kind} propagates adoption rejection without a result`, async () => {
-    const f = await fixture(kind === 'lapse')
+    const f = await fixture({ lapsed: kind === 'lapse' })
     const fault = new Error('adoption failed')
     const params = {
       access: f.access,
@@ -324,7 +337,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
   })
 
   test(`${kind} requires successful adoption even when the commit handles its rejection`, async () => {
-    const f = await fixture(kind === 'lapse')
+    const f = await fixture({ lapsed: kind === 'lapse' })
     const fault = new Error('adoption failed')
     const params = {
       access: f.access,
@@ -358,7 +371,7 @@ test('lapse preflight skips the commit when no leaves have lapsed', async () => 
 })
 
 test('lapse returns no work when removal disappears after preflight', async () => {
-  const f = await fixture(true)
+  const f = await fixture({ lapsed: true })
   const commit = vi.fn(async (build: CommitBuild) => {
     const built = await f.access.read(removeLapsedLeaves)
     if (built.result == null) throw new Error('Missing removal')
@@ -374,11 +387,17 @@ test('lapse returns no work when removal disappears after preflight', async () =
 })
 
 test('lapse retries preparation and supplies the pre-removal handle before serialization', async () => {
-  const f = await fixture(true)
+  const f = await fixture({ lapsed: true })
   const initial = await f.access.read((group) => group)
   const events: Array<string> = []
   const groups: Array<GroupHandle> = []
   const results: Array<LapseRemovalCommitResult> = []
+  const journals: Array<Uint8Array> = []
+  const adopt = vi.fn(
+    async ({ result }: { result: LapseRemovalCommitResult; journal: Uint8Array }) => {
+      await guardedReplace({ access: f.access, next: result.newGroup })
+    },
+  )
   const removed = await publishLapseRemoval({
     access: f.access,
     beforeBuild: async () => {
@@ -406,7 +425,9 @@ test('lapse retries preparation and supplies the pre-removal handle before seria
       expect(accepted.tokens).toBe(result.carriedTokens)
       expect(accepted.bodies).toBe(result.bodies)
       expect(accepted.kind).toBe('remove')
-      expect(accepted.journal).toBe(journal)
+      expect(discarded.journal).toEqual(new Uint8Array([1]))
+      expect(accepted.journal).toEqual(new Uint8Array([2]))
+      expect(accepted.journal).toBe(journals[1])
       expect(f.access.epoch()).toBe(Number(initial.epoch + 1n))
       await accepted.onAccepted()
     },
@@ -420,11 +441,18 @@ test('lapse retries preparation and supplies the pre-removal handle before seria
         )
         expect(result.removedDIDs).toEqual([f.target.id])
         results.push(result)
-        return journal
+        const bytes = new Uint8Array([results.length])
+        journals.push(bytes)
+        return bytes
       },
+      adopt,
     },
   })
   expect(removed).toBe(results[1]?.removedDIDs)
+  expect(results).toHaveLength(2)
+  expect(adopt).toHaveBeenCalledTimes(1)
+  expect(adopt.mock.calls[0]?.[0].result).toBe(results[1])
+  expect(adopt.mock.calls[0]?.[0].journal).toBe(journals[1])
   expect(events).toEqual(['build', 'prepare', 'serialize', 'build', 'prepare', 'serialize'])
   expect(groups[0]).toBe(initial)
   expect(groups[1]).not.toBe(initial)
@@ -443,7 +471,7 @@ test('lapse retries preparation and supplies the pre-removal handle before seria
 
 for (const hook of ['beforeBuild', 'beforeJournal'] as const) {
   test(`lapse propagates ${hook} rejection before adoption`, async () => {
-    const f = await fixture(true)
+    const f = await fixture({ lapsed: true })
     const fault = new Error('preparation failed')
     const serializeJournal = vi.fn(() => journal)
     await expect(
@@ -465,7 +493,7 @@ for (const hook of ['beforeBuild', 'beforeJournal'] as const) {
 
 for (const kind of ['renewal', 'lapse'] as const) {
   test(`${kind} publishes through the commit lane and clears its accepted journal`, async () => {
-    const f = await fixture(kind === 'lapse')
+    const f = await fixture({ lapsed: kind === 'lapse' })
     const before = f.access.epoch()
     const hub = new FakeHub()
     const commitJournal = createMemoryCommitJournal()
