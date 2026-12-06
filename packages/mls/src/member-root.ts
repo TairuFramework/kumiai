@@ -12,6 +12,7 @@ import type { CryptoProvider } from '@kokuin/crypto'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
 import { capabilityKey, readCapability } from './capability.js'
+import { resolveToken, type TokenLookup } from './capability-tokens.js'
 import type { FoldOk } from './controller-ingest.js'
 import { effectDelta } from './controller-ingest.js'
 import { foldControllerLog } from './controller-log.js'
@@ -43,11 +44,13 @@ export type RemovedMember = { did: string; gen: number; proofRef: ProofRef }
 export type RemovedEffect = { did: string; cascadedFrom: string }
 
 export type MemberRootsOfParams = {
+  tokens: TokenLookup
   binding: ControllerBinding
   leafDID: string
 }
 
 export function memberRootsOf({
+  tokens,
   binding,
   leafDID,
 }: MemberRootsOfParams): Array<{ slot: EvidenceSlot; root: MemberRoot }> {
@@ -65,16 +68,24 @@ export function memberRootsOf({
       },
     ]
   }
-  if (binding.capability == null) throw new LeafBindingError('controller-mismatch')
-  const { cap } = readCapability(binding.capability).payload
-  const parent = Array.isArray(cap) ? cap[0] : cap
+  if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
+  const { capDigest } = readCapability(
+    resolveToken({ digest: binding.capabilityDigest, lookup: tokens }),
+  ).payload
+  const parent = capDigest == null ? undefined : resolveToken({ digest: capDigest, lookup: tokens })
   const roots: Array<{ slot: EvidenceSlot; root: MemberRoot }> = [
     parent == null
-      ? { slot: 'capability', root: tokenRoot(binding.capability) }
+      ? {
+          slot: 'capability',
+          root: tokenRoot(resolveToken({ digest: binding.capabilityDigest, lookup: tokens })),
+        }
       : { slot: 'parent', root: tokenRoot(parent) },
   ]
-  if (binding.holderGrant != null)
-    roots.push({ slot: 'holder', root: tokenRoot(binding.holderGrant) })
+  if (binding.holderGrantDigest != null)
+    roots.push({
+      slot: 'holder',
+      root: tokenRoot(resolveToken({ digest: binding.holderGrantDigest, lookup: tokens })),
+    })
   return roots
 }
 
@@ -529,6 +540,7 @@ function substituteRoot(raw: string, leaf: LeafRef): MemberRoot | undefined {
 }
 
 export type EffectiveAuthorityOfParams = {
+  tokens: TokenLookup
   leaf: LeafRef
   registry: DeviceRegistry
   controller: string
@@ -547,7 +559,7 @@ export async function effectiveAuthorityOf({
 > {
   const did = normalizeDID(controller)
   if (normalizeDID(leaf.binding.id) !== did) return { status: 'unavailable' }
-  const roots = memberRootsOf({ binding: leaf.binding, leafDID: leaf.did })
+  const roots = memberRootsOf({ tokens: options.tokens, binding: leaf.binding, leafDID: leaf.did })
   const primary = roots[0]
   if (primary == null) return { status: 'unavailable' }
   const status = await memberRootStatus({
@@ -581,7 +593,13 @@ export async function effectiveAuthorityOf({
   }
   if (status.status === 'unavailable') return { status: 'unavailable' }
   const substitutes: Array<{ slot: EvidenceSlot; raw: string | undefined }> = [
-    { slot: 'holder', raw: leaf.binding.holderGrant },
+    {
+      slot: 'holder',
+      raw:
+        leaf.binding.holderGrantDigest == null
+          ? undefined
+          : resolveToken({ digest: leaf.binding.holderGrantDigest, lookup: options.tokens }),
+    },
     { slot: 'survivor', raw: projection?.survivorGrants.get(normalizeDID(leaf.did)) },
   ]
   for (const { slot, raw } of substitutes) {
@@ -596,6 +614,7 @@ export async function effectiveAuthorityOf({
 }
 
 export type CascadeOfParams = {
+  tokens: TokenLookup
   leaves: ReadonlyArray<LeafRef & { leafIndex: number }>
   claims: ReadonlyArray<EffectClaim>
   before: DeviceRegistry
@@ -627,10 +646,19 @@ export async function cascadeOf({
     const did = normalizeDID(leaf.did)
     if (normalizeDID(leaf.binding.id) !== normalizeDID(controller)) continue
     const capability =
-      leaf.binding.capability == null ? undefined : readCapability(leaf.binding.capability).payload
-    const issuer = capability?.cap == null ? undefined : normalizeDID(capability.iss)
+      leaf.binding.capabilityDigest == null
+        ? undefined
+        : readCapability(
+            resolveToken({ digest: leaf.binding.capabilityDigest, lookup: options.tokens }),
+          ).payload
+    const issuer = capability?.capDigest == null ? undefined : normalizeDID(capability.iss)
     const holderRoot =
-      leaf.binding.holderGrant == null ? undefined : substituteRoot(leaf.binding.holderGrant, leaf)
+      leaf.binding.holderGrantDigest == null
+        ? undefined
+        : substituteRoot(
+            resolveToken({ digest: leaf.binding.holderGrantDigest, lookup: options.tokens }),
+            leaf,
+          )
     const holderStatus =
       holderRoot == null
         ? undefined
@@ -652,9 +680,11 @@ export async function cascadeOf({
     }
     if (!('status' in authority) || authority.status !== 'removed') continue
     const prior = await effectiveAuthorityOf({ leaf, registry: before, controller, ...options })
-    const roots = memberRootsOf({ binding: leaf.binding, leafDID: leaf.did }).map(
-      ({ root }) => root,
-    )
+    const roots = memberRootsOf({
+      tokens: options.tokens,
+      binding: leaf.binding,
+      leafDID: leaf.did,
+    }).map(({ root }) => root)
     if ('root' in prior) roots.unshift(prior.root)
     let root: (typeof roots)[number] | undefined
     for (const candidate of roots) {

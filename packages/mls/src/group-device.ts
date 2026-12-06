@@ -16,6 +16,7 @@ import { DEVICE_ENTRY_TYPE } from './registry.js'
 import type { YieldOptions } from './types.js'
 
 export type DeviceWriteResult = {
+  carriedTokens: Array<string>
   commitMessage: Uint8Array
   newGroup: GroupHandle
   epoch: bigint
@@ -59,9 +60,15 @@ export async function registerDevice({
       enacted: [token],
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup({ group, state: result.state, options: params })
+    const newGroup = await deriveGroup({
+      group,
+      state: result.state,
+      options: params,
+      capabilityTokens: result.capabilityTokens,
+    })
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
+      carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
@@ -98,9 +105,15 @@ export async function labelDevice({
       enacted: [token],
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup({ group, state: result.state, options: params })
+    const newGroup = await deriveGroup({
+      group,
+      state: result.state,
+      options: params,
+      capabilityTokens: result.capabilityTokens,
+    })
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
+      carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
@@ -159,9 +172,15 @@ export async function addDevice({
     if (result.welcome == null) {
       throw new Error('addDevice: expected a Welcome message for the add proposal')
     }
-    const newGroup = await deriveGroup({ group, state: result.state, options: params })
+    const newGroup = await deriveGroup({
+      group,
+      state: result.state,
+      options: params,
+      capabilityTokens: result.capabilityTokens,
+    })
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
+      carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
       welcomeMessage: result.welcome,
       newGroup,
@@ -201,9 +220,15 @@ export async function revokeDevice({
       enacted: [token],
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup({ group, state: result.state, options: params })
+    const newGroup = await deriveGroup({
+      group,
+      state: result.state,
+      options: params,
+      capabilityTokens: result.capabilityTokens,
+    })
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
+      carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
@@ -240,9 +265,15 @@ export async function announceControllerBeacon({
       enacted: [token],
       requireAdmin: false,
     })
-    const newGroup = await deriveGroup({ group, state: result.state, options: params })
+    const newGroup = await deriveGroup({
+      group,
+      state: result.state,
+      options: params,
+      capabilityTokens: result.capabilityTokens,
+    })
     await newGroup.applyLedgerEntries(result.enacted, params)
     return {
+      carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,

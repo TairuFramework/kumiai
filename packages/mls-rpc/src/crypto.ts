@@ -4,6 +4,7 @@ import {
   FrameEpochError,
   type GroupCrypto,
   isAppFrameStorageError,
+  MalformedCommitCompanionError,
   type PendingAppFrame,
   type PendingAppFrames,
   sortPendingAppFrames,
@@ -64,9 +65,10 @@ export function sealEntries({
 }
 
 function assertSealedEntryBlob(sealed: Uint8Array): void {
-  if (sealed.length <= 1 + ENTRY_NONCE_BYTES) throw new Error('openEntries: not a sealed blob')
+  if (sealed.length <= 1 + ENTRY_NONCE_BYTES)
+    throw new MalformedCommitCompanionError('openEntries: not a sealed blob')
   if (sealed[0] !== ENTRY_VERSION) {
-    throw new Error(`openEntries: unsupported blob version ${sealed[0]}`)
+    throw new MalformedCommitCompanionError(`openEntries: unsupported blob version ${sealed[0]}`)
   }
 }
 
@@ -77,9 +79,13 @@ export type OpenEntriesParams = {
 
 export function openEntries({ key, sealed }: OpenEntriesParams): Uint8Array {
   assertSealedEntryBlob(sealed)
-  return xchacha20poly1305(key, sealed.subarray(1, 1 + ENTRY_NONCE_BYTES)).decrypt(
-    sealed.subarray(1 + ENTRY_NONCE_BYTES),
-  )
+  try {
+    return xchacha20poly1305(key, sealed.subarray(1, 1 + ENTRY_NONCE_BYTES)).decrypt(
+      sealed.subarray(1 + ENTRY_NONCE_BYTES),
+    )
+  } catch (error) {
+    throw new MalformedCommitCompanionError('openEntries: authentication failed', { cause: error })
+  }
 }
 
 export type GroupCryptoParams = {

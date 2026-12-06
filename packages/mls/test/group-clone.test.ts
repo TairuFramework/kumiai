@@ -28,6 +28,11 @@ import { serializeGroupState } from '../src/group-state.js'
 import * as ledgerModule from '../src/ledger.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+} from './fixtures/capability-tokens.js'
+import {
   constructFromEngine,
   decodeEngine,
   reconstructGroup as deriveGroup,
@@ -56,14 +61,16 @@ async function fixture() {
     })
   const onLedgerEntries = vi.fn()
   const commitPolicy = vi.fn(() => 'accept' as const)
-  const { group: created } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID: 'clone',
-    resolveLedgerEntries,
-    onLedgerEntries,
-    commitPolicy,
-  })
+  const { group: created } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID: 'clone',
+      resolveLedgerEntries,
+      onLedgerEntries,
+      commitPolicy,
+    }),
+  )
   const { invite } = await createInvite({
     group: created,
     identity: alice,
@@ -71,7 +78,7 @@ async function fixture() {
     permission: 'member',
   })
   for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const added = await commitInvite({
     now: Date.now,
     group: created,
@@ -148,7 +155,10 @@ describe('GroupHandle.clone', () => {
     async (side) => {
       const { sender, receiver } = await fixture()
       const proposal = await receiver.proposeSelfRemoval({ persist: () => {} })
-      await sender.processMessage({ message: proposal.frame })
+      await sender.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(proposal.frame),
+        message: proposal.frame,
+      })
       await sender.reserveHandshakeGeneration(() => {})
       expect(sender.pendingProposals().length).toBeGreaterThan(0)
       expect(engineState(sender).historicalReceiverData.size).toBeGreaterThan(0)
@@ -226,12 +236,18 @@ describe('GroupHandle.clone', () => {
       })
       tokens.set(ledgerEntryDigest(role), role)
       const commit = await commitLedgerEntries({ group: sender, tokens: [role] })
-      await advanced.processMessage({ message: commit.commitMessage })
+      await advanced.processMessage({
+        resolveCarriedTokens: async () => commit.carriedTokens,
+        message: commit.commitMessage,
+      })
       expect(advanced.epoch).toBe(untouched.epoch + 1n)
       expect(advanced.ledgerTokens).toHaveLength(ledger.length + 1)
       expect(untouched.ledgerTokens).toEqual(ledger)
       expect(encodeEngine(engineCheckpoint(untouched))).toEqual(before)
-      await untouched.processMessage({ message: commit.commitMessage })
+      await untouched.processMessage({
+        resolveCarriedTokens: async () => commit.carriedTokens,
+        message: commit.commitMessage,
+      })
       const sealed = await commit.newGroup.encrypt({ plaintext: utf8.encode('after commit') })
       await expect(receiver.decrypt({ message: sealed })).resolves.toMatchObject({
         payload: utf8.encode('after commit'),
@@ -264,7 +280,9 @@ describe('GroupHandle.clone', () => {
     expect(deviceDenyHolderFor(engineContext(clone) as EngineContext)?.provider()).toBe(clonedDeny)
     const cloneContext = engineContext(clone)
     if (cloneContext.clientConfig == null) throw new Error('Missing config')
-    const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
+    const bundle = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: randomIdentity() }),
+    )
     const equality = cloneContext.clientConfig.keyPackageEqualityConfig
     expect(
       equality.compareKeyPackages(
@@ -343,6 +361,7 @@ describe('GroupHandle.clone', () => {
   test('inherits callbacks, supports overrides, and starts non-speculative', async () => {
     const { receiver } = await fixture()
     const staged = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
       group: receiver,
       state: structuredClone(engineState(receiver)) as EngineState,
     })
@@ -396,11 +415,13 @@ describe('GroupHandle.clone', () => {
 
   test('retains verification provenance independently of exposed claims', async () => {
     const { receiver, alice } = await fixture()
-    const { group: filler } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'clone-cache-eviction',
-    })
+    const { group: filler } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'clone-cache-eviction',
+      }),
+    )
     const fillers: Array<string> = []
     for (let index = 0; index <= VERIFIED_LEDGER_TOKEN_CACHE_SIZE; index++) {
       fillers.push(

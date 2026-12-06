@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { asControllerLog } from '../src/controller-log.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { RecoveryKnowledgeError } from '../src/errors.js'
+import { fixtureCarriedTokens, fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
 import { engineState } from './fixtures/engine.js'
 
@@ -131,7 +132,9 @@ test('member-rooted signer judged on the candidate registry', async () => {
 
 test('verdicts authenticate the signer and bind the signed request without consuming its key', async () => {
   const identity = randomIdentity()
-  const { group } = await createGroup({ now: Date.now, identity, groupID: 'verdict-crypto' })
+  const { group } = await createGroup(
+    fixtureOptions({ now: Date.now, identity, groupID: 'verdict-crypto' }),
+  )
   const held = await createRecoveryRequest({ group, identity, requestID: 'request' })
   const verdict = {
     groupID: group.groupID,
@@ -179,7 +182,9 @@ test('verdicts authenticate the signer and bind the signed request without consu
 
 test('exporter context frames every binding and tags authenticate the request', async () => {
   const identity = randomIdentity()
-  const { group } = await createGroup({ now: Date.now, identity, groupID: 'verdict-exporter' })
+  const { group } = await createGroup(
+    fixtureOptions({ now: Date.now, identity, groupID: 'verdict-exporter' }),
+  )
   const key = await confirmationKey({ group, position: 'a', commitDigest: 'bc' })
   const fields = [group.groupID, 'a', 'bc'].map((value) => {
     const bytes = Buffer.from(value, 'utf8')
@@ -226,13 +231,20 @@ test('external replacement reports denied subjects as invalid and tree-time regr
     binding: await timedBinding({ identity: bob, iat: 110, exp: 200 }),
   })
   const issuer = agent(81)
-  const parent = (await timedBinding({ identity: issuer, iat: 100, exp: 200 })).capability
+  const parent = fixtureToken(
+    (await timedBinding({ identity: issuer, iat: 100, exp: 200 })).capabilityDigest,
+  )
   const regression = await lowLevelExternal({
     group: author,
     identity: bob,
     binding: await timedBinding({ identity: bob, iat: 110, exp: 200, issuer, parent }),
   })
-  await expect(author.processMessage({ message: regression })).rejects.toMatchObject({
+  await expect(
+    author.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(regression),
+      message: regression,
+    }),
+  ).rejects.toMatchObject({
     reason: 'floor',
   })
   const message = await lowLevelExternal({
@@ -270,7 +282,9 @@ test('opening checks signature, token kind and signed bindings even inside a val
   const { stringifyToken } = await import('@kokuin/token')
   const { sealToRequest } = await import('../src/recovery.js')
   const identity = randomIdentity()
-  const { group } = await createGroup({ now: Date.now, identity, groupID: 'verdict-open-bindings' })
+  const { group } = await createGroup(
+    fixtureOptions({ now: Date.now, identity, groupID: 'verdict-open-bindings' }),
+  )
   const held = await createRecoveryRequest({ group, identity, requestID: 'request' })
   const kind = {
     hpkeInfo: new TextEncoder().encode('kumiai/mls/recovery-verdict/v1'),
@@ -339,13 +353,15 @@ test('recovery eligibility uses attestedTreeTime over the known registry', async
   const a = f.members[0]
   const b = f.members[1]
   if (a == null || b == null) throw new Error('Missing member')
-  const { group } = await createGroup({
-    now: Date.now,
-    identity: b.identity,
-    groupID: 'known-clock',
-    controller: { id: f.did, prefix: f.log.chain, member: { add: b.add, g: 0 }, iat: 100 },
-    controllerLog: f.log,
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: b.identity,
+      groupID: 'known-clock',
+      controller: { id: f.did, prefix: f.log.chain, member: { add: b.add, g: 0 }, iat: 100 },
+      controllerLog: f.log,
+    }),
+  )
   const known = await registryForLog({ controller: f.did, log: f.log })
   const projection = known.controllers.get(f.did)
   if (projection == null) throw new Error('Missing projection')

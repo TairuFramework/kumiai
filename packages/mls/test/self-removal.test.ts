@@ -5,6 +5,11 @@ import { type NativeState as EngineState, nativeState } from '../src/engine/nati
 import { commitWithEntries } from '../src/group-commit.js'
 import { renewLeaf } from '../src/group-lifecycle.js'
 import { commitSelfRemovals, proposeSelfRemoval } from '../src/index.js'
+import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+} from './fixtures/capability-tokens.js'
 import { reconstructGroup as deriveGroup, engineContext, engineState } from './fixtures/engine.js'
 import {
   agent,
@@ -33,6 +38,7 @@ test('selfRemovalCommittedByAnotherMemberKeepsSender', async () => {
   const target = joined.ownLeafIndex
   const epoch = joined.epoch
   const withoutProposal = await deriveGroup({
+    capabilityTokens: [...fixtureLookup().held.values()],
     group: author,
     state: structuredClone(engineState(author)) as EngineState,
   })
@@ -45,7 +51,10 @@ test('selfRemovalCommittedByAnotherMemberKeepsSender', async () => {
     sender: { kind: 'member', leafIndex: target },
   }
   expect(joined.pendingProposals()).toEqual([expected])
-  await author.processMessage({ message: proposal.frame })
+  await author.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(proposal.frame),
+    message: proposal.frame,
+  })
   expect(author.pendingProposals()).toEqual([expected])
   const snapshot = structuredClone(engineState(author))
   const committing = commitSelfRemovals(author)
@@ -61,6 +70,7 @@ test('selfRemovalCommittedByAnotherMemberKeepsSender', async () => {
   expect(result.newGroup.registry.controllers.values().next().value?.timeFloor).toBe(120)
   let recorded: unknown
   await joined.processMessage({
+    resolveCarriedTokens: async () => result.carriedTokens,
     message: result.commitMessage,
     commitPolicy: (incoming) => {
       recorded = incoming
@@ -81,7 +91,10 @@ test('selfRemovalCommittedByAnotherMemberKeepsSender', async () => {
   })
   expect(engineState(joined).groupActiveState.kind).toBe('removedFromGroup')
   await expect(
-    withoutProposal.processMessage({ message: result.commitMessage }),
+    withoutProposal.processMessage({
+      resolveCarriedTokens: async () => result.carriedTokens,
+      message: result.commitMessage,
+    }),
   ).rejects.toMatchObject({
     name: 'CommitRejectedError',
     reason: 'invalid',
@@ -96,8 +109,14 @@ test('leaversCommitEachOthersSelfRemoval', async () => {
   const joinedLeaf = joined.ownLeafIndex
   const authorProposal = await proposeSelfRemoval(author, { persist: () => {} })
   const joinedProposal = await proposeSelfRemoval(joined, { persist: () => {} })
-  await author.processMessage({ message: joinedProposal.frame })
-  await joined.processMessage({ message: authorProposal.frame })
+  await author.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(joinedProposal.frame),
+    message: joinedProposal.frame,
+  })
+  await joined.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(authorProposal.frame),
+    message: authorProposal.frame,
+  })
   expect(author.pendingProposals()).toHaveLength(2)
   expect(joined.pendingProposals()).toHaveLength(2)
 
@@ -108,6 +127,7 @@ test('leaversCommitEachOthersSelfRemoval', async () => {
   let recorded: unknown
   await expect(
     joined.processMessage({
+      resolveCarriedTokens: async () => result.carriedTokens,
       message: result.commitMessage,
       commitPolicy: (incoming) => {
         recorded = incoming
@@ -170,7 +190,11 @@ test('forgedSelfRemovalRefused', async () => {
   const snapshot = structuredClone(engineState(author))
   const forgedCommit = await rawCommit({ group: joined, proposals: [proposal] })
   await expect(
-    author.processMessage({ message: encode(mlsMessageEncoder, forgedCommit.commit) }),
+    author.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, forgedCommit.commit)),
+      message: encode(mlsMessageEncoder, forgedCommit.commit),
+    }),
   ).rejects.toMatchObject({
     name: 'CommitRejectedError',
     reason: 'invalid',
@@ -179,11 +203,16 @@ test('forgedSelfRemovalRefused', async () => {
   })
   expect(engineState(author)).toEqual(snapshot)
   await expect(
-    author.processMessage({ message: encode(mlsMessageEncoder, forgedProposal.message) }),
+    author.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, forgedProposal.message)),
+      message: encode(mlsMessageEncoder, forgedProposal.message),
+    }),
   ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'invalid' })
   expect(engineState(author)).toEqual(snapshot)
   expect(author.findMemberLeafIndex(author.credential.id)).toBe(target)
   const forgedPending = await deriveGroup({
+    capabilityTokens: [...fixtureLookup().held.values()],
     group: joined,
     state: forgedProposal.newState as EngineState,
   })
@@ -211,15 +240,23 @@ test('staleEpochProposalIgnored', async () => {
       remove: { removed: joined.ownLeafIndex },
     },
   })
-  const advanced = await renewLeaf({
-    now: Date.now,
-    group: author,
-    binding: await timedBinding({ identity, iat: 150, exp: 250 }),
-  })
+  const advanced = await renewLeaf(
+    fixtureOptions({
+      now: Date.now,
+      group: author,
+      binding: await timedBinding({ identity, iat: 150, exp: 250 }),
+    }),
+  )
   const snapshot = structuredClone(engineState(advanced.newGroup))
   const persist = vi.fn()
   for (const frame of [proposal.frame, encode(mlsMessageEncoder, publicProposal.message)]) {
-    await expect(advanced.newGroup.processMessage({ message: frame, persist })).resolves.toBeNull()
+    await expect(
+      advanced.newGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(frame),
+        message: frame,
+        persist,
+      }),
+    ).resolves.toBeNull()
   }
   expect(persist).not.toHaveBeenCalled()
   expect(engineState(advanced.newGroup)).toEqual(snapshot)
@@ -237,19 +274,31 @@ test('twoSelfRemovalsOneCommit', async () => {
     identity: third,
     binding: await timedBinding({ identity: third, iat: 100, exp: 200 }),
   })
-  await first.joined.processMessage({ message: second.message })
+  await first.joined.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(second.message),
+    message: second.message,
+  })
   const epoch = second.author.epoch
   const proposals = await Promise.all([
     proposeSelfRemoval(first.joined, { persist: () => {} }),
     proposeSelfRemoval(second.joined, { persist: () => {} }),
   ])
   for (const proposal of proposals) {
-    await second.author.processMessage({ message: proposal.frame })
+    await second.author.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(proposal.frame),
+      message: proposal.frame,
+    })
   }
   const [firstProposal, secondProposal] = proposals
   if (firstProposal == null || secondProposal == null) throw new Error('Missing proposal')
-  await first.joined.processMessage({ message: secondProposal.frame })
-  await second.joined.processMessage({ message: firstProposal.frame })
+  await first.joined.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(secondProposal.frame),
+    message: secondProposal.frame,
+  })
+  await second.joined.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(firstProposal.frame),
+    message: firstProposal.frame,
+  })
   const expected = second.author.pendingProposals()
   expect(
     expected.map(({ sender }) => (sender.kind === 'member' ? sender.leafIndex : undefined)).sort(),
@@ -261,6 +310,7 @@ test('twoSelfRemovalsOneCommit', async () => {
   for (const leaver of [first.joined, second.joined]) {
     let recorded: unknown
     await leaver.processMessage({
+      resolveCarriedTokens: async () => result.carriedTokens,
       message: result.commitMessage,
       commitPolicy: (incoming) => {
         recorded = incoming
@@ -283,7 +333,10 @@ test('twoSelfRemovalsOneCommit', async () => {
 test('an unrelated commit excludes pending self-removal', async () => {
   const { author, joined, peer } = await pair()
   const proposal = await proposeSelfRemoval(joined, { persist: () => {} })
-  await author.processMessage({ message: proposal.frame })
+  await author.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(proposal.frame),
+    message: proposal.frame,
+  })
   expect(author.pendingProposals()).toHaveLength(1)
   const result = await commitWithEntries({
     group: author,
@@ -291,7 +344,10 @@ test('an unrelated commit excludes pending self-removal', async () => {
     enacted: [],
     requireAdmin: false,
   })
-  await joined.processMessage({ message: result.commit })
+  await joined.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(result.commit),
+    message: result.commit,
+  })
   expect(engineState(joined).groupActiveState.kind).toBe('active')
   expect(joined.findMemberLeafIndex(peer.id)).toBeDefined()
   expect(Object.values(nativeState(nativeState(result.state)).unappliedProposals)).toHaveLength(0)

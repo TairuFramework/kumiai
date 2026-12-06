@@ -9,8 +9,8 @@ import type { YieldOptions } from './types.js'
 export type LeafBinding = {
   controller?: string
   prefix?: Array<SignedEvent>
-  capability?: string
-  holderGrant?: string
+  capabilityDigest?: string
+  holderGrantDigest?: string
   member?: { add: string; g: number }
   iat?: number
   leafKey: Uint8Array

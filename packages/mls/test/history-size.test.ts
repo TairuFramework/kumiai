@@ -12,6 +12,7 @@ import { HISTORY_HORIZON } from '../src/history.js'
 import type { VerifiedLedgerEntry } from '../src/ledger.js'
 import { signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import { foldControl, recordedLogOf } from '../src/registry.js'
+import { fixtureLookup, fixtureOptions } from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain, snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { engineKeyPackage, treeSnapshot } from './fixtures/engine.js'
@@ -131,11 +132,13 @@ test('historyCountsUtf8AndEveryCopy', async () => {
       entries: [...entries, consumer],
     }),
   ).toBe(historyBytes(resetPrefix) * 2 + proofUtf8Bytes)
-  const floating = await createGroup({
-    now: Date.now,
-    identity: agent(71),
-    groupID: 'floating-history',
-  })
+  const floating = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: agent(71),
+      groupID: 'floating-history',
+    }),
+  )
   expect(history.historySize({ tree: floating.group.members(), entries: [consumer] })).toBe(0)
 })
 
@@ -202,6 +205,7 @@ test('history does not shrink after a settlement', async () => {
     logEntry({ controller: did, op: 'log', proof: { chain: [rotate], events: [] } }),
   ]
   const state = await foldControl({
+    tokens: fixtureLookup(),
     entries: entries.map((verified, index) => ({ verified, entryID: String(index) })),
     anchor: { creatorDID: did, controller: did, version: 1 },
     groupID: 'history-log',
@@ -228,6 +232,7 @@ test('P2 workload fits the horizon held once', async () => {
   ]
   const drops: Array<FoldDrop> = []
   const state = await foldControl({
+    tokens: fixtureLookup(),
     entries: entries.map((verified, index) => ({ verified, entryID: String(index) })),
     anchor: { creatorDID: did, controller: did, version: 1 },
     groupID: 'history-log',
@@ -239,11 +244,13 @@ test('P2 workload fits the horizon held once', async () => {
   const tree = []
   for (let index = 0; index < 50; index++) {
     const identity = agent(80 + index)
-    const bundle = await createKeyPackageBundle({
-      now: Date.now,
-      identity,
-      controller: await bindingFor({ identity, prefix: log.chain }),
-    })
+    const bundle = await createKeyPackageBundle(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        controller: await bindingFor({ identity, prefix: log.chain }),
+      }),
+    )
     if (index > 0) tree.push(undefined)
     tree.push({ nodeType: nodeTypes.leaf, leaf: engineKeyPackage(bundle.publicPackage).leafNode })
   }

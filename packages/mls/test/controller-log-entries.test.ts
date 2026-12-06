@@ -39,6 +39,13 @@ import { leafAt, validateEntry } from '../src/lifecycle.js'
 import { verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { DEVICE_ENTRY_TYPE, recordedLogOf } from '../src/registry.js'
 import { acceptsCredential } from './fixtures/authentication.js'
+import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+  fixtureToken,
+  rememberToken,
+} from './fixtures/capability-tokens.js'
 import { denyEffects } from './fixtures/controller-chain.js'
 import { buildEpoch, type Epoch, type EpochMember } from './fixtures/controller-epoch.js'
 import {
@@ -156,19 +163,21 @@ async function fixture({ members = 1, creatorMember = false } = {}): Promise<Fix
     ? { id: epoch.did, prefix: epoch.log.chain, member: { add: member.add, g: 0 }, iat: 100 }
     : await timedBinding({ identity, iat: 100, exp: 900 })
   const tokens = new Map<string, string>()
-  const { group } = await createGroup({
-    now: Date.now,
-    identity,
-    groupID: 'controller-logs',
-    controller: binding,
-    controllerLog: epoch.log,
-    resolveLedgerEntries: async (ids) =>
-      ids.map((id) => {
-        const token = tokens.get(id)
-        if (token == null) throw new Error('Missing token')
-        return token
-      }),
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'controller-logs',
+      controller: binding,
+      controllerLog: epoch.log,
+      resolveLedgerEntries: async (ids) =>
+        ids.map((id) => {
+          const token = tokens.get(id)
+          if (token == null) throw new Error('Missing token')
+          return token
+        }),
+    }),
+  )
   const publish = (entries: Array<string>) => {
     for (const token of entries) tokens.set(ledgerEntryDigest(token), token)
   }
@@ -185,19 +194,21 @@ async function grant({ f, identity, exp = 800 }: GrantParams): Promise<Controlle
   return {
     id: f.did,
     prefix: f.log.chain,
-    capability: stringifyToken(
-      await f.member.identity.signToken({
-        payload: {
-          sub: f.did,
-          aud: identity.id,
-          act: 'authenticate',
-          res: 'kumiai/mls-leaf',
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
-          iat: 150,
-          exp,
-          mbr: { add: f.member.add, g: 0 },
-        },
-      }),
+    capabilityDigest: rememberToken(
+      stringifyToken(
+        await f.member.identity.signToken({
+          payload: {
+            sub: f.did,
+            aud: identity.id,
+            act: 'authenticate',
+            res: 'kumiai/mls-leaf',
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            iat: 150,
+            exp,
+            mbr: { add: f.member.add, g: 0 },
+          },
+        }),
+      ),
     ),
   }
 }
@@ -278,13 +289,15 @@ test('createGroup with a creator log that already denies an edge device seeds th
       }),
     ],
   }
-  const { group } = await createGroup({
-    now: Date.now,
-    identity: f.identity,
-    groupID: 'seed-denial',
-    controller: f.binding,
-    controllerLog: log,
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: f.identity,
+      groupID: 'seed-denial',
+      controller: f.binding,
+      controllerLog: log,
+    }),
+  )
   const peer = agent(61)
   const { invite } = await api.createInvite({ group, identity: f.identity, recipientDID: peer.id })
   const bundle = await rawBundle({
@@ -324,12 +337,14 @@ test('lifecycle createGroup without controllerLog is refused', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(150000)
   const identity = agent(41)
   await expect(
-    createGroup({
-      now: Date.now,
-      identity,
-      groupID: 'missing-log',
-      controller: await timedBinding({ identity, iat: 100, exp: 900 }),
-    }),
+    createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'missing-log',
+        controller: await timedBinding({ identity, iat: 100, exp: 900 }),
+      }),
+    ),
   ).rejects.toMatchObject({ reason: 'member-unavailable' })
 })
 
@@ -343,14 +358,25 @@ test('renewLeaf with a new grant past the recorded lease succeeds when the bundl
     identity: new TextEncoder().encode(JSON.stringify({ id: f.identity.id, controller: binding })),
   }
   await expect(
-    validateEntry({ group: f.group, leaf: ownedLeaf({ ...leaf, credential }) }),
+    validateEntry({
+      judging: {
+        tokens: fixtureLookup(),
+        registry: f.group.registry,
+        stage: 'full',
+        mode: 'admit',
+      },
+      group: f.group,
+      leaf: ownedLeaf({ ...leaf, credential }),
+    }),
   ).rejects.toThrow()
-  const result = await api.renewLeaf({
-    now: Date.now,
-    group: f.group,
-    binding,
-    controllerLog: await renewed(f),
-  })
+  const result = await api.renewLeaf(
+    fixtureOptions({
+      now: Date.now,
+      group: f.group,
+      binding,
+      controllerLog: await renewed(f),
+    }),
+  )
   const log = recordedLogOf({ registry: result.newGroup.registry, controller: f.did })
   if (log == null) throw new Error('Missing recorded log')
   expect((await head(f.did, log)).members.get(f.member.add)?.lease).toBe(2000)
@@ -359,13 +385,15 @@ test('renewLeaf with a new grant past the recorded lease succeeds when the bundl
 test('commitWithEntries validates an Add against the candidate registry', async () => {
   const f = await fixture()
   const empty = { chain: f.log.chain, events: [] }
-  const { group } = await createGroup({
-    now: Date.now,
-    identity: f.identity,
-    groupID: 'add-candidate',
-    controller: f.binding,
-    controllerLog: empty,
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: f.identity,
+      groupID: 'add-candidate',
+      controller: f.binding,
+      controllerLog: empty,
+    }),
+  )
   const bob = agent(62)
   const bundle = await rawBundle({
     group,
@@ -412,7 +440,10 @@ test("member processes an invite commit whose log entry carries the issuing memb
     invite,
   })
   f.publish(result.newGroup.ledgerTokens)
-  await joined.processMessage({ message: result.commitMessage })
+  await joined.processMessage({
+    resolveCarriedTokens: async () => result.carriedTokens,
+    message: result.commitMessage,
+  })
   expect(joined.findMemberLeafIndex(bob.id)).toBeDefined()
   expect(joined.registry).toEqual(result.newGroup.registry)
 })
@@ -432,7 +463,11 @@ test('commit adding an mbr leaf without the needed log entry is refused', async 
     ],
   })
   await expect(
-    f.group.processMessage({ message: encode(mlsMessageEncoder, result.commit) }),
+    f.group.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, result.commit)),
+      message: encode(mlsMessageEncoder, result.commit),
+    }),
   ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'binding' })
 })
 
@@ -476,7 +511,10 @@ test('publishControllerLog settles without a revoke', async () => {
   expect(result).not.toBeNull()
   if (result == null) throw new Error('Missing log commit')
   f.publish(result.newGroup.ledgerTokens)
-  await joined.processMessage({ message: result.commitMessage })
+  await joined.processMessage({
+    resolveCarriedTokens: async () => result.carriedTokens,
+    message: result.commitMessage,
+  })
   expect(recordedLogOf({ registry: joined.registry, controller: f.did })?.chain).toEqual(log.chain)
   expect(await api.publishControllerLog({ group: result.newGroup, log })).toBeNull()
 })
@@ -495,18 +533,20 @@ test('log entry from a device bound to another controller is refused', async () 
   const binding = {
     id: did,
     prefix: [inception],
-    capability: stringifyToken(
-      await signer.signToken({
-        payload: {
-          sub: did,
-          aud: outsider.id,
-          act: 'authenticate',
-          res: 'kumiai/mls-leaf',
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: outsider.publicKey }),
-          iat: 100,
-          exp: 900,
-        },
-      }),
+    capabilityDigest: rememberToken(
+      stringifyToken(
+        await signer.signToken({
+          payload: {
+            sub: did,
+            aud: outsider.id,
+            act: 'authenticate',
+            res: 'kumiai/mls-leaf',
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: outsider.publicKey }),
+            iat: 100,
+            exp: 900,
+          },
+        }),
+      ),
     ),
   }
   const bundle = await rawBundle({ group: f.group, identity: outsider, binding })
@@ -589,14 +629,19 @@ test('lapsed sender cannot publish a log entry', async () => {
 test('renewLeaf with controllerLog carries the renewal the new grant needs', async () => {
   const f = await fixture()
   const { author, joined } = await receiver(f)
-  const result = await api.renewLeaf({
-    now: Date.now,
-    group: author,
-    binding: await grant({ f, identity: f.identity, exp: 1500 }),
-    controllerLog: await renewed(f),
-  })
+  const result = await api.renewLeaf(
+    fixtureOptions({
+      now: Date.now,
+      group: author,
+      binding: await grant({ f, identity: f.identity, exp: 1500 }),
+      controllerLog: await renewed(f),
+    }),
+  )
   f.publish(result.newGroup.ledgerTokens)
-  await joined.processMessage({ message: result.commitMessage })
+  await joined.processMessage({
+    resolveCarriedTokens: async () => result.carriedTokens,
+    message: result.commitMessage,
+  })
   expect(joined.registry).toEqual(result.newGroup.registry)
   expect(engineState(joined).groupContext.treeHash).toEqual(
     engineState(result.newGroup).groupContext.treeHash,
@@ -705,14 +750,17 @@ test('an unchanged evidenced child retains its binding against the candidate reg
     iat: 100,
     exp: 800,
     issuer,
-    parent: parent.capability,
+    parent: fixtureToken(parent.capabilityDigest),
   })
   const withChild = await lowLevelWelcome({
     group: withBystander.author,
     identity: child,
     binding: childBinding,
   })
-  await withBystander.joined.processMessage({ message: withChild.message })
+  await withBystander.joined.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(withChild.message),
+    message: withChild.message,
+  })
   const revoke = await createRotate({
     seed: f.seed,
     profile: 0,
@@ -728,12 +776,26 @@ test('an unchanged evidenced child retains its binding against the candidate reg
   expect(result.status).toBe('built')
   if (result.status !== 'built') throw new Error('Missing revoke')
   f.publish(result.result.newGroup.ledgerTokens)
-  await withChild.joined.processMessage({ message: result.result.commitMessage })
-  await withBystander.joined.processMessage({ message: result.result.commitMessage })
+  await withChild.joined.processMessage({
+    resolveCarriedTokens: async () => result.result.carriedTokens,
+    message: result.result.commitMessage,
+  })
+  await withBystander.joined.processMessage({
+    resolveCarriedTokens: async () => result.result.carriedTokens,
+    message: result.result.commitMessage,
+  })
   expect(withChild.joined.findMemberLeafIndex(child.id)).toBeDefined()
   const update = await rawCommit({ group: withChild.joined })
-  await result.result.newGroup.processMessage({ message: encode(mlsMessageEncoder, update.commit) })
-  await withBystander.joined.processMessage({ message: encode(mlsMessageEncoder, update.commit) })
+  await result.result.newGroup.processMessage({
+    resolveCarriedTokens: async () =>
+      fixtureCarriedTokens(encode(mlsMessageEncoder, update.commit)),
+    message: encode(mlsMessageEncoder, update.commit),
+  })
+  await withBystander.joined.processMessage({
+    resolveCarriedTokens: async () =>
+      fixtureCarriedTokens(encode(mlsMessageEncoder, update.commit)),
+    message: encode(mlsMessageEncoder, update.commit),
+  })
   expect(withBystander.joined.epoch).toBe(update.newState.groupContext.epoch)
   expect(engineState(withBystander.joined).groupContext.treeHash).toEqual(
     update.newState.groupContext.treeHash,
@@ -744,7 +806,9 @@ test('an unchanged evidenced child retains its binding against the candidate reg
   expect(leafAt(engineState(withBystander.joined).ratchetTree, childIndex)?.credential).toEqual(
     leafAt(update.newState.ratchetTree, childIndex)?.credential,
   )
-  expect(withBystander.joined.bindingOfDID(child.id)?.capability).toBe(childBinding.capability)
+  expect(withBystander.joined.bindingOfDID(child.id)?.capabilityDigest).toBe(
+    childBinding.capabilityDigest,
+  )
 })
 
 test.each(['author', 'receiver'] as const)(
@@ -765,7 +829,11 @@ test.each(['author', 'receiver'] as const)(
       ],
     })
     if (added.welcome == null) throw new Error('Missing Welcome')
-    const context = nativeContext(nativeContext(await resolveMLSContext()))
+    const context = nativeContext(
+      nativeContext(
+        await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+      ),
+    )
     const welcome = added.welcome.welcome
     const state = await withJudging({
       context: nativeContext(context),
@@ -784,7 +852,11 @@ test.each(['author', 'receiver'] as const)(
       credential: { id: f.member.identity.id, groupID: f.group.groupID },
       ledger: [...f.group.ledger],
     })
-    const firstAuthor = await deriveGroup({ group: f.group, state: added.newState as EngineState })
+    const firstAuthor = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
+      group: f.group,
+      state: added.newState as EngineState,
+    })
     const peer = agent(63)
     const peerBundle = await rawBundle({
       group: firstAuthor,
@@ -799,7 +871,11 @@ test.each(['author', 'receiver'] as const)(
     })
     if (peerCommit.welcome == null) throw new Error('Missing peer Welcome')
     const peerWelcome = peerCommit.welcome.welcome
-    const peerContext = nativeContext(nativeContext(await resolveMLSContext()))
+    const peerContext = nativeContext(
+      nativeContext(
+        await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+      ),
+    )
     const peerState = await withJudging({
       context: nativeContext(peerContext),
       judging: { registry: firstAuthor.registry, stage: 'full', mode: 'admit' },
@@ -817,8 +893,13 @@ test.each(['author', 'receiver'] as const)(
       credential: { id: peer.id, groupID: f.group.groupID },
       ledger: [...f.group.ledger],
     })
-    await member.processMessage({ message: encode(mlsMessageEncoder, peerCommit.commit) })
+    await member.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, peerCommit.commit)),
+      message: encode(mlsMessageEncoder, peerCommit.commit),
+    })
     const author = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
       group: firstAuthor,
       state: peerCommit.newState as EngineState,
     })
@@ -831,7 +912,10 @@ test.each(['author', 'receiver'] as const)(
       requireAdmin: false,
     })
     if (side === 'receiver') {
-      await receiver.processMessage({ message: result.commit })
+      await receiver.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(result.commit),
+        message: result.commit,
+      })
       expect(receiver.epoch).toBe(nativeState(nativeState(result.state)).groupContext.epoch)
       expect(engineState(receiver).groupContext.treeHash).toEqual(
         nativeState(nativeState(result.state)).groupContext.treeHash,
@@ -924,7 +1008,10 @@ test.each(['completed', 'failed'] as const)(
     })
     expect(result.newGroup.ledgerTokens).toEqual([...originalInvite.ledgerEntries, clock])
     f.publish(result.newGroup.ledgerTokens)
-    await receiving.joined.processMessage({ message: result.commitMessage })
+    await receiving.joined.processMessage({
+      resolveCarriedTokens: async () => result.carriedTokens,
+      message: result.commitMessage,
+    })
     expect(receiving.joined.registry).toEqual(result.newGroup.registry)
     expect(readLedgerHead(result.newGroup)?.head).toEqual(
       computeHead({
@@ -932,11 +1019,13 @@ test.each(['completed', 'failed'] as const)(
         entryIDs: result.invite.ledgerEntries.map(ledgerEntryDigest),
       }),
     )
-    const renewed = await api.renewLeaf({
-      now: Date.now,
-      group: receiving.author,
-      binding: await timedBinding({ identity: f.identity, iat: 175, exp: 900 }),
-    })
+    const renewed = await api.renewLeaf(
+      fixtureOptions({
+        now: Date.now,
+        group: receiving.author,
+        binding: await timedBinding({ identity: f.identity, iat: 175, exp: 900 }),
+      }),
+    )
     const deliveredInvite = structuredClone(invite)
     const failure = new Error('Retry build failed')
     vi.spyOn(lifecycle, 'prepareLifecycleGate').mockRejectedValueOnce(failure)
@@ -1038,11 +1127,13 @@ test.each(['completed', 'failed'] as const)(
     expect(result.newGroup.ledgerTokens).toEqual([...members.author.ledgerTokens, token, clock])
     expect(result.newGroup.findMemberLeafIndex(peer.id)).toBeUndefined()
     expect(result.newGroup.registry.controllers.get(f.did)?.timeFloor).toBe(150)
-    const renewed = await api.renewLeaf({
-      now: Date.now,
-      group: members.author,
-      binding: await timedBinding({ identity: f.identity, iat: 175, exp: 900 }),
-    })
+    const renewed = await api.renewLeaf(
+      fixtureOptions({
+        now: Date.now,
+        group: members.author,
+        binding: await timedBinding({ identity: f.identity, iat: 175, exp: 900 }),
+      }),
+    )
     const withoutClock = await api.removeMember({
       group: renewed.newGroup,
       leafIndex: index,
@@ -1079,7 +1170,10 @@ test('renewal then clock in one envelope uses the renewed lease on commit and re
   })
   const result = await api.commitLedgerEntries({ group: author, tokens: [renewal, clock] })
   f.publish(result.newGroup.ledgerTokens)
-  await joined.processMessage({ message: result.commitMessage })
+  await joined.processMessage({
+    resolveCarriedTokens: async () => result.carriedTokens,
+    message: result.commitMessage,
+  })
   expect(joined.registry).toEqual(result.newGroup.registry)
   expect(joined.registry.controllers.get(f.did)?.attestations.size).toBe(1)
   expect(

@@ -27,6 +27,7 @@ import { signLedgerEntry } from '../src/ledger.js'
 import { DEVICE_ENTRY_TYPE, type DeviceValue } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
+import { fixtureCarriedTokens, fixtureToken, rememberToken } from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain, snapshotForChain } from './fixtures/controller-chain.js'
 import {
   buildBoundKeyPackageBundle,
@@ -67,7 +68,8 @@ describe('attack: thief holds only an authenticate capability', () => {
       capability,
     })
 
-    const attackerAuthCap = parseMLSCredentialIdentity(attackerLeaf.identity).controller?.capability
+    const attackerAuthCap = parseMLSCredentialIdentity(attackerLeaf.identity).controller
+      ?.capabilityDigest
     if (attackerAuthCap == null) {
       throw new Error('test setup: expected a bound leaf carrying an authenticate capability')
     }
@@ -131,7 +133,10 @@ describe('attack: admin-as-controller', () => {
     })
     const deviceGroup = selfReg.newGroup
     publishTokens(tokens, deviceGroup)
-    await creatorGroup.processMessage({ message: selfReg.commitMessage })
+    await creatorGroup.processMessage({
+      resolveCarriedTokens: async () => selfReg.carriedTokens,
+      message: selfReg.commitMessage,
+    })
 
     const roleToken = await signLedgerEntry({
       identity: creatorIdentity,
@@ -145,7 +150,10 @@ describe('attack: admin-as-controller', () => {
     const grant = await commitLedgerEntries({ group: creatorGroup, tokens: [roleToken] })
     creatorGroup = grant.newGroup
     publishTokens(tokens, creatorGroup)
-    await deviceGroup.processMessage({ message: grant.commitMessage })
+    await deviceGroup.processMessage({
+      resolveCarriedTokens: async () => grant.carriedTokens,
+      message: grant.commitMessage,
+    })
 
     const grantToken = await signLedgerEntry({
       identity: managerIdentity,
@@ -160,7 +168,10 @@ describe('attack: admin-as-controller', () => {
     publishTokens(tokens, byDevice.newGroup)
 
     await expect(
-      creatorGroup.processMessage({ message: byDevice.commitMessage }),
+      creatorGroup.processMessage({
+        resolveCarriedTokens: async () => byDevice.carriedTokens,
+        message: byDevice.commitMessage,
+      }),
     ).resolves.not.toThrow()
     expect(creatorGroup.roster.roles.get(normalizeDID('did:key:zNewAdmin'))).toBe('admin')
   })
@@ -271,12 +282,12 @@ describe('attack: history hidden in advisory or clock entries', async () => {
     expect(seed.verified.entry.value).toMatchObject({ op: 'seed' })
     expect(group.ledgerTokens).toEqual([seed.token])
     const binding = group.bindingOfDID(identity.id)
-    if (binding?.capability == null) throw new Error('Missing leaf capability')
+    if (binding?.capabilityDigest == null) throw new Error('Missing leaf capability')
     const base: DeviceValue =
       op === 'clock'
         ? {
             op,
-            time: readCapability(binding.capability).payload.iat,
+            time: readCapability(fixtureToken(binding.capabilityDigest)).payload.iat,
           }
         : { op, logLength: 2, headDigest: 'advisory' }
     for (const extra of fields) {
@@ -314,12 +325,12 @@ describe('attack: history hidden in advisory or clock entries', async () => {
         expect(seed.verified.entry.value).toMatchObject({ op: 'seed' })
         expect(members.joined.ledgerTokens).toEqual([seed.token])
         const binding = members.group.bindingOfDID(identity.id)
-        if (binding?.capability == null) throw new Error('Missing leaf capability')
+        if (binding?.capabilityDigest == null) throw new Error('Missing leaf capability')
         const base: DeviceValue =
           op === 'clock'
             ? {
                 op,
-                time: readCapability(binding.capability).payload.iat,
+                time: readCapability(fixtureToken(binding.capabilityDigest)).payload.iat,
               }
             : { op, logLength: 2, headDigest: 'advisory' }
         const token = await signLedgerEntry({
@@ -371,7 +382,7 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
     ...rev,
     sigs: [toB64U(ed25519.sign(canonicalBytes(rev.event), new Uint8Array(32).fill(61)))],
   }
-  const delegated = { ...rev, event: { ...rev.event, cap: 'forged-grant' } }
+  const delegated = { ...rev, event: { ...rev.event, capDigest: rememberToken('forged-grant') } }
   const cases: Array<{
     attack: string
     reason: RevokeProofReason
@@ -529,7 +540,10 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
         const accepted = await enact(group, [token])
         group = accepted.group
         publish(setup.tokens, [token])
-        await members.joined.processMessage({ message: accepted.message })
+        await members.joined.processMessage({
+          resolveCarriedTokens: async () => fixtureCarriedTokens(accepted.message),
+          message: accepted.message,
+        })
       }
       if (recorded) {
         const first = await signLedgerEntry({
@@ -550,7 +564,10 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
         const accepted = await enact(group, [first])
         group = accepted.group
         publish(setup.tokens, [first])
-        await members.joined.processMessage({ message: accepted.message })
+        await members.joined.processMessage({
+          resolveCarriedTokens: async () => fixtureCarriedTokens(accepted.message),
+          message: accepted.message,
+        })
       }
       const token = await signLedgerEntry({
         identity: setup.identity,

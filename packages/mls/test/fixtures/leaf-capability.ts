@@ -19,6 +19,7 @@ import type { Credential } from 'ts-mls'
 import { defaultCredentialTypes } from 'ts-mls'
 
 import { asControllerLog } from '../../src/controller-log.js'
+import { rememberToken } from './capability-tokens.js'
 
 export type LeafCapabilityFixtureOptions = {
   child?: Record<string, unknown>
@@ -42,7 +43,7 @@ export type LeafCapabilityFixture = {
     iat: number
     nbf: number
     exp: number
-    cap: string
+    capDigest: string
   }
   rawChild: (claims: string, signingSeed?: Uint8Array<ArrayBuffer>) => string
   inception: SignedEvent<InceptionEvent>
@@ -71,7 +72,7 @@ export async function leafCapabilityFixture(
     nbf: 1000,
     exp: 10000,
     ...options.parent,
-    ...(options.depth ? { cap: 'extra-parent' } : {}),
+    ...(options.depth ? { capDigest: 'a'.repeat(64) } : {}),
   }
   const parent = stringifyToken(await controller.signToken({ payload: parentPayload }))
   const childPayload = {
@@ -83,7 +84,7 @@ export async function leafCapabilityFixture(
     iat: 2000,
     nbf: 2000,
     exp: 3000,
-    cap: parent,
+    capDigest: rememberToken(parent),
     ...options.child,
   }
   const signer = options.wrongSigner ? device : trusted
@@ -106,7 +107,12 @@ export async function leafCapabilityFixture(
     identity: new TextEncoder().encode(
       JSON.stringify({
         id,
-        controller: { id: controller.id, prefix: [inception], capability, holderGrant },
+        controller: {
+          id: controller.id,
+          prefix: [inception],
+          capabilityDigest: rememberToken(capability),
+          holderGrantDigest: rememberToken(holderGrant),
+        },
       }),
     ),
   })

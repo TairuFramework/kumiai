@@ -39,7 +39,7 @@ function commitFrames(hub: FakeHub, recoverySecret: Uint8Array) {
 
 async function journalledButNeverPublished(
   member: TestPeer,
-  entry: Pick<JournalEntry, 'expectedHead' | 'kind' | 'bodies'> &
+  entry: Pick<JournalEntry, 'expectedHead' | 'kind' | 'bodies' | 'tokens'> &
     Partial<Pick<JournalEntry, 'journal'>>,
 ): Promise<MemoryCommitJournal> {
   const commit = member.mls.buildCommit(entry.bodies)
@@ -49,6 +49,7 @@ async function journalledButNeverPublished(
       expectedHead: entry.expectedHead,
       epoch: member.mls.epoch(),
       commit,
+      tokens: entry.tokens,
       bodies: entry.bodies,
       kind: entry.kind,
       journal: entry.journal ?? commit,
@@ -200,6 +201,7 @@ describe('restart replay closes the crash window', () => {
     const journal = await journalledButNeverPublished(seed, {
       expectedHead: null,
       kind: 'ledger',
+      tokens: [],
       bodies: [token],
     })
     await seed.peer.dispose()
@@ -234,6 +236,7 @@ describe('restart replay closes the crash window', () => {
     const journal = await journalledButNeverPublished(seed, {
       expectedHead: null,
       kind: 'ledger',
+      tokens: [],
       bodies: [token],
       journal: blob,
     })
@@ -269,6 +272,7 @@ describe('restart replay closes the crash window', () => {
     const journal = await journalledButNeverPublished(seed, {
       expectedHead: null,
       kind: 'invite',
+      tokens: [],
       bodies: [],
       journal: blob,
     })
@@ -325,6 +329,7 @@ describe('restart replay closes the crash window', () => {
     const journal = await journalledButNeverPublished(seed, {
       expectedHead: null,
       kind: 'remove',
+      tokens: [],
       bodies: [],
     })
     await seed.peer.dispose()
@@ -362,6 +367,7 @@ describe('restart replay closes the crash window', () => {
     const journal = await journalledButNeverPublished(seed, {
       expectedHead: null,
       kind: 'ledger',
+      tokens: [],
       bodies: [token],
     })
     await seed.peer.dispose()
@@ -529,6 +535,7 @@ describe('restart replay closes the crash window', () => {
     const journal = await journalledButNeverPublished(seed, {
       expectedHead: null,
       kind: 'ledger',
+      tokens: [],
       bodies: [poison],
     })
     const slot = journal.slot() as JournalEntry

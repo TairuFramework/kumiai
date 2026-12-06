@@ -2,6 +2,7 @@ import {
   type GroupHandle,
   type GroupOptions,
   restoreGroupState,
+  type SerializedGroupState,
   serializeGroupState,
 } from '@kumiai/mls'
 import type { RealMember } from '@kumiai/mls-rpc-testing'
@@ -19,6 +20,7 @@ export class RevisionConflictError extends Error {
 export type StoredRow = {
   epoch: number
   state: Uint8Array
+  serialized: SerializedGroupState
   ledger: Array<string>
   revision: number
 }
@@ -26,6 +28,7 @@ export type StoredRow = {
 type SaveParams = {
   expected: number
   state: Uint8Array
+  serialized: SerializedGroupState
   ledger: Array<string>
   record?: PendingAppFrame
   epoch?: number
@@ -46,6 +49,7 @@ export function createTransactionalStore(handle: GroupHandle): TransactionalStor
     {
       epoch: Number(handle.epoch),
       state: serializeGroupState(handle).mlsState,
+      serialized: serializeGroupState(handle),
       ledger: handle.ledgerTokens,
       revision: 0,
     },
@@ -67,11 +71,17 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
       await tail
       return storeOver({ ...row, state: row.state.slice() }, records)
     },
-    save: ({ expected, state, ledger, record, epoch }) => {
+    save: ({ expected, state, serialized, ledger, record, epoch }) => {
       const write = tail.then(async () => {
         await store.beforeWrite?.()
         if (row.revision !== expected) throw new RevisionConflictError(expected, row.revision)
-        row = { epoch: epoch ?? row.epoch, state: state.slice(), ledger, revision: expected + 1 }
+        row = {
+          epoch: epoch ?? row.epoch,
+          state: state.slice(),
+          serialized,
+          ledger,
+          revision: expected + 1,
+        }
         if (record != null && !store.records.has(record.frame.id)) {
           store.records.set(record.frame.id, record)
         }
@@ -107,7 +117,7 @@ export async function createTransactionalAccess({
   const restore = async (row: StoredRow): Promise<GroupHandle> => {
     return await restoreGroupState({
       serialized: {
-        ...serializeGroupState(member.handle),
+        ...row.serialized,
         mlsState: row.state,
         epoch: row.epoch,
         ledgerEntries: JSON.stringify(row.ledger),
@@ -158,6 +168,7 @@ export async function createTransactionalAccess({
           await store.save({
             expected: row.revision,
             state: serializeGroupState(current).mlsState,
+            serialized: serializeGroupState(current),
             ledger: current.ledgerTokens,
             epoch: Number(current.epoch),
           })
@@ -167,6 +178,7 @@ export async function createTransactionalAccess({
           await store.save({
             expected: row.revision,
             state: serializeGroupState(working).mlsState,
+            serialized: serializeGroupState(working),
             ledger: working.ledgerTokens,
             epoch: Number(working.epoch),
           })
@@ -182,6 +194,7 @@ export async function createTransactionalAccess({
         await store.save({
           expected: row.revision,
           state: serializeGroupState(next).mlsState,
+          serialized: serializeGroupState(next),
           ledger: next.ledgerTokens,
           epoch: Number(next.epoch),
         })
@@ -224,7 +237,13 @@ export async function createTransactionalAccess({
     access,
     pending: {
       persistOpened: (state, record) =>
-        store.save({ expected: openRevision, state, ledger: store.snapshot().ledger, record }),
+        store.save({
+          expected: openRevision,
+          state,
+          serialized: store.snapshot().serialized,
+          ledger: store.snapshot().ledger,
+          record,
+        }),
       list: async () => [...store.records.values()],
       complete: async (id) => {
         store.records.delete(id)

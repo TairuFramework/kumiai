@@ -8,9 +8,15 @@ import {
   type SignedEvent,
 } from '@kokuin/controller'
 import { createFullIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
-import { type ControllerBinding, exportGroupInfo, type GroupHandle } from '@kumiai/mls'
+import {
+  type ControllerBinding,
+  exportGroupInfo,
+  type GroupHandle,
+  mintTrustedGrant,
+} from '@kumiai/mls'
 import { independentPeer } from '@kumiai/mls-rpc-testing'
 
+import { fixtureOptions, rememberToken } from './capability-tokens.js'
 import { snapshotForChain } from './controller-chain.js'
 export const controllerSeed = new Uint8Array(32).fill(31)
 export const inception = await createInception({ seed: controllerSeed, profile: 0 })
@@ -46,21 +52,24 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
     ...(params.parent == null
       ? {}
       : {
-          holderGrant: (await timedBinding({ identity, iat, exp: iat + 1000, prefix })).capability,
+          holderGrantDigest: (await timedBinding({ identity, iat, exp: iat + 1000, prefix }))
+            .capabilityDigest,
         }),
-    capability: stringifyToken(
-      await signer.signToken({
-        payload: {
-          sub: controllerID,
-          aud: identity.id,
-          act: 'authenticate',
-          res: 'kumiai/mls-leaf',
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
-          iat,
-          exp,
-          ...(params.parent == null ? {} : { cap: params.parent }),
-        },
-      }),
+    capabilityDigest: rememberToken(
+      stringifyToken(
+        await signer.signToken({
+          payload: {
+            sub: controllerID,
+            aud: identity.id,
+            act: 'authenticate',
+            res: 'kumiai/mls-leaf',
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            iat,
+            exp,
+            ...(params.parent == null ? {} : { capDigest: rememberToken(params.parent) }),
+          },
+        }),
+      ),
     ),
   }
 }
@@ -93,14 +102,36 @@ export async function lowLevelExternal(params: {
   binding?: ControllerBinding
   resync?: boolean
 }) {
-  const peer = await independentPeer({
-    identity: params.identity,
-    controller: params.binding,
-    lifetime: {
-      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
-    },
-  })
+  const peer = await independentPeer(
+    fixtureOptions({
+      identity: params.identity,
+      controller: params.binding,
+      lifetime: {
+        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+      },
+    }),
+  )
   const { groupInfo } = await exportGroupInfo({ group: params.group })
   return peer.external(groupInfo, params.resync ?? true)
+}
+
+export async function trustedGrant(
+  identity: OwnIdentity,
+  prefix: Array<SignedEvent> = [inception],
+): Promise<string> {
+  const token = await mintTrustedGrant({
+    now: Date.now,
+    signer: await createControllerIdentity({
+      seed: controllerSeed,
+      profile: 0,
+      log: { chain: prefix, events: [] },
+    }),
+    controllerID,
+    audience: identity.id,
+    leafKey: identity.publicKey,
+    exp: Math.floor(Date.now() / 1000) + 7200,
+  })
+  rememberToken(token)
+  return token
 }

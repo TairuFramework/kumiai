@@ -59,7 +59,7 @@ import {
 } from './host-boundary.js'
 import { notifyHost } from './host-notice.js'
 import { createHubMux, type HubMux } from './hub-mux.js'
-import { createLedgerEntryResolver, encodeLedgerEntries } from './ledger-entries.js'
+import { createCommitEntryResolvers, sealCommitCompanion } from './ledger-entries.js'
 import { checkedFetchResult, createLogDelivery, type EpochFloor } from './log-delivery.js'
 import { createEpochRuntime } from './peer-epoch.js'
 import {
@@ -1152,6 +1152,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         }
 
         const commitDigest = digestAppliedCommit(commitFrame.commit)
+        const resolvers = createCommitEntryResolvers({
+          sealedEntries: commitFrame.sealedEntries,
+          openEntries: crypto.openEntries,
+        })
         if (pendingRecovery?.position === position && pendingRecovery.commitDigest === commitDigest)
           return advancedEpoch
         let localEpoch = await port.readEpoch()
@@ -1240,10 +1244,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
                   commit: commitFrame.commit,
                   context: {
                     senderDID: message.senderDID,
-                    resolveLedgerEntries: createLedgerEntryResolver({
-                      sealedEntries: commitFrame.sealedEntries,
-                      openEntries: crypto.openEntries,
-                    }),
+                    ...resolvers,
                   },
                 })
                 if (header?.external && result.advanced && !stranded) {
@@ -1447,15 +1448,21 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   type FrameCommitParams = {
     commit: Uint8Array
     bodies: Array<string>
+    tokens: Array<string>
     framedAt: number | null
   }
 
   const frameCommit = async ({
     commit,
     bodies,
+    tokens,
     framedAt,
   }: FrameCommitParams): Promise<{ payload: Uint8Array; epoch: number }> => {
-    const { sealed: sealedEntries, epoch } = await crypto.sealEntries(encodeLedgerEntries(bodies))
+    const { sealed: sealedEntries, epoch } = await sealCommitCompanion({
+      sealEntries: crypto.sealEntries,
+      entries: bodies,
+      tokens,
+    })
     if (framedAt != null && epoch !== framedAt) {
       throw new Error(
         'commit: the local group has already advanced past the epoch this commit was framed at. A commit is adopted in onAccepted, never before.',
@@ -1516,6 +1523,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     const { payload } = await frameCommit({
       commit: entry.commit,
       bodies: entry.bodies,
+      tokens: entry.tokens,
       framedAt: entry.epoch,
     })
     if (disposed) return false
@@ -1746,6 +1754,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         const { payload, epoch: framedEpoch } = await frameCommit({
           commit: pending.commit,
           bodies: pending.bodies,
+          tokens: pending.tokens,
           framedAt: crypto.frameEpoch(pending.commit),
         })
         assertLive()
@@ -1757,6 +1766,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           epoch: framedEpoch,
           commit: pending.commit,
           bodies: pending.bodies,
+          tokens: pending.tokens,
           kind: pending.kind,
           journal: pending.journal,
           ...(options?.holdLogSends === true ? { holdsLogSends: true } : {}),
@@ -2004,6 +2014,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           const { payload } = await frameCommit({
             commit: pending.commit,
             bodies: [],
+            tokens: [],
             framedAt: null,
           })
           assertLive()

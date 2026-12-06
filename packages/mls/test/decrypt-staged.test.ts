@@ -185,6 +185,16 @@ describe('GroupHandle.decryptStaged', () => {
       credential.identity = utf8.encode(identity)
       const persist = vi.fn(async () => {})
       const before = encodeEngine(engineCheckpoint(receiver))
+      if (identity === 'not-json-garbage') {
+        await expect(restore(before)).rejects.toThrow('Invalid MLS credential')
+        expect(persist).not.toHaveBeenCalled()
+        expect(encodeEngine(engineCheckpoint(receiver))).toEqual(before)
+        credential.identity = originalIdentity
+        await expect(receiver.decrypt({ message: sealed })).resolves.toMatchObject({
+          senderDID: alice.id,
+        })
+        return
+      }
       const restored = await restore(before)
 
       await expect(restored.decryptStaged({ message: sealed, opts: {}, persist })).rejects.toThrow(

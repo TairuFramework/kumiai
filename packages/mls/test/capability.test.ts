@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { verifyLeafCredential } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import * as mls from '../src/index.js'
+import { fixtureLookup, rememberRawToken, rememberToken } from './fixtures/capability-tokens.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 import { agent } from './fixtures/lifecycle-pipeline.js'
 
@@ -70,12 +71,13 @@ describe('capability issuing', () => {
     expect(payloadOf(token).cap).toBeUndefined()
     await expect(
       verifyLeafCredential({
+        deps: { tokens: fixtureLookup },
         credential: makeMLSCredential({
           identity: agent(41),
           controller: {
             id: f.controller.id,
             prefix: [f.inception],
-            capability: token,
+            capabilityDigest: rememberToken(token),
           },
         }),
         signaturePublicKey: f.device.publicKey,
@@ -86,14 +88,16 @@ describe('capability issuing', () => {
   test('mints a trusted grant at the 365-day ceiling', async () => {
     const f = await leafCapabilityFixture()
     vi.spyOn(Date, 'now').mockReturnValue(2000000)
-    const parent = await mls.mintTrustedGrant({
-      now: Date.now,
-      signer: f.controller,
-      controllerID: f.controller.id,
-      audience: f.trusted.id,
-      leafKey: f.trusted.publicKey,
-      exp: 31538000,
-    })
+    const parent = rememberRawToken(
+      await mls.mintTrustedGrant({
+        now: Date.now,
+        signer: f.controller,
+        controllerID: f.controller.id,
+        audience: f.trusted.id,
+        leafKey: f.trusted.publicKey,
+        exp: 31538000,
+      }),
+    )
     expect(payloadOf(parent)).toMatchObject({
       iss: f.controller.id,
       sub: f.controller.id,
@@ -125,10 +129,11 @@ describe('capability issuing', () => {
       aud: f.device.id,
       iat: 2000,
       exp: 10000,
-      cap: f.parent,
+      capDigest: rememberToken(f.parent),
     })
     await expect(
       verifyLeafCredential({
+        deps: { tokens: fixtureLookup },
         credential: f.credential(token),
         signaturePublicKey: f.device.publicKey,
       }),
@@ -212,7 +217,7 @@ describe('capability issuing', () => {
     { aud: 'did:key:foreign' },
     { cnf: { kid: 'bad-key' } },
     { act: 'manage', res: 'kumiai/devices' },
-    { cap: 'extra-parent' },
+    { capDigest: rememberToken('extra-parent') },
   ])('refuses an unsuitable parent %j', async (parent) => {
     const f = await leafCapabilityFixture({ parent })
     vi.spyOn(Date, 'now').mockReturnValue(2000000)
@@ -236,14 +241,16 @@ describe('capability issuing', () => {
       keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(91) }],
     })
     vi.spyOn(Date, 'now').mockReturnValue(2000000)
-    const parent = await mls.mintTrustedGrant({
-      now: Date.now,
-      signer: f.controller,
-      controllerID: f.controller.id,
-      audience: trusted.id,
-      leafKey: trusted.publicKey,
-      exp: 10000,
-    })
+    const parent = rememberRawToken(
+      await mls.mintTrustedGrant({
+        now: Date.now,
+        signer: f.controller,
+        controllerID: f.controller.id,
+        audience: trusted.id,
+        leafKey: trusted.publicKey,
+        exp: 10000,
+      }),
+    )
     for (let i = 0; i < 2; i++) {
       const token = await mls.mintLeafCapability({
         now: Date.now,
@@ -256,6 +263,7 @@ describe('capability issuing', () => {
       })
       await expect(
         verifyLeafCredential({
+          deps: { tokens: fixtureLookup },
           credential: f.credential(token),
           signaturePublicKey: f.device.publicKey,
         }),

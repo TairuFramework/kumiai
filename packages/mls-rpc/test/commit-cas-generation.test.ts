@@ -128,7 +128,9 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
       const view: Hub = {
         publish: async (params) => {
           if (params.publishID != null && ++publishes === 1) {
-            const { sealed } = await crypto.sealEntries(encodeLedgerEntries([]))
+            const { sealed } = await crypto.sealEntries(
+              encodeLedgerEntries({ entries: [], tokens: [] }),
+            )
             await hub.publish({
               senderDID: observer.identity.id,
               topicID: commitTopic(secret),
@@ -187,6 +189,7 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
         })
         return {
           commit: built.commitMessage,
+          tokens: [],
           bodies: [token],
           kind: 'ledger' as const,
           journal: serializeGroupState(built.newGroup).mlsState,
@@ -300,7 +303,9 @@ async function reservationPeer(name: string, loseCAS: boolean) {
         if (params.publishID != null) {
           publishes++
           if (loseCAS) {
-            const { sealed } = await crypto.sealEntries(encodeLedgerEntries([]))
+            const { sealed } = await crypto.sealEntries(
+              encodeLedgerEntries({ entries: [], tokens: [] }),
+            )
             await hub.publish({
               senderDID: receiver.identity.id,
               topicID: params.topicID,
@@ -348,6 +353,7 @@ async function reservationPeer(name: string, loseCAS: boolean) {
     generations.push(await generation(receiver.peer, commit))
     return {
       commit,
+      tokens: [],
       bodies: [],
       kind: 'ledger' as const,
       journal: serializeGroupState(built.newGroup).mlsState,

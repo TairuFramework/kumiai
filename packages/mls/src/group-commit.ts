@@ -2,7 +2,13 @@ import type { ControllerLog } from '@kokuin/controller'
 import { normalizeDID, type SigningIdentity } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 
-import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
+import { CAPABILITY_TOKENS_EXTENSION_TYPE, LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
+import {
+  advanceTokenSet,
+  citedTokenDigests,
+  encodeCapabilityTokens,
+  tokenSetOf,
+} from './capability-tokens.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
 import { credentialContext } from './engine/authentication.js'
@@ -20,7 +26,13 @@ import { toIncomingChange } from './engine/incoming.js'
 import type { KeyPackageBytes } from './engine/key-package-codec.js'
 import { assertStateHasNoPendingLeafProposals } from './engine/pending-proposals.js'
 import type { EngineState } from './engine/state.js'
-import { packageLeaf, stateLeafTree, stateWithPending } from './engine/state-access.js'
+import {
+  packageLeaf,
+  packageTokens,
+  stateLeafTree,
+  stateWithPending,
+} from './engine/state-access.js'
+import { treeView } from './engine/tree.js'
 import { encodeControlEnvelope } from './envelope.js'
 import { foldEnvelope } from './envelope-fold.js'
 import type { FoldInput } from './fold.js'
@@ -36,6 +48,7 @@ import {
   mutexFor,
 } from './group-handle.js'
 import { controllerLogDelta, preservationClock } from './group-lifecycle.js'
+import { treeBindings } from './group-tokens.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from './head.js'
 import {
   ledgerEntryDigest,
@@ -192,15 +205,20 @@ export type CommitWithEntriesParams = YieldOptions & {
   proposals: Array<EngineProposal>
   pendingState?: EngineState
   enacted: Array<string>
+  capabilityTokens?: Array<string>
   ratchetTreeExtension?: boolean
   requireAdmin?: boolean
   commitState?: EngineState
   now?: Now
 }
 
-export async function commitWithEntries(
-  params: CommitWithEntriesParams,
-): Promise<EngineCommit & { enacted: Array<string> }> {
+export async function commitWithEntries(params: CommitWithEntriesParams): Promise<
+  EngineCommit & {
+    enacted: Array<string>
+    carriedTokens: Array<string>
+    capabilityTokens: Array<string>
+  }
+> {
   const { group, proposals: extraProposals } = params
   if (extraProposals.some(isAddProposal) && !params.ratchetTreeExtension) {
     throw new Error('commitWithEntries: ratchet-tree extension is required for an Add')
@@ -209,6 +227,14 @@ export async function commitWithEntries(
   assertStateHasNoPendingLeafProposals(params.commitState)
   assertStateHasNoPendingLeafProposals(params.pendingState)
   const enacted = [...params.enacted]
+  const addTokens = extraProposals.flatMap((proposal) =>
+    isAddProposal(proposal) ? packageTokens(proposal.keyPackage) : [],
+  )
+  const supplied = tokenSetOf(params.capabilityTokens ?? [])
+  const tokens = {
+    held: group.capabilityTokens,
+    carried: tokenSetOf([...supplied.values(), ...addTokens]),
+  }
   if (group.anchor.controller != null && group.findMemberLeafIndex(group.credential.id) == null) {
     throw new Error('the committer must hold a leaf')
   }
@@ -233,6 +259,7 @@ export async function commitWithEntries(
   }
   const foldEntries = async () =>
     await foldEnvelope({
+      tokens,
       crypto: group.crypto,
       yield: params.yield,
       baseRoster: group.roster,
@@ -259,6 +286,7 @@ export async function commitWithEntries(
     extraProposals,
   )
   const clocks = await preservationClock({
+    tokens,
     yield: params.yield,
     group,
     candidateTree,
@@ -325,6 +353,7 @@ export async function commitWithEntries(
   const extensions = entryIDs.length > 0 ? extensionsWithHead(group, entryIDs) : undefined
 
   const gate = await prepareLifecycleGate({
+    tokens,
     yield: params.yield,
     group,
     entries: inputs.map(({ verified }) => verified),
@@ -350,10 +379,22 @@ export async function commitWithEntries(
   for (const proposal of proposals) {
     if (isAddProposal(proposal)) {
       const leaf = packageLeaf(proposal.keyPackage)
+      if (leaf.identity != null) {
+        const binding = parseMLSCredentialIdentity(leaf.identity).controller
+        advanceTokenSet({
+          held: new Map(),
+          carried: tokenSetOf(packageTokens(proposal.keyPackage)),
+          cited: citedTokenDigests({
+            leaves: [{ ...binding, leafKey: leaf.signaturePublicKey }],
+            ledger: [],
+          }),
+        })
+      }
       const identity = leaf.identity
       if (identity != null) {
         if (params.now == null) throw new Error('commitWithEntries: an Add needs a clock')
         assertBindingAuthorTime({
+          tokens,
           controller: parseMLSCredentialIdentity(identity).controller,
           nowSeconds: Math.floor(params.now() / 1000),
         })
@@ -362,6 +403,7 @@ export async function commitWithEntries(
         group,
         leaf,
         judging: {
+          tokens,
           registry: fold.registry,
           stage: 'full',
           mode: 'admit',
@@ -372,6 +414,7 @@ export async function commitWithEntries(
   }
   const candidateRegistry = fold.registry
   const result = await withJudging({
+    tokens,
     context: engineContextFor(group),
     judging: {
       registry: group.anchor.controller == null ? undefined : candidateRegistry,
@@ -384,6 +427,7 @@ export async function commitWithEntries(
         context: credentialContext(context, async (item) => {
           const retained = item.previous != null && isUnchangedCredential(item.previous, item.leaf)
           return withJudging({
+            tokens,
             context: engineContextFor(group),
             judging: {
               registry: group.anchor.controller == null ? undefined : candidateRegistry,
@@ -398,6 +442,29 @@ export async function commitWithEntries(
         proposals,
         extensions,
         ratchetTreeExtension,
+        groupInfoExtensions: ratchetTreeExtension
+          ? [
+              {
+                type: CAPABILITY_TOKENS_EXTENSION_TYPE,
+                data: encodeCapabilityTokens([
+                  ...advanceTokenSet({
+                    ...tokens,
+                    cited: citedTokenDigests({
+                      leaves: treeBindings(candidateTree),
+                      ledger: [
+                        ...group.ledger,
+                        ...inputs.map(({ verified, entryID }) => ({
+                          verified,
+                          entryID,
+                          token: '',
+                        })),
+                      ],
+                    }),
+                  }).values(),
+                ]),
+              },
+            ]
+          : undefined,
         authenticatedData:
           entryIDs.length > 0
             ? encodeControlEnvelope({ v: 1, entries: entryIDs })
@@ -405,7 +472,21 @@ export async function commitWithEntries(
       }),
   })
   await gate.postApply(result.state)
-  return { ...result, enacted }
+  const next = advanceTokenSet({
+    ...tokens,
+    cited: citedTokenDigests({
+      leaves: treeBindings(treeView(result.state)),
+      ledger: [
+        ...group.ledger,
+        ...inputs.map(({ verified, entryID }) => ({ verified, entryID, token: '' })),
+      ],
+    }),
+  })
+  const added = tokenSetOf(addTokens)
+  const carriedTokens = [...next]
+    .filter(([digest]) => !group.capabilityTokens.has(digest) && !added.has(digest))
+    .map(([, token]) => token)
+  return { ...result, enacted, carriedTokens, capabilityTokens: [...next.values()] }
 }
 
 function entriesAddedByInvite(group: GroupHandle, invite: Invite): Array<string> {
@@ -422,6 +503,7 @@ export type CommitLedgerEntriesResult = {
   commitMessage: Uint8Array
   newGroup: GroupHandle
   epoch: bigint
+  carriedTokens: Array<string>
 }
 
 export type CommitLedgerEntriesParams = YieldOptions & {
@@ -444,9 +526,15 @@ export async function commitLedgerEntries({
       proposals: [],
       enacted: tokens,
     })
-    const newGroup = await deriveGroup({ group, state: result.state, options })
+    const newGroup = await deriveGroup({
+      group,
+      state: result.state,
+      options,
+      capabilityTokens: result.capabilityTokens,
+    })
     await newGroup.applyLedgerEntries(result.enacted, options)
     return {
+      carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
@@ -460,6 +548,7 @@ export type CommitInviteResult = {
   welcomeMessage: Uint8Array
   newGroup: GroupHandle
   epoch: bigint
+  carriedTokens: Array<string>
 }
 
 export type CommitInviteParams = YieldOptions & {
@@ -542,7 +631,12 @@ export async function commitInvite({
       ratchetTreeExtension: true,
     })
 
-    const newGroup = await deriveGroup({ group, state: result.state, options })
+    const newGroup = await deriveGroup({
+      group,
+      state: result.state,
+      options,
+      capabilityTokens: result.capabilityTokens,
+    })
 
     if (result.welcome == null) {
       throw new Error('commitInvite: expected a Welcome message for the add proposal')
@@ -552,6 +646,7 @@ export async function commitInvite({
     const welcomeMessage = result.welcome
     invite.ledgerEntries = newGroup.ledgerTokens
     return {
+      carriedTokens: result.carriedTokens,
       invite,
       commitMessage,
       welcomeMessage,

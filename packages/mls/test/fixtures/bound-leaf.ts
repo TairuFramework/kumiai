@@ -4,6 +4,7 @@ import { createIdentity, createSigningIdentity, stringifyToken } from '@kokuin/t
 
 import { asControllerLog } from '../../src/controller-log.js'
 import type { ControllerBinding, MLSCredentialIdentity } from '../../src/credential.js'
+import { rememberToken } from './capability-tokens.js'
 
 export type BoundLeaf = {
   identity: Uint8Array
@@ -69,7 +70,7 @@ export async function buildBoundLeaf(options: BuildBoundLeafOptions = {}): Promi
   const binding: ControllerBinding = {
     id: controllerID,
     prefix: [inception],
-    capability: stringifyToken(capabilityToken),
+    capabilityDigest: rememberToken(stringifyToken(capabilityToken)),
   }
   let identity: MLSCredentialIdentity = {
     id: device.id,

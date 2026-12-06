@@ -19,6 +19,7 @@ import {
   serializeGroupState,
 } from '../src/group-state.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { encodeEngine, engineContext, engineState, restoreFromState } from './fixtures/engine.js'
 
 const utf8 = new TextEncoder()
@@ -33,12 +34,14 @@ async function twoMemberGroup(groupID: string) {
       if (token == null) throw new Error(`unknown ledger entry ${id}`)
       return token
     })
-  const { group: created } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID,
-    resolveLedgerEntries,
-  })
+  const { group: created } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID,
+      resolveLedgerEntries,
+    }),
+  )
   const { invite } = await createInvite({
     group: created,
     identity: alice,
@@ -46,7 +49,7 @@ async function twoMemberGroup(groupID: string) {
     permission: 'member',
   })
   for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const added = await commitInvite({
     now: Date.now,
     group: created,
@@ -64,7 +67,9 @@ async function twoMemberGroup(groupID: string) {
 }
 
 async function soloGroup(groupID: string) {
-  const { group } = await createGroup({ now: Date.now, identity: randomIdentity(), groupID })
+  const { group } = await createGroup(
+    fixtureOptions({ now: Date.now, identity: randomIdentity(), groupID }),
+  )
   return group
 }
 

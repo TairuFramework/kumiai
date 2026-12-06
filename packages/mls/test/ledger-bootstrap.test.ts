@@ -16,6 +16,7 @@ import {
 import { computeHead, genesisHead, LedgerIncompleteError, readLedgerHead } from '../src/head.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
 import { engineState, restoreFromState } from './fixtures/engine.js'
 
 type Fixture = {
@@ -64,7 +65,7 @@ async function inviteMember({
     permission: 'member',
   })
   fixture.publish(invite)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: invitee })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: invitee }))
   const commit = await commitInvite({
     now: Date.now,
     group: admin,
@@ -72,7 +73,10 @@ async function inviteMember({
     invite,
   })
   for (const other of others) {
-    await other.processMessage({ message: commit.commitMessage })
+    await other.processMessage({
+      resolveCarriedTokens: async () => commit.carriedTokens,
+      message: commit.commitMessage,
+    })
   }
   const { group } = await processWelcome({
     identity: invitee,
@@ -113,7 +117,10 @@ async function commitRole({
   fixture.record(token)
   const commit = await commitLedgerEntries({ group: admin, tokens: [token] })
   for (const other of others) {
-    await other.processMessage({ message: commit.commitMessage })
+    await other.processMessage({
+      resolveCarriedTokens: async () => commit.carriedTokens,
+      message: commit.commitMessage,
+    })
   }
   return { admin: commit.newGroup, token }
 }
@@ -142,9 +149,15 @@ async function rejoin({
     resync: true,
     options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
   })
-  await live.processMessage({ message: commitMessage })
+  await live.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+    message: commitMessage,
+  })
   for (const other of others) {
-    await other.processMessage({ message: commitMessage })
+    await other.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
   }
   return group
 }
@@ -155,12 +168,14 @@ async function demotedAdminGroup(groupID: string) {
   const bob = randomIdentity()
   const carol = randomIdentity()
 
-  const { group: created } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID,
-    resolveLedgerEntries: fixture.resolveLedgerEntries,
-  })
+  const { group: created } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID,
+      resolveLedgerEntries: fixture.resolveLedgerEntries,
+    }),
+  )
   const withBob = await inviteMember({
     fixture,
     admin: created,
@@ -304,12 +319,14 @@ describe('bootstrapLedger surfaces what it brought in', () => {
     const carol = randomIdentity()
     const groupID = 'bootstrap-surfaces'
 
-    const { group: created } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID,
-      resolveLedgerEntries: fixture.resolveLedgerEntries,
-    })
+    const { group: created } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID,
+        resolveLedgerEntries: fixture.resolveLedgerEntries,
+      }),
+    )
     const withCarol = await inviteMember({
       fixture,
       admin: created,
@@ -412,12 +429,14 @@ async function promotedAdminWorld(groupID: string) {
   const bob = randomIdentity()
   const carol = randomIdentity()
 
-  const { group: created } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID,
-    resolveLedgerEntries: fixture.resolveLedgerEntries,
-  })
+  const { group: created } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID,
+      resolveLedgerEntries: fixture.resolveLedgerEntries,
+    }),
+  )
   const withBob = await inviteMember({
     fixture,
     admin: created,
@@ -463,7 +482,10 @@ async function promotedAdminWorld(groupID: string) {
   })
   fixture.record(bobToken)
   const bobCommit = await commitLedgerEntries({ group: bobGroup, tokens: [bobToken] })
-  await aliceGroup.processMessage({ message: bobCommit.commitMessage })
+  await aliceGroup.processMessage({
+    resolveCarriedTokens: async () => bobCommit.carriedTokens,
+    message: bobCommit.commitMessage,
+  })
   expect(aliceGroup.roster.roles.get(normalizeDID(carol.id))).toBe('admin')
 
   return { alice, bob, carol, carolRejoined, honestLedger, bobCommit: bobCommit.commitMessage }
@@ -476,7 +498,10 @@ describe("a rejoined peer's empty ledger is a roster reset", () => {
     await expect(stranded.carolRejoined.isLedgerComplete()).resolves.toBe(false)
     expect(stranded.carolRejoined.roster.roles.get(normalizeDID(stranded.bob.id))).toBeUndefined()
     await expect(
-      stranded.carolRejoined.processMessage({ message: stranded.bobCommit }),
+      stranded.carolRejoined.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(stranded.bobCommit),
+        message: stranded.bobCommit,
+      }),
     ).rejects.toThrow(CommitRejectedError)
   })
 
@@ -487,7 +512,10 @@ describe("a rejoined peer's empty ledger is a roster reset", () => {
     expect(healed.carolRejoined.roster.roles.get(normalizeDID(healed.bob.id))).toBe('admin')
 
     const epochBefore = healed.carolRejoined.epoch
-    await healed.carolRejoined.processMessage({ message: healed.bobCommit })
+    await healed.carolRejoined.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(healed.bobCommit),
+      message: healed.bobCommit,
+    })
     expect(healed.carolRejoined.epoch).toBe(epochBefore + 1n)
     expect(healed.carolRejoined.roster.roles.get(normalizeDID(healed.carol.id))).toBe('admin')
     await expect(healed.carolRejoined.isLedgerComplete()).resolves.toBe(true)
@@ -497,14 +525,16 @@ describe("a rejoined peer's empty ledger is a roster reset", () => {
 describe('the ledger-completeness invariant', () => {
   test('a genesis-only group is complete against a real, group-bound head', async () => {
     const dave = randomIdentity()
-    const { group } = await createGroup({
-      now: Date.now,
-      identity: dave,
-      groupID: 'bootstrap-genesis-only',
-      resolveLedgerEntries: async () => {
-        throw new Error('the completeness invariant consulted a peer')
-      },
-    })
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: dave,
+        groupID: 'bootstrap-genesis-only',
+        resolveLedgerEntries: async () => {
+          throw new Error('the completeness invariant consulted a peer')
+        },
+      }),
+    )
 
     expect(group.ledger).toHaveLength(0)
     await expect(group.isLedgerComplete()).resolves.toBe(true)
@@ -532,12 +562,14 @@ describe('the ledger-completeness invariant', () => {
 
     const alice = randomIdentity()
     const bob = randomIdentity()
-    const { group: created } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'bootstrap-invariant',
-      resolveLedgerEntries: spied.resolveLedgerEntries,
-    })
+    const { group: created } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'bootstrap-invariant',
+        resolveLedgerEntries: spied.resolveLedgerEntries,
+      }),
+    )
     const withBob = await inviteMember({
       fixture: spied,
       admin: created,

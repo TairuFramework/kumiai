@@ -19,6 +19,13 @@ import { createGroup } from '../src/group-create.js'
 import * as api from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { recordedLogOf, registryForLog } from '../src/registry.js'
+import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+  fixtureToken,
+  rememberToken,
+} from './fixtures/capability-tokens.js'
 import { buildEpoch, type Epoch, type EpochMember } from './fixtures/controller-epoch.js'
 import { bundleBytes, publicPackageBytes } from './fixtures/engine.js'
 import { agent, rawBundle, timedBinding } from './fixtures/lifecycle-pipeline.js'
@@ -42,19 +49,21 @@ async function fixture(events = 33, creatorMember = false): Promise<Fixture> {
     ? { id: epoch.did, prefix: epoch.log.chain, member: { add: member.add, g: 0 }, iat: 100 }
     : await timedBinding({ identity, iat: 100, exp: 900 })
   const tokens = new Map<string, string>()
-  const { group } = await createGroup({
-    now: Date.now,
-    identity,
-    groupID: 'epoch-cap',
-    controller: binding,
-    controllerLog: epoch.log,
-    resolveLedgerEntries: async (ids) =>
-      ids.map((id) => {
-        const token = tokens.get(id)
-        if (token == null) throw new Error('Missing token')
-        return token
-      }),
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'epoch-cap',
+      controller: binding,
+      controllerLog: epoch.log,
+      resolveLedgerEntries: async (ids) =>
+        ids.map((id) => {
+          const token = tokens.get(id)
+          if (token == null) throw new Error('Missing token')
+          return token
+        }),
+    }),
+  )
   const publish = (entries: Array<string>) => {
     for (const token of entries) tokens.set(ledgerEntryDigest(token), token)
   }
@@ -65,19 +74,21 @@ async function grant(f: Fixture, identity: OwnIdentity): Promise<ControllerBindi
   return {
     id: f.did,
     prefix: f.log.chain,
-    capability: stringifyToken(
-      await f.member.identity.signToken({
-        payload: {
-          sub: f.did,
-          aud: identity.id,
-          act: 'authenticate',
-          res: 'kumiai/mls-leaf',
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
-          iat: 100,
-          exp: 800,
-          mbr: { add: f.member.add, g: 0 },
-        },
-      }),
+    capabilityDigest: rememberToken(
+      stringifyToken(
+        await f.member.identity.signToken({
+          payload: {
+            sub: f.did,
+            aud: identity.id,
+            act: 'authenticate',
+            res: 'kumiai/mls-leaf',
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            iat: 100,
+            exp: 800,
+            mbr: { add: f.member.add, g: 0 },
+          },
+        }),
+      ),
     ),
   }
 }
@@ -162,7 +173,9 @@ test('GroupHandle.settleAdvisory reads the recorded log and defaults to ok witho
   const result = await api.publishControllerLog({ group: f.group, log: await settled(f) })
   if (result == null) throw new Error('Missing settlement')
   expect(await result.newGroup.settleAdvisory()).toBe('ok')
-  const { group } = await createGroup({ now: Date.now, identity: agent(62), groupID: 'standard' })
+  const { group } = await createGroup(
+    fixtureOptions({ now: Date.now, identity: agent(62), groupID: 'standard' }),
+  )
   expect(await group.settleAdvisory()).toBe('ok')
 })
 
@@ -184,7 +197,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
       binding = await timedBinding({
         identity,
         issuer,
-        parent: (await grant(f, issuer)).capability,
+        parent: fixtureToken((await grant(f, issuer)).capabilityDigest),
         iat: 150,
         exp: 700,
       })
@@ -194,6 +207,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
         credential: makeMLSCredential({ identity, controller: binding }),
         signaturePublicKey: identity.publicKey,
         deps: {
+          tokens: fixtureLookup,
           judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
         },
       }),
@@ -204,6 +218,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
           credential: makeMLSCredential({ identity, controller: binding }),
           signaturePublicKey: identity.publicKey,
           deps: {
+            tokens: fixtureLookup,
             judging: () => ({ registry: f.group.registry, stage: 'full', mode }),
           },
         }),
@@ -213,9 +228,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
       verifyLeafCredential({
         credential: makeMLSCredential({ identity, controller: binding }),
         signaturePublicKey: identity.publicKey,
-        deps: {
-          judging: () => ({ stage: 'structural', mode: 'admit' }),
-        },
+        deps: { tokens: fixtureLookup, judging: () => ({ stage: 'structural', mode: 'admit' }) },
       }),
     ).resolves.toBeUndefined()
     const bundle = await rawBundle({ group: f.group, identity, binding })
@@ -268,6 +281,7 @@ test('admission cap reads the candidate registry when a log entry crosses 32 eve
       credential: makeMLSCredential({ identity, controller: binding }),
       signaturePublicKey: identity.publicKey,
       deps: {
+        tokens: fixtureLookup,
         judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
       },
     }),
@@ -320,12 +334,24 @@ test('unchanged member-rooted committer still commits at 33 events', async () =>
   const grown = await api.publishControllerLog({ group: added.newGroup, log: await renewed(f) })
   if (grown == null) throw new Error('Missing log commit')
   f.publish(grown.newGroup.ledgerTokens)
-  await joined.processMessage({ message: grown.commitMessage })
+  await joined.processMessage({
+    resolveCarriedTokens: async () => grown.carriedTokens,
+    message: grown.commitMessage,
+  })
   const result = await commitWithEntries({ group: grown.newGroup, proposals: [], enacted: [] })
   expect(result.commit).toBeInstanceOf(Uint8Array)
-  expect(Object.keys(result).sort()).toEqual(['commit', 'enacted', 'state'])
+  expect(Object.keys(result).sort()).toEqual([
+    'capabilityTokens',
+    'carriedTokens',
+    'commit',
+    'enacted',
+    'state',
+  ])
   f.publish(result.enacted)
-  await joined.processMessage({ message: result.commit })
+  await joined.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(result.commit),
+    message: result.commit,
+  })
   expect(joined.epoch).toBe(grown.newGroup.epoch + 1n)
   expect(joined.findMemberLeafIndex(f.identity.id)).toBeDefined()
 })
@@ -429,6 +455,7 @@ test('after a root settlement the refused Add is accepted', async () => {
       credential: makeMLSCredential({ identity, controller: binding }),
       signaturePublicKey: identity.publicKey,
       deps: {
+        tokens: fixtureLookup,
         judging: () => ({
           registry,
           stage: 'full',

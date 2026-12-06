@@ -13,6 +13,7 @@ import { toB64 } from '@sozai/codec'
 import { beforeAll, describe, expect, test, vi } from 'vitest'
 
 import { MLSEncryptor } from '../src/index.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import {
   type EncryptorGroup,
   encryptorGroup,
@@ -89,11 +90,13 @@ async function rotatedDialerWithEpochEvents() {
   })
   const startEpoch = Number(group.committer.handle.epoch)
   const nextMember = randomIdentity()
-  const nextBundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: nextMember,
-    capabilities: controlCapabilities(),
-  })
+  const nextBundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: nextMember,
+      capabilities: controlCapabilities(),
+    }),
+  )
   const { invite } = await createInvite({
     group: group.committer.handle,
     identity: group.committer.identity,

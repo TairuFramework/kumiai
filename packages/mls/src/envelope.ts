@@ -5,6 +5,7 @@ const utf8Decode = new TextDecoder()
 
 export type ControlEnvelope = {
   v: 1
+  tokens?: Array<string>
   entries?: Array<string>
   app?: unknown
 }
@@ -12,10 +13,11 @@ export type ControlEnvelope = {
 export type DecodeResult = { ok: true; envelope: ControlEnvelope } | { ok: false; reason: string }
 
 export function encodeControlEnvelope(envelope: ControlEnvelope): Uint8Array {
-  const json: { v: 1; entries?: Array<string>; app?: unknown } = { v: envelope.v }
+  const json: ControlEnvelope = { v: envelope.v }
   if (envelope.entries !== undefined) {
     json.entries = envelope.entries
   }
+  if (envelope.tokens !== undefined) json.tokens = envelope.tokens
   if (envelope.app !== undefined) {
     json.app = envelope.app
   }
@@ -56,6 +58,11 @@ export function decodeControlEnvelope(bytes: Uint8Array): DecodeResult {
     envelope.entries = obj.entries
   }
 
+  if ('tokens' in obj) {
+    if (!isStringArray(obj.tokens))
+      return { ok: false, reason: 'control envelope tokens is not an array of strings' }
+    envelope.tokens = obj.tokens
+  }
   if ('app' in obj) {
     envelope.app = obj.app
   }

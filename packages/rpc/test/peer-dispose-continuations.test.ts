@@ -86,6 +86,7 @@ describe('work resumed after disposal', () => {
       epoch: 1,
       acceptedAs: '000000000001',
       commit,
+      tokens: [],
       bodies: [],
       kind: 'ledger',
       journal: commit,

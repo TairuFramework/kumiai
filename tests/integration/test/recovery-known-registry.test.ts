@@ -12,6 +12,7 @@ import {
 import { createGroupMLS, createLedgerEntrySlot, simpleHandleAccess } from '@kumiai/mls-rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 
 const fixture = (await import('./fixtures/lifecycle.js')) as {
@@ -40,24 +41,28 @@ async function setup(
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const identity = fixture.agent(41)
   let group = (
-    await createGroup({
-      now: Date.now,
-      identity,
-      groupID: 'lifecycle-verdict',
-      ...(options.standard
-        ? {}
-        : {
-            controller: await fixture.timedBinding({ identity: identity, iat: 100, exp: 200 }),
-            controllerLog: { chain: [fixture.inception], events: [] },
-          }),
-    })
+    await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'lifecycle-verdict',
+        ...(options.standard
+          ? {}
+          : {
+              controller: await fixture.timedBinding({ identity: identity, iat: 100, exp: 200 }),
+              controllerLog: { chain: [fixture.inception], events: [] },
+            }),
+      }),
+    )
   ).group
   const bob = fixture.agent(61)
-  const bundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: bob,
-    controller: await fixture.timedBinding({ identity: bob, iat: 100, exp: 200, ...options }),
-  })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: bob,
+      controller: await fixture.timedBinding({ identity: bob, iat: 100, exp: 200, ...options }),
+    }),
+  )
   const { invite } = await createInvite({
     group,
     identity,
@@ -115,11 +120,13 @@ async function setup(
 test('the adapter refuses a reply whose ledger omits an own-ledger revocation', async () => {
   const s = await setup()
   const mallory = fixture.agent(81)
-  const bundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: mallory,
-    controller: await fixture.timedBinding({ identity: mallory, iat: 100, exp: 200 }),
-  })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: mallory,
+      controller: await fixture.timedBinding({ identity: mallory, iat: 100, exp: 200 }),
+    }),
+  )
   const { invite } = await createInvite({
     group: s.group(),
     identity: s.identity,

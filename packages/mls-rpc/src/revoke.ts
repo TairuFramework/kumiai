@@ -49,6 +49,7 @@ export async function publishRevokeProof<Protocols extends Record<string, GroupP
         const journal = await options.serializeJournal(newGroup)
         return {
           commit: commitMessage,
+          tokens: built.result.result.carriedTokens,
           bodies: newGroup.ledgerTokens.filter((token) => !built.priorTokens.has(token)),
           kind: 'ledger',
           journal,

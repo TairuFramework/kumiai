@@ -4,6 +4,7 @@ export type { BuildCurrentGroupAnchorExtensionParams } from './anchor.js'
 export {
   buildCurrentGroupAnchorExtension,
   buildGroupAnchorExtension,
+  CAPABILITY_TOKENS_EXTENSION_TYPE,
   controlCapabilities,
   decodeGroupAnchor,
   encodeGroupAnchor,
@@ -19,6 +20,21 @@ export {
   mintLeafCapability,
   mintTrustedGrant,
 } from './capability.js'
+export {
+  type AdvanceTokenSetParams,
+  advanceTokenSet,
+  type CitedTokenDigestsParams,
+  citedTokenDigests,
+  type MissingTokensParams,
+  missingTokens,
+  type ResolveTokenParams,
+  resolveToken,
+  type TokenClosureParams,
+  type TokenLookup,
+  type TokenSet,
+  tokenClosure,
+  tokenSetOf,
+} from './capability-tokens.js'
 export type { EffectDeltaParams, IngestControllerLogParams } from './controller-ingest.js'
 export { effectDelta, type FoldOk, ingestControllerLog } from './controller-ingest.js'
 export type { MemberDropIndicesParams } from './controller-log.js'

@@ -51,6 +51,13 @@ import {
   controllerProjection,
   DEVICE_ENTRY_TYPE,
 } from '../src/registry.js'
+import {
+  bindingTokens,
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+  fixtureToken,
+} from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain, snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { joinBoundDevice } from './fixtures/device-harness.js'
@@ -131,7 +138,11 @@ test.each(['author', 'receiver'] as const)(
     const previous = side === 'author' ? engineState(author) : engineState(joined)
     if (side === 'receiver') {
       await expect(
-        joined.processMessage({ message: encode(mlsMessageEncoder, result.commit) }),
+        joined.processMessage({
+          resolveCarriedTokens: async () =>
+            fixtureCarriedTokens(encode(mlsMessageEncoder, result.commit)),
+          message: encode(mlsMessageEncoder, result.commit),
+        }),
       ).rejects.toMatchObject({ reason: 'invalid', cause: { reason: 'identity-change' } })
       expect(engineState(joined)).toBe(previous)
       expect(joined.ledgerTokens).not.toContain(token)
@@ -139,6 +150,7 @@ test.each(['author', 'receiver'] as const)(
       const verified = await verifyLedgerEntry({ token })
       if (verified == null) throw new Error('Invalid revoke fixture')
       const fold = await foldEnvelope({
+        tokens: fixtureLookup(),
         baseRoster: author.roster,
         baseRegistry: author.registry,
         entries: [{ verified, entryID }],
@@ -190,7 +202,10 @@ test.each(['author', 'receiver'] as const)(
     })
     expect(nativeState(nativeState(preserved.state)).groupContext.epoch).toBe(author.epoch + 1n)
     if (side === 'receiver') {
-      await joined.processMessage({ message: preserved.commit })
+      await joined.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(preserved.commit),
+        message: preserved.commit,
+      })
       expect(joined.ledgerTokens).toContain(token)
     }
   },
@@ -231,9 +246,12 @@ describe('mandatory entry gates', () => {
     const { group } = await pipelineGroup()
     const added = await rawAdd({ group, identity: agent(61) })
     const previous = engineState(group)
-    await expect(group.processMessage({ message: added.message })).rejects.toBeInstanceOf(
-      CommitRejectedError,
-    )
+    await expect(
+      group.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(added.message),
+        message: added.message,
+      }),
+    ).rejects.toBeInstanceOf(CommitRejectedError)
     expect(engineState(group)).toBe(previous)
   })
 
@@ -245,9 +263,12 @@ describe('mandatory entry gates', () => {
       identity,
       binding: await timedBinding({ identity, iat: 90, exp }),
     })
-    await expect(group.processMessage({ message: added.message })).rejects.toBeInstanceOf(
-      CommitRejectedError,
-    )
+    await expect(
+      group.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(added.message),
+        message: added.message,
+      }),
+    ).rejects.toBeInstanceOf(CommitRejectedError)
   })
 
   test('a child issuance time cannot advance controller tree time', async () => {
@@ -279,7 +300,10 @@ describe('mandatory entry gates', () => {
     })
     const before = await treeTime({ group, controllerID })
     expect(before).toBe(100)
-    await group.processMessage({ message: added.message })
+    await group.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(added.message),
+      message: added.message,
+    })
     expect(await treeTime({ group, controllerID })).toBe(before)
   })
 
@@ -308,7 +332,12 @@ describe('mandatory entry gates', () => {
       binding: await timedBinding({ identity, iat: 90, exp: 200 }),
     })
     const message = await lowLevelExternal({ group: author, identity })
-    await expect(author.processMessage({ message })).rejects.toBeInstanceOf(CommitRejectedError)
+    await expect(
+      author.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(message),
+        message,
+      }),
+    ).rejects.toBeInstanceOf(CommitRejectedError)
   })
 
   test('external replacement keeps identity and cannot lower tree time', async () => {
@@ -324,7 +353,12 @@ describe('mandatory entry gates', () => {
       identity,
       binding: await timedBinding({ identity, iat: 105, exp: 200 }),
     })
-    await expect(author.processMessage({ message })).rejects.toBeInstanceOf(CommitRejectedError)
+    await expect(
+      author.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(message),
+        message,
+      }),
+    ).rejects.toBeInstanceOf(CommitRejectedError)
   })
 
   test('a member Remove cannot be authorised by an accepting caller', async () => {
@@ -340,7 +374,11 @@ describe('mandatory entry gates', () => {
       proposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: 1 } }],
     })
     await expect(
-      author.processMessage({ message: encode(mlsMessageEncoder, result.commit) }),
+      author.processMessage({
+        resolveCarriedTokens: async () =>
+          fixtureCarriedTokens(encode(mlsMessageEncoder, result.commit)),
+        message: encode(mlsMessageEncoder, result.commit),
+      }),
     ).rejects.toBeInstanceOf(CommitRejectedError)
   })
 
@@ -353,6 +391,12 @@ describe('mandatory entry gates', () => {
     if (floating?.nodeType !== nodeTypes.leaf) throw new Error('Missing leaf')
     await expect(
       validateEntry({
+        judging: {
+          tokens: fixtureLookup(),
+          registry: standard.registry,
+          stage: 'full',
+          mode: 'admit',
+        },
         group: standard,
         leaf: ownedLeaf(floating.leaf),
         previous: ownedLeaf(previous.leaf),
@@ -396,7 +440,10 @@ async function threeMembers() {
     identity: carol,
     binding: await timedBinding({ identity: carol, iat: 95, exp: 200 }),
   })
-  await first.joined.processMessage({ message: second.message })
+  await first.joined.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(second.message),
+    message: second.message,
+  })
   return {
     author: second.author,
     bob: first.joined,
@@ -429,14 +476,22 @@ describe('path, clock and lapse gates', () => {
     const setup = await threeMembers()
     const stale = await rawCommit({ group: setup.bob })
     await expect(
-      setup.survivor.processMessage({ message: encode(mlsMessageEncoder, stale.commit) }),
+      setup.survivor.processMessage({
+        resolveCarriedTokens: async () =>
+          fixtureCarriedTokens(encode(mlsMessageEncoder, stale.commit)),
+        message: encode(mlsMessageEncoder, stale.commit),
+      }),
     ).rejects.toMatchObject({ reason: 'lapse' })
     const renewal = await rawCommit({
       group: setup.bob,
       binding: await timedBinding({ identity: setup.bobIdentity, iat: 100, exp: 200 }),
     })
     await expect(
-      setup.survivor.processMessage({ message: encode(mlsMessageEncoder, renewal.commit) }),
+      setup.survivor.processMessage({
+        resolveCarriedTokens: async () =>
+          fixtureCarriedTokens(encode(mlsMessageEncoder, renewal.commit)),
+        message: encode(mlsMessageEncoder, renewal.commit),
+      }),
     ).resolves.toBeNull()
   })
 
@@ -450,14 +505,27 @@ describe('path, clock and lapse gates', () => {
     })
     const previous = engineState(setup.survivor)
     const message = encode(mlsMessageEncoder, result.commit)
-    await expect(setup.survivor.processMessage({ message })).rejects.toBeInstanceOf(
-      CommitRejectedError,
-    )
+    await expect(
+      setup.survivor.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(message),
+        message,
+      }),
+    ).rejects.toBeInstanceOf(CommitRejectedError)
     expect(engineState(setup.survivor)).toBe(previous)
     expect(
       new TextDecoder().decode((await setup.survivor.decrypt({ message: delayed })).payload),
     ).toBe('delayed')
-    await setup.bob.processMessage({ message })
+    const extra = await timedBinding({ identity: agent(91), iat: 100, exp: 200 })
+    await expect(
+      setup.bob.clone().processMessage({
+        message,
+        resolveCarriedTokens: async () => [...result.carriedTokens, ...bindingTokens(extra)],
+      }),
+    ).rejects.toMatchObject({ reason: 'binding', cause: { reason: 'capability-invalid' } })
+    await setup.bob.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(message),
+      message,
+    })
     expect(engineState(setup.bob).groupActiveState.kind).toBe('removedFromGroup')
   })
 
@@ -476,7 +544,11 @@ describe('path, clock and lapse gates', () => {
     })
     const previous = engineState(joined)
     await expect(
-      joined.processMessage({ message: encode(mlsMessageEncoder, result.commit) }),
+      joined.processMessage({
+        resolveCarriedTokens: async () =>
+          fixtureCarriedTokens(encode(mlsMessageEncoder, result.commit)),
+        message: encode(mlsMessageEncoder, result.commit),
+      }),
     ).rejects.toThrow()
     expect(engineState(joined)).toBe(previous)
   })
@@ -498,9 +570,12 @@ describe('path, clock and lapse gates', () => {
       identity: replacement,
       binding: await timedBinding({ identity: replacement, iat: 100, exp: 200 }),
     })
-    await expect(author.processMessage({ message: update })).rejects.toBeInstanceOf(
-      StandaloneProposalRefusedError,
-    )
+    await expect(
+      author.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(update),
+        message: update,
+      }),
+    ).rejects.toBeInstanceOf(StandaloneProposalRefusedError)
   })
 
   test('removing time 100 requires a clock and preserves floor through a renewal at 95', async () => {
@@ -516,11 +591,23 @@ describe('path, clock and lapse gates', () => {
       state: engineState(author),
       proposal: { proposalType: defaultProposalTypes.remove, remove: { removed: 0 } },
     })
-    await joined.processMessage({ message: encode(mlsMessageEncoder, proposal.message) })
+    await joined.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, proposal.message)),
+      message: encode(mlsMessageEncoder, proposal.message),
+    })
     const withoutClock = await rawCommit({ group: joined })
-    const receiver = await deriveGroup({ group: author, state: proposal.newState as EngineState })
+    const receiver = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
+      group: author,
+      state: proposal.newState as EngineState,
+    })
     await expect(
-      receiver.processMessage({ message: encode(mlsMessageEncoder, withoutClock.commit) }),
+      receiver.processMessage({
+        resolveCarriedTokens: async () =>
+          fixtureCarriedTokens(encode(mlsMessageEncoder, withoutClock.commit)),
+        message: encode(mlsMessageEncoder, withoutClock.commit),
+      }),
     ).rejects.toBeInstanceOf(CommitRejectedError)
     const clock = await signLedgerEntry({
       identity: bob,
@@ -533,9 +620,17 @@ describe('path, clock and lapse gates', () => {
     })
     tokens.set(ledgerEntryDigest(clock), clock)
     const result = await rawCommit({ group: joined, tokens: [clock] })
-    await receiver.processMessage({ message: encode(mlsMessageEncoder, result.commit) })
+    await receiver.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, result.commit)),
+      message: encode(mlsMessageEncoder, result.commit),
+    })
     expect(engineState(receiver).groupActiveState.kind).toBe('removedFromGroup')
-    const next = await deriveGroup({ group: joined, state: result.newState as EngineState })
+    const next = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
+      group: joined,
+      state: result.newState as EngineState,
+    })
     await next.applyLedgerEntries([clock])
     expect(next.registry.controllers.get(controllerID)?.timeFloor).toBe(100)
     expect(await treeTime({ group: next, controllerID })).toBe(100)
@@ -545,7 +640,11 @@ describe('path, clock and lapse gates', () => {
     })
     expect(
       await treeTime({
-        group: await deriveGroup({ group: next, state: renewal.newState as EngineState }),
+        group: await deriveGroup({
+          capabilityTokens: [...fixtureLookup().held.values()],
+          group: next,
+          state: renewal.newState as EngineState,
+        }),
         controllerID,
       }),
     ).toBe(100)
@@ -669,7 +768,10 @@ describe('lifetime and admission boundaries', () => {
         let result: Promise<unknown>
         if (boundary === 'add') {
           const added = await rawAdd({ group, identity: bob, binding })
-          result = group.processMessage({ message: added.message })
+          result = group.processMessage({
+            resolveCarriedTokens: async () => fixtureCarriedTokens(added.message),
+            message: added.message,
+          })
         } else if (boundary === 'welcome') {
           const fixture = await welcomeBoundary({ group, identity: bob, binding })
           result = fixture.process()
@@ -680,6 +782,12 @@ describe('lifetime and admission boundaries', () => {
             binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
           })
           result = author.processMessage({
+            resolveCarriedTokens: async () =>
+              fixtureCarriedTokens(
+                boundary === 'update'
+                  ? encode(mlsMessageEncoder, (await rawCommit({ group: joined, binding })).commit)
+                  : await lowLevelExternal({ group: author, identity: bob, binding }),
+              ),
             message:
               boundary === 'update'
                 ? encode(mlsMessageEncoder, (await rawCommit({ group: joined, binding })).commit)
@@ -710,8 +818,9 @@ describe('lifetime and admission boundaries', () => {
         const { group } = await pipelineGroup({ trustedGrantLifetime: limit })
         const bob = agent(61)
         const trusted = agent(71)
-        const parent = (await timedBinding({ identity: trusted, iat: 90, exp: 90 + lifetime }))
-          .capability
+        const parent = fixtureToken(
+          (await timedBinding({ identity: trusted, iat: 90, exp: 90 + lifetime })).capabilityDigest,
+        )
         const binding = await timedBinding({
           identity: bob,
           iat: 100,
@@ -722,7 +831,10 @@ describe('lifetime and admission boundaries', () => {
         let result: Promise<unknown>
         if (boundary === 'add') {
           const added = await rawAdd({ group, identity: bob, binding })
-          result = group.processMessage({ message: added.message })
+          result = group.processMessage({
+            resolveCarriedTokens: async () => fixtureCarriedTokens(added.message),
+            message: added.message,
+          })
         } else if (boundary === 'welcome') {
           const fixture = await welcomeBoundary({ group, identity: bob, binding })
           result = fixture.process()
@@ -733,6 +845,12 @@ describe('lifetime and admission boundaries', () => {
             binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
           })
           result = author.processMessage({
+            resolveCarriedTokens: async () =>
+              fixtureCarriedTokens(
+                boundary === 'update'
+                  ? encode(mlsMessageEncoder, (await rawCommit({ group: joined, binding })).commit)
+                  : await lowLevelExternal({ group: author, identity: bob, binding }),
+              ),
             message:
               boundary === 'update'
                 ? encode(mlsMessageEncoder, (await rawCommit({ group: joined, binding })).commit)
@@ -755,7 +873,12 @@ describe('lifetime and admission boundaries', () => {
     const setup = await threeMembers()
     const message = await rawApplication(setup.bob)
     const previous = engineState(setup.survivor)
-    await expect(setup.survivor.processMessage({ message })).rejects.toMatchObject({
+    await expect(
+      setup.survivor.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(message),
+        message,
+      }),
+    ).rejects.toMatchObject({
       reason: 'lapsed',
     })
     expect(engineState(setup.survivor)).toBe(previous)
@@ -786,7 +909,11 @@ describe('lifetime and admission boundaries', () => {
       group: author,
       binding: await timedBinding({ identity, iat: 101, exp: 201 }),
     })
-    await joined.processMessage({ message: encode(mlsMessageEncoder, renewal.commit) })
+    await joined.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, renewal.commit)),
+      message: encode(mlsMessageEncoder, renewal.commit),
+    })
     const opened = await joined.decrypt({ message: delayed })
     expect(new TextDecoder().decode(opened.payload)).toBe('delayed')
     expect(opened.senderDID).toBe(identity.id)
@@ -810,7 +937,17 @@ describe('lifetime and admission boundaries', () => {
     })
     expect(await treeTime({ group, controllerID })).toBe(0)
     await expect(
-      validateEntry({ group, leaf: ownedLeaf(bound), previous: ownedLeaf(leaf.leaf) }),
+      validateEntry({
+        judging: {
+          tokens: fixtureLookup(),
+          registry: group.registry,
+          stage: 'full',
+          mode: 'admit',
+        },
+        group,
+        leaf: ownedLeaf(bound),
+        previous: ownedLeaf(leaf.leaf),
+      }),
     ).resolves.toBeUndefined()
   })
 
@@ -822,9 +959,12 @@ describe('lifetime and admission boundaries', () => {
       identity.id,
       { status: 'revoked', controller: controllerID },
     )
-    await expect(group.processMessage({ message: bundle.message })).rejects.toBeInstanceOf(
-      CommitRejectedError,
-    )
+    await expect(
+      group.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(bundle.message),
+        message: bundle.message,
+      }),
+    ).rejects.toBeInstanceOf(CommitRejectedError)
   })
 })
 
@@ -860,10 +1000,16 @@ describe('consensus history and composition', () => {
       identity,
       binding: await timedBinding({ identity, iat: 102, exp: 200, prefix }),
     })
-    await expect(current.processMessage({ message: add.message })).rejects.toMatchObject({
+    await expect(
+      current.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(add.message),
+        message: add.message,
+      }),
+    ).rejects.toMatchObject({
       reason: 'binding',
     })
     const oversized = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
       group: current,
       state: add.result.newState as EngineState,
     })
@@ -898,7 +1044,11 @@ describe('consensus history and composition', () => {
     const removed = await lowLevelApply(removedReceiver, add.message)
     const previous = engineState(removed)
     await expect(
-      removed.processMessage({ message: encode(mlsMessageEncoder, malformed.commit) }),
+      removed.processMessage({
+        resolveCarriedTokens: async () =>
+          fixtureCarriedTokens(encode(mlsMessageEncoder, malformed.commit)),
+        message: encode(mlsMessageEncoder, malformed.commit),
+      }),
     ).rejects.toMatchObject({ reason: 'binding' })
     expect(engineState(removed)).toBe(previous)
     const shrink = await commitWithEntries({
@@ -941,6 +1091,7 @@ describe('consensus history and composition', () => {
       tree.push(undefined, { nodeType: nodeTypes.leaf, leaf: bundle.bundle.publicPackage.leafNode })
     }
     const large = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
       group,
       state: {
         ...engineState(group),
@@ -973,7 +1124,11 @@ describe('consensus history and composition', () => {
       group,
       binding: await timedBinding({ identity, iat: 100, exp: 200, prefix }),
     })
-    const renewed = await deriveGroup({ group, state: renewal.newState as EngineState })
+    const renewed = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
+      group,
+      state: renewal.newState as EngineState,
+    })
     const bob = agent(61)
     const { author } = await lowLevelWelcome({
       group: renewed,
@@ -1002,6 +1157,7 @@ describe('consensus history and composition', () => {
       requireAdmin: false,
     })
     const installed = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
       group: author,
       state: nativeState(nativeState(result.state)),
     })
@@ -1011,13 +1167,23 @@ describe('consensus history and composition', () => {
       identity: bob,
       binding: await timedBinding({ identity: bob, iat: 100, exp: 200 }),
     })
-    await expect(installed.processMessage({ message })).rejects.toMatchObject({ reason: 'floor' })
+    await expect(
+      installed.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(message),
+        message,
+      }),
+    ).rejects.toMatchObject({ reason: 'floor' })
     const stale = await rawAdd({
       group: installed,
       identity: agent(71),
       binding: await timedBinding({ identity: agent(71), iat: 100, exp: 200 }),
     })
-    await expect(installed.processMessage({ message: stale.message })).rejects.toMatchObject({
+    await expect(
+      installed.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(stale.message),
+        message: stale.message,
+      }),
+    ).rejects.toMatchObject({
       reason: 'floor',
     })
   })
@@ -1038,7 +1204,7 @@ describe('consensus history and composition', () => {
         device: target.id,
         controller: profile,
         keyPackage: publicPackageBytes(bundle.bundle.publicPackage),
-        capability,
+        capability: capability,
       }),
     ).rejects.toMatchObject({ reason: 'controller-mismatch' })
   })
@@ -1057,7 +1223,11 @@ describe('consensus history and composition', () => {
     }
     const result = await rawCommit({ group, proposals: [proposal] })
     await expect(
-      group.processMessage({ message: encode(mlsMessageEncoder, result.commit) }),
+      group.processMessage({
+        resolveCarriedTokens: async () =>
+          fixtureCarriedTokens(encode(mlsMessageEncoder, result.commit)),
+        message: encode(mlsMessageEncoder, result.commit),
+      }),
     ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'invalid' })
   })
 })
@@ -1136,12 +1306,18 @@ test('a chained renewal that lowers tree time requires its preserving clock', as
     binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
   })
   const trusted = agent(71)
-  const parent = (await timedBinding({ identity: trusted, iat: 90, exp: 300 })).capability
+  const parent = fixtureToken(
+    (await timedBinding({ identity: trusted, iat: 90, exp: 300 })).capabilityDigest,
+  )
   const binding = await timedBinding({ identity, iat: 100, exp: 201, parent, issuer: trusted })
   const withoutClock = await rawCommit({ group: author, binding })
   const previous = engineState(joined)
   await expect(
-    joined.processMessage({ message: encode(mlsMessageEncoder, withoutClock.commit) }),
+    joined.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, withoutClock.commit)),
+      message: encode(mlsMessageEncoder, withoutClock.commit),
+    }),
   ).rejects.toMatchObject({ reason: 'floor' })
   expect(engineState(joined)).toBe(previous)
   const clock = await signLedgerEntry({
@@ -1155,7 +1331,11 @@ test('a chained renewal that lowers tree time requires its preserving clock', as
   })
   tokens.set(ledgerEntryDigest(clock), clock)
   const withClock = await rawCommit({ group: author, binding, tokens: [clock] })
-  await joined.processMessage({ message: encode(mlsMessageEncoder, withClock.commit) })
+  await joined.processMessage({
+    resolveCarriedTokens: async () =>
+      fixtureCarriedTokens(encode(mlsMessageEncoder, withClock.commit)),
+    message: encode(mlsMessageEncoder, withClock.commit),
+  })
   expect(await treeTime({ group: joined, controllerID })).toBe(100)
   expect(joined.registry.controllers.get(controllerID)?.timeFloor).toBe(100)
 })
@@ -1176,7 +1356,11 @@ test('a newer direct grant advances tree time and any member can remove a lapsed
     group: fixture.joined,
     proposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: 0 } }],
   })
-  await fixture.author.processMessage({ message: encode(mlsMessageEncoder, result.commit) })
+  await fixture.author.processMessage({
+    resolveCarriedTokens: async () =>
+      fixtureCarriedTokens(encode(mlsMessageEncoder, result.commit)),
+    message: encode(mlsMessageEncoder, result.commit),
+  })
   expect(engineState(fixture.author).groupActiveState.kind).toBe('removedFromGroup')
 })
 
@@ -1216,7 +1400,12 @@ test('a lifecycle external replacement is refused when its subject is denied', a
     },
   })
   await author.applyLedgerEntries([token])
-  await expect(author.processMessage({ message })).rejects.toMatchObject({ reason: 'invalid' })
+  await expect(
+    author.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(message),
+      message,
+    }),
+  ).rejects.toMatchObject({ reason: 'invalid' })
 })
 
 test('management capability expiry is judged against its controller tree time', async () => {
@@ -1250,7 +1439,11 @@ test('the gates decide before the caller policy', async () => {
   const added = await rawAdd({ group, identity: agent(61) })
   const caller = vi.fn(() => 'accept' as const)
   await expect(
-    group.processMessage({ message: added.message, commitPolicy: caller }),
+    group.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(added.message),
+      message: added.message,
+      commitPolicy: caller,
+    }),
   ).rejects.toMatchObject({ reason: 'binding' })
   expect(caller).not.toHaveBeenCalled()
 })
@@ -1267,7 +1460,9 @@ test.each([
       const { group } = await pipelineGroup({ leafLifetime: limit })
       const bob = agent(61)
       const trusted = agent(71)
-      const parent = (await timedBinding({ identity: trusted, iat: 100, exp: 2592100 })).capability
+      const parent = fixtureToken(
+        (await timedBinding({ identity: trusted, iat: 100, exp: 2592100 })).capabilityDigest,
+      )
       const binding = await timedBinding({
         identity: bob,
         iat: 100,
@@ -1278,7 +1473,10 @@ test.each([
       let result: Promise<unknown>
       if (boundary === 'add') {
         const fixture = await rawAdd({ group, identity: bob, binding })
-        result = group.processMessage({ message: fixture.message })
+        result = group.processMessage({
+          resolveCarriedTokens: async () => fixtureCarriedTokens(fixture.message),
+          message: fixture.message,
+        })
       } else if (boundary === 'welcome') {
         result = (await welcomeBoundary({ group, identity: bob, binding })).process()
       } else {
@@ -1288,6 +1486,15 @@ test.each([
           binding: await timedBinding({ identity: bob, iat: 90, exp: 200 }),
         })
         result = fixture.author.processMessage({
+          resolveCarriedTokens: async () =>
+            fixtureCarriedTokens(
+              boundary === 'update'
+                ? encode(
+                    mlsMessageEncoder,
+                    (await rawCommit({ group: fixture.joined, binding })).commit,
+                  )
+                : await lowLevelExternal({ group: fixture.author, identity: bob, binding }),
+            ),
           message:
             boundary === 'update'
               ? encode(
@@ -1380,21 +1587,27 @@ test('delayed application frame gets the same verdict before and after a later r
     },
   })
   vi.spyOn(Date, 'now').mockReturnValue(1_500_000)
-  const advanced = await renewLeaf({
-    now: Date.now,
-    group: peer.author,
-    binding: await timedBinding({ identity, iat: 1500, exp: 2500 }),
-  })
+  const advanced = await renewLeaf(
+    fixtureOptions({
+      now: Date.now,
+      group: peer.author,
+      binding: await timedBinding({ identity, iat: 1500, exp: 2500 }),
+    }),
+  )
   const config = engineContext(advanced.newGroup).clientConfig
   if (config == null) throw new Error('Missing client config')
   config.keyRetentionConfig.retainKeysForEpochs = 4
   for (const held of advanced.newGroup.ledger) tokens.set(held.entryID, held.token)
-  await peer.joined.processMessage({ message: advanced.commitMessage })
+  await peer.joined.processMessage({
+    resolveCarriedTokens: async () => advanced.carriedTokens,
+    message: advanced.commitMessage,
+  })
   const delayed = await rawApplication(peer.joined)
   const epochHead = readLedgerHead(peer.joined)?.head
   if (epochHead == null) throw new Error('Missing head')
   const assertDelayed = async (receiver: GroupHandle) => {
     const copy = await deriveGroup({
+      capabilityTokens: [...fixtureLookup().held.values()],
       group: receiver,
       state: structuredClone(engineState(receiver)) as EngineState,
     })

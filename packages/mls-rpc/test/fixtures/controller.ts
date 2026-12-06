@@ -27,6 +27,8 @@ import {
 } from '@kokuin/token'
 import { type ControllerBinding, mintLeafCapability, mintTrustedGrant } from '@kumiai/mls'
 
+import { rememberToken } from './capability-tokens.js'
+
 const controllerSeed = new Uint8Array(32).fill(31)
 const inception = await createInception({ seed: controllerSeed, profile: 0 })
 const controllerID = didFromInception(inception.event)
@@ -168,20 +170,22 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
   const grant = async ({ identity, pin = member, iat = now - 20 }: GrantParams) => ({
     id: epoch.did,
     prefix: log.chain,
-    capability: stringifyToken(
-      await pin.identity.signToken({
-        payload: {
-          sub: epoch.did,
-          aud: identity.id,
-          act: 'authenticate',
-          res: 'kumiai/mls-leaf',
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
-          iat,
-          exp: now + 1000,
-          mbr: { add: pin.add, g: 0 },
-        },
-        embedLongForm: true,
-      }),
+    capabilityDigest: rememberToken(
+      stringifyToken(
+        await pin.identity.signToken({
+          payload: {
+            sub: epoch.did,
+            aud: identity.id,
+            act: 'authenticate',
+            res: 'kumiai/mls-leaf',
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            iat,
+            exp: now + 1000,
+            mbr: { add: pin.add, g: 0 },
+          },
+          embedLongForm: true,
+        }),
+      ),
     ),
   })
   return {
@@ -246,21 +250,24 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
     ...(params.parent == null
       ? {}
       : {
-          holderGrant: (await timedBinding({ identity, iat, exp: iat + 1000, prefix })).capability,
+          holderGrantDigest: (await timedBinding({ identity, iat, exp: iat + 1000, prefix }))
+            .capabilityDigest,
         }),
-    capability: stringifyToken(
-      await signer.signToken({
-        payload: {
-          sub: controllerID,
-          aud: identity.id,
-          act: 'authenticate',
-          res: 'kumiai/mls-leaf',
-          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
-          iat,
-          exp,
-          ...(params.parent == null ? {} : { cap: params.parent }),
-        },
-      }),
+    capabilityDigest: rememberToken(
+      stringifyToken(
+        await signer.signToken({
+          payload: {
+            sub: controllerID,
+            aud: identity.id,
+            act: 'authenticate',
+            res: 'kumiai/mls-leaf',
+            cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+            iat,
+            exp,
+            ...(params.parent == null ? {} : { capDigest: rememberToken(params.parent) }),
+          },
+        }),
+      ),
     ),
   }
 }
@@ -296,8 +303,8 @@ export async function bindingFor({
   return {
     id: controllerID,
     prefix,
-    capability,
-    ...(holderGrant == null ? {} : { holderGrant }),
+    capabilityDigest: rememberToken(capability),
+    ...(holderGrant == null ? {} : { holderGrantDigest: rememberToken(holderGrant) }),
   }
 }
 
@@ -305,7 +312,7 @@ export async function trustedGrant(
   identity: OwnIdentity,
   prefix: Array<SignedEvent> = [inception],
 ) {
-  return mintTrustedGrant({
+  const token = await mintTrustedGrant({
     now: Date.now,
     signer: await createControllerIdentity({
       seed: controllerSeed,
@@ -317,4 +324,6 @@ export async function trustedGrant(
     leafKey: identity.publicKey,
     exp: now() + 7200,
   })
+  rememberToken(token)
+  return token
 }

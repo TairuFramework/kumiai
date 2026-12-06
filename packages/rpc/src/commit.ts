@@ -4,6 +4,7 @@ export type CommitKind = 'ledger' | 'invite' | 'remove'
 
 export type PendingCommit = {
   commit: Uint8Array
+  tokens: Array<string>
   bodies: Array<string>
   kind: CommitKind
   journal: Uint8Array
@@ -17,6 +18,7 @@ export type JournalEntry = {
   holdsLogSends?: true
   acceptedAs?: string
   commit: Uint8Array
+  tokens: Array<string>
   bodies: Array<string>
   kind: CommitKind
   journal: Uint8Array

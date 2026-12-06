@@ -2,6 +2,7 @@ import type { OwnIdentity } from '@kokuin/token'
 import { generateKeyPackageWithKey, createGroup as mlsCreateGroup } from 'ts-mls'
 
 import type { GroupAnchor } from '../anchor.js'
+import { tokenSetOf } from '../capability-tokens.js'
 import { buildLeafCapabilities, withJudging } from '../group-context.js'
 import { defaultKeyPackageLifetime } from '../group-credential.js'
 import type { DeviceRegistry } from '../registry.js'
@@ -31,6 +32,7 @@ export async function prepareEngineCreator({
       credential: mlsCredential,
       signaturePublicKey: identity.publicKey,
       deps: {
+        tokens: () => ({ held: new Map(), carried: tokenSetOf(options.capabilityTokens ?? []) }),
         crypto: options.crypto,
         yield: options.yield,
         judging: () => ({ registry, stage: 'full', mode: 'admit', yield: options.yield }),

@@ -20,6 +20,7 @@ import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { ownedLeaf } from '../src/engine/state-access.js'
 import { attestedTreeTime, isLapsed, leafAt, treeTime } from '../src/lifecycle.js'
 import { registryForLog } from '../src/registry.js'
+import { fixtureLookup, rememberToken } from './fixtures/capability-tokens.js'
 import { buildEpoch, type Epoch } from './fixtures/controller-epoch.js'
 import { reconstructGroup as deriveGroup, engineState, treeSnapshot } from './fixtures/engine.js'
 import { agent, pipelineGroup, rawBundle, timedBinding } from './fixtures/lifecycle-pipeline.js'
@@ -56,7 +57,7 @@ async function memberLeaf({ f, index, iat, options = {} }: MemberLeafParams) {
       binding: {
         id: options.controllerID ?? f.did,
         prefix: f.log.chain,
-        capability,
+        capabilityDigest: rememberToken(capability),
       },
     })
   ).publicPackage.leafNode
@@ -77,6 +78,7 @@ test('single member of two with iat = lease - 60 does not lapse other leaves', a
   if (own == null) throw new Error('Missing leaf')
   const high = await memberLeaf({ f, index: 0, iat: 940 })
   const candidate = await deriveGroup({
+    capabilityTokens: [...fixtureLookup().held.values()],
     group,
     state: {
       ...engineState(group),
@@ -95,6 +97,7 @@ test('two members agreeing advance tree time to the lower of their attestations'
   )
   expect(
     await attestedTreeTime({
+      tokens: fixtureLookup(),
       tree: treeSnapshot(leaves),
       registry: await registryForLog({ controller: f.did, log: f.log }),
       controllerID: f.did,
@@ -106,6 +109,7 @@ test('sole effective member advances tree time', async () => {
   const f = await buildEpoch({ members: 1 })
   expect(
     await attestedTreeTime({
+      tokens: fixtureLookup(),
       tree: treeSnapshot(tree(await memberLeaf({ f, index: 0, iat: 200 }))),
       registry: await registryForLog({ controller: f.did, log: f.log }),
       controllerID: f.did,
@@ -127,6 +131,7 @@ test('a member token from a stale generation does not advance tree time', async 
   })
   expect(
     await attestedTreeTime({
+      tokens: fixtureLookup(),
       tree: treeSnapshot(tree(await memberLeaf({ f, index: 0, iat: 200 }))),
       registry,
       controllerID: f.did,
@@ -134,6 +139,7 @@ test('a member token from a stale generation does not advance tree time', async 
   ).toBe(0)
   expect(
     await attestedTreeTime({
+      tokens: fixtureLookup(),
       tree: treeSnapshot(
         tree(await memberLeaf({ f, index: 0, iat: 200, options: { generation: 1 } })),
       ),
@@ -148,10 +154,16 @@ test('a token whose issuer differs from the pinned member DID does not advance t
   const registry = await registryForLog({ controller: f.did, log: f.log })
   const leaf = await memberLeaf({ f, index: 0, iat: 200, options: { issuer: agent(91) } })
   expect(
-    await attestedTreeTime({ tree: treeSnapshot(tree(leaf)), registry, controllerID: f.did }),
+    await attestedTreeTime({
+      tokens: fixtureLookup(),
+      tree: treeSnapshot(tree(leaf)),
+      registry,
+      controllerID: f.did,
+    }),
   ).toBe(0)
   expect(
     await attestedTreeTime({
+      tokens: fixtureLookup(),
       tree: treeSnapshot(tree(await memberLeaf({ f, index: 0, iat: 200 }))),
       registry,
       controllerID: f.did,
@@ -170,10 +182,16 @@ test('a member token for another controller does not advance tree time', async (
     options: { controllerID: didFromInception(other.event) },
   })
   expect(
-    await attestedTreeTime({ tree: treeSnapshot(tree(leaf)), registry, controllerID: f.did }),
+    await attestedTreeTime({
+      tokens: fixtureLookup(),
+      tree: treeSnapshot(tree(leaf)),
+      registry,
+      controllerID: f.did,
+    }),
   ).toBe(0)
   expect(
     await attestedTreeTime({
+      tokens: fixtureLookup(),
       tree: treeSnapshot(tree(await memberLeaf({ f, index: 0, iat: 200 }))),
       registry,
       controllerID: f.did,
@@ -219,6 +237,7 @@ test('a token naming a non-effective member add does not advance tree time', asy
   })
   expect(
     await attestedTreeTime({
+      tokens: fixtureLookup(),
       tree: treeSnapshot(tree(await memberLeaf({ f, index: 0, iat: 200 }))),
       registry,
       controllerID: f.did,
@@ -226,6 +245,7 @@ test('a token naming a non-effective member add does not advance tree time', asy
   ).toBe(0)
   expect(
     await attestedTreeTime({
+      tokens: fixtureLookup(),
       tree: treeSnapshot(
         tree(await memberLeaf({ f, index: 0, iat: 200, options: { add: digestOf(add.event) } })),
       ),
@@ -258,7 +278,12 @@ test('two incarnations of one pinned key count once', async () => {
   )
   const registry = await registryForLog({ controller: f.did, log })
   expect(
-    await attestedTreeTime({ tree: treeSnapshot(leaves), registry, controllerID: f.did }),
+    await attestedTreeTime({
+      tokens: fixtureLookup(),
+      tree: treeSnapshot(leaves),
+      registry,
+      controllerID: f.did,
+    }),
   ).toBe(0)
 })
 
@@ -275,6 +300,7 @@ test('root-issued leaves still advance tree time (0.11 behaviour)', async () => 
   ).publicPackage.leafNode
   expect(
     await attestedTreeTime({
+      tokens: fixtureLookup(),
       tree: treeSnapshot(tree(leaf)),
       registry: group.registry,
       controllerID: group.anchor.controller as string,
@@ -316,6 +342,7 @@ test("removed member's attestation stops counting; the preserved floor stays", a
   }
   expect(
     await attestedTreeTime({
+      tokens: fixtureLookup(),
       tree: treeSnapshot(leaves),
       registry: withClock,
       controllerID: f.did,
@@ -335,6 +362,7 @@ test("removed member's attestation stops counting; the preserved floor stays", a
   })
   expect(
     await attestedTreeTime({
+      tokens: fixtureLookup(),
       tree: treeSnapshot(tree(membership.publicPackage.leafNode)),
       registry: {
         ...registry,

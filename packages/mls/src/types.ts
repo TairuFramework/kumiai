@@ -9,6 +9,8 @@ import type { CommitPolicyContext } from './policy.js'
 export type { YieldOptions } from '@kokuin/token'
 
 export type GroupOptions = {
+  capabilityTokens?: Array<string>
+  resolveCarriedTokens?: () => Promise<Array<string>>
   controller?: ControllerBinding
   controllerLog?: ControllerLog
   leafLifetime?: number

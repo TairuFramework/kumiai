@@ -27,6 +27,7 @@ import type {
   RecoveryRefusalReason,
   RosterEntry,
 } from '@kumiai/rpc'
+import { MalformedCommitCompanionError } from '@kumiai/rpc'
 import { createRuntime, type Now, type Runtime } from '@sozai/runtime'
 
 import { guardedReplace, type HandleAccess } from './access.js'
@@ -247,11 +248,20 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
         const header = await group.readCommitHeader(commit, { yield: params.yield })
         return {
           eligible: header != null && frameEpoch === group.epoch,
+          external: header?.external === true,
           epoch: Number(group.epoch),
         }
       })
       if (!eligible.eligible) {
         return { advanced: false, epochBefore: eligible.epoch, epochAfter: eligible.epoch }
+      }
+      let carriedTokens: Array<string> | undefined
+      try {
+        carriedTokens = eligible.external ? [] : await context.resolveCarriedTokens?.()
+      } catch (error) {
+        if (!(error instanceof MalformedCommitCompanionError)) throw error
+        const epoch = await access.read((group) => Number(group.epoch))
+        return { advanced: false, epochBefore: epoch, epochAfter: epoch, refusal: 'binding' }
       }
       const ids = readCommitEntryIDs(commit)
       const tokens = ids.length === 0 ? [] : await context.resolveLedgerEntries?.(ids)
@@ -268,6 +278,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
           }
           const result = await applyCommit({
             ...context,
+            resolveCarriedTokens: async () => carriedTokens ?? [],
             yield: params.yield,
             handle: group,
             commit,

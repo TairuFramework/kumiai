@@ -10,6 +10,7 @@ import {
   type GroupAnchor,
   LEDGER_HEAD_EXTENSION_TYPE,
 } from './anchor.js'
+import { tokenSetOf } from './capability-tokens.js'
 import type { MemberCredential } from './credential.js'
 import { prepareEngineCreator } from './engine/create.js'
 import { LeafBindingError } from './errors.js'
@@ -40,6 +41,7 @@ export async function createGroup({
   ...options
 }: CreateGroupParams): Promise<CreateGroupResult> {
   assertBindingAuthorTime({
+    tokens: { held: new Map(), carried: tokenSetOf(options.capabilityTokens ?? []) },
     controller: options?.controller,
     nowSeconds: Math.floor(now() / 1000),
   })
@@ -170,6 +172,8 @@ export async function createGroup({
     crypto: options?.crypto,
     yield: options.yield,
     state,
+    capabilityTokens: tokenSetOf(options.capabilityTokens ?? []),
+    resolveCarriedTokens: options.resolveCarriedTokens,
     credential,
     context,
     commitPolicy: options?.commitPolicy,

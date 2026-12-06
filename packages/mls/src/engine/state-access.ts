@@ -6,8 +6,11 @@ import {
 } from '@kokuin/token'
 import { ciphersuites, nodeTypes } from 'ts-mls'
 
+import { CAPABILITY_TOKENS_EXTENSION_TYPE } from '../anchor.js'
+import { decodeCapabilityTokens } from '../capability-tokens.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
+import type { GroupExtension } from '../types.js'
 import { type VerifyLeafCredentialParams, verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential } from './credential.js'
 import { fromEngineExtensionList } from './extensions.js'
@@ -221,4 +224,34 @@ export function stateCiphersuiteName(state: EngineState): string {
 
 export function packageLeaf(bytes: KeyPackageBytes): OwnedLeaf {
   return ownedLeaf(decodePublicPackage(bytes).leafNode)
+}
+
+export function packageTokens(bytes: KeyPackageBytes): Array<string> {
+  const extension = decodePublicPackage(bytes).extensions.find(
+    (item) => item.extensionType === CAPABILITY_TOKENS_EXTENSION_TYPE,
+  )
+  return extension?.extensionData instanceof Uint8Array
+    ? decodeCapabilityTokens(extension.extensionData)
+    : []
+}
+
+export function retainedEpochs(state: EngineState): Array<bigint> {
+  return [...nativeState(state).historicalReceiverData.keys()]
+}
+
+export type HistoricalTokenContext = {
+  tree: TreeView
+  extensions: Array<GroupExtension>
+}
+
+export function historicalTokenContext(
+  state: EngineState,
+  epoch: bigint,
+): HistoricalTokenContext | undefined {
+  const historical = nativeState(state).historicalReceiverData.get(epoch)
+  if (historical == null) return undefined
+  return {
+    tree: treeView({ ...nativeState(state), ratchetTree: historical.ratchetTree } as NativeState),
+    extensions: fromEngineExtensionList(historical.groupContext.extensions),
+  }
 }

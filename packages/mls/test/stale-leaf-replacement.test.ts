@@ -31,6 +31,13 @@ import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { leafAt, validateEntry } from '../src/lifecycle.js'
 import { assertNewerBinding } from '../src/stale-leaf.js'
 import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+  fixtureToken,
+  fixtureTokenExtensions,
+} from './fixtures/capability-tokens.js'
+import {
   bundleBytes,
   commitProposals,
   reconstructGroup as deriveGroup,
@@ -64,13 +71,13 @@ test('assertNewerBinding orders a membership binding against a capability bindin
   }
   const old = (await rawBundle({ group, identity, binding: capability })).publicPackage.leafNode
   const next = { ...old, credential: makeMLSCredential({ identity, controller: membership }) }
-  expect(bindingIssuedAt(capability)).toBe(100)
-  expect(bindingIssuedAt(membership)).toBe(120)
-  expect(() => assertNewerBinding(leafFacts(next), leafFacts(old))).not.toThrow()
-  expect(() => assertNewerBinding(leafFacts(old), leafFacts(next))).toThrow(
+  expect(bindingIssuedAt(capability, fixtureLookup())).toBe(100)
+  expect(bindingIssuedAt(membership, fixtureLookup())).toBe(120)
+  expect(() => assertNewerBinding(leafFacts(next), leafFacts(old), fixtureLookup())).not.toThrow()
+  expect(() => assertNewerBinding(leafFacts(old), leafFacts(next), fixtureLookup())).toThrow(
     expect.objectContaining({ reason: 'renewal-order' }),
   )
-  expect(() => assertNewerBinding(leafFacts(next), leafFacts(next))).toThrow(
+  expect(() => assertNewerBinding(leafFacts(next), leafFacts(next), fixtureLookup())).toThrow(
     expect.objectContaining({ reason: 'renewal-order' }),
   )
 })
@@ -127,6 +134,9 @@ type PackageForParams = {
 async function packageFor({ group, holder, binding, signer }: PackageForParams) {
   const own = engineState(group).ratchetTree[0]
   return generateKeyPackageWithKey({
+    extensions: fixtureTokenExtensions(
+      makeMLSCredential({ identity: holder, controller: binding }),
+    ),
     lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity: holder, controller: binding }),
     signatureKeyPair: { signKey: signer.privateKey, publicKey: signer.publicKey },
@@ -157,7 +167,12 @@ test('admitting a fresh key package replaces the stale leaf of the same DID', as
       bundle.publicPackage.leafNode.hpkePublicKey,
     )
   }
-  await expect(carolGroup.processMessage({ message: result.commitMessage })).resolves.toBeNull()
+  await expect(
+    carolGroup.processMessage({
+      resolveCarriedTokens: async () => result.carriedTokens,
+      message: result.commitMessage,
+    }),
+  ).resolves.toBeNull()
   expect(carolGroup.epoch).toBe(result.newGroup.epoch)
   expect(leavesOf(carolGroup, bob.id)).toHaveLength(1)
   expect(
@@ -188,7 +203,7 @@ test('admitting a fresh key package replaces the stale leaf of the same DID', as
 
 test('the delivered input invite includes the stale replacement preservation clock', async () => {
   const f = await staleGroup(140)
-  const parent = f.author.bindingOfDID(f.identity.id)?.capability
+  const parent = fixtureToken(f.author.bindingOfDID(f.identity.id)?.capabilityDigest)
   if (parent == null) throw new Error('Missing inviter capability')
   const bundle = await rawBundle({
     group: f.author,
@@ -228,7 +243,10 @@ test('the delivered input invite includes the stale replacement preservation clo
   expect(result.invite).toBe(f.invite)
   expect(joined.ledgerTokens).toEqual([...before, clock])
   expect(joined.registry.controllers.get(controllerID)?.timeFloor).toBe(140)
-  await f.carolGroup.processMessage({ message: result.commitMessage })
+  await f.carolGroup.processMessage({
+    resolveCarriedTokens: async () => result.carriedTokens,
+    message: result.commitMessage,
+  })
   expect(f.carolGroup.registry).toEqual(joined.registry)
   const payload = utf8.encode('replacement with preserved time')
   await expect(
@@ -257,7 +275,10 @@ test("a replacement brings a fresh admission; the re-added member's own path onl
     keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
-  await carolGroup.processMessage({ message: result.commitMessage })
+  await carolGroup.processMessage({
+    resolveCarriedTokens: async () => result.carriedTokens,
+    message: result.commitMessage,
+  })
 
   for (const group of [result.newGroup, carolGroup]) {
     expect(new Set(group.listMembers().map(({ id }) => normalizeDID(id)))).toEqual(
@@ -276,7 +297,10 @@ test("a replacement brings a fresh admission; the re-added member's own path onl
   })
   const replaced = admissionsOf(carolGroup)
   const path = await commitWithEntries({ group: bobGroup, proposals: [], enacted: [] })
-  await carolGroup.processMessage({ message: path.commit })
+  await carolGroup.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(path.commit),
+    message: path.commit,
+  })
   expect(carolGroup.epoch).toBe(result.newGroup.epoch + 1n)
   expect(admissionsOf(carolGroup).filter((admission) => !replaced.includes(admission))).toEqual([])
   expect(leavesOf(carolGroup, bob.id)[0]?.admission).toBeUndefined()
@@ -302,7 +326,11 @@ test('a Remove paired with an Add of a different DID stays unauthorised', async 
   const forged = await rawCommit({ group: author, proposals })
   const snapshot = structuredClone(engineState(carolGroup))
   await expect(
-    carolGroup.processMessage({ message: encode(mlsMessageEncoder, forged.commit) }),
+    carolGroup.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, forged.commit)),
+      message: encode(mlsMessageEncoder, forged.commit),
+    }),
   ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'invalid' })
   expect(engineState(carolGroup)).toEqual(snapshot)
 })
@@ -364,7 +392,11 @@ test.each([
   })
   const snapshot = structuredClone(engineState(carolGroup))
   const rejected = await carolGroup
-    .processMessage({ message: encode(mlsMessageEncoder, forged.commit) })
+    .processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, forged.commit)),
+      message: encode(mlsMessageEncoder, forged.commit),
+    })
     .then(
       () => null,
       (error: unknown) => error,
@@ -398,7 +430,11 @@ test("a key package under the live leaf's own binding cannot evict that leaf", a
   })
   const snapshot = structuredClone(engineState(carolGroup))
   const rejected = await carolGroup
-    .processMessage({ message: encode(mlsMessageEncoder, forged.commit) })
+    .processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, forged.commit)),
+      message: encode(mlsMessageEncoder, forged.commit),
+    })
     .then(
       () => null,
       (error: unknown) => error,
@@ -422,12 +458,14 @@ test('a group without a lifecycle controller still refuses re-adding a present D
       if (token == null) throw new Error('Missing test token')
       return token
     })
-  const { group: created } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID: 'stale-leaf-standard',
-    resolveLedgerEntries,
-  })
+  const { group: created } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID: 'stale-leaf-standard',
+      resolveLedgerEntries,
+    }),
+  )
   const first = await createInvite({
     group: created,
     identity: alice,
@@ -438,7 +476,8 @@ test('a group without a lifecycle controller still refuses re-adding a present D
   const added = await commitInvite({
     now: Date.now,
     group: created,
-    keyPackage: (await createKeyPackageBundle({ now: Date.now, identity: bob })).publicPackage,
+    keyPackage: (await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob })))
+      .publicPackage,
     invite: first.invite,
   })
   const group = added.newGroup
@@ -455,7 +494,8 @@ test('a group without a lifecycle controller still refuses re-adding a present D
     commitInvite({
       now: Date.now,
       group,
-      keyPackage: (await createKeyPackageBundle({ now: Date.now, identity: bob })).publicPackage,
+      keyPackage: (await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob })))
+        .publicPackage,
       invite: second.invite,
     }),
   ).rejects.toThrow('signature keys not unique')
@@ -470,6 +510,7 @@ test('two leaves for the admitted DID are refused as ambiguous', async () => {
   const tree = engineState(author).ratchetTree.slice()
   tree[carolIndex * 2] = tree[staleIndex * 2]
   const duplicated = await deriveGroup({
+    capabilityTokens: [...fixtureLookup().held.values()],
     group: author,
     state: {
       ...engineState(author),
@@ -575,7 +616,17 @@ test('membership renewal with an older iat is refused', async () => {
     await rawBundle({ group: f.author, identity: f.bob, binding: { ...f.binding, iat: 99 } })
   ).publicPackage.leafNode
   await expect(
-    validateEntry({ group: f.author, leaf: ownedLeaf(leaf), previous: ownedLeaf(f.old) }),
+    validateEntry({
+      judging: {
+        tokens: fixtureLookup(),
+        registry: f.author.registry,
+        stage: 'full',
+        mode: 'admit',
+      },
+      group: f.author,
+      leaf: ownedLeaf(leaf),
+      previous: ownedLeaf(f.old),
+    }),
   ).rejects.toMatchObject({
     reason: 'renewal-order',
   })

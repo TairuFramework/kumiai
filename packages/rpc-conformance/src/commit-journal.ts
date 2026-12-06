@@ -7,6 +7,7 @@ export type ConformanceJournalEntry = {
   acceptedAs?: string
   holdsLogSends?: true
   commit: Uint8Array
+  tokens: Array<string>
   bodies: Array<string>
   kind: 'ledger' | 'invite' | 'remove'
   journal: Uint8Array
@@ -39,6 +40,7 @@ export function testCommitJournalConformance(params: CommitJournalConformancePar
         holdsLogSends: true,
         commit: new Uint8Array([1]),
         bodies: ['proof'],
+        tokens: ['capability', 'holder-grant'],
         kind: 'ledger',
         journal: new Uint8Array([2]),
       }

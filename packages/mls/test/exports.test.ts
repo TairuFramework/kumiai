@@ -40,6 +40,7 @@ import {
   settleAdvisory,
   survivorTargets,
 } from '../src/index.js'
+import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 
 test('removal evidence and survivor targets are available through the package entry point', async () => {
@@ -94,7 +95,9 @@ test('member authority and effect helpers are available through the package entr
   })
   expect(status.status).toBe('effective')
   const slot: EvidenceSlot = 'membership'
-  expect(await effectiveAuthorityOf({ leaf, registry, controller: did })).toMatchObject({ slot })
+  expect(
+    await effectiveAuthorityOf({ tokens: fixtureLookup(), leaf, registry, controller: did }),
+  ).toMatchObject({ slot })
   expect(await memberDropIndices({ did, chain: log.chain, add: member.add })).toEqual([])
   expect(
     await claimsFor({ controller: did, recorded: undefined, merged: log, genFloor: 0 }),
@@ -110,6 +113,7 @@ test('member authority and effect helpers are available through the package entr
   ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
   expect(
     await cascadeOf({
+      tokens: fixtureLookup(),
       leaves: [{ ...leaf, leafIndex: 0 }],
       claims: [],
       before: registry,
@@ -149,7 +153,10 @@ test('registry controller resolution is available through the package entry poin
 
 test('judging context is available through the package entry point', () => {
   const judging: JudgingContext = { stage: 'structural', mode: 'retain' }
-  const dependencies: DIDAuthenticationDependencies = { judging: () => judging }
+  const dependencies: DIDAuthenticationDependencies = {
+    tokens: fixtureLookup,
+    judging: () => judging,
+  }
   expect(createDIDAuthenticationService(dependencies).validateCredential).toEqual(
     expect.any(Function),
   )

@@ -26,7 +26,14 @@ export type GroupStateScopesConformanceParams<TScope, TStore extends Conformance
 }
 
 function state(byte: number): ConformanceGroupState {
-  return { mlsState: new Uint8Array([byte]), credential: '{}', epoch: 1, ledgerEntries: '[]' }
+  return {
+    mlsState: new Uint8Array([byte]),
+    credential: '{}',
+    epoch: 1,
+    ledgerEntries: '[]',
+    capabilityTokens: '["capability"]',
+    capabilityTokenHistory: '[["0",["old-capability"]]]',
+  }
 }
 
 export function testGroupStateScopesConformance<TScope, TStore extends ConformanceGroupStateStore>(

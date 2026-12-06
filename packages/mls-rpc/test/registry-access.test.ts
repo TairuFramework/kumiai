@@ -44,6 +44,7 @@ import {
 } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { bindingTokens, fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
 import { createRegistryGroup, type RegistryGroup } from './fixtures/registry-world.js'
 
 const groups: Array<RegistryGroup> = []
@@ -60,12 +61,14 @@ async function setup() {
   const scopes = alice.world.scopes
   const identity = group.real.members[0]?.identity
   if (identity == null) throw new Error('missing creator')
-  const initial = await createGroup({
-    now: Date.now,
-    identity,
-    groupID,
-    capabilities: controlCapabilities(),
-  })
+  const initial = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID,
+      capabilities: controlCapabilities(),
+    }),
+  )
   await registry.seed({ groupID, handle: initial.group, scope: scopes.base })
   const store = await scopes.store(scopes.base)
   const read = () => registry.readHandle({ groupID, fn: (handle) => handle })
@@ -77,11 +80,13 @@ async function setup() {
   const persistedEpoch = async () => (await persisted()).serialized.epoch
   const next = async () => {
     const bob = randomIdentity()
-    const bundle = await createKeyPackageBundle({
-      now: Date.now,
-      identity: bob,
-      capabilities: controlCapabilities(),
-    })
+    const bundle = await createKeyPackageBundle(
+      fixtureOptions({
+        now: Date.now,
+        identity: bob,
+        capabilities: controlCapabilities(),
+      }),
+    )
     return registry.readHandle({
       groupID,
       fn: async (group) => {
@@ -227,33 +232,39 @@ async function boundSetup(lifetime = 3600) {
   const binding = async (identity: OwnIdentity, iat = now - 20): Promise<ControllerBinding> => ({
     id: controllerID,
     prefix: [inception],
-    capability: await mintLeafCapability({
-      now: () => iat * 1000,
-      signer,
-      controllerID,
-      audience: identity.id,
-      leafKey: identity.publicKey,
-      exp: now + lifetime,
-    }),
+    capabilityDigest: rememberToken(
+      await mintLeafCapability({
+        now: () => iat * 1000,
+        signer,
+        controllerID,
+        audience: identity.id,
+        leafKey: identity.publicKey,
+        exp: now + lifetime,
+      }),
+    ),
   })
   const groupID = `${s.groupID}-bound`
   const requesterSlot = createLedgerEntrySlot()
   const responderSlot = createLedgerEntrySlot()
   const source = (
-    await createGroup({
-      resolveLedgerEntries: requesterSlot.resolve,
-      now: Date.now,
-      identity: alice.identity,
-      groupID,
-      controller: await binding(alice.identity),
-      controllerLog: log,
-      capabilities: controlCapabilities(),
-    })
+    await createGroup(
+      fixtureOptions({
+        resolveLedgerEntries: requesterSlot.resolve,
+        now: Date.now,
+        identity: alice.identity,
+        groupID,
+        controller: await binding(alice.identity),
+        controllerLog: log,
+        capabilities: controlCapabilities(),
+      }),
+    )
   ).group
-  const peer = await independentPeer({
-    identity: bob.identity,
-    controller: await binding(bob.identity),
-  })
+  const peer = await independentPeer(
+    fixtureOptions({
+      identity: bob.identity,
+      controller: await binding(bob.identity),
+    }),
+  )
   const { invite } = await createInvite({
     group: source,
     identity: alice.identity,
@@ -285,7 +296,10 @@ async function boundSetup(lifetime = 3600) {
     identity: alice.identity,
     access,
     entrySlot: requesterSlot,
-    recoveryBinding: () => binding(alice.identity),
+    recoveryBinding: async () => {
+      const fresh = await binding(alice.identity)
+      return { binding: fresh, capabilityTokens: bindingTokens(fresh) }
+    },
   })
   const responder = createGroupMLS({
     identity: bob.identity,
@@ -350,10 +364,12 @@ async function boundSetup(lifetime = 3600) {
     }
   }
   const buildRootAdmission = async (identity: OwnIdentity) => {
-    const joining = await independentPeer({
-      identity,
-      controller: await binding(identity, now - 5),
-    })
+    const joining = await independentPeer(
+      fixtureOptions({
+        identity,
+        controller: await binding(identity, now - 5),
+      }),
+    )
     const keyPackage = decode(keyPackageDecoder, joining.bundle.publicPackage)
     if (keyPackage == null) throw new Error('missing key package')
     const built = await createCommit({

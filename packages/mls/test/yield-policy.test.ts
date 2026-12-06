@@ -16,6 +16,12 @@ import { removeMember } from '../src/group-membership.js'
 import { processWelcome } from '../src/group-welcome.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import { MissingLedgerEntriesError } from '../src/policy.js'
+import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+  rememberToken,
+} from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { bundleBytes, engineState, restoreFromState } from './fixtures/engine.js'
 import {
@@ -72,7 +78,7 @@ test('cold survivor proof verification preserves the per-call yield policy and b
       binding: {
         id: epoch.did,
         prefix: epoch.log.chain,
-        capability: await grant(removed),
+        capabilityDigest: rememberToken(await grant(removed)),
       },
     })
     const removal = await createRemove({
@@ -128,7 +134,9 @@ test('cold survivor proof verification preserves the per-call yield policy and b
 async function fixture() {
   const { group, identity, tokens } = await pipelineGroup({ standard: true })
   const recipient = randomIdentity()
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: recipient })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity: recipient }),
+  )
   const { invite } = await createInvite({
     group,
     identity,
@@ -200,7 +208,13 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     const f = await fixture()
     const receive = f.receiver.clone({ resolveLedgerEntries: async () => [f.token] })
     timers.mockClear()
-    expect(await receive.processMessage({ message: f.commitMessage, ...policy })).toBeNull()
+    expect(
+      await receive.processMessage({
+        resolveCarriedTokens: async () => f.carriedTokens,
+        message: f.commitMessage,
+        ...policy,
+      }),
+    ).toBeNull()
     expect(engineState(receive).groupContext).toEqual(engineState(f.newGroup).groupContext)
     expect(receive.roster).toEqual(f.newGroup.roster)
     expect(receive.ledgerTokens).toEqual(f.newGroup.ledgerTokens)
@@ -213,6 +227,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       timers.mockClear()
       await expect(
         rejected.processMessage({
+          resolveCarriedTokens: async () => f.carriedTokens,
           message: f.commitMessage,
           commitPolicy: () => 'reject',
           ...policy,
@@ -286,15 +301,17 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     const now = Math.floor(Date.now() / 1000)
     const controller = await timedBinding({ identity, iat: now - 1, exp: now + 100 })
     timers.mockClear()
-    const { group } = await createGroup({
-      now: Date.now,
-      identity,
-      groupID: 'cold-lifecycle',
-      controller,
-      controllerLog: { chain: [inception], events: [] },
-      crypto: { ...nobleCrypto },
-      ...policy,
-    })
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'cold-lifecycle',
+        controller,
+        controllerLog: { chain: [inception], events: [] },
+        crypto: { ...nobleCrypto },
+        ...policy,
+      }),
+    )
     expect(group.sendAdmission().admissible).toBe(true)
     expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
     timers.mockClear()
@@ -318,12 +335,14 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     timers.mockClear()
     const renewedBinding = await timedBinding({ identity, iat: now, exp: now + 100 })
     timers.mockClear()
-    const renewed = await renewLeaf({
-      now: Date.now,
-      group: restored,
-      binding: renewedBinding,
-      ...policy,
-    })
+    const renewed = await renewLeaf(
+      fixtureOptions({
+        now: Date.now,
+        group: restored,
+        binding: renewedBinding,
+        ...policy,
+      }),
+    )
     expect(renewed.epoch).toBe(restored.epoch + 1n)
     expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
     timers.mockClear()
@@ -355,7 +374,11 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     expect(joined.group.listMembers()).toHaveLength(2)
     expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
     const incoming = await rawCommit({
-      group: await deriveGroup({ group, state: added.result.newState as EngineState }),
+      group: await deriveGroup({
+        capabilityTokens: [...fixtureLookup().held.values()],
+        group,
+        state: added.result.newState as EngineState,
+      }),
       tokens: [token],
     })
     const receiver = await restoreFromState({
@@ -366,6 +389,8 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     })
     timers.mockClear()
     await receiver.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, incoming.commit)),
       message: encode(mlsMessageEncoder, incoming.commit),
       ...policy,
     })

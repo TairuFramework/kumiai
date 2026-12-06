@@ -42,6 +42,11 @@ import {
 } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+} from './fixtures/capability-tokens.js'
 import { createClientPolicyContext } from './fixtures/client-policy.js'
 import {
   constructFromEngine,
@@ -82,12 +87,14 @@ async function twoMemberGroup(groupID: string) {
     for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
   }
 
-  const { group: created } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID,
-    resolveLedgerEntries,
-  })
+  const { group: created } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID,
+      resolveLedgerEntries,
+    }),
+  )
   const { invite } = await createInvite({
     group: created,
     identity: alice,
@@ -95,7 +102,7 @@ async function twoMemberGroup(groupID: string) {
     permission: 'member',
   })
   publish(invite)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const added = await commitInvite({
     now: Date.now,
     group: created,
@@ -136,11 +143,13 @@ test('test contexts and restored handles use an isolated supplied client configu
     ...defaultClientConfig,
     keyRetentionConfig: { ...defaultKeyRetentionConfig },
   }
-  const { group } = await createGroup({
-    now: Date.now,
-    identity: randomIdentity(),
-    groupID: 'configured-receiver',
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: randomIdentity(),
+      groupID: 'configured-receiver',
+    }),
+  )
   const context = await createClientPolicyContext({ clientConfig })
   expect(context.clientConfig?.keyRetentionConfig).toEqual(defaultKeyRetentionConfig)
   const restored = await reload(group, clientConfig)
@@ -179,7 +188,10 @@ async function lapsedSender(): Promise<GroupHandle> {
     identity: carol,
     binding: await timedBinding({ identity: carol, iat: 95, exp: 200 }),
   })
-  await first.joined.processMessage({ message: second.message })
+  await first.joined.processMessage({
+    resolveCarriedTokens: async () => fixtureCarriedTokens(second.message),
+    message: second.message,
+  })
   return first.joined
 }
 
@@ -336,7 +348,10 @@ describe('GroupHandle.advanceSenderGeneration', () => {
             group: aliceGroup,
             leafIndex: bobGroup.ownLeafIndex,
           })
-          await bobGroup.processMessage({ message: removed.commitMessage })
+          await bobGroup.processMessage({
+            resolveCarriedTokens: async () => removed.carriedTokens,
+            message: removed.commitMessage,
+          })
           expect(engineState(bobGroup).groupActiveState.kind).toBe('removedFromGroup')
           return bobGroup
         },
@@ -356,6 +371,7 @@ describe('GroupHandle.advanceSenderGeneration', () => {
           const { bobGroup } = await twoMemberGroup('advance-refuse-suspended')
           const { groupContext } = engineState(bobGroup)
           return deriveGroup({
+            capabilityTokens: [...fixtureLookup().held.values()],
             group: bobGroup,
             state: {
               ...engineState(bobGroup),
@@ -595,7 +611,10 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
       HandshakeWindowError,
     )
     if (last == null) throw new Error('missing last frame')
-    await aliceGroup.processMessage({ message: last })
+    await aliceGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(last),
+      message: last,
+    })
   })
 
   test('consuming a reservation after the epoch moves throws a typed error', async () => {
@@ -605,7 +624,11 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
       context: engineContext(aliceGroup),
       state: engineState(aliceGroup),
     })
-    await bobGroup.processMessage({ message: encode(mlsMessageEncoder, built.commit) })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () =>
+        fixtureCarriedTokens(encode(mlsMessageEncoder, built.commit)),
+      message: encode(mlsMessageEncoder, built.commit),
+    })
     const before = encodeEngine(engineCheckpoint(bobGroup))
     const error = await rejection(bobGroup.consumeHandshakeReservation(() => {}))
     expect(error).toBeInstanceOf(HandshakeReservationError)
@@ -669,7 +692,10 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
       )
       expect(generations).toEqual([1, 2])
       expect(current.epoch).toBe(epoch)
-      await aliceGroup.processMessage({ message: frames[1] as Uint8Array })
+      await aliceGroup.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(frames[1] as Uint8Array),
+        message: frames[1] as Uint8Array,
+      })
       expect(aliceGroup.epoch).toBe(epoch + 1n)
     },
   )
@@ -686,11 +712,18 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
         const built = await createCommit({ context: engineContext(bobGroup), state })
         const frame = encode(mlsMessageEncoder, built.commit)
         expect(await framedGeneration(otherReceiver, frame)).toBe(i)
-        if (i === window) await aliceGroup.processMessage({ message: frame })
+        if (i === window)
+          await aliceGroup.processMessage({
+            resolveCarriedTokens: async () => fixtureCarriedTokens(frame),
+            message: frame,
+          })
         else
-          await expect(otherReceiver.processMessage({ message: frame })).rejects.toThrow(
-            'Desired generation too far in the future',
-          )
+          await expect(
+            otherReceiver.processMessage({
+              resolveCarriedTokens: async () => fixtureCarriedTokens(frame),
+              message: frame,
+            }),
+          ).rejects.toThrow('Desired generation too far in the future')
       }
       const advanced = await createProposal({
         context: engineContext(bobGroup),
@@ -736,7 +769,10 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
     expect(
       archived?.secretTree.leafNodes[Number(current.ownLeafIndex) * 2]?.handshake.generation,
     ).toBe(2)
-    await aliceGroup.processMessage({ message: frame })
+    await aliceGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(frame),
+      message: frame,
+    })
   })
 
   test('the last allowed real frame opens and the next reservation hits the window gate', async () => {
@@ -751,7 +787,11 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
         state: engineState(bobGroup),
       })
       last = encode(mlsMessageEncoder, built.commit)
-      accepted = await deriveGroup({ group: bobGroup, state: built.newState as EngineState })
+      accepted = await deriveGroup({
+        capabilityTokens: [...fixtureLookup().held.values()],
+        group: bobGroup,
+        state: built.newState as EngineState,
+      })
       expect(await framedGeneration(aliceGroup, last)).toBe(i)
       await bobGroup.consumeHandshakeReservation(async () => {})
     }
@@ -761,7 +801,10 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
     )
     expect(encodeEngine(engineCheckpoint(bobGroup))).toEqual(before)
     if (last == null) throw new Error('missing last frame')
-    await aliceGroup.processMessage({ message: last })
+    await aliceGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(last),
+      message: last,
+    })
     expect(aliceGroup.epoch).toBe(bobGroup.epoch + 1n)
     if (accepted == null) throw new Error('missing accepted state')
     await accepted.reserveHandshakeGeneration(async () => {})

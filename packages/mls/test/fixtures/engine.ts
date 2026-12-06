@@ -10,6 +10,7 @@ import {
   wireformats,
 } from 'ts-mls'
 
+import { advanceTokenSet, citedTokenDigests, type TokenSet } from '../../src/capability-tokens.js'
 import { decodeEnvelope, encodeEnvelope } from '../../src/engine/codec.js'
 import type { EngineProposal } from '../../src/engine/commit.js'
 import { deriveEngineContext } from '../../src/engine/group-context.js'
@@ -24,9 +25,12 @@ import {
 import type { HandshakeReservation } from '../../src/engine/state.js'
 import { type TreeView, treeView } from '../../src/engine/tree.js'
 import type { GroupHandle } from '../../src/group.js'
-import { resolveMLSContext } from '../../src/group-context.js'
+import { deviceDenyHolderFor, resolveMLSContext } from '../../src/group-context.js'
+import type { LedgerLogEntry } from '../../src/group-handle.js'
 import { createGroupHandle, emitterOf, type GroupHandleParams } from '../../src/group-handle.js'
+import { treeBindings } from '../../src/group-tokens.js'
 import type { GroupOptions, KeyPackageBundle, YieldOptions } from '../../src/types.js'
+import { fixtureLookup } from './capability-tokens.js'
 
 export type TestCheckpoint = {
   state: EngineState
@@ -38,6 +42,8 @@ export function engineState(handle: GroupHandle): ClientState {
 }
 
 export function engineContext(handle: GroupHandle): MlsContext {
+  const holder = deviceDenyHolderFor(handleInternals(handle).context())
+  if (holder != null) holder.tokens = fixtureLookup
   return nativeContext(handleInternals(handle).context())
 }
 
@@ -53,6 +59,10 @@ export async function restoreFromState(
 ): Promise<GroupHandle> {
   const group = await createGroupHandle({
     ...params.options,
+    capabilityTokenHistory: new Map(
+      [...params.state.historicalReceiverData.keys()].map((epoch) => [epoch, fixtureLookup().held]),
+    ),
+    capabilityTokens: fixtureLookup().held,
     yield: params.yield,
     state: params.state as EngineState,
     reservation: params.reservation,
@@ -71,6 +81,7 @@ export function constructFromEngine(
   },
 ): Promise<GroupHandle> {
   return createGroupHandle({
+    capabilityTokens: fixtureLookup().held,
     ...params,
     state: params.state as EngineState,
     context: params.context as EngineContext,
@@ -130,9 +141,31 @@ export function commitProposals(proposals: Array<DefaultProposal>): Array<Engine
 }
 
 export type ReconstructGroupParams = {
+  capabilityTokens?: Array<string>
   group: GroupHandle
   state: EngineState
   options?: YieldOptions
+}
+
+export type FixtureStateTokensParams = {
+  state: ClientState
+  ledger: ReadonlyArray<LedgerLogEntry>
+  available: TokenSet
+}
+
+export function fixtureStateTokens({
+  state,
+  ledger,
+  available,
+}: FixtureStateTokensParams): TokenSet {
+  return advanceTokenSet({
+    held: available,
+    carried: new Map(),
+    cited: citedTokenDigests({
+      leaves: treeBindings(treeView(state as EngineState)),
+      ledger: [...ledger],
+    }),
+  })
 }
 
 export async function reconstructGroup({
@@ -141,6 +174,12 @@ export async function reconstructGroup({
   options,
 }: ReconstructGroupParams): Promise<GroupHandle> {
   return createGroupHandle({
+    capabilityTokenHistory: group.capabilityTokenHistory,
+    capabilityTokens: fixtureStateTokens({
+      state,
+      ledger: group.ledger,
+      available: new Map([...fixtureLookup().held, ...group.capabilityTokens]),
+    }),
     state,
     credential: group.credential,
     context: deriveEngineContext({

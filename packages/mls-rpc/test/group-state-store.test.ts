@@ -21,6 +21,8 @@ test('the conformance shape and the port accept each other', () => {
 test('opened records are copied and completion is scoped to the group', async () => {
   const store = createMemoryGroupStateStore()
   const serialized = {
+    capabilityTokens: '[]',
+    capabilityTokenHistory: '[]',
     mlsState: new Uint8Array([1]),
     credential: '{}',
     epoch: 1,

@@ -25,6 +25,11 @@ import {
 } from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { beaconOf } from '../src/registry.js'
+import {
+  fixtureCarriedTokens,
+  fixtureLookup,
+  fixtureOptions,
+} from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { publishTokens, twoDeviceProfileGroup } from './fixtures/device-harness.js'
 import {
@@ -70,13 +75,24 @@ async function speculativeRevoke(operation: 'processMessage' | 'bootstrapLedger'
       ledgerEntries: live.ledgerTokens,
       options: { resolveLedgerEntries: live.resolveLedgerEntries },
     })
-    await receiver.processMessage({ message: result.commitMessage })
+    await receiver.processMessage({
+      resolveCarriedTokens: async () => result.carriedTokens,
+      message: result.commitMessage,
+    })
     state = engineState(receiver)
   }
-  const candidate = await deriveGroup({ group: live, state: state as EngineState })
+  const candidate = await deriveGroup({
+    capabilityTokens: [...fixtureLookup().held.values()],
+    group: live,
+    state: state as EngineState,
+  })
   const receive = async (persist: (handle: GroupHandle) => Promise<void>) => {
     if (operation === 'processMessage') {
-      await candidate.processMessage({ message: result.commitMessage, persist })
+      await candidate.processMessage({
+        resolveCarriedTokens: async () => result.carriedTokens,
+        message: result.commitMessage,
+        persist,
+      })
     } else {
       await candidate.bootstrapLedger({ tokens: result.newGroup.ledgerTokens, persist })
     }
@@ -125,6 +141,7 @@ test.each(['processMessage', 'bootstrapLedger'] as const)(
     live.confirmAdopted()
     expect(seen).toEqual([])
     await live.processMessage({
+      resolveCarriedTokens: async () => result.carriedTokens,
       message: result.commitMessage,
       persist: async () => {
         expect(seen).toEqual([])
@@ -237,13 +254,16 @@ test('admission is an epoch snapshot of lapse, independent of the wall clock', a
     clock.mockReturnValue(999_000)
     expect(fixture.joined.sendAdmission()).toEqual(before)
     clock.mockReturnValue(150_000)
-    const renewed = await renewLeaf({
-      now: Date.now,
-      group: fixture.author,
-      binding: await timedBinding({ identity, iat: 150, exp: 250 }),
-    })
+    const renewed = await renewLeaf(
+      fixtureOptions({
+        now: Date.now,
+        group: fixture.author,
+        binding: await timedBinding({ identity, iat: 150, exp: 250 }),
+      }),
+    )
     await expect(
       fixture.joined.processMessage({
+        resolveCarriedTokens: async () => renewed.carriedTokens,
         message: renewed.commitMessage,
         persist: async () => {
           throw new Error('disk failed')
@@ -251,17 +271,22 @@ test('admission is an epoch snapshot of lapse, independent of the wall clock', a
       }),
     ).rejects.toThrow('disk failed')
     expect(fixture.joined.sendAdmission()).toEqual(before)
-    await fixture.joined.processMessage({ message: renewed.commitMessage })
+    await fixture.joined.processMessage({
+      resolveCarriedTokens: async () => renewed.carriedTokens,
+      message: renewed.commitMessage,
+    })
     expect(fixture.joined.sendAdmission()).toEqual({
       epoch: Number(renewed.epoch),
       admissible: false,
       reason: 'lapsed',
     })
-    const own = await renewLeaf({
-      now: Date.now,
-      group: fixture.joined,
-      binding: await timedBinding({ identity: peer, iat: 150, exp: 250 }),
-    })
+    const own = await renewLeaf(
+      fixtureOptions({
+        now: Date.now,
+        group: fixture.joined,
+        binding: await timedBinding({ identity: peer, iat: 150, exp: 250 }),
+      }),
+    )
     expect(own.newGroup.sendAdmission()).toEqual({ epoch: Number(own.epoch), admissible: true })
     expect(fixture.joined.sendAdmission().admissible).toBe(false)
   } finally {
@@ -278,11 +303,13 @@ test('an adopted reset reports its reason and proof reference only once', async 
     binding: await bindingFor({ identity: peer }),
   })
   const log = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
-  const renewed = await renewLeaf({
-    now: Date.now,
-    group: fixture.author,
-    binding: await bindingFor({ identity, prefix: log }),
-  })
+  const renewed = await renewLeaf(
+    fixtureOptions({
+      now: Date.now,
+      group: fixture.author,
+      binding: await bindingFor({ identity, prefix: log }),
+    }),
+  )
   const seen: Array<unknown> = []
   renewed.newGroup.events.on('deviceRevoked', (batch) => {
     seen.push(batch)
@@ -340,7 +367,10 @@ describe('device events', () => {
       capability: g.capability,
     })
     publishTokens(g.tokens, res.newGroup)
-    await g.creatorGroup.processMessage({ message: res.commitMessage })
+    await g.creatorGroup.processMessage({
+      resolveCarriedTokens: async () => res.carriedTokens,
+      message: res.commitMessage,
+    })
 
     expect(seen.length).toBe(1)
     expect(seen[0]?.map((r) => r.device)).toContain(normalizeDID(g.targetDeviceID))
@@ -362,6 +392,7 @@ describe('device events', () => {
     const before = g.creatorGroup.epoch
     await expect(
       g.creatorGroup.processMessage({
+        resolveCarriedTokens: async () => res.carriedTokens,
         message: res.commitMessage,
         persist: async () => {
           throw new Error('disk failed')
@@ -370,7 +401,11 @@ describe('device events', () => {
     ).rejects.toThrow('disk failed')
     expect(g.creatorGroup.epoch).toBe(before)
     expect(seen).toEqual([])
-    await g.creatorGroup.processMessage({ message: res.commitMessage, persist: async () => {} })
+    await g.creatorGroup.processMessage({
+      resolveCarriedTokens: async () => res.carriedTokens,
+      message: res.commitMessage,
+      persist: async () => {},
+    })
     expect(seen).toEqual([normalizeDID(g.targetDeviceID)])
   })
 
@@ -426,6 +461,7 @@ describe('device events', () => {
     const before = receiver.epoch
     await expect(
       receiver.processMessage({
+        resolveCarriedTokens: async () => fixtureCarriedTokens(combined.commit),
         message: combined.commit,
         persist: async () => {},
       }),
@@ -483,7 +519,10 @@ describe('device events', () => {
       capability: g.capability,
     })
     publishTokens(g.tokens, res.newGroup)
-    await g.creatorGroup.processMessage({ message: res.commitMessage })
+    await g.creatorGroup.processMessage({
+      resolveCarriedTokens: async () => res.carriedTokens,
+      message: res.commitMessage,
+    })
 
     expect(seen.length).toBe(0)
   })
@@ -502,7 +541,10 @@ describe('device events', () => {
       controller: g.controllerID,
     })
     publishTokens(g.tokens, res.newGroup)
-    await g.creatorGroup.processMessage({ message: res.commitMessage })
+    await g.creatorGroup.processMessage({
+      resolveCarriedTokens: async () => res.carriedTokens,
+      message: res.commitMessage,
+    })
 
     expect(seen.length).toBe(0)
   })
@@ -594,7 +636,10 @@ describe('controller beacon', () => {
     g.creatorGroup.events.on('controllerBeaconChanged', (e) => {
       received = e
     })
-    await g.creatorGroup.processMessage({ message: res.commitMessage })
+    await g.creatorGroup.processMessage({
+      resolveCarriedTokens: async () => res.carriedTokens,
+      message: res.commitMessage,
+    })
 
     expect(received).toEqual({
       controller: normalizeDID(g.controllerID),

@@ -9,6 +9,8 @@ import {
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { createRealGroupFactory, type RealGroup, type RealMember } from '@kumiai/mls-rpc-testing'
 
+import { fixtureOptions } from './capability-tokens.js'
+
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 export type EncryptorGroup = {
@@ -32,7 +34,9 @@ export async function readmit(group: RealGroup, member: RealMember): Promise<Uin
     permission: 'member',
   })
   for (const token of invite.ledgerEntries) group.bodies.set(ledgerEntryDigest(token), token)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: member.identity })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity: member.identity }),
+  )
   const added = await commitInvite({
     now: Date.now,
     group: group.committer.handle,

@@ -1,17 +1,25 @@
 import type { ControllerLog } from '@kokuin/controller'
 import { encodeMultibase, normalizeDID, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import {
+  advanceTokenSet,
   buildGroupAnchorExtension,
   buildLedgerHeadExtension,
+  CAPABILITY_TOKENS_EXTENSION_TYPE,
   type ControllerBinding,
+  citedTokenDigests,
   claimsFor,
   computeHead,
   DEVICE_ENTRY_TYPE,
+  decodeControlEnvelope,
   encodeControlEnvelope,
   LEDGER_HEAD_EXTENSION_TYPE,
+  type LeafBinding,
   ledgerEntryDigest,
   makeMLSCredential,
+  parseMLSCredentialIdentity,
   signLedgerEntry,
+  tokenSetOf,
+  verifyLedgerEntry,
   verifyRecoveryRequest,
 } from '@kumiai/mls'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -23,9 +31,12 @@ import {
   decode,
   defaultProposalTypes,
   encode,
+  isDefaultCredential,
   keyPackageDecoder,
   makeCustomExtension,
+  mlsMessageDecoder,
   mlsMessageEncoder,
+  nodeTypes,
   protocolVersions,
   wireformats,
 } from 'ts-mls'
@@ -41,12 +52,19 @@ type CommitParams = {
 export async function boundAuthor(params: {
   identity: OwnIdentity
   binding: ControllerBinding
+  capabilityTokens?: Array<string>
   log: ControllerLog
   groupID: string
   lifetime?: { notBefore: bigint; notAfter: bigint }
 }) {
   const { identity, binding, groupID } = params
-  const peer = await independentPeer({ identity, controller: binding, lifetime: params.lifetime })
+  const peer = await independentPeer({
+    identity,
+    controller: binding,
+    capabilityTokens: params.capabilityTokens,
+    lifetime: params.lifetime,
+  })
+  let available = tokenSetOf(params.capabilityTokens ?? [])
   let log = params.log
   const tokens = [
     await signLedgerEntry({
@@ -71,8 +89,79 @@ export async function boundAuthor(params: {
   ]
 
   await peer.create(groupID, extensions)
+  const closure = async (
+    state = peer.state,
+    carried: Array<string> = [],
+    ledgerTokens: Array<string> = tokens,
+    proposals: Array<DefaultProposal> = [],
+  ): Promise<Array<string>> => {
+    const removed = new Set(
+      proposals.flatMap((proposal) =>
+        proposal.proposalType === defaultProposalTypes.remove ? [proposal.remove.removed] : [],
+      ),
+    )
+    const leaves: Array<LeafBinding> = state.ratchetTree.flatMap((node, index) => {
+      if (
+        removed.has(index / 2) ||
+        node?.nodeType !== nodeTypes.leaf ||
+        !isDefaultCredential(node.leaf.credential) ||
+        node.leaf.credential.credentialType !== 1
+      )
+        return []
+      const binding = parseMLSCredentialIdentity(node.leaf.credential.identity).controller
+      return [
+        {
+          capabilityDigest: binding?.capabilityDigest,
+          holderGrantDigest: binding?.holderGrantDigest,
+          leafKey: node.leaf.signaturePublicKey,
+        },
+      ]
+    })
+    for (const proposal of proposals) {
+      if (proposal.proposalType !== defaultProposalTypes.add) continue
+      const leaf = proposal.add.keyPackage.leafNode
+      if (!isDefaultCredential(leaf.credential) || leaf.credential.credentialType !== 1) continue
+      const binding = parseMLSCredentialIdentity(leaf.credential.identity).controller
+      leaves.push({
+        capabilityDigest: binding?.capabilityDigest,
+        holderGrantDigest: binding?.holderGrantDigest,
+        leafKey: leaf.signaturePublicKey,
+      })
+    }
+    const ledger = await Promise.all(
+      ledgerTokens.map(async (token) => {
+        const verified = await verifyLedgerEntry({ token })
+        if (verified == null) throw new Error('Invalid ledger entry')
+        return { entryID: ledgerEntryDigest(token), token, verified }
+      }),
+    )
+    return [
+      ...advanceTokenSet({
+        held: available,
+        carried: tokenSetOf(carried),
+        cited: citedTokenDigests({ leaves, ledger }),
+      }).values(),
+    ]
+  }
+  const tokenExtension = (tokens: Array<string>) =>
+    makeCustomExtension({
+      extensionType: CAPABILITY_TOKENS_EXTENSION_TYPE,
+      extensionData: new TextEncoder().encode(JSON.stringify(tokens)),
+    })
   const commit = async ({ proposals, entries = [], adopt = true }: CommitParams) => {
+    const added = proposals.flatMap((proposal) =>
+      proposal.proposalType === defaultProposalTypes.add
+        ? proposal.add.keyPackage.extensions.flatMap((extension) => {
+            if (extension.extensionType !== CAPABILITY_TOKENS_EXTENSION_TYPE) return []
+            const tokens: unknown = JSON.parse(new TextDecoder().decode(extension.extensionData))
+            if (!Array.isArray(tokens) || !tokens.every((token) => typeof token === 'string'))
+              throw new Error('Invalid token extension')
+            return tokens
+          })
+        : [],
+    )
     const nextTokens = [...tokens, ...entries]
+    const nextClosure = await closure(peer.state, added, nextTokens, proposals)
     if (entries.length > 0) {
       const head = buildLedgerHeadExtension(
         computeHead({ groupID, entryIDs: nextTokens.map(ledgerEntryDigest) }),
@@ -93,6 +182,7 @@ export async function boundAuthor(params: {
       state: structuredClone(peer.state),
       extraProposals: proposals,
       ratchetTreeExtension: true,
+      groupInfoExtensions: [tokenExtension(nextClosure)],
       ...(entries.length === 0
         ? {}
         : {
@@ -105,6 +195,7 @@ export async function boundAuthor(params: {
     if (adopt) {
       peer.adopt(result.newState)
       tokens.push(...entries)
+      available = tokenSetOf(nextClosure)
     }
     return {
       message: encode(mlsMessageEncoder, result.commit),
@@ -112,7 +203,23 @@ export async function boundAuthor(params: {
     }
   }
   return {
-    peer,
+    peer: {
+      ...peer,
+      get state() {
+        return peer.state
+      },
+      async process(bytes: Uint8Array) {
+        const message = decode(mlsMessageDecoder, bytes)
+        const carried: Array<string> = []
+        if (message?.wireformat === wireformats.mls_public_message) {
+          const decoded = decodeControlEnvelope(message.publicMessage.content.authenticatedData)
+          if (!decoded.ok) throw new Error(decoded.reason)
+          carried.push(...(decoded.envelope.tokens ?? []))
+        }
+        await peer.process(bytes)
+        available = tokenSetOf(await closure(peer.state, carried))
+      },
+    },
     commit,
     async groupInfo() {
       return encode(mlsMessageEncoder, {
@@ -120,12 +227,16 @@ export async function boundAuthor(params: {
         wireformat: wireformats.mls_group_info,
         groupInfo: await createGroupInfoWithExternalPubAndRatchetTree(
           peer.state,
-          [],
+          [tokenExtension(await closure())],
           peer.context.cipherSuite,
         ),
       })
     },
-    async renew(binding: ControllerBinding, entries: Array<string> = []) {
+    async renew(
+      binding: ControllerBinding,
+      entries: Array<string> = [],
+      capabilityTokens: Array<string> = [],
+    ) {
       const head = buildLedgerHeadExtension(
         computeHead({ groupID, entryIDs: [...tokens, ...entries].map(ledgerEntryDigest) }),
       )
@@ -163,6 +274,9 @@ export async function boundAuthor(params: {
         ratchetTreeExtension: true,
       })
       peer.adopt(result.newState)
+      available = tokenSetOf(
+        await closure(result.newState, capabilityTokens, [...tokens, ...entries]),
+      )
       tokens.push(...entries)
     },
     tokens,
@@ -175,7 +289,7 @@ export async function boundAuthor(params: {
         wireformat: wireformats.mls_group_info,
         groupInfo: await createGroupInfoWithExternalPubAndRatchetTree(
           peer.state,
-          [],
+          [tokenExtension(await closure())],
           peer.context.cipherSuite,
         ),
       })

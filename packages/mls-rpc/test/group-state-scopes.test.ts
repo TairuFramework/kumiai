@@ -64,6 +64,8 @@ test('a write that waits past lockTimeoutMs rejects with MemoryLockTimeoutError'
   const { scopes } = createMemoryGroupStateWorld({ lockTimeoutMs: 20 })
   const base = await scopes.store(scopes.base)
   const serialized = {
+    capabilityTokens: '[]',
+    capabilityTokenHistory: '[]',
     mlsState: new Uint8Array([1]),
     credential: '{}',
     epoch: 1,

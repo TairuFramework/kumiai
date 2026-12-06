@@ -1,8 +1,10 @@
+import { CAPABILITY_DIGEST_PATTERN } from '@kokuin/capability'
 import { type ControllerLog, digestOf, isControllerLog, resolveBranches } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
 import type { GroupAnchor } from './anchor.js'
 import { readCapability } from './capability.js'
+import { resolveToken, type TokenLookup } from './capability-tokens.js'
 import { ingestControllerLog } from './controller-ingest.js'
 import {
   foldChain,
@@ -224,7 +226,10 @@ export function isDeviceValue(value: unknown): value is DeviceValue {
     return false
   if (
     v.survivors !== undefined &&
-    (!Array.isArray(v.survivors) || v.survivors.some((raw: unknown) => typeof raw !== 'string'))
+    (!Array.isArray(v.survivors) ||
+      v.survivors.some(
+        (raw: unknown) => typeof raw !== 'string' || !CAPABILITY_DIGEST_PATTERN.test(raw),
+      ))
   )
     return false
   return true
@@ -245,6 +250,7 @@ export function isLifecycleDeviceValue(value: DeviceValue): boolean {
 }
 
 export type RegistryApplyParams = {
+  tokens: TokenLookup
   verified: VerifiedLedgerEntry<DeviceValue>
   state: DeviceRegistry
   controllerID?: string
@@ -252,6 +258,7 @@ export type RegistryApplyParams = {
 }
 
 export async function registryApply({
+  tokens,
   verified,
   state,
   controllerID,
@@ -365,7 +372,8 @@ export async function registryApply({
         if (index != null) removedMembers.set(add, { ...member, proofRef: { chainIndex: index } })
       }
       const survivorGrants = new Map(projection.survivorGrants)
-      for (const raw of value.survivors ?? []) {
+      for (const digest of value.survivors ?? []) {
+        const raw = resolveToken({ digest, lookup: tokens })
         survivorGrants.set(normalizeDID(readCapability(raw).payload.aud), raw)
       }
       controllers.set(controller, { ...projection, removedMembers, survivorGrants })
@@ -671,6 +679,7 @@ export function authority({ registry, issuer }: AuthorityParams): string {
 }
 
 export type FoldControlParams = {
+  tokens: TokenLookup
   entries: Array<FoldInput>
   anchor: GroupAnchor
   groupID: string
@@ -679,6 +688,7 @@ export type FoldControlParams = {
   YieldOptions
 
 export async function foldControl({
+  tokens,
   entries,
   anchor,
   groupID,
@@ -709,6 +719,7 @@ export async function foldControl({
       try {
         if (entry.value.op === 'seed' && position !== 0) throw new RevokeProofError('detached')
         registry = await registryApply({
+          tokens,
           verified: { issuer, entry: { ...entry, value: entry.value } },
           state: registry,
           controllerID: anchor.controller,

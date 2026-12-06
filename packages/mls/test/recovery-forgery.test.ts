@@ -55,6 +55,11 @@ import {
 } from '../src/recovery.js'
 import type { GroupExtension, Invite } from '../src/types.js'
 import {
+  fixtureCarriedTokens,
+  fixtureOptions,
+  fixtureTokenExtensions,
+} from './fixtures/capability-tokens.js'
+import {
   constructFromEngine,
   engineContext,
   engineKeyPackage,
@@ -105,7 +110,7 @@ async function inviteMember({
     permission: 'member',
   })
   fixture.publish(invite)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: invitee })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: invitee }))
   const commit = await commitInvite({
     now: Date.now,
     group: admin,
@@ -113,7 +118,10 @@ async function inviteMember({
     invite,
   })
   for (const other of others) {
-    await other.processMessage({ message: commit.commitMessage })
+    await other.processMessage({
+      resolveCarriedTokens: async () => commit.carriedTokens,
+      message: commit.commitMessage,
+    })
   }
   const { group } = await processWelcome({
     identity: invitee,
@@ -131,12 +139,14 @@ async function threeMemberGroup(groupID: string) {
   const bob = randomIdentity()
   const carol = randomIdentity()
 
-  const { group: created } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID,
-    resolveLedgerEntries: fixture.resolveLedgerEntries,
-  })
+  const { group: created } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID,
+      resolveLedgerEntries: fixture.resolveLedgerEntries,
+    }),
+  )
   const withBob = await inviteMember({
     fixture,
     admin: created,
@@ -189,6 +199,7 @@ async function forgeGroupState(opts: {
 }): Promise<ClientState> {
   const extensions = [opts.anchorExtension, buildLedgerHeadExtension(genesisHead(opts.groupID))]
   const creatorPackage = await generateKeyPackageWithKey({
+    extensions: fixtureTokenExtensions(makeMLSCredential({ identity: opts.creator })),
     credential: makeMLSCredential({ identity: opts.creator }),
     signatureKeyPair: { signKey: opts.creator.privateKey, publicKey: opts.creator.publicKey },
     cipherSuite: opts.context.cipherSuite,
@@ -287,7 +298,7 @@ describe('a forged GroupInfo reply is refused', () => {
     })
     void request
 
-    const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobBundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const state = await forgeGroupState({
       creator: mallory,
       groupID: bobGroup.groupID,
@@ -329,7 +340,7 @@ describe('a forged GroupInfo reply is refused', () => {
       identity: bob,
       requestID: 'heal-1',
     })
-    const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobBundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const state = await forgeGroupState({
       creator: carol,
       groupID: bobGroup.groupID,
@@ -370,7 +381,10 @@ describe('a forged GroupInfo reply is refused', () => {
     const carolLeaf = aliceGroup.findMemberLeafIndex(carol.id)
     expect(carolLeaf).toBeDefined()
     const removal = await removeMember({ group: aliceGroup, leafIndex: carolLeaf as number })
-    await bobGroup.processMessage({ message: removal.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => removal.carriedTokens,
+      message: removal.commitMessage,
+    })
     expect(bobGroup.findMemberLeafIndex(carol.id)).toBeUndefined()
 
     const { ephemeralPublicKey, ephemeralPrivateKey } = await createRecoveryRequest({
@@ -386,7 +400,7 @@ describe('a forged GroupInfo reply is refused', () => {
       type: GROUP_ANCHOR_EXTENSION_TYPE,
       data: new Uint8Array(realAnchor.data),
     }
-    const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobBundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
     const state = await forgeGroupState({
       creator: carol,
       groupID: bobGroup.groupID,
@@ -427,12 +441,14 @@ describe('a forged GroupInfo reply is refused', () => {
     const bob = randomIdentity()
     const dave = randomIdentity()
 
-    const { group: created } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'forgery-availability',
-      resolveLedgerEntries: fixture.resolveLedgerEntries,
-    })
+    const { group: created } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'forgery-availability',
+        resolveLedgerEntries: fixture.resolveLedgerEntries,
+      }),
+    )
     const withBob = await inviteMember({
       fixture,
       admin: created,
@@ -473,12 +489,18 @@ describe('a forged GroupInfo reply is refused', () => {
       resync: true,
       options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
     })
-    await aliceGroup.processMessage({ message: commitMessage })
+    await aliceGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
     expect(bobRejoined.epoch).toBe(aliceGroup.epoch)
     const traffic = await aliceGroup.encrypt({ plaintext: utf8.encode('welcome back') })
     expect(
       new TextDecoder().decode(
-        (await bobRejoined.processMessage({ message: traffic })) as Uint8Array,
+        (await bobRejoined.processMessage({
+          resolveCarriedTokens: async () => fixtureCarriedTokens(traffic),
+          message: traffic,
+        })) as Uint8Array,
       ),
     ).toBe('welcome back')
 

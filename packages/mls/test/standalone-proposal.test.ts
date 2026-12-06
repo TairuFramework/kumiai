@@ -23,6 +23,7 @@ import {
   proposeSelfRemoval,
   StandaloneProposalRefusedError,
 } from '../src/index.js'
+import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
 import {
   constructFromEngine,
   decodeEngine,
@@ -38,14 +39,16 @@ const refused = { name: 'StandaloneProposalRefusedError', code: 'STANDALONE_PROP
 async function pair() {
   const alice = randomIdentity()
   const bob = randomIdentity()
-  const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'standalone' })
+  const { group } = await createGroup(
+    fixtureOptions({ now: Date.now, identity: alice, groupID: 'standalone' }),
+  )
   const { invite } = await createInvite({
     group,
     identity: alice,
     recipientDID: bob.id,
     permission: 'member',
   })
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
   const result = await commitInvite({
     now: Date.now,
     group,
@@ -74,7 +77,9 @@ async function proposal({ group, kind, wireAsPublicMessage = false }: ProposalPa
       state: engineState(group),
       wireAsPublicMessage,
     })
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity: randomIdentity() }),
+  )
   return await createProposal({
     context: engineContext(group),
     state: engineState(group),
@@ -96,6 +101,8 @@ for (const wireAsPublicMessage of [true, false]) {
       const persist = vi.fn()
       await expect(
         author.processMessage({
+          resolveCarriedTokens: async () =>
+            fixtureCarriedTokens(encode(mlsMessageEncoder, pending.message)),
           message: encode(mlsMessageEncoder, pending.message),
           commitPolicy: policy,
           persist,
@@ -112,7 +119,12 @@ for (const wireAsPublicMessage of [true, false]) {
 test('a standalone self-Remove is still accepted', async () => {
   const { author, joined } = await pair()
   const removal = await proposeSelfRemoval(joined, { persist: () => {} })
-  await expect(author.processMessage({ message: removal.frame })).resolves.toBeNull()
+  await expect(
+    author.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(removal.frame),
+      message: removal.frame,
+    }),
+  ).resolves.toBeNull()
   expect(author.pendingProposals()).toEqual(joined.pendingProposals())
 })
 
@@ -178,6 +190,8 @@ for (const kind of ['add', 'update'] as const) {
     const snapshot = structuredClone(engineState(joined))
     await expect(
       joined.processMessage({
+        resolveCarriedTokens: async () =>
+          fixtureCarriedTokens(encode(mlsMessageEncoder, commit.commit)),
         message: encode(mlsMessageEncoder, commit.commit),
         commitPolicy: () => 'accept',
       }),

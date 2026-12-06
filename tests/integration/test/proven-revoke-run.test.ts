@@ -20,6 +20,7 @@ import {
   type Member,
   makeMember,
 } from './app-lane-e2e.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
@@ -46,20 +47,24 @@ async function setup() {
   const subject = subjectIdentity.id
   const entrySlot = createLedgerEntrySlot()
   let group = (
-    await createGroup({
-      now: Date.now,
-      identity,
-      groupID: 'proven-revoke',
-      controllerLog: { chain: [fixture.inception], events: [] },
-      controller: await fixture.timedBinding({ identity: identity, iat: 100, exp: 200 }),
-      resolveLedgerEntries: entrySlot.resolve,
-    })
+    await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'proven-revoke',
+        controllerLog: { chain: [fixture.inception], events: [] },
+        controller: await fixture.timedBinding({ identity: identity, iat: 100, exp: 200 }),
+        resolveLedgerEntries: entrySlot.resolve,
+      }),
+    )
   ).group
-  const subjectBundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: subjectIdentity,
-    controller: await fixture.timedBinding({ identity: subjectIdentity, iat: 100, exp: 200 }),
-  })
+  const subjectBundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: subjectIdentity,
+      controller: await fixture.timedBinding({ identity: subjectIdentity, iat: 100, exp: 200 }),
+    }),
+  )
   const subjectInvite = await createInvite({ group, identity, recipientDID: subject })
   group = (
     await commitInvite({
@@ -70,11 +75,13 @@ async function setup() {
     })
   ).newGroup
   const carol = fixture.agent(81)
-  const bundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: carol,
-    controller: await fixture.timedBinding({ identity: carol, iat: 100, exp: 200 }),
-  })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: carol,
+      controller: await fixture.timedBinding({ identity: carol, iat: 100, exp: 200 }),
+    }),
+  )
   const { invite } = await createInvite({ group, identity, recipientDID: carol.id })
   const added = await commitInvite({
     now: Date.now,

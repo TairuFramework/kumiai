@@ -10,6 +10,7 @@ import {
   MLS_LEAF_RES,
   readCapability,
 } from './capability.js'
+import { resolveToken, type TokenLookup } from './capability-tokens.js'
 import {
   effectDelta,
   type IngestedControllerLog,
@@ -217,6 +218,7 @@ export async function authenticateLifecycleProof({
 }
 
 export type IsEvidencedChildParams = {
+  tokens?: TokenLookup
   group: GroupHandle
   leaf: LeafCredentialFacts
   denied?: ReadonlySet<string>
@@ -226,6 +228,7 @@ export function isEvidencedChild({
   group,
   leaf,
   denied = denySetOf(group.registry),
+  tokens = group.tokenLookup(),
 }: IsEvidencedChildParams): boolean {
   const controller = group.anchor.controller
   if (controller == null || leaf.identity == null) return false
@@ -238,6 +241,7 @@ export function isEvidencedChild({
   if (parsed.controller == null || normalizeDID(parsed.controller.id) !== normalizeDID(controller))
     return false
   return hasHolderEvidence({
+    tokens,
     parsed,
     signaturePublicKey: leaf.signaturePublicKey,
     denied,
@@ -264,6 +268,7 @@ function effectsMatch(
 }
 
 export type LifecycleProofEffectsParams = {
+  tokens?: TokenLookup
   group: GroupHandle
   verified: VerifiedLedgerEntry<DeviceValue>
   registry?: DeviceRegistry
@@ -275,11 +280,12 @@ export async function lifecycleProofEffects({
   verified,
   registry = group.registry,
   policy,
+  tokens = group.tokenLookup(),
 }: LifecycleProofEffectsParams): Promise<LifecycleProofEffects> {
   const controllerID = group.anchor.controller
   if (controllerID == null) throw new RevokeProofError('wrong-controller')
   const controller = normalizeDID(controllerID)
-  const options = { crypto: group.crypto, yield: policy?.yield }
+  const options = { crypto: group.crypto, yield: policy?.yield, tokens }
   const subject = normalizeDID(verified.entry.subject)
   const value = verified.entry.value
   const issuerController = group.bindingOfDID(verified.issuer)?.controller
@@ -385,15 +391,18 @@ export async function lifecycleProofEffects({
   }
   if (value.op !== 'revoke' && value.op !== 'reset') throw new RevokeProofError('no-rev')
   const candidate = await registryApply({
+    tokens,
     verified: { ...verified, entry: { ...verified.entry, value: { ...value, revoked: [] } } },
     state: registry,
     controllerID: controller,
     options,
   })
-  for (const raw of value.survivors ?? []) {
+  for (const digest of value.survivors ?? []) {
+    const raw = resolveToken({ digest, lookup: tokens })
     const { payload } = readCapability(raw)
     assertControllerGrant(payload, controller)
-    if (payload.mbr == null || payload.cap != null) throw new LeafBindingError('issuer-mismatch')
+    if (payload.mbr == null || payload.capDigest != null)
+      throw new LeafBindingError('issuer-mismatch')
     assertCapabilityLifetime(payload, group.anchor.trustedGrantLifetime ?? 2_592_000)
     const leaf = group.bindingOfDID(payload.aud)
     const key = capabilityKey(payload).publicKey
@@ -505,6 +514,7 @@ export async function lifecycleProofEffects({
 }
 
 export type VerifyLifecycleProofParams = {
+  tokens?: TokenLookup
   group: GroupHandle
   verified: VerifiedLedgerEntry<DeviceValue>
   registry?: DeviceRegistry
@@ -516,8 +526,9 @@ export async function verifyLifecycleProof({
   verified,
   registry = group.registry,
   policy,
+  tokens = group.tokenLookup(),
 }: VerifyLifecycleProofParams): Promise<LifecycleProofEffects> {
-  const effects = await lifecycleProofEffects({ group, verified, registry, policy })
+  const effects = await lifecycleProofEffects({ tokens, group, verified, registry, policy })
   const value = verified.entry.value
   if (
     (value.op === 'revoke' || value.op === 'reset') &&

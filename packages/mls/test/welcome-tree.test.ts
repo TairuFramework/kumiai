@@ -1,7 +1,8 @@
 import { createFullIdentity, randomIdentity } from '@kokuin/token'
 import { createCommit, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
+import { joinEngineWelcome } from '../src/engine/join.js'
 import {
   commitInvite,
   createGroup,
@@ -10,14 +11,31 @@ import {
   processWelcome,
 } from '../src/group.js'
 import { commitLedgerEntries, commitWithEntries } from '../src/group-commit.js'
+import { resolveMLSContext } from '../src/group-context.js'
 import { addDevice } from '../src/group-device.js'
+import * as lifecycle from '../src/lifecycle.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
+import { fixtureToken, rememberToken } from './fixtures/capability-tokens.js'
 import {
   buildBoundKeyPackageBundle,
   joinBoundDevice,
   publishTokens,
 } from './fixtures/device-harness.js'
-import { commitProposals, engineContext, engineKeyPackage, engineState } from './fixtures/engine.js'
+import {
+  bundleBytes,
+  commitProposals,
+  engineContext,
+  engineKeyPackage,
+  engineState,
+  welcomeBytes,
+} from './fixtures/engine.js'
+import {
+  agent,
+  pipelineGroup,
+  rawBundle,
+  rawCommit,
+  timedBinding,
+} from './fixtures/lifecycle-pipeline.js'
 import { buildManagementCapability } from './fixtures/management-capability.js'
 
 async function inviteFixture() {
@@ -80,7 +98,10 @@ test("joins from addDevice's Welcome without a side tree", async () => {
     tokens: roleInvite.ledgerEntries.filter((token) => !creatorGroup.ledgerTokens.includes(token)),
   })
   publishTokens(tokens, grant.newGroup)
-  await deviceGroup.processMessage({ message: grant.commitMessage })
+  await deviceGroup.processMessage({
+    resolveCarriedTokens: async () => grant.carriedTokens,
+    message: grant.commitMessage,
+  })
   const { newGroup: inviter, welcomeMessage } = await addDevice({
     now: Date.now,
     group: deviceGroup,
@@ -144,4 +165,51 @@ test('processWelcome rejects a Welcome that carries no tree', async () => {
       keyPackageBundle,
     }),
   ).rejects.toThrow(/No RatchetTree passed and no ratchet_tree extension/)
+})
+
+test('Welcome admission rejudges an altered leaf capability after permissive engine admission', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(150_000)
+  const rejudge = vi.spyOn(lifecycle, 'validateWelcomeTree')
+  try {
+    const { group } = await pipelineGroup()
+    const identity = agent(61)
+    const binding = await timedBinding({ identity, iat: 100, exp: 200 })
+    const token = fixtureToken(binding.capabilityDigest)
+    const signatureStart = token.lastIndexOf('.') + 1
+    const altered =
+      token.slice(0, signatureStart) +
+      (token[signatureStart] === 'A' ? 'B' : 'A') +
+      token.slice(signatureStart + 1)
+    const invalidBinding = { ...binding, capabilityDigest: rememberToken(altered) }
+    const bundle = await rawBundle({ group, identity, binding: invalidBinding })
+    const result = await rawCommit({
+      group,
+      proposals: [
+        { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
+      ],
+    })
+    if (result.welcome == null) throw new Error('Missing Welcome')
+    const params = {
+      identity,
+      invite: {
+        groupID: group.groupID,
+        inviterID: agent(41).id,
+        recipientDID: identity.id,
+        ledgerEntries: group.ledgerTokens,
+      },
+      welcome: welcomeBytes(result.welcome.welcome),
+      keyPackageBundle: bundleBytes({ ...bundle, ownerDID: identity.id }),
+    }
+    const admitted = await joinEngineWelcome({ ...params, context: await resolveMLSContext() })
+    expect(admitted.capabilityTokens).toContain(altered)
+    await expect(processWelcome(params)).rejects.toMatchObject({ reason: 'signature-invalid' })
+    expect(rejudge).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ stage: 'full', mode: 'rejudge' }),
+    )
+  } finally {
+    rejudge.mockRestore()
+    vi.useRealTimers()
+  }
 })

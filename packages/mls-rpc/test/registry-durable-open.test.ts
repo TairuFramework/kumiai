@@ -35,6 +35,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import type {
@@ -904,11 +905,13 @@ test('an invalidating open retains keys for untouched sender branches', async ()
   const added: Array<{ member: RegistryMember; identity: OwnIdentity; slot: LedgerEntrySlot }> = []
   const addMember = async (_name: string) => {
     const identity = randomIdentity()
-    const bundle = await createKeyPackageBundle({
-      now: Date.now,
-      identity,
-      capabilities: controlCapabilities(),
-    })
+    const bundle = await createKeyPackageBundle(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        capabilities: controlCapabilities(),
+      }),
+    )
     const invite = await s.aliceRegistry.withHandleReplacingInTransaction({
       groupID: s.groupID,
       scope: s.aliceMember.world.scopes.base,

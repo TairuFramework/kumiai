@@ -43,6 +43,7 @@ import {
   encodeJournal,
   type Protocols,
 } from './app-lane-e2e.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { drainUntil } from './fixtures/drain.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
@@ -107,9 +108,11 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
   const aliceID = randomIdentity({ crypto })
   const bobID = randomIdentity({ crypto })
   let aliceGroup = (
-    await createGroup({ now: Date.now, identity: aliceID, groupID: 'confirmation', crypto })
+    await createGroup(
+      fixtureOptions({ now: Date.now, identity: aliceID, groupID: 'confirmation', crypto }),
+    )
   ).group
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bobID })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bobID }))
   const { invite } = await createInvite({
     group: aliceGroup,
     identity: aliceID,
@@ -143,7 +146,9 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
   const carolID = randomIdentity({ crypto })
   let carolGroup: GroupHandle | undefined
   if (options.third) {
-    const material = await createKeyPackageBundle({ now: Date.now, identity: carolID })
+    const material = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: carolID }),
+    )
     const offered = await createInvite({
       group: aliceGroup,
       identity: aliceID,
@@ -464,7 +469,7 @@ test('stale GroupInfo is superseded and retried without adopting the stale candi
     entrySlot: createLedgerEntrySlot(),
   })
   const carol = randomIdentity({ crypto })
-  const material = await createKeyPackageBundle({ now: Date.now, identity: carol })
+  const material = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
   const offered = await createInvite({
     group: source,
     identity: s.aliceID,
@@ -481,6 +486,7 @@ test('stale GroupInfo is superseded and retried without adopting the stale candi
       })
       return {
         commit: rotated.commitMessage,
+        tokens: [],
         bodies: offered.invite.ledgerEntries,
         kind: 'invite',
         journal: encodeJournal(rotated.newGroup),
@@ -601,13 +607,15 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
       member: {
         identity: outsider,
         handle: s.aliceGroup(),
-        peer: await independentPeer({
-          identity: outsider,
-          lifetime: {
-            notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-            notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
-          },
-        }),
+        peer: await independentPeer(
+          fixtureOptions({
+            identity: outsider,
+            lifetime: {
+              notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+              notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+            },
+          }),
+        ),
       },
       request,
       verdict: refusal,
@@ -667,7 +675,7 @@ test('a ratchet of the old handle while pending invalidates adoption on revalida
   const s = await setup({ deadlineMs: 10_000 })
   const source = s.aliceGroup()
   const carol = randomIdentity({ crypto })
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: carol })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: carol }))
   const offered = await createInvite({
     group: source,
     identity: s.aliceID,
@@ -798,13 +806,15 @@ test.each([false, true])(
           member: {
             identity: s.carolID,
             handle: removedGroup,
-            peer: await independentPeer({
-              identity: s.carolID,
-              lifetime: {
-                notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-                notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
-              },
-            }),
+            peer: await independentPeer(
+              fixtureOptions({
+                identity: s.carolID,
+                lifetime: {
+                  notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+                  notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+                },
+              }),
+            ),
           },
           request: request.request,
           verdict: {

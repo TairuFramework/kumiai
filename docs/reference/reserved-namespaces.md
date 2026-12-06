@@ -78,9 +78,9 @@ reserved prefix and a host must not collide with them.
 `@kumiai/rpc-conformance` only, as arbitrary distinct labels for asserting that two labels derive
 two different secrets. They are test fixtures, not part of the reserved surface a host must respect.
 
-## MLS GroupContext extension types
+## MLS extension types
 
-A reservation of a different kind. Three type numbers in `packages/mls/src/anchor.ts`, advertised by
+A reservation of a different kind. Four type numbers in `packages/mls/src/anchor.ts`, advertised by
 every member leaf from the moment it joins:
 
 | Number   | Constant                      | Carries                 |
@@ -88,6 +88,7 @@ every member leaf from the moment it joins:
 | `0xf100` | `GROUP_ANCHOR_EXTENSION_TYPE` | The genesis anchor      |
 | `0xf101` | `LEDGER_HEAD_EXTENSION_TYPE`  | The control-ledger head |
 | `0xf102` | `RESERVED_EXTENSION_TYPE`     | Reserved, unused today  |
+| `0xf103` | `CAPABILITY_TOKENS_EXTENSION_TYPE` | Capability token closure in KeyPackage, Welcome GroupInfo and exported GroupInfo |
 
 RFC 9420 requires a leaf to advertise a custom extension type before it can be installed, and leaves
 cannot be rewritten — so a type introduced after members have already joined can never be installed

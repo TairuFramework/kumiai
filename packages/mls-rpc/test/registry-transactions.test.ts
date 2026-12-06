@@ -34,6 +34,7 @@ import { encodeAppAAD } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import { fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
 import {
   createManualScheduler,
   createRegistryGroup,
@@ -64,10 +65,30 @@ async function setup(options: { emptyLedger?: boolean } = {}) {
   const bob = group.members[1]
   if (alice == null || bob == null) throw new Error('missing members')
   const groupID = options.emptyLedger === true ? `${group.groupID}-empty` : group.groupID
-  const serialized = await alice.registry.readHandle({
+  const creator = group.real.members[0]
+  if (creator == null) throw new Error('Missing creator')
+  let serialized = await alice.registry.readHandle({
     groupID: group.groupID,
     fn: serializeGroupState,
   })
+  if (options.emptyLedger === true) {
+    const { group: fresh } = await createGroup({
+      now: Date.now,
+      identity: creator.identity,
+      groupID: group.groupID,
+    })
+    const token = await mls.signLedgerEntry({
+      identity: creator.identity,
+      entry: {
+        type: 'note',
+        groupID: group.groupID,
+        subject: creator.identity.id,
+        value: 'transaction',
+      },
+    })
+    const built = await mls.commitLedgerEntries({ group: fresh, tokens: [token] })
+    serialized = serializeGroupState(built.newGroup)
+  }
   if (options.emptyLedger === true) {
     const initial = await restoreGroupState({ serialized: { ...serialized, ledgerEntries: '[]' } })
     await alice.registry.seed({ groupID, handle: initial, scope: alice.world.scopes.base })
@@ -1176,14 +1197,16 @@ async function boundGroup(s: BoundGroupParams) {
   const binding = async (identity: OwnIdentity): Promise<ControllerBinding> => ({
     id: controllerID,
     prefix: [inception],
-    capability: await mintLeafCapability({
-      now: Date.now,
-      signer,
-      controllerID,
-      audience: identity.id,
-      leafKey: identity.publicKey,
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    }),
+    capabilityDigest: rememberToken(
+      await mintLeafCapability({
+        now: Date.now,
+        signer,
+        controllerID,
+        audience: identity.id,
+        leafKey: identity.publicKey,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      }),
+    ),
   })
   const groupID = `${s.groupID}-bound`
   const tokens = new Map<string, string>()
@@ -1193,19 +1216,23 @@ async function boundGroup(s: BoundGroupParams) {
       if (token == null) throw new Error('missing ledger entry')
       return token
     })
-  const { group } = await createGroup({
-    now: Date.now,
-    identity: alice.identity,
-    groupID,
-    controller: await binding(alice.identity),
-    controllerLog: log,
-    resolveLedgerEntries,
-  })
-  const bundle = await createKeyPackageBundle({
-    now: Date.now,
-    identity: bob.identity,
-    controller: await binding(bob.identity),
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice.identity,
+      groupID,
+      controller: await binding(alice.identity),
+      controllerLog: log,
+      resolveLedgerEntries,
+    }),
+  )
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      now: Date.now,
+      identity: bob.identity,
+      controller: await binding(bob.identity),
+    }),
+  )
   const { invite } = await createInvite({
     group,
     identity: alice.identity,
@@ -1255,15 +1282,20 @@ test('admission changes only after the transactional replace commits', async () 
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(startedAt + 3661000)
   try {
-    const renewed = await renewLeaf({
-      now: Date.now,
-      group: bound.bob,
-      binding: await bound.binding(bound.bobIdentity),
-    })
+    const renewed = await renewLeaf(
+      fixtureOptions({
+        now: Date.now,
+        group: bound.bob,
+        binding: await bound.binding(bound.bobIdentity),
+      }),
+    )
     const candidate = await registry.readHandle({
       groupID,
       fn: async (handle) => {
-        await handle.processMessage({ message: renewed.commitMessage })
+        await handle.processMessage({
+          message: renewed.commitMessage,
+          resolveCarriedTokens: async () => renewed.carriedTokens,
+        })
         return handle
       },
     })

@@ -10,7 +10,7 @@ import {
   isDefaultCredential,
   isDefaultProposal,
   type LeafIndex,
-  joinGroup as mlsJoinGroup,
+  joinGroupWithExtensions as mlsJoinGroup,
   joinGroupExternal as mlsJoinGroupExternal,
   mlsMessageDecoder,
   mlsMessageEncoder,
@@ -19,13 +19,20 @@ import {
   wireformats,
 } from 'ts-mls'
 
-import { decodeGroupAnchor, GROUP_ANCHOR_EXTENSION_TYPE } from '../anchor.js'
+import {
+  CAPABILITY_TOKENS_EXTENSION_TYPE,
+  decodeGroupAnchor,
+  GROUP_ANCHOR_EXTENSION_TYPE,
+} from '../anchor.js'
+import { decodeCapabilityTokens, tokenClosure, tokenSetOf } from '../capability-tokens.js'
 import { parseMLSCredentialIdentity } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
 import { buildLeafCapabilities, resolveMLSContext } from '../group-context.js'
 import { defaultKeyPackageLifetime } from '../group-credential.js'
 import type { JoinGroupExternalParams } from '../group-welcome.js'
+import { verifyLedgerEntry } from '../ledger.js'
 import { type PrepareLifecycleGateParams, prepareLifecycleGate } from '../lifecycle.js'
+import type { DeviceValue } from '../registry.js'
 import type { GroupOptions, Invite, KeyPackageBundle, YieldOptions } from '../types.js'
 import { batchAuthService, verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential as makeMLSCredential } from './credential.js'
@@ -45,7 +52,7 @@ export async function joinEngineWelcome(
     options?: GroupOptions
   } & YieldOptions,
 ) {
-  const { context, welcome, keyPackageBundle, invite, options } = params
+  const { context, welcome, keyPackageBundle, invite } = params
   const decodedWelcome = mlsMessageDecoder(welcome, 0)
   if (
     decodedWelcome == null ||
@@ -55,20 +62,10 @@ export async function joinEngineWelcome(
     throw new Error('processWelcome: expected a framed MLSMessage(Welcome)')
   }
 
-  const state = await mlsJoinGroup({
+  const { state, groupInfoExtensions } = await mlsJoinGroup({
     context: {
       ...nativeContext(context),
-      authService: batchAuthService(async (item) => {
-        const { credential, signaturePublicKey } = item
-        await verifyLeafCredential({
-          credential,
-          signaturePublicKey,
-          deps: {
-            crypto: options?.crypto,
-            yield: params.yield,
-            judging: () => ({ stage: 'structural', mode: 'rejudge' }),
-          },
-        })
+      authService: batchAuthService(async () => {
         return true
       }),
     },
@@ -77,6 +74,13 @@ export async function joinEngineWelcome(
     privateKeys: decodePrivatePackage(keyPackageBundle.privatePackage),
   })
 
+  const extension = groupInfoExtensions.find(
+    (item) => item.extensionType === CAPABILITY_TOKENS_EXTENSION_TYPE,
+  )
+  const capabilityTokens =
+    extension?.extensionData instanceof Uint8Array
+      ? decodeCapabilityTokens(extension.extensionData)
+      : []
   const joinedLeaf = state.ratchetTree[state.privatePath.leafIndex * 2]
   if (
     joinedLeaf?.nodeType !== nodeTypes.leaf ||
@@ -88,7 +92,7 @@ export async function joinEngineWelcome(
     throw new Error('processWelcome: the joined leaf does not name the invite recipient')
   }
 
-  return { state: state as NativeState }
+  return { state: state as NativeState, capabilityTokens }
 }
 
 export async function joinEngineExternal(params: JoinGroupExternalParams) {
@@ -112,6 +116,13 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
   }
 
   const { groupInfo } = message
+  const extension = groupInfo.extensions.find(
+    (item) => item.extensionType === CAPABILITY_TOKENS_EXTENSION_TYPE,
+  )
+  const capabilityTokens =
+    extension?.extensionData instanceof Uint8Array
+      ? decodeCapabilityTokens(extension.extensionData)
+      : []
 
   const offeredGroupID = new TextDecoder().decode(groupInfo.groupContext.groupId)
   if (offeredGroupID !== credential.groupID) {
@@ -148,19 +159,6 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
         normalizeDID(parsed.controller.id) !== normalizeDID(anchor.controller)
       )
         throw new LeafBindingError('controller-mismatch')
-      await verifyLeafCredential({
-        credential: leafCredential,
-        signaturePublicKey,
-        deps: {
-          crypto: options?.crypto,
-          yield: params.yield,
-          judging: () => ({ stage: 'structural', mode: 'rejudge' }),
-          leafLifetime: () =>
-            anchor.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
-          trustedGrantLifetime: () =>
-            anchor.controller == null ? undefined : (anchor.trustedGrantLifetime ?? 2_592_000),
-        },
-      })
       originalCredentials.push({ credential: leafCredential, signaturePublicKey })
       return true
     }),
@@ -188,9 +186,62 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
     ...(authenticatedData != null && { authenticatedData }),
   })
 
+  const carried = tokenSetOf(capabilityTokens)
+  const cited = new Set<string>()
+  for (const item of originalCredentials) {
+    if (
+      !isDefaultCredential(item.credential) ||
+      item.credential.credentialType !== defaultCredentialTypes.basic
+    )
+      continue
+    const binding = parseMLSCredentialIdentity(item.credential.identity).controller
+    if (binding?.capabilityDigest != null) cited.add(binding.capabilityDigest)
+    if (binding?.holderGrantDigest != null) cited.add(binding.holderGrantDigest)
+  }
+  for (const token of params.ledgerEntries ?? []) {
+    const verified = await verifyLedgerEntry<DeviceValue>({
+      token,
+      crypto: options?.crypto,
+      yield: params.yield,
+    })
+    if (verified?.entry.type === 'kumiai.device')
+      for (const digest of verified.entry.value.survivors ?? []) cited.add(digest)
+  }
+  const allowed = new Set(cited)
+  for (const digest of cited) {
+    if (carried.has(digest)) {
+      for (const member of tokenClosure({ digest, lookup: { held: new Map(), carried } }))
+        allowed.add(member)
+    }
+  }
+  for (const digest of carried.keys()) {
+    if (!allowed.has(digest)) throw new LeafBindingError('capability-invalid')
+  }
+
+  for (const item of originalCredentials) {
+    await verifyLeafCredential({
+      credential: item.credential,
+      signaturePublicKey: item.signaturePublicKey,
+      deps: {
+        tokens: () => ({
+          held: new Map(),
+          carried: tokenSetOf([...capabilityTokens, ...(options?.capabilityTokens ?? [])]),
+        }),
+        crypto: options?.crypto,
+        yield: params.yield,
+        judging: () => ({ stage: 'structural', mode: 'rejudge' }),
+        leafLifetime: () =>
+          anchor.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
+        trustedGrantLifetime: () =>
+          anchor.controller == null ? undefined : (anchor.trustedGrantLifetime ?? 2_592_000),
+      },
+    })
+  }
+
   const commitMessage = encode(mlsMessageEncoder, commit)
 
   return {
+    capabilityTokens,
     state: newState as NativeState,
     context: nativeContext(context),
     anchor,

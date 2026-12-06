@@ -24,6 +24,7 @@ import {
   sealGroupInfo,
 } from '../src/recovery.js'
 import type { Invite } from '../src/types.js'
+import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 type Fixture = {
@@ -68,7 +69,7 @@ async function inviteMember({
     permission: 'member',
   })
   fixture.publish(invite)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: invitee })
+  const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: invitee }))
   const commit = await commitInvite({
     now: Date.now,
     group: admin,
@@ -76,7 +77,10 @@ async function inviteMember({
     invite,
   })
   for (const other of others) {
-    await other.processMessage({ message: commit.commitMessage })
+    await other.processMessage({
+      resolveCarriedTokens: async () => commit.carriedTokens,
+      message: commit.commitMessage,
+    })
   }
   const { group } = await processWelcome({
     identity: invitee,
@@ -94,12 +98,14 @@ async function threeMemberGroup(groupID: string) {
   const bob = randomIdentity()
   const carol = randomIdentity()
 
-  const { group: created } = await createGroup({
-    now: Date.now,
-    identity: alice,
-    groupID,
-    resolveLedgerEntries: fixture.resolveLedgerEntries,
-  })
+  const { group: created } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: alice,
+      groupID,
+      resolveLedgerEntries: fixture.resolveLedgerEntries,
+    }),
+  )
   const withBob = await inviteMember({
     fixture,
     admin: created,
@@ -198,7 +204,10 @@ describe('sealed GroupInfo recovery', () => {
       resync: true,
       options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
     })
-    await aliceGroup.processMessage({ message: commitMessage })
+    await aliceGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
     expect(aliceGroup.epoch).toBe(bobRejoined.epoch)
 
     const message = await aliceGroup.encrypt({
@@ -348,11 +357,13 @@ describe('sealed GroupInfo recovery', () => {
     const { alice, aliceGroup } = await threeMemberGroup('recovery-group-a')
 
     const mallory = randomIdentity()
-    const { group: otherGroup } = await createGroup({
-      now: Date.now,
-      identity: mallory,
-      groupID: 'recovery-group-b',
-    })
+    const { group: otherGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: mallory,
+        groupID: 'recovery-group-b',
+      }),
+    )
     const { request } = await createRecoveryRequest({
       group: otherGroup,
       identity: mallory,
@@ -369,11 +380,13 @@ describe('sealed GroupInfo recovery', () => {
       await threeMemberGroup('recovery-roster')
 
     const outsider = randomIdentity()
-    const { group: outsiderGroup } = await createGroup({
-      now: Date.now,
-      identity: outsider,
-      groupID: 'recovery-roster',
-    })
+    const { group: outsiderGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: outsider,
+        groupID: 'recovery-roster',
+      }),
+    )
     const outsiderRequest = await createRecoveryRequest({
       group: outsiderGroup,
       identity: outsider,
@@ -408,7 +421,10 @@ describe('sealed GroupInfo recovery', () => {
     await expect(
       sealGroupInfo({ group: bobGroup, identity: bob, request: carolRequest.request }),
     ).resolves.toBeInstanceOf(Uint8Array)
-    await bobGroup.processMessage({ message: removal.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => removal.carriedTokens,
+      message: removal.commitMessage,
+    })
     await expect(
       sealGroupInfo({ group: bobGroup, identity: bob, request: carolRequest.request }),
     ).rejects.toMatchObject({ reason: 'not-a-member' })
@@ -445,11 +461,13 @@ describe('sealed GroupInfo recovery', () => {
     })
 
     const mallory = randomIdentity()
-    const { group: malloryGroup } = await createGroup({
-      now: Date.now,
-      identity: mallory,
-      groupID: 'recovery-signature',
-    })
+    const { group: malloryGroup } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: mallory,
+        groupID: 'recovery-signature',
+      }),
+    )
     const malloryRequest = await createRecoveryRequest({
       group: malloryGroup,
       identity: mallory,
@@ -518,12 +536,14 @@ describe('sealed GroupInfo recovery', () => {
     const bob = randomIdentity()
     const dave = randomIdentity()
 
-    const { group: created } = await createGroup({
-      now: Date.now,
-      identity: alice,
-      groupID: 'recovery-stranded',
-      resolveLedgerEntries: fixture.resolveLedgerEntries,
-    })
+    const { group: created } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'recovery-stranded',
+        resolveLedgerEntries: fixture.resolveLedgerEntries,
+      }),
+    )
     const { admin: aliceGroup, group: bobGroup } = await inviteMember({
       fixture,
       admin: created,
@@ -538,14 +558,19 @@ describe('sealed GroupInfo recovery', () => {
       permission: 'member',
     })
     fixture.publish(invite)
-    const daveBundle = await createKeyPackageBundle({ now: Date.now, identity: dave })
+    const daveBundle = await createKeyPackageBundle(
+      fixtureOptions({ now: Date.now, identity: dave }),
+    )
     const accepted = await commitInvite({
       now: Date.now,
       group: aliceGroup,
       keyPackage: daveBundle.publicPackage,
       invite,
     })
-    await bobGroup.processMessage({ message: accepted.commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => accepted.carriedTokens,
+      message: accepted.commitMessage,
+    })
     expect(bobGroup.epoch).toBe(2n)
     expect(aliceGroup.epoch).toBe(1n)
 
@@ -590,7 +615,10 @@ describe('sealed GroupInfo recovery', () => {
       resync: true,
       options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
     })
-    await bobGroup.processMessage({ message: commitMessage })
+    await bobGroup.processMessage({
+      resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
+      message: commitMessage,
+    })
     expect(bobGroup.epoch).toBe(3n)
     expect(aliceRejoined.epoch).toBe(bobGroup.epoch)
     expect(aliceRejoined.treeHash).toEqual(bobGroup.treeHash)
@@ -598,13 +626,19 @@ describe('sealed GroupInfo recovery', () => {
     const fromBob = await bobGroup.encrypt({ plaintext: new TextEncoder().encode('you are back') })
     expect(
       new TextDecoder().decode(
-        (await aliceRejoined.processMessage({ message: fromBob })) as Uint8Array,
+        (await aliceRejoined.processMessage({
+          resolveCarriedTokens: async () => fixtureCarriedTokens(fromBob),
+          message: fromBob,
+        })) as Uint8Array,
       ),
     ).toBe('you are back')
     const fromAlice = await aliceRejoined.encrypt({ plaintext: new TextEncoder().encode('thanks') })
     expect(
       new TextDecoder().decode(
-        (await bobGroup.processMessage({ message: fromAlice })) as Uint8Array,
+        (await bobGroup.processMessage({
+          resolveCarriedTokens: async () => fixtureCarriedTokens(fromAlice),
+          message: fromAlice,
+        })) as Uint8Array,
       ),
     ).toBe('thanks')
   })

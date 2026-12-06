@@ -45,6 +45,7 @@ import type {
 import { createGroupPeer } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
 
+import { fixtureOptions } from './fixtures/capability-tokens.js'
 import type { WireHub } from './log-hub-over-wire.js'
 
 export { createMemoryAppOutbox }
@@ -297,12 +298,14 @@ export async function createFoundingGroup({
   groupID,
   entrySlot,
 }: CreateFoundingGroupParams): Promise<GroupHandle> {
-  const { group } = await createGroup({
-    now: Date.now,
-    identity: creator,
-    groupID,
-    resolveLedgerEntries: entrySlot.resolve,
-  })
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity: creator,
+      groupID,
+      resolveLedgerEntries: entrySlot.resolve,
+    }),
+  )
   return group
 }
 
@@ -324,7 +327,9 @@ export async function mintInvite(params: {
     permission: 'member',
   })
   params.bodies.publish(invite)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: params.invitee })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity: params.invitee }),
+  )
   return { invite, bundle }
 }
 
@@ -348,6 +353,7 @@ export function buildInviteCommit({
     })
     return {
       commit: committed.commitMessage,
+      tokens: committed.carriedTokens,
       bodies: material.invite.ledgerEntries,
       kind: 'invite',
       journal: encodeJournal(committed.newGroup),
@@ -366,6 +372,7 @@ export function buildRemoveCommit(member: Member, victimDID: string): () => Prom
     const committed = await removeMember({ group: member.handle(), leafIndex })
     return {
       commit: committed.commitMessage,
+      tokens: committed.carriedTokens,
       bodies: [],
       kind: 'remove',
       journal: encodeJournal(committed.newGroup),
@@ -402,6 +409,7 @@ export function buildLedgerCommit({
     const committed = await commitLedgerEntries({ group: member.handle(), tokens: [token] })
     return {
       commit: committed.commitMessage,
+      tokens: committed.carriedTokens,
       bodies: [token],
       kind: 'ledger',
       journal: encodeJournal(committed.newGroup),

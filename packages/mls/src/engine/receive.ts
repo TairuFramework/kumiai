@@ -20,14 +20,19 @@ import {
   wireformats,
 } from 'ts-mls'
 
+import type { TokenLookup } from '../capability-tokens.js'
+import { advanceTokenSet, citedTokenDigests, tokenSetOf } from '../capability-tokens.js'
 import { parseMLSCredentialIdentity } from '../credential.js'
+import { decodeControlEnvelope } from '../envelope.js'
 import { DecryptSenderMismatchError, StandaloneProposalRefusedError } from '../errors.js'
 import { deviceDenyHolderFor, withJudging } from '../group-context.js'
 import type {
   GroupHandle,
   GroupHandleDecryptParams,
   GroupHandleDecryptStagedParams,
+  LedgerLogEntry,
 } from '../group-handle.js'
+import { treeBindings } from '../group-tokens.js'
 import { assertSenderNotLapsed } from '../lifecycle.js'
 import type { YieldOptions } from '../types.js'
 import { encodeEnvelope } from './codec.js'
@@ -35,7 +40,7 @@ import { didFromCredential } from './credential.js'
 import { fromEngineExtensionList } from './extensions.js'
 import { type IncomingFacts, incomingFacts } from './incoming.js'
 import { leafAt } from './lifecycle.js'
-import { type NativeState, nativeContext, nativeState } from './native-state.js'
+import { type NativeContext, type NativeState, nativeContext, nativeState } from './native-state.js'
 import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
 import type { EngineCheckpoint, EngineContext, EngineState } from './state.js'
 import { ownedLeaf, stateLeafTree } from './state-access.js'
@@ -187,30 +192,39 @@ export function readPrivateFrame(
   }
 }
 
-export function readExternalCommit(decoded: unknown): { did: string | undefined } | undefined {
+export function readExternalCommit(
+  decoded: unknown,
+): { did: string | undefined; authenticatedData: Uint8Array } | undefined {
   if (decoded == null || typeof decoded !== 'object') return undefined
   const frame = decoded as { wireformat?: unknown; publicMessage?: unknown }
   if (frame.wireformat !== wireformats.mls_public_message) return undefined
   const pm = frame.publicMessage as { senderType?: unknown; content?: unknown } | undefined
   if (pm == null || pm.senderType !== senderTypes.new_member_commit) return undefined
-  const content = pm.content as { contentType?: unknown; commit?: unknown } | undefined
+  const content = pm.content as
+    | { contentType?: unknown; commit?: unknown; authenticatedData: Uint8Array }
+    | undefined
   if (content == null || content.contentType !== contentTypes.commit) return undefined
   const commit = content.commit as { path?: unknown } | undefined
   const path = commit?.path as { leafNode?: unknown } | undefined
-  if (path == null) return { did: undefined }
+  if (path == null) return { did: undefined, authenticatedData: content.authenticatedData }
   const leafNode = path.leafNode as { credential?: unknown } | undefined
   const credential = leafNode?.credential as { identity?: unknown } | undefined
   if (credential == null || !(credential.identity instanceof Uint8Array)) {
-    return { did: undefined }
+    return { did: undefined, authenticatedData: content.authenticatedData }
   }
   try {
-    return { did: parseMLSCredentialIdentity(credential.identity).id }
+    return {
+      did: parseMLSCredentialIdentity(credential.identity).id,
+      authenticatedData: content.authenticatedData,
+    }
   } catch {
-    return { did: undefined }
+    return { did: undefined, authenticatedData: content.authenticatedData }
   }
 }
 
 export type ExternalCommitAuthenticatesParams = {
+  tokens: TokenLookup
+  ledger: Array<LedgerLogEntry>
   state: EngineState
   context: EngineContext
   decoded: unknown
@@ -218,18 +232,43 @@ export type ExternalCommitAuthenticatesParams = {
 }
 
 export async function externalCommitAuthenticates({
+  tokens,
+  ledger,
   state,
   context,
   decoded,
   opts,
 }: ExternalCommitAuthenticatesParams): Promise<boolean> {
   try {
+    const external = readExternalCommit(decoded)
+    const leaf = readExternalLeaf(decoded)
+    if (external == null || leaf?.identity == null) return false
+    const envelope = decodeControlEnvelope(external.authenticatedData)
+    if (!envelope.ok) return false
+    const lookup: TokenLookup = {
+      held: tokens.held,
+      carried: tokenSetOf(envelope.envelope.tokens ?? []),
+    }
+    const pathBinding = {
+      ...parseMLSCredentialIdentity(leaf.identity).controller,
+      leafKey: leaf.signaturePublicKey,
+    }
     const run = (context: EngineContext) =>
       mlsProcessMessage({
         context: nativeContext(context),
         state: nativeState(state),
         message: decoded as MlsFramedMessage,
-        callback: (): IncomingMessageAction => 'reject',
+        callback: (incoming): IncomingMessageAction => {
+          const facts = incomingFacts(state, incoming)
+          advanceTokenSet({
+            ...lookup,
+            cited: citedTokenDigests({
+              leaves: [...treeBindings(facts.candidate), pathBinding],
+              ledger,
+            }),
+          })
+          return 'reject'
+        },
       })
     const holder = deviceDenyHolderFor(nativeContext(context))
     const result =
@@ -237,8 +276,10 @@ export async function externalCommitAuthenticates({
         ? await run(nativeContext(context))
         : await withJudging({
             context: nativeContext(context),
+            tokens: lookup,
             judging: {
               ...(holder.judging?.() ?? { stage: 'full', mode: 'admit' }),
+              tokens: lookup,
               yield: opts.yield,
             },
             fn: run,
@@ -283,6 +324,7 @@ export async function decrypt({
     pm,
   })
   await assertSenderNotLapsed({
+    tokens: group.tokenLookup(pm.epoch),
     group,
     tree: stateLeafTree({ ...nativeState(state), ratchetTree: epochTree } as NativeState),
     leafIndex,
@@ -339,6 +381,7 @@ export async function decryptStaged({
     pm,
   })
   await assertSenderNotLapsed({
+    tokens: group.tokenLookup(pm.epoch),
     group,
     tree: stateLeafTree({ ...nativeState(state), ratchetTree: epochTree } as NativeState),
     leafIndex,
@@ -367,6 +410,8 @@ export async function decryptStaged({
 }
 
 export type AuthenticatedCommitHeaderParams = {
+  tokens: TokenLookup
+  ledger: Array<LedgerLogEntry>
   state: EngineState
   context: EngineContext
   commit: Uint8Array
@@ -375,6 +420,8 @@ export type AuthenticatedCommitHeaderParams = {
 }
 
 export async function authenticatedCommitHeader({
+  tokens,
+  ledger,
   state,
   context,
   commit,
@@ -396,6 +443,8 @@ export async function authenticatedCommitHeader({
     const authentic =
       external.did != null &&
       (await externalCommitAuthenticates({
+        tokens,
+        ledger,
         state: nativeState(state),
         context: nativeContext(context),
         decoded,
@@ -458,9 +507,13 @@ export async function prejudge({
   frame: EngineFrame
 }): Promise<IncomingFacts | undefined> {
   let incoming: IncomingFacts | undefined
+  const judgingContext: NativeContext = {
+    ...nativeContext(context),
+    authService: { batchSize: 1, validateCredentialBatch: async () => ({ kind: 'ok' }) },
+  }
   await runFrame({
     state: nativeState(state),
-    context: nativeContext(context),
+    context: judgingContext,
     frame,
     action: (seen) => {
       incoming = seen
@@ -500,4 +553,17 @@ export async function processFrame({
   return result.kind === 'newState'
     ? { ...base, kind: 'newState', actionTaken: result.actionTaken }
     : { ...base, kind: 'applicationMessage', message: result.message }
+}
+
+export function readPublicCommitData(decoded: unknown): Uint8Array | undefined {
+  const frame = decoded as {
+    wireformat?: number
+    publicMessage?: { content?: { contentType?: number; authenticatedData?: Uint8Array } }
+  }
+  if (
+    frame.wireformat !== wireformats.mls_public_message ||
+    frame.publicMessage?.content?.contentType !== contentTypes.commit
+  )
+    return undefined
+  return frame.publicMessage.content.authenticatedData
 }

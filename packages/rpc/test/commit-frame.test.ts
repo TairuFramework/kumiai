@@ -12,6 +12,7 @@ import {
   decodeLedgerEntries,
   encodeLedgerEntries,
   LEDGER_ENTRIES_VERSION,
+  sealCommitCompanion,
 } from '../src/ledger-entries.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 
@@ -96,23 +97,33 @@ function caught(frame: Uint8Array): unknown {
 describe('the sealed ledger-entry blob', () => {
   test('round-trips the signed tokens a commit enacts', () => {
     const tokens = ['token-one', 'token-two-🔑']
-    expect(decodeLedgerEntries(encodeLedgerEntries(tokens))).toEqual(tokens)
-    expect(decodeLedgerEntries(encodeLedgerEntries([]))).toEqual([])
+    expect(decodeLedgerEntries(encodeLedgerEntries({ entries: tokens, tokens: [] }))).toEqual({
+      entries: tokens,
+      tokens: [],
+    })
+    expect(decodeLedgerEntries(encodeLedgerEntries({ entries: [], tokens: [] }))).toEqual({
+      entries: [],
+      tokens: [],
+    })
   })
 
   test('leads with the version byte', () => {
-    expect(encodeLedgerEntries(['a-token'])[0]).toBe(LEDGER_ENTRIES_VERSION)
+    expect(encodeLedgerEntries({ entries: ['a-token'], tokens: [] })[0]).toBe(
+      LEDGER_ENTRIES_VERSION,
+    )
   })
 
   test('a version this build does not know is refused, and NAMED', () => {
-    const blob = encodeLedgerEntries(['a-token'])
+    const blob = encodeLedgerEntries({ entries: ['a-token'], tokens: [] })
     blob[0] = LEDGER_ENTRIES_VERSION + 1
     expect(() => decodeLedgerEntries(blob)).toThrow(/unsupported ledger entry blob version: 2/)
   })
 
   test('the resolver serves the bodies sealed into the frame being applied', async () => {
     const crypto = createFakeCrypto({ epoch: 3, localDID: 'alice' })
-    const { sealed } = await crypto.sealEntries(encodeLedgerEntries(['a-token']))
+    const { sealed } = await crypto.sealEntries(
+      encodeLedgerEntries({ entries: ['a-token'], tokens: [] }),
+    )
     const resolve = createLedgerEntryResolver({
       sealedEntries: sealed,
       openEntries: crypto.openEntries,
@@ -122,7 +133,9 @@ describe('the sealed ledger-entry blob', () => {
 
   test('the resolver may be called twice and answers the same both times', async () => {
     const crypto = createFakeCrypto({ epoch: 3, localDID: 'alice' })
-    const { sealed } = await crypto.sealEntries(encodeLedgerEntries(['a-token']))
+    const { sealed } = await crypto.sealEntries(
+      encodeLedgerEntries({ entries: ['a-token'], tokens: [] }),
+    )
     const resolve = createLedgerEntryResolver({
       sealedEntries: sealed,
       openEntries: crypto.openEntries,
@@ -133,7 +146,9 @@ describe('the sealed ledger-entry blob', () => {
 
   test('a blob this member cannot open yields no entries, and no error', async () => {
     const admin = createFakeCrypto({ epoch: 3, localDID: 'alice' })
-    const { sealed } = await admin.sealEntries(encodeLedgerEntries(['a-token']))
+    const { sealed } = await admin.sealEntries(
+      encodeLedgerEntries({ entries: ['a-token'], tokens: [] }),
+    )
     const behind = createFakeCrypto({ epoch: 1, localDID: 'dave' })
     const resolve = createLedgerEntryResolver({
       sealedEntries: sealed,
@@ -142,3 +157,29 @@ describe('the sealed ledger-entry blob', () => {
     expect(await resolve(['some-id'])).toEqual([])
   })
 })
+
+test.each([
+  new Uint8Array(),
+  new Uint8Array([2, 0, 0, 0, 0]),
+  new Uint8Array([1, 1, 0, 0, 0]),
+  new Uint8Array([1, 0, 0, 0, 0, 0]),
+  new Uint8Array([1, 1, 0, 0, 0, 1, 0, 0, 0, 255]),
+])('malformed companion bytes have one typed failure: %j', (bytes) => {
+  expect(() => decodeLedgerEntries(bytes)).toThrow(
+    expect.objectContaining({ name: 'MalformedCommitCompanionError' }),
+  )
+})
+
+test.each([{ tokens: [] }, { tokens: ['carried-token'] }])(
+  'the shared companion sealer frames tokens %j',
+  async ({ tokens }) => {
+    const crypto = createFakeCrypto({ epoch: 3, localDID: 'alice' })
+    const { sealed, epoch } = await sealCommitCompanion({
+      sealEntries: crypto.sealEntries,
+      entries: [],
+      tokens,
+    })
+    expect(epoch).toBe(3)
+    expect(decodeLedgerEntries(await crypto.openEntries(sealed))).toEqual({ entries: [], tokens })
+  },
+)

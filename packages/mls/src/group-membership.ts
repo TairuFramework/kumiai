@@ -4,6 +4,7 @@ import { deriveGroup, type GroupHandle, mutexFor } from './group-handle.js'
 import type { YieldOptions } from './types.js'
 
 export type RemoveMemberResult = {
+  carriedTokens: Array<string>
   commitMessage: Uint8Array
   newGroup: GroupHandle
   epoch: bigint
@@ -32,10 +33,16 @@ export async function removeMember({
       enacted,
     })
 
-    const newGroup = await deriveGroup({ group, state: result.state, options })
+    const newGroup = await deriveGroup({
+      group,
+      state: result.state,
+      options,
+      capabilityTokens: result.capabilityTokens,
+    })
     await newGroup.applyLedgerEntries(result.enacted, options)
 
     return {
+      carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
       newGroup,
       epoch: newGroup.epoch,
