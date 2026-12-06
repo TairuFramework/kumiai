@@ -2,19 +2,32 @@ import { randomIdentity } from '@kokuin/token'
 import {
   type CommitLedgerEntriesResult,
   commitInvite,
+  commitLedgerEntries,
   createGroup,
   createInvite,
   createKeyPackageBundle,
+  exportGroupInfo,
   type GroupHandle,
   type Invite,
+  joinGroupExternal,
   ledgerEntryDigest,
   processWelcome,
+  readMessageEpoch,
+  removeMember,
   serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
 import { createRegistryHandleAccess } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
-import { createGroupPeer, type GroupMLS, type PendingCommit } from '@kumiai/rpc'
+import {
+  createGroupPeer,
+  encodeCommitFrame,
+  encodeHandshakeFrame,
+  encodeLedgerEntries,
+  type GroupMLS,
+  HANDSHAKE_KIND,
+  type PendingCommit,
+} from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
@@ -42,7 +55,7 @@ import { createRegistryMember } from './fixtures/registry-world.js'
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
 async function fixture() {
-  const real = await createRealGroup(1, 'commit-builders')
+  const real = await createRealGroup(2, 'commit-builders')
   const author = real.committer
   const access = simpleHandleAccess({
     handle: () => author.handle,
@@ -70,9 +83,9 @@ async function fixture() {
   real.bodies.set(ledgerEntryDigest(token), token)
   const recipient = randomIdentity()
   const bundle = await createKeyPackageBundle({ now: Date.now, identity: recipient })
-  const target = real.members[0]
+  const target = real.members[1]
   if (target == null) throw new Error('Missing target')
-  const prepareInvite = async (group: GroupHandle) => {
+  const prepareInvite = async ({ group }: { group: GroupHandle }) => {
     return await createInvite({
       group,
       identity: author.identity,
@@ -112,7 +125,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
               mls: f.mls,
               now: Date.now,
               prepare: async ({ group }) => {
-                const { invite } = await f.prepareInvite(group)
+                const { invite } = await f.prepareInvite({ group })
                 expectedBodies = invite.ledgerEntries.filter(
                   (token) => !group.ledgerTokens.includes(token),
                 )
@@ -145,7 +158,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
     }
   })
 
-  test.each(['serialize', 'adopt'] as const)(
+  test.each(['serialize', 'serializeAsync', 'adopt'] as const)(
     `${kind} propagates %s failure without adoption`,
     async (stage) => {
       const f = await fixture()
@@ -170,6 +183,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
       const options: PendingCommitOptions<CommitLedgerEntriesResult> = {
         serializeJournal: () => {
           if (stage === 'serialize') throw fault
+          if (stage === 'serializeAsync') return Promise.reject(fault)
           return journal
         },
         adopt,
@@ -182,7 +196,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
                 mls: f.mls,
                 now: Date.now,
                 prepare: async ({ group }) => ({
-                  ...(await f.prepareInvite(group)),
+                  ...(await f.prepareInvite({ group })),
                   keyPackage: f.bundle.publicPackage,
                   options,
                 }),
@@ -192,7 +206,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
                 memberDID: f.target.identity.id,
                 prepare: async () => ({ ledgerEntries: [f.token], options }),
               })
-      if (stage === 'serialize') {
+      if (stage !== 'adopt') {
         await expect(build()).rejects.toBe(fault)
         expect(adopt).not.toHaveBeenCalled()
       } else {
@@ -207,7 +221,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
         expect(f.replace).toHaveBeenCalledOnce()
         expect(f.author.handle.epoch).toBe(before.epoch + 1n)
       }
-      if (stage === 'serialize') {
+      if (stage !== 'adopt') {
         expect(f.author.handle).toBe(before)
         expect(f.replace).not.toHaveBeenCalled()
       }
@@ -215,41 +229,171 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
   )
 }
 
-test('remove resolves the current leaf on every invocation and rejects an absent member', async () => {
-  const f = await fixture()
-  const seen: Array<{ group: GroupHandle; leafIndex: number }> = []
-  const build = buildRemoveCommit({
-    mls: f.mls,
-    memberDID: f.target.identity.id,
-    prepare: async (params) => {
-      seen.push(params)
-      return { ledgerEntries: [], options: { serializeJournal: () => new Uint8Array([3]) } }
-    },
+for (const kind of ['ledger', 'invite', 'remove'] as const) {
+  test(`${kind} rebuilds from the adopted handle with attempt-local results`, async () => {
+    const f = await fixture()
+    const before = f.author.handle
+    const results: Array<CommitLedgerEntriesResult> = []
+    const seen: Array<{ group: GroupHandle; leafIndex?: number }> = []
+    const adopted: Array<CommitLedgerEntriesResult> = []
+    const journals: Array<Uint8Array> = []
+    const options = () => {
+      const journal = new Uint8Array([journals.length + 1])
+      journals.push(journal)
+      return {
+        serializeJournal: ({ result }: { result: CommitLedgerEntriesResult }) => {
+          results.push(result)
+          return journal
+        },
+        adopt: async ({
+          result,
+          journal: bytes,
+        }: {
+          result: CommitLedgerEntriesResult
+          journal: Uint8Array
+        }) => {
+          expect(bytes).toBe(journal)
+          adopted.push(result)
+          await guardedReplace({ access: f.access, next: result.newGroup })
+        },
+      }
+    }
+    const build =
+      kind === 'ledger'
+        ? buildLedgerCommit({ mls: f.mls, tokens: [f.token], options: options() })
+        : kind === 'invite'
+          ? buildInviteCommit({
+              mls: f.mls,
+              now: Date.now,
+              prepare: async ({ group }) => {
+                seen.push({ group })
+                return {
+                  ...(await f.prepareInvite({ group })),
+                  keyPackage: f.bundle.publicPackage,
+                  options: options(),
+                }
+              },
+            })
+          : buildRemoveCommit({
+              mls: f.mls,
+              memberDID: f.target.identity.id,
+              prepare: async (params) => {
+                seen.push(params)
+                return { ledgerEntries: [f.token], options: options() }
+              },
+            })
+    const first = await build()
+    if (kind === 'remove') {
+      const lower = f.real.members[0]
+      if (lower == null) throw new Error('Missing lower member')
+      const leafIndex = before.findMemberLeafIndex(lower.identity.id)
+      if (leafIndex == null) throw new Error('Missing lower leaf')
+      const removed = await removeMember({ group: before, leafIndex })
+      await guardedReplace({ access: f.access, next: removed.newGroup })
+      const { groupInfo } = await exportGroupInfo({ group: f.author.handle })
+      const moved = await joinGroupExternal({
+        now: Date.now,
+        identity: f.target.identity,
+        credential: f.target.handle.credential,
+        groupInfo,
+        ledgerEntries: f.author.handle.ledgerTokens,
+        resync: true,
+      })
+      const receiver = f.author.handle.clone()
+      await receiver.processMessage({ message: moved.commitMessage })
+      await guardedReplace({ access: f.access, next: receiver })
+      expect(f.author.handle.findMemberLeafIndex(f.target.identity.id)).not.toBe(
+        before.findMemberLeafIndex(f.target.identity.id),
+      )
+    } else {
+      const advance = await commitLedgerEntries({ group: before, tokens: [f.token] })
+      await guardedReplace({ access: f.access, next: advance.newGroup })
+    }
+    const live = f.author.handle
+    expect(live).not.toBe(before)
+    expect(live.epoch).toBeGreaterThan(before.epoch)
+    const second = await build()
+    const result = results[1]
+    if (result == null) throw new Error('Missing rebuilt result')
+    expect(readMessageEpoch(first.commit)).toBe(before.epoch)
+    expect(readMessageEpoch(second.commit)).toBe(live.epoch)
+    expect(result.epoch).toBe(live.epoch + 1n)
+    expect(second.commit).toBe(result.commitMessage)
+    expect(second.bodies).toEqual(
+      kind === 'invite'
+        ? result.newGroup.ledgerTokens.filter((token) => !live.ledgerTokens.includes(token))
+        : [f.token],
+    )
+    if (kind !== 'ledger') {
+      expect(seen[0]?.group).toBe(before)
+      expect(seen[1]?.group).toBe(live)
+      expect(second.journal).not.toBe(first.journal)
+      if (kind === 'remove') {
+        expect(seen[1]?.leafIndex).toBe(live.findMemberLeafIndex(f.target.identity.id))
+        expect(seen[1]?.leafIndex).not.toBe(seen[0]?.leafIndex)
+      }
+    }
+    expect(adopted).toEqual([])
+    expect(f.author.handle).toBe(live)
+    await second.onAccepted()
+    expect(adopted).toEqual([result])
+    expect(f.author.handle).toBe(result.newGroup)
+    if (kind === 'remove') {
+      expect(f.author.handle.findMemberLeafIndex(f.target.identity.id)).toBeUndefined()
+      await expect(build()).rejects.toThrow(`Member ${f.target.identity.id} not found in MLS group`)
+      expect(seen).toHaveLength(2)
+    }
   })
-  await build()
-  const advance = await buildLedgerCommit({
-    mls: f.mls,
-    tokens: [f.token],
-    options: { serializeJournal: () => new Uint8Array([4]) },
-  })()
-  await advance.onAccepted()
-  const live = f.author.handle
-  const pending = await build()
-  expect(seen).toHaveLength(2)
-  expect(seen[1]).toEqual({
-    group: live,
-    leafIndex: live.findMemberLeafIndex(f.target.identity.id),
+}
+
+for (const kind of ['invite', 'remove'] as const) {
+  test(`${kind} propagates prepare rejection without adoption`, async () => {
+    const f = await fixture()
+    const before = f.author.handle
+    const fault = new Error('prepare failed')
+    const prepare = vi.fn(async (): Promise<never> => {
+      throw fault
+    })
+    const build =
+      kind === 'invite'
+        ? buildInviteCommit({ mls: f.mls, now: Date.now, prepare })
+        : buildRemoveCommit({ mls: f.mls, memberDID: f.target.identity.id, prepare })
+    await expect(build()).rejects.toBe(fault)
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(f.author.handle).toBe(before)
+    expect(f.replace).not.toHaveBeenCalled()
   })
-  await pending.onAccepted()
-  await expect(build()).rejects.toThrow(`Member ${f.target.identity.id} not found in MLS group`)
-  expect(seen).toHaveLength(2)
-})
+}
 
 for (const kind of ['ledger', 'invite', 'remove'] as const) {
   test.each([false, true])(
     `${kind} lane acceptance clears its journal after CAS retry: %s`,
     async (retry) => {
       const f = await fixture()
+      const promotion = await signLedgerEntry({
+        identity: f.author.identity,
+        entry: {
+          type: 'kumiai.role',
+          groupID: f.author.handle.groupID,
+          subject: f.target.identity.id,
+          value: 'admin',
+        },
+      })
+      f.real.bodies.set(ledgerEntryDigest(promotion), promotion)
+      const promoted = await commitLedgerEntries({ group: f.author.handle, tokens: [promotion] })
+      await guardedReplace({ access: f.access, next: promoted.newGroup })
+      await f.target.handle.processMessage({ message: promoted.commitMessage })
+      f.replace.mockClear()
+      const competingToken = await signLedgerEntry({
+        identity: f.target.identity,
+        entry: {
+          type: 'test.value',
+          groupID: f.author.handle.groupID,
+          subject: f.target.identity.id,
+          value: 'competing',
+        },
+      })
+      f.real.bodies.set(ledgerEntryDigest(competingToken), competingToken)
       const epoch = f.author.handle.epoch
       const hub = new FakeHub()
       const rawPublish = hub.publish.bind(hub)
@@ -257,11 +401,25 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
       hub.publish = async (params) => {
         if (retry && !injected && params.publishID != null) {
           injected = true
+          const competing = await commitLedgerEntries({
+            group: f.target.handle,
+            tokens: [competingToken],
+          })
+          const access = simpleHandleAccess({ handle: () => f.target.handle, adopt: () => {} })
+          const { sealed } = await createGroupCrypto({ access }).sealEntries(
+            encodeLedgerEntries({ entries: [competingToken], tokens: competing.carriedTokens }),
+          )
           await rawPublish({
             senderDID: f.target.identity.id,
             topicID: params.topicID,
             retain: 'log',
-            payload: new Uint8Array([0xde, 0xad]),
+            payload: encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.commit,
+              payload: encodeCommitFrame({
+                commit: competing.commitMessage,
+                sealedEntries: sealed,
+              }),
+            }),
           })
         }
         return await rawPublish(params)
@@ -272,7 +430,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
       const accepted: Array<InviteCommitResult> = []
       const invites: Array<Invite> = []
       const prepare = vi.fn(async ({ group }: { group: GroupHandle }) => {
-        const { invite } = await f.prepareInvite(group)
+        const { invite } = await f.prepareInvite({ group })
         invites.push(invite)
         const bytes = new Uint8Array([invites.length])
         return {
@@ -331,14 +489,15 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
           build: async () => {
             const pending = await inner()
             attempts.push(pending)
-            expect(f.author.handle.epoch).toBe(epoch)
+            expect(f.author.handle.epoch).toBe(epoch + BigInt(attempts.length - 1))
+            expect(readMessageEpoch(pending.commit)).toBe(f.author.handle.epoch)
             expect(f.replace).not.toHaveBeenCalled()
             return pending
           },
         })
         expect(attempts).toHaveLength(retry ? 2 : 1)
         expect(f.replace).toHaveBeenCalledOnce()
-        expect(f.author.handle.epoch).toBe(epoch + 1n)
+        expect(f.author.handle.epoch).toBe(epoch + (retry ? 2n : 1n))
         expect(await journal.get()).toBeNull()
         if (kind === 'ledger') expect(f.author.handle.ledgerTokens).toContain(f.token)
         if (kind === 'remove')
@@ -474,7 +633,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
           mls,
           now: Date.now,
           prepare: async ({ group }) => ({
-            ...(await f.prepareInvite(group)),
+            ...(await f.prepareInvite({ group })),
             keyPackage: f.bundle.publicPackage,
             options,
           }),
