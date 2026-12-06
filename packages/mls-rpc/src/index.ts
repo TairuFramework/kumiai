@@ -20,9 +20,16 @@ export {
   buildRemoveCommit,
   type CommitBuild,
   type InviteCommitResult,
+  type LapseRemovalCommitResult,
+  type LifecycleCommit,
   type PendingCommitOptions,
   type PreparedInviteCommit,
   type PreparedRemoveCommit,
+  type PublishLapseRemovalParams,
+  type PublishLeafRenewalParams,
+  publishLapseRemoval,
+  publishLeafRenewal,
+  type RenewalCommitResult,
 } from './commit-builders.js'
 export type { DeriveEntryKeyParams, OpenEntriesParams, SealEntriesParams } from './crypto.js'
 export {
