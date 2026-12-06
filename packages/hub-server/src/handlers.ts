@@ -627,6 +627,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             if (tornDown) return
             await writer.ready
             if (!(await gate(frame.topicID))) return
+            if (tornDown) return
             inFlight.set(frame.sequenceID, bytes)
             inFlightBytes += bytes
             await writer.write(frame)
