@@ -217,8 +217,8 @@ catalogs:
       specifier: ^0.3.2
       version: 0.3.2
     '@kokuin/capability':
-      specifier: ^0.7.4
-      version: 0.7.4
+      specifier: ^0.7.6
+      version: 0.7.6
     '@kokuin/controller':
       specifier: ^0.7.4
       version: 0.7.4
@@ -482,7 +482,7 @@ importers:
         version: 0.23.4(@logtape/logtape@2.4.2)
       '@kokuin/capability':
         specifier: 'catalog:'
-        version: 0.7.4(@logtape/logtape@2.4.2)
+        version: 0.7.6(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.8.2(@logtape/logtape@2.4.2)
@@ -522,7 +522,7 @@ importers:
         version: 0.23.6(@logtape/logtape@2.4.2)
       '@kokuin/capability':
         specifier: 'catalog:'
-        version: 0.7.4(@logtape/logtape@2.4.2)
+        version: 0.7.6(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.8.2(@logtape/logtape@2.4.2)
@@ -673,7 +673,7 @@ importers:
     dependencies:
       '@kokuin/capability':
         specifier: 'catalog:'
-        version: 0.7.4(@logtape/logtape@2.4.2)
+        version: 0.7.6(@logtape/logtape@2.4.2)
       '@kokuin/controller':
         specifier: 'catalog:'
         version: 0.7.4(@logtape/logtape@2.4.2)
@@ -1971,8 +1971,8 @@ packages:
     resolution: {integrity: sha512-kARj7lNJ4Fa0DCQsgEjtzdi+ImSTI3YtfgjWNQ9+SMcc0xceLbaLh9vBsblB/Vb58G5qJ4Fp4xgpWSDmYsTgJw==}
     hasBin: true
 
-  '@kokuin/capability@0.7.4':
-    resolution: {integrity: sha512-Ml5Xid2XpZnWZNqe6Mv0PHzobkojZ2RCFByqYwCg33i8/4ikEiJFZlMNfflXz9HhXPjNd/8/OFBb0JnYBdaLzg==}
+  '@kokuin/capability@0.7.6':
+    resolution: {integrity: sha512-SmmDBPwr43st6mM1ILoSsSQ7ASHvSdXJn7RIGXAyadJIid3R4FKSukSMxl2EAosRPhnk71ws9OPjM5fBk6WJBA==}
 
   '@kokuin/controller@0.7.4':
     resolution: {integrity: sha512-1IdfOuvKHFDShW4N6nf4p8ygOWJC3V0iCr6yW3igoKPsuzMe1m+IWiZ+i/h8e/z9Co12RyTOjLwRXeVRYoHYBw==}
@@ -5785,7 +5785,7 @@ snapshots:
     dependencies:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
       '@enkaku/protocol': 0.23.5(@logtape/logtape@2.4.2)
-      '@kokuin/capability': 0.7.4(@logtape/logtape@2.4.2)
+      '@kokuin/capability': 0.7.6(@logtape/logtape@2.4.2)
       '@kokuin/crypto': 0.7.2
       '@kokuin/token': 0.8.2(@logtape/logtape@2.4.2)
       '@sozai/async': 0.4.6
@@ -6401,10 +6401,11 @@ snapshots:
       - supports-color
       - vite
 
-  '@kokuin/capability@0.7.4(@logtape/logtape@2.4.2)':
+  '@kokuin/capability@0.7.6(@logtape/logtape@2.4.2)':
     dependencies:
       '@kokuin/crypto': 0.7.2
       '@kokuin/token': 0.8.2(@logtape/logtape@2.4.2)
+      '@noble/hashes': 2.4.0
       '@sozai/bytes': 0.1.0
     transitivePeerDependencies:
       - '@logtape/logtape'
@@ -6983,7 +6984,7 @@ snapshots:
       '@enkaku/protocol': 0.23.5(@logtape/logtape@2.4.2)
       '@enkaku/server': 0.23.6(@logtape/logtape@2.4.2)
       '@hozon/db': 0.5.6(@logtape/logtape@2.4.2)
-      '@kokuin/capability': 0.7.4(@logtape/logtape@2.4.2)
+      '@kokuin/capability': 0.7.6(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.8.2(@logtape/logtape@2.4.2)
       '@sozai/codec': 0.5.0
       '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.23)
@@ -6999,7 +7000,7 @@ snapshots:
       '@enkaku/http-serve': 0.23.4(@logtape/logtape@2.4.2)
       '@enkaku/protocol': 0.23.5(@logtape/logtape@2.4.2)
       '@enkaku/server': 0.23.6(@logtape/logtape@2.4.2)
-      '@kokuin/capability': 0.7.4(@logtape/logtape@2.4.2)
+      '@kokuin/capability': 0.7.6(@logtape/logtape@2.4.2)
       '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.23)
       '@teikyo/access': 0.6.1(@logtape/logtape@2.4.2)(hono@4.13.23)
       hono: 4.13.23
@@ -7017,7 +7018,7 @@ snapshots:
 
   '@teikyo/principal@0.1.1(@logtape/logtape@2.4.2)(hono@4.13.23)':
     dependencies:
-      '@kokuin/capability': 0.7.4(@logtape/logtape@2.4.2)
+      '@kokuin/capability': 0.7.6(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
       '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.23)
       hono: 4.13.23
