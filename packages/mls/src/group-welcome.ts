@@ -248,6 +248,7 @@ export async function joinGroupExternal(
     mode: 'rejudge',
     yield: params.yield,
   })
+  await group.applyLedgerEntries([], params)
   return {
     carriedTokens: [],
     commitMessage,

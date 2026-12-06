@@ -403,3 +403,49 @@ test.each(['tampered', 'stripped', 'uncited'] as const)(
     })
   },
 )
+
+test('external join without ledger entries prunes the replaced leaf closure', async () => {
+  historicalClock()
+  const { group } = await pipelineGroup({ standard: true })
+  const old = await delegatedMember()
+  const added = await inviteMember(group, old)
+  const fresh = await delegatedMember(61, 140)
+  const { groupInfo } = await exportGroupInfo({ group: added.newGroup })
+  const joined = await joinGroupExternal({
+    now: Date.now,
+    identity: fresh.identity,
+    credential: added.joined.credential,
+    groupInfo,
+    controller: fresh.binding,
+    resync: true,
+    options: { capabilityTokens: fresh.capabilityTokens },
+  })
+  expect(joined.group.capabilityTokenDigests().sort()).toEqual(
+    fresh.capabilityTokens.map(capabilityDigest).sort(),
+  )
+})
+
+test('restore rejects an uncited token in a retained historical epoch', async () => {
+  historicalClock()
+  const { group } = await pipelineGroup({ standard: true })
+  const added = await inviteMember(group, await delegatedMember())
+  const fresh = await delegatedMember(61, 140)
+  const renewed = await renewLeaf({
+    now: Date.now,
+    group: added.joined,
+    binding: fresh.binding,
+    capabilityTokens: fresh.capabilityTokens,
+  })
+  const serialized = serializeGroupState(renewed.newGroup)
+  const extra = await delegatedMember(81)
+  const history = [...renewed.newGroup.capabilityTokenHistory].map(([epoch, tokens]) => [
+    String(epoch),
+    [...tokens.values(), ...extra.capabilityTokens],
+  ])
+  expect(history.length).toBeGreaterThan(0)
+  await expect(
+    restoreGroupState({
+      serialized: { ...serialized, capabilityTokenHistory: JSON.stringify(history) },
+    }),
+  ).rejects.toMatchObject({ reason: 'capability-invalid' })
+})

@@ -1,6 +1,6 @@
 import { fromUTF, toUTF } from '@sozai/codec'
 
-import type { GroupCrypto } from './crypto.js'
+import type { GroupCrypto, SealEntriesResult } from './crypto.js'
 
 export const LEDGER_ENTRIES_VERSION = 1
 
@@ -30,7 +30,36 @@ export function encodeLedgerEntries({ entries, tokens }: LedgerEntries): Uint8Ar
   return out
 }
 
+export class MalformedCommitCompanionError extends Error {
+  name = 'MalformedCommitCompanionError'
+}
+
+export type SealCommitCompanionParams = {
+  sealEntries: GroupCrypto['sealEntries']
+  entries: Array<string>
+  tokens: Array<string>
+}
+
+export async function sealCommitCompanion({
+  sealEntries,
+  entries,
+  tokens,
+}: SealCommitCompanionParams): Promise<SealEntriesResult> {
+  return await sealEntries(encodeLedgerEntries({ entries, tokens }))
+}
+
 export function decodeLedgerEntries(bytes: Uint8Array): LedgerEntries {
+  try {
+    return decodeCompanionPayload(bytes)
+  } catch (error) {
+    throw new MalformedCommitCompanionError(
+      error instanceof Error ? error.message : String(error),
+      { cause: error },
+    )
+  }
+}
+
+function decodeCompanionPayload(bytes: Uint8Array): LedgerEntries {
   if (bytes.length < HEADER_BYTES) {
     throw new Error('ledger entry blob is too short')
   }

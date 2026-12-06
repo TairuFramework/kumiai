@@ -12,6 +12,7 @@ import {
   decodeLedgerEntries,
   encodeLedgerEntries,
   LEDGER_ENTRIES_VERSION,
+  sealCommitCompanion,
 } from '../src/ledger-entries.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 
@@ -156,3 +157,29 @@ describe('the sealed ledger-entry blob', () => {
     expect(await resolve(['some-id'])).toEqual([])
   })
 })
+
+test.each([
+  new Uint8Array(),
+  new Uint8Array([2, 0, 0, 0, 0]),
+  new Uint8Array([1, 1, 0, 0, 0]),
+  new Uint8Array([1, 0, 0, 0, 0, 0]),
+  new Uint8Array([1, 1, 0, 0, 0, 1, 0, 0, 0, 255]),
+])('malformed companion bytes have one typed failure: %j', (bytes) => {
+  expect(() => decodeLedgerEntries(bytes)).toThrow(
+    expect.objectContaining({ name: 'MalformedCommitCompanionError' }),
+  )
+})
+
+test.each([{ tokens: [] }, { tokens: ['carried-token'] }])(
+  'the shared companion sealer frames tokens %j',
+  async ({ tokens }) => {
+    const crypto = createFakeCrypto({ epoch: 3, localDID: 'alice' })
+    const { sealed, epoch } = await sealCommitCompanion({
+      sealEntries: crypto.sealEntries,
+      entries: [],
+      tokens,
+    })
+    expect(epoch).toBe(3)
+    expect(decodeLedgerEntries(await crypto.openEntries(sealed))).toEqual({ entries: [], tokens })
+  },
+)

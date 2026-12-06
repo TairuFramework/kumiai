@@ -155,8 +155,8 @@ export async function restoreGroupState(params: RestoreGroupStateParams): Promis
     if (!headsMatch({ expected: expected.head, actual: head }))
       throw new LeafBindingError('capability-invalid')
     advanceTokenSet({
-      held,
-      carried: new Map(),
+      held: new Map(),
+      carried: held,
       cited: citedTokenDigests({ leaves: treeBindings(historical.tree), ledger }),
     })
   }

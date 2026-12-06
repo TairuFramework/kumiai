@@ -1,11 +1,25 @@
 import { exportGroupInfo, joinGroupExternal, renewLeaf } from '@kumiai/mls'
+import {
+  commitTopic,
+  createCarriedTokenResolver,
+  createGroupPeer,
+  encodeCommitFrame,
+  encodeHandshakeFrame,
+  encodeLedgerEntries,
+  HANDSHAKE_KIND,
+} from '@kumiai/rpc'
+import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { applyCommit } from '../src/apply-commit.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
+import { createMemoryAnchorStore } from './fixtures/anchor.js'
+import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { createDelegatedGroup } from './fixtures/delegated-group.js'
+import { FakeHub } from './fixtures/fake-hub.js'
+import { createMemoryCommitJournal } from './fixtures/journal.js'
 
 test.each(['valid', 'tampered'] as const)(
   'apply-commit classifies %s carried tokens and keeps refused state',
@@ -93,13 +107,19 @@ test('processCommit classifies an unreadable carried-token companion as a bindin
   })
   const access = simpleHandleAccess({ handle: () => f.source, adopt: () => {} })
   const mls = createGroupMLS({ access, identity: f.creator, entrySlot: createLedgerEntrySlot() })
+  const crypto = createGroupCrypto({ access })
+  const { sealed } = await crypto.sealEntries(encodeLedgerEntries({ entries: [], tokens: [] }))
+  const last = sealed.at(-1)
+  if (last == null) throw new Error('Missing companion tag')
+  sealed[sealed.length - 1] = last ^ 1
   await expect(
     mls.processCommit({
       commit: built.commitMessage,
       context: {
-        resolveCarriedTokens: async () => {
-          throw new Error('Undecodable sealed blob')
-        },
+        resolveCarriedTokens: createCarriedTokenResolver({
+          sealedEntries: sealed,
+          openEntries: crypto.openEntries,
+        }),
       },
     }),
   ).resolves.toEqual({
@@ -171,5 +191,133 @@ test('a valid fresh external replacement has an authenticated committer header',
     })
   } finally {
     vi.useRealTimers()
+  }
+})
+
+test('a handle read failure opening a valid companion surfaces without advancing epoch', async () => {
+  const f = await createDelegatedGroup()
+  const built = await renewLeaf({
+    now: Date.now,
+    group: f.member,
+    binding: f.bound.binding,
+    capabilityTokens: f.bound.capabilityTokens,
+  })
+  let failRead = false
+  const fault = new Error('handle store read failed')
+  const access = simpleHandleAccess({
+    handle: () => {
+      if (failRead) throw fault
+      return f.source
+    },
+    adopt: () => {},
+  })
+  const crypto = createGroupCrypto({ access })
+  const { sealed } = await crypto.sealEntries(encodeLedgerEntries({ entries: [], tokens: [] }))
+  const mls = createGroupMLS({ access, identity: f.creator, entrySlot: createLedgerEntrySlot() })
+  const epoch = f.source.epoch
+  await expect(
+    mls.processCommit({
+      commit: built.commitMessage,
+      context: {
+        resolveCarriedTokens: async () => {
+          failRead = true
+          try {
+            return await createCarriedTokenResolver({
+              sealedEntries: sealed,
+              openEntries: crypto.openEntries,
+            })()
+          } finally {
+            failRead = false
+          }
+        },
+      },
+    }),
+  ).rejects.toBe(fault)
+  expect(f.source.epoch).toBe(epoch)
+})
+
+test('a valid commit with a companion handle read fault leaves the receive cursor unmoved', async () => {
+  const f = await createDelegatedGroup()
+  const secret = new Uint8Array(32).fill(0x56)
+  const access = simpleHandleAccess({
+    handle: () => f.source,
+    adopt: (next) => {
+      f.source = next
+    },
+  })
+  let failRead = false
+  const fault = new Error('companion handle read failed')
+  const companionAccess = simpleHandleAccess({
+    handle: () => {
+      if (failRead) throw fault
+      return f.source
+    },
+    adopt: () => {},
+  })
+  const crypto = createGroupCrypto({ access })
+  const companionCrypto = createGroupCrypto({ access: companionAccess })
+  const sealed = await crypto.sealEntries(encodeLedgerEntries({ entries: [], tokens: [] }))
+  const built = await renewLeaf({
+    now: Date.now,
+    group: f.member,
+    binding: f.bound.binding,
+    capabilityTokens: f.bound.capabilityTokens,
+  })
+  const mls = createGroupMLS({
+    access,
+    identity: f.creator,
+    entrySlot: createLedgerEntrySlot(),
+    recoverySecret: async () => secret,
+  })
+  const hub = new FakeHub()
+  const appOutbox = createMemoryAppOutbox()
+  const processed = Promise.withResolvers<{ error?: unknown }>()
+  const peer = createGroupPeer({
+    hub,
+    crypto: { ...crypto, openEntries: companionCrypto.openEntries },
+    mls: {
+      ...mls,
+      processCommit: async (params) => {
+        try {
+          const result = await mls.processCommit(params)
+          processed.resolve({})
+          return result
+        } catch (error) {
+          processed.resolve({ error })
+          throw error
+        }
+      },
+    },
+    localDID: f.creator.id,
+    protocols: {},
+    handlers: {},
+    journal: createMemoryCommitJournal(),
+    anchorStore: createMemoryAnchorStore(),
+    appCursorStore: createMemoryAppCursorStore(),
+    appOutbox,
+    appOutboxLimit: 128,
+    adoptJournalled: async () => {},
+  })
+  try {
+    await peer.resync()
+    const cursor = await appOutbox.getCommitCursor()
+    const epoch = f.source.epoch
+    failRead = true
+    await hub.publish({
+      senderDID: f.identity.id,
+      topicID: commitTopic(secret),
+      retain: 'log',
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: built.commitMessage, sealedEntries: sealed.sealed }),
+      }),
+    })
+    const outcome = await processed.promise
+    await peer.resync()
+    expect(outcome.error).toBe(fault)
+    expect(await appOutbox.getCommitCursor()).toEqual(cursor)
+    expect(f.source.epoch).toBe(epoch)
+  } finally {
+    await peer.dispose()
   }
 })

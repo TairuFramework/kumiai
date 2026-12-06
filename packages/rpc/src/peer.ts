@@ -59,7 +59,7 @@ import {
 } from './host-boundary.js'
 import { notifyHost } from './host-notice.js'
 import { createHubMux, type HubMux } from './hub-mux.js'
-import { createCommitEntryResolvers, encodeLedgerEntries } from './ledger-entries.js'
+import { createCommitEntryResolvers, sealCommitCompanion } from './ledger-entries.js'
 import { checkedFetchResult, createLogDelivery, type EpochFloor } from './log-delivery.js'
 import { createEpochRuntime } from './peer-epoch.js'
 import {
@@ -1458,9 +1458,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     tokens,
     framedAt,
   }: FrameCommitParams): Promise<{ payload: Uint8Array; epoch: number }> => {
-    const { sealed: sealedEntries, epoch } = await crypto.sealEntries(
-      encodeLedgerEntries({ entries: bodies, tokens }),
-    )
+    const { sealed: sealedEntries, epoch } = await sealCommitCompanion({
+      sealEntries: crypto.sealEntries,
+      entries: bodies,
+      tokens,
+    })
     if (framedAt != null && epoch !== framedAt) {
       throw new Error(
         'commit: the local group has already advanced past the epoch this commit was framed at. A commit is adopted in onAccepted, never before.',

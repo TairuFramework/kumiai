@@ -72,7 +72,7 @@ export function fixtureExternalOptions<T extends object>(
 }
 
 type RenewableAuthor = {
-  peer: { readonly state: ClientState }
+  peer: { state: ClientState }
   renew(
     binding: ControllerBinding,
     entries?: Array<string>,

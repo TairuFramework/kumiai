@@ -1,4 +1,4 @@
-import { exportGroupInfo } from '@kumiai/mls'
+import { exportGroupInfo, restoreGroupState, serializeGroupState } from '@kumiai/mls'
 import { expect, test, vi } from 'vitest'
 
 import type { RecoveryBindingResult } from '../src/recovery.js'
@@ -6,7 +6,7 @@ import { createRecoveryBindingState } from '../src/recovery.js'
 import { agent, trustedGrant } from './fixtures/controller.js'
 import { createDelegatedGroup } from './fixtures/delegated-group.js'
 
-test.each(['cited', 'uncited'] as const)(
+test.each(['cited', 'uncited', 'tampered'] as const)(
   'recovery validates a host replacement with %s tokens without changing held tokens',
   async (kind) => {
     vi.useFakeTimers({ toFake: ['Date'] })
@@ -29,16 +29,19 @@ test.each(['cited', 'uncited'] as const)(
           ? fresh
           : {
               binding: fresh.binding,
-              capabilityTokens: [
-                ...fresh.capabilityTokens,
-                await trustedGrant(agent(81), fresh.binding.prefix),
-              ],
+              capabilityTokens:
+                kind === 'tampered'
+                  ? fresh.capabilityTokens.map((token) => `${token}x`)
+                  : [
+                      ...fresh.capabilityTokens,
+                      await trustedGrant(agent(81), fresh.binding.prefix),
+                    ],
             }
       const held = f.member.capabilityTokens
       expect(await recovery.prepare(f.member)).toBe(kind === 'cited' ? 'ready' : 'renewal-required')
       expect(host).toHaveBeenCalledOnce()
       expect(f.member.capabilityTokens).toEqual(held)
-      if (kind === 'uncited') return
+      if (kind !== 'cited') return
       const candidate = await recovery.join(f.member, reply)
       if (candidate == null || 'renewalRequired' in candidate)
         throw new Error('Missing fresh candidate')
@@ -56,29 +59,13 @@ test.each(['cited', 'uncited'] as const)(
   },
 )
 
-test.each(['prepare', 'join'] as const)(
-  'recovery %s requests renewal when the current held closure is missing',
-  async (operation) => {
-    const f = await createDelegatedGroup()
-    vi.spyOn(f.member, 'capabilityTokens', 'get').mockReturnValue(new Map())
-    const host = vi.fn(async () => null)
-    const recovery = createRecoveryBindingState({ identity: f.identity, host, now: Date.now })
-    try {
-      if (operation === 'prepare') {
-        await expect(recovery.prepare(f.member)).resolves.toBe('renewal-required')
-      } else {
-        const { groupInfo } = await exportGroupInfo({ group: f.source })
-        await expect(
-          recovery.join(f.member, {
-            groupInfo,
-            ledger: f.source.ledgerTokens,
-            signer: f.creator.id,
-          }),
-        ).resolves.toEqual({ renewalRequired: true })
-      }
-      expect(host).toHaveBeenCalledOnce()
-    } finally {
-      vi.restoreAllMocks()
-    }
-  },
-)
+test('restoring a member without its current closure refuses the state before recovery', async () => {
+  const f = await createDelegatedGroup()
+  const serialized = serializeGroupState(f.member)
+  await expect(
+    restoreGroupState({
+      serialized: { ...serialized, capabilityTokens: JSON.stringify([]) },
+    }),
+  ).rejects.toMatchObject({ reason: 'capability-missing' })
+  expect(f.member.capabilityTokenDigests().length).toBeGreaterThan(0)
+})

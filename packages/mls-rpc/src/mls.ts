@@ -27,6 +27,7 @@ import type {
   RecoveryRefusalReason,
   RosterEntry,
 } from '@kumiai/rpc'
+import { MalformedCommitCompanionError } from '@kumiai/rpc'
 import { createRuntime, type Now, type Runtime } from '@sozai/runtime'
 
 import { guardedReplace, type HandleAccess } from './access.js'
@@ -257,7 +258,8 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
       let carriedTokens: Array<string> | undefined
       try {
         carriedTokens = eligible.external ? [] : await context.resolveCarriedTokens?.()
-      } catch {
+      } catch (error) {
+        if (!(error instanceof MalformedCommitCompanionError)) throw error
         const epoch = await access.read((group) => Number(group.epoch))
         return { advanced: false, epochBefore: epoch, epochAfter: epoch, refusal: 'binding' }
       }

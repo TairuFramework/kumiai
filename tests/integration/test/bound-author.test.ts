@@ -4,6 +4,7 @@ import type { OwnIdentity } from '@kokuin/token'
 import { randomIdentity } from '@kokuin/token'
 import type { ControllerBinding } from '@kumiai/mls'
 import { CAPABILITY_TOKENS_EXTENSION_TYPE, mintTrustedGrant, signLedgerEntry } from '@kumiai/mls'
+import { boundAuthor, independentPeer } from '@kumiai/mls-rpc-testing'
 import {
   decode,
   defaultProposalTypes,
@@ -14,9 +15,6 @@ import {
   wireformats,
 } from 'ts-mls'
 import { expect, test } from 'vitest'
-
-import { boundAuthor } from '../src/bound-author.js'
-import { independentPeer } from '../src/independent-peer.js'
 
 async function authorFixture() {
   const seed = new Uint8Array(32).fill(31)
@@ -136,9 +134,7 @@ test.each([false, true])(
       (item) => item.extensionType === CAPABILITY_TOKENS_EXTENSION_TYPE,
     )
     if (welcomeExtension == null) throw new Error('Missing Welcome tokens')
-    const welcomeTokens: Array<string> = JSON.parse(
-      new TextDecoder().decode(welcomeExtension.extensionData),
-    )
+    const welcomeTokens = readTokens(welcomeExtension.extensionData)
     expect(welcomeTokens.map(capabilityDigest).sort()).toEqual(expected)
     const exported = decode(mlsMessageDecoder, await author.groupInfo())
     if (exported?.wireformat !== wireformats.mls_group_info) throw new Error('Missing GroupInfo')
@@ -146,9 +142,18 @@ test.each([false, true])(
       (item) => item.extensionType === CAPABILITY_TOKENS_EXTENSION_TYPE,
     )
     if (exportedExtension == null) throw new Error('Missing exported tokens')
-    const exportedTokens: Array<string> = JSON.parse(
-      new TextDecoder().decode(exportedExtension.extensionData),
-    )
+    const exportedTokens = readTokens(exportedExtension.extensionData)
     expect(exportedTokens.map(capabilityDigest).sort()).toEqual(expected)
   },
 )
+
+function readTokens(bytes: Uint8Array): Array<string> {
+  const value: unknown = JSON.parse(new TextDecoder().decode(bytes))
+  if (!Array.isArray(value)) throw new Error('Invalid token array')
+  const tokens: Array<string> = []
+  for (const token of value) {
+    if (typeof token !== 'string') throw new Error('Invalid token')
+    tokens.push(token)
+  }
+  return tokens
+}
