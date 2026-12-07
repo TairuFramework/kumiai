@@ -389,6 +389,14 @@ describe('nobleCryptoProvider', () => {
     expect(sk1).toEqual(sk2)
   })
 
+  test('HPKE private key import and export preserve unclamped bytes', async () => {
+    const impl = await getCiphersuiteImpl()
+    const input = new Uint8Array(32).fill(255)
+    const privateKey = await impl.hpke.importPrivateKey(input)
+    expect(await impl.hpke.exportPrivateKey(privateKey)).toBe(input)
+    expect(input).toEqual(new Uint8Array(32).fill(255))
+  })
+
   test('HPKE export secret', async () => {
     const impl = await getCiphersuiteImpl()
 

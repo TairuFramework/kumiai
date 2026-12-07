@@ -1,7 +1,7 @@
 import { type CryptoProvider as KokuinCryptoProvider, nobleCrypto } from '@kokuin/crypto'
 import { gcm } from '@noble/ciphers/aes.js'
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
-import { ed25519, x25519 } from '@noble/curves/ed25519.js'
+import { ed25519 } from '@noble/curves/ed25519.js'
 import { expand as hkdfExpand, extract as hkdfExtract } from '@noble/hashes/hkdf.js'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256, sha384, sha512 } from '@noble/hashes/sha2.js'
@@ -15,6 +15,7 @@ import {
   type CiphersuiteDescriptor,
   type SignatureSchemeDescriptor,
 } from './suites.js'
+import { UnsupportedKEMKeyError } from './xwing.js'
 
 function getHashFn(name: string): { hash: HashFn; size: number } {
   const normalized = name.replace('-', '')
@@ -96,14 +97,6 @@ function makeRng(runtime: Runtime, customRandomBytes?: (n: number) => Uint8Array
       return runtime.getRandomValues(new Uint8Array(n))
     },
   }
-}
-
-function clampPrivateKeyX25519(raw: Uint8Array): Uint8Array {
-  const key = new Uint8Array(raw)
-  const view = new DataView(key.buffer)
-  view.setUint8(0, view.getUint8(0) & 248)
-  view.setUint8(31, (view.getUint8(31) & 127) | 64)
-  return key
 }
 
 type AEADCipher = (
@@ -276,7 +269,14 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
     },
 
     async importPrivateKey(k: Uint8Array): Promise<unknown> {
-      return wrapPrivateKey(clampPrivateKeyX25519(k))
+      if (k.length !== kem.privateKeyLength) {
+        throw new UnsupportedKEMKeyError({
+          kind: 'privateKey',
+          expectedLength: kem.privateKeyLength,
+          actualLength: k.length,
+        })
+      }
+      return wrapPrivateKey(k)
     },
 
     async importPublicKey(k: Uint8Array): Promise<unknown> {
@@ -288,7 +288,15 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
     },
 
     async exportPrivateKey(k: unknown): Promise<Uint8Array> {
-      return clampPrivateKeyX25519(unwrapKey(k))
+      const raw = unwrapKey(k)
+      if (raw.length !== kem.privateKeyLength) {
+        throw new UnsupportedKEMKeyError({
+          kind: 'privateKey',
+          expectedLength: kem.privateKeyLength,
+          actualLength: raw.length,
+        })
+      }
+      return raw
     },
 
     async encryptAead(
@@ -356,8 +364,8 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
     },
 
     async generateKeyPair(): Promise<{ privateKey: unknown; publicKey: unknown }> {
-      const privateKey = rng.randomBytes(kem.secretLength)
-      const publicKey = x25519.getPublicKey(privateKey)
+      const privateKey = rng.randomBytes(kem.privateKeyLength)
+      const publicKey = kem.publicKeyFromPrivate(privateKey)
       return { privateKey: wrapPrivateKey(privateKey), publicKey: wrapPublicKey(publicKey) }
     },
     keyLength: aeadKeySize,

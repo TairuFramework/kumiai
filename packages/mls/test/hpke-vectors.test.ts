@@ -13,14 +13,6 @@ function hex(value: string): Uint8Array {
   return Uint8Array.from(Buffer.from(value, 'hex'))
 }
 
-function clampedPrivateKey(value: string): Uint8Array {
-  const bytes = hex(value)
-  const view = new DataView(bytes.buffer)
-  view.setUint8(0, view.getUint8(0) & 248)
-  view.setUint8(31, (view.getUint8(31) & 127) | 64)
-  return bytes
-}
-
 const vectors = [
   {
     suite: 1,
@@ -111,14 +103,14 @@ for (const vector of vectors) {
       ).toEqual(hex(vector.pt))
     })
 
-    test('clamps imported private keys without changing input bytes', async () => {
+    test('preserves imported and exported private key bytes', async () => {
       const impl = await hpke()
       for (const sk of [vector.skEm, vector.skRm]) {
         const input = hex(sk)
         const privateKey = await impl.importPrivateKey(input)
-        expect(privateKey).toMatchObject({ raw: clampedPrivateKey(sk) })
+        expect(privateKey).toMatchObject({ raw: hex(sk) })
         expect(input).toEqual(hex(sk))
-        expect(await impl.exportPrivateKey(privateKey)).toEqual(clampedPrivateKey(sk))
+        expect(await impl.exportPrivateKey(privateKey)).toEqual(hex(sk))
       }
     })
 
@@ -149,7 +141,7 @@ for (const vector of vectors) {
         vi.mocked(expand).mockClear()
         const pair = await impl.deriveKeyPair(hex(ikm))
         expect(vi.mocked(expand).mock.results.at(0)?.value).toEqual(hex(sk))
-        expect(await impl.exportPrivateKey(pair.privateKey)).toEqual(clampedPrivateKey(sk))
+        expect(await impl.exportPrivateKey(pair.privateKey)).toEqual(hex(sk))
         expect(vi.mocked(expand).mock.results.at(0)?.value).toEqual(hex(sk))
         expect(await impl.exportPublicKey(pair.publicKey)).toEqual(hex(pk))
       }

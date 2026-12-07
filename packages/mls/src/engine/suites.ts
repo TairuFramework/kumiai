@@ -18,6 +18,8 @@ export type KEMDescriptor = {
   publicKeyLength: number
   encLength: number
   secretLength: number
+  privateKeyLength: number
+  publicKeyFromPrivate(privateKey: Uint8Array): Uint8Array
   encap(params: KEMEncapParams): KEMEncapResult
   decap(params: KEMDecapParams): Uint8Array
   deriveKeyPair(ikm: Uint8Array): KEMKeyPair
@@ -81,6 +83,10 @@ export function createDHKEMX25519({ id }: CreateDHKEMX25519Params): KEMDescripto
     publicKeyLength: 32,
     encLength: 32,
     secretLength,
+    privateKeyLength: 32,
+    publicKeyFromPrivate(privateKey) {
+      return x25519.getPublicKey(privateKey)
+    },
     encap({ recipientPublicKey, randomBytes }) {
       const ek = randomBytes(secretLength)
       const enc = x25519.getPublicKey(ek)
