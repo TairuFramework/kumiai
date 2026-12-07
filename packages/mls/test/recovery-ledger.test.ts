@@ -3,6 +3,7 @@ import { concatBytes } from '@sozai/bytes'
 import type { ClientState } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
+import { XWING_KEM } from '../src/engine/xwing.js'
 import {
   commitInvite,
   createGroup,
@@ -250,8 +251,8 @@ describe('sealed ledger gather', () => {
     const { hpke } = engineContext(aliceGroup).cipherSuite
     const info = new TextEncoder().encode('kumiai/mls/recovery-ledger/v1')
     const aad = ledgerAAD({ groupID: bobGroup.groupID, requesterDID: bob.id, requestID: 'req-1' })
-    const enc = sealed.slice(1, 33)
-    const ct = sealed.slice(33)
+    const enc = sealed.slice(1, 1 + XWING_KEM.encLength)
+    const ct = sealed.slice(1 + XWING_KEM.encLength)
     const hubKeyPair = await hpke.generateKeyPair()
     await expect(hpke.open(hubKeyPair.privateKey, enc, ct, info, aad)).rejects.toThrow()
 
@@ -651,8 +652,8 @@ test('a lifecycle reply authenticates the complete ordered ledger', async () => 
     const info = new TextEncoder().encode('kumiai/mls/recovery/v1')
     const plaintext = await hpke.open(
       await hpke.importPrivateKey(ephemeralPrivateKey),
-      sealed.slice(1, 33),
-      sealed.slice(33),
+      sealed.slice(1, 1 + XWING_KEM.encLength),
+      sealed.slice(1 + XWING_KEM.encLength),
       info,
       infoAAD,
     )
@@ -711,8 +712,8 @@ test('a lifecycle reply with a valid ledger is refused when the attester did not
     const info = utf8.encode('kumiai/mls/recovery/v1')
     const plaintext = await hpke.open(
       await hpke.importPrivateKey(ephemeralPrivateKey),
-      honest.slice(1, 33),
-      honest.slice(33),
+      honest.slice(1, 1 + XWING_KEM.encLength),
+      honest.slice(1 + XWING_KEM.encLength),
       info,
       infoAAD,
     )

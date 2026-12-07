@@ -3,6 +3,7 @@ import { concatBytes } from '@sozai/bytes'
 import { type ClientState, nodeTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
+import { XWING_KEM } from '../src/engine/xwing.js'
 import {
   commitInvite,
   createGroup,
@@ -258,8 +259,8 @@ describe('sealed GroupInfo recovery', () => {
     const { hpke } = engineContext(aliceGroup).cipherSuite
     const info = new TextEncoder().encode('kumiai/mls/recovery/v1')
     const aad = recoveryAAD({ groupID: bobGroup.groupID, requesterDID: bob.id, requestID: 'req-1' })
-    const enc = sealed.slice(1, 33)
-    const ct = sealed.slice(33)
+    const enc = sealed.slice(1, 1 + XWING_KEM.encLength)
+    const ct = sealed.slice(1 + XWING_KEM.encLength)
     const hubKeyPair = await hpke.generateKeyPair()
     await expect(hpke.open(hubKeyPair.privateKey, enc, ct, info, aad)).rejects.toThrow()
 

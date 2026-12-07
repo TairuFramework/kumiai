@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from 'node:util'
 import { encodeMultibase, normalizeDID } from '@kokuin/token'
-import { x25519 } from '@noble/curves/ed25519.js'
+import { XWING_KEM } from '@kumiai/mls'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@noble/hashes/utils.js'
 import { constantTimeEqual } from '@sozai/bytes'
 import { fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
+import { createRuntime } from '@sozai/runtime'
 
 import type {
   CommitHeader,
@@ -300,7 +301,13 @@ export function sealMemoryRecoveryVerdict({
   })
 }
 
-const MIN_SEALED_LENGTH = 32 + 16
+const MIN_SEALED_LENGTH = XWING_KEM.encLength + 16
+
+const runtime = createRuntime()
+
+function randomBytes(length: number): Uint8Array {
+  return runtime.getRandomValues(new Uint8Array(length))
+}
 
 function keystream(seed: Uint8Array, length: number): Uint8Array {
   const out = new Uint8Array(length)
@@ -334,9 +341,10 @@ type SealToKeyParams = {
 }
 
 function sealToKey({ publicKey, context, payload }: SealToKeyParams): Uint8Array {
-  const secretKey = x25519.utils.randomSecretKey()
-  const enc = x25519.getPublicKey(secretKey)
-  const shared = x25519.getSharedSecret(secretKey, publicKey)
+  const { enc, sharedSecret: shared } = XWING_KEM.encap({
+    recipientPublicKey: publicKey,
+    randomBytes,
+  })
   const ct = xorWith(payload, keystream(concatBytes(shared, enc, context), payload.length))
   const tag = sha256(concatBytes(shared, context, ct)).subarray(0, 16)
   return concatBytes(enc, tag, ct)
@@ -350,12 +358,12 @@ type OpenWithKeyParams = {
 
 function openWithKey({ privateKey, context, sealed }: OpenWithKeyParams): Uint8Array | null {
   if (sealed.length < MIN_SEALED_LENGTH) return null
-  const enc = sealed.slice(0, 32)
-  const tag = sealed.slice(32, 48)
-  const ct = sealed.slice(48)
+  const enc = sealed.slice(0, XWING_KEM.encLength)
+  const tag = sealed.slice(XWING_KEM.encLength, XWING_KEM.encLength + 16)
+  const ct = sealed.slice(XWING_KEM.encLength + 16)
   let shared: Uint8Array
   try {
-    shared = x25519.getSharedSecret(privateKey, enc)
+    shared = XWING_KEM.decap({ enc, recipientPrivateKey: privateKey })
   } catch {
     return null
   }
@@ -819,7 +827,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     },
     async createRecoveryRequest({ requestID }) {
       const requesterDID = localDID ?? ''
-      const privateKey = x25519.utils.randomSecretKey()
+      const privateKey = randomBytes(XWING_KEM.privateKeyLength)
       sweepRecoveryKeys()
       ephemeralKeys.get(requestID)?.key.fill(0)
       ephemeralKeys.set(requestID, { key: privateKey, expiresAt: Date.now() + 120_000 })
@@ -828,7 +836,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           groupID,
           requestID,
           requesterDID,
-          ephemeralKey: toB64U(x25519.getPublicKey(privateKey)),
+          ephemeralKey: toB64U(XWING_KEM.publicKeyFromPrivate(privateKey)),
         } satisfies MemoryRecoveryRequest),
       )
     },
