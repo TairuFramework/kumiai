@@ -1,17 +1,24 @@
 import { randomIdentity } from '@kokuin/token'
 import {
   createCommit,
+  createGroupInfoWithExternalPubAndRatchetTree,
   defaultCredentialTypes,
   defaultProposalTypes,
+  encode,
   generateKeyPackage,
   getCiphersuiteImpl,
+  mlsMessageEncoder,
   nodeTypes,
   createGroup as stockCreateGroup,
   unsafeTestingAuthenticationService,
+  wireformats,
 } from 'ts-mls'
 import { expect, test } from 'vitest'
 
+import { controlCapabilities } from '../src/anchor.js'
 import { createNobleCryptoProvider } from '../src/engine/crypto.js'
+import { joinEngineExternal } from '../src/engine/join.js'
+import { nativeState } from '../src/engine/native-state.js'
 import { GroupStateMismatchError, UnsupportedCiphersuiteError } from '../src/errors.js'
 import {
   commitInvite,
@@ -19,6 +26,7 @@ import {
   createInvite,
   createKeyPackageBundle,
   createLastResortKeyPackageBundle,
+  exportGroupInfo,
   processWelcome,
   processWelcomeOnce,
 } from '../src/group.js'
@@ -70,7 +78,17 @@ async function oldFixture() {
     ],
   })
   if (added.welcome == null) throw new Error('Expected stock Welcome')
-  return { state, bob, welcome: welcomeBytes(added.welcome.welcome) }
+  const groupInfo = await createGroupInfoWithExternalPubAndRatchetTree(state, [], cipherSuite)
+  return {
+    state,
+    bob,
+    groupInfo: encode(mlsMessageEncoder, {
+      version: 1,
+      wireformat: wireformats.mls_group_info,
+      groupInfo,
+    }),
+    welcome: welcomeBytes(added.welcome.welcome),
+  }
 }
 
 test('providerSupportsOnlyXWing', async () => {
@@ -171,4 +189,81 @@ test('oldSuiteWelcomeRefused', async () => {
   await expect(processWelcomeOnce({ ...params, joined: ['old-suite'] })).rejects.toMatchObject(
     refusal(1),
   )
+})
+
+function capabilityOverride() {
+  const base = controlCapabilities()
+  return {
+    versions: [...base.versions, 0xff00],
+    ciphersuites: [0xf00d, 1, 3],
+    extensions: [...base.extensions, 0xf1ff],
+    proposals: [...base.proposals, 0xf2ff],
+    credentials: [...base.credentials, 0xf3ff],
+  }
+}
+
+test('creator capability override advertises only X-Wing and preserves other lists', async () => {
+  const capabilities = capabilityOverride()
+  const original = structuredClone(capabilities)
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'creator-override',
+    capabilities,
+  })
+  const node = engineState(group).ratchetTree[0]
+  if (node?.nodeType !== nodeTypes.leaf) throw new Error('Expected creator leaf')
+  expect(node.leaf.capabilities).toEqual({ ...original, ciphersuites: [0xf00d] })
+  expect(capabilities).toEqual(original)
+})
+
+test.each([
+  { name: 'ordinary', create: createKeyPackageBundle },
+  { name: 'last-resort', create: createLastResortKeyPackageBundle },
+])(
+  '$name KeyPackage capability override advertises only X-Wing and preserves other lists',
+  async ({ create }) => {
+    const capabilities = capabilityOverride()
+    const original = structuredClone(capabilities)
+    const bundle = await create({ now: Date.now, identity: randomIdentity(), capabilities })
+    expect(engineKeyPackage(bundle.publicPackage).leafNode.capabilities).toEqual({
+      ...original,
+      ciphersuites: [0xf00d],
+    })
+    expect(capabilities).toEqual(original)
+  },
+)
+
+test('external-join capability override advertises only X-Wing and preserves other lists', async () => {
+  const { identity, group } = await solo()
+  const { groupInfo } = await exportGroupInfo({ group })
+  const capabilities = capabilityOverride()
+  const original = structuredClone(capabilities)
+  const joined = await joinEngineExternal({
+    now: Date.now,
+    identity,
+    groupInfo,
+    credential: group.credential,
+    resync: true,
+    options: { capabilities },
+  })
+  const state = nativeState(joined.state)
+  const node = state.ratchetTree[state.privatePath.leafIndex * 2]
+  if (node?.nodeType !== nodeTypes.leaf) throw new Error('Expected external-join leaf')
+  expect(node.leaf.capabilities).toEqual({ ...original, ciphersuites: [0xf00d] })
+  expect(capabilities).toEqual(original)
+})
+
+test('external join refuses a genuine stock suite 1 GroupInfo before anchor validation', async () => {
+  const { groupInfo } = await oldFixture()
+  const identity = randomIdentity()
+  const attempt = joinEngineExternal({
+    now: Date.now,
+    identity,
+    groupInfo,
+    credential: { id: identity.id, groupID: 'old-suite' },
+    resync: true,
+  })
+  await expect(attempt).rejects.toBeInstanceOf(UnsupportedCiphersuiteError)
+  await expect(attempt).rejects.toMatchObject(refusal(1))
 })

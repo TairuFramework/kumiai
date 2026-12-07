@@ -127,6 +127,8 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
   }
 
   const { groupInfo } = message
+  const ciphersuite = groupInfo.groupContext.cipherSuite
+  if (ciphersuite !== MLS_CIPHERSUITE_ID) throw new UnsupportedCiphersuiteError({ ciphersuite })
   const extension = groupInfo.extensions.find(
     (item) => item.extensionType === CAPABILITY_TOKENS_EXTENSION_TYPE,
   )

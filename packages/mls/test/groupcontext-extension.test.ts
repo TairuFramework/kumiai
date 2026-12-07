@@ -344,7 +344,7 @@ describe('Gap 2 — commit policy hook', () => {
   })
 })
 
-test('capabilities pass unknown codepoints through', async () => {
+test('capabilities preserve unknown codepoints outside ciphersuites', async () => {
   const base = controlCapabilities()
   const capabilities = {
     versions: [...base.versions, 0xff00],
@@ -362,7 +362,9 @@ test('capabilities pass unknown codepoints through', async () => {
   const node = engineState(group).ratchetTree[0]
   if (node?.nodeType !== 1) throw new Error('expected leaf')
   for (const key of Object.keys(capabilities) as Array<keyof typeof capabilities>) {
-    expect(node.leaf.capabilities[key]).toEqual(expect.arrayContaining(capabilities[key]))
+    expect(node.leaf.capabilities[key]).toEqual(
+      key === 'ciphersuites' ? [0xf00d] : expect.arrayContaining(capabilities[key]),
+    )
   }
 })
 

@@ -140,7 +140,7 @@ export function toEngineExtensions(
 }
 
 export function toEngineCapabilities(capabilities: LeafCapabilities): Capabilities {
-  return structuredClone(capabilities)
+  return structuredClone({ ...capabilities, ciphersuites: [MLS_CIPHERSUITE_ID] })
 }
 
 export function defaultLeafCapabilities(): LeafCapabilities {
