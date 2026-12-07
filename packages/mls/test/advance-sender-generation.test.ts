@@ -841,8 +841,8 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
       }),
     ).rejects.toThrow('disk failed')
     expect(counting.control.derived.length).toBeGreaterThan(0)
-    const treeSecrets = counting.control.derived.filter((secret) => secret.length === 32)
-    const consumedKey = counting.control.derived.find((secret) => secret.length === 16)
+    const treeSecrets = counting.control.derived.filter((secret) => secret.length === 64)
+    const consumedKey = counting.control.derived.find((secret) => secret.length === 32)
     expect(treeSecrets.every((secret) => secret.every((byte) => byte === 0))).toBe(true)
     expect(consumedKey?.every((byte) => byte === 0)).toBe(true)
     expect([...held].every((secret) => secret.some((byte) => byte !== 0))).toBe(true)

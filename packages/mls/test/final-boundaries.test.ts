@@ -97,13 +97,13 @@ test('derived handles retain independent historical receive secrets', async () =
   expect((await candidate.newGroup.decrypt({ message })).payload).toEqual(new Uint8Array([19]))
 })
 
-test('restores the persisted non-default ciphersuite', async () => {
+test('restores the persisted X-Wing ciphersuite', async () => {
   const { group } = await createGroup(
     fixtureOptions({
       identity: randomIdentity(),
       groupID: 'restore-suite',
       now: Date.now,
-      ciphersuiteName: 'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519',
+      ciphersuiteName: 'MLS_256_XWING_AES256GCM_SHA512_Ed25519',
     }),
   )
   const restored = await restoreGroupState({ serialized: serializeGroupState(group) })

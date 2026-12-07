@@ -84,5 +84,5 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
     admin.confirmAdopted()
   }
   const bytes = encodeEngine(engineCheckpoint(receiver)).length
-  expect(bytes).toBeLessThan(48 * 1024)
+  expect(bytes).toBeLessThan(80 * 1024)
 }, 120_000)

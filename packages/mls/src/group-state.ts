@@ -15,9 +15,11 @@ import { mergeReceiveEngineState } from './engine/persistence.js'
 import type { EngineCheckpoint } from './engine/state.js'
 import {
   historicalTokenContext,
+  stateCiphersuiteID,
   stateCiphersuiteName,
   stateSummary,
 } from './engine/state-access.js'
+import { MLS_CIPHERSUITE_ID } from './engine/suites.js'
 import { GroupStateMismatchError, LeafBindingError } from './errors.js'
 import { resolveMLSContext } from './group-context.js'
 import { createGroupHandle, type GroupHandle } from './group-handle.js'
@@ -110,6 +112,8 @@ function deserializeColumns(serialized: SerializedGroupState): DeserializedGroup
 
 export async function restoreGroupState(params: RestoreGroupStateParams): Promise<GroupHandle> {
   const checkpoint = decodeState(params.serialized.mlsState)
+  if (stateCiphersuiteID(checkpoint.state) !== MLS_CIPHERSUITE_ID)
+    throw new GroupStateMismatchError('ciphersuite')
   checkSerializedEpoch(params.serialized, checkpoint)
   const { credential, ledgerEntries } = deserializeColumns(params.serialized)
   const group = await createGroupHandle({

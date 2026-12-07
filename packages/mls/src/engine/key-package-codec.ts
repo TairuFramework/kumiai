@@ -11,6 +11,7 @@ import {
 } from 'ts-mls'
 
 import {
+  UnsupportedCiphersuiteError,
   UnsupportedCredentialError,
   UnsupportedEngineError,
   UnsupportedStateVersionError,
@@ -19,6 +20,7 @@ import { resolveMLSContext } from '../group-context.js'
 import type { GroupOptions } from '../types.js'
 import { ENGINE_FORMAT_TS_MLS_2, ENGINE_ID_TS_MLS } from './codec.js'
 import { nativeContext } from './native-state.js'
+import { MLS_CIPHERSUITE_ID } from './suites.js'
 
 declare const keyPackageBytesBrand: unique symbol
 export type KeyPackageBytes = Uint8Array & { readonly [keyPackageBytesBrand]: true }
@@ -94,7 +96,18 @@ export function encodePrivatePackage(value: PrivateKeyPackage): PrivateKeyPackag
   return privateKeyPackageBytes(bytes)
 }
 
+export function assertKeyPackageCiphersuite(keyPackage: KeyPackageBytes): void {
+  if (keyPackage.length < 4) throw new Error('Invalid KeyPackage bytes')
+  const ciphersuite = new DataView(
+    keyPackage.buffer,
+    keyPackage.byteOffset,
+    keyPackage.byteLength,
+  ).getUint16(2)
+  if (ciphersuite !== MLS_CIPHERSUITE_ID) throw new UnsupportedCiphersuiteError({ ciphersuite })
+}
+
 export function readKeyPackageInfo(keyPackage: KeyPackageBytes): KeyPackageInfo {
+  assertKeyPackageCiphersuite(keyPackage)
   const value = decodePublicPackage(keyPackage)
   if (!('identity' in value.leafNode.credential))
     throw new UnsupportedCredentialError({

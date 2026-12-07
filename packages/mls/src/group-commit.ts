@@ -23,7 +23,7 @@ import {
   removeProposal,
 } from './engine/commit.js'
 import { toIncomingChange } from './engine/incoming.js'
-import type { KeyPackageBytes } from './engine/key-package-codec.js'
+import { assertKeyPackageCiphersuite, type KeyPackageBytes } from './engine/key-package-codec.js'
 import { assertStateHasNoPendingLeafProposals } from './engine/pending-proposals.js'
 import type { EngineState } from './engine/state.js'
 import {
@@ -565,6 +565,7 @@ export async function commitInvite({
   invite,
   ...options
 }: CommitInviteParams): Promise<CommitInviteResult> {
+  assertKeyPackageCiphersuite(keyPackageInput)
   const keyPackage = packageLeaf(keyPackageInput)
   return mutexFor(group).run(async () => {
     if (invite.groupID !== group.groupID) {

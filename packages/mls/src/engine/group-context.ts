@@ -15,6 +15,7 @@ import { createEngineContext } from './context.js'
 import { defaultLeafCapabilities } from './extensions.js'
 import { type NativeContext, nativeContext } from './native-state.js'
 import type { EngineContext } from './state.js'
+import { MLS_CIPHERSUITE_NAME } from './suites.js'
 
 const EMPTY_DENY: ReadonlySet<string> = new Set()
 
@@ -137,7 +138,7 @@ export async function resolveMLSContext(
   const holder = createDenyHolder(anchor, options)
   const context = await createEngineContext({
     crypto: options?.crypto,
-    ciphersuiteName: options?.ciphersuiteName,
+    ciphersuiteName: options?.ciphersuiteName ?? MLS_CIPHERSUITE_NAME,
     authService: authenticationFor(holder),
   })
   DENY_HOLDERS.set(nativeContext(context), holder)

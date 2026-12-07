@@ -1,6 +1,4 @@
 import { nobleCrypto } from '@kokuin/crypto'
-import { gcm } from '@noble/ciphers/aes.js'
-import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import {
   type ClientState,
@@ -29,8 +27,7 @@ import {
   nobleCryptoProvider,
 } from '../src/engine/crypto.js'
 
-const CIPHERSUITE_NAME = 'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519' as const
-const CHACHA_SUITE_NAME = 'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519' as const
+const CIPHERSUITE_NAME = 'MLS_256_XWING_AES256GCM_SHA512_Ed25519' as const
 
 function requireWelcome(welcome: MlsWelcomeMessage | undefined): MlsWelcomeMessage {
   if (welcome == null) throw new Error('Expected welcome message')
@@ -318,7 +315,7 @@ describe('nobleCryptoProvider', () => {
   test('AEAD encrypt and decrypt', async () => {
     const impl = await getCiphersuiteImpl()
 
-    const key = impl.rng.randomBytes(16)
+    const key = impl.rng.randomBytes(32)
     const nonce = impl.rng.randomBytes(12)
     const aad = new TextEncoder().encode('aad')
     const plaintext = new TextEncoder().encode('aead test')
@@ -336,7 +333,7 @@ describe('nobleCryptoProvider', () => {
 
     const prk = await impl.kdf.extract(salt, ikm)
     expect(prk).toBeInstanceOf(Uint8Array)
-    expect(prk.length).toBe(32)
+    expect(prk.length).toBe(64)
 
     const okm = await impl.kdf.expand(prk, new TextEncoder().encode('info'), 42)
     expect(okm).toBeInstanceOf(Uint8Array)
@@ -362,15 +359,15 @@ describe('nobleCryptoProvider', () => {
     const data = new TextEncoder().encode('hash me')
     const digest = await impl.hash.digest(data)
     expect(digest).toBeInstanceOf(Uint8Array)
-    expect(digest.length).toBe(32)
+    expect(digest.length).toBe(64)
 
     const key = new TextEncoder().encode('hmac key')
     const mac = await impl.hash.mac(key, data)
     expect(mac).toBeInstanceOf(Uint8Array)
-    expect(mac.length).toBe(32)
+    expect(mac.length).toBe(64)
 
     expect(await impl.hash.verifyMac(key, mac, data)).toBe(true)
-    expect(await impl.hash.verifyMac(key, new Uint8Array(32), data)).toBe(false)
+    expect(await impl.hash.verifyMac(key, new Uint8Array(64), data)).toBe(false)
   })
 
   test('key pair derivation is deterministic', async () => {
@@ -389,7 +386,7 @@ describe('nobleCryptoProvider', () => {
     expect(sk1).toEqual(sk2)
   })
 
-  test('HPKE private key import and export preserve unclamped bytes', async () => {
+  test('HPKE private key import and export preserve seed bytes', async () => {
     const impl = await getCiphersuiteImpl()
     const input = new Uint8Array(32).fill(255)
     const privateKey = await impl.hpke.importPrivateKey(input)
@@ -435,7 +432,7 @@ describe('nobleCryptoProvider', () => {
     const { createNobleCryptoProvider } = await import('../src/engine/crypto.js')
     const provider = createNobleCryptoProvider()
     await expect(provider.getCiphersuiteImpl(99)).rejects.toThrow(
-      'Unsupported ciphersuite ID: 99. Only X25519+Ed25519 suites (IDs 1, 3) are supported.',
+      'Unsupported ciphersuite 99; only MLS_256_XWING_AES256GCM_SHA512_Ed25519 (0xf00d) is supported',
     )
   })
 
@@ -478,110 +475,17 @@ describe('nobleCryptoProvider', () => {
       }
       const first = await generate()
       const second = await generate()
-      expect(reads).toEqual([32, 32])
+      expect(reads).toEqual(operation === 'HPKE seal' ? [64, 64] : [32, 32])
       expect(second).toEqual(first)
     },
   )
-})
-
-describe('nobleCryptoProvider ChaCha20-Poly1305 suite (ID 3)', () => {
-  async function getChaChaImpl() {
-    return await getImpl(CHACHA_SUITE_NAME, nobleCryptoProvider)
-  }
-
-  test('uses a 32-byte AEAD key', async () => {
-    const impl = await getChaChaImpl()
-    expect(impl.hpke.keyLength).toBe(32)
-  })
-
-  test('encryptAead produces ChaCha20-Poly1305 ciphertext, not AES-GCM', async () => {
-    const impl = await getChaChaImpl()
-    const key = new Uint8Array(32).fill(7)
-    const nonce = new Uint8Array(12).fill(3)
-    const aad = new TextEncoder().encode('suite 3 aad')
-    const plaintext = new TextEncoder().encode('chacha test message')
-
-    const ct = await impl.hpke.encryptAead(key, nonce, aad, plaintext)
-
-    const expected = chacha20poly1305(key, nonce, aad).encrypt(plaintext)
-    expect(ct).toEqual(expected)
-    const aesCt = gcm(key, nonce, aad).encrypt(plaintext)
-    expect(ct).not.toEqual(aesCt)
-
-    const pt = await impl.hpke.decryptAead(key, nonce, aad, ct)
-    expect(new TextDecoder().decode(pt)).toBe('chacha test message')
-  })
-
-  test('HPKE seal and open round-trip on suite 3', async () => {
-    const impl = await getChaChaImpl()
-    const kp = await impl.hpke.generateKeyPair()
-    const plaintext = new TextEncoder().encode('hpke chacha message')
-    const info = new TextEncoder().encode('suite 3 info')
-    const aad = new TextEncoder().encode('suite 3 aad')
-
-    const { ct, enc } = await impl.hpke.seal(kp.publicKey, plaintext, info, aad)
-    const decrypted = await impl.hpke.open(kp.privateKey, enc, ct, info, aad)
-    expect(new TextDecoder().decode(decrypted)).toBe('hpke chacha message')
-  })
-
-  test('group messaging round-trip on suite 3', async () => {
-    const cipherSuite = await getChaChaImpl()
-    const context: MlsContext = { cipherSuite, authService: unsafeTestingAuthenticationService }
-
-    const alice = await generateKeyPackage({
-      credential: makeCredential('alice'),
-      cipherSuite,
-    })
-    let aliceState = await createGroup({
-      context,
-      groupId: new TextEncoder().encode('chacha-group'),
-      keyPackage: alice.publicPackage,
-      privateKeyPackage: alice.privatePackage,
-    })
-
-    const bob = await generateKeyPackage({
-      credential: makeCredential('bob'),
-      cipherSuite,
-    })
-    const addResult = await createCommit({
-      context,
-      state: aliceState,
-      extraProposals: [
-        { proposalType: defaultProposalTypes.add, add: { keyPackage: bob.publicPackage } },
-      ],
-    })
-    aliceState = addResult.newState
-
-    const bobState = await joinGroup({
-      context,
-      welcome: requireWelcome(addResult.welcome).welcome,
-      keyPackage: bob.publicPackage,
-      privateKeys: bob.privatePackage,
-      ratchetTree: aliceState.ratchetTree,
-    })
-
-    const { message: privateMessage } = await createApplicationMessage({
-      context,
-      state: aliceState,
-      message: new TextEncoder().encode('hello over chacha'),
-    })
-    const result = await processMessage({
-      context,
-      state: bobState,
-      message: privateMessage,
-    })
-    expect(result.kind).toBe('applicationMessage')
-    if (result.kind === 'applicationMessage') {
-      expect(new TextDecoder().decode(result.message)).toBe('hello over chacha')
-    }
-  })
 })
 
 describe('MLS signatures through a kokuin provider', () => {
   const message = new TextEncoder().encode('message')
 
   async function signatureOf(options?: NobleCryptoProviderOptions) {
-    const impl = await createNobleCryptoProvider(options).getCiphersuiteImpl(1)
+    const impl = await createNobleCryptoProvider(options).getCiphersuiteImpl(0xf00d)
     return impl.signature
   }
 

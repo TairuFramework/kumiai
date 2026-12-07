@@ -4,8 +4,8 @@ import { expect, test } from 'vitest'
 
 import type { NobleCryptoProviderOptions } from '../src/engine/crypto.js'
 import { createNobleCryptoProvider } from '../src/engine/crypto.js'
-import { ED25519_SCHEME } from '../src/engine/suites.js'
-import { UnsupportedKEMKeyError, XWING_KEM } from '../src/engine/xwing.js'
+import { MLS_CIPHERSUITE_ID } from '../src/engine/suites.js'
+import { UnsupportedKEMKeyError } from '../src/engine/xwing.js'
 import { xwingSeedFromIKM } from '../src/engine/xwing-params.js'
 
 const input = Uint8Array.from({ length: 64 }, (_, index) => index)
@@ -15,20 +15,8 @@ const aad = new TextEncoder().encode('X-Wing aad')
 const context = new TextEncoder().encode('X-Wing exporter')
 
 async function hpke(randomBytes?: NobleCryptoProviderOptions['randomBytes']) {
-  const provider = createNobleCryptoProvider({
-    randomBytes,
-    ciphersuites: [
-      {
-        id: 0xf00d,
-        hash: 'SHA-512',
-        kdf: 'HKDF-SHA512',
-        aead: 'AES256GCM',
-        kem: XWING_KEM,
-        signature: ED25519_SCHEME,
-      },
-    ],
-  })
-  return (await provider.getCiphersuiteImpl(0xf00d)).hpke
+  const provider = createNobleCryptoProvider({ randomBytes })
+  return (await provider.getCiphersuiteImpl(MLS_CIPHERSUITE_ID)).hpke
 }
 
 function stock() {

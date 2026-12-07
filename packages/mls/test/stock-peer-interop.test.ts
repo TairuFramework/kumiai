@@ -1,5 +1,6 @@
 import { randomIdentity } from '@kokuin/token'
 import {
+  contentTypes,
   createApplicationMessage,
   createCommit,
   defaultCredentialTypes,
@@ -29,6 +30,7 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
+  encodeControlEnvelope,
   keyPackageBytes,
   ledgerEntryDigest,
   makeMLSCredential,
@@ -36,12 +38,13 @@ import {
   ROLE_ENTRY_TYPE,
   signLedgerEntry,
 } from '../src/index.js'
+import { engineState } from './fixtures/engine.js'
 
 const text = (value: string) => new TextEncoder().encode(value)
 
 async function stockContext() {
   return {
-    cipherSuite: await getCiphersuiteImpl('MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519'),
+    cipherSuite: await getCiphersuiteImpl('MLS_256_XWING_AES256GCM_SHA512_Ed25519'),
     authService: unsafeTestingAuthenticationService,
   }
 }
@@ -52,7 +55,7 @@ function framed(bytes: Uint8Array) {
   return decoded[0]
 }
 
-test('a stock ts-mls peer joins a kumiai Welcome and exchanges application messages both ways', async () => {
+async function stockPeerRoundTrip({ updatePath }: { updatePath: boolean }) {
   const alice = randomIdentity()
   const bob = randomIdentity()
   const context = await stockContext()
@@ -86,6 +89,26 @@ test('a stock ts-mls peer joins a kumiai Welcome and exchanges application messa
     keyPackage: bobKeys.publicPackage,
     privateKeys: bobKeys.privatePackage,
   })
+  if (updatePath) {
+    const updated = await createCommit({
+      context,
+      state: bobState,
+      wireAsPublicMessage: true,
+      leafNodePatch: {},
+      authenticatedData: encodeControlEnvelope({ v: 1 }),
+    })
+    if (
+      updated.commit.wireformat !== wireformats.mls_public_message ||
+      updated.commit.publicMessage.content.contentType !== contentTypes.commit
+    )
+      throw new Error('Expected public commit')
+    expect(updated.commit.publicMessage.content.commit.path).toBeDefined()
+    await newGroup.processMessage({ message: encode(mlsMessageEncoder, updated.commit) })
+    bobState = updated.newState
+    const authenticator = engineState(newGroup).keySchedule.epochAuthenticator
+    expect(authenticator).toHaveLength(64)
+    expect(bobState.keySchedule.epochAuthenticator).toEqual(authenticator)
+  }
   const message = framed(await newGroup.encrypt({ plaintext: text('kumiai to stock') }))
   if (message.wireformat !== wireformats.mls_private_message)
     throw new Error('Expected application frame')
@@ -102,6 +125,14 @@ test('a stock ts-mls peer joins a kumiai Welcome and exchanges application messa
   const opened = await newGroup.decrypt({ message: encode(mlsMessageEncoder, reply.message) })
   expect(opened.payload).toEqual(text('stock to kumiai'))
   expect(opened.senderDID).toBe(bob.id)
+}
+
+test('a stock ts-mls peer joins a kumiai Welcome and exchanges application messages both ways', async () => {
+  await stockPeerRoundTrip({ updatePath: false })
+})
+
+test('stockPeerJoinsXWingGroupWithUpdatePath', async () => {
+  await stockPeerRoundTrip({ updatePath: true })
 })
 
 test('a kumiai member joins a group created by a stock ts-mls peer from Welcome bytes', async () => {

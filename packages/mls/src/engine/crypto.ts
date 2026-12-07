@@ -9,6 +9,7 @@ import { concatBytes, constantTimeEqual } from '@sozai/bytes'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 import type { CiphersuiteImpl, CryptoProvider, Hash, Hpke, Kdf, Rng, Signature } from 'ts-mls'
 
+import { UnsupportedCiphersuiteError } from '../errors.js'
 import { type HashFn, i2osp, labeledExpand, labeledExtract } from './hpke-primitives.js'
 import {
   CIPHERSUITES,
@@ -389,9 +390,7 @@ export function createNobleCryptoProvider(options?: NobleCryptoProviderOptions):
     async getCiphersuiteImpl(id: number): Promise<CiphersuiteImpl> {
       const config = ciphersuites.find((suite) => suite.id === id)
       if (config == null) {
-        throw new Error(
-          `Unsupported ciphersuite ID: ${id}. Only X25519+Ed25519 suites (IDs 1, 3) are supported.`,
-        )
+        throw new UnsupportedCiphersuiteError({ ciphersuite: id })
       }
       return {
         hash: makeHash(config.hash),

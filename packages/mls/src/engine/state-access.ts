@@ -4,12 +4,12 @@ import {
   type DIDString,
   type OwnIdentity,
 } from '@kokuin/token'
-import { ciphersuites, nodeTypes } from 'ts-mls'
+import { nodeTypes } from 'ts-mls'
 
 import { CAPABILITY_TOKENS_EXTENSION_TYPE } from '../anchor.js'
 import { decodeCapabilityTokens } from '../capability-tokens.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from '../credential.js'
-import { LeafBindingError } from '../errors.js'
+import { LeafBindingError, UnsupportedCiphersuiteError } from '../errors.js'
 import type { GroupExtension } from '../types.js'
 import { type VerifyLeafCredentialParams, verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential } from './credential.js'
@@ -21,6 +21,7 @@ import { type NativeState, nativeContext, nativeState } from './native-state.js'
 import { toPendingProposals } from './proposals.js'
 import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
 import type { EngineContext, EngineState } from './state.js'
+import { MLS_CIPHERSUITE_ID, MLS_CIPHERSUITE_NAME } from './suites.js'
 import { type TreeView, treeView } from './tree.js'
 
 export type OwnedLeaf = LeafFacts & {
@@ -214,12 +215,14 @@ export function hasPendingProposals(state: EngineState): boolean {
   return Object.keys(nativeState(state).unappliedProposals).length > 0
 }
 
+export function stateCiphersuiteID(state: EngineState): number {
+  return nativeState(state).groupContext.cipherSuite
+}
+
 export function stateCiphersuiteName(state: EngineState): string {
-  const entry = Object.entries(ciphersuites).find(
-    ([, id]) => id === nativeState(state).groupContext.cipherSuite,
-  )
-  if (entry == null) throw new Error('Unsupported persisted ciphersuite')
-  return entry[0]
+  const ciphersuite = stateCiphersuiteID(state)
+  if (ciphersuite !== MLS_CIPHERSUITE_ID) throw new UnsupportedCiphersuiteError({ ciphersuite })
+  return MLS_CIPHERSUITE_NAME
 }
 
 export function packageLeaf(bytes: KeyPackageBytes): OwnedLeaf {

@@ -56,7 +56,7 @@ export async function independentPeer({
   lifetime,
 }: IndependentPeerParams): Promise<IndependentPeer> {
   const context: MlsContext = {
-    cipherSuite: await getCiphersuiteImpl('MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519'),
+    cipherSuite: await getCiphersuiteImpl('MLS_256_XWING_AES256GCM_SHA512_Ed25519'),
     authService: unsafeTestingAuthenticationService,
   }
   const keys = await generateKeyPackageWithKey({
