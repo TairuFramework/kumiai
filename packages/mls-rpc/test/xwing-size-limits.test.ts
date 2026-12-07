@@ -1,4 +1,3 @@
-import { capabilityDigest } from '@kokuin/capability'
 import { hubProtocol } from '@kumiai/hub-protocol'
 import type { ControllerBinding } from '@kumiai/mls'
 import {
@@ -13,7 +12,7 @@ import {
 import { fromB64, toB64 } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
-import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
 import { agent, buildEpoch, trustedGrant } from './fixtures/controller.js'
 
 async function deviceFixture(members = 1) {
@@ -76,7 +75,7 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
   const root: ControllerBinding = {
     id: epoch.did,
     prefix: epoch.log.chain,
-    capabilityDigest: capabilityDigest(parent),
+    capabilityDigest: rememberToken(parent),
   }
   const delegatedDevice = async (seed: number) => {
     const identity = agent(seed)
@@ -96,8 +95,8 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
       controller: {
         id: epoch.did,
         prefix: epoch.log.chain,
-        capabilityDigest: capabilityDigest(capability),
-        holderGrantDigest: capabilityDigest(holder),
+        capabilityDigest: rememberToken(capability),
+        holderGrantDigest: rememberToken(holder),
       },
       capabilityTokens: [capability, holder, parent],
     }
