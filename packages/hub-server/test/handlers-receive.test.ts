@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises'
 import type { ProcedureHandlers } from '@enkaku/server'
 import type {
   FetchParams,
@@ -408,6 +409,97 @@ async function runReceive(handlers: ProcedureHandlers<HubProtocol>, written: Arr
 }
 
 describe('hub/v1/receive per-frame gate', () => {
+  test.each(['receive window', 'writer readiness'])(
+    'revocation while waiting for %s skips delivery without blocking a lower-sequence live frame',
+    async (backpressure) => {
+      const store = createMemoryStore()
+      const registry = new HubClientRegistry()
+      await store.subscribe({ subscriberDID: DID, topicID: 'topicX' })
+      await store.subscribe({ subscriberDID: DID, topicID: 'topicY' })
+
+      const first =
+        backpressure === 'receive window'
+          ? await store.publish({
+              senderDID: 'did:key:sender',
+              topicID: 'topicY',
+              payload: new Uint8Array([1]),
+            })
+          : undefined
+      const live = await store.publish({
+        senderDID: 'did:key:sender',
+        topicID: 'topicZ',
+        payload: new Uint8Array([1]),
+      })
+      await store.publish({
+        senderDID: 'did:key:sender',
+        topicID: 'topicX',
+        payload: new Uint8Array([1]),
+      })
+
+      let allowed = true
+      const handlers = createHandlers({
+        registry,
+        store,
+        receiveWindow: 1,
+        receiveAuthCacheTTL: 0,
+        authorize: (req) => req.action !== 'receive/deliver' || req.topicID !== 'topicX' || allowed,
+      })
+      const acks = new TransformStream<{ ack: Array<string> }>()
+      const ackWriter = acks.writable.getWriter()
+      const releaseWriter = Promise.withResolvers<void>()
+      const written: Array<{ sequenceID: string; topicID: string }> = []
+      const writable = new WritableStream({
+        async write(chunk) {
+          if (chunk.sequenceID === 'blocked') {
+            await releaseWriter.promise
+            return
+          }
+          written.push(chunk)
+          if (chunk.sequenceID !== first?.sequenceID) {
+            await ackWriter.write({ ack: [chunk.sequenceID] })
+          }
+        },
+      })
+      let blockedWrite: Promise<void> | undefined
+      if (backpressure === 'writer readiness') {
+        const writer = writable.getWriter()
+        blockedWrite = writer.write({ sequenceID: 'blocked' })
+        writer.releaseLock()
+      }
+
+      const controller = new AbortController()
+      const done = handlers['hub/v1/receive'](
+        receiveCtx({
+          acks: acks.readable,
+          signal: controller.signal,
+          writable,
+        }),
+      )
+      onTestFinished(async () => {
+        releaseWriter.resolve()
+        controller.abort()
+        await done
+        await blockedWrite
+      })
+
+      await vi.waitFor(() => expect(registry.isWriterBound(DID)).toBe(true))
+      await setImmediate()
+      expect(written.map((message) => message.topicID)).toEqual(first ? ['topicY'] : [])
+      registry.getClient(DID)?.sendMessage?.(msg(live.sequenceID, 'topicZ'))
+      allowed = false
+      releaseWriter.resolve()
+      if (first != null) await ackWriter.write({ ack: [first.sequenceID] })
+
+      await vi.waitFor(() => {
+        expect(written.length).toBeGreaterThan(first ? 1 : 0)
+      })
+      expect(written.map((message) => message.topicID)).toEqual(
+        first ? ['topicY', 'topicZ'] : ['topicZ'],
+      )
+      expect(written.at(-1)?.sequenceID).toBe(live.sequenceID)
+    },
+  )
+
   test('a receive/deliver deny drops that topic from the backlog drain', async () => {
     const store = backlogStore([msg('000000000001', 'topicX'), msg('000000000002', 'topicY')])
     const registry = new HubClientRegistry()

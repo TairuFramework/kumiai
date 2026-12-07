@@ -622,11 +622,12 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         writeChain = writeChain.then(async () => {
           if (tornDown) return
           try {
-            if (!(await gate(frame.topicID))) return
             const bytes = frame.payload.length + frame.senderDID.length + frame.topicID.length + 256
             await waitForRoom(bytes)
             if (tornDown) return
             await writer.ready
+            if (!(await gate(frame.topicID))) return
+            if (tornDown) return
             inFlight.set(frame.sequenceID, bytes)
             inFlightBytes += bytes
             await writer.write(frame)
