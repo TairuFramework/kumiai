@@ -1,0 +1,410 @@
+import type { OwnIdentity } from '@kokuin/token'
+import {
+  deriveChainID,
+  HubStatementError,
+  hubKeyPairFromSeed,
+  type SignedHubStatement,
+  signHubStatement,
+} from '@kumiai/hub-chain'
+import { concatBytes } from '@sozai/bytes'
+import { makeCustomExtension, nodeTypes } from 'ts-mls'
+import { expect, test } from 'vitest'
+
+import { createEngineCommit } from '../src/engine/commit.js'
+import { treeView } from '../src/engine/tree.js'
+import { encodeControlEnvelope } from '../src/envelope.js'
+import { buildCommitPolicyContext, engineContextFor, engineStateFor } from '../src/group-handle.js'
+import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../src/head.js'
+import {
+  commitHubHandover,
+  commitInvite,
+  createGroup,
+  createInvite,
+  createKeyPackageBundle,
+  decodeHubControllerChain,
+  encodeHubControllerChain,
+  exportGroupInfo,
+  type GroupHandle,
+  HUB_CONTROLLER_EXTENSION_TYPE,
+  joinGroupExternal,
+  processWelcome,
+  readGroupAnchorExtension,
+  readHubControllerKey,
+  verifyHubControllerChain,
+} from '../src/index.js'
+import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
+import { prepareLifecycleGate } from '../src/lifecycle.js'
+import { DEVICE_ENTRY_TYPE } from '../src/registry.js'
+import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
+import { buildEpoch } from './fixtures/controller-epoch.js'
+import { engineState, restoreFromState } from './fixtures/engine.js'
+import { agent, timedBinding } from './fixtures/lifecycle-pipeline.js'
+import { groupAtFloor } from './fixtures/lifecycle-scenario.js'
+
+const filled = (value: number) => new Uint8Array(32).fill(value)
+const genesis = hubKeyPairFromSeed(filled(10)).publicKey
+const controllers = [11, 12, 13].map((seed) => hubKeyPairFromSeed(filled(seed)))
+const [c0, c1, c2] = controllers
+if (c0 == null || c1 == null || c2 == null) throw new Error('Missing keys')
+const hub = { genesisKey: genesis, initialControllerKey: c0.publicKey }
+
+function handover(epoch: bigint, index = 1, signer = c0, next = c1): SignedHubStatement {
+  if (signer == null || next == null) throw new Error('Missing keys')
+  return signHubStatement({
+    secretKey: signer.secretKey,
+    statement: {
+      kind: 'controllerHandover',
+      chainID: deriveChainID(genesis),
+      epoch: Number(epoch),
+      controllerKey: next.publicKey,
+      index,
+    },
+  })
+}
+
+async function fixture(controlled = true) {
+  const tokens = new Map<string, string>()
+  const seconds = Math.floor(Date.now() / 1000)
+  const epoch = controlled
+    ? await buildEpoch({ members: 1, renewEvery: seconds + 1000 })
+    : undefined
+  const member = epoch?.members[0]
+  const identity =
+    member == null ? agent(41) : { ...member.identity, privateKey: member.privateKey }
+  const controller =
+    member == null || epoch == null
+      ? undefined
+      : {
+          id: epoch.did,
+          prefix: epoch.log.chain,
+          member: { add: member.add, g: 0 },
+          iat: seconds,
+        }
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'hub-controller',
+      resolveLedgerEntries: async (ids) =>
+        ids.map((id) => {
+          const token = tokens.get(id)
+          if (token == null) throw new Error('Missing fixture token')
+          return token
+        }),
+      hub,
+      controller,
+      controllerLog: epoch?.log,
+    }),
+  )
+  return { group, identity, tokens }
+}
+
+async function inviteMember(group: GroupHandle, creator: OwnIdentity, controlled = true) {
+  const identity = agent(61 + group.memberCount)
+  const controller = await timedBinding({
+    identity,
+    iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 1000,
+  })
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({ now: Date.now, identity, controller }),
+  )
+  const { invite } = await createInvite({
+    group,
+    identity: creator,
+    recipientDID: identity.id,
+    ...(controlled ? {} : { permission: 'member' as const }),
+  })
+  const result = await commitInvite({
+    now: Date.now,
+    group,
+    invite,
+    keyPackage: bundle.publicPackage,
+  })
+  const joined = await processWelcome({
+    identity,
+    invite,
+    welcome: result.welcomeMessage,
+    keyPackageBundle: bundle,
+    options: { resolveLedgerEntries: group.resolveLedgerEntries },
+  })
+  return { ...result, joined: joined.group, identity, controller }
+}
+
+async function rawHandover(params: {
+  group: GroupHandle
+  signed: SignedHubStatement
+  token?: string
+}) {
+  const { group, signed, token } = params
+  let extensions = group.extensions()
+  const entryIDs = token == null ? [] : [ledgerEntryDigest(token)]
+  if (token != null) {
+    const head = readLedgerHead(group)
+    if (head == null) throw new Error('Missing ledger head')
+    const next = buildLedgerHeadExtension(extendHead({ head: head.head, entryIDs }))
+    extensions = extensions.map((ext) => (ext.type === next.type ? next : ext))
+  }
+  return createEngineCommit({
+    state: structuredClone(engineStateFor(group)),
+    context: engineContextFor(group),
+    proposals: [],
+    extensions: [
+      ...extensions,
+      { type: HUB_CONTROLLER_EXTENSION_TYPE, data: encodeHubControllerChain([signed]) },
+    ],
+    ratchetTreeExtension: false,
+    authenticatedData: encodeControlEnvelope({ v: 1, entries: entryIDs }),
+  })
+}
+
+test('a handover commit moves the controller key for every member and leaves the anchor alone', async () => {
+  const initial = await fixture()
+  const first = await inviteMember(initial.group, initial.identity)
+  const second = await inviteMember(first.newGroup, initial.identity)
+  await first.joined.processMessage({
+    message: second.commitMessage,
+    resolveCarriedTokens: async () => fixtureCarriedTokens(second.commitMessage),
+  })
+  let group = second.newGroup
+  const peers = [first.joined, second.joined]
+  const anchor = readGroupAnchorExtension(group)?.data
+  const secret = await group.deriveRecoverySecret()
+  for (const member of [group, ...peers]) expect(readHubControllerKey(member)).toEqual(c0.publicKey)
+  for (const [index, signer, next] of [
+    [1, c0, c1],
+    [2, c1, c2],
+  ] as const) {
+    const result = await commitHubHandover({
+      group,
+      handover: handover(group.epoch, index, signer, next),
+    })
+    group = result.newGroup
+    for (const peer of peers) await peer.processMessage({ message: result.commitMessage })
+    for (const member of [group, ...peers]) {
+      expect(readHubControllerKey(member)).toEqual(next.publicKey)
+      expect(readGroupAnchorExtension(member)?.data).toEqual(anchor)
+      expect(await member.deriveRecoverySecret()).toEqual(secret)
+    }
+  }
+})
+
+test.each([false, true])(
+  'an external joiner supports handover: previous handover=%s',
+  async (previousHandover) => {
+    let { group, identity } = await fixture(false)
+    if (previousHandover)
+      group = (await commitHubHandover({ group, handover: handover(group.epoch) })).newGroup
+    const expected = previousHandover ? c1.publicKey : c0.publicKey
+    const added = await inviteMember(group, identity, false)
+    group = added.newGroup
+    expect(readHubControllerKey(added.joined)).toEqual(expected)
+    const { groupInfo } = await exportGroupInfo({ group })
+    const rejoined = await joinGroupExternal(
+      fixtureOptions({
+        now: Date.now,
+        identity: added.identity,
+        controller: added.controller,
+        groupInfo,
+        credential: added.joined.credential,
+        resync: true,
+        ledgerEntries: group.ledgerTokens,
+      }),
+    )
+    await group.processMessage({
+      message: rejoined.commitMessage,
+      resolveCarriedTokens: async () => fixtureCarriedTokens(rejoined.commitMessage),
+    })
+    expect(readHubControllerKey(rejoined.group)).toEqual(expected)
+    const leaf = engineState(rejoined.group).ratchetTree[rejoined.group.ownLeafIndex * 2]
+    expect(
+      leaf?.nodeType === nodeTypes.leaf &&
+        leaf.leaf.capabilities.extensions.includes(HUB_CONTROLLER_EXTENSION_TYPE),
+    ).toBe(true)
+    const moved = await commitHubHandover({
+      group,
+      handover: previousHandover ? handover(group.epoch, 2, c1, c2) : handover(group.epoch),
+    })
+    await rejoined.group.processMessage({ message: moved.commitMessage })
+    expect(readHubControllerKey(rejoined.group)).toEqual(
+      previousHandover ? c2.publicKey : c1.publicKey,
+    )
+  },
+)
+
+test.each([false, true])(
+  'a receiving member refuses a non-admin hub controller change: device entry=%s',
+  async (withDeviceEntry) => {
+    const initial = await fixture(false)
+    const added = await inviteMember(initial.group, initial.identity, false)
+    const group = added.joined
+    const signed = handover(group.epoch)
+    const token = withDeviceEntry
+      ? await signLedgerEntry({
+          identity: added.identity,
+          entry: {
+            type: DEVICE_ENTRY_TYPE,
+            groupID: group.groupID,
+            subject: added.identity.id,
+            value: { op: 'register', controller: added.controller.id },
+          },
+        })
+      : undefined
+    if (token != null) initial.tokens.set(ledgerEntryDigest(token), token)
+    const epoch = added.newGroup.epoch
+    const raw = await rawHandover({ group, signed, token })
+    await expect(added.newGroup.processMessage({ message: raw.commit })).rejects.toThrow(
+      'Commit rejected by group commit policy',
+    )
+    expect(added.newGroup.epoch).toBe(epoch)
+    expect(readHubControllerKey(added.newGroup)).toEqual(c0.publicKey)
+    const good = await rawHandover({ group: added.newGroup, signed, token })
+    await group.processMessage({ message: good.commit })
+    expect(group.epoch).toBe(epoch + 1n)
+    expect(readHubControllerKey(group)).toEqual(c1.publicKey)
+    if (withDeviceEntry) expect(group.registry.devices.has(added.identity.id)).toBe(true)
+  },
+)
+
+test('a receiving member refuses a bad handover the sender gate would have stopped', async () => {
+  const initial = await fixture()
+  const added = await inviteMember(initial.group, initial.identity)
+  const group = added.newGroup
+  const bad = handover(group.epoch, 1, c1)
+  await expect(commitHubHandover({ group, handover: bad })).rejects.toThrow()
+  const raw = await rawHandover({ group, signed: bad })
+  const epoch = added.joined.epoch
+  await expect(added.joined.processMessage({ message: raw.commit })).rejects.toThrow()
+  expect(added.joined.epoch).toBe(epoch)
+  expect(readHubControllerKey(added.joined)).toEqual(c0.publicKey)
+})
+
+test('a lapsed leaf cannot hand over', async () => {
+  const initial = await fixture()
+  const lapsed = await groupAtFloor({ ...initial, timeFloor: Math.floor(Date.now() / 1000) + 1001 })
+  await expect(
+    commitHubHandover({ group: lapsed, handover: handover(lapsed.epoch) }),
+  ).rejects.toMatchObject({ name: 'LeafLapsedError' })
+})
+
+test('the chain codec refuses malformed bytes', () => {
+  const encoded = encodeHubControllerChain([handover(1n)])
+  expect(decodeHubControllerChain(encoded)).toEqual([handover(1n)])
+  for (const bytes of [
+    Uint8Array.of(0),
+    Uint8Array.of(65),
+    concatBytes([encoded, Uint8Array.of(0)]),
+    encoded.slice(0, -1),
+  ]) {
+    expect(() => decodeHubControllerChain(bytes)).toThrow(HubStatementError)
+  }
+  expect(() => encodeHubControllerChain([])).toThrow(HubStatementError)
+  expect(() => encodeHubControllerChain(Array.from({ length: 65 }, () => handover(1n)))).toThrow(
+    HubStatementError,
+  )
+})
+
+test.each([null, undefined])(
+  'a group without a hub controller refuses the extension: %s',
+  async (initialControllerKey) => {
+    const identity = agent(41)
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'no-hub-controller',
+        hub:
+          initialControllerKey === undefined
+            ? undefined
+            : { genesisKey: genesis, initialControllerKey },
+      }),
+    )
+    expect(readHubControllerKey(group)).toBeNull()
+    await expect(commitHubHandover({ group, handover: handover(group.epoch) })).rejects.toThrow()
+  },
+)
+
+test('restored handles refuse a chain that does not verify', async () => {
+  const { group } = await fixture(false)
+  const bad = handover(group.epoch, 1, c1)
+  expect(() => verifyHubControllerChain({ anchor: group.anchor, entries: [bad] })).toThrow(
+    HubStatementError,
+  )
+  const state = structuredClone(engineState(group))
+  state.groupContext.extensions.push(
+    makeCustomExtension({
+      extensionType: HUB_CONTROLLER_EXTENSION_TYPE,
+      extensionData: encodeHubControllerChain([bad]),
+    }),
+  )
+  await expect(restoreFromState({ state, credential: group.credential })).rejects.toThrow(
+    HubStatementError,
+  )
+})
+
+test('a controlled creator can hand over immediately', async () => {
+  const { group } = await fixture()
+  const moved = await commitHubHandover({ group, handover: handover(group.epoch) })
+  expect(readHubControllerKey(moved.newGroup)).toEqual(c1.publicKey)
+})
+
+test('a second device of the controller can hand over', async () => {
+  const initial = await fixture()
+  const added = await inviteMember(initial.group, initial.identity)
+  expect(added.joined.ownLeafIndex).not.toBe(added.newGroup.ownLeafIndex)
+  const moved = await commitHubHandover({
+    group: added.joined,
+    handover: handover(added.joined.epoch),
+  })
+  await added.newGroup.processMessage({ message: moved.commitMessage })
+  expect(readHubControllerKey(moved.newGroup)).toEqual(c1.publicKey)
+  expect(readHubControllerKey(added.newGroup)).toEqual(c1.publicKey)
+})
+
+test.each([
+  { controlled: true, kind: 'commit' },
+  { controlled: false, kind: 'commit' },
+  { controlled: true, kind: 'proposal' },
+  { controlled: false, kind: 'proposal' },
+] as const)(
+  'a $kind without an authorised committer cannot hand over: controlled=$controlled',
+  async ({ controlled, kind }) => {
+    const { group } = await fixture(controlled)
+    const gate = await prepareLifecycleGate({
+      group,
+      entries: [],
+      candidateRegistry: group.registry,
+      context: buildCommitPolicyContext(group, {
+        baseRoster: group.roster,
+        candidateRoster: group.roster,
+        entryIDs: [],
+        enactedDeviceEntries: [],
+      }),
+    })
+    const proposal = {
+      kind: 'groupContextExtensions' as const,
+      sender: { kind: 'member' as const, leafIndex: group.ownLeafIndex },
+      extensions: [
+        ...group.extensions(),
+        {
+          type: HUB_CONTROLLER_EXTENSION_TYPE,
+          data: encodeHubControllerChain([handover(group.epoch)]),
+        },
+      ],
+    }
+    const candidate = treeView(engineStateFor(group))
+    const incoming =
+      kind === 'commit'
+        ? { kind, committer: null, proposals: [proposal], candidate }
+        : { kind, proposal, candidate }
+    await expect(gate.check(incoming)).rejects.toThrow('Unauthorised hub controller change')
+  },
+)
+
+test('a non-admin cannot hand over on send', async () => {
+  const initial = await fixture(false)
+  const added = await inviteMember(initial.group, initial.identity, false)
+  await expect(
+    commitHubHandover({ group: added.joined, handover: handover(added.joined.epoch) }),
+  ).rejects.toThrow('Unauthorised hub controller change')
+})

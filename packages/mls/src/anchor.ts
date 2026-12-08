@@ -4,6 +4,7 @@ import { fromB64U, toB64U } from '@sozai/codec'
 import { MAX_LEAF_LIFETIME, MAX_TRUSTED_GRANT_LIFETIME } from './capability.js'
 import { defaultLeafCapabilities } from './engine/extensions.js'
 import type { GroupHandle } from './group.js'
+import { HUB_CONTROLLER_EXTENSION_TYPE } from './hub-controller.js'
 import type { GroupExtension, LeafCapabilities } from './types.js'
 
 export const GROUP_ANCHOR_EXTENSION_TYPE = 0xf100
@@ -162,6 +163,7 @@ export function controlCapabilities(): LeafCapabilities {
   extensions.add(LEDGER_HEAD_EXTENSION_TYPE)
   extensions.add(RESERVED_EXTENSION_TYPE)
   extensions.add(CAPABILITY_TOKENS_EXTENSION_TYPE)
+  extensions.add(HUB_CONTROLLER_EXTENSION_TYPE)
   return { ...base, extensions: [...extensions] }
 }
 

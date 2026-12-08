@@ -193,6 +193,7 @@ export {
   type SendAdmission,
 } from './group.js'
 export type { CommitInviteParams, CommitLedgerEntriesParams } from './group-commit.js'
+export { type CommitHubHandoverParams, commitHubHandover } from './group-commit.js'
 export {
   isGenerationExpired,
   isRatchetWindowExceeded,
@@ -298,6 +299,14 @@ export {
   SETTLE_PROMPT_EPOCH_EVENTS,
   settleAdvisory,
 } from './history.js'
+export {
+  decodeHubControllerChain,
+  encodeHubControllerChain,
+  HUB_CONTROLLER_EXTENSION_TYPE,
+  readHubControllerKey,
+  type VerifyHubControllerChainParams,
+  verifyHubControllerChain,
+} from './hub-controller.js'
 export {
   type DeriveHubEpochKeyParams,
   deriveHubEpochKey,
