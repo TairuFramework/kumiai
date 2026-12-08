@@ -13,3 +13,20 @@ export {
   deriveRendezvousKeyPair,
   hubKeyPairFromSeed,
 } from './chain.js'
+export type {
+  HubStatement,
+  HubStatementKind,
+  SignedHubStatement,
+  SignHubStatementParams,
+  VerifyHubStatementParams,
+} from './hub-statement.js'
+export {
+  decodeHubStatement,
+  decodeSignedHubStatement,
+  digestSignedHubStatement,
+  encodeHubStatement,
+  encodeSignedHubStatement,
+  HubStatementError,
+  signHubStatement,
+  verifyHubStatement,
+} from './hub-statement.js'

@@ -2,7 +2,7 @@
 
 Hub chain identifiers and Ed25519 key derivations for Kumiai groups. Domain-separated SHA-256
 and HKDF derivations bind identifiers and controller keys to their chain. Public keys require
-strict Ed25519 decoding and must not have small order. Invalid inputs throw `TypeError`.
+strict Ed25519 decoding and must not have small order. Invalid derivation inputs throw `TypeError`.
 
 ## Exports
 
@@ -16,3 +16,16 @@ strict Ed25519 decoding and must not have small order. Invalid inputs throw `Typ
 - `deriveRendezvousKeyPair` - derive a key pair from a recovery secret of at least 32 bytes.
 - `deriveControllerKeyPair` / `DeriveControllerKeyPairParams` - derive a key pair from a secret
   of at least 32 bytes and a genesis public key.
+- `HubStatement` / `HubStatementKind` - seven canonical statement variants and their kind names.
+- `encodeHubStatement` / `decodeHubStatement` - encode and decode domain-separated statement bytes.
+- `SignedHubStatement` - encoded statement bytes and a 64-byte Ed25519 signature.
+- `signHubStatement` / `SignHubStatementParams` - encode and sign a statement with a 32-byte seed.
+- `verifyHubStatement` / `VerifyHubStatementParams` - strictly verify Ed25519 and require the
+  expected kind.
+- `encodeSignedHubStatement` / `decodeSignedHubStatement` - encode and decode a length-prefixed
+  statement and signature container without verifying the signature.
+- `digestSignedHubStatement` - SHA-256 digest of the signed container.
+- `HubStatementError` - every statement encode, decode, sign or verify refusal uses this error.
+
+Statement strings use canonical UTF-8, preserve leading BOMs and contain at most 1024 bytes.
+Statement integers are non-negative safe integers encoded as big-endian u64 values.
