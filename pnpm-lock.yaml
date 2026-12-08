@@ -845,6 +845,9 @@ importers:
 
   packages/mls-rpc-testing:
     dependencies:
+      '@hpke/hybridkem-x-wing':
+        specifier: 'catalog:'
+        version: 0.7.1
       '@kokuin/controller':
         specifier: 'catalog:'
         version: 0.7.4(@logtape/logtape@2.4.2)
@@ -860,6 +863,9 @@ importers:
       '@noble/hashes':
         specifier: 'catalog:'
         version: 2.4.0
+      '@noble/post-quantum':
+        specifier: 'catalog:'
+        version: 0.7.1
       '@sozai/async':
         specifier: 'catalog:'
         version: 0.4.6
