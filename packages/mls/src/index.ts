@@ -298,6 +298,12 @@ export {
   SETTLE_PROMPT_EPOCH_EVENTS,
   settleAdvisory,
 } from './history.js'
+export {
+  type DeriveHubEpochKeyParams,
+  deriveHubEpochKey,
+  HUB_EPOCH_KEY_LABEL,
+  type HubEpochKeyPair,
+} from './hub-epoch-key.js'
 export type { SignLedgerEntryParams, VerifyLedgerEntryParams } from './ledger.js'
 export {
   type LedgerEntry,
