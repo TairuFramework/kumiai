@@ -16,10 +16,13 @@ const randomBytes = (n: number): Uint8Array => new Uint8Array(n).fill(42)
 
 test.each([XWING_KEM])(
   'supports destructured KEM operations for ID $id',
-  ({ encap, decap, deriveKeyPair }) => {
-    const recipient = deriveKeyPair(new Uint8Array(32).fill(1))
-    const { enc, sharedSecret } = encap({ recipientPublicKey: recipient.publicKey, randomBytes })
-    expect(decap({ enc, recipientPrivateKey: recipient.privateKey })).toEqual(sharedSecret)
+  async ({ encap, decap, deriveKeyPair }) => {
+    const recipient = await deriveKeyPair(new Uint8Array(32).fill(1))
+    const { enc, sharedSecret } = await encap({
+      recipientPublicKey: recipient.publicKey,
+      randomBytes,
+    })
+    expect(await decap({ enc, recipientPrivateKey: recipient.privateKey })).toEqual(sharedSecret)
   },
 )
 
@@ -36,7 +39,7 @@ test('seals and opens under a suite registered only in the test table', async ()
     randomBytes,
     ciphersuites: [...CIPHERSUITES, testSuite],
   }).getCiphersuiteImpl(testSuite.id)
-  const recipient = testSuite.kem.deriveKeyPair(new Uint8Array(32).fill(1))
+  const recipient = await testSuite.kem.deriveKeyPair(new Uint8Array(32).fill(1))
   const publicKey = await hpke.importPublicKey(recipient.publicKey)
   const privateKey = await hpke.importPrivateKey(recipient.privateKey)
   const { enc, ct } = await hpke.seal(publicKey, input, input, input)
@@ -59,7 +62,7 @@ test('seals and opens under a suite registered only in the test table', async ()
     labeledExtract({ salt: empty, name: 'psk_id_hash', ikm: empty }),
     labeledExtract({ salt: empty, name: 'info_hash', ikm: input }),
   )
-  const sharedSecret = testSuite.kem.decap({ enc, recipientPrivateKey: recipient.privateKey })
+  const sharedSecret = await testSuite.kem.decap({ enc, recipientPrivateKey: recipient.privateKey })
   const secret = labeledExtract({ salt: sharedSecret, name: 'secret', ikm: empty })
   const labeledExpand = (name: string, length: number): Uint8Array =>
     expand(
