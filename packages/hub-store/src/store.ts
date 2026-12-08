@@ -3,6 +3,13 @@ import type { Kysely } from '@hozon/db'
 import { sql, withStoreTransaction } from '@hozon/db'
 import type {
   AckParams,
+  BindTopicsParams,
+  ChainInfo,
+  ChainNodeRecord,
+  ChainProofParams,
+  ChainProofRecord,
+  ChainRecord,
+  ChainTopicKind,
   CountKeyPackagesParams,
   FetchKeyPackagesParams,
   FetchLastResortKeyPackageParams,
@@ -10,26 +17,39 @@ import type {
   FetchResult,
   FetchTopicParams,
   FetchTopicResult,
+  GetChainParams,
+  GetNodeParams,
   GetSubscribersParams,
+  GetTopicBindingParams,
   HubStore,
   HubStoreEvents,
   OccupancyRow,
   PublishParams,
   PublishResult,
   PurgeParams,
+  RecordedProof,
+  RecordProofParams,
+  RegisterChainParams,
   StoredMessage,
   StoreKeyPackageParams,
   StoreLastResortKeyPackageParams,
   SubscribeParams,
+  TopicBinding,
   TrimParams,
   UnsubscribeParams,
 } from '@kumiai/hub-protocol'
 import {
+  ChainExistsError,
   HeadMismatchError,
   KeyPackageQuotaExceededError,
+  NodeUnknownError,
   NotSubscribedError,
+  ProofRequiredError,
   RetentionExceededError,
+  StaleEpochError,
   SubscriptionQuotaExceededError,
+  SupersededError,
+  TopicInUseError,
 } from '@kumiai/hub-protocol'
 import { EventEmitter } from '@sozai/event'
 import type { Now } from '@sozai/runtime'
@@ -132,6 +152,297 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       .$if(adapter.kind === 'postgres', (qb) => qb.forUpdate())
       .executeTakeFirst()
     return row?.head ?? null
+  }
+
+  function encodeBinary(value: Uint8Array): Uint8Array {
+    return adapter.encodeBinary(value) as Uint8Array
+  }
+
+  function asChain(row: HubTables['hub_chains']): ChainRecord {
+    return {
+      chainID: row.chain_id,
+      genesis: toBytes(row.genesis),
+      genesisKey: toBytes(row.genesis_key),
+      rendezvousKey: toBytes(row.rendezvous_key),
+      initialControllerKey:
+        row.initial_controller_key == null ? null : toBytes(row.initial_controller_key),
+      rootID: row.root_id,
+      commitTopicID: row.commit_topic_id,
+      rendezvousTopicID: row.rendezvous_topic_id,
+      controllerSeq: row.controller_seq,
+      controllerKey: row.controller_key == null ? null : toBytes(row.controller_key),
+      handoverCount: row.handover_count,
+    }
+  }
+
+  function asNode(row: HubTables['hub_chain_nodes']): ChainNodeRecord {
+    return {
+      chainID: row.chain_id,
+      nodeID: row.node_id,
+      parentID: row.parent_id,
+      epoch: row.epoch,
+      key: toBytes(row.key),
+      committerDID: row.committer_did,
+      publishID: row.publish_id,
+      acceptedSeq: row.accepted_seq,
+      rotation: row.rotation == null ? null : toBytes(row.rotation),
+      handover: row.handover == null ? null : toBytes(row.handover),
+      handoverKey: row.handover_key == null ? null : toBytes(row.handover_key),
+      state: row.state,
+      adoptedChild: row.adopted_child,
+    }
+  }
+
+  async function lockChain(trx: Kysely<HubTables>, chainID: string): Promise<ChainRecord | null> {
+    const row = await trx
+      .selectFrom('hub_chains')
+      .selectAll()
+      .where('chain_id', '=', chainID)
+      .$if(adapter.kind === 'postgres', (qb) => qb.forUpdate())
+      .executeTakeFirst()
+    return row == null ? null : asChain(row)
+  }
+
+  async function assertTopicUnused(trx: Kysely<HubTables>, topicID: string): Promise<void> {
+    const binding = await trx
+      .selectFrom('hub_chain_bindings')
+      .select('chain_id')
+      .where('topic_id', '=', topicID)
+      .executeTakeFirst()
+    const message = await trx
+      .selectFrom('hub_messages')
+      .select('sequence_id')
+      .where('topic_id', '=', topicID)
+      .executeTakeFirst()
+    const subscription = await trx
+      .selectFrom('hub_subscriptions')
+      .select('subscriber_did')
+      .where('topic_id', '=', topicID)
+      .executeTakeFirst()
+    if (binding != null || message != null || subscription != null)
+      throw new TopicInUseError(topicID)
+  }
+
+  type InsertBindingParams = {
+    trx: Kysely<HubTables>
+    chainID: string
+    topicID: string
+    kind: ChainTopicKind
+  }
+
+  async function insertBinding({
+    trx,
+    chainID,
+    topicID,
+    kind,
+  }: InsertBindingParams): Promise<void> {
+    const inserted = await trx
+      .insertInto('hub_chain_bindings')
+      .values({ chain_id: chainID, topic_id: topicID, kind })
+      .onConflict((oc) => oc.column('topic_id').doNothing())
+      .returning('topic_id')
+      .executeTakeFirst()
+    if (inserted == null) throw new TopicInUseError(topicID)
+  }
+
+  async function registerChain({
+    chain,
+    root,
+  }: RegisterChainParams): Promise<'registered' | 'existing'> {
+    return await withStoreTransaction(db, async (trx) => {
+      let existing = await lockChain(trx, chain.chainID)
+      if (existing == null) {
+        const inserted = await trx
+          .insertInto('hub_chains')
+          .values({
+            chain_id: chain.chainID,
+            genesis: encodeBinary(chain.genesis),
+            genesis_key: encodeBinary(chain.genesisKey),
+            rendezvous_key: encodeBinary(chain.rendezvousKey),
+            initial_controller_key:
+              chain.initialControllerKey == null ? null : encodeBinary(chain.initialControllerKey),
+            root_id: chain.rootID,
+            commit_topic_id: chain.commitTopicID,
+            rendezvous_topic_id: chain.rendezvousTopicID,
+            controller_seq: chain.controllerSeq,
+            controller_key: chain.controllerKey == null ? null : encodeBinary(chain.controllerKey),
+            handover_count: chain.handoverCount,
+          })
+          .onConflict((oc) => oc.column('chain_id').doNothing())
+          .returning('chain_id')
+          .executeTakeFirst()
+        if (inserted == null) existing = await lockChain(trx, chain.chainID)
+      }
+      if (existing != null) {
+        if (
+          existing.genesis.length === chain.genesis.length &&
+          existing.genesis.every((byte, index) => byte === chain.genesis[index])
+        )
+          return 'existing'
+        throw new ChainExistsError(chain.chainID)
+      }
+      for (const topicID of [chain.commitTopicID, chain.rendezvousTopicID])
+        await assertTopicUnused(trx, topicID)
+      await insertBinding({
+        trx,
+        chainID: chain.chainID,
+        topicID: chain.commitTopicID,
+        kind: 'commit',
+      })
+      await insertBinding({
+        trx,
+        chainID: chain.chainID,
+        topicID: chain.rendezvousTopicID,
+        kind: 'rendezvous',
+      })
+      await trx
+        .insertInto('hub_chain_nodes')
+        .values({
+          chain_id: root.chainID,
+          node_id: root.nodeID,
+          parent_id: root.parentID,
+          epoch: root.epoch,
+          key: encodeBinary(root.key),
+          committer_did: root.committerDID,
+          publish_id: root.publishID,
+          accepted_seq: root.acceptedSeq,
+          rotation: root.rotation == null ? null : encodeBinary(root.rotation),
+          handover: root.handover == null ? null : encodeBinary(root.handover),
+          handover_key: root.handoverKey == null ? null : encodeBinary(root.handoverKey),
+          state: root.state,
+          adopted_child: root.adoptedChild,
+        })
+        .execute()
+      return 'registered'
+    })
+  }
+
+  async function bindTopics({ chainID, did, topicIDs }: BindTopicsParams): Promise<void> {
+    await withStoreTransaction(db, async (trx) => {
+      await lockChain(trx, chainID)
+      const proof = await trx
+        .selectFrom('hub_chain_proofs')
+        .select('latest_node')
+        .where('chain_id', '=', chainID)
+        .where('did', '=', did)
+        .executeTakeFirst()
+      if (proof?.latest_node == null) throw new ProofRequiredError(did)
+      const node = await trx
+        .selectFrom('hub_chain_nodes')
+        .selectAll()
+        .where('chain_id', '=', chainID)
+        .where('node_id', '=', proof.latest_node)
+        .executeTakeFirst()
+      if (node == null) throw new NodeUnknownError(proof.latest_node)
+      if (node.state === 'superseded') throw new StaleEpochError(node.node_id)
+      if (node.state === 'dead') throw new SupersededError(node.node_id)
+      for (const topicID of new Set(topicIDs)) {
+        const binding = await trx
+          .selectFrom('hub_chain_bindings')
+          .select('chain_id')
+          .where('topic_id', '=', topicID)
+          .executeTakeFirst()
+        if (binding?.chain_id === chainID) continue
+        await assertTopicUnused(trx, topicID)
+        await insertBinding({ trx, chainID, topicID, kind: 'member' })
+      }
+    })
+  }
+
+  async function getTopicBinding({ topicID }: GetTopicBindingParams): Promise<TopicBinding | null> {
+    const row = await db
+      .selectFrom('hub_chain_bindings')
+      .selectAll()
+      .where('topic_id', '=', topicID)
+      .executeTakeFirst()
+    return row == null ? null : { chainID: row.chain_id, kind: row.kind }
+  }
+
+  async function getChain({ chainID }: GetChainParams): Promise<ChainInfo | null> {
+    return await withStoreTransaction(db, async (trx) => {
+      const chain = await lockChain(trx, chainID)
+      if (chain == null) return null
+      const rows = await trx
+        .selectFrom('hub_chain_handovers')
+        .select('handover')
+        .where('chain_id', '=', chainID)
+        .orderBy('idx', 'asc')
+        .execute()
+      return {
+        chain,
+        handovers: rows.map((row) => toBytes(row.handover)),
+        controllerKey: chain.controllerKey,
+      }
+    })
+  }
+
+  async function getNode({ chainID, nodeID }: GetNodeParams): Promise<ChainNodeRecord | null> {
+    const row = await db
+      .selectFrom('hub_chain_nodes')
+      .selectAll()
+      .where('chain_id', '=', chainID)
+      .where('node_id', '=', nodeID)
+      .executeTakeFirst()
+    return row == null ? null : asNode(row)
+  }
+
+  async function recordProof({ chainID, did, nodeID }: RecordProofParams): Promise<RecordedProof> {
+    return await withStoreTransaction(db, async (trx) => {
+      await lockChain(trx, chainID)
+      const node = await trx
+        .selectFrom('hub_chain_nodes')
+        .selectAll()
+        .where('chain_id', '=', chainID)
+        .where('node_id', '=', nodeID)
+        .executeTakeFirst()
+      if (node == null) throw new NodeUnknownError(nodeID)
+      await trx
+        .insertInto('hub_chain_proofs')
+        .values({ chain_id: chainID, did, first_node: nodeID, latest_node: nodeID, rendezvous: 0 })
+        .onConflict((oc) =>
+          oc.columns(['chain_id', 'did']).doUpdateSet((eb) => ({
+            first_node: eb.fn.coalesce('hub_chain_proofs.first_node', eb.val(nodeID)),
+            latest_node: nodeID,
+          })),
+        )
+        .execute()
+      await trx
+        .insertInto('hub_chain_proof_nodes')
+        .values({ chain_id: chainID, did, node_id: nodeID })
+        .onConflict((oc) => oc.columns(['chain_id', 'did', 'node_id']).doNothing())
+        .execute()
+      return { node: nodeID, live: node.state === 'live', adoptedChild: node.adopted_child }
+    })
+  }
+
+  async function recordRendezvousProof({ chainID, did }: ChainProofParams): Promise<void> {
+    await withStoreTransaction(db, async (trx) => {
+      const chain = await lockChain(trx, chainID)
+      if (chain == null) throw new NodeUnknownError(chainID)
+      await trx
+        .insertInto('hub_chain_proofs')
+        .values({ chain_id: chainID, did, first_node: null, latest_node: null, rendezvous: 1 })
+        .onConflict((oc) => oc.columns(['chain_id', 'did']).doUpdateSet({ rendezvous: 1 }))
+        .execute()
+    })
+  }
+
+  async function getProof({ chainID, did }: ChainProofParams): Promise<ChainProofRecord | null> {
+    const row = await db
+      .selectFrom('hub_chain_proofs')
+      .selectAll()
+      .where('chain_id', '=', chainID)
+      .where('did', '=', did)
+      .executeTakeFirst()
+    return row == null
+      ? null
+      : {
+          chainID,
+          did,
+          firstNode: row.first_node,
+          latestNode: row.latest_node,
+          rendezvous: row.rendezvous !== 0,
+        }
   }
 
   async function nextSequenceID(trx: Kysely<HubTables>): Promise<string> {
@@ -789,6 +1100,14 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   }
 
   return {
+    registerChain,
+    bindTopics,
+    getTopicBinding,
+    getChain,
+    getNode,
+    recordProof,
+    recordRendezvousProof,
+    getProof,
     occupancy,
     storeID,
     events,

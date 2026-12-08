@@ -458,6 +458,9 @@ importers:
 
   packages/hub-conformance:
     dependencies:
+      '@kumiai/hub-chain':
+        specifier: workspace:^
+        version: link:../hub-chain
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
@@ -554,6 +557,9 @@ importers:
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.8.2(@logtape/logtape@2.4.2)
+      '@kumiai/hub-chain':
+        specifier: workspace:^
+        version: link:../hub-chain
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol

@@ -1,5 +1,11 @@
 import type {
   AckParams,
+  BindTopicsParams,
+  ChainInfo,
+  ChainNodeRecord,
+  ChainProofParams,
+  ChainProofRecord,
+  ChainRecord,
   CountKeyPackagesParams,
   FetchKeyPackagesParams,
   FetchLastResortKeyPackageParams,
@@ -7,25 +13,38 @@ import type {
   FetchResult,
   FetchTopicParams,
   FetchTopicResult,
+  GetChainParams,
+  GetNodeParams,
   GetSubscribersParams,
+  GetTopicBindingParams,
   HubStore,
   HubStoreEvents,
   PublishParams,
   PublishResult,
   PurgeParams,
+  RecordedProof,
+  RecordProofParams,
+  RegisterChainParams,
   StoredMessage,
   StoreKeyPackageParams,
   StoreLastResortKeyPackageParams,
   SubscribeParams,
+  TopicBinding,
   TrimParams,
   UnsubscribeParams,
 } from '@kumiai/hub-protocol'
 import {
+  ChainExistsError,
   HeadMismatchError,
   KeyPackageQuotaExceededError,
+  NodeUnknownError,
   NotSubscribedError,
+  ProofRequiredError,
   RetentionExceededError,
+  StaleEpochError,
   SubscriptionQuotaExceededError,
+  SupersededError,
+  TopicInUseError,
 } from '@kumiai/hub-protocol'
 import { EventEmitter } from '@sozai/event'
 import type { Now } from '@sozai/runtime'
@@ -99,6 +118,20 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   const lastResortKeyPackages = new Map<string, string>()
   const events = new EventEmitter<HubStoreEvents>()
 
+  const chains = new Map<string, ChainRecord>()
+  const nodes = new Map<string, Map<string, ChainNodeRecord>>()
+  const bindings = new Map<string, TopicBinding>()
+  const proofs = new Map<string, Map<string, ChainProofRecord>>()
+  const proofNodes = new Map<string, Map<string, Set<string>>>()
+
+  function topicInUse(topicID: string): boolean {
+    return (
+      bindings.has(topicID) ||
+      (subscriptions.get(topicID)?.size ?? 0) > 0 ||
+      Array.from(entries.values()).some((entry) => entry.topicID === topicID)
+    )
+  }
+
   function retentionOf(topicID: string, floor: number): number {
     let retention = Math.max(floor, defaultRetention)
     const subscribers = subscriptions.get(topicID)
@@ -148,6 +181,98 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   }
 
   return {
+    async registerChain({ chain, root }: RegisterChainParams): Promise<'registered' | 'existing'> {
+      const existing = chains.get(chain.chainID)
+      if (existing != null) {
+        if (
+          existing.genesis.length === chain.genesis.length &&
+          existing.genesis.every((byte, index) => byte === chain.genesis[index])
+        )
+          return 'existing'
+        throw new ChainExistsError(chain.chainID)
+      }
+      for (const topicID of [chain.commitTopicID, chain.rendezvousTopicID]) {
+        if (topicInUse(topicID)) throw new TopicInUseError(topicID)
+      }
+      if (chain.commitTopicID === chain.rendezvousTopicID)
+        throw new TopicInUseError(chain.commitTopicID)
+      chains.set(chain.chainID, structuredClone(chain))
+      nodes.set(chain.chainID, new Map([[root.nodeID, structuredClone(root)]]))
+      bindings.set(chain.commitTopicID, { chainID: chain.chainID, kind: 'commit' })
+      bindings.set(chain.rendezvousTopicID, { chainID: chain.chainID, kind: 'rendezvous' })
+      return 'registered'
+    },
+
+    async bindTopics({ chainID, did, topicIDs }: BindTopicsParams): Promise<void> {
+      const latest = proofs.get(chainID)?.get(did)?.latestNode
+      if (latest == null) throw new ProofRequiredError(did)
+      const node = nodes.get(chainID)?.get(latest)
+      if (node == null) throw new NodeUnknownError(latest)
+      if (node.state === 'superseded') throw new StaleEpochError(latest)
+      if (node.state === 'dead') throw new SupersededError(latest)
+      for (const topicID of topicIDs) {
+        const binding = bindings.get(topicID)
+        if (binding?.chainID === chainID) continue
+        if (topicInUse(topicID)) throw new TopicInUseError(topicID)
+      }
+      for (const topicID of topicIDs) {
+        if (!bindings.has(topicID)) bindings.set(topicID, { chainID, kind: 'member' })
+      }
+    },
+
+    async getTopicBinding({ topicID }: GetTopicBindingParams): Promise<TopicBinding | null> {
+      return structuredClone(bindings.get(topicID) ?? null)
+    },
+
+    async getChain({ chainID }: GetChainParams): Promise<ChainInfo | null> {
+      const chain = chains.get(chainID)
+      return chain == null
+        ? null
+        : structuredClone({ chain, handovers: [], controllerKey: chain.controllerKey })
+    },
+
+    async getNode({ chainID, nodeID }: GetNodeParams): Promise<ChainNodeRecord | null> {
+      return structuredClone(nodes.get(chainID)?.get(nodeID) ?? null)
+    },
+
+    async recordProof({ chainID, did, nodeID }: RecordProofParams): Promise<RecordedProof> {
+      const node = nodes.get(chainID)?.get(nodeID)
+      if (node == null) throw new NodeUnknownError(nodeID)
+      const byDID = proofs.get(chainID) ?? new Map<string, ChainProofRecord>()
+      const existing = byDID.get(did)
+      byDID.set(did, {
+        chainID,
+        did,
+        firstNode: existing?.firstNode ?? nodeID,
+        latestNode: nodeID,
+        rendezvous: existing?.rendezvous ?? false,
+      })
+      proofs.set(chainID, byDID)
+      const history = proofNodes.get(chainID) ?? new Map<string, Set<string>>()
+      const seen = history.get(did) ?? new Set<string>()
+      seen.add(nodeID)
+      history.set(did, seen)
+      proofNodes.set(chainID, history)
+      return { node: nodeID, live: node.state === 'live', adoptedChild: node.adoptedChild }
+    },
+
+    async recordRendezvousProof({ chainID, did }: ChainProofParams): Promise<void> {
+      if (!chains.has(chainID)) throw new NodeUnknownError(chainID)
+      const byDID = proofs.get(chainID) ?? new Map<string, ChainProofRecord>()
+      const existing = byDID.get(did)
+      byDID.set(did, {
+        chainID,
+        did,
+        firstNode: existing?.firstNode ?? null,
+        latestNode: existing?.latestNode ?? null,
+        rendezvous: true,
+      })
+      proofs.set(chainID, byDID)
+    },
+
+    async getProof({ chainID, did }: ChainProofParams): Promise<ChainProofRecord | null> {
+      return structuredClone(proofs.get(chainID)?.get(did) ?? null)
+    },
     events,
     async publish(params: PublishParams): Promise<PublishResult> {
       const retain: RetentionClass = params.retain ?? 'mailbox'

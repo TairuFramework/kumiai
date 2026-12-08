@@ -2,6 +2,7 @@ import {
   type ConformanceLogHub,
   type ConformanceMailboxHubReceiveParams,
   type ConformanceReceiveSubscription,
+  testHubChainConformance,
   testHubStoreConformance,
   testLogHubConformance,
 } from '@kumiai/hub-conformance'
@@ -92,6 +93,8 @@ describe.each(backends())('$name', (backend) => {
   afterEach(async () => {
     await backend.cleanup()
   })
+
+  testHubChainConformance({ createStore: () => storeFor(backend, {}) })
 
   testHubStoreConformance({
     setTime: (milliseconds) => vi.setSystemTime(milliseconds),

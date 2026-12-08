@@ -39,6 +39,7 @@
     "@enkaku/server": "catalog:",
     "@kokuin/capability": "catalog:",
     "@kokuin/token": "catalog:",
+    "@kumiai/hub-chain": "workspace:^",
     "@kumiai/hub-protocol": "workspace:^",
     "@sozai/codec": "catalog:",
     "@sozai/event": "catalog:",

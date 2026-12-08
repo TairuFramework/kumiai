@@ -1,4 +1,4 @@
-import { testHubStoreConformance } from '@kumiai/hub-conformance'
+import { testHubChainConformance, testHubStoreConformance } from '@kumiai/hub-conformance'
 import { afterEach, beforeEach, describe, vi } from 'vitest'
 
 import { createMemoryStore } from '../src/memoryStore.js'
@@ -13,6 +13,13 @@ beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }))
 afterEach(() => vi.useRealTimers())
 
 describe.each([false, true])('store conformance (decorated: %s)', (decorate) => {
+  testHubChainConformance({
+    createStore: () => {
+      const store = createMemoryStore()
+      return decorate ? createReapingStore({ store: Object.freeze(store) }) : store
+    },
+  })
+
   testHubStoreConformance({
     setTime: (milliseconds) => vi.setSystemTime(milliseconds),
     createStore: () => {

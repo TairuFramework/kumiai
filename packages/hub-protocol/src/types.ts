@@ -121,6 +121,14 @@ export type HubStoreEvents = {
 }
 
 export type HubStore = {
+  registerChain(params: RegisterChainParams): Promise<'registered' | 'existing'>
+  bindTopics(params: BindTopicsParams): Promise<void>
+  getTopicBinding(params: GetTopicBindingParams): Promise<TopicBinding | null>
+  getChain(params: GetChainParams): Promise<ChainInfo | null>
+  getNode(params: GetNodeParams): Promise<ChainNodeRecord | null>
+  recordProof(params: RecordProofParams): Promise<RecordedProof>
+  recordRendezvousProof(params: ChainProofParams): Promise<void>
+  getProof(params: ChainProofParams): Promise<ChainProofRecord | null>
   occupancy?(): Promise<Array<OccupancyRow>>
   storeID?(): Promise<string>
   events: EventEmitter<HubStoreEvents>
@@ -181,3 +189,18 @@ export type ChainProofRecord = {
   latestNode: string | null
   rendezvous: boolean
 }
+
+export type RegisterChainParams = { chain: ChainRecord; root: ChainNodeRecord }
+export type BindTopicsParams = { chainID: string; did: string; topicIDs: Array<string> }
+export type GetTopicBindingParams = { topicID: string }
+export type GetChainParams = { chainID: string }
+export type GetNodeParams = { chainID: string; nodeID: string }
+export type RecordProofParams = { chainID: string; did: string; nodeID: string }
+export type ChainProofParams = { chainID: string; did: string }
+export type TopicBinding = { chainID: string; kind: ChainTopicKind }
+export type ChainInfo = {
+  chain: ChainRecord
+  handovers: Array<Uint8Array>
+  controllerKey: Uint8Array | null
+}
+export type RecordedProof = { node: string; live: boolean; adoptedChild: string | null }
