@@ -194,6 +194,11 @@ failure:
 Neither the anchor nor the cursor can be re-derived. The anchor sits at an epoch the live handle then
 runs past, and MLS ratchets forward, so a rebooted handle can never re-export it.
 
+The optional per-group `recoveryJournal: RecoveryJournal` peer parameter stores recovery commit bytes,
+publication and request metadata, an adoption fingerprint, abandoned publication identities, and owed re-enact intent.
+It stores no secrets: no private keys, MLS pending state, or confirmation keys.
+Hosts must implement it transactionally with their group state and pass `testRecoveryJournalConformance` from `@kumiai/rpc-conformance`.
+
 `adoptJournalled` is the restart half of a pending commit's `onAccepted`, and must be idempotent: the
 peer cannot tell an entry whose `onAccepted` already ran from one whose process died before it, so a
 Welcome goes out again — at-least-once, by design.
