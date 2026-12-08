@@ -284,11 +284,11 @@ export type SealMemoryRecoveryVerdictParams = {
   verdict: unknown
 }
 
-export function sealMemoryRecoveryVerdict({
+export async function sealMemoryRecoveryVerdict({
   request,
   signer,
   verdict,
-}: SealMemoryRecoveryVerdictParams): Uint8Array {
+}: SealMemoryRecoveryVerdictParams): Promise<Uint8Array> {
   const to = JSON.parse(toUTF(request)) as MemoryRecoveryRequest
   return sealToKey({
     publicKey: fromB64U(to.ephemeralKey),
@@ -340,8 +340,8 @@ type SealToKeyParams = {
   payload: Uint8Array
 }
 
-function sealToKey({ publicKey, context, payload }: SealToKeyParams): Uint8Array {
-  const { enc, sharedSecret: shared } = XWING_KEM.encap({
+async function sealToKey({ publicKey, context, payload }: SealToKeyParams): Promise<Uint8Array> {
+  const { enc, sharedSecret: shared } = await XWING_KEM.encap({
     recipientPublicKey: publicKey,
     randomBytes,
   })
@@ -356,14 +356,18 @@ type OpenWithKeyParams = {
   sealed: Uint8Array
 }
 
-function openWithKey({ privateKey, context, sealed }: OpenWithKeyParams): Uint8Array | null {
+async function openWithKey({
+  privateKey,
+  context,
+  sealed,
+}: OpenWithKeyParams): Promise<Uint8Array | null> {
   if (sealed.length < MIN_SEALED_LENGTH) return null
   const enc = sealed.slice(0, XWING_KEM.encLength)
   const tag = sealed.slice(XWING_KEM.encLength, XWING_KEM.encLength + 16)
   const ct = sealed.slice(XWING_KEM.encLength + 16)
   let shared: Uint8Array
   try {
-    shared = XWING_KEM.decap({ enc, recipientPrivateKey: privateKey })
+    shared = await XWING_KEM.decap({ enc, recipientPrivateKey: privateKey })
   } catch {
     return null
   }
@@ -583,7 +587,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     payload: Uint8Array
   }
 
-  const sealReply = ({ domain, to, payload }: SealReplyParams): Uint8Array =>
+  const sealReply = ({ domain, to, payload }: SealReplyParams): Promise<Uint8Array> =>
     sealToKey({
       publicKey: fromB64U(to.ephemeralKey),
       context: sealContext({ domain, requesterDID: to.requesterDID, requestID: to.requestID }),
@@ -596,7 +600,11 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     requestID: string
   }
 
-  const openReply = ({ domain, sealed, requestID }: OpenReplyParams): Uint8Array | null => {
+  const openReply = async ({
+    domain,
+    sealed,
+    requestID,
+  }: OpenReplyParams): Promise<Uint8Array | null> => {
     sweepRecoveryKeys()
     const privateKey = ephemeralKeys.get(requestID)?.key
     if (privateKey == null) return null
@@ -607,8 +615,8 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     })
   }
 
-  const open = (sealed: Uint8Array, requestID: string): MemoryGroupInfo | null => {
-    const opened = openReply({ domain: SEAL_DOMAIN.groupInfo, sealed, requestID })
+  const open = async (sealed: Uint8Array, requestID: string): Promise<MemoryGroupInfo | null> => {
+    const opened = await openReply({ domain: SEAL_DOMAIN.groupInfo, sealed, requestID })
     if (opened == null) return null
     let info: MemoryGroupInfo
     try {
@@ -836,7 +844,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           groupID,
           requestID,
           requesterDID,
-          ephemeralKey: toB64U(XWING_KEM.publicKeyFromPrivate(privateKey)),
+          ephemeralKey: toB64U(await XWING_KEM.publicKeyFromPrivate(privateKey)),
         } satisfies MemoryRecoveryRequest),
       )
     },
@@ -858,7 +866,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       })
     },
     async openRecoveryVerdict({ sealed, requestID }) {
-      const opened = openReply({ domain: SEAL_DOMAIN.verdict, sealed, requestID })
+      const opened = await openReply({ domain: SEAL_DOMAIN.verdict, sealed, requestID })
       if (opened == null) return null
       try {
         const value = JSON.parse(toUTF(opened)) as OpenedRecoveryVerdict
@@ -900,7 +908,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       })
     },
     async openSealedLedger({ sealed, requestID }) {
-      const opened = openReply({ domain: SEAL_DOMAIN.ledger, sealed, requestID })
+      const opened = await openReply({ domain: SEAL_DOMAIN.ledger, sealed, requestID })
       if (opened == null) return null
       try {
         const tokens = JSON.parse(toUTF(opened)) as Array<string>
@@ -914,7 +922,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       sealed,
       requestID,
     }): Promise<PendingRecovery | { renewalRequired: true } | null> {
-      const info = open(sealed, requestID)
+      const info = await open(sealed, requestID)
       if (info == null) return null
       if (controllerLog != null) {
         if (info.controllerLog == null) return null

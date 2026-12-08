@@ -55,33 +55,46 @@ export const XWING_KEM: KEMDescriptor = {
   encLength: XWING_ENC_LENGTH,
   secretLength: XWING_SHARED_SECRET_LENGTH,
   privateKeyLength: XWING_SEED_LENGTH,
-  publicKeyFromPrivate(privateKey) {
+  async publicKeyFromPrivate(privateKey, crypto) {
     checkKeyLength({ key: privateKey, kind: 'privateKey', expectedLength: XWING_SEED_LENGTH })
+    if (crypto?.xwingDeriveKeyPair != null) {
+      return crypto.xwingDeriveKeyPair({ seed: privateKey }).then(({ publicKey }) => publicKey)
+    }
     return xwing.keygen(privateKey).publicKey
   },
-  encap({ recipientPublicKey, randomBytes }) {
+  async encap({ recipientPublicKey, randomBytes, crypto }) {
     checkKeyLength({
       key: recipientPublicKey,
       kind: 'publicKey',
       expectedLength: XWING_PUBLIC_KEY_LENGTH,
     })
-    const { sharedSecret, cipherText } = xwing.encapsulate(
-      recipientPublicKey,
-      randomBytes(XWING_ENCAP_RANDOMNESS_LENGTH),
-    )
+    const randomness = randomBytes(XWING_ENCAP_RANDOMNESS_LENGTH)
+    if (crypto?.xwingEncapsulate != null) {
+      return crypto.xwingEncapsulate({ publicKey: recipientPublicKey, randomness })
+    }
+    const { sharedSecret, cipherText } = xwing.encapsulate(recipientPublicKey, randomness)
     return { sharedSecret, enc: cipherText }
   },
-  decap({ enc, recipientPrivateKey }) {
+  async decap({ enc, recipientPrivateKey, crypto }) {
     checkKeyLength({ key: enc, kind: 'enc', expectedLength: XWING_ENC_LENGTH })
     checkKeyLength({
       key: recipientPrivateKey,
       kind: 'privateKey',
       expectedLength: XWING_SEED_LENGTH,
     })
+    if (crypto?.xwingDecapsulate != null) {
+      return crypto.xwingDecapsulate({ secretKey: recipientPrivateKey, enc })
+    }
     return xwing.decapsulate(enc, recipientPrivateKey)
   },
-  deriveKeyPair(ikm) {
-    const { secretKey, publicKey } = xwing.keygen(xwingSeedFromIKM(ikm))
+  async deriveKeyPair(ikm, crypto) {
+    const seed = xwingSeedFromIKM(ikm)
+    if (crypto?.xwingDeriveKeyPair != null) {
+      return crypto
+        .xwingDeriveKeyPair({ seed })
+        .then(({ secretKey, publicKey }) => ({ privateKey: secretKey, publicKey }))
+    }
+    const { secretKey, publicKey } = xwing.keygen(seed)
     return { privateKey: secretKey, publicKey }
   },
 }
