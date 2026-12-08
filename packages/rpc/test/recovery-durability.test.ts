@@ -9,7 +9,7 @@ import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 import { members, recovery, startUnconfirmedRecovery } from './fixtures/unconfirmed-recovery.js'
 
 describe('recovery durability across peer replacement', { concurrent: false }, () => {
-  test.fails('an unconfirmed recovery keeps confirming its one commit without publishing another', async () => {
+  test('an unconfirmed recovery keeps confirming its one commit without publishing another', async () => {
     const s = await startUnconfirmedRecovery()
     const beforeRetry = s.confirmations()
     const retry = s.alice.peer.recover()

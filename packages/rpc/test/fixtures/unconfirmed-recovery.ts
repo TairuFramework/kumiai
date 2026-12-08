@@ -23,8 +23,8 @@ export type UnconfirmedRecoveryStart = {
   peers: Array<TestPeer>
 }
 
-export async function startUnconfirmedRecovery(
-  options: Pick<MakeMLSPeerOptions, 'recoveryJournal'> = {},
+export async function prepareUnconfirmedRecovery(
+  options: Pick<MakeMLSPeerOptions, 'recoveryJournal' | 'journal'> = {},
 ): Promise<UnconfirmedRecoveryStart> {
   controlRecoveryClock(5)
   const hub = new FakeHub()
@@ -69,6 +69,7 @@ export async function startUnconfirmedRecovery(
     recoverySecret,
     options: {
       recoveryJournal: options.recoveryJournal,
+      journal: options.journal,
       members,
       bodies: ['role:alice=admin'],
       recovery,
@@ -78,19 +79,6 @@ export async function startUnconfirmedRecovery(
     },
   })
   peers.push(alice)
-  const firstRecovery = alice.peer.recover()
-  await drainUntil({
-    done: () => confirmations > 0,
-    description: 'recovery awaiting confirmation',
-  })
-  await bob.peer.resync()
-  expect(bob.mls.epoch()).toBe(2)
-  expect(alice.mls.epoch()).toBe(1)
-  expect(alice.journal.slot()).toBeNull()
-
-  await vi.advanceTimersByTimeAsync(600)
-  expect(await firstRecovery).toEqual({ advanced: false, reenact: [] })
-  expect(events).toContainEqual(expect.objectContaining({ phase: 'failed', reason: 'unconfirmed' }))
   return {
     hub,
     recoverySecret,
@@ -103,4 +91,25 @@ export async function startUnconfirmedRecovery(
     restorePublish: () => publication.mockRestore(),
     peers,
   }
+}
+
+export async function startUnconfirmedRecovery(
+  options: Pick<MakeMLSPeerOptions, 'recoveryJournal' | 'journal'> = {},
+): Promise<UnconfirmedRecoveryStart> {
+  const s = await prepareUnconfirmedRecovery(options)
+  const { alice, bob, events } = s
+  const firstRecovery = alice.peer.recover()
+  await drainUntil({
+    done: () => s.confirmations() > 0,
+    description: 'recovery awaiting confirmation',
+  })
+  await bob.peer.resync()
+  expect(bob.mls.epoch()).toBe(2)
+  expect(alice.mls.epoch()).toBe(1)
+  expect(alice.journal.slot()).toBeNull()
+
+  await vi.advanceTimersByTimeAsync(600)
+  expect(await firstRecovery).toEqual({ advanced: false, reenact: [] })
+  expect(events).toContainEqual(expect.objectContaining({ phase: 'failed', reason: 'unconfirmed' }))
+  return s
 }

@@ -268,7 +268,7 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     await bob.peer.dispose()
   })
 
-  test('a new ledger entry after a failed pre-adoption attempt is reenacted once', async () => {
+  test('an open recovery blocks new ledger entries until its candidate is adopted', async () => {
     const hub = new FakeHub()
     const rs = secret(0xcb)
     const bob = makeMLSPeer({
@@ -294,8 +294,16 @@ describe('recovery lifecycle', { concurrent: false }, () => {
     }
     await expect(alice.peer.recover()).rejects.toThrow('rejoin publish failed')
     const newer = 'circle:new=Alice'
+    await expect(
+      alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [newer] }) }),
+    ).rejects.toBeInstanceOf(RecoveryRequiredError)
+    expect(await alice.peer.recover()).toEqual({ advanced: true, reenact: [] })
+    expect(
+      hub.published.filter(
+        (frame) => frame.topicID === commitTopic(rs) && frame.senderDID === 'alice',
+      ),
+    ).toHaveLength(1)
     await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [newer] }) })
-    expect(await alice.peer.recover()).toEqual({ advanced: true, reenact: [newer] })
     expect(await alice.peer.replay()).toEqual({})
     await alice.peer.dispose()
     await bob.peer.dispose()
