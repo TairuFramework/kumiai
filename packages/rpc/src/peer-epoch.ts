@@ -28,7 +28,7 @@ import { assertFrameFits } from './frame-size.js'
 import { adaptBusHandlers } from './handlers.js'
 import { type HostBoundary, wrapGatherOptions } from './host-boundary.js'
 import type { HubMux } from './hub-mux.js'
-import { createOpenOncePath } from './open-once.js'
+import { createOpenOncePath, DeliveryHold } from './open-once.js'
 import type { GroupPeerParams, InternalSurface } from './peer-types.js'
 import { retentionOf } from './protocol.js'
 import { inboxTopic, protocolTopic } from './topic.js'
@@ -77,6 +77,19 @@ export type EpochRuntime = {
   releaseInboxLane: () => void
 }
 
+type AppInboundPath = (onOpened: (payload: Uint8Array) => void) => () => void
+
+function reusePath<Path>(
+  current: Map<string, Path>,
+  next: Map<string, Path>,
+  topicID: string,
+  create: () => Path,
+): Path {
+  const path = current.get(topicID) ?? create()
+  next.set(topicID, path)
+  return path
+}
+
 export function createEpochRuntime<Protocols extends Record<string, ProtocolDefinition>>(
   params: EpochRuntimeParams<Protocols>,
 ): EpochRuntime {
@@ -108,6 +121,9 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
   }
 
   let inboxLane: { topicID: string; path: InboundPath } | undefined
+  const deliveryHold = new DeliveryHold()
+  let inboxPaths = new Map<string, InboundPath>()
+  let appPaths = new Map<string, AppInboundPath>()
 
   let unroutedTagResponder: { dispose: () => void } | undefined
 
@@ -128,6 +144,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         return crypto.unwrap({ bytes: b, expectedAAD: encodeAppAAD({ topicID, intent }) })
       },
       retainOnFailure,
+      hold: deliveryHold,
       project: (_message, opened) => {
         const { payload, senderDID } = opened
         if (typeof senderDID !== 'string' || senderDID === '') {
@@ -174,6 +191,8 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
 
   const buildEpoch = async (): Promise<void> => {
     const next = new Map<string, ProtocolRuntime>()
+    const nextInboxPaths = new Map<string, InboundPath>()
+    const nextAppPaths = new Map<string, AppInboundPath>()
     const selfInbox = inboxTopic({
       secret: anchor().secret,
       epoch: anchor().epoch,
@@ -181,17 +200,20 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     })
     inboxLane = {
       topicID: selfInbox,
-      path: createInboxPath({
-        mux,
-        topicID: selfInbox,
-        ingress,
-        unwrap: (b) =>
-          crypto.unwrap({
-            bytes: b,
-            expectedAAD: encodeAppAAD({ topicID: selfInbox, intent: 'ephemeral' }),
-          }),
-        retainOnFailure,
-      }),
+      path: reusePath(inboxPaths, nextInboxPaths, selfInbox, () =>
+        createInboxPath({
+          mux,
+          topicID: selfInbox,
+          ingress,
+          unwrap: (b) =>
+            crypto.unwrap({
+              bytes: b,
+              expectedAAD: encodeAppAAD({ topicID: selfInbox, intent: 'ephemeral' }),
+            }),
+          retainOnFailure,
+          hold: deliveryHold,
+        }),
+      ),
     }
     unroutedTagResponder = createUnroutedTagResponder({
       mux,
@@ -207,7 +229,9 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         protocol: name,
       })
       mux.retainTopic(topicID, { retention: appLogRetentionSeconds })
-      const inbound = createInboundPath(name, topicID)
+      const inbound = reusePath(appPaths, nextAppPaths, topicID, () =>
+        createInboundPath(name, topicID),
+      )
       const client = new BroadcastClient({
         transport: segmentBoundTransport({ name, topicID, inbound }),
         ...(params.runtime != null ? { runtime: params.runtime } : {}),
@@ -238,6 +262,8 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
       next.set(name, { client, busServer, acceptor, directed: new Map() })
     }
     runtimes = next
+    inboxPaths = nextInboxPaths
+    appPaths = nextAppPaths
   }
 
   const teardownEpoch = async (): Promise<void> => {
@@ -377,15 +403,20 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
 
   const rebuildOnce = async (): Promise<void> => {
     if (isDisposed()) return
-    let failure: { error: unknown } | undefined
+    deliveryHold.hold()
     try {
-      await teardownEpoch()
-    } catch (error) {
-      failure = { error }
+      let failure: { error: unknown } | undefined
+      try {
+        await teardownEpoch()
+      } catch (error) {
+        failure = { error }
+      }
+      if (isDisposed()) return
+      await buildEpoch()
+      if (failure != null) throw failure.error
+    } finally {
+      deliveryHold.release()
     }
-    if (isDisposed()) return
-    await buildEpoch()
-    if (failure != null) throw failure.error
   }
 
   return {

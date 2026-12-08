@@ -25,7 +25,7 @@ import {
   isLegacyDirectedPayload,
 } from './directed-tag.js'
 import type { HubMux } from './hub-mux.js'
-import { createOpenOncePath } from './open-once.js'
+import { createOpenOncePath, type DeliveryHold } from './open-once.js'
 
 export type OpenedInbound = {
   sequenceID: string
@@ -43,6 +43,7 @@ export type InboxPathParams = {
   unwrap: (bytes: Uint8Array) => GroupUnwrapResult | Promise<GroupUnwrapResult>
   retainOnFailure?: (message: StoredMessage, error: unknown) => boolean
   ingress?: (task: () => Promise<void>) => Promise<void>
+  hold?: DeliveryHold
 }
 
 export function createInboxPath(params: InboxPathParams): InboundPath {
@@ -53,6 +54,7 @@ export function createInboxPath(params: InboxPathParams): InboundPath {
     unwrap,
     ...(params.ingress != null ? { ingress: params.ingress } : {}),
     ...(retainOnFailure != null ? { retainOnFailure } : {}),
+    ...(params.hold != null ? { hold: params.hold } : {}),
     project: (message, opened) => {
       if (opened.senderDID == null) return undefined
       if (isLegacyDirectedPayload(opened.payload)) return undefined
