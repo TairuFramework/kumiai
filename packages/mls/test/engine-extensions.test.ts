@@ -65,3 +65,7 @@ test.each([
 ])('malformed structured extension rejects: $type $data', (extension) => {
   expect(() => toEngineExtensions([extension])).toThrow()
 })
+
+test('default leaf capabilities advertise only X-Wing', () => {
+  expect(defaultLeafCapabilities().ciphersuites).toEqual([0xf00d])
+})

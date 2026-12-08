@@ -4,7 +4,7 @@ import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
-import { sha256 } from '@noble/hashes/sha2.js'
+import { sha512 } from '@noble/hashes/sha2.js'
 import type { Runtime } from '@sozai/runtime'
 import { afterEach, expect, expectTypeOf, test, vi } from 'vitest'
 
@@ -149,7 +149,7 @@ test('entry and recovery derivation use the existing labels, context and bytes',
   const utf8 = new TextEncoder()
   expect(recovery).toEqual(
     hkdf(
-      sha256,
+      sha512,
       encodeGroupAnchor(handle.anchor),
       utf8.encode(handle.groupID),
       utf8.encode(RECOVERY_LABEL),

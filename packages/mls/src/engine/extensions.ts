@@ -13,6 +13,7 @@ import {
 import type { GroupExtension, LeafCapabilities } from '../types.js'
 import { nativeState } from './native-state.js'
 import type { EngineState } from './state.js'
+import { MLS_CIPHERSUITE_ID } from './suites.js'
 
 function uint16(value: number): Uint8Array {
   const bytes = new Uint8Array(2)
@@ -139,7 +140,7 @@ export function toEngineExtensions(
 }
 
 export function toEngineCapabilities(capabilities: LeafCapabilities): Capabilities {
-  return structuredClone(capabilities)
+  return structuredClone({ ...capabilities, ciphersuites: [MLS_CIPHERSUITE_ID] })
 }
 
 export function defaultLeafCapabilities(): LeafCapabilities {

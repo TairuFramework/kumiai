@@ -42,6 +42,7 @@
     "@noble/ciphers": "catalog:",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
+    "@noble/post-quantum": "catalog:",
     "@sozai/async": "catalog:",
     "@sozai/bytes": "catalog:",
     "@sozai/codec": "catalog:",
@@ -51,6 +52,8 @@
     "ts-mls": "catalog:"
   },
   "devDependencies": {
+    "@hpke/core": "catalog:",
+    "@hpke/hybridkem-x-wing": "catalog:",
     "@kokuin/crypto-napi": "catalog:",
     "@kumiai/mls-testing": "workspace:^",
     "yaml": "catalog:"

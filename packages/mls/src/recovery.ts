@@ -22,6 +22,7 @@ import {
   openRecovery,
   sealRecovery,
 } from './engine/recovery.js'
+import { XWING_KEM } from './engine/xwing.js'
 import { exportGroupInfo, type GroupHandle, readGroupInfoBinding } from './group.js'
 import { engineContextFor } from './group-handle.js'
 import { assertHeadMatches, computeHead, decodeLedgerHead } from './head.js'
@@ -37,11 +38,7 @@ export const SEALED_GROUP_INFO_VERSION = 1
 
 export const SEALED_LEDGER_VERSION = 1
 
-const KEM_OUTPUT_LENGTH = 32
-
-const KEM_PRIVATE_KEY_LENGTH = 32
-
-const MIN_SEALED_LENGTH = 1 + KEM_OUTPUT_LENGTH + 16
+const kem = XWING_KEM
 
 export type FailParams = {
   reason: SealedReplyRejection
@@ -284,10 +281,10 @@ export async function verifyRecoveryRequest({
       cause,
     })
   }
-  if (ephemeralPublicKey.length !== KEM_OUTPUT_LENGTH) {
+  if (ephemeralPublicKey.length !== kem.publicKeyLength) {
     throw new RecoveryRequestError({
       reason: 'malformed',
-      message: `recovery request ephemeral key must be ${KEM_OUTPUT_LENGTH} bytes`,
+      message: `recovery request ephemeral key must be ${kem.publicKeyLength} bytes`,
     })
   }
 
@@ -381,14 +378,14 @@ export async function sealToRequest(params: SealToRequestParams): Promise<Uint8A
 
 export async function openSealedReply(params: OpenSealedReplyParams): Promise<Uint8Array> {
   const { kind, group, sealed, requestID, ephemeralPrivateKey } = params
-  if (sealed.length < MIN_SEALED_LENGTH || sealed[0] !== kind.version) {
+  if (sealed.length < 1 + kem.encLength + 16 || sealed[0] !== kind.version) {
     throw kind.fail({
       reason: 'malformed',
       message: 'sealed reply frame is truncated or carries an unknown version',
     })
   }
-  const enc = sealed.slice(1, 1 + KEM_OUTPUT_LENGTH)
-  const ct = sealed.slice(1 + KEM_OUTPUT_LENGTH)
+  const enc = sealed.slice(1, 1 + kem.encLength)
+  const ct = sealed.slice(1 + kem.encLength)
 
   const aad = recoveryAAD({
     kind,
@@ -397,9 +394,9 @@ export async function openSealedReply(params: OpenSealedReplyParams): Promise<Ui
     requestID,
   })
 
-  if (ephemeralPrivateKey.length !== KEM_PRIVATE_KEY_LENGTH) {
+  if (ephemeralPrivateKey.length !== kem.privateKeyLength) {
     throw new Error(
-      `openSealedReply: retained ephemeral private key must be ${KEM_PRIVATE_KEY_LENGTH} bytes, not ${ephemeralPrivateKey.length} — a corrupt or truncated own key, not a reply for another member`,
+      `openSealedReply: retained ephemeral private key must be ${kem.privateKeyLength} bytes, not ${ephemeralPrivateKey.length} — a corrupt or truncated own key, not a reply for another member`,
     )
   }
   return openRecovery({

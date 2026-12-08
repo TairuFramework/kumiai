@@ -1,3 +1,5 @@
+import { MLS_CIPHERSUITE_ID, MLS_CIPHERSUITE_NAME } from './engine/ciphersuite-constants.js'
+
 export type LeafBindingReason =
   | 'capability-missing'
   | 'capability-invalid'
@@ -141,6 +143,7 @@ export type GroupStateMismatchField =
   | 'leafIndex'
   | 'reservation'
   | 'serializedEpoch'
+  | 'ciphersuite'
 
 export class GroupStateMismatchError extends Error {
   #field: GroupStateMismatchField
@@ -231,5 +234,25 @@ export class UnsupportedEngineError extends Error {
   }
   get code(): 'UNSUPPORTED_ENGINE' {
     return 'UNSUPPORTED_ENGINE'
+  }
+}
+
+export class UnsupportedCiphersuiteError extends Error {
+  #ciphersuite: number | string
+
+  constructor({ ciphersuite }: { ciphersuite: number | string }) {
+    super(
+      `Unsupported ciphersuite ${ciphersuite}; only ${MLS_CIPHERSUITE_NAME} (0x${MLS_CIPHERSUITE_ID.toString(16)}) is supported`,
+    )
+    this.name = 'UnsupportedCiphersuiteError'
+    this.#ciphersuite = ciphersuite
+  }
+
+  get ciphersuite(): number | string {
+    return this.#ciphersuite
+  }
+
+  get code(): 'UNSUPPORTED_CIPHERSUITE' {
+    return 'UNSUPPORTED_CIPHERSUITE'
   }
 }

@@ -21,7 +21,6 @@ import {
   type MlsWelcomeMessage,
   mlsMessageDecoder,
   mlsMessageEncoder,
-  nobleCryptoProvider,
   nodeTypes,
   processPrivateMessage,
   protocolVersions,
@@ -30,7 +29,7 @@ import {
 } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
-const CIPHERSUITE_NAME = 'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519' as const
+const CIPHERSUITE_NAME = 'MLS_256_XWING_AES256GCM_SHA512_Ed25519' as const
 
 function requireWelcome(welcome: MlsWelcomeMessage | undefined): MlsWelcomeMessage {
   if (welcome == null) throw new Error('Expected welcome message')
@@ -38,7 +37,7 @@ function requireWelcome(welcome: MlsWelcomeMessage | undefined): MlsWelcomeMessa
 }
 
 async function getCiphersuiteImpl() {
-  return await getImpl(CIPHERSUITE_NAME, nobleCryptoProvider)
+  return await getImpl(CIPHERSUITE_NAME)
 }
 
 function makeContext(impl: CiphersuiteImpl): MlsContext {

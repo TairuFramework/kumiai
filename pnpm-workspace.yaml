@@ -16,6 +16,9 @@ catalog:
   '@noble/curves': ^2.4.0
   '@noble/hashes': ^2.4.0
   'ts-mls': 2.0.0
+  '@noble/post-quantum': 0.7.1
+  '@hpke/hybridkem-x-wing': 0.7.1
+  '@hpke/core': 1.10.1
   'yaml': ^2.9.1
   'vitest': ^5.1.2
   '@enkaku/client': ^0.23.8

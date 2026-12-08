@@ -186,3 +186,80 @@ describe('calls landing mid-rebuild wait for the next epoch', () => {
     await alice.peer.dispose()
   })
 })
+
+describe('frames landing mid-rebuild on an unchanged topic reach the next epoch', () => {
+  test('an event that lands while the epoch runtime rebuilds reaches the handler', async () => {
+    const hub = new FakeHub()
+    const recoverySecret = new Uint8Array(32).fill(0xa7)
+    const bobSaw: Array<unknown> = []
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: { epoch: 1, members: MEMBERS },
+    })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        handlers: { 'chat/changed': (ctx: { data: unknown }) => void bobSaw.push(ctx.data) },
+      },
+    })
+    await flush()
+
+    const hold = await holdTeardownOf(bob)
+    await publishCommit({ hub, senderDID: 'admin', recoverySecret, epoch: 1 })
+    await flush()
+    expect(hold.entered()).toBe(true)
+    expect(bob.peer.anchorEpoch()).toBe(1)
+
+    await alice.peer.protocol('chat').dispatch('chat/changed', { data: { n: 1 } })
+    await flush()
+    expect(bobSaw).toEqual([])
+    hold.release()
+    await flush()
+    expect(bobSaw).toEqual([{ n: 1 }])
+
+    await alice.peer.dispose()
+    await bob.peer.dispose()
+  })
+
+  test('a directed request that lands while the epoch runtime rebuilds is answered', async () => {
+    const hub = new FakeHub()
+    const recoverySecret = new Uint8Array(32).fill(0xa8)
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: { epoch: 1, members: MEMBERS },
+    })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret,
+      options: {
+        epoch: 1,
+        members: MEMBERS,
+        handlers: { 'chat/echo': (ctx: { param: unknown }) => ctx.param },
+      },
+    })
+    await flush()
+
+    const hold = await holdTeardownOf(bob)
+    await publishCommit({ hub, senderDID: 'admin', recoverySecret, epoch: 1 })
+    await flush()
+    expect(hold.entered()).toBe(true)
+
+    const directed = await alice.peer.protocol('chat').to('bob')
+    const answered = directed.request('chat/echo', { param: { n: 4 } })
+    await flush()
+    hold.release()
+    await expect(answered).resolves.toEqual({ n: 4 })
+
+    await alice.peer.dispose()
+    await bob.peer.dispose()
+  })
+})

@@ -72,21 +72,24 @@ export {
   privateKeyPackageBytes,
   readKeyPackageInfo,
 } from './engine/key-package-codec.js'
+export { stateCiphersuiteID } from './engine/state-access.js'
 export {
   CIPHERSUITES,
   type CiphersuiteDescriptor,
-  DHKEM_X25519_HKDF_SHA256,
   ED25519_SCHEME,
   type KEMDecapParams,
   type KEMDescriptor,
   type KEMEncapParams,
   type KEMEncapResult,
   type KEMKeyPair,
+  MLS_CIPHERSUITE_ID,
+  MLS_CIPHERSUITE_NAME,
   MLS_LEAF_KEY_ALGORITHM,
   type SignatureSchemeDescriptor,
 } from './engine/suites.js'
 export type { TreeLeaf, TreeView } from './engine/tree.js'
 export { welcomeKeyPackageRefs } from './engine/welcome-refs.js'
+export { XWING_KEM } from './engine/xwing.js'
 export {
   CONTROL_ENVELOPE_VERSION,
   type ControlEnvelope,
@@ -117,6 +120,7 @@ export {
   RevokeProofError,
   type RevokeProofReason,
   StandaloneProposalRefusedError,
+  UnsupportedCiphersuiteError,
   UnsupportedCredentialError,
   UnsupportedEngineError,
   UnsupportedStateVersionError,

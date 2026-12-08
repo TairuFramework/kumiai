@@ -1,5 +1,5 @@
 import type { UploadLastResortKeyPackageParams } from '@kumiai/hub-client'
-import { LAST_RESORT_LIFETIME_DAYS } from '@kumiai/mls'
+import { LAST_RESORT_LIFETIME_DAYS, UnsupportedCiphersuiteError } from '@kumiai/mls'
 import { fromB64 } from '@sozai/codec'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -585,28 +585,41 @@ describe('rotation and retention', () => {
 })
 
 describe('the options passthrough', () => {
-  test.each([
-    { ciphersuiteName: undefined, codepoint: 0x0001 },
-    { ciphersuiteName: 'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519', codepoint: 0x0003 },
-  ])('provisioner passes the ciphersuite through', async ({ ciphersuiteName, codepoint }) => {
-    const store = createMemoryLastResortStore()
+  test('provisioner refuses an old suite name', async () => {
     const provisioner = createLastResortProvisioner({
       now: Date.now,
       identity: hub.identity,
       client: hub.client,
-      store,
-      options: { ciphersuiteName },
+      store: createMemoryLastResortStore(),
+      options: { ciphersuiteName: 'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519' },
     })
-    const result = await provisioner.ensureProvisioned().value
-    const record = (await store.list(hub.identity.id))[0]
-    expect(record).toBeDefined()
-    if (record == null) throw new Error('missing stored key package')
-    const bytes = fromB64(record.keyPackage)
-    expect(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(2)).toBe(
-      codepoint,
+    await expect(provisioner.ensureProvisioned().value).rejects.toBeInstanceOf(
+      UnsupportedCiphersuiteError,
     )
-    expect(record.ref).toBe(result.ref)
   })
+
+  test.each([{ ciphersuiteName: undefined, codepoint: 0xf00d }])(
+    'provisioner passes the ciphersuite through',
+    async ({ ciphersuiteName, codepoint }) => {
+      const store = createMemoryLastResortStore()
+      const provisioner = createLastResortProvisioner({
+        now: Date.now,
+        identity: hub.identity,
+        client: hub.client,
+        store,
+        options: { ciphersuiteName },
+      })
+      const result = await provisioner.ensureProvisioned().value
+      const record = (await store.list(hub.identity.id))[0]
+      expect(record).toBeDefined()
+      if (record == null) throw new Error('missing stored key package')
+      const bytes = fromB64(record.keyPackage)
+      expect(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(2)).toBe(
+        codepoint,
+      )
+      expect(record.ref).toBe(result.ref)
+    },
+  )
 })
 
 describe('option validation', () => {

@@ -26,7 +26,7 @@ import {
 } from '../anchor.js'
 import { decodeCapabilityTokens, tokenClosure, tokenSetOf } from '../capability-tokens.js'
 import { parseMLSCredentialIdentity } from '../credential.js'
-import { LeafBindingError } from '../errors.js'
+import { LeafBindingError, UnsupportedCiphersuiteError } from '../errors.js'
 import { buildLeafCapabilities, resolveMLSContext } from '../group-context.js'
 import { defaultKeyPackageLifetime } from '../group-credential.js'
 import type { JoinGroupExternalParams } from '../group-welcome.js'
@@ -42,6 +42,16 @@ import { decodePrivatePackage, decodePublicPackage } from './key-package-codec.j
 import { type NativeState, nativeContext, nativeState } from './native-state.js'
 import type { EngineContext, EngineState } from './state.js'
 import { ownedLeaf } from './state-access.js'
+import { MLS_CIPHERSUITE_ID } from './suites.js'
+
+export function assertWelcomeCiphersuite(welcome: Uint8Array): void {
+  if (welcome.length < 6) throw new Error('processWelcome: expected a framed MLSMessage(Welcome)')
+  const view = new DataView(welcome.buffer, welcome.byteOffset, welcome.byteLength)
+  if (view.getUint16(2) !== wireformats.mls_welcome)
+    throw new Error('processWelcome: expected a framed MLSMessage(Welcome)')
+  const ciphersuite = view.getUint16(4)
+  if (ciphersuite !== MLS_CIPHERSUITE_ID) throw new UnsupportedCiphersuiteError({ ciphersuite })
+}
 
 export async function joinEngineWelcome(
   params: {
@@ -53,6 +63,7 @@ export async function joinEngineWelcome(
   } & YieldOptions,
 ) {
   const { context, welcome, keyPackageBundle, invite } = params
+  assertWelcomeCiphersuite(welcome)
   const decodedWelcome = mlsMessageDecoder(welcome, 0)
   if (
     decodedWelcome == null ||
@@ -116,6 +127,8 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
   }
 
   const { groupInfo } = message
+  const ciphersuite = groupInfo.groupContext.cipherSuite
+  if (ciphersuite !== MLS_CIPHERSUITE_ID) throw new UnsupportedCiphersuiteError({ ciphersuite })
   const extension = groupInfo.extensions.find(
     (item) => item.extensionType === CAPABILITY_TOKENS_EXTENSION_TYPE,
   )

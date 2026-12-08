@@ -42,7 +42,7 @@ test('keyPackageBytes rejects non-key-package bytes', () => {
 
 test('public bytes are RFC 9420', async () => {
   const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
-  expect(Array.from(bundle.publicPackage.subarray(0, 4))).toEqual([0, 1, 0, 1])
+  expect(Array.from(bundle.publicPackage.subarray(0, 4))).toEqual([0, 1, 0xf0, 0x0d])
 })
 
 test('readKeyPackageInfo reads the leaf lifetime', async () => {
@@ -167,7 +167,7 @@ test('key package refs survive copies and use canonical base64', async () => {
     await keyPackageRef({ keyPackage: keyPackageBytes(Uint8Array.from(bundle.publicPackage)) }),
   ).toBe(ref)
   expect(await keyPackageRef({ keyPackage: other.publicPackage })).not.toBe(ref)
-  expect(Buffer.from(ref, 'base64')).toHaveLength(32)
+  expect(Buffer.from(ref, 'base64')).toHaveLength(64)
   expect(Buffer.from(ref, 'base64').toString('base64')).toBe(ref)
 })
 

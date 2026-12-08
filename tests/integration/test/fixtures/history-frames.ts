@@ -10,6 +10,7 @@ import {
   processWelcome,
   sealGroupInfo,
   signLedgerEntry,
+  XWING_KEM,
 } from '@kumiai/mls'
 import { independentPeer } from '@kumiai/mls-rpc-testing'
 import {
@@ -335,8 +336,8 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     })
     const finalPlaintext = await hpke.open(
       await hpke.importPrivateKey(request.ephemeralPrivateKey),
-      finalSeal.slice(1, 33),
-      finalSeal.slice(33),
+      finalSeal.slice(1, 1 + XWING_KEM.encLength),
+      finalSeal.slice(1 + XWING_KEM.encLength),
       info,
       aad,
     )
