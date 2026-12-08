@@ -958,6 +958,45 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           expect(await requester.getLedger()).toEqual(ledger)
         },
       )
+      test('a pending exporter on another lineage at the same epoch does not match', async () => {
+        await withGroup({
+          size: 2,
+          id: 'confirmation-lineage',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const first = await bob.mls.applyRecovery({
+              sealed: await alice.mls.sealGroupInfo(
+                await bob.mls.createRecoveryRequest({ requestID: 'one' }),
+              ),
+              requestID: 'one',
+            })
+            const second = await bob.mls.applyRecovery({
+              sealed: await alice.mls.sealGroupInfo(
+                await bob.mls.createRecoveryRequest({ requestID: 'two' }),
+              ),
+              requestID: 'two',
+            })
+            if (
+              first == null ||
+              'renewalRequired' in first ||
+              second == null ||
+              'renewalRequired' in second
+            )
+              throw new Error('No pending recovery')
+            expect(
+              (await alice.mls.processCommit({ commit: first.commit, context: {} })).advanced,
+            ).toBe(true)
+            expect(first.commit).not.toEqual(second.commit)
+            const tuple = { position: 'position', commitDigest: 'digest' }
+            const other = await second.confirmationKey(tuple)
+            const held = await alice.mls.confirmationKey(tuple)
+            expect(held.epoch).toBe(second.epoch)
+            expect(held.key).not.toEqual(other)
+          },
+        })
+      })
+
       test('pending exporter agrees with survivors without adopting, and acceptance is idempotent', async () => {
         await withGroup({
           size: 2,

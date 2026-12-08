@@ -110,19 +110,20 @@ type RestartParams = {
 }
 
 function restart({ hub, recoverySecret, seed }: RestartParams): TestPeer {
-  return makeMLSPeer({
+  const restarted = makeMLSPeer({
     hub,
     localDID: 'alice',
     recoverySecret,
     options: {
       restartOf: seed,
       adoptJournalled: (blob) => {
-        adoptJournalledBlob(seed.mls, blob)
-        seed.welcomes.push('dave')
+        adoptJournalledBlob(restarted.mls, blob)
+        restarted.welcomes.push('dave')
       },
       recovery: { timeoutMs: 100, deadlineMs: 300 },
     },
   })
+  return restarted
 }
 
 type ExpectRecoveredFromTheJournalAloneParams = {

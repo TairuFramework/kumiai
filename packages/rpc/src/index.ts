@@ -186,6 +186,17 @@ export {
   type RecoveryVerdictFrame,
 } from './recovery.js'
 export {
+  type AbandonedPublication,
+  type OwedEntriesBootstrap,
+  type OwedEntriesIntent,
+  type RecoveryJournal,
+  type RecoveryJournalForgetAbandonedBeforeParams,
+  type RecoveryJournalMarkAbandonedParams,
+  type RecoveryJournalMarkPublishedParams,
+  type RecoveryRecord,
+  recoveryAdoptionFingerprint,
+} from './recovery-journal.js'
+export {
   type CreateRecoverySchedulerParams,
   createRecoveryScheduler,
   DEFAULT_RECOVERY_COOLDOWN_MS,

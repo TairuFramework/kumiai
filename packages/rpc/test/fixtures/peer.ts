@@ -1,4 +1,5 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
+import { createMemoryRecoveryJournal, type MemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import type { Runtime } from '@sozai/runtime'
 
 import type { AppWindowPruned } from '../../src/app-cursor.js'
@@ -44,6 +45,7 @@ export type TestPeer = {
   crypto: FakeCrypto
   mls: MemoryGroupMLS
   journal: MemoryCommitJournal
+  recoveryJournal: MemoryRecoveryJournal | null
   anchorStore: MemoryAnchorStore
   appOutbox: AppOutbox
   appCursorStore: MemoryAppCursorStore
@@ -62,6 +64,7 @@ export type MakeMLSPeerOptions = {
   mls?: MemoryGroupMLS
   crypto?: FakeCrypto
   journal?: MemoryCommitJournal
+  recoveryJournal?: MemoryRecoveryJournal | null
   anchorStore?: MemoryAnchorStore
   appCursorStore?: MemoryAppCursorStore
   onAppWindowPruned?: (event: AppWindowPruned) => void
@@ -96,7 +99,7 @@ export function makeMLSPeer({
   const crypto = options.crypto ?? restartOf?.crypto ?? createFakeCrypto({ epoch, localDID })
   const mls =
     options.mls ??
-    restartOf?.mls ??
+    restartOf?.mls.restart({ onAdvance: (e) => crypto.setEpoch(e) }) ??
     createMemoryGroupMLS({
       recoverySecret,
       epoch,
@@ -107,6 +110,10 @@ export function makeMLSPeer({
       onAdvance: (e) => crypto.setEpoch(e),
     })
   const journal = options.journal ?? restartOf?.journal ?? createMemoryCommitJournal()
+  const recoveryJournal =
+    options.recoveryJournal === null
+      ? null
+      : (options.recoveryJournal ?? restartOf?.recoveryJournal ?? createMemoryRecoveryJournal())
   const anchorStore = options.anchorStore ?? restartOf?.anchorStore ?? createMemoryAnchorStore()
   const appCursorStore =
     options.appCursorStore ?? restartOf?.appCursorStore ?? createMemoryAppCursorStore()
@@ -118,6 +125,7 @@ export function makeMLSPeer({
     crypto,
     mls,
     journal,
+    ...(recoveryJournal != null ? { recoveryJournal } : {}),
     anchorStore,
     appCursorStore,
     appOutbox,
@@ -148,7 +156,17 @@ export function makeMLSPeer({
     ...(options.commitDeadlineMs != null ? { commitDeadlineMs: options.commitDeadlineMs } : {}),
     ...(options.recovery != null ? { recovery: options.recovery } : {}),
   })
-  return { peer, crypto, mls, journal, anchorStore, appCursorStore, appOutbox, welcomes }
+  return {
+    peer,
+    crypto,
+    mls,
+    journal,
+    recoveryJournal,
+    anchorStore,
+    appCursorStore,
+    appOutbox,
+    welcomes,
+  }
 }
 
 export type LedgerCommitOptions = {

@@ -960,6 +960,9 @@ importers:
       '@kumiai/hub-tunnel':
         specifier: workspace:^
         version: link:../hub-tunnel
+      '@kumiai/rpc-conformance':
+        specifier: workspace:^
+        version: link:../rpc-conformance
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))

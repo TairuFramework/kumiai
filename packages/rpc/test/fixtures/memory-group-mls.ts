@@ -18,6 +18,8 @@ import type {
 } from '../../src/crypto.js'
 
 export type MemoryGroupMLS = GroupMLS & {
+  snapshot: () => MemoryGroupMLSSnapshot
+  restart: (overrides?: MemoryGroupMLSRestartOverrides) => MemoryGroupMLS
   epoch: () => number
   commits: () => number
   seen: () => number
@@ -113,7 +115,34 @@ function projectControllerLog(log: MemoryControllerLog | undefined, tokens: Arra
   return candidate
 }
 
+export type MemoryGroupMLSSnapshot = {
+  groupID: string
+  recoverySecret: Uint8Array
+  localDID?: string
+  signatureKey?: string
+  epoch: number
+  handshakeGeneration: number
+  lineage: string
+  ledger: Array<string>
+  ledgerHead: string
+  bodies: Array<[string, string]>
+  slots: Array<[number, string]>
+  admissions: Array<[number, string]>
+  binding?: MemoryRecoveryBinding
+  controllerLog?: MemoryControllerLog
+  unusable: Array<string>
+  commits: number
+  seen: number
+}
+
+export type MemoryGroupMLSRestartOverrides = {
+  onAdvance?: (epoch: number) => void
+  lineage?: string
+}
+
 export type MemoryGroupMLSOptions = {
+  restore?: MemoryGroupMLSSnapshot
+  lineage?: string
   controllerLog?: MemoryControllerLog
   binding?: MemoryRecoveryBinding
   recoveryBinding?: () => Promise<MemoryRecoveryBinding | null>
@@ -158,6 +187,7 @@ export function memoryLedgerHead(entryIDs: Array<string>): string {
 }
 
 type MemoryCommit = {
+  nonce?: string
   handshakeGeneration?: number
   epoch: number
   committerDID: string
@@ -177,6 +207,7 @@ export type EncodeMemoryCommitParams = {
   committerDID: string
   entryIDs?: Array<string>
   options?: {
+    nonce?: string
     handshakeGeneration?: number
     head?: string
     external?: boolean
@@ -197,6 +228,7 @@ export function encodeMemoryCommit({
   const head = options.head ?? (entryIDs.length > 0 ? memoryLedgerHead(entryIDs) : undefined)
   const commit: MemoryCommit = {
     epoch,
+    ...(options.nonce == null ? {} : { nonce: options.nonce }),
     handshakeGeneration: options.handshakeGeneration,
     committerDID,
     entryIDs,
@@ -219,6 +251,7 @@ export function decodeMemoryCommit(commit: Uint8Array): MemoryCommit | null {
       Array.isArray(v) && v.every((did) => typeof did === 'string')
     if (
       typeof value?.epoch !== 'number' ||
+      (value.nonce != null && typeof value.nonce !== 'string') ||
       typeof value?.committerDID !== 'string' ||
       (value.head != null && typeof value.head !== 'string') ||
       (value.external != null && typeof value.external !== 'boolean') ||
@@ -237,6 +270,7 @@ export function decodeMemoryCommit(commit: Uint8Array): MemoryCommit | null {
 }
 
 type MemoryGroupInfo = {
+  lineage: string
   to: string
   requestID: string
   epoch: number
@@ -376,7 +410,18 @@ async function openWithKey({
   return xorWith(ct, keystream(concatBytes(shared, enc, context), ct.length))
 }
 
-export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): MemoryGroupMLS {
+export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}): MemoryGroupMLS {
+  const restored =
+    creationOptions.restore == null ? undefined : structuredClone(creationOptions.restore)
+  const options =
+    restored == null
+      ? creationOptions
+      : {
+          ...creationOptions,
+          ...restored,
+          bodies: undefined,
+          lineage: creationOptions.lineage ?? restored.lineage,
+        }
   const recoverySecret = options.recoverySecret ?? new Uint8Array(32).fill(0x33)
   let controllerLog =
     options.controllerLog == null ? undefined : structuredClone(options.controllerLog)
@@ -385,24 +430,26 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
   const serveLedger = options.serveLedger ?? ((ledger: Array<string>) => ledger)
   let epoch = options.epoch ?? 0
   let handshakeGeneration = options.handshakeGeneration ?? 0
-  let commits = 0
-  let seen = 0
+  let commits = restored?.commits ?? 0
+  let seen = restored?.seen ?? 0
   let lastSender: string | undefined
-  let ledger: Array<string> = []
-  let ledgerHead = memoryLedgerHead([])
-  const bodies = new Map<string, string>()
+  let ledger: Array<string> = restored?.ledger ?? []
+  let ledgerHead = restored?.ledgerHead ?? memoryLedgerHead([])
+  const bodies = new Map<string, string>(restored?.bodies)
   for (const token of options.bodies ?? []) bodies.set(memoryEntryID(token), token)
-  const slots = new Map<number, string>()
-  ;(options.members ?? (localDID != null ? [localDID] : [])).forEach((did, i) => {
-    slots.set(i, did)
-  })
+  const slots = new Map<number, string>(restored?.slots)
+  ;(restored != null ? [] : (options.members ?? (localDID != null ? [localDID] : []))).forEach(
+    (did, i) => {
+      slots.set(i, did)
+    },
+  )
 
   const lowestFreeSlot = (): number => {
     let i = 0
     while (slots.has(i)) i++
     return i
   }
-  const admissions = new Map<number, string>()
+  const admissions = new Map<number, string>(restored?.admissions)
   const slotAdd = (did: string, admission?: string): void => {
     if ([...slots.values()].includes(did)) return
     const slot = lowestFreeSlot()
@@ -432,14 +479,30 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         return { did, leafIndex: i, longForm: did, ...(admission != null ? { admission } : {}) }
       })
   const groupID = options.groupID ?? 'memory-group'
+  let lineage = options.lineage ?? toB64U(sha256(fromUTF(JSON.stringify([groupID, epoch]))))
+  const nextLineage = (held: string, commit: Uint8Array): string =>
+    toB64U(sha256(concatBytes(fromUTF(held), sha256(commit))))
   type ConfirmationKeyAtParams = {
     at: number
     position: string
     digest: string
+    lineage: string
   }
 
-  const confirmationKeyAt = ({ at, position, digest }: ConfirmationKeyAtParams): Uint8Array =>
-    sha256(concatBytes(recoverySecret, fromUTF(JSON.stringify([groupID, at, position, digest]))))
+  const confirmationKeyAt = ({
+    at,
+    position,
+    digest,
+    lineage,
+  }: ConfirmationKeyAtParams): Uint8Array => {
+    return sha256(
+      concatBytes(
+        recoverySecret,
+        fromUTF(JSON.stringify([groupID, at, position, digest, lineage])),
+      ),
+    )
+  }
+
   const tagFor = (key: Uint8Array, requestID: string): string =>
     encodeMultibase(hmac(sha256, key, fromUTF(requestID)))
   const ephemeralKeys = new Map<string, { key: Uint8Array; expiresAt: number }>()
@@ -456,7 +519,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
   let preparedBinding = binding
   let prepared = false
   let asked = false
-  const unusable = new Set<string>()
+  const unusable = new Set<string>(restored?.unusable)
   const bindingID = (value: MemoryRecoveryBinding): string =>
     JSON.stringify([
       value.id,
@@ -544,7 +607,8 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     return usable(preparedBinding, controllerLog) ? 'ready' : 'renewal-required'
   }
 
-  const advance = (to: number): void => {
+  const advance = (to: number, commit: Uint8Array): void => {
+    lineage = nextLineage(lineage, commit)
     epoch = to
     handshakeGeneration = 0
     options.onAdvance?.(epoch)
@@ -624,12 +688,17 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     } catch {
       return null
     }
-    if (typeof info?.to !== 'string' || typeof info?.epoch !== 'number') return null
+    if (
+      typeof info?.to !== 'string' ||
+      typeof info?.epoch !== 'number' ||
+      typeof info.lineage !== 'string'
+    )
+      return null
     if (info.requestID !== requestID) return null
     return info
   }
 
-  const enact = (parsed: MemoryCommit): void => {
+  const enact = (parsed: MemoryCommit, commit: Uint8Array): void => {
     controllerLog = projectControllerLog(
       controllerLog,
       parsed.entryIDs.map((id) => bodies.get(id) ?? ''),
@@ -647,7 +716,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       slotRemoveDID(parsed.committerDID)
       slotAdd(parsed.committerDID)
     }
-    advance(epoch + 1)
+    advance(epoch + 1, commit)
   }
 
   const ledgerTokens = (): Array<string> =>
@@ -656,7 +725,38 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       return token == null ? [] : [token]
     })
 
+  const snapshot = (): MemoryGroupMLSSnapshot => {
+    return structuredClone({
+      groupID,
+      recoverySecret,
+      localDID,
+      signatureKey: options.signatureKey,
+      epoch,
+      handshakeGeneration,
+      lineage,
+      ledger,
+      ledgerHead,
+      bodies: [...bodies],
+      slots: [...slots],
+      admissions: [...admissions],
+      binding,
+      controllerLog,
+      unusable: [...unusable],
+      commits,
+      seen,
+    })
+  }
+
   return {
+    snapshot,
+    restart: (overrides = {}) => {
+      return createMemoryGroupMLS({
+        ...creationOptions,
+        ...overrides,
+        lineage: overrides.lineage,
+        restore: snapshot(),
+      })
+    },
     epoch: () => epoch,
     commits: () => commits,
     seen: () => seen,
@@ -703,7 +803,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       if (parsed == null || parsed.epoch !== epoch) {
         throw new Error("adopt: not a commit framed at this member's current epoch")
       }
-      enact(parsed)
+      enact(parsed, commit)
     },
     evict(did: string) {
       slotRemoveDID(did)
@@ -814,7 +914,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       }
       commits += 1
       const epochBefore = epoch
-      enact(parsed)
+      enact(parsed, commit)
       return { advanced: true, epochBefore, epochAfter: epoch }
     },
     async isLedgerComplete() {
@@ -849,7 +949,10 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       )
     },
     async confirmationKey({ position, commitDigest }) {
-      return { epoch, key: confirmationKeyAt({ at: epoch, position, digest: commitDigest }) }
+      return {
+        epoch,
+        key: confirmationKeyAt({ at: epoch, position, digest: commitDigest, lineage }),
+      }
     },
     async sealRecoveryVerdict({ request, verdict }) {
       const to = authorize({ request, label: 'sealRecoveryVerdict', requireMember: false })
@@ -892,6 +995,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
             to: to.requesterDID,
             requestID: to.requestID,
             epoch,
+            lineage,
             members: occupiedDIDs(),
             head: ledgerHead,
             controllerLog,
@@ -957,6 +1061,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         options: {
           head: info.head,
           external: true,
+          nonce: requestID,
           ...(candidateBinding == null || localDID == null
             ? {}
             : {
@@ -982,7 +1087,12 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         confirmationKey: async ({ position, commitDigest }) => {
           if (tuple != null && (tuple.position !== position || tuple.commitDigest !== commitDigest))
             throw new Error('Pending recovery already bound to another commit')
-          const key = confirmationKeyAt({ at: info.epoch + 1, position, digest: commitDigest })
+          const key = confirmationKeyAt({
+            at: info.epoch + 1,
+            position,
+            digest: commitDigest,
+            lineage: nextLineage(info.lineage, commit),
+          })
           tuple = { position, commitDigest, tag: tagFor(key, requestID) }
           return key
         },
@@ -1014,7 +1124,8 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
             slotRemoveDID(localDID)
             slotAdd(localDID)
           }
-          advance(info.epoch + 1)
+          lineage = info.lineage
+          advance(info.epoch + 1, commit)
           binding = candidateBinding
           controllerLog = structuredClone(info.controllerLog)
           accepted = true
