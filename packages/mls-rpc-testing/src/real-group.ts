@@ -6,6 +6,7 @@ import {
   createKeyPackageBundle,
   exportGroupInfo,
   type GroupHandle,
+  type HubAnchorKeys,
   ledgerEntryDigest,
   processWelcome,
   removeMember,
@@ -35,6 +36,7 @@ export type RealGroup = {
 }
 
 export type CreateRealGroupFactoryParams = {
+  hub?: HubAnchorKeys
   yield?: false
 }
 
@@ -64,6 +66,7 @@ export function createRealGroupFactory(
       now: Date.now,
       identity: committerIdentity,
       groupID,
+      hub: params.hub,
       resolveLedgerEntries: committerSlot.resolve,
     })
     const committer: RealMember = {

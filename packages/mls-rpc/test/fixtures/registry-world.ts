@@ -6,6 +6,7 @@ import {
   createInvite,
   createKeyPackageBundle,
   type GroupHandle,
+  type HubAnchorKeys,
   ledgerEntryDigest,
 } from '@kumiai/mls'
 import {
@@ -49,6 +50,7 @@ export type RegistryMember = {
 }
 export type RegistryOverrides = Partial<Omit<GroupHandleRegistryParams<MemoryScope>, 'scopes'>>
 export type CreateRegistryGroupParams = {
+  hub?: HubAnchorKeys
   id: string
   size: number
   registry?: RegistryOverrides
@@ -145,10 +147,10 @@ function probe(world: MemoryGroupStateWorld): StoreProbe {
 export async function createRegistryGroup(
   params: CreateRegistryGroupParams,
 ): Promise<RegistryGroup> {
-  const real = await createRealGroupFactory(createLedgerEntrySlot, { yield: params.yield })(
-    params.size,
-    params.id,
-  )
+  const real = await createRealGroupFactory(createLedgerEntrySlot, {
+    yield: params.yield,
+    hub: params.hub,
+  })(params.size, params.id)
   const members: Array<RegistryMember> = []
   const participants = params.includeCommitter ? [real.committer, ...real.members] : real.members
   for (const member of participants) {

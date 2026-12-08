@@ -179,8 +179,11 @@ testGroupMLSConformance({
   label: 'createGroupMLS over a real GroupHandle',
   createBoundAdmission: (binding) => createRealBoundAdmission(undefined, binding),
   createBoundRecovery: (binding) => createRealBoundRecovery({ options: {}, bindingKind: binding }),
-  createGroup: async ({ size, id }) => {
-    const group = await createRealGroup(size, `mls-conformance-${id}`)
+  createGroup: async ({ size, id, hub }) => {
+    const group = await createRealGroupFactory(createLedgerEntrySlot, { hub })(
+      size,
+      `mls-conformance-${id}`,
+    )
     let hintOffset = 0
     return {
       groupID: group.committer.handle.groupID,

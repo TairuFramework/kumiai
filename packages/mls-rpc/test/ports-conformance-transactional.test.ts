@@ -195,8 +195,11 @@ testGroupMLSConformance({
       bindingKind: binding,
     }),
   label: 'createGroupMLS over a transactional HandleAccess',
-  createGroup: async ({ size, id }) => {
-    const group = await createRealGroup(size, `tx-mls-conformance-${id}`)
+  createGroup: async ({ size, id, hub }) => {
+    const group = await createRealGroupFactory(createLedgerEntrySlot, { hub })(
+      size,
+      `tx-mls-conformance-${id}`,
+    )
     let hintOffset = 0
     const hosts = await Promise.all(
       group.members.map((member) =>

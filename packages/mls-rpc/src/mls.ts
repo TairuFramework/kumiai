@@ -10,6 +10,7 @@ import {
   openSealedLedger,
   type RecoveryGroupInfo,
   readCommitEntryIDs,
+  readHubAnchorKeys,
   readMessageEpoch,
   recoverySignerEligible,
   sealGroupInfo,
@@ -159,6 +160,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
   })
 
   const port: GroupMLS = {
+    hubAnchor: () => access.read((group) => readHubAnchorKeys(group.anchor)),
     async verifyRecoveryRequest(request: Uint8Array) {
       try {
         const crypto = await access.read((group) => group.crypto)

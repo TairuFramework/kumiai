@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { encodeMultibase, normalizeDID } from '@kokuin/token'
+import { assertHubPublicKey } from '@kumiai/hub-chain'
 import { XWING_KEM } from '@kumiai/mls'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -11,6 +12,7 @@ import { createRuntime } from '@sozai/runtime'
 import type {
   CommitHeader,
   GroupMLS,
+  HubAnchorKeys,
   OpenedRecoveryVerdict,
   PendingRecovery,
   RecoveryVerdict,
@@ -114,6 +116,7 @@ function projectControllerLog(log: MemoryControllerLog | undefined, tokens: Arra
 }
 
 export type MemoryGroupMLSOptions = {
+  hubAnchor?: HubAnchorKeys | null
   controllerLog?: MemoryControllerLog
   binding?: MemoryRecoveryBinding
   recoveryBinding?: () => Promise<MemoryRecoveryBinding | null>
@@ -373,6 +376,22 @@ function openWithKey({ privateKey, context, sealed }: OpenWithKeyParams): Uint8A
 }
 
 export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): MemoryGroupMLS {
+  if (options.hubAnchor != null) {
+    assertHubPublicKey(options.hubAnchor.genesisKey)
+    if (options.hubAnchor.initialControllerKey !== null) {
+      assertHubPublicKey(options.hubAnchor.initialControllerKey)
+    }
+  }
+  const hubAnchor =
+    options.hubAnchor == null
+      ? null
+      : {
+          genesisKey: new Uint8Array(options.hubAnchor.genesisKey),
+          initialControllerKey:
+            options.hubAnchor.initialControllerKey === null
+              ? null
+              : new Uint8Array(options.hubAnchor.initialControllerKey),
+        }
   const recoverySecret = options.recoverySecret ?? new Uint8Array(32).fill(0x33)
   let controllerLog =
     options.controllerLog == null ? undefined : structuredClone(options.controllerLog)
@@ -1012,6 +1031,17 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           accepted = true
         },
       }
+    },
+    async hubAnchor() {
+      return hubAnchor === null
+        ? null
+        : {
+            genesisKey: new Uint8Array(hubAnchor.genesisKey),
+            initialControllerKey:
+              hubAnchor.initialControllerKey === null
+                ? null
+                : new Uint8Array(hubAnchor.initialControllerKey),
+          }
     },
     exportRecoverySecret() {
       return recoverySecret

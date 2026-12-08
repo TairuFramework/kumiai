@@ -250,8 +250,8 @@ testGroupMLSConformance({
   createBoundAdmission: (binding) => createRealBoundAdmission(boundAccess, binding),
   createBoundRecovery: (binding) =>
     createRealBoundRecovery({ makeAccess: boundAccess, options: {}, bindingKind: binding }),
-  createGroup: async ({ size, id }) => {
-    const group = await createRegistryGroup({ size, id: `registry-mls-${id}` })
+  createGroup: async ({ size, id, hub }) => {
+    const group = await createRegistryGroup({ size, id: `registry-mls-${id}`, hub })
     let hintOffset = 0
     return {
       groupID: group.groupID,

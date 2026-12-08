@@ -76,6 +76,7 @@ export type {
   GroupMLSOpenSealedLedgerParams,
   GroupMLSProcessCommitParams,
   GroupMLSSealRecoveryVerdictParams,
+  HubAnchorKeys,
   HubEpochKey,
   HubEpochSignature,
   PendingRecoveryConfirmationKeyParams,

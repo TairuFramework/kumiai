@@ -366,7 +366,7 @@ testGroupMLSConformance({
   label: 'createMemoryGroupMLS',
   createBoundRecovery,
   createBoundAdmission: createBoundRecovery,
-  createGroup: async ({ size, id }) => {
+  createGroup: async ({ size, id, hub }) => {
     let hintOffset = 0
     const dids = Array.from({ length: size }, (_, index) => didAt(index))
     const roster = [COMMITTER_DID, ...dids]
@@ -374,6 +374,7 @@ testGroupMLSConformance({
     const members = dids.map((did) => ({
       did,
       mls: createMemoryGroupMLS({
+        hubAnchor: hub,
         groupID: id,
         localDID: did,
         members: roster,

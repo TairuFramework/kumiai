@@ -218,7 +218,13 @@ export type GroupMLSOpenSealedLedgerParams = {
   requestID: string
 }
 
+export type HubAnchorKeys = {
+  genesisKey: Uint8Array
+  initialControllerKey: Uint8Array | null
+}
+
 export type GroupMLS = {
+  hubAnchor(): Promise<HubAnchorKeys | null>
   verifyRecoveryRequest(request: Uint8Array): Promise<VerifiedRecoveryRequest | null>
   confirmationKey(params: GroupMLSConfirmationKeyParams): Promise<RecoveryConfirmationKey>
   sealRecoveryVerdict(params: GroupMLSSealRecoveryVerdictParams): Promise<Uint8Array>
