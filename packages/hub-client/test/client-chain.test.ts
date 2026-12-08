@@ -2,6 +2,7 @@ import { Client, RequestError } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
+import type { PublishParams } from '@kumiai/hub-protocol'
 import {
   ChainExistsError,
   ControllerStaleError,
@@ -48,12 +49,15 @@ test.each(chainErrors)('%s leaves the hub-like adapter usable', async (_code, Er
   >()
   const serverIdentity = randomIdentity()
   const identity = randomIdentity()
-  const store = createMemoryStore()
-  const publish = store.publish
+  const base = createMemoryStore()
+  const publish = base.publish
   let refused = true
-  store.publish = async (params) => {
-    if (refused) throw new ErrorClass('chain request refused')
-    return await publish(params)
+  const store = {
+    ...base,
+    publish: async (params: PublishParams) => {
+      if (refused) throw new ErrorClass('chain request refused')
+      return await publish(params)
+    },
   }
   const hub = createHub({
     identity: serverIdentity,

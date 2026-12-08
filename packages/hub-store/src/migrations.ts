@@ -35,6 +35,7 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
           .addColumn('publish_id', t.text)
           .addColumn('accepted_seq', t.text)
           .addColumn('rotation', t.binary)
+          .addColumn('delegation', t.binary)
           .addColumn('handover', t.binary)
           .addColumn('handover_key', t.binary)
           .addColumn('state', t.text, (col) => col.notNull())
@@ -51,6 +52,13 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
           .unique()
           .on('hub_chain_nodes')
           .columns(['chain_id', 'publish_id'])
+          .execute()
+        await db.schema
+          .createTable('hub_chain_heads')
+          .addColumn('chain_id', t.text, (col) => col.notNull())
+          .addColumn('node_id', t.text, (col) => col.notNull())
+          .addColumn('seq', t.text, (col) => col.notNull())
+          .addPrimaryKeyConstraint(`${p}_hub_chain_heads_pk`, ['chain_id', 'node_id'])
           .execute()
         await db.schema
           .createTable('hub_chain_handovers')
@@ -104,6 +112,7 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
         await db.schema.dropTable('hub_chain_bindings').execute()
         await db.schema.dropTable('hub_chain_nonces').execute()
         await db.schema.dropTable('hub_chain_handovers').execute()
+        await db.schema.dropTable('hub_chain_heads').execute()
         await db.schema.dropTable('hub_chain_nodes').execute()
         await db.schema.dropTable('hub_chains').execute()
       },

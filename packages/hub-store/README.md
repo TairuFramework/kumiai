@@ -57,14 +57,19 @@ These include registration, topic binding, node and proof reads, proof recording
 The [store contract](../hub-protocol/README.md#chain-store-contract) lists their inputs and results.
 Hosts implementing `HubStore` must add these methods when upgrading.
 
-Migration `3-hub-chain` adds chain, node, handover, nonce, binding, proof and proof-history tables.
+Migration `3-hub-chain` adds chain, node, path-head, handover, nonce, binding, proof and proof-history tables.
 It also adds a nullable internal node tag to stored messages.
 Public message and wire frame shapes remain unchanged. Existing unbound messages survive the upgrade.
 The database applies this migration through the registered store definition.
 
 Chain state, proof history, spent delegation nonces and accepted-rotation identities persist across reopen.
 Trim and purge preserve chain authority and rotation replay, including the original accepted sequence.
-Path heads survive deletion of their frames.
+The `hub_chain_heads` table preserves path heads after frame deletion, independently of database collation.
+Node records retain nullable delegation bytes for verification from genesis.
+Postgres topic occupancy uses transaction advisory locks without permanent lock rows.
+Binding also fences snapshots through the existing publish and subscription sequence rows.
+SQLite serialises writers and refuses stale snapshot upgrades.
+Publish and subscribe recheck topic bindings before writing.
 Chain writes serialise authority checks and updates in one transaction.
 Callers supplying repeatable-read transactions must retry the whole transaction after serialisation failures.
 

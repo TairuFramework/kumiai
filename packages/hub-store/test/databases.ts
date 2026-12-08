@@ -14,6 +14,7 @@ declare module 'vitest' {
   // biome-ignore lint/style/useConsistentTypeDefinitions: module augmentation needs an interface.
   interface ProvidedContext {
     postgresURL: string | null
+    postgresICUURL: string | null
   }
 }
 
@@ -59,7 +60,7 @@ function createSQLiteBackend(): Backend {
   }
 }
 
-function createPostgresBackend(url: string): Backend {
+export function createPostgresBackend(url: string): Backend {
   const opened: Array<HozonDB> = []
   const openAt = (tablePrefix: string): HozonDB => {
     const adapter = new PostgresAdapter({ url, options: { onnotice: () => {} } })

@@ -165,11 +165,47 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   }
 
   async function lockTopicOccupancy(trx: Kysely<HubTables>, topicID: string): Promise<void> {
+    if (adapter.kind === 'postgres') {
+      await sql`select pg_advisory_xact_lock(hashtextextended(${`topic-lock:${topicID}`}, 0))`.execute(
+        trx,
+      )
+    }
+  }
+
+  async function fenceBindingSnapshot(trx: Kysely<HubTables>): Promise<void> {
+    if (adapter.kind !== 'postgres') return
     await trx
-      .insertInto('hub_meta')
-      .values({ key: `topic-lock:${topicID}`, value: '' })
-      .onConflict((oc) => oc.column('key').doUpdateSet({ value: '' }))
+      .updateTable('hub_sequence')
+      .set((eb) => ({ counter: eb.ref('counter') }))
+      .where('id', '=', 0)
       .execute()
+    await trx
+      .updateTable('hub_subscription_sequence')
+      .set((eb) => ({ counter: eb.ref('counter') }))
+      .where('id', '=', 0)
+      .execute()
+  }
+
+  type AssertBindingParams = {
+    trx: Kysely<HubTables>
+    topicID: string
+    input?: PublishParams['chain'] | TopicBinding
+  }
+
+  async function assertBinding({ trx, topicID, input }: AssertBindingParams): Promise<void> {
+    const binding = await trx
+      .selectFrom('hub_chain_bindings')
+      .selectAll()
+      .where('topic_id', '=', topicID)
+      .executeTakeFirst()
+    if (input == null) {
+      if (binding != null) throw new ProofRequiredError(topicID)
+    } else if (
+      binding?.chain_id !== input.chainID ||
+      binding.kind !== (input.kind === 'rotation' ? 'commit' : input.kind)
+    ) {
+      throw new InvalidStatementError('Topic binding mismatch')
+    }
   }
 
   function encodeBinary(value: Uint8Array): Uint8Array {
@@ -204,6 +240,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       publishID: row.publish_id,
       acceptedSeq: row.accepted_seq,
       rotation: row.rotation == null ? null : toBytes(row.rotation),
+      delegation: row.delegation == null ? null : toBytes(row.delegation),
       handover: row.handover == null ? null : toBytes(row.handover),
       handoverKey: row.handover_key == null ? null : toBytes(row.handover_key),
       state: row.state,
@@ -276,6 +313,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         publish_id: node.publishID,
         accepted_seq: node.acceptedSeq,
         rotation: node.rotation == null ? null : encodeBinary(node.rotation),
+        delegation: node.delegation == null ? null : encodeBinary(node.delegation),
         handover: node.handover == null ? null : encodeBinary(node.handover),
         handover_key: node.handoverKey == null ? null : encodeBinary(node.handoverKey),
         state: node.state,
@@ -291,17 +329,14 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       .where('chain_id', '=', chain.chainID)
       .execute()
     const headRows = await trx
-      .selectFrom('hub_meta')
+      .selectFrom('hub_chain_heads')
       .selectAll()
-      .where('key', '>=', `chain-head:${chain.chainID}:`)
-      .where('key', '<', `chain-head:${chain.chainID}:~`)
+      .where('chain_id', '=', chain.chainID)
       .execute()
     return {
       chain,
       nodes: new Map(rows.map((row) => [row.node_id, asNode(row)])),
-      commitHeadByNode: new Map(
-        headRows.map((row) => [row.key.slice(`chain-head:${chain.chainID}:`.length), row.value]),
-      ),
+      commitHeadByNode: new Map(headRows.map((row) => [row.node_id, row.seq])),
     }
   }
 
@@ -327,43 +362,41 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       deepestID = view.nodes.get(deepestID)?.adoptedChild ?? deepestID
     }
     const path = pathTo(view, deepestID).filter((node) => node.handover !== null)
-    if (path.length > 0) {
-      for (const [index, node] of path.entries()) {
-        if (node.handover == null || node.handoverKey == null)
-          throw new InvalidStatementError('Missing handover key')
-        const handover = encodeBinary(node.handover)
-        const controllerKey = encodeBinary(node.handoverKey)
-        await trx
-          .insertInto('hub_chain_handovers')
-          .values({
-            chain_id: view.chain.chainID,
-            idx: index + 1,
+    for (const [index, node] of path.entries()) {
+      if (node.handover == null || node.handoverKey == null)
+        throw new InvalidStatementError('Missing handover key')
+      const handover = encodeBinary(node.handover)
+      const controllerKey = encodeBinary(node.handoverKey)
+      await trx
+        .insertInto('hub_chain_handovers')
+        .values({
+          chain_id: view.chain.chainID,
+          idx: index + 1,
+          handover,
+          controller_key: controllerKey,
+        })
+        .onConflict((oc) =>
+          oc.columns(['chain_id', 'idx']).doUpdateSet({
             handover,
             controller_key: controllerKey,
-          })
-          .onConflict((oc) =>
-            oc.columns(['chain_id', 'idx']).doUpdateSet({
-              handover,
-              controller_key: controllerKey,
-            }),
-          )
-          .execute()
-      }
-      await trx
-        .deleteFrom('hub_chain_handovers')
-        .where('chain_id', '=', view.chain.chainID)
-        .where('idx', '>', path.length)
-        .execute()
-      const deepest = path.at(-1)
-      await trx
-        .updateTable('hub_chains')
-        .set({
-          controller_key: deepest?.handoverKey == null ? null : encodeBinary(deepest.handoverKey),
-          handover_count: path.length,
-        })
-        .where('chain_id', '=', view.chain.chainID)
+          }),
+        )
         .execute()
     }
+    await trx
+      .deleteFrom('hub_chain_handovers')
+      .where('chain_id', '=', view.chain.chainID)
+      .where('idx', '>', path.length)
+      .execute()
+    const controllerKey = path.at(-1)?.handoverKey ?? view.chain.initialControllerKey
+    await trx
+      .updateTable('hub_chains')
+      .set({
+        controller_key: controllerKey == null ? null : encodeBinary(controllerKey),
+        handover_count: path.length,
+      })
+      .where('chain_id', '=', view.chain.chainID)
+      .execute()
   }
 
   async function findAcceptedRotation({
@@ -388,7 +421,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   }: AdoptByControllerParams): Promise<void> {
     await withStoreTransaction(db, async (trx) => {
       const chain = await lockChain(trx, chainID)
-      if (chain?.controllerKey == null || !equalBytes(chain.controllerKey, controllerKey))
+      if (chain == null) throw new NodeUnknownError(chainID)
+      if (chain.controllerKey == null || !equalBytes(chain.controllerKey, controllerKey))
         throw new ControllerStaleError(chainID)
       const view = await chainView(trx, chain)
       const parent = view.nodes.get(parentID)
@@ -440,6 +474,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       }
       const topicIDs = [...new Set([chain.commitTopicID, chain.rendezvousTopicID])].sort()
       for (const topicID of topicIDs) await lockTopicOccupancy(trx, topicID)
+      await fenceBindingSnapshot(trx)
       for (const topicID of topicIDs) await assertTopicUnused(trx, topicID)
       await insertBinding({
         trx,
@@ -463,6 +498,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       await lockChain(trx, chainID)
       const sortedTopicIDs = [...new Set(topicIDs)].sort()
       for (const topicID of sortedTopicIDs) await lockTopicOccupancy(trx, topicID)
+      await fenceBindingSnapshot(trx)
       const proof = await trx
         .selectFrom('hub_chain_proofs')
         .select('latest_node')
@@ -545,7 +581,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         .execute()
       let adoptedChild = parent?.adoptedChild ?? null
       if (
-        parent?.adoptedChild !== nodeID &&
+        parent?.state === 'live' &&
+        parent.adoptedChild !== nodeID &&
         isWitness({ provenNodes: new Set(history.map((row) => row.node_id)), child: node, did })
       ) {
         await adopt({ trx, view, childID: nodeID })
@@ -637,8 +674,9 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
     return await withStoreTransaction(db, async (trx) => {
       const chain = input == null ? null : await lockChain(trx, input.chainID)
-      if (input != null && chain == null) throw new NodeUnknownError(input.chainID)
       await lockTopicOccupancy(trx, topicID)
+      await assertBinding({ trx, topicID, input })
+      if (input != null && chain == null) throw new NodeUnknownError(input.chainID)
       const view = chain == null ? null : await chainView(trx, chain)
       let nodeID: string | null = null
       if (input != null && view != null) {
@@ -806,9 +844,9 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         await insertNode(trx, { ...rotation.child, state: 'live', acceptedSeq: sequenceID })
       if (inserted && view != null && nodeID != null && topicID === view.chain.commitTopicID) {
         await trx
-          .insertInto('hub_meta')
-          .values({ key: `chain-head:${view.chain.chainID}:${nodeID}`, value: sequenceID })
-          .onConflict((oc) => oc.column('key').doUpdateSet({ value: sequenceID }))
+          .insertInto('hub_chain_heads')
+          .values({ chain_id: view.chain.chainID, node_id: nodeID, seq: sequenceID })
+          .onConflict((oc) => oc.columns(['chain_id', 'node_id']).doUpdateSet({ seq: sequenceID }))
           .execute()
       }
 
@@ -1218,7 +1256,9 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const retention = subscribeParams.retention ?? defaultRetention
 
     return await withStoreTransaction(db, async (trx) => {
+      if (subscribeParams.chain != null) await lockChain(trx, subscribeParams.chain.chainID)
       await lockTopicOccupancy(trx, topicID)
+      await assertBinding({ trx, topicID, input: subscribeParams.chain })
       const row = await trx
         .updateTable('hub_subscription_sequence')
         .set((eb) => ({ counter: eb('counter', '+', 1) }))

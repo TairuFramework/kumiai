@@ -48,9 +48,7 @@ export type AuthorizePublishParams = {
   delegation?: Uint8Array
   proof?: Uint8Array
 }
-export type PublishAuthorization =
-  | { bound: false }
-  | { bound: true; replay: string | null; chain: ChainPublish }
+export type PublishAuthorization = { bound: false } | { bound: true; chain: ChainPublish }
 export type AuthorizeReadParams = { did: string; topicID: string; proof?: Uint8Array }
 export type ChainLayer = {
   register(params: RegisterParams): Promise<{ chainID: string }>
@@ -59,7 +57,8 @@ export type ChainLayer = {
   info(params: { chainID: string }): Promise<ChainInfoResult>
   control(params: ControlParams): Promise<{ adopted: true }>
   authorizePublish(params: AuthorizePublishParams): Promise<PublishAuthorization>
-  authorizeRead(params: AuthorizeReadParams): Promise<boolean | 'unbound'>
+  authorizeRead(params: AuthorizeReadParams): Promise<TopicBinding | false | 'unbound'>
+  findReplay(params: AuthorizePublishParams): Promise<string | null>
 }
 
 function statementOperation<TValue>(operation: () => TValue): TValue {
@@ -137,13 +136,14 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
     return store.recordProof({ chainID, did, nodeID })
   }
 
-  async function authorizePublish(params: AuthorizePublishParams): Promise<PublishAuthorization> {
+  async function findReplay(params: AuthorizePublishParams): Promise<string | null> {
+    if (params.publishID === undefined) return null
     const { did, topicID } = params
     const binding = await resolveBinding(topicID)
-    if (binding === null) return { bound: false }
+    if (binding === null) return null
     const { chainID } = binding
     const rotation = params.rotation
-    if (rotation !== undefined && params.publishID !== undefined) {
+    if (rotation !== undefined) {
       const accepted = await store.findAcceptedRotation({ chainID, publishID: params.publishID })
       if (accepted !== null) {
         if (
@@ -156,26 +156,25 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
         ) {
           throw new InvalidStatementError('Accepted rotation identity mismatch')
         }
-        return {
-          bound: true,
-          replay: accepted.acceptedSeq,
-          chain: {
-            kind: 'rotation',
-            chainID,
-            parentID: accepted.parentID,
-            child: accepted,
-            delegationNonce: null,
-          },
-        }
+        return accepted.acceptedSeq
       }
     }
+    return null
+  }
+
+  async function authorizePublish(params: AuthorizePublishParams): Promise<PublishAuthorization> {
+    const { did, topicID } = params
+    const binding = await resolveBinding(topicID)
+    if (binding === null) return { bound: false }
+    const { chainID } = binding
+    const rotation = params.rotation
     if (binding.kind !== 'commit') {
       const { handover, delegation, proof } = params
       if (rotation !== undefined || delegation !== undefined || handover !== undefined) {
         throw new InvalidStatementError('Rotation requires the commit topic')
       }
       if (proof !== undefined) await prove({ did, proof })
-      return { bound: true, replay: null, chain: { kind: binding.kind, chainID } }
+      return { bound: true, chain: { kind: binding.kind, chainID } }
     }
     if (
       rotation === undefined ||
@@ -281,7 +280,6 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
     if (proof !== undefined) await prove({ did, proof })
     return {
       bound: true,
-      replay: null,
       chain: {
         kind: 'rotation',
         chainID,
@@ -297,6 +295,7 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
           publishID: statement.publishID,
           acceptedSeq: null,
           rotation,
+          delegation: delegation ?? null,
           handover: handover ?? null,
           handoverKey,
           state: 'live',
@@ -307,6 +306,7 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
   }
 
   return {
+    findReplay,
     async register({ genesisKey, genesis }: RegisterParams) {
       const statement = statementOperation(() => {
         assertHubPublicKey(genesisKey)
@@ -348,6 +348,7 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
           publishID: null,
           acceptedSeq: null,
           rotation: null,
+          delegation: null,
           handover: null,
           handoverKey: null,
           state: 'live',
@@ -402,10 +403,10 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
       const proof = params.proof
       if (proof !== undefined) await prove({ did, proof })
       const recorded = await store.getProof({ chainID: binding.chainID, did })
-      return (
-        recorded !== null &&
+      return recorded !== null &&
         (recorded.latestNode !== null || (binding.kind === 'rendezvous' && recorded.rendezvous))
-      )
+        ? binding
+        : false
     },
   }
 }

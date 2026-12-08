@@ -89,6 +89,7 @@ function fixture(seed = 1): {
     publishID: null,
     acceptedSeq: null,
     rotation: null,
+    delegation: null,
     handover: null,
     handoverKey: null,
     state: 'live',
@@ -176,6 +177,23 @@ function rotationFixture({
         publishID,
         acceptedSeq: null,
         rotation,
+        delegation:
+          delegationNonce == null
+            ? null
+            : encodeSignedHubStatement(
+                signHubStatement({
+                  statement: {
+                    kind: 'delegation',
+                    chainID: fromB64U(chain.chainID),
+                    parent: fromB64U(parent.nodeID),
+                    delegateKey: key.publicKey,
+                    requesterDID: DID,
+                    notAfter: 1800000060,
+                    nonce: key.publicKey,
+                  },
+                  secretKey: key.secretKey,
+                }),
+              ),
         handover,
         handoverKey: handoverKey ?? null,
         state: 'live',
@@ -240,7 +258,11 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const storedNode = await node(rotation.chain.child.nodeID)
       await store.trim({ topicID: chain.commitTopicID, before: '999999999999' })
       await store.purge({ olderThan: Date.now() + 3600000 })
-      await store.subscribe({ subscriberDID: DID, topicID: chain.commitTopicID })
+      await store.subscribe({
+        subscriberDID: DID,
+        topicID: chain.commitTopicID,
+        chain: { chainID: chain.chainID, kind: 'commit' },
+      })
       expect(
         (await store.fetchTopic({ subscriberDID: DID, topicID: chain.commitTopicID })).messages,
       ).toEqual([])
@@ -288,11 +310,17 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const store = await createStore()
       const { chain, root } = fixture()
       await store.registerChain({ chain, root })
-      await expect(
-        store.publish(
-          rotationFixture({ chain, parent: root, delegationNonce: crypto.randomUUID() }),
-        ),
-      ).resolves.toMatchObject({ deduped: false })
+      const rotation = rotationFixture({
+        chain,
+        parent: root,
+        delegationNonce: crypto.randomUUID(),
+      })
+      await expect(store.publish(rotation)).resolves.toMatchObject({ deduped: false })
+      expect(rotation.chain.child.delegation).toBeInstanceOf(Uint8Array)
+      expect(
+        (await store.getNode({ chainID: chain.chainID, nodeID: rotation.chain.child.nodeID }))
+          ?.delegation,
+      ).toEqual(rotation.chain.child.delegation)
     })
 
     test('refuses a duplicate child key without changing the existing node', async () => {
@@ -356,7 +384,11 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
       await expect(store.publish(next)).rejects.toThrow(InvalidStatementError)
       expect(await node(next.chain.child.nodeID)).toBeNull()
-      await store.subscribe({ subscriberDID: DID, topicID: chain.commitTopicID })
+      await store.subscribe({
+        subscriberDID: DID,
+        topicID: chain.commitTopicID,
+        chain: { chainID: chain.chainID, kind: 'commit' },
+      })
       expect(
         (await store.fetchTopic({ subscriberDID: DID, topicID: chain.commitTopicID })).head,
       ).toBe(first.sequenceID)
@@ -364,7 +396,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
 
     for (const state of ['superseded', 'dead'] as const) {
       test(`publish at a ${state} node returns ${state === 'dead' ? 'superseded' : 'stale epoch'}`, async () => {
-        const { store, chain, root, rotation, adopt, proof } = await setup()
+        const { store, chain, root, rotation, adopt, proof, topicIDs } = await setup()
+        await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] })
         const first = await store.publish(rotation)
         const sibling = rotationFixture({
           chain,
@@ -381,7 +414,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         await expect(
           store.publish({
             senderDID: DID,
-            topicID: chain.commitTopicID,
+            topicID: topicIDs[2],
             payload: new Uint8Array([1]),
             chain: { kind: 'member', chainID: chain.chainID },
           }),
@@ -604,13 +637,158 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
     })
 
+    for (const operation of ['publish', 'subscribe'] as const) {
+      test(`${operation} rechecks a newly bound topic without chain authority`, async () => {
+        const { store, chain, topicIDs } = await setup()
+        const topicID = topicIDs[2]
+        expect(await store.getTopicBinding({ topicID })).toBeNull()
+        await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicID] })
+        const result =
+          operation === 'publish'
+            ? store.publish({
+                senderDID: DID,
+                topicID,
+                payload: new Uint8Array([1]),
+                retain: 'log',
+              })
+            : store.subscribe({ subscriberDID: DID, topicID })
+        await expect(result).rejects.toThrow(ProofRequiredError)
+        expect(await store.getSubscribers({ topicID })).toEqual([])
+      })
+
+      test(`${operation} requires matching binding chain and kind`, async () => {
+        const { store, chain } = await setup()
+        for (const authority of [
+          { chainID: chain.chainID, kind: 'member' as const },
+          { chainID: fixture(10).chain.chainID, kind: 'rendezvous' as const },
+        ]) {
+          const topicID = chain.rendezvousTopicID
+          const result =
+            operation === 'publish'
+              ? store.publish({
+                  senderDID: DID,
+                  topicID,
+                  payload: new Uint8Array([1]),
+                  chain: authority,
+                })
+              : store.subscribe({ subscriberDID: DID, topicID, chain: authority })
+          await expect(result).rejects.toThrow(InvalidStatementError)
+        }
+      })
+    }
+
+    test('rotation requires a commit binding', async () => {
+      const { store, chain, rotation } = await setup()
+      await expect(
+        store.publish({ ...rotation, topicID: chain.rendezvousTopicID }),
+      ).rejects.toThrow(InvalidStatementError)
+    })
+
+    test('controller adoption of a missing chain reports an unknown node', async () => {
+      const { store, chain, root, rotation } = await setup()
+      await expect(
+        store.adoptByController({
+          chainID: fixture(10).chain.chainID,
+          parentID: root.nodeID,
+          childID: rotation.chain.child.nodeID,
+          seq: 1,
+          controllerKey: chain.controllerKey,
+        }),
+      ).rejects.toThrow(NodeUnknownError)
+    })
+
+    test('historical proofs at a rejected child are recorded regardless of parent proof history', async () => {
+      const { store, chain, root, rotation, adopt } = await setup()
+      const accepted = await store.publish(rotation)
+      const sibling = rotationFixture({
+        chain,
+        parent: root,
+        seed: 21,
+        expectedHead: accepted.sequenceID,
+      })
+      await store.publish(sibling)
+      await store.recordProof({
+        chainID: chain.chainID,
+        did: 'did:key:witness',
+        nodeID: root.nodeID,
+      })
+      await adopt()
+      for (const did of ['did:key:witness', 'did:key:newcomer']) {
+        await expect(
+          store.recordProof({ chainID: chain.chainID, did, nodeID: sibling.chain.child.nodeID }),
+        ).resolves.toMatchObject({ live: false })
+        expect((await store.getProof({ chainID: chain.chainID, did }))?.latestNode).toBe(
+          sibling.chain.child.nodeID,
+        )
+      }
+    })
+
+    test('adopting a sibling without handovers restores the initial controller', async () => {
+      const { store, chain, root, adopt } = await setup()
+      const firstKey = fixture(10).chain.controllerKey
+      const first = rotationFixture({ chain, parent: root, handoverKey: firstKey })
+      const accepted = await store.publish(first)
+      const sibling = rotationFixture({
+        chain,
+        parent: root,
+        seed: 21,
+        expectedHead: accepted.sequenceID,
+      })
+      const siblingAccepted = await store.publish(sibling)
+      const grandchild = rotationFixture({
+        chain,
+        parent: { ...first.chain.child, acceptedSeq: accepted.sequenceID },
+        seed: 22,
+        delegationNonce: crypto.randomUUID(),
+      })
+      await store.publish(grandchild)
+      await adopt({ childID: grandchild.chain.child.nodeID, parentID: first.chain.child.nodeID })
+      expect((await store.getChain({ chainID: chain.chainID }))?.controllerKey).toEqual(firstKey)
+      await adopt({ childID: sibling.chain.child.nodeID, seq: 2, controllerKey: firstKey })
+      expect(await store.getChain({ chainID: chain.chainID })).toMatchObject({
+        controllerKey: chain.initialControllerKey,
+        chain: { handoverCount: 0 },
+        handovers: [],
+      })
+      expect(
+        (await store.getNode({ chainID: chain.chainID, nodeID: grandchild.chain.child.nodeID }))
+          ?.state,
+      ).toBe('dead')
+      const next = rotationFixture({
+        chain,
+        parent: { ...sibling.chain.child, acceptedSeq: siblingAccepted.sequenceID },
+        seed: 23,
+        delegationNonce: crypto.randomUUID(),
+      })
+      await store.publish(next)
+      const target = {
+        childID: next.chain.child.nodeID,
+        parentID: sibling.chain.child.nodeID,
+        seq: 3,
+      }
+      await expect(adopt({ ...target, controllerKey: firstKey })).rejects.toThrow(
+        ControllerStaleError,
+      )
+      await adopt({ ...target, controllerKey: chain.controllerKey })
+    })
+
     test('member publish requires a live epoch proof', async () => {
       const store = await createStore()
-      const { chain, root } = fixture()
+      const { chain, root, topicIDs } = fixture()
       await store.registerChain({ chain, root })
+      await store.recordProof({
+        chainID: chain.chainID,
+        did: 'did:key:binder',
+        nodeID: root.nodeID,
+      })
+      await store.bindTopics({
+        chainID: chain.chainID,
+        did: 'did:key:binder',
+        topicIDs: [topicIDs[2]],
+      })
       const input: PublishParams = {
         senderDID: DID,
-        topicID: chain.commitTopicID,
+        topicID: topicIDs[2],
         payload: new Uint8Array([1]),
         retain: 'log',
         chain: { kind: 'member', chainID: chain.chainID },
@@ -619,9 +797,9 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await store.recordRendezvousProof({ chainID: chain.chainID, did: DID })
       await expect(store.publish(input)).rejects.toThrow(ProofRequiredError)
       await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: root.nodeID })
-      const accepted = await store.publish(input)
+      await store.publish(input)
       await expect(
-        store.publish(rotationFixture({ chain, parent: root, expectedHead: accepted.sequenceID })),
+        store.publish(rotationFixture({ chain, parent: root, expectedHead: null })),
       ).resolves.toMatchObject({ deduped: false })
     })
 
@@ -646,11 +824,12 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
     })
 
     test('a dropped mailbox publish does not advance the path head', async () => {
-      const { store, chain, rotation } = await setup()
+      const { store, chain, rotation, topicIDs } = await setup()
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] })
       await expect(
         store.publish({
           senderDID: DID,
-          topicID: chain.commitTopicID,
+          topicID: topicIDs[2],
           payload: new Uint8Array([1]),
           chain: { kind: 'member', chainID: chain.chainID },
         }),
@@ -666,13 +845,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       )
       const parent = { ...rotation.chain.child, acceptedSeq: first.sequenceID }
       await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: parent.nodeID })
-      const member = await store.publish({
-        senderDID: DID,
-        topicID: chain.commitTopicID,
-        payload: new Uint8Array([1]),
-        retain: 'log',
-        chain: { kind: 'member', chainID: chain.chainID },
-      })
+      const member = await store.publish(rotationFixture({ chain, parent, seed: 24 }))
       await store.trim({ topicID: chain.commitTopicID, before: '999999999999' })
       await expect(store.publish(rotationFixture({ chain, parent, seed: 22 }))).rejects.toThrow(
         HeadMismatchError,

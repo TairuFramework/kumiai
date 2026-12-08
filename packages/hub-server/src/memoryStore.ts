@@ -164,14 +164,25 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       const node = view.nodes.get(nodeID)
       if (node != null) node.state = 'dead'
     }
-    if (path.length > 0) {
-      const deepest = path.at(-1)
-      view.chain.controllerKey = deepest?.handoverKey?.slice() ?? null
-      view.chain.handoverCount = path.length
-      handovers.set(
-        view.chain.chainID,
-        path.flatMap((node) => (node.handover == null ? [] : [node.handover])),
-      )
+    const deepest = path.at(-1)
+    view.chain.controllerKey =
+      (deepest?.handoverKey ?? view.chain.initialControllerKey)?.slice() ?? null
+    view.chain.handoverCount = path.length
+    handovers.set(
+      view.chain.chainID,
+      path.flatMap((node) => (node.handover == null ? [] : [node.handover])),
+    )
+  }
+
+  function assertBinding(topicID: string, input?: PublishParams['chain'] | TopicBinding): void {
+    const binding = bindings.get(topicID)
+    if (input == null) {
+      if (binding != null) throw new ProofRequiredError(topicID)
+    } else if (
+      binding?.chainID !== input.chainID ||
+      binding.kind !== (input.kind === 'rotation' ? 'commit' : input.kind)
+    ) {
+      throw new InvalidStatementError('Topic binding mismatch')
     }
   }
 
@@ -292,7 +303,8 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       const view = chainView(chainID)
       const parent = node.parentID == null ? undefined : view.nodes.get(node.parentID)
       if (
-        parent?.adoptedChild !== nodeID &&
+        parent?.state === 'live' &&
+        parent.adoptedChild !== nodeID &&
         isWitness({ provenNodes: proofNodes.get(chainID)?.get(did) ?? new Set(), child: node, did })
       )
         adopt(view, nodeID)
@@ -367,6 +379,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     },
     events,
     async publish(params: PublishParams): Promise<PublishResult> {
+      assertBinding(params.topicID, params.chain)
       const input = params.chain
       const rotation = input?.kind === 'rotation' ? input : null
       const retain: RetentionClass = rotation == null ? (params.retain ?? 'mailbox') : 'log'
@@ -660,6 +673,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     },
 
     async subscribe(params: SubscribeParams): Promise<string> {
+      assertBinding(params.topicID, params.chain)
       const requested = params.retention ?? defaultRetention
       if (requested > maxRetention) {
         throw new RetentionExceededError(

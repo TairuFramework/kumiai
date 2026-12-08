@@ -106,7 +106,8 @@ Migration `3-hub-chain` in `packages/hub-store/src/migrations.ts` introduces the
 | Table | Purpose |
 | --- | --- |
 | `hub_chains` | Genesis, initial topics and current controller state. |
-| `hub_chain_nodes` | Persistent nodes, liveness, adopted edges and accepted-rotation identity. |
+| `hub_chain_nodes` | Persistent nodes, delegation bytes, liveness, adopted edges and accepted-rotation identity. |
+| `hub_chain_heads` | Per-node commit path heads, preserved after frame deletion. |
 | `hub_chain_handovers` | Ordered controller handovers. |
 | `hub_chain_nonces` | Spent delegation nonces. |
 | `hub_chain_bindings` | Topic-to-chain bindings and topic kinds. |
@@ -114,14 +115,6 @@ Migration `3-hub-chain` in `packages/hub-store/src/migrations.ts` introduces the
 | `hub_chain_proof_nodes` | Historical proven nodes per DID. |
 
 The migration also reserves `node_id` on `hub_messages` for internal frame tags.
-`packages/hub-store/src/store.ts` reserves these key prefixes within the existing `hub_meta` table.
-Hosts must not overwrite or independently delete these metadata rows.
-
-| Key pattern | Purpose |
-| --- | --- |
-| `topic-lock:<topicID>` | Serialise topic occupancy checks and writes, including topics without a head row. |
-| `chain-head:<chainID>:<nodeID>` | Preserve a node's commit path head after frame deletion. |
-
 ## MLS extension types
 
 A reservation of a different kind. Five type numbers, advertised by every new member leaf through `controlCapabilities()` in

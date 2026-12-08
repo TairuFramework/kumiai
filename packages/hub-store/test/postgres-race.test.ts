@@ -5,6 +5,7 @@ import {
   HeadMismatchError,
   type HubStore,
   InvalidStatementError,
+  ProofRequiredError,
   type RegisterChainParams,
   StaleEpochError,
   SupersededError,
@@ -204,6 +205,7 @@ describe.skipIf(postgres == null)('topic binding atomicity (separate Postgres co
         publishID: null,
         acceptedSeq: null,
         rotation: null,
+        delegation: null,
         handover: null,
         handoverKey: null,
         state: 'live',
@@ -290,7 +292,6 @@ describe.skipIf(postgres == null)('topic binding atomicity (separate Postgres co
       try {
         const { store, pid } = await ready.promise
         let committed = false
-        let bindingAtCommit: Awaited<ReturnType<HubStore['getTopicBinding']>> = null
         const writing = (
           writer === 'publish'
             ? store.publish({
@@ -300,10 +301,15 @@ describe.skipIf(postgres == null)('topic binding atomicity (separate Postgres co
                 retain: 'log',
               })
             : store.subscribe({ topicID, subscriberDID: 'did:writer' })
-        ).then(async () => {
-          bindingAtCommit = await setup.getTopicBinding({ topicID })
-          committed = true
-        })
+        )
+          .then(async () => {
+            committed = true
+            return null
+          })
+          .catch((error: unknown) => {
+            committed = true
+            return error
+          })
         await expect
           .poll(
             async () => {
@@ -319,12 +325,10 @@ describe.skipIf(postgres == null)('topic binding atomicity (separate Postgres co
           .toBe(true)
         released.resolve()
         const result = await binding.catch((error: unknown) => error)
-        await writing
+        const writeError = await writing
         if (result === 'bound') {
-          expect(bindingAtCommit).toEqual({
-            chainID: input.chain.chainID,
-            kind: writer === 'publish' ? 'commit' : 'member',
-          })
+          expect(writeError).toBeInstanceOf(ProofRequiredError)
+          expect(await setup.getSubscribers({ topicID })).not.toContain('did:writer')
         } else {
           expect(result).toBeInstanceOf(TopicInUseError)
           expect(await setup.getTopicBinding({ topicID })).toBeNull()
@@ -490,9 +494,8 @@ async function authorityRace({
   adapter,
 }: AuthorityRaceParams) {
   const { reached, released, plugin } = queryBarrier({
-    table: 'hub_meta',
+    table: 'hub_chain_heads',
     kind: 'SelectQueryNode',
-    contains: 'chain-head:',
   })
   const firstRun = outcome(first(createHubStore({ db: firstTables.withPlugin(plugin), adapter })))
   void firstRun.then((result) => {
@@ -744,12 +747,12 @@ describe.skipIf(postgres == null)(
           first: controllerFirst ? adopting : witnessing,
           second: controllerFirst ? witnessing : adopting,
         })
-        expect(results.filter((result) => result.ok)).toHaveLength(1)
         expect(results[0]?.ok).toBe(true)
-        expect(results[1]).toMatchObject({
-          ok: false,
-          error: expect.any(controllerFirst ? SupersededError : ControllerStaleError),
-        })
+        expect(results[1]).toMatchObject(
+          controllerFirst
+            ? { ok: true, value: { live: false } }
+            : { ok: false, error: expect.any(ControllerStaleError) },
+        )
         expect(await node(root.nodeID)).toEqual({
           ...root,
           state: 'superseded',

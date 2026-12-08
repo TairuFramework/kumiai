@@ -85,11 +85,17 @@ export type HubTables = {
     committer_did: string | null
     publish_id: string | null
     accepted_seq: string | null
+    delegation: Uint8Array | null
     rotation: Uint8Array | null
     handover: Uint8Array | null
     handover_key: Uint8Array | null
     state: ChainNodeState
     adopted_child: string | null
+  }
+  hub_chain_heads: {
+    chain_id: string
+    node_id: string
+    seq: string
   }
   hub_chain_handovers: {
     chain_id: string

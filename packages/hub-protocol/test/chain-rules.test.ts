@@ -27,6 +27,9 @@ function createView(): ChainView {
     ['b', 'r', 1],
     ['a1', 'a', 2],
     ['b1', 'b', 2],
+    ['b2', 'b1', 3],
+    ['c', 'r', 1],
+    ['c1', 'c', 2],
   ] as const) {
     nodes.set(nodeID, {
       chainID: 'chain',
@@ -38,6 +41,7 @@ function createView(): ChainView {
       publishID: parentID === null ? null : `publish-${nodeID}`,
       acceptedSeq: parentID === null ? null : `sequence-${nodeID}`,
       rotation: parentID === null ? null : new Uint8Array([1]),
+      delegation: null,
       handover: nodeID === 'a' ? new Uint8Array([2]) : null,
       handoverKey: nodeID === 'a' ? new Uint8Array(32).fill(6) : null,
       state: 'live',
@@ -140,7 +144,7 @@ describe('planAdoption', () => {
     const result = planAdoption(view, 'a')
     expect({ ...result, dead: result.dead.toSorted() }).toEqual({
       superseded: 'r',
-      dead: ['b', 'b1'],
+      dead: ['b', 'b1', 'b2', 'c', 'c1'],
     })
     expect(view).toEqual(before)
   })
@@ -180,6 +184,12 @@ describe('isWitness', () => {
     expect(isWitness({ provenNodes: new Set(['a', 'b1']), child, did: 'did:key:witness' })).toBe(
       false,
     )
+  })
+
+  test('requires proof at the exact parent of a deeper child', () => {
+    const child = getNode(createView(), 'a1')
+    expect(isWitness({ provenNodes: new Set(['a']), child, did: 'did:key:witness' })).toBe(true)
+    expect(isWitness({ provenNodes: new Set(['r']), child, did: 'did:key:witness' })).toBe(false)
   })
 
   test('rejects the root, which has no parent to witness', () => {

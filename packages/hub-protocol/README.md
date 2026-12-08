@@ -222,3 +222,8 @@ Removing the first generation cannot cancel the second subscription, even when b
 After reconnecting, a client must use the generation returned by its replacement subscribe.
 A delayed removal must retain its original generation, even if a newer subscribe has completed.
 Custom `HubStore` implementations must implement the same return values and atomicity contract.
+
+Bound subscriptions pass `SubscribeParams.chain` with the authorised chain ID and topic kind.
+Stores recheck publish and subscribe bindings atomically before writing. Missing chain authority on a bound topic raises `ProofRequiredError`.
+Mismatched chain IDs or topic kinds raise `InvalidStatementError`. Rotations require a commit binding.
+Node records retain nullable `delegation` bytes so delegated rotations remain verifiable from genesis.

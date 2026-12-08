@@ -37,6 +37,7 @@ export type PublishResult = {
 }
 
 export type SubscribeParams = {
+  chain?: TopicBinding
   subscriberDID: string
   topicID: string
   retention?: number
@@ -165,6 +166,7 @@ export type ChainNodeRecord = {
   publishID: string | null
   acceptedSeq: string | null
   rotation: Uint8Array | null
+  delegation: Uint8Array | null
   handover: Uint8Array | null
   handoverKey: Uint8Array | null
   state: ChainNodeState

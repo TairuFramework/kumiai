@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test } from 'vitest'
 import { createHubStoreDefinition, getHubStore } from '../src/index.js'
 import { hubStoreMigrations } from '../src/migrations.js'
 import type { HubTables } from '../src/tables.js'
+import { chainFixture, DID, rotationFixture } from './chainFixtures.js'
 import { backends, hubTables } from './databases.js'
 
 async function migrated(): Promise<{ db: HozonDB; tables: Kysely<HubTables> }> {
@@ -190,6 +191,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
       publish_id: null,
       accepted_seq: null,
       rotation: null,
+      delegation: null,
       handover: null,
       handover_key: null,
       state: 'live' as const,
@@ -324,6 +326,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
     for (const table of [
       'hub_chains',
       'hub_chain_nodes',
+      'hub_chain_heads',
       'hub_chain_handovers',
       'hub_chain_nonces',
       'hub_chain_bindings',
@@ -353,8 +356,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
         return migrations
       },
     })
-    const store = await getHubStore(legacy)
-    await store.subscribe({ topicID: 'topic', subscriberDID: 'did:test:reader' })
+    const legacyTables = await hubTables(legacy)
     const params = {
       topicID: 'topic',
       senderDID: 'did:test:sender',
@@ -362,7 +364,43 @@ describe.each(backends())('chain migration ($name)', (backend) => {
       retain: 'log' as const,
       publishID: 'publish',
     }
-    const published = await store.publish(params)
+    const published = { sequenceID: '000000000001' }
+    const payload = backend.name === 'postgres' ? Buffer.from(params.payload) : params.payload
+    await legacyTables
+      .insertInto('hub_messages')
+      .values({
+        sequence_id: published.sequenceID,
+        sender_did: params.senderDID,
+        topic_id: params.topicID,
+        payload,
+        payload_size: payload.length,
+        stored_at: Date.now(),
+        retain: 'log',
+      })
+      .execute()
+    await legacyTables
+      .insertInto('hub_subscriptions')
+      .values({
+        topic_id: params.topicID,
+        subscriber_did: 'did:test:reader',
+        last_active_at: Date.now(),
+        retention: 0,
+      })
+      .execute()
+    await legacyTables
+      .insertInto('hub_topics')
+      .values({ topic_id: params.topicID, head: published.sequenceID })
+      .execute()
+    await legacyTables
+      .insertInto('hub_publish_ids')
+      .values({
+        topic_id: params.topicID,
+        publish_id: params.publishID,
+        sequence_id: published.sequenceID,
+        recorded_at: Date.now(),
+      })
+      .execute()
+    const store = await getHubStore(legacy)
     const fetchParams = { topicID: 'topic', subscriberDID: 'did:test:reader' }
     const before = await store.fetchTopic(fetchParams)
     expect(before.messages).toHaveLength(1)
@@ -383,5 +421,69 @@ describe.each(backends())('chain migration ($name)', (backend) => {
     expect(await tables.selectFrom('hub_messages').select('node_id').execute()).toEqual([
       { node_id: null },
     ])
+  })
+})
+
+describe.each(backends())('chain storage isolation ($name)', (backend) => {
+  afterEach(async () => {
+    await backend.cleanup()
+  })
+
+  test('topic churn creates no permanent lock rows', async () => {
+    const db = await backend.open()
+    db.register(createHubStoreDefinition())
+    const store = await getHubStore(db)
+    const tables = await hubTables(db)
+    const before = await tables.selectFrom('hub_meta').selectAll().execute()
+    for (const topicID of ['churn:a', 'churn:b']) {
+      await store.subscribe({ subscriberDID: DID, topicID })
+      await store.publish({ senderDID: DID, topicID, payload: new Uint8Array([1]) })
+      await store.unsubscribe({ subscriberDID: DID, topicID })
+    }
+    expect(await tables.selectFrom('hub_meta').selectAll().execute()).toEqual(before)
+  })
+
+  test('node-local identifiers and heads are isolated across chains', async () => {
+    const db = await backend.open()
+    db.register(createHubStoreDefinition())
+    const store = await getHubStore(db)
+    const tables = await hubTables(db)
+    const first = chainFixture()
+    const second = chainFixture(10)
+    const sharedNodeID = first.root.nodeID
+    for (const data of [first, second]) {
+      data.root.nodeID = sharedNodeID
+      data.chain.rootID = sharedNodeID
+      await store.registerChain(data)
+      await store.recordProof({ chainID: data.chain.chainID, did: DID, nodeID: sharedNodeID })
+    }
+    const a = rotationFixture({ chain: first.chain, parent: first.root })
+    const b = rotationFixture({ chain: second.chain, parent: second.root })
+    b.publishID = a.publishID
+    b.chain.child.publishID = a.publishID ?? null
+    b.chain.child.nodeID = a.chain.child.nodeID
+    const acceptedA = await store.publish(a)
+    const acceptedB = await store.publish(b)
+    const heads = await tables.selectFrom('hub_chain_heads').selectAll().orderBy('seq').execute()
+    expect(heads).toEqual([
+      { chain_id: first.chain.chainID, node_id: sharedNodeID, seq: acceptedA.sequenceID },
+      { chain_id: second.chain.chainID, node_id: sharedNodeID, seq: acceptedB.sequenceID },
+    ])
+    expect(
+      (
+        await store.findAcceptedRotation({
+          chainID: first.chain.chainID,
+          publishID: a.chain.child.publishID as string,
+        })
+      )?.acceptedSeq,
+    ).toBe(acceptedA.sequenceID)
+    expect(
+      (
+        await store.findAcceptedRotation({
+          chainID: second.chain.chainID,
+          publishID: b.chain.child.publishID as string,
+        })
+      )?.acceptedSeq,
+    ).toBe(acceptedB.sequenceID)
   })
 })

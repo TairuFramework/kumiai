@@ -88,6 +88,7 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
     const nonce = toB64U(crypto.getRandomValues(new Uint8Array(32)))
     const child = rotationFixture({ chain, parent: root, delegationNonce: nonce })
     const a = await first.store.publish(child)
+    expect(child.chain.child.delegation).toBeInstanceOf(Uint8Array)
     const childNode = { ...child.chain.child, acceptedSeq: a.sequenceID }
     const nextKey = hubKeyPairFromSeed(new Uint8Array(32).fill(50)).publicKey
     const descendant = rotationFixture({
@@ -175,7 +176,11 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
       sequenceID: b.sequenceID,
       deduped: true,
     })
-    await store.subscribe({ subscriberDID: DID, topicID: chain.commitTopicID })
+    await store.subscribe({
+      subscriberDID: DID,
+      topicID: chain.commitTopicID,
+      chain: { chainID: chain.chainID, kind: 'commit' },
+    })
     expect(
       (await store.fetchTopic({ subscriberDID: DID, topicID: chain.commitTopicID })).messages.map(
         (frame) => frame.sequenceID,

@@ -73,6 +73,7 @@ export function chainFixture(seed = 1): {
     publishID: null,
     acceptedSeq: null,
     rotation: null,
+    delegation: null,
     handover: null,
     handoverKey: null,
     state: 'live',
@@ -160,6 +161,23 @@ export function rotationFixture({
         publishID,
         acceptedSeq: null,
         rotation,
+        delegation:
+          delegationNonce == null
+            ? null
+            : encodeSignedHubStatement(
+                signHubStatement({
+                  statement: {
+                    kind: 'delegation',
+                    chainID: fromB64U(chain.chainID),
+                    parent: fromB64U(parent.nodeID),
+                    delegateKey: key.publicKey,
+                    requesterDID: DID,
+                    notAfter: 1800000060,
+                    nonce: key.publicKey,
+                  },
+                  secretKey: key.secretKey,
+                }),
+              ),
         handover,
         handoverKey: handoverKey ?? null,
         state: 'live',
