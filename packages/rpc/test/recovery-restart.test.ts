@@ -207,6 +207,52 @@ function injectVerdict(s: UnconfirmedRecoveryStart, verdict: 'superseded' | 'ref
 }
 
 describe('recovery restart reconciliation', { concurrent: false }, () => {
+  test('a transient successor read failure leaves the open commit unstranded', async () => {
+    const s = await startUnconfirmedRecovery()
+    await s.bob.peer.dispose()
+    const fetch = s.hub.fetchTopic.bind(s.hub)
+    let failed = false
+    vi.spyOn(s.hub, 'fetchTopic').mockImplementation((params) => {
+      if (!failed && params.topicID === s.topicID && params.limit === 1) {
+        failed = true
+        return Promise.reject(new Error('Transient read failure'))
+      }
+      return fetch(params)
+    })
+    const { restartedAlice, strands } = await restartAlice(s)
+    await restartedAlice.peer.replay()
+    await restartedAlice.peer.resync()
+    expect(failed).toBe(true)
+    expect(strands.filter((value) => value.kind === 'own-unmerged')).toEqual([])
+    expect((await restartedAlice.appOutbox.getCommitCursor())?.stranded).not.toBe(true)
+  })
+
+  test('an accepted publish with a lost response leaves the open commit unstranded', async () => {
+    const strands: Array<StrandObservation> = []
+    const s = await prepareUnconfirmedRecovery({
+      onStrand: (value) => {
+        strands.push(value)
+      },
+    })
+    s.restorePublish()
+    const publish = s.hub.publish.bind(s.hub)
+    let failed = false
+    vi.spyOn(s.hub, 'publish').mockImplementation(async (params) => {
+      const result = await publish(params)
+      if (!failed && params.senderDID === 'alice' && params.topicID === s.topicID) {
+        failed = true
+        throw new Error('Publish response lost')
+      }
+      return result
+    })
+    await expect(s.alice.peer.recover()).rejects.toThrow('Publish response lost')
+    expect(failed).toBe(true)
+    expect(s.alice.recoveryJournal?.record()?.position).toBeUndefined()
+    await finishAttempt(s.alice, s)
+    expect(strands.filter((value) => value.kind === 'own-unmerged')).toEqual([])
+    expect((await s.alice.appOutbox.getCommitCursor())?.stranded).not.toBe(true)
+  })
+
   test('a restart that already adopted its recovery commit finishes bookkeeping and clears the record', async () => {
     const { s, record } = await crashAfterAdoption()
     const before = frames(s).length
@@ -222,6 +268,129 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     await restartedAlice.peer.resync()
     expect(restartedAlice.mls.epoch()).toBe(record.epoch + 1)
   })
+
+  test('restart adoption clears a stranded cursor before a second restart', async () => {
+    const { s, record } = await crashAfterAdoption()
+    await s.alice.appOutbox.putCommitCursor({ position: null, epoch: record.epoch, stranded: true })
+    const { restartedAlice, strands } = await restartAlice(s)
+    await restartedAlice.peer.replay()
+    expect(await restartedAlice.appOutbox.getCommitCursor()).toEqual({
+      position: record.position,
+      epoch: record.epoch,
+    })
+    expect(strands.filter((value) => value.kind === 'own-unmerged')).toEqual([])
+    const before = frames(s).length
+    const second = await restartAlice({ ...s, alice: restartedAlice })
+    await second.restartedAlice.peer.replay()
+    await second.restartedAlice.peer.resync()
+    expect(frames(s)).toHaveLength(before)
+    expect(second.events.filter((value) => value.phase === 'started')).toEqual([])
+    expect(second.strands.filter((value) => value.kind === 'own-unmerged')).toEqual([])
+  })
+
+  test('a restart does not bootstrap a heal whose intent preceded adoption', async () => {
+    const s = await prepareUnconfirmedRecovery()
+    s.restorePublish()
+    const journal = s.alice.recoveryJournal
+    if (journal == null) throw new Error('Missing journal')
+    journal.crashAt({ method: 'putIntent', applied: true })
+    const attempt = s.alice.peer.recover().catch(() => undefined)
+    await drainUntil({
+      done: () => journal.crashed(),
+      description: 'intent persisted before adoption',
+    })
+    await s.alice.peer.dispose()
+    await attempt
+    journal.revive()
+    expect(s.alice.mls.epoch()).toBe(1)
+    const { restartedAlice, events } = await restartAlice(s)
+    await restartedAlice.peer.replay()
+    expect(events.filter((value) => value.phase === 'bootstrapped')).toEqual([])
+    expect(restartedAlice.mls.epoch()).toBe(1)
+    expect(journal.intent()?.awaitingBootstrap).toBeNull()
+  })
+
+  test('an abandoned identity at a historical epoch does not strand a reset cursor', async () => {
+    const { s, journal, record } = await seedRecord()
+    const position = frames(s)[0]?.sequenceID
+    if (position == null) throw new Error('Missing abandoned position')
+    await journal.markAbandoned({ publishID: record.publishID, position })
+    await s.alice.appOutbox.putCommitCursor({ position: null, epoch: 1, stranded: true })
+    s.alice.mls.adopt(s.alice.mls.buildCommit([]))
+    const { restartedAlice, events, strands } = await restartAlice(s, { recoveryJournal: journal })
+    await restartedAlice.peer.replay()
+    expect(await restartedAlice.appOutbox.getCommitCursor()).toEqual({ position, epoch: 2 })
+    expect(events.filter((value) => value.phase === 'started')).toEqual([])
+    expect(strands).toEqual([])
+  })
+
+  test('an empty journal adds no intent or pruning writes to replay and commit', async () => {
+    const s = await prepareUnconfirmedRecovery()
+    s.restorePublish()
+    await s.alice.peer.replay()
+    const journal = s.alice.recoveryJournal
+    if (journal == null) throw new Error('Missing journal')
+    const clear = vi.spyOn(journal, 'clearIntent')
+    const prune = vi.spyOn(journal, 'forgetAbandonedBefore')
+    await s.alice.peer.replay()
+    await s.alice.peer.commit({ build: buildLedgerCommit({ member: s.alice, tokens: [] }) })
+    expect(clear).not.toHaveBeenCalled()
+    expect(prune).not.toHaveBeenCalled()
+  })
+
+  test.each(['advance', 'walk'] as const)(
+    'failed pruning preserves an applied %s and retries later',
+    async (operation) => {
+      const { s, journal, record } = await seedRecord({ landed: false })
+      const identity = { position: '000000000000', commitDigest: record.commitDigest }
+      await journal.markAbandoned({ publishID: record.publishID, position: identity.position })
+      await journal.clear(record.publishID)
+      const { restartedAlice } = await restartAlice(s, { recoveryJournal: journal })
+      await restartedAlice.peer.replay()
+      const prune = vi.spyOn(journal, 'forgetAbandonedBefore')
+      journal.failNext('forgetAbandonedBefore')
+      let position: string | undefined
+      if (operation === 'advance') {
+        const result = await restartedAlice.peer.commit({
+          build: buildLedgerCommit({ member: restartedAlice, tokens: [] }),
+        })
+        expect(result).toEqual({})
+        expect(restartedAlice.mls.epoch()).toBe(2)
+        position = s.hub.published.findLast((frame) => frame.topicID === s.topicID)?.sequenceID
+      } else {
+        const published = await s.hub.publish({
+          senderDID: 'bob',
+          topicID: s.topicID,
+          retain: 'log',
+          payload: new Uint8Array([0]),
+        })
+        position = published.sequenceID
+        await drainUntil({
+          done: async () =>
+            (await restartedAlice.appOutbox.getCommitCursor())?.position === position,
+          description: 'walk cursor persisted',
+        })
+      }
+      expect(prune).toHaveBeenCalledTimes(1)
+      await expect(prune.mock.results[0]?.value).rejects.toThrow('Recovery journal write refused')
+      expect(await restartedAlice.appOutbox.getCommitCursor()).toMatchObject({ position })
+      expect(await journal.abandoned()).toEqual([identity])
+      await restartedAlice.peer.replay()
+      expect(await journal.abandoned()).toEqual([])
+      expect(prune).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  test.each(['get', 'abandoned'] as const)(
+    'a failed journal %s read rejects replay and permits retry',
+    async (method) => {
+      const s = await prepareUnconfirmedRecovery()
+      await s.alice.peer.replay()
+      s.alice.recoveryJournal?.failNext(method)
+      await expect(s.alice.peer.replay()).rejects.toThrow('Recovery journal write refused')
+      await expect(s.alice.peer.replay()).resolves.toEqual({})
+    },
+  )
 
   test('an equal-epoch restore on another lineage is not taken as adopted', async () => {
     const { s } = await crashAfterAdoption()

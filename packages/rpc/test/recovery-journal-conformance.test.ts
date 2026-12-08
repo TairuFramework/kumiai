@@ -1,12 +1,28 @@
-import { testRecoveryJournalConformance } from '@kumiai/rpc-conformance'
+import {
+  type ConformanceOwedEntriesIntent,
+  type ConformanceRecoveryJournal,
+  type ConformanceRecoveryRecord,
+  testRecoveryJournalConformance,
+} from '@kumiai/rpc-conformance'
 import {
   createMemoryRecoveryJournal,
   type MemoryRecoveryJournal,
   type RecoveryJournalMethod,
 } from '@kumiai/rpc-testing'
-import { expect, test } from 'vitest'
+import { expect, expectTypeOf, test } from 'vitest'
 
-import type { RecoveryJournal, RecoveryRecord } from '../src/recovery-journal.js'
+import type { OwedEntriesIntent, RecoveryJournal, RecoveryRecord } from '../src/recovery-journal.js'
+
+const _journalIsAPort = (journal: RecoveryJournal): ConformanceRecoveryJournal => journal
+const _portIsAJournal = (journal: ConformanceRecoveryJournal): RecoveryJournal => journal
+const _recordIsAPort = (record: RecoveryRecord): ConformanceRecoveryRecord => record
+const _portIsARecord = (record: ConformanceRecoveryRecord): RecoveryRecord => record
+const _intentIsAPort = (intent: OwedEntriesIntent): ConformanceOwedEntriesIntent => intent
+const _portIsAnIntent = (intent: ConformanceOwedEntriesIntent): OwedEntriesIntent => intent
+
+expectTypeOf<RecoveryJournal>().toEqualTypeOf<ConformanceRecoveryJournal>()
+expectTypeOf<RecoveryRecord>().toEqualTypeOf<ConformanceRecoveryRecord>()
+expectTypeOf<OwedEntriesIntent>().toEqualTypeOf<ConformanceOwedEntriesIntent>()
 
 const entry: RecoveryRecord = {
   publishID: 'recovery-a',
@@ -166,8 +182,10 @@ test('fault injection applies to every journal method', async () => {
 test('record and intent snapshots never alias seeded or returned data', async () => {
   const initial = { ...entry, commit: entry.commit.slice(), request: entry.request.slice() }
   const intent = {
+    inFlight: ['role:zoe=admin'],
     owed: ['role:bob=admin'],
     awaitingBootstrap: {
+      publishID: 'recovery-a',
       attemptID: 'attempt-a',
       trigger: 'consumer' as const,
       entries: ['role:alice=admin'],
@@ -176,6 +194,7 @@ test('record and intent snapshots never alias seeded or returned data', async ()
   const journal = createMemoryRecoveryJournal({ record: initial, intent })
   initial.commit[0] = 9
   initial.request[0] = 9
+  intent.inFlight.push('role:carol=admin')
   intent.owed.push('role:carol=admin')
   intent.awaitingBootstrap.entries.push('role:carol=admin')
   expect(journal.record()).toEqual(entry)
@@ -186,11 +205,14 @@ test('record and intent snapshots never alias seeded or returned data', async ()
   expect(journal.record()).toEqual(entry)
   const snapshot = journal.intent()
   if (snapshot?.awaitingBootstrap == null) throw new Error('Missing intent')
+  snapshot.inFlight?.push('role:carol=admin')
   snapshot.owed.push('role:carol=admin')
   snapshot.awaitingBootstrap.entries.push('role:carol=admin')
   expect(await journal.getIntent()).toEqual({
+    inFlight: ['role:zoe=admin'],
     owed: ['role:bob=admin'],
     awaitingBootstrap: {
+      publishID: 'recovery-a',
       attemptID: 'attempt-a',
       trigger: 'consumer',
       entries: ['role:alice=admin'],
@@ -203,8 +225,10 @@ test('record and intent snapshots never alias seeded or returned data', async ()
   returned.owed.push('role:zoe=admin')
   returned.awaitingBootstrap.entries.push('role:zoe=admin')
   expect(journal.intent()).toEqual({
+    inFlight: ['role:zoe=admin', 'role:carol=admin'],
     owed: ['role:bob=admin', 'role:carol=admin'],
     awaitingBootstrap: {
+      publishID: 'recovery-a',
       attemptID: 'attempt-a',
       trigger: 'consumer',
       entries: ['role:alice=admin', 'role:carol=admin'],

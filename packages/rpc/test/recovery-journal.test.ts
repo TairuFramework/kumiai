@@ -125,12 +125,27 @@ test('an undecodable first successor counts as lost', () => {
 test('merging an intent keeps owed entries and unions awaiting entries in order', () => {
   const current: OwedEntriesIntent = {
     owed: ['a'],
-    awaitingBootstrap: { attemptID: 'one', trigger: 'automatic', entries: ['x', 'y'] },
+    awaitingBootstrap: {
+      publishID: 'recovery-a',
+      attemptID: 'one',
+      trigger: 'automatic',
+      entries: ['x', 'y'],
+    },
   }
-  const awaiting = { attemptID: 'two', trigger: 'consumer' as const, entries: ['y', 'z'] }
+  const awaiting = {
+    publishID: 'recovery-a',
+    attemptID: 'two',
+    trigger: 'consumer' as const,
+    entries: ['y', 'z'],
+  }
   expect(mergeOwedIntent({ current, awaiting })).toEqual({
     owed: ['a'],
-    awaitingBootstrap: { attemptID: 'two', trigger: 'consumer', entries: ['x', 'y', 'z'] },
+    awaitingBootstrap: {
+      publishID: 'recovery-a',
+      attemptID: 'two',
+      trigger: 'consumer',
+      entries: ['x', 'y', 'z'],
+    },
   })
   expect(mergeOwedIntent({ current: null, awaiting })).toEqual({
     owed: [],
@@ -146,7 +161,12 @@ test('merging an intent keeps owed entries and unions awaiting entries in order'
 test('settling an intent appends owed entries and ends the bootstrap wait', () => {
   const current: OwedEntriesIntent = {
     owed: ['a', 'b'],
-    awaitingBootstrap: { attemptID: 'one', trigger: 'automatic', entries: ['x'] },
+    awaitingBootstrap: {
+      publishID: 'recovery-a',
+      attemptID: 'one',
+      trigger: 'automatic',
+      entries: ['x'],
+    },
   }
   expect(settleOwedIntent({ current, owed: ['b', 'c', 'c'] })).toEqual({
     owed: ['a', 'b', 'c'],
@@ -160,7 +180,12 @@ test('settling an intent appends owed entries and ends the bootstrap wait', () =
 })
 
 test('draining an intent keeps a pending bootstrap and otherwise completes it', () => {
-  const awaitingBootstrap = { attemptID: 'one', trigger: 'automatic' as const, entries: ['x'] }
+  const awaitingBootstrap = {
+    publishID: 'recovery-a',
+    attemptID: 'one',
+    trigger: 'automatic' as const,
+    entries: ['x'],
+  }
   expect(drainedOwedIntent({ owed: ['a'], awaitingBootstrap })).toEqual({
     owed: [],
     awaitingBootstrap,

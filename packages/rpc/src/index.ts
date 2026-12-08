@@ -187,23 +187,14 @@ export {
 } from './recovery.js'
 export {
   type AbandonedPublication,
-  type ClassifyRecordSuccessorParams,
-  classifyRecordSuccessor,
-  drainedOwedIntent,
-  type MergeOwedIntentParams,
-  mergeOwedIntent,
   type OwedEntriesBootstrap,
   type OwedEntriesIntent,
-  type RecordSuccessor,
-  type RecordSuccessorPage,
   type RecoveryJournal,
   type RecoveryJournalForgetAbandonedBeforeParams,
   type RecoveryJournalMarkAbandonedParams,
   type RecoveryJournalMarkPublishedParams,
   type RecoveryRecord,
   recoveryAdoptionFingerprint,
-  type SettleOwedIntentParams,
-  settleOwedIntent,
 } from './recovery-journal.js'
 export {
   type CreateRecoverySchedulerParams,

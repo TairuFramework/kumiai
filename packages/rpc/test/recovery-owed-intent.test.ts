@@ -128,6 +128,43 @@ describe('durable owed entries', { concurrent: false }, () => {
     expect(s.bob.recoveryJournal?.intent()?.awaitingBootstrap?.entries).toContain(s.owed)
   })
 
+  test('unadopted bootstrap entries remain in flight across successive restarts', async () => {
+    const s = await healWithOwedEntry()
+    const journal = s.bob.recoveryJournal
+    if (journal == null) throw new Error('Missing journal')
+    journal.crashAt({ method: 'putIntent', applied: true })
+    await s.trigger()
+    await s.completed()
+    await s.bob.peer.dispose()
+    await s.carol.peer.dispose()
+    journal.revive()
+    let previous = s.bob
+    for (let restart = 0; restart < 2; restart += 1) {
+      const events: Array<RecoveryEvent> = []
+      const bob = makeMLSPeer({
+        hub: s.hub,
+        localDID: 'bob',
+        recoverySecret: s.recoverySecret,
+        options: {
+          restartOf: previous,
+          recovery,
+          onRecovery: (event) => {
+            events.push(event)
+          },
+        },
+      })
+      s.peers.push(bob)
+      expect((await bob.peer.replay()).reenact).toBeUndefined()
+      expect(events.filter((event) => event.phase === 'bootstrapped')).toEqual([])
+      expect(journal.intent()).toMatchObject({
+        awaitingBootstrap: null,
+        inFlight: expect.arrayContaining([s.owed]),
+      })
+      await bob.peer.dispose()
+      previous = bob
+    }
+  })
+
   test('entries owed after a heal survive the publication record being cleared', async () => {
     const s = await healWithOwedEntry()
     await s.trigger()

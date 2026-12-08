@@ -42,12 +42,14 @@ export type RecoveryJournalMarkAbandonedParams = {
 }
 
 export type OwedEntriesBootstrap = {
+  publishID: string
   attemptID: string
   trigger: RecoveryTrigger
   entries: Array<string>
 }
 
 export type OwedEntriesIntent = {
+  inFlight?: Array<string>
   owed: Array<string>
   awaitingBootstrap: OwedEntriesBootstrap | null
 }
@@ -123,7 +125,13 @@ export function mergeOwedIntent({ current, awaiting }: MergeOwedIntentParams): O
     owed: current?.owed ?? [],
     awaitingBootstrap: {
       ...awaiting,
-      entries: [...new Set([...(current?.awaitingBootstrap?.entries ?? []), ...awaiting.entries])],
+      entries: [
+        ...new Set([
+          ...(current?.inFlight ?? []),
+          ...(current?.awaitingBootstrap?.entries ?? []),
+          ...awaiting.entries,
+        ]),
+      ],
     },
   }
 }
@@ -141,7 +149,7 @@ export function settleOwedIntent({ current, owed }: SettleOwedIntentParams): Owe
 }
 
 export function drainedOwedIntent(current: OwedEntriesIntent): OwedEntriesIntent | null {
-  return current.awaitingBootstrap == null
+  return current.awaitingBootstrap == null && current.inFlight == null
     ? null
-    : { owed: [], awaitingBootstrap: current.awaitingBootstrap }
+    : { ...current, owed: [] }
 }

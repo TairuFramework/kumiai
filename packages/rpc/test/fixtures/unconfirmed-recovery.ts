@@ -24,7 +24,7 @@ export type UnconfirmedRecoveryStart = {
 }
 
 export async function prepareUnconfirmedRecovery(
-  options: Pick<MakeMLSPeerOptions, 'recoveryJournal' | 'journal'> = {},
+  options: Pick<MakeMLSPeerOptions, 'recoveryJournal' | 'journal' | 'onStrand'> = {},
 ): Promise<UnconfirmedRecoveryStart> {
   controlRecoveryClock(5)
   const hub = new FakeHub()
@@ -69,6 +69,7 @@ export async function prepareUnconfirmedRecovery(
     recoverySecret,
     options: {
       recoveryJournal: options.recoveryJournal,
+      onStrand: options.onStrand,
       journal: options.journal,
       members,
       bodies: ['role:alice=admin'],
@@ -94,7 +95,7 @@ export async function prepareUnconfirmedRecovery(
 }
 
 export async function startUnconfirmedRecovery(
-  options: Pick<MakeMLSPeerOptions, 'recoveryJournal' | 'journal'> = {},
+  options: Pick<MakeMLSPeerOptions, 'recoveryJournal' | 'journal' | 'onStrand'> = {},
 ): Promise<UnconfirmedRecoveryStart> {
   const s = await prepareUnconfirmedRecovery(options)
   const { alice, bob, events } = s

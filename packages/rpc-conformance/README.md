@@ -94,4 +94,16 @@ It also checks the journal-level abandoned publication list, whose identities co
 `abandoned()` returns isolated arrays and identity objects. Record replacement, markers, and clear preserve existing identities.
 `forgetAbandonedBefore({ position })` removes only identities strictly before the supplied durable cursor, regardless of insertion order.
 Entries at or ahead of the cursor remain. Pruning is idempotent and leaves records and intent untouched.
-Hosts must persist the cursor before pruning. Failed pruning retains entries for retry.
+The peer persists the commit cursor before requesting pruning. Failed pruning retains entries for retry.
+
+`put` accepts only unpublished records, without `position`, `fingerprint` or `abandoned`.
+Reusing a stored `publishID` requires an identical payload, including commit bytes, request bytes and `freshIn`.
+An identical re-put preserves existing outcome fields. A different payload rejects without changing journal state.
+`markPublished` rejects abandoned records. For an open record, the first successful publication marker wins.
+`markAbandoned` rejects a position different from the record's published position without changing the record or identities.
+Markers for another publication remain no-ops. Identical repeated markers remain idempotent.
+Positions use the peer walk's lexicographic string ordering. The abandoned snapshot has no specified ordering.
+
+Bootstrap intents name their recovery `publishID`.
+A restart finalises bootstrap only for an adopted or already cleared publication.
+Otherwise, the intent retains its entries in `inFlight` until a later heal adopts them.

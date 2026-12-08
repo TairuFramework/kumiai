@@ -197,7 +197,9 @@ runs past, and MLS ratchets forward, so a rebooted handle can never re-export it
 The optional per-group `recoveryJournal: RecoveryJournal` peer parameter stores recovery commit bytes,
 publication and request metadata, an adoption fingerprint, abandoned publication identities, and owed re-enact intent.
 It stores no secrets: no private keys, MLS pending state, or confirmation keys.
-Hosts must implement it transactionally with their group state and pass `testRecoveryJournalConformance` from `@kumiai/rpc-conformance`.
+Hosts must atomically persist each journal operation across its record, intent and abandoned identities.
+The peer persists the commit cursor before pruning identities strictly behind it.
+Hosts must pass `testRecoveryJournalConformance` from `@kumiai/rpc-conformance`.
 
 `adoptJournalled` is the restart half of a pending commit's `onAccepted`, and must be idempotent: the
 peer cannot tell an entry whose `onAccepted` already ran from one whose process died before it, so a
@@ -261,3 +263,15 @@ The peer calls it only after persisting that cursor, or after loading it on rest
 Entries at or ahead of the cursor remain recognisable. Failed pruning safely retains extra entries.
 A stranded cursor advances through abandoned work only when the peer was not already stranded.
 Earlier unresolved commits therefore remain available after restart.
+
+`put` accepts only unpublished records, without `position`, `fingerprint` or `abandoned`.
+Reusing a stored `publishID` requires an identical payload, including commit bytes, request bytes and `freshIn`.
+An identical re-put preserves existing outcome fields. A different payload rejects without changing journal state.
+`markPublished` rejects abandoned records. For an open record, the first successful publication marker wins.
+`markAbandoned` rejects a position different from the record's published position without changing the record or identities.
+Markers for another publication remain no-ops. Identical repeated markers remain idempotent.
+Positions use the peer walk's lexicographic string ordering. The abandoned snapshot has no specified ordering.
+
+Bootstrap intents name their recovery `publishID`.
+A restart finalises bootstrap only for an adopted or already cleared publication.
+Otherwise, the intent retains its entries in `inFlight` until a later heal adopts them.

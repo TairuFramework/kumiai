@@ -325,27 +325,24 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
     })
   })
 
-  test('a crash before forgetting abandoned identities keeps them safe for another restart', async () => {
+  test('a crash before forgetting abandoned identities keeps them for retry after the cursor is saved', async () => {
     const s = await prepareOpening(true)
     const journal = journalOf(s.alice)
+    const record = journal.record()
     journal.crashAt({ method: 'forgetAbandonedBefore', applied: false })
     const first = await restartAlice(s)
     await observeCrash(journal)
     const identities = await journal.abandoned()
     expect(identities).toEqual([
-      { position: frames(s)[0]?.sequenceID, commitDigest: journal.record()?.commitDigest },
+      { position: frames(s)[0]?.sequenceID, commitDigest: record?.commitDigest },
     ])
-    expect(frames(s)).toHaveLength(1)
+    expect(frames(s)).toHaveLength(2)
+    const cursor = await first.alice.appOutbox.getCommitCursor()
+    expect(cursor?.position).toBe(frames(s)[1]?.sequenceID)
+    expect(cursor?.stranded).not.toBe(true)
     const second = await restartAlice(s, first.alice)
     await second.alice.peer.replay()
-    expect(await journal.abandoned()).toEqual(identities)
-    expectSettled({
-      s,
-      alice: second.alice,
-      strands: [...first.strands, ...second.strands],
-      count: 1,
-    })
-    await recoverOnce(second.alice)
+    expect(await journal.abandoned()).toEqual([])
     expectSettled({
       s,
       alice: second.alice,

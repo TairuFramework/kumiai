@@ -24,8 +24,10 @@ export type ConformanceRecoveryRecord = {
 }
 
 export type ConformanceOwedEntriesIntent = {
+  inFlight?: Array<string>
   owed: Array<string>
   awaitingBootstrap: {
+    publishID: string
     attemptID: string
     trigger: 'automatic' | 'consumer'
     entries: Array<string>
@@ -68,6 +70,7 @@ function intent(): ConformanceOwedEntriesIntent {
   return {
     owed: ['role:bob=admin'],
     awaitingBootstrap: {
+      publishID: 'recovery-a',
       attemptID: 'attempt-a',
       trigger: 'automatic',
       entries: ['role:alice=admin'],
@@ -106,6 +109,81 @@ export function testRecoveryJournalConformance({
       await journal.put(record())
       await journal.put(record())
       expect(await journal.get()).toEqual(record())
+    })
+
+    test.each([
+      { expectedHead: 'different-head' },
+      { commit: new Uint8Array([9]) },
+      { commitDigest: 'different-digest' },
+      { epoch: 9 },
+      { requestID: 'different-request' },
+      { request: new Uint8Array([9]) },
+      { freshIn: 'different-session' },
+    ])('put refuses a different payload under the same publication: %j', async (change) => {
+      for (const abandoned of [false, true]) {
+        const journal = createJournal()
+        await journal.put(record())
+        if (abandoned)
+          await journal.markAbandoned({ publishID: 'recovery-a', position: 'position-a' })
+        const before = await journal.get()
+        const identities = await journal.abandoned()
+        await expect(journal.put({ ...record(), ...change })).rejects.toThrow()
+        expect(await journal.get()).toEqual(before)
+        expect(await journal.abandoned()).toEqual(identities)
+      }
+    })
+
+    test.each([
+      { position: 'position-a' },
+      { fingerprint: 'fingerprint-a' },
+      { abandoned: true as const },
+    ])('put refuses records carrying outcome fields: %j', async (outcome) => {
+      const journal = createJournal()
+      await expect(journal.put({ ...record(), ...outcome })).rejects.toThrow()
+      expect(await journal.get()).toBeNull()
+      expect(await journal.abandoned()).toEqual([])
+      await journal.put(record())
+      await journal.markAbandoned({ publishID: 'recovery-a', position: 'position-a' })
+      const before = await journal.get()
+      await expect(journal.put({ ...record('recovery-b'), ...outcome })).rejects.toThrow()
+      expect(await journal.get()).toEqual(before)
+      expect(await journal.abandoned()).toEqual([
+        { position: 'position-a', commitDigest: 'digest-a' },
+      ])
+    })
+
+    test('an abandoned record cannot be marked published', async () => {
+      const journal = createJournal()
+      await journal.put(record())
+      await journal.markAbandoned({ publishID: 'recovery-a', position: 'position-a' })
+      const before = await journal.get()
+      await expect(
+        journal.markPublished({
+          publishID: 'recovery-a',
+          position: 'position-a',
+          fingerprint: 'fingerprint-a',
+        }),
+      ).rejects.toThrow()
+      expect(await journal.get()).toEqual(before)
+      expect(await journal.abandoned()).toEqual([
+        { position: 'position-a', commitDigest: 'digest-a' },
+      ])
+    })
+
+    test('abandonment cannot overwrite a different published position', async () => {
+      const journal = createJournal()
+      await journal.put(record())
+      await journal.markPublished({
+        publishID: 'recovery-a',
+        position: 'position-a',
+        fingerprint: 'fingerprint-a',
+      })
+      const before = await journal.get()
+      await expect(
+        journal.markAbandoned({ publishID: 'recovery-a', position: 'position-b' }),
+      ).rejects.toThrow()
+      expect(await journal.get()).toEqual(before)
+      expect(await journal.abandoned()).toEqual([])
     })
 
     test('a put never replaces an open record of another publication', async () => {
@@ -186,10 +264,12 @@ export function testRecoveryJournalConformance({
       }
       await journal.forgetAbandonedBefore({ position: '000002' })
       await journal.forgetAbandonedBefore({ position: '000002' })
-      expect(await journal.abandoned()).toEqual([
-        { position: '000003', commitDigest: 'digest-a' },
-        { position: '000002', commitDigest: 'digest-a' },
-      ])
+      expect(new Set(await journal.abandoned())).toEqual(
+        new Set([
+          { position: '000003', commitDigest: 'digest-a' },
+          { position: '000002', commitDigest: 'digest-a' },
+        ]),
+      )
       expect(await journal.get()).toMatchObject({ publishID: '000002', abandoned: true })
       await journal.forgetAbandonedBefore({ position: '000004' })
       expect(await journal.abandoned()).toEqual([])

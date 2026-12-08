@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type {
   ConformanceAbandonedPublication,
   ConformanceOwedEntriesIntent,
@@ -55,6 +56,7 @@ function copyIntent(
     ? null
     : {
         owed: intent.owed.slice(),
+        ...(intent.inFlight != null ? { inFlight: intent.inFlight.slice() } : {}),
         awaitingBootstrap:
           intent.awaitingBootstrap == null
             ? null
@@ -103,7 +105,24 @@ export function createMemoryRecoveryJournal(
     },
     async put(next) {
       call('put', () => {
-        if (record?.publishID === next.publishID) return
+        if (
+          next.position !== undefined ||
+          next.fingerprint !== undefined ||
+          next.abandoned !== undefined
+        ) {
+          throw new Error('Recovery journal put requires an unpublished record')
+        }
+        if (record?.publishID === next.publishID) {
+          const {
+            position: _position,
+            fingerprint: _fingerprint,
+            abandoned: _abandoned,
+            ...payload
+          } = record
+          if (!isDeepStrictEqual(payload, next))
+            throw new Error('Recovery publication payload differs')
+          return
+        }
         if (record != null && !record.abandoned) throw new Error('Recovery journal record is open')
         record = copyRecord(next)
         trace.push(`put:${next.publishID}`)
@@ -111,14 +130,20 @@ export function createMemoryRecoveryJournal(
     },
     async markPublished(params) {
       call('markPublished', () => {
-        if (record?.publishID !== params.publishID || record.fingerprint != null) return
+        if (record?.publishID !== params.publishID) return
+        if (record.abandoned) throw new Error('Recovery publication is abandoned')
+        if (record.fingerprint != null) return
         record = { ...record, position: params.position, fingerprint: params.fingerprint }
         trace.push(`markPublished:${params.publishID}`)
       })
     },
     async markAbandoned(params) {
       call('markAbandoned', () => {
-        if (record?.publishID !== params.publishID || record.abandoned) return
+        if (record?.publishID !== params.publishID) return
+        if (record.position != null && record.position !== params.position) {
+          throw new Error('Recovery publication position differs')
+        }
+        if (record.abandoned) return
         const identity = { position: params.position, commitDigest: record.commitDigest }
         if (
           !abandoned.some(
