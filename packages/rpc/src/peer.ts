@@ -1270,14 +1270,21 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             state: { localDID, epoch: localEpoch, appliedByEpoch },
           })
 
+          const abandonedOwnCommit = abandoned.get(position) === commitDigest
+          const committerDID = header?.committerDID ?? (abandonedOwnCommit ? localDID : undefined)
+          if (
+            committerDID === localDID &&
+            header != null &&
+            header.epoch >= localEpoch &&
+            abandonedOwnCommit
+          ) {
+            const advanceStrand = !stranded
+            stranded = true
+            healRequested = true
+            await saveCommitCursor(position, advanceStrand)
+            break
+          }
           if (disposition.row === 'own-unmerged') {
-            if (abandoned.get(position) === commitDigest) {
-              const advanceStrand = !stranded
-              stranded = true
-              healRequested = true
-              await saveCommitCursor(position, advanceStrand)
-              break
-            }
             healRequested = true
             stranded = true
             await persistStrand()
@@ -1769,10 +1776,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       openRecoveryRecord = null
       return false
     }
-    if (successor.kind !== 'found') {
-      await retainUnadoptedIntent(record)
-      return false
-    }
+    if (successor.kind !== 'found') return false
     const position = asLogPosition(successor.position)
     let adopted = false
     if (record.fingerprint != null) {
@@ -1858,7 +1862,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (awaitingBootstrap == null) return
     if (
       awaitingBootstrap.publishID != null &&
-      pendingRecovery?.record.publishID === awaitingBootstrap.publishID
+      (pendingRecovery?.record.publishID === awaitingBootstrap.publishID ||
+        openRecoveryRecord?.publishID === awaitingBootstrap.publishID)
     )
       return
     const { attemptID, trigger, entries } = awaitingBootstrap

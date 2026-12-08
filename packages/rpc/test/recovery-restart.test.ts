@@ -269,6 +269,36 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     expect(restartedAlice.mls.epoch()).toBe(record.epoch + 1)
   })
 
+  test.each([false, true])(
+    'an adopted bootstrap survives an unresolved successor lookup: transient=%s',
+    async (transient) => {
+      const { s, record } = await crashAfterAdoption()
+      const fetch = s.hub.fetchTopic.bind(s.hub)
+      let failed = false
+      vi.spyOn(s.hub, 'fetchTopic').mockImplementation((params) => {
+        if (transient && !failed && params.topicID === s.topicID && params.limit === 1) {
+          failed = true
+          return Promise.reject(new Error('Transient read failure'))
+        }
+        return fetch(params)
+      })
+      const { restartedAlice, events } = await restartAlice(s)
+      await restartedAlice.peer.replay()
+      await restartedAlice.peer.replay()
+      await restartedAlice.peer.resync()
+      expect(failed).toBe(transient)
+      expect(restartedAlice.mls.epoch()).toBe(record.epoch)
+      expect(events.filter((event) => event.phase === 'bootstrapped')).toHaveLength(1)
+      expect(s.alice.recoveryJournal?.intent()).toBeNull()
+      const journal = s.alice.recoveryJournal
+      if (journal == null) throw new Error('Missing recovery journal')
+      const writes = vi.spyOn(journal, 'putIntent')
+      await restartedAlice.peer.replay()
+      await restartedAlice.peer.replay()
+      expect(writes).not.toHaveBeenCalled()
+    },
+  )
+
   test('restart adoption clears a stranded cursor before a second restart', async () => {
     const { s, record } = await crashAfterAdoption()
     await s.alice.appOutbox.putCommitCursor({ position: null, epoch: record.epoch, stranded: true })
@@ -309,6 +339,55 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     expect(restartedAlice.mls.epoch()).toBe(1)
     expect(journal.intent()?.awaitingBootstrap).toBeNull()
   })
+
+  test.each([false, true])(
+    'an abandoned own commit ahead of the local epoch emits no strand observation: stranded=%s',
+    async (strandedCursor) => {
+      const s = await prepareUnconfirmedRecovery()
+      s.restorePublish()
+      await s.alice.peer.dispose()
+      await s.bob.peer.dispose()
+      s.bob.mls.adopt(s.bob.mls.buildCommit([]))
+      const requestID = crypto.randomUUID()
+      const request = await s.alice.mls.createRecoveryRequest({ requestID, deadlineMs: 600 })
+      const sealed = await s.bob.mls.sealGroupInfo(request)
+      const pending = await s.alice.mls.applyRecovery({ sealed, requestID })
+      if (pending == null || 'renewalRequired' in pending) throw new Error('Missing candidate')
+      const record: RecoveryRecord = {
+        publishID: crypto.randomUUID(),
+        expectedHead: null,
+        commit: pending.commit,
+        commitDigest: digestAppliedCommit(pending.commit),
+        epoch: pending.epoch,
+        requestID,
+        request,
+      }
+      const published = await s.hub.publish({
+        senderDID: 'alice',
+        topicID: s.topicID,
+        retain: 'log',
+        publishID: record.publishID,
+        expectedHead: null,
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.commit,
+          payload: encodeCommitFrame({ commit: record.commit, sealedEntries: new Uint8Array() }),
+        }),
+      })
+      const journal = createMemoryRecoveryJournal({ record })
+      await journal.markAbandoned({ publishID: record.publishID, position: published.sequenceID })
+      if (strandedCursor) {
+        await s.alice.appOutbox.putCommitCursor({ position: null, epoch: 1, stranded: true })
+      }
+      expect((await s.alice.mls.readCommitHeader(record.commit))?.epoch).toBeGreaterThan(
+        s.alice.mls.epoch(),
+      )
+      const { restartedAlice, strands } = await restartAlice(s, { recoveryJournal: journal })
+      await restartedAlice.peer.replay()
+      await restartedAlice.peer.resync()
+      expect(strands).toEqual([])
+      expect(await restartedAlice.appOutbox.getCommitCursor()).toMatchObject({ stranded: true })
+    },
+  )
 
   test('an abandoned identity at a historical epoch does not strand a reset cursor', async () => {
     const { s, journal, record } = await seedRecord()

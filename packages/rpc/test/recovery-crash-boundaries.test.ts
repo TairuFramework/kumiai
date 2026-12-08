@@ -9,7 +9,7 @@ import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { decodeCommitFrame } from '../src/commit-frame.js'
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
-import type { StrandObservation } from '../src/peer.js'
+import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
 import { commitTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { memoryEntryID } from './fixtures/memory-group-mls.js'
@@ -298,6 +298,53 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
     expect((await alice.peer.replay()).reenact ?? []).toEqual([])
     expectSettled({ s, alice, strands, count: 1 })
   })
+
+  test.each([false, true])(
+    'owed bootstrap entries survive an unresolved successor lookup: transient=%s',
+    async (transient) => {
+      const { s, owed, trigger } = await prepareOwedRecovery()
+      const journal = journalOf(s.alice)
+      journal.crashAt({ method: 'clear', applied: false })
+      await trigger()
+      await observeCrash(journal)
+      await s.alice.peer.dispose()
+      journal.revive()
+      const fetch = s.hub.fetchTopic.bind(s.hub)
+      let failed = false
+      vi.spyOn(s.hub, 'fetchTopic').mockImplementation((params) => {
+        if (transient && !failed && params.topicID === s.topicID && params.limit === 1) {
+          failed = true
+          return Promise.reject(new Error('Transient read failure'))
+        }
+        return fetch(params)
+      })
+      const events: Array<RecoveryEvent> = []
+      const alice = makeMLSPeer({
+        hub: s.hub,
+        localDID: 'alice',
+        recoverySecret: s.recoverySecret,
+        options: {
+          restartOf: s.alice,
+          recovery,
+          onRecovery: (event) => {
+            events.push(event)
+          },
+        },
+      })
+      s.peers.push(alice)
+      const reenact = [
+        ...((await alice.peer.replay()).reenact ?? []),
+        ...((await alice.peer.replay()).reenact ?? []),
+      ]
+      await alice.peer.resync()
+      expect(failed).toBe(transient)
+      expect(reenact).toEqual([owed])
+      expect(events.filter((event) => event.phase === 'bootstrapped')).toHaveLength(1)
+      expect(journal.intent()).toBeNull()
+      expect(journal.record()).toBeNull()
+      expect((await alice.peer.replay()).reenact ?? []).toEqual([])
+    },
+  )
 
   test('a crash before the abandon marker keeps the record open until another restart settles it', async () => {
     const s = await prepareOpening(true)

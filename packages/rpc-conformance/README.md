@@ -106,4 +106,5 @@ Positions use the peer walk's lexicographic string ordering. The abandoned snaps
 
 Bootstrap intents name their recovery `publishID`.
 A restart finalises bootstrap only for an adopted or already cleared publication.
-Otherwise, the intent retains its entries in `inFlight` until a later heal adopts them.
+An unresolved successor lookup preserves `awaitingBootstrap` until reconciliation proves the outcome.
+Only a lost, abandoned or proven unadopted publication moves its entries into `inFlight` for a later heal.
