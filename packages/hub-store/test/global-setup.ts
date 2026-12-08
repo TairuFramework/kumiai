@@ -7,6 +7,7 @@ type PostgresServer = { url: string; stop: () => Promise<void> }
 
 let server: PostgresServer | null = null
 let icuDatabase: string | null = null
+const fileDatabasePrefix = `hub_file_${randomUUID().replaceAll('-', '').slice(0, 12)}_`
 
 async function startPostgres(): Promise<PostgresServer | null> {
   const url = process.env.HOZON_POSTGRES_URL?.trim()
@@ -37,6 +38,7 @@ async function startPostgres(): Promise<PostgresServer | null> {
 export async function setup(project: TestProject): Promise<void> {
   server = await startPostgres()
   project.provide('postgresURL', server?.url ?? null)
+  project.provide('postgresFileDatabasePrefix', fileDatabasePrefix)
   let icuURL: string | null = null
   if (server != null) {
     const adapter = new PostgresAdapter({ url: server.url })
@@ -62,11 +64,18 @@ export async function setup(project: TestProject): Promise<void> {
 }
 
 export async function teardown(): Promise<void> {
-  if (server != null && icuDatabase != null) {
+  if (server != null) {
     const adapter = new PostgresAdapter({ url: server.url })
     const db = new Kysely({ dialect: adapter.dialect })
     try {
-      await sql`DROP DATABASE ${sql.id(icuDatabase)} WITH (FORCE)`.execute(db)
+      const { rows } = await sql<{ datname: string }>`
+        SELECT datname FROM pg_database WHERE starts_with(datname, ${fileDatabasePrefix})
+      `.execute(db)
+      const databases = rows.map((row) => row.datname)
+      if (icuDatabase != null) databases.push(icuDatabase)
+      for (const database of databases) {
+        await sql`DROP DATABASE ${sql.id(database)} WITH (FORCE)`.execute(db)
+      }
     } finally {
       await db.destroy()
     }

@@ -5,7 +5,7 @@ import { createHubStoreDefinition, getHubStore } from '../src/index.js'
 import { createPostgresBackend } from './databases.js'
 
 const url = inject('postgresICUURL')
-const backend = url == null ? null : createPostgresBackend(url)
+const backend = url == null ? null : createPostgresBackend(async () => url)
 
 describe.skipIf(backend == null)('chain authority with ICU English collation', () => {
   afterEach(async () => {
