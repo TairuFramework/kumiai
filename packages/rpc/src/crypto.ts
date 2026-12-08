@@ -1,3 +1,5 @@
+import type { SignedHubStatement } from '@kumiai/hub-chain'
+
 export type GroupCryptoExportSecretParams = {
   label: string
   length?: number
@@ -15,6 +17,9 @@ export type GroupCryptoUnwrapParams = {
 }
 
 export type GroupCrypto = {
+  hubEpochKey(): Promise<HubEpochKey>
+  signHubProof(params: GroupCryptoSignHubProofParams): Promise<HubEpochSignature>
+  signHubDelegation(params: GroupCryptoSignHubDelegationParams): Promise<HubEpochSignature>
   epoch(): number
   exportSecret(
     params: GroupCryptoExportSecretParams,
@@ -213,7 +218,13 @@ export type GroupMLSOpenSealedLedgerParams = {
   requestID: string
 }
 
+export type HubAnchorKeys = {
+  genesisKey: Uint8Array
+  initialControllerKey: Uint8Array | null
+}
+
 export type GroupMLS = {
+  hubAnchor(): Promise<HubAnchorKeys | null>
   verifyRecoveryRequest(request: Uint8Array): Promise<VerifiedRecoveryRequest | null>
   confirmationKey(params: GroupMLSConfirmationKeyParams): Promise<RecoveryConfirmationKey>
   sealRecoveryVerdict(params: GroupMLSSealRecoveryVerdictParams): Promise<Uint8Array>
@@ -241,4 +252,20 @@ export type GroupMLS = {
 
 export function isMissingLedgerEntries(error: unknown): boolean {
   return error instanceof Error && error.name === 'MissingLedgerEntriesError'
+}
+
+export type HubEpochKey = { epoch: number; publicKey: Uint8Array }
+export type HubEpochSignature = { epoch: number; node: Uint8Array; signed: SignedHubStatement }
+export type GroupCryptoSignHubProofParams = {
+  audience: string
+  requesterDID: string
+  chainID: Uint8Array
+  issuedAt: number
+}
+export type GroupCryptoSignHubDelegationParams = {
+  chainID: Uint8Array
+  delegateKey: Uint8Array
+  requesterDID: string
+  notAfter: number
+  nonce: Uint8Array
 }

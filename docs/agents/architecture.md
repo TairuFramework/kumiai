@@ -1,22 +1,25 @@
 # Architecture
 
-kumiai (組合, "union / cooperative") is the MLS group-messaging layer -- the top of the stack.
+kumiai (組合, "union / cooperative") is the MLS group-messaging layer - the top of the stack.
 
 This file is the overview: what the packages are, what a host plugs in, and what the design does not
 promise. The domain detail lives in [`docs/reference/`](../reference/), indexed below.
 
 ## Packages
 
-mls (E2EE identity + membership via MLS -- the crypto core), broadcast (generic fan-out),
+mls (E2EE identity + membership via MLS - the crypto core), broadcast (generic fan-out),
 the hub subsystem (hub-protocol, hub-client, hub-server, hub-store, hub-http, hub-tunnel,
-hub-wake), and rpc. One version band while pre-1.0 (young, tightly coupled).
+hub-wake), rpc, and hub-chain.
+`hub-chain` supplies chain identifiers, key derivations and signed statements shared by the hub side and MLS side.
+Those sides never depend on each other.
+Fifteen packages share one version band while pre-1.0 (young, tightly coupled).
 
 `hub-store` provides durable SQL storage through Hozon adapters. `hub-http` composes that store
 with the Teikyo database, access and rate-limit plugins, and the Sozai HTTP server. The hub stack
 therefore depends downward on hozon for persistence and teikyo for HTTP hosting integrations.
 
 Alongside them: **mls-rpc**, the real implementation of rpc's two consumer ports over a live MLS
-handle — until it existed nothing had ever run the ports outside fixtures — **mls-hub**, which owns
+handle - until it existed nothing had ever run the ports outside fixtures - **mls-hub**, which owns
 when a peer's last-resort key package is generated, uploaded, retained, and pruned (the mechanism
 shipped first and nothing decided any of it), and two contract suites, **rpc-conformance**
 (`GroupCrypto`, `GroupMLS`) and **hub-conformance** (the hub store and
@@ -61,8 +64,8 @@ The type requires these stores alongside the `mls` port because they preserve co
 
 |                  |                                                                                                                                                |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GroupCrypto`    | `epoch`, `exportSecret`, `wrap`, `unwrap`, `frameEpoch`, `frameAAD`, `sealEntries`, `openEntries`; optional `pending` for durable app delivery |
-| `GroupMLS`       | commit lifecycle, synchronous `sendAdmission`, recovery preparation and confirmed adoption, verdicts, roster and commit headers                |
+| `GroupCrypto`    | `epoch`, `hubEpochKey`, `signHubProof`, `signHubDelegation`, `exportSecret`, `wrap`, `unwrap`, `frameEpoch`, `frameAAD`, `sealEntries`, `openEntries`; optional `pending` for durable app delivery |
+| `GroupMLS`       | hub anchor keys, commit lifecycle, synchronous `sendAdmission`, recovery preparation and confirmed adoption, verdicts, roster and commit headers                |
 | `CommitJournal`  | single slot preserving commits and revoke holds across the acceptance crash window                                                             |
 | `AnchorStore`    | the anchor and one unresolved advance, repaired before another advance or startup delivery                                                     |
 | `AppOutbox`      | durable ordered log acceptance, encrypted by the host, bounded by `appOutboxLimit`                                                             |
@@ -95,7 +98,7 @@ The delivery worker runs outside the commit and app-lane mutexes.
 ## Stated residuals
 
 Bounds this design has, on purpose, rather than hides:
-- **A member away beyond the retention window** loses those messages — surfaced as a pruned-window
+- **A member away beyond the retention window** loses those messages - surfaced as a pruned-window
   notice from each cursor-bearing fetch, including an empty retained window. Notices can be lost on crash or disposal.
 - **A host advancing outside the peer can lose a rotation secret.** The durable rotation record then
   requires confirmed recovery before publishing or advancing again.
@@ -114,7 +117,7 @@ Bounds this design has, on purpose, rather than hides:
 - **A wake ping tells the push provider that a device received something, and when.** The content
   is sealed and the topic never leaves the hub, but timing is inherent to waking a suspended app.
   Self-hosting the push service collapses this to the hub operator, who already saw the timing.
-- **A wake registry is a `DID → endpoint` map, and that is new linkability at the hub** — a stable
+- **A wake registry is a `DID → endpoint` map, and that is new linkability at the hub** - a stable
   per-device identifier that outlives every group the device belongs to. It is the one thing wake
   adds that the hub did not already have; the hub already saw topics, senders and timing.
 - **A hub restart drops every pending debounce window**, losing at most a trailing summary. The

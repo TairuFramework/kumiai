@@ -1,4 +1,5 @@
 import { stdout } from 'node:process'
+import { setTimeout } from 'node:timers/promises'
 import { createSigningIdentity } from '@kokuin/token'
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest'
 
@@ -20,17 +21,9 @@ import type { GroupProtocolDefinition } from '../src/protocol.js'
 
 afterEach(() => vi.restoreAllMocks())
 
-function gate() {
-  let release = (): void => {}
-  const promise = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  return { promise, release }
-}
-
 async function assertPaused(path: string, invoke: (pause: Promise<void>) => unknown) {
   const boundary = createHostBoundary()
-  const pause = gate()
+  const pause = Promise.withResolvers<void>()
   const method = path.split('.').at(-1) as string
   const port = boundary.wrap({ [method]: () => invoke(pause.promise) })
   const callable = port[method]
@@ -44,7 +37,7 @@ async function assertPaused(path: string, invoke: (pause: Promise<void>) => unkn
   await Promise.resolve()
   await Promise.resolve()
   expect(settled).toBe(false)
-  pause.release()
+  pause.resolve()
   await call
   await drain
   expect(settled).toBe(true)
@@ -85,7 +78,7 @@ describe('host invocation boundary', () => {
 
   test('selects named acceptance members without touching returned data', async () => {
     const boundary = createHostBoundary()
-    const pause = gate()
+    const pause = Promise.withResolvers<void>()
     let calls = 0
     const data = Object.freeze({ validate: () => true })
     let inspected = 0
@@ -130,7 +123,7 @@ describe('host invocation boundary', () => {
     })
     await Promise.resolve()
     expect(settled).toBe(false)
-    pause.release()
+    pause.resolve()
     await accepting
     await drain
     expect(() => commit.onAccepted()).toThrow(PeerDisposedError)
@@ -142,7 +135,7 @@ describe('host invocation boundary', () => {
     'drains and closes the selected construction callback %s',
     async (field) => {
       const boundary = createHostBoundary()
-      const pause = gate()
+      const pause = Promise.withResolvers<void>()
       const callback = vi.fn(async () => pause.promise)
       const selected = wrapPeerHost(boundary, { [field]: callback })
       const invoking = selected[field]?.()
@@ -154,7 +147,7 @@ describe('host invocation boundary', () => {
       await Promise.resolve()
       await Promise.resolve()
       expect(settled).toBe(false)
-      pause.release()
+      pause.resolve()
       await invoking
       await drain
       expect(() => selected[field]?.()).toThrow(PeerDisposedError)
@@ -183,12 +176,13 @@ describe('host invocation boundary', () => {
     expect(pendingRecoveryHostMembers.confirmationKey).toBe('host')
     expect(pendingRecoveryHostMembers.judgeVerdict).toBe('host')
     expect(pendingCommitHostMembers.onAccepted).toBe('host')
+    expect(pendingCommitHostMembers.signRotation).toBe('host')
   })
 
   test('counts a notice even though notifyHost abandons its promise and swallows errors', async () => {
     const output = vi.spyOn(stdout, 'write').mockImplementation(() => true)
     const boundary = createHostBoundary()
-    const pause = gate()
+    const pause = Promise.withResolvers<void>()
     let calls = 0
     const callback = boundary.wrap(async () => {
       calls++
@@ -206,7 +200,7 @@ describe('host invocation boundary', () => {
     expect(settled).toBe(false)
     notifyHost(callback, undefined)
     expect(calls).toBe(1)
-    pause.release()
+    pause.resolve()
     await drain
     expect(output).not.toHaveBeenCalled()
   })
@@ -346,7 +340,7 @@ describe('host invocation boundary', () => {
       callback()
       boundary.close()
       await boundary.drained(Promise.resolve())
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      await setTimeout(0)
       expect(unhandled).not.toHaveBeenCalled()
       const live = createHostBoundary()
       await expect(
@@ -362,7 +356,7 @@ describe('host invocation boundary', () => {
   test('requires close and waits for teardown without starting disposal', async () => {
     const boundary = createHostBoundary()
     await expect(boundary.drained(Promise.resolve())).rejects.toThrow('closed')
-    const teardown = gate()
+    const teardown = Promise.withResolvers<void>()
     boundary.close()
     let settled = false
     const drain = boundary.drained(teardown.promise).then(() => {
@@ -370,7 +364,7 @@ describe('host invocation boundary', () => {
     })
     await Promise.resolve()
     expect(settled).toBe(false)
-    teardown.release()
+    teardown.resolve()
     await drain
   })
 })

@@ -1,4 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
+import { decodeHubStatement, encodeSignedHubStatement, HubStatementError } from '@kumiai/hub-chain'
 import { equalBytes } from '@sozai/bytes'
 
 import {
@@ -8,11 +9,17 @@ import {
   RESERVED_EXTENSION_TYPE,
 } from './anchor.js'
 import { didFromCredential } from './engine/credential.js'
+import {
+  decodeHubControllerChain,
+  HUB_CONTROLLER_EXTENSION_TYPE,
+  verifyHubControllerChain,
+} from './hub-controller.js'
 import type { DeviceOp } from './registry.js'
 import type { RosterState } from './roster.js'
 import type { GroupExtension, IncomingChange, IncomingProposal } from './types.js'
 
 export type CommitPolicyContext = {
+  epoch: bigint
   baseRoster: RosterState
   candidateRoster: RosterState
   didOfLeaf: (leafIndex: number) => string | undefined
@@ -25,7 +32,7 @@ export type CommitPolicyContext = {
   externalCommitDID?: string
 }
 
-function isAdmin(context: CommitPolicyContext, leafIndex: number | undefined): boolean {
+export function isAdminLeaf(context: CommitPolicyContext, leafIndex: number | undefined): boolean {
   if (leafIndex === undefined) {
     return false
   }
@@ -42,21 +49,66 @@ export function evaluateGroupContextExtensions(
   extensions: Array<GroupExtension>,
   context: CommitPolicyContext,
 ): 'accept' | 'reject' {
-  const expected = context.currentExtensions.map((ext) => {
-    return ext.type === LEDGER_HEAD_EXTENSION_TYPE
-      ? {
-          type: LEDGER_HEAD_EXTENSION_TYPE,
-          data: context.expectedHeadExtensionData,
+  const previousIndex = context.currentExtensions.findIndex(
+    (ext) => ext.type === HUB_CONTROLLER_EXTENSION_TYPE,
+  )
+  const nextIndex = extensions.findIndex((ext) => ext.type === HUB_CONTROLLER_EXTENSION_TYPE)
+  if (extensions.filter((ext) => ext.type === HUB_CONTROLLER_EXTENSION_TYPE).length > 1)
+    return 'reject'
+  const previous = context.currentExtensions[previousIndex]
+  const next = extensions[nextIndex]
+  if (previous != null && next == null) return 'reject'
+  if (next != null) {
+    if (previous == null ? nextIndex !== extensions.length - 1 : nextIndex !== previousIndex)
+      return 'reject'
+    if (previous == null || !equalBytes(previous.data, next.data)) {
+      const anchorData = context.currentExtensions.find(
+        (ext) => ext.type === GROUP_ANCHOR_EXTENSION_TYPE,
+      )?.data
+      const anchor = anchorData == null ? null : decodeGroupAnchor(anchorData)
+      if (anchor?.hubInitialController == null) return 'reject'
+      try {
+        const before = previous == null ? [] : decodeHubControllerChain(previous.data)
+        const after = decodeHubControllerChain(next.data)
+        if (after.length !== before.length + 1) return 'reject'
+        for (const [i, entry] of before.entries()) {
+          const candidate = after[i]
+          if (
+            candidate == null ||
+            !equalBytes(encodeSignedHubStatement(entry), encodeSignedHubStatement(candidate))
+          )
+            return 'reject'
         }
-      : ext
-  })
-  let candidate = extensions
+        verifyHubControllerChain({ anchor, entries: after })
+        const last = after.at(-1)
+        if (last == null) return 'reject'
+        const statement = decodeHubStatement(last.statement)
+        if (statement.kind !== 'controllerHandover' || BigInt(statement.epoch) !== context.epoch)
+          return 'reject'
+      } catch (error) {
+        if (error instanceof HubStatementError) return 'reject'
+        throw error
+      }
+    }
+  }
+  const expected = context.currentExtensions
+    .filter((ext) => ext.type !== HUB_CONTROLLER_EXTENSION_TYPE)
+    .map((ext) => {
+      return ext.type === LEDGER_HEAD_EXTENSION_TYPE
+        ? {
+            type: LEDGER_HEAD_EXTENSION_TYPE,
+            data: context.expectedHeadExtensionData,
+          }
+        : ext
+    })
+  const withoutController = extensions.filter((ext) => ext.type !== HUB_CONTROLLER_EXTENSION_TYPE)
+  let candidate = withoutController
   const reservedAlreadyInstalled = expected.some((ext) => ext.type === RESERVED_EXTENSION_TYPE)
   const anchorData = expected.find((ext) => ext.type === GROUP_ANCHOR_EXTENSION_TYPE)?.data
   const lifecycle =
     anchorData instanceof Uint8Array && decodeGroupAnchor(anchorData)?.controller != null
-  if (!lifecycle && !reservedAlreadyInstalled && extensions.length === expected.length + 1) {
-    const reservedIndex = extensions.findIndex((ext) => {
+  if (!lifecycle && !reservedAlreadyInstalled && withoutController.length === expected.length + 1) {
+    const reservedIndex = withoutController.findIndex((ext) => {
       return (
         ext.type === RESERVED_EXTENSION_TYPE &&
         ext.data instanceof Uint8Array &&
@@ -64,7 +116,9 @@ export function evaluateGroupContextExtensions(
       )
     })
     if (reservedIndex !== -1) {
-      candidate = extensions.slice(0, reservedIndex).concat(extensions.slice(reservedIndex + 1))
+      candidate = withoutController
+        .slice(0, reservedIndex)
+        .concat(withoutController.slice(reservedIndex + 1))
     }
   }
   if (candidate.length !== expected.length) return 'reject'
@@ -101,7 +155,7 @@ function evaluateProposal({
       if (addedDID === null) {
         return 'reject'
       }
-      if (isAdmin(context, effectiveSender) && context.candidateRoster.roles.has(addedDID)) {
+      if (isAdminLeaf(context, effectiveSender) && context.candidateRoster.roles.has(addedDID)) {
         return 'accept'
       }
       const addedNorm = normalizeDID(addedDID)
@@ -111,7 +165,7 @@ function evaluateProposal({
     }
     case 'psk':
     case 'reinit':
-      return isAdmin(context, effectiveSender) ? 'accept' : 'reject'
+      return isAdminLeaf(context, effectiveSender) ? 'accept' : 'reject'
     case 'remove': {
       const removedDID = context.didOfLeaf(proposal.removed)
       if (
@@ -120,7 +174,7 @@ function evaluateProposal({
       ) {
         return 'reject'
       }
-      if (isAdmin(context, effectiveSender)) {
+      if (isAdminLeaf(context, effectiveSender)) {
         return 'accept'
       }
       if (effectiveSender !== undefined && proposal.removed === effectiveSender) {
@@ -136,7 +190,7 @@ function evaluateProposal({
     case 'update':
       return 'accept'
     case 'groupContextExtensions':
-      return isAdmin(context, effectiveSender) || context.enactsOnlyDeviceEntries
+      return isAdminLeaf(context, effectiveSender) || context.enactsOnlyDeviceEntries
         ? evaluateGroupContextExtensions(proposal.extensions, context)
         : 'reject'
     default:

@@ -58,7 +58,12 @@ test('the override reads the handle a replacement published', async () => {
 })
 
 test('an absent or short secret from the override is refused, never replaced by the default', async () => {
-  for (const bad of [new Uint8Array(), new Uint8Array(8), 'seed' as unknown as Uint8Array]) {
+  for (const bad of [
+    new Uint8Array(),
+    new Uint8Array(8),
+    new Uint8Array(31),
+    'seed' as unknown as Uint8Array,
+  ]) {
     const { mls } = await port('recovery-invalid', async () => bad)
     await expect(mls.exportRecoverySecret()).rejects.toThrow('recoverySecret')
   }

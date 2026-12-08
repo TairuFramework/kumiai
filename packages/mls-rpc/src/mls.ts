@@ -10,6 +10,7 @@ import {
   openSealedLedger,
   type RecoveryGroupInfo,
   readCommitEntryIDs,
+  readHubAnchorKeys,
   readMessageEpoch,
   recoverySignerEligible,
   sealGroupInfo,
@@ -74,7 +75,7 @@ export type GroupMLSParams = YieldOptions & {
   recoveryBinding?: RecoveryBinding
 }
 
-const MIN_RECOVERY_SECRET_BYTES = 16
+const MIN_RECOVERY_SECRET_BYTES = 32
 
 type PendingRequest = {
   ephemeralPrivateKey: Uint8Array
@@ -159,6 +160,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
   })
 
   const port: GroupMLS = {
+    hubAnchor: () => access.read((group) => readHubAnchorKeys(group.anchor)),
     async verifyRecoveryRequest(request: Uint8Array) {
       try {
         const crypto = await access.read((group) => group.crypto)
@@ -229,7 +231,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
         })),
       )
     },
-
     async readCommitHeader(commit: Uint8Array): Promise<CommitHeader | null> {
       const header = await access.read((group) =>
         group.readCommitHeader(commit, { yield: params.yield }),
@@ -241,7 +242,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
         ...(header.external === true && { external: true }),
       }
     },
-
     async processCommit({ commit, context }): Promise<ProcessCommitResult> {
       const frameEpoch = readMessageEpoch(commit)
       const eligible = await access.read(async (group) => {
@@ -313,7 +313,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
         throw error
       }
     },
-
     async createRecoveryRequest({ requestID, deadlineMs }): Promise<Uint8Array> {
       const { request, ephemeralPrivateKey } = await access.read((group) =>
         createRecoveryRequest({
@@ -329,7 +328,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
       })
       return utf8.encode(request)
     },
-
     async sealGroupInfo(request: Uint8Array): Promise<Uint8Array> {
       return await access.read((group) =>
         sealGroupInfo({
@@ -339,7 +337,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
         }),
       )
     },
-
     async applyRecovery({ sealed, requestID }): Promise<AppliedRecovery> {
       const held = pending.get(requestID)
       if (held == null) return null
@@ -406,21 +403,17 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
       }
       return result
     },
-
     async isLedgerComplete(): Promise<boolean> {
       return await access.read((group) => group.isLedgerComplete())
     },
-
     async getLedger(): Promise<Array<string>> {
       return await access.read((group) => group.getLedger())
     },
-
     async sealLedger(request: Uint8Array): Promise<Uint8Array> {
       return await access.read((group) =>
         sealLedger({ group, request: new TextDecoder().decode(request) }),
       )
     },
-
     async openSealedLedger({ sealed, requestID }): Promise<Array<string> | null> {
       const held = pending.get(requestID)
       if (held == null) return null
@@ -437,7 +430,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
         return null
       }
     },
-
     async bootstrapLedger(tokens: Array<string>): Promise<void> {
       await access.mutate(async (group, persist) => {
         let persisted = false
@@ -454,7 +446,6 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
         }
       })
     },
-
     async exportRecoverySecret(): Promise<Uint8Array> {
       const secret = await access.read(params.recoverySecret ?? deriveRecoverySecret)
       if (!(secret instanceof Uint8Array) || secret.length < MIN_RECOVERY_SECRET_BYTES) {

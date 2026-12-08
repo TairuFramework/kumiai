@@ -17,7 +17,7 @@ import {
 import type { GroupProtocolDefinition } from '../../src/protocol.js'
 import { createMemoryAnchorStore, type MemoryAnchorStore } from './anchor.js'
 import { createMemoryAppCursorStore, type MemoryAppCursorStore } from './app-cursor.js'
-import { createFakeCrypto, type FakeCrypto } from './fake-crypto.js'
+import { createFakeCrypto, type FakeCrypto, withFakeRotationSigner } from './fake-crypto.js'
 import { createMemoryCommitJournal, type MemoryCommitJournal } from './journal.js'
 import {
   createMemoryGroupMLS,
@@ -189,16 +189,20 @@ export function buildLedgerCommit({
     await options.onBuild?.()
     options.framedAt?.push(member.mls.epoch())
     const commit = member.mls.buildCommit(tokens)
-    return {
-      commit,
-      tokens: [],
-      bodies: tokens,
-      kind: 'ledger',
-      journal: commit,
-      onAccepted: async () => {
-        adoptJournalledBlob(member.mls, commit)
+    return withFakeRotationSigner({
+      parent: member.crypto,
+      childEpoch: member.mls.epoch() + 1,
+      pending: {
+        commit,
+        tokens: [],
+        bodies: tokens,
+        kind: 'ledger',
+        journal: commit,
+        onAccepted: async () => {
+          adoptJournalledBlob(member.mls, commit)
+        },
       },
-    }
+    })
   }
 }
 
@@ -217,16 +221,20 @@ export function buildRemoveCommit({
     await options.onBuild?.()
     options.framedAt?.push(member.mls.epoch())
     const commit = member.mls.buildCommit([], { removes: [victimDID] })
-    return {
-      commit,
-      tokens: [],
-      bodies: [],
-      kind: 'remove',
-      journal: commit,
-      onAccepted: async () => {
-        adoptJournalledBlob(member.mls, commit)
+    return withFakeRotationSigner({
+      parent: member.crypto,
+      childEpoch: member.mls.epoch() + 1,
+      pending: {
+        commit,
+        tokens: [],
+        bodies: [],
+        kind: 'remove',
+        journal: commit,
+        onAccepted: async () => {
+          adoptJournalledBlob(member.mls, commit)
+        },
       },
-    }
+    })
   }
 }
 
@@ -245,17 +253,21 @@ export function buildInviteCommit({
     await options.onBuild?.()
     options.framedAt?.push(member.mls.epoch())
     const commit = member.mls.buildCommit([], { adds: [inviteeDID] })
-    return {
-      commit,
-      tokens: [],
-      bodies: [],
-      kind: 'invite',
-      journal: commit,
-      onAccepted: async () => {
-        adoptJournalledBlob(member.mls, commit)
-        member.welcomes.push(inviteeDID)
+    return withFakeRotationSigner({
+      parent: member.crypto,
+      childEpoch: member.mls.epoch() + 1,
+      pending: {
+        commit,
+        tokens: [],
+        bodies: [],
+        kind: 'invite',
+        journal: commit,
+        onAccepted: async () => {
+          adoptJournalledBlob(member.mls, commit)
+          member.welcomes.push(inviteeDID)
+        },
       },
-    }
+    })
   }
 }
 
@@ -274,16 +286,20 @@ export function buildReplaceCommit({
     await options.onBuild?.()
     options.framedAt?.push(member.mls.epoch())
     const commit = member.mls.buildCommit([], { adds: [inviteeDID], removes: [inviteeDID] })
-    return {
-      commit,
-      tokens: [],
-      bodies: [],
-      kind: 'invite',
-      journal: commit,
-      onAccepted: async () => {
-        adoptJournalledBlob(member.mls, commit)
-        member.welcomes.push(inviteeDID)
+    return withFakeRotationSigner({
+      parent: member.crypto,
+      childEpoch: member.mls.epoch() + 1,
+      pending: {
+        commit,
+        tokens: [],
+        bodies: [],
+        kind: 'invite',
+        journal: commit,
+        onAccepted: async () => {
+          adoptJournalledBlob(member.mls, commit)
+          member.welcomes.push(inviteeDID)
+        },
       },
-    }
+    })
   }
 }

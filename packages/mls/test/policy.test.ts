@@ -1,4 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
+import type { SignedHubStatement } from '@kumiai/hub-chain'
 import type { Credential } from 'ts-mls'
 import { defaultCredentialTypes, defaultProposalTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
@@ -49,6 +50,7 @@ function context(overrides: Partial<CommitPolicyContext> = {}): CommitPolicyCont
     [THIRD_LEAF, THIRD_DID],
   ])
   return {
+    epoch: 100n,
     baseRoster,
     candidateRoster: baseRoster,
     didOfLeaf: (leafIndex) => leaves.get(leafIndex),
@@ -895,4 +897,98 @@ test('lifecycle extension policy pins caller bytes and refuses reserved installa
     'reject',
   )
   expect(evaluate([anchor, headExtension(HEAD_BYTES)])).toBe('reject')
+})
+
+test('members refuse every hub-controller change but one valid append', async () => {
+  const { hubKeyPairFromSeed, deriveChainID, signHubStatement, encodeSignedHubStatement } =
+    await import('@kumiai/hub-chain')
+  const { encodeHubControllerChain, HUB_CONTROLLER_EXTENSION_TYPE } = await import(
+    '../src/index.js'
+  )
+  const { encodeGroupAnchor } = await import('../src/anchor.js')
+  const filled = (seed: number) => new Uint8Array(32).fill(seed)
+  const genesis = hubKeyPairFromSeed(filled(10)).publicKey
+  const c0 = hubKeyPairFromSeed(filled(11))
+  const c1 = hubKeyPairFromSeed(filled(12))
+  const chainID = deriveChainID(genesis)
+  const { toB64U } = await import('@sozai/codec')
+  const anchor = {
+    creatorDID: ADMIN_DID,
+    version: 1,
+    hubGenesis: toB64U(genesis),
+    hubInitialController: toB64U(c0.publicKey),
+  }
+  const current = [anchorExtension(encodeGroupAnchor(anchor)), headExtension(HEAD_BYTES)]
+  const sign = (overrides = {}, signer = c0) =>
+    signHubStatement({
+      secretKey: signer.secretKey,
+      statement: {
+        kind: 'controllerHandover',
+        chainID,
+        epoch: 100,
+        controllerKey: c1.publicKey,
+        index: 1,
+        ...overrides,
+      },
+    })
+  const ext = (entries: Array<SignedHubStatement>) => ({
+    type: HUB_CONTROLLER_EXTENSION_TYPE,
+    data: encodeHubControllerChain(entries),
+  })
+  const valid = sign()
+  const evaluate = (extensions: Array<GroupExtension>, previous = current) =>
+    defaultCommitPolicy({
+      incoming: commit(ADMIN_LEAF, [withSender(gceProposal(extensions), undefined)]),
+      context: context({ epoch: 100n, currentExtensions: previous }),
+    })
+  expect(evaluate([...current, ext([valid])])).toBe('accept')
+  const signature = valid.signature.slice()
+  signature[0] = (signature[0] ?? 0) ^ 1
+  const wrongKind = signHubStatement({
+    secretKey: c0.secretKey,
+    statement: { kind: 'controllerAdoption', chainID, parent: filled(1), child: filled(2), seq: 1 },
+  })
+  for (const invalid of [
+    sign({}, c1),
+    sign({ index: 2 }),
+    sign({ epoch: 99 }),
+    sign({ epoch: 101 }),
+    sign({ chainID: deriveChainID(hubKeyPairFromSeed(filled(9)).publicKey) }),
+    wrongKind,
+    { ...valid, signature },
+  ]) {
+    expect(evaluate([...current, ext([invalid])])).toBe('reject')
+  }
+  const second = sign({ epoch: 101, index: 2 }, c1)
+  expect(evaluate([...current, ext([valid, second])])).toBe('reject')
+  expect(
+    evaluate([...current, ext([valid, sign({ index: 2 }, c1)])], [...current, ext([valid])]),
+  ).toBe('reject')
+  const previous = [...current, ext([sign({ epoch: 99 })])]
+  expect(evaluate(current, previous)).toBe('reject')
+  expect(evaluate([...current, ext([valid, sign({ index: 2 }, c1)])], previous)).toBe('reject')
+  expect(
+    evaluate([
+      anchorExtension(encodeGroupAnchor({ ...anchor, app: 'changed' })),
+      headExtension(HEAD_BYTES),
+      ext([valid]),
+    ]),
+  ).toBe('reject')
+  expect(evaluate([...current, ext([valid]), ext([valid])])).toBe('reject')
+  expect(evaluate([ext([valid]), ...current])).toBe('reject')
+  expect(evaluate([ext([sign({ epoch: 99 })]), ...current], previous)).toBe('reject')
+  const entries = []
+  let signer = c0
+  for (let i = 0; i < 65; i++) {
+    const next = hubKeyPairFromSeed(filled(20 + i))
+    entries.push(sign({ epoch: i + 36, index: i + 1, controllerKey: next.publicKey }, signer))
+    signer = next
+  }
+  const before = [...current, ext(entries.slice(0, 64))]
+  const { concatBytes } = await import('@sozai/bytes')
+  const oversized = {
+    type: HUB_CONTROLLER_EXTENSION_TYPE,
+    data: concatBytes([Uint8Array.of(65), ...entries.map(encodeSignedHubStatement)]),
+  }
+  expect(evaluate([...current, oversized], before)).toBe('reject')
 })

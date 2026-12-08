@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { encodeMultibase, normalizeDID } from '@kokuin/token'
+import { assertHubPublicKey } from '@kumiai/hub-chain'
 import { XWING_KEM } from '@kumiai/mls'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -11,6 +12,7 @@ import { createRuntime } from '@sozai/runtime'
 import type {
   CommitHeader,
   GroupMLS,
+  HubAnchorKeys,
   OpenedRecoveryVerdict,
   PendingRecovery,
   RecoveryVerdict,
@@ -130,6 +132,7 @@ export type MemoryGroupMLSSnapshot = {
   admissions: Array<[number, string]>
   binding?: MemoryRecoveryBinding
   controllerLog?: MemoryControllerLog
+  hubAnchor?: HubAnchorKeys | null
   unusable: Array<string>
   commits: number
   seen: number
@@ -141,6 +144,7 @@ export type MemoryGroupMLSRestartOverrides = {
 }
 
 export type MemoryGroupMLSOptions = {
+  hubAnchor?: HubAnchorKeys | null
   restore?: MemoryGroupMLSSnapshot
   lineage?: string
   controllerLog?: MemoryControllerLog
@@ -421,6 +425,22 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
           ...restored,
           bodies: undefined,
           lineage: creationOptions.lineage ?? restored.lineage,
+        }
+  if (options.hubAnchor != null) {
+    assertHubPublicKey(options.hubAnchor.genesisKey)
+    if (options.hubAnchor.initialControllerKey !== null) {
+      assertHubPublicKey(options.hubAnchor.initialControllerKey)
+    }
+  }
+  const hubAnchor =
+    options.hubAnchor == null
+      ? null
+      : {
+          genesisKey: new Uint8Array(options.hubAnchor.genesisKey),
+          initialControllerKey:
+            options.hubAnchor.initialControllerKey === null
+              ? null
+              : new Uint8Array(options.hubAnchor.initialControllerKey),
         }
   const recoverySecret = options.recoverySecret ?? new Uint8Array(32).fill(0x33)
   let controllerLog =
@@ -741,6 +761,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       admissions: [...admissions],
       binding,
       controllerLog,
+      hubAnchor,
       unusable: [...unusable],
       commits,
       seen,
@@ -1132,7 +1153,19 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
         },
       }
     },
+    async hubAnchor() {
+      return hubAnchor === null
+        ? null
+        : {
+            genesisKey: new Uint8Array(hubAnchor.genesisKey),
+            initialControllerKey:
+              hubAnchor.initialControllerKey === null
+                ? null
+                : new Uint8Array(hubAnchor.initialControllerKey),
+          }
+    },
     exportRecoverySecret() {
+      if (recoverySecret.length < 32) throw new Error('Recovery secret must be at least 32 bytes')
       return recoverySecret
     },
   }

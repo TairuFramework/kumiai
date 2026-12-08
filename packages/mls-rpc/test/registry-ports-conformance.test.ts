@@ -1,9 +1,11 @@
+import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import { serializeGroupState } from '@kumiai/mls'
 import {
   createGroupCrypto,
   createGroupMLS,
   createRegistryGroupCrypto,
   createRegistryHandleAccess,
+  createRotationSigner,
   GroupHandleRegistry,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
@@ -20,6 +22,7 @@ import {
   testGroupMLSConformance,
   testPendingGroupCryptoConformance,
 } from '@kumiai/rpc-conformance'
+import { equalBytes } from '@sozai/bytes'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
@@ -33,8 +36,19 @@ for (const fast of [true, false]) {
     label: fast
       ? 'createRegistryGroupCrypto over the memory world'
       : 'createGroupCrypto over registry HandleAccess',
-    createGroup: async ({ size, id }) => {
-      const group = await createRegistryGroup({ size, id: `registry-crypto-${fast}-${id}` })
+    createGroup: async ({ size, id, hub = true }) => {
+      const group = await createRegistryGroup({
+        size,
+        id: `registry-crypto-${fast}-${id}`,
+        ...(hub
+          ? {
+              hub: {
+                genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+                initialControllerKey: null,
+              },
+            }
+          : {}),
+      })
       let hintOffset = 0
       const accesses = group.members.map((member) =>
         createRegistryHandleAccess({
@@ -78,6 +92,19 @@ for (const fast of [true, false]) {
           }
         },
         members,
+        rotate: async (transcript) => {
+          const parent = group.real.committer.handle
+          const commit = await buildRealCommit(group.real, {})
+          const rotation = await createRotationSigner({
+            parent,
+            child: group.real.committer.handle,
+          }).signRotation(transcript)
+          for (const access of accesses)
+            await access.mutate((handle, persist) =>
+              handle.processMessage({ message: commit, persist }),
+            )
+          return rotation
+        },
         advance: async () => {
           const commit = await buildRealCommit(group.real, {})
           for (const access of accesses)
@@ -194,10 +221,7 @@ testPendingGroupCryptoConformance({
       },
       liveContextOwned: () => {
         const state = serializeGroupState(live).mlsState
-        return (
-          state.length === storedState.length &&
-          state.every((byte, index) => byte === storedState[index])
-        )
+        return equalBytes(state, storedState)
       },
       liveState: () => serializeGroupState(live).mlsState,
       persistCalls: () => member.store.count('saveOpened'),
@@ -236,8 +260,8 @@ testGroupMLSConformance({
   createBoundAdmission: (binding) => createRealBoundAdmission(boundAccess, binding),
   createBoundRecovery: (binding) =>
     createRealBoundRecovery({ makeAccess: boundAccess, options: {}, bindingKind: binding }),
-  createGroup: async ({ size, id }) => {
-    const group = await createRegistryGroup({ size, id: `registry-mls-${id}` })
+  createGroup: async ({ size, id, hub }) => {
+    const group = await createRegistryGroup({ size, id: `registry-mls-${id}`, hub })
     let hintOffset = 0
     return {
       groupID: group.groupID,

@@ -8,6 +8,7 @@ import {
 
 import type { GroupAnchor } from '../anchor.js'
 import { type TokenLookup, tokenSetOf } from '../capability-tokens.js'
+import { HUB_CONTROLLER_EXTENSION_TYPE } from '../hub-controller.js'
 import { denySetOf } from '../registry.js'
 import type { GroupExtension, GroupOptions, LeafCapabilities, YieldOptions } from '../types.js'
 import { createDIDAuthenticationService, type JudgingContext } from './authentication.js'
@@ -174,7 +175,11 @@ export function buildLeafCapabilities(
 ): LeafCapabilities {
   if (override != null) return override
   const base = defaultLeafCapabilities()
-  const types = new Set<number>([...base.extensions, ...extensions.map((e) => e.type)])
+  const types = new Set<number>([
+    ...base.extensions,
+    HUB_CONTROLLER_EXTENSION_TYPE,
+    ...extensions.map((e) => e.type),
+  ])
   return { ...base, extensions: [...types] }
 }
 

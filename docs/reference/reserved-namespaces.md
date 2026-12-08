@@ -1,13 +1,13 @@
 # Reserved namespaces
 
-What a host may not define. kumiai reserves two string prefixes and three MLS extension types, and
+What a host may not define. kumiai reserves two string prefixes and five MLS extension types, and
 explains one it uses without reserving. Both prefixes name kumiai, so a host can tell at a glance
 what is not theirs.
 
 **Application entry types and topic labels must not start with either prefix.** Everything else is
-yours, including `group.` — reserved until 2026-07-20, now application space.
+yours, including `group.` - reserved until 2026-07-20, now application space.
 
-## `kumiai.` — control-ledger entry types
+## `kumiai.` - control-ledger entry types
 
 `kumiai.role`, `kumiai.device`, `kumiai.recovery-request`, `kumiai.recovery-groupinfo` and `kumiai.recovery-verdict`.
 
@@ -20,7 +20,7 @@ The envelope fold **fails closed** on an unknown `kumiai.*` type: it rejects the
 than surfacing the entry unread. An entry in a reserved, authority-bearing namespace that no one
 understands must never be passed on.
 
-## `kumiai/` — labels and domain separators
+## `kumiai/` - labels and domain separators
 
 Three different kinds of string share this prefix. They are not interchangeable, and the grouping
 below is by _what the string is used for_, not by which package holds it.
@@ -40,17 +40,19 @@ Fed to `deriveTopicID` as the `label` argument. All live in `packages/rpc/src/to
 ### Exporter labels
 
 Passed as the caller-supplied `label` to `GroupCrypto.exportSecret`, which is why they are reserved
-rather than merely conventional — a host passing one of these would be handed key material that is
+rather than merely conventional - a host passing one of these would be handed key material that is
 not its to hold.
 
 | Label                      | Constant                                                 | Purpose                              |
 | -------------------------- | -------------------------------------------------------- | ------------------------------------ |
 | `kumiai/recovery/v1`       | `RECOVERY_LABEL` (`packages/mls-rpc/src/mls.ts:27`)      | The lifelong recovery secret         |
-| `kumiai/ledger-entries/v1` | `ENTRY_SEAL_LABEL` (`packages/mls-rpc/src/crypto.ts:14`) | Sealing a commit's ledger-entry blob |
+| `kumiai/ledger-entries/v1` | `ENTRY_SEAL_LABEL` (`packages/mls-rpc/src/export-labels.ts`) | Sealing a commit's ledger-entry blob |
+| `kumiai/hub-epoch-key/v1` | `HUB_EPOCH_KEY_LABEL` (`packages/mls/src/hub-epoch-key.ts`) | A 32-byte MLS exporter seed for the epoch's Ed25519 hub key, with empty context |
 
-`@kumiai/mls-rpc`'s `exportSecret` **refuses `kumiai/ledger-entries/v1` outright**
-(`packages/mls-rpc/src/crypto.ts:130-135`) — a caller passing it would otherwise be handed the
-ledger-entry key.
+Both `createGroupCrypto` and `createRegistryGroupCrypto` in `@kumiai/mls-rpc` refuse
+`kumiai/ledger-entries/v1` and `kumiai/hub-epoch-key/v1` through `exportSecret`.
+These labels expose ledger-entry and hub signing keys.
+The shared guard lives in `packages/mls-rpc/src/export-labels.ts`.
 
 Recovery confirmation also uses the reserved exporter label `kumiai.rejoin-confirm`, despite its historical dotted spelling.
 Its framed context binds group, publication position and commit digest at the speculative target epoch.
@@ -70,8 +72,14 @@ reserved prefix and a host must not collide with them.
 | `kumiai/mls/recovery-verdict/v1`     | `packages/mls/src/recovery-verdict.ts`                    | Recovery-verdict HPKE `info`              |
 | `kumiai/mls/recovery-verdict-aad/v1` | `packages/mls/src/recovery-verdict.ts`                    | Recovery-verdict AAD domain               |
 | `kumiai/mls/recovery-ledger-aad/v1`  | `packages/mls/src/recovery.ts:81`                         | Recovery-ledger AAD domain                |
+| `kumiai/hub-chain/v1` | `packages/hub-chain/src/chain.ts` | SHA-256 chain identifier domain |
+| `kumiai/hub-node/v1` | `packages/hub-chain/src/chain.ts` | SHA-256 node identifier domain |
+| `kumiai/hub-topic/v1` | `packages/hub-chain/src/chain.ts` | SHA-256 bound-topic identifier domain |
+| `kumiai/hub-rendezvous/v1` | `packages/hub-chain/src/chain.ts` | Rendezvous key HKDF info |
+| `kumiai/hub-controller/v1` | `packages/hub-chain/src/chain.ts` | Controller key HKDF info |
+| `kumiai/hub-statement/v1` | `packages/hub-chain/src/hub-statement.ts` | Signed statement domain |
 
-> `kumiai/topic/v1` was previously documented as a topic label. It is not one — it is the HKDF `info`
+> `kumiai/topic/v1` was previously documented as a topic label. It is not one - it is the HKDF `info`
 > prefix that _every_ topic derivation is built on, one level below the labels in the first table.
 
 `kumiai/conformance/export-a` and `kumiai/conformance/export-b` also exist, in
@@ -80,8 +88,8 @@ two different secrets. They are test fixtures, not part of the reserved surface 
 
 ## MLS extension types
 
-A reservation of a different kind. Four type numbers in `packages/mls/src/anchor.ts`, advertised by
-every member leaf from the moment it joins:
+A reservation of a different kind. Five type numbers, advertised by every new member leaf through `controlCapabilities()` in
+`packages/mls/src/anchor.ts`:
 
 | Number   | Constant                      | Carries                 |
 | -------- | ----------------------------- | ----------------------- |
@@ -89,9 +97,10 @@ every member leaf from the moment it joins:
 | `0xf101` | `LEDGER_HEAD_EXTENSION_TYPE`  | The control-ledger head |
 | `0xf102` | `RESERVED_EXTENSION_TYPE`     | Reserved, unused today  |
 | `0xf103` | `CAPABILITY_TOKENS_EXTENSION_TYPE` | Capability token closure in KeyPackage, Welcome GroupInfo and exported GroupInfo |
+| `0xf104` | `HUB_CONTROLLER_EXTENSION_TYPE` (`packages/mls/src/anchor.ts`) | Append-only hub-controller handover chain in GroupContext; positions are 1-based, starting at 1 |
 
 RFC 9420 requires a leaf to advertise a custom extension type before it can be installed, and leaves
-cannot be rewritten — so a type introduced after members have already joined can never be installed
+cannot be rewritten - so a type introduced after members have already joined can never be installed
 into their group, and the only remedy is re-admitting everyone. `0xf102` is reserved now, for that
 reason, before anything needs it.
 
@@ -99,7 +108,7 @@ reason, before anything needs it.
 groups' extension lists and every member's capabilities. It does **not** buy a data channel that can
 be opened later without a flag day: `packages/mls/src/policy.ts:99-118` admits the added entry only
 when it is not already installed, the list grew by exactly one, and its data is a zero-length
-`Uint8Array` — then strips it before the positional compare. _Populating_ `0xf102` remains a policy
+`Uint8Array` - then strips it before the positional compare. _Populating_ `0xf102` remains a policy
 change every peer must ship before any peer can commit it.
 
 ## The one MLS extension type kumiai uses but does not reserve
@@ -109,7 +118,7 @@ change every peer must ship before any peer can commit it.
 draft-ietf-mls-extensions, and the number is the draft's.
 
 **The rule above does not apply to it.** A leaf must advertise a custom extension type before it can
-be installed — that is what makes the reserved GroupContext types work — but `last_resort` is a
+be installed - that is what makes the reserved GroupContext types work - but `last_resort` is a
 **KeyPackage** extension (`Message(s): KP`), and RFC 9420's capabilities rule binds leaf-node
 extensions only. ts-mls follows the RFC here, checking a peer's declared capabilities against leaf
 extensions alone. So `controlCapabilities()` does not list `0x000A`, and that is correct rather than

@@ -103,7 +103,7 @@ function injectVerdict({ s, verdict, reason = 'policy', firstOnly, freshRefused 
         s.asked.push(request)
         if (!firstOnly || frames(s).length === 1) {
           const fresh = freshRefused && frames(s).length > 1
-          const sealed = sealMemoryRecoveryVerdict({
+          const sealed = await sealMemoryRecoveryVerdict({
             request: request.request,
             signer: 'bob',
             verdict: {

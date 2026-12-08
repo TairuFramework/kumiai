@@ -1,4 +1,5 @@
 import { createIdentity } from '@kokuin/token'
+import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import {
   type ConformanceAppOutbox,
   type ConformanceCryptoMember,
@@ -20,7 +21,7 @@ import {
   type PendingAppFrame,
 } from '../src/crypto.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
-import { createFakeCrypto } from './fixtures/fake-crypto.js'
+import { createFakeCrypto, signFakeRotation } from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import {
   createMemoryGroupMLS,
@@ -45,11 +46,17 @@ function didAt(index: number): string {
 
 testGroupCryptoConformance({
   label: 'createFakeCrypto',
-  createGroup: async ({ size }) => {
+  createGroup: async ({ size, hub = true }) => {
+    const hubAnchor = hub
+      ? {
+          genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+          initialControllerKey: null,
+        }
+      : null
     let hintOffset = 0
     const members = Array.from({ length: size }, (_, index) => ({
       did: didAt(index),
-      crypto: createFakeCrypto({ epoch: 1, localDID: didAt(index) }),
+      crypto: createFakeCrypto({ epoch: 1, localDID: didAt(index), hubAnchor }),
     }))
     return {
       members: members.map((member) => ({
@@ -58,6 +65,18 @@ testGroupCryptoConformance({
       })),
       setEpochHintOffset: (offset) => {
         hintOffset = offset
+      },
+      rotate: async (transcript) => {
+        const member = members[0]
+        if (member == null) throw new Error('missing member')
+        const rotation = signFakeRotation({
+          epoch: member.crypto.epoch(),
+          childEpoch: member.crypto.epoch() + 1,
+          hubAnchor,
+          transcript,
+        })
+        for (const member of members) member.crypto.setEpoch(member.crypto.epoch() + 1)
+        return rotation
       },
       advance: async () => {
         for (const member of members) member.crypto.setEpoch(member.crypto.epoch() + 1)
@@ -359,7 +378,7 @@ testGroupMLSConformance({
   label: 'createMemoryGroupMLS',
   createBoundRecovery,
   createBoundAdmission: createBoundRecovery,
-  createGroup: async ({ size, id }) => {
+  createGroup: async ({ size, id, hub }) => {
     let hintOffset = 0
     const dids = Array.from({ length: size }, (_, index) => didAt(index))
     const roster = [COMMITTER_DID, ...dids]
@@ -367,6 +386,7 @@ testGroupMLSConformance({
     const members = dids.map((did) => ({
       did,
       mls: createMemoryGroupMLS({
+        hubAnchor: hub,
         groupID: id,
         localDID: did,
         members: roster,

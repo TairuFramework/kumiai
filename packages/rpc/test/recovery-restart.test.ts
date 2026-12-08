@@ -179,7 +179,7 @@ function injectVerdict(s: UnconfirmedRecoveryStart, verdict: 'superseded' | 'ref
       const frame = decodeHandshakeFrame(params.payload)
       if (frame.kind === HANDSHAKE_KIND.recoveryConfirmRequest) {
         const request = decodeRecoveryConfirmRequest(frame.payload)
-        const sealed = sealMemoryRecoveryVerdict({
+        const sealed = await sealMemoryRecoveryVerdict({
           request: request.request,
           signer: 'bob',
           verdict: {

@@ -14,6 +14,18 @@ The genesis anchor is immutable and keeps version 1.
 Malformed lifecycle fields refuse the group, including on future-version anchors.
 Every lifecycle peer must run the same release. Older peers ignore these fields and enforce incompatible credential rules.
 
+The immutable `0xf100` genesis anchor optionally carries `hubGenesis` and `hubInitialController` as base64url 32-byte Ed25519 public keys.
+Decoding rejects malformed keys and `hubInitialController` without `hubGenesis`, including on future-version anchors.
+The current controller key is the head of the handover chain in `0xf104`, rooted at `hubInitialController`.
+A handover commit appends one verified entry and never changes the anchor.
+In a controlled group every member leaf counts as admin for a controller change; the lifecycle
+gate still applies lapse and binding checks. In an uncontrolled group only an admin leaf may
+change it. In every case the handover must carry a valid signature by the current controller key.
+Controlled leaves prove a binding to the group controller, so this authority covers its member devices.
+The handover list position is 1-based; the first handover has index 1.
+Older implementations drop these fields on decode and derive different recovery secrets, commit topics and rendezvous topics, making them incompatible with such groups.
+Leaves whose capabilities predate `0xf104` block handover commits in their group.
+
 Every member may admit agents and enact consumer ledger entries.
 The roster seeds H as admin. Lifecycle groups reject `kumiai.role` entries.
 Invites carry `recipientDID`, bind the key package to that recipient, and carry optional consumer `entries` without a role grant.

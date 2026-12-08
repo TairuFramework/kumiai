@@ -10,9 +10,11 @@ export {
   encodeGroupAnchor,
   GROUP_ANCHOR_EXTENSION_TYPE,
   type GroupAnchor,
+  type HubAnchorKeys,
   LEDGER_HEAD_EXTENSION_TYPE,
   readGroupAnchor,
   readGroupAnchorExtension,
+  readHubAnchorKeys,
 } from './anchor.js'
 export {
   type MintLeafCapabilityParams,
@@ -191,6 +193,7 @@ export {
   type SendAdmission,
 } from './group.js'
 export type { CommitInviteParams, CommitLedgerEntriesParams } from './group-commit.js'
+export { type CommitHubHandoverParams, commitHubHandover } from './group-commit.js'
 export {
   isGenerationExpired,
   isRatchetWindowExceeded,
@@ -296,6 +299,20 @@ export {
   SETTLE_PROMPT_EPOCH_EVENTS,
   settleAdvisory,
 } from './history.js'
+export {
+  decodeHubControllerChain,
+  encodeHubControllerChain,
+  HUB_CONTROLLER_EXTENSION_TYPE,
+  readHubControllerKey,
+  type VerifyHubControllerChainParams,
+  verifyHubControllerChain,
+} from './hub-controller.js'
+export {
+  type DeriveHubEpochKeyParams,
+  deriveHubEpochKey,
+  HUB_EPOCH_KEY_LABEL,
+  type HubEpochKeyPair,
+} from './hub-epoch-key.js'
 export type { SignLedgerEntryParams, VerifyLedgerEntryParams } from './ledger.js'
 export {
   type LedgerEntry,

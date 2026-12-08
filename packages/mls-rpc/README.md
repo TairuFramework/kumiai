@@ -43,6 +43,27 @@ depend on both.
 - `MLSEncryptor({ registry, groupID, peerDID, role })` - the `@kumiai/hub-tunnel` `Encryptor` for
   one peer of a group, over an `MLSEncryptorRegistry` (see below).
 
+## Hub chain signing
+
+Both `createGroupCrypto` and `createRegistryGroupCrypto` implement `hubEpochKey`, `signHubProof` and `signHubDelegation` under handle access.
+They return epoch-paired public material and signatures, erasing temporary signing seeds.
+Proof, delegation and rotation signing require a hub anchor and refuse a `chainID` that differs
+from `deriveChainID` of its genesis key.
+Both refuse `kumiai/hub-epoch-key/v1` and `kumiai/ledger-entries/v1` through `exportSecret`.
+`createGroupMLS` supplies `hubAnchor()` from the immutable MLS anchor.
+Every pending commit builder supplies `signRotation`, which closes when `onAccepted` runs.
+
+The signing helpers are also exported:
+
+- `assertExportLabel` - refuse the two reserved signing and sealing exporter labels.
+- `readHubEpochKey` - read the handle's epoch-paired public hub key.
+- `signHubProofForHandle` / `SignHubProofForHandleParams` - sign a proof with the handle's epoch key.
+- `signHubDelegationForHandle` / `SignHubDelegationForHandleParams` - sign a delegation with the handle's epoch key.
+- `createRotationSigner` / `CreateRotationSignerParams` / `RotationSigner` - sign transitions between parent and child handles, including an appended handover's digest.
+- `withRotationSigner` / `WithRotationSignerParams` - attach signing and close it before the pending commit's acceptance callback.
+
+`publishRevokeProof` accepts any peer exposing `commit`.
+
 ## GroupHandleRegistry
 
 `GroupHandleRegistry<TScope>` takes `scopes`, optional `hooks`, a `runtime` and an optional `logger`.
@@ -289,7 +310,7 @@ steps over as a commit it will never apply.
 
 `exportRecoverySecret` defaults to `deriveRecoverySecret`, the anchor KDF. A host whose groups
 already rendezvous on another secret passes `recoverySecret: (handle) => ...` for every restore of
-those groups: both the commit and the rendezvous topic follow it. A result under 16 bytes or a throw
+those groups: both the commit and the rendezvous topic follow it. A result under 32 bytes or a throw
 is refused; the default is never tried as a fallback.
 
 ## Two seals, one exporter

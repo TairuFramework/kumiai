@@ -5,9 +5,10 @@ import {
   type RevokeProofInput,
   revokeWithProof,
 } from '@kumiai/mls'
-import type { GroupMLS, GroupPeer, GroupProtocolDefinition } from '@kumiai/rpc'
+import type { CommitDriverPeer, GroupMLS } from '@kumiai/rpc'
 
 import { guardedReplace } from './access.js'
+import { withRotationSigner } from './hub-signing.js'
 import { groupHandleAccess } from './mls.js'
 
 export type RevokeJournalOptions = {
@@ -18,15 +19,15 @@ export type PublishRevokeResult =
   | { status: 'committed'; epoch: number; effects: Array<EffectClaim> }
   | Exclude<RevokeBuildResult, { status: 'built' }>
 
-export type PublishRevokeProofParams<Protocols extends Record<string, GroupProtocolDefinition>> = {
-  peer: GroupPeer<Protocols>
+export type PublishRevokeProofParams = {
+  peer: CommitDriverPeer
   mls: GroupMLS
   input: RevokeProofInput
   options: RevokeJournalOptions
 }
 
-export async function publishRevokeProof<Protocols extends Record<string, GroupProtocolDefinition>>(
-  params: PublishRevokeProofParams<Protocols>,
+export async function publishRevokeProof(
+  params: PublishRevokeProofParams,
 ): Promise<PublishRevokeResult> {
   const { peer, mls, input, options } = params
   const access = groupHandleAccess.get(mls)
@@ -38,7 +39,7 @@ export async function publishRevokeProof<Protocols extends Record<string, GroupP
       build: async () => {
         const built = await access.read(async (group) => {
           const result = await revokeWithProof({ group, ...input })
-          return { result, priorTokens: new Set(group.ledgerTokens) }
+          return { parent: group, result, priorTokens: new Set(group.ledgerTokens) }
         })
         if (built.result.status !== 'built') {
           outcome = built.result
@@ -47,17 +48,21 @@ export async function publishRevokeProof<Protocols extends Record<string, GroupP
         const effects = built.result.effects
         const { newGroup, commitMessage, epoch } = built.result.result
         const journal = await options.serializeJournal(newGroup)
-        return {
-          commit: commitMessage,
-          tokens: built.result.result.carriedTokens,
-          bodies: newGroup.ledgerTokens.filter((token) => !built.priorTokens.has(token)),
-          kind: 'ledger',
-          journal,
-          onAccepted: async () => {
-            await guardedReplace({ access, next: newGroup })
-            outcome = { status: 'committed', epoch: Number(epoch), effects }
+        return withRotationSigner({
+          parent: built.parent,
+          child: newGroup,
+          pending: {
+            commit: commitMessage,
+            tokens: built.result.result.carriedTokens,
+            bodies: newGroup.ledgerTokens.filter((token) => !built.priorTokens.has(token)),
+            kind: 'ledger',
+            journal,
+            onAccepted: async () => {
+              await guardedReplace({ access, next: newGroup })
+              outcome = { status: 'committed', epoch: Number(epoch), effects }
+            },
           },
-        }
+        })
       },
       holdLogSends: true,
     })

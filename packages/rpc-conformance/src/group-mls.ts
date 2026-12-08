@@ -1,3 +1,4 @@
+import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import { describe, expect, test } from 'vitest'
 
 export type ConformanceCommitHeader = {
@@ -118,7 +119,13 @@ export type ConformanceGroupMLSOpenSealedLedgerParams = {
   requestID: string
 }
 
+export type ConformanceHubAnchorKeys = {
+  genesisKey: Uint8Array
+  initialControllerKey: Uint8Array | null
+}
+
 export type ConformanceGroupMLS = {
+  hubAnchor: () => Promise<ConformanceHubAnchorKeys | null>
   verifyRecoveryRequest: (request: Uint8Array) => Promise<ConformanceVerifiedRecoveryRequest | null>
   confirmationKey: (
     params: ConformanceGroupMLSConfirmationKeyParams,
@@ -185,6 +192,7 @@ export type ConformanceMLSGroup = {
 }
 
 export type GroupMLSConformanceParamsCreateGroupParams = {
+  hub?: ConformanceHubAnchorKeys
   size: number
   id: string
 }
@@ -235,6 +243,111 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
   }
 
   describe(`GroupMLS conformance — ${label}`, () => {
+    describe('hubAnchor', () => {
+      const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1)).publicKey
+      const initialControllerKey = hubKeyPairFromSeed(new Uint8Array(32).fill(5)).publicKey
+
+      test('every member reads the hub keys the creator anchored, across a commit, and an unanchored group reads null', async () => {
+        for (const { id, hub } of [
+          { id: 'hub-anchor', hub: { genesisKey, initialControllerKey } },
+          { id: 'hub-anchor-genesis', hub: { genesisKey, initialControllerKey: null } },
+          { id: 'hub-anchor-absent', hub: undefined },
+        ]) {
+          const group = await createGroup({ size: 2, id, hub })
+          try {
+            for (const { mls } of group.members) {
+              expect(await mls.hubAnchor()).toEqual(hub ?? null)
+            }
+            const next = await group.buildCommit()
+            for (const { mls } of group.members) {
+              expect(await mls.processCommit(next)).toMatchObject({ advanced: true })
+              expect(await mls.hubAnchor()).toEqual(hub ?? null)
+            }
+          } finally {
+            await group.dispose?.()
+          }
+        }
+      })
+
+      test.each(
+        (['ordinary', 'shared'] as const).flatMap((backing) =>
+          (['supplied', 'returned'] as const).map((source) => ({ backing, source })),
+        ),
+      )(
+        'anchored hub keys isolate $source mutations with $backing backing memory',
+        async ({ backing, source }) => {
+          const hub = {
+            genesisKey: new Uint8Array(
+              backing === 'shared' ? new SharedArrayBuffer(32) : new ArrayBuffer(32),
+            ),
+            initialControllerKey: new Uint8Array(
+              backing === 'shared' ? new SharedArrayBuffer(32) : new ArrayBuffer(32),
+            ),
+          }
+          hub.genesisKey.set(genesisKey)
+          hub.initialControllerKey.set(initialControllerKey)
+          const group = await createGroup({ size: 2, id: 'hub-anchor-copies', hub })
+          try {
+            if (source === 'supplied') {
+              hub.genesisKey.fill(0)
+              hub.initialControllerKey.fill(0)
+            }
+            for (const { mls } of group.members) {
+              const keys = await mls.hubAnchor()
+              expect(keys).toEqual({ genesisKey, initialControllerKey })
+              if (keys == null) throw new Error('missing hub anchor')
+              keys.genesisKey.fill(0)
+              keys.initialControllerKey?.fill(0)
+              expect(await mls.hubAnchor()).toEqual({ genesisKey, initialControllerKey })
+            }
+          } finally {
+            await group.dispose?.()
+          }
+        },
+      )
+
+      test.each([
+        { genesisKey },
+        { initialControllerKey: null },
+        { genesisKey: null, initialControllerKey: null },
+        ...[undefined, [], {}, 'invalid', new Array(32).fill(1), new Uint16Array(32)].flatMap(
+          (key) => [
+            { genesisKey: key, initialControllerKey: null },
+            { genesisKey, initialControllerKey: key },
+          ],
+        ),
+      ])('a group rejects malformed hub key shapes: %j', async (hub) => {
+        await expect(
+          (async () => {
+            const group = await params.createGroup({
+              size: 2,
+              id: 'hub-anchor-bad-shape',
+              hub: hub as unknown as ConformanceHubAnchorKeys,
+            })
+            await group.dispose?.()
+          })(),
+        ).rejects.toThrow(TypeError)
+      })
+
+      test.each([
+        new Uint8Array(31),
+        Uint8Array.from([0xed, ...new Array(30).fill(0xff), 0x7f]),
+        Uint8Array.from([1, ...new Array(31).fill(0)]),
+      ])('a group cannot be anchored to a malformed hub key: %j', async (key) => {
+        for (const hub of [
+          { genesisKey: key, initialControllerKey: null },
+          { genesisKey, initialControllerKey: key },
+        ]) {
+          await expect(
+            (async () => {
+              const group = await params.createGroup({ size: 2, id: 'hub-anchor-bad', hub })
+              await group.dispose?.()
+            })(),
+          ).rejects.toThrow()
+        }
+      })
+    })
+
     test('commit build hooks are both present or both absent', async () => {
       await withGroup({
         size: 2,
@@ -646,7 +759,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const alice = memberAt(group.members, 0)
             const bob = memberAt(group.members, 1)
             const before = await alice.mls.exportRecoverySecret()
-            expect(before.length).toBeGreaterThan(0)
+            expect(before.length).toBeGreaterThanOrEqual(32)
             expect(await bob.mls.exportRecoverySecret()).toEqual(before)
 
             const removal = await group.buildCommit({ removes: 2 })

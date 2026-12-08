@@ -41,6 +41,7 @@ import { assertBindingAuthorTime } from './group-credential.js'
 import { engineStateFor, type GroupHandle, registryAt } from './group-handle.js'
 import { decodeLedgerHead } from './head.js'
 import { HISTORY_HORIZON, historySize } from './history.js'
+import { HUB_CONTROLLER_EXTENSION_TYPE } from './hub-controller.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { isEvidencedChild, verifyLifecycleProof } from './lifecycle-proof.js'
 import {
@@ -50,7 +51,7 @@ import {
   memberRootsOf,
   projectionFold,
 } from './member-root.js'
-import { type CommitPolicyContext, evaluateGroupContextExtensions } from './policy.js'
+import { type CommitPolicyContext, evaluateGroupContextExtensions, isAdminLeaf } from './policy.js'
 import {
   DEVICE_ENTRY_TYPE,
   type DeviceRegistry,
@@ -851,6 +852,30 @@ export async function prepareLifecycleGate(
       incoming.kind === 'commit' && incoming.committer?.kind === 'member'
         ? incoming.committer.leafIndex
         : undefined
+    const changesHubController = (extensions: Array<GroupExtension>): boolean => {
+      const before = context.currentExtensions.filter(
+        (ext) => ext.type === HUB_CONTROLLER_EXTENSION_TYPE,
+      )
+      const after = extensions.filter((ext) => ext.type === HUB_CONTROLLER_EXTENSION_TYPE)
+      return (
+        before.length !== after.length ||
+        before.some((ext, i) => {
+          const candidate = after[i]
+          return candidate == null || !equalBytes(ext.data, candidate.data)
+        })
+      )
+    }
+    if (
+      proposals.some(
+        (proposal) =>
+          proposal.kind === 'groupContextExtensions' && changesHubController(proposal.extensions),
+      ) &&
+      (incoming.kind !== 'commit' ||
+        committerIndex == null ||
+        (controller == null && !isAdminLeaf(context, committerIndex)))
+    ) {
+      throw new Error('Unauthorised hub controller change')
+    }
     checkRegistryAdds(proposals)
     const external = proposals.some((proposal) => proposal.kind === 'externalInit')
     const removes = proposals.filter((proposal) => proposal.kind === 'remove')
@@ -984,7 +1009,8 @@ export async function prepareLifecycleGate(
     if (controller != null && incoming.kind === 'commit' && committerIndex != null) {
       const sender = leafAt(before, committerIndex)
       const changesMoreThanHead = proposals.some(
-        (proposal) => proposal.kind !== 'groupContextExtensions',
+        (proposal) =>
+          proposal.kind !== 'groupContextExtensions' || changesHubController(proposal.extensions),
       )
       const enactsNonClock = entries.some(
         (verified) => verified.entry.type !== DEVICE_ENTRY_TYPE || opOf(verified) !== 'clock',

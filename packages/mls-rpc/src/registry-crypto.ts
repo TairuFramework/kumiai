@@ -12,12 +12,17 @@ import type { Runtime } from '@sozai/runtime'
 import {
   createGroupCrypto,
   deriveEntryKey,
-  ENTRY_SEAL_LABEL,
   openEntries as openLedgerEntries,
   sealEntries as sealLedgerEntries,
 } from './crypto.js'
+import { assertExportLabel } from './export-labels.js'
 import { createRegistryHandleAccess } from './group-handle-access.js'
 import type { GroupHandleRegistry } from './group-handle-registry.js'
+import {
+  readHubEpochKey,
+  signHubDelegationForHandle,
+  signHubProofForHandle,
+} from './hub-signing.js'
 
 const TOPIC_SECRET_CONTEXT = new Uint8Array(0)
 const DEFAULT_SECRET_LENGTH = 32
@@ -87,9 +92,7 @@ export function createRegistryGroupCrypto<TScope>(
         })
 
   const exportSecret: GroupCrypto['exportSecret'] = ({ label, length }) => {
-    if (label === ENTRY_SEAL_LABEL) {
-      throw new Error(`exportSecret: label '${label}' is reserved for the ledger-entry seal`)
-    }
+    assertExportLabel(label)
     return registry.readHandle({
       groupID,
       fn: async (handle) => {
@@ -230,6 +233,26 @@ export function createRegistryGroupCrypto<TScope>(
 
   return {
     epoch,
+    hubEpochKey: () => registry.readHandle({ groupID, fn: readHubEpochKey }),
+    signHubProof: ({ audience, requesterDID, chainID, issuedAt }) =>
+      registry.readHandle({
+        groupID,
+        fn: (handle) =>
+          signHubProofForHandle({ handle, audience, requesterDID, chainID, issuedAt }),
+      }),
+    signHubDelegation: ({ chainID, delegateKey, requesterDID, notAfter, nonce }) =>
+      registry.readHandle({
+        groupID,
+        fn: (handle) =>
+          signHubDelegationForHandle({
+            handle,
+            chainID,
+            delegateKey,
+            requesterDID,
+            notAfter,
+            nonce,
+          }),
+      }),
     exportSecret,
     wrap,
     unwrap,

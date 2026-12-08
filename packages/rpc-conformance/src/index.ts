@@ -21,6 +21,12 @@ export type {
   ConformanceGroupCryptoExportSecretParams,
   ConformanceGroupCryptoUnwrapParams,
   ConformanceGroupCryptoWrapParams,
+  ConformanceHubEpochKey,
+  ConformanceHubEpochSignature,
+  ConformanceRotationTranscript,
+  ConformanceSignedRotation,
+  ConformanceSignHubDelegationParams,
+  ConformanceSignHubProofParams,
   GroupCryptoConformanceParamsCreateGroupParams,
 } from './group-crypto.js'
 export {
@@ -39,6 +45,7 @@ export type {
   ConformanceGroupMLSOpenSealedLedgerParams,
   ConformanceGroupMLSProcessCommitParams,
   ConformanceGroupMLSSealRecoveryVerdictParams,
+  ConformanceHubAnchorKeys,
   ConformanceMLSGroupSealVerdictPayloadParams,
   GroupMLSConformanceParamsCreateGroupParams,
 } from './group-mls.js'

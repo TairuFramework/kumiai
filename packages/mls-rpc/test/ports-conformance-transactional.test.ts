@@ -1,3 +1,4 @@
+import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import { serializeGroupState } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import {
@@ -12,10 +13,12 @@ import {
   testGroupMLSConformance,
   testPendingGroupCryptoConformance,
 } from '@kumiai/rpc-conformance'
+import { equalBytes } from '@sozai/bytes'
 
 import type { HandleAccess } from '../src/access.js'
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
+import { createRotationSigner } from '../src/hub-signing.js'
 import { createGroupMLS } from '../src/mls.js'
 import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
 import {
@@ -32,8 +35,18 @@ function hinted(access: HandleAccess, offset: () => number): HandleAccess {
 
 testGroupCryptoConformance({
   label: 'createGroupCrypto over a transactional HandleAccess',
-  createGroup: async ({ size, id }) => {
-    const group = await createRealGroup(size, `tx-crypto-conformance-${id}`)
+  createGroup: async ({ size, id, hub = true }) => {
+    const factory = createRealGroupFactory(createLedgerEntrySlot, {
+      ...(hub
+        ? {
+            hub: {
+              genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+              initialControllerKey: null,
+            },
+          }
+        : {}),
+    })
+    const group = await factory(size, `tx-crypto-conformance-${id}`)
     let hintOffset = 0
     const hosts = await Promise.all(
       group.members.map((member) =>
@@ -50,6 +63,19 @@ testGroupCryptoConformance({
         if (member == null) throw new Error('missing member')
         return { did: member.identity.id, crypto: createGroupCrypto({ access }) }
       }),
+      rotate: async (transcript) => {
+        const parent = group.committer.handle
+        const commit = await buildRealCommit(group, {})
+        const rotation = await createRotationSigner({
+          parent,
+          child: group.committer.handle,
+        }).signRotation(transcript)
+        for (const access of accesses)
+          await access.mutate((handle, persist) =>
+            handle.processMessage({ message: commit, persist }),
+          )
+        return rotation
+      },
       advance: async () => {
         const commit = await buildRealCommit(group, {})
         for (const access of accesses)
@@ -137,10 +163,9 @@ testPendingGroupCryptoConformance({
           : undefined
       },
       saveHandle: saveLive,
-      liveContextOwned: () =>
-        store
-          .snapshot()
-          .state.every((byte, index) => byte === serializeGroupState(host.live()).mlsState[index]),
+      liveContextOwned: () => {
+        return equalBytes(store.snapshot().state, serializeGroupState(host.live()).mlsState)
+      },
       liveState: () => serializeGroupState(host.live()).mlsState,
       persistCalls: () => persistCalls,
       unnamedSender: () => {
@@ -181,8 +206,11 @@ testGroupMLSConformance({
       bindingKind: binding,
     }),
   label: 'createGroupMLS over a transactional HandleAccess',
-  createGroup: async ({ size, id }) => {
-    const group = await createRealGroup(size, `tx-mls-conformance-${id}`)
+  createGroup: async ({ size, id, hub }) => {
+    const group = await createRealGroupFactory(createLedgerEntrySlot, { hub })(
+      size,
+      `tx-mls-conformance-${id}`,
+    )
     let hintOffset = 0
     const hosts = await Promise.all(
       group.members.map((member) =>

@@ -52,6 +52,7 @@ export {
   type MLSEncryptorParams,
   type MLSEncryptorRegistry,
 } from './encryptor.js'
+export { assertExportLabel } from './export-labels.js'
 export * from './group-handle-access.js'
 export * from './group-handle-registry.js'
 export type {
@@ -72,6 +73,20 @@ export type {
   SaveOpenedGroupStateParams,
   StoredGroupState,
 } from './group-state-store.js'
+export type {
+  CreateRotationSignerParams,
+  RotationSigner,
+  SignHubDelegationForHandleParams,
+  SignHubProofForHandleParams,
+  WithRotationSignerParams,
+} from './hub-signing.js'
+export {
+  createRotationSigner,
+  readHubEpochKey,
+  signHubDelegationForHandle,
+  signHubProofForHandle,
+  withRotationSigner,
+} from './hub-signing.js'
 export type { RecoveryPendingPutParams } from './mls.js'
 export {
   createGroupMLS,

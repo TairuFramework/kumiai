@@ -1,3 +1,10 @@
+import {
+  deriveChainID,
+  deriveNodeID,
+  hubKeyPairFromSeed,
+  type SignedHubStatement,
+  verifyHubStatement,
+} from '@kumiai/hub-chain'
 import { describe, expect, test } from 'vitest'
 
 export type ConformanceUnwrapResult = { payload: Uint8Array; senderDID: string; epoch: number }
@@ -17,7 +24,46 @@ export type ConformanceGroupCryptoUnwrapParams = {
   expectedAAD?: Uint8Array
 }
 
+export type ConformanceHubEpochKey = { epoch: number; publicKey: Uint8Array }
+export type ConformanceHubEpochSignature = {
+  epoch: number
+  node: Uint8Array
+  signed: SignedHubStatement
+}
+export type ConformanceSignHubProofParams = {
+  audience: string
+  requesterDID: string
+  chainID: Uint8Array
+  issuedAt: number
+}
+export type ConformanceSignHubDelegationParams = {
+  chainID: Uint8Array
+  delegateKey: Uint8Array
+  requesterDID: string
+  notAfter: number
+  nonce: Uint8Array
+}
+export type ConformanceRotationTranscript = {
+  chainID: Uint8Array
+  committerDID: string
+  commitTopic: string
+  expectedHead: string | null
+  publishID: string
+}
+export type ConformanceSignedRotation = {
+  epoch: number
+  parent: Uint8Array
+  child: Uint8Array
+  childKey: Uint8Array
+  signed: SignedHubStatement
+}
+
 export type ConformanceGroupCrypto = {
+  hubEpochKey: () => Promise<ConformanceHubEpochKey>
+  signHubProof: (params: ConformanceSignHubProofParams) => Promise<ConformanceHubEpochSignature>
+  signHubDelegation: (
+    params: ConformanceSignHubDelegationParams,
+  ) => Promise<ConformanceHubEpochSignature>
   epoch: () => number
   exportSecret: (
     params: ConformanceGroupCryptoExportSecretParams,
@@ -43,6 +89,7 @@ export type ConformanceCryptoGroup = {
   members: Array<ConformanceCryptoMember>
   setEpochHintOffset: (offset: number) => void
   removeMember: (index: number) => Promise<void>
+  rotate: (transcript: ConformanceRotationTranscript) => Promise<ConformanceSignedRotation>
   advance: () => Promise<void>
   dispose?: () => void | Promise<void>
 }
@@ -50,6 +97,7 @@ export type ConformanceCryptoGroup = {
 export type GroupCryptoConformanceParamsCreateGroupParams = {
   size: number
   id: string
+  hub?: boolean
 }
 
 export type GroupCryptoConformanceParams = {
@@ -67,6 +115,10 @@ function memberAt(members: Array<ConformanceCryptoMember>, index: number): Confo
 
 const utf8 = new TextEncoder()
 const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
+
+const HUB_EPOCH_KEY_LABEL = 'kumiai/hub-epoch-key/v1'
+const CHAIN_ID = deriveChainID(hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey)
+const COMMIT_TOPIC = 'LiTQjqTW12dPAFIn-qCKZmdtAsWTVu4hKI6VeJ5-W6c'
 
 const EXPORT_LABEL_A = 'kumiai/conformance/export-a'
 const EXPORT_LABEL_B = 'kumiai/conformance/export-b'
@@ -92,11 +144,12 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
   type WithGroupParams = {
     size: number
     id: string
+    hub?: boolean
     run: (group: ConformanceCryptoGroup) => Promise<void>
   }
 
-  const withGroup = async ({ size, id, run }: WithGroupParams): Promise<void> => {
-    const group = await createGroup({ size, id })
+  const withGroup = async ({ size, id, hub, run }: WithGroupParams): Promise<void> => {
+    const group = await createGroup({ size, id, hub })
     try {
       await run(group)
     } finally {
@@ -152,6 +205,208 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
         },
       })
     }, 30_000)
+
+    describe('hub epoch key', () => {
+      for (const hub of [false, true]) {
+        for (const kind of ['proof', 'delegation', 'rotation'] as const) {
+          test(`refuses ${kind} for ${hub ? 'a foreign chain' : 'an unanchored group'}`, async () => {
+            await withGroup({
+              size: 2,
+              id: `hub-refusal-${kind}-${hub}`,
+              hub,
+              run: async (group) => {
+                const alice = memberAt(group.members, 0)
+                const chainID = hub ? new Uint8Array(32) : CHAIN_ID
+                await refuses(() => {
+                  if (kind === 'proof')
+                    return alice.crypto.signHubProof({
+                      chainID,
+                      audience: 'hub',
+                      requesterDID: alice.did,
+                      issuedAt: 123,
+                    })
+                  if (kind === 'delegation')
+                    return alice.crypto.signHubDelegation({
+                      chainID,
+                      delegateKey: hubKeyPairFromSeed(new Uint8Array(32).fill(8)).publicKey,
+                      requesterDID: alice.did,
+                      notAfter: 456,
+                      nonce: new Uint8Array(32),
+                    })
+                  return group.rotate({
+                    chainID,
+                    committerDID: alice.did,
+                    commitTopic: COMMIT_TOPIC,
+                    expectedHead: null,
+                    publishID: 'refused',
+                  })
+                })
+              },
+            })
+          })
+        }
+      }
+
+      test('every member at an epoch holds one key, the epoch hint cannot move it, and a removal moves it for survivors only', async () => {
+        await withGroup({
+          size: 3,
+          id: 'hub-key-members',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const carol = memberAt(group.members, 2)
+            const before = await alice.crypto.hubEpochKey()
+            expect(before.publicKey).toHaveLength(32)
+            expect(await bob.crypto.hubEpochKey()).toEqual(before)
+            expect(await carol.crypto.hubEpochKey()).toEqual(before)
+            for (const offset of [-1, 1]) {
+              group.setEpochHintOffset(offset)
+              expect(await alice.crypto.hubEpochKey()).toEqual(before)
+            }
+            group.setEpochHintOffset(0)
+            await group.removeMember(2)
+            const after = await alice.crypto.hubEpochKey()
+            expect(after.epoch).toBe(before.epoch + 1)
+            expect(after.publicKey).not.toEqual(before.publicKey)
+            expect(await bob.crypto.hubEpochKey()).toEqual(after)
+            expect(await carol.crypto.hubEpochKey()).toEqual(before)
+          },
+        })
+      })
+
+      test.each([HUB_EPOCH_KEY_LABEL, 'kumiai/ledger-entries/v1'])(
+        'exportSecret refuses reserved label %s at any length',
+        async (label) => {
+          await withGroup({
+            size: 3,
+            id: 'hub-key-reserved',
+            run: async ({ members }) => {
+              for (const member of members) {
+                for (const length of [undefined, 16, 32, 64]) {
+                  await refuses(() => member.crypto.exportSecret({ label, length }))
+                }
+              }
+            },
+          })
+        },
+      )
+
+      test("a proof and a delegation verify under the signer's epoch key and stop verifying after a commit", async () => {
+        await withGroup({
+          size: 2,
+          id: 'hub-key-signatures',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const key = await alice.crypto.hubEpochKey()
+            const node = deriveNodeID({ chainID: CHAIN_ID, publicKey: key.publicKey })
+            const proofParams = {
+              audience: 'did:example:hub',
+              requesterDID: alice.did,
+              chainID: CHAIN_ID,
+              issuedAt: 1_700_000_000_000,
+            }
+            const proof = await alice.crypto.signHubProof(proofParams)
+            expect(proof.epoch).toBe(key.epoch)
+            expect(proof.node).toEqual(node)
+            expect(
+              verifyHubStatement({ signed: proof.signed, publicKey: key.publicKey, kind: 'proof' }),
+            ).toEqual({ kind: 'proof', ...proofParams, node })
+            const bobProof = await bob.crypto.signHubProof({
+              ...proofParams,
+              requesterDID: bob.did,
+            })
+            const bobKey = await bob.crypto.hubEpochKey()
+            expect(bobProof.epoch).toBe(bobKey.epoch)
+            expect(bobProof.node).toEqual(node)
+            expect(
+              verifyHubStatement({
+                signed: bobProof.signed,
+                publicKey: bobKey.publicKey,
+                kind: 'proof',
+              }),
+            ).toEqual({ kind: 'proof', ...proofParams, requesterDID: bob.did, node })
+            const delegationParams = {
+              chainID: CHAIN_ID,
+              delegateKey: hubKeyPairFromSeed(new Uint8Array(32).fill(8)).publicKey,
+              requesterDID: 'did:example:rejoiner',
+              notAfter: 1_700_000_060_000,
+              nonce: new Uint8Array(32).fill(9),
+            }
+            const delegation = await alice.crypto.signHubDelegation(delegationParams)
+            expect(delegation.epoch).toBe(key.epoch)
+            expect(delegation.node).toEqual(node)
+            expect(
+              verifyHubStatement({
+                signed: delegation.signed,
+                publicKey: key.publicKey,
+                kind: 'delegation',
+              }),
+            ).toEqual({ kind: 'delegation', ...delegationParams, parent: node })
+            await refuses(() =>
+              alice.crypto.signHubDelegation({ ...delegationParams, nonce: new Uint8Array(16) }),
+            )
+            await group.advance()
+            const after = await alice.crypto.hubEpochKey()
+            expect(() =>
+              verifyHubStatement({
+                signed: proof.signed,
+                publicKey: after.publicKey,
+                kind: 'proof',
+              }),
+            ).toThrow()
+          },
+        })
+      })
+
+      test('a signed rotation names the parent the members held and the child key they adopt', async () => {
+        await withGroup({
+          size: 3,
+          id: 'hub-key-rotation',
+          run: async (group) => {
+            const alice = memberAt(group.members, 0)
+            let before = await alice.crypto.hubEpochKey()
+            for (const expectedHead of ['41', null]) {
+              const transcript = {
+                chainID: CHAIN_ID,
+                committerDID: 'did:example:committer',
+                commitTopic: COMMIT_TOPIC,
+                expectedHead,
+                publishID: 'publish-1',
+              }
+              const rotation = await group.rotate(transcript)
+              const after = await alice.crypto.hubEpochKey()
+              for (const member of group.members)
+                expect(await member.crypto.hubEpochKey()).toEqual(after)
+              expect(after.epoch).toBe(before.epoch + 1)
+              expect(rotation.epoch).toBe(after.epoch)
+              expect(rotation.childKey).toEqual(after.publicKey)
+              expect(rotation.parent).toEqual(
+                deriveNodeID({ chainID: CHAIN_ID, publicKey: before.publicKey }),
+              )
+              expect(rotation.child).toEqual(
+                deriveNodeID({ chainID: CHAIN_ID, publicKey: after.publicKey }),
+              )
+              expect(
+                verifyHubStatement({
+                  signed: rotation.signed,
+                  publicKey: before.publicKey,
+                  kind: 'rotation',
+                }),
+              ).toEqual({
+                kind: 'rotation',
+                ...transcript,
+                parent: rotation.parent,
+                epoch: after.epoch,
+                childKey: after.publicKey,
+                handover: null,
+              })
+              before = after
+            }
+          },
+        })
+      })
+    })
 
     describe('exportSecret', () => {
       test('every member at an epoch derives the SAME secret, with nothing exchanged', async () => {

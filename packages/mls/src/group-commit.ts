@@ -1,5 +1,6 @@
 import type { ControllerLog } from '@kokuin/controller'
 import { normalizeDID, type SigningIdentity } from '@kokuin/token'
+import type { SignedHubStatement } from '@kumiai/hub-chain'
 import type { Now } from '@sozai/runtime'
 
 import { CAPABILITY_TOKENS_EXTENSION_TYPE, LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
@@ -50,6 +51,11 @@ import {
 import { controllerLogDelta, preservationClock } from './group-lifecycle.js'
 import { treeBindings } from './group-tokens.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from './head.js'
+import {
+  decodeHubControllerChain,
+  encodeHubControllerChain,
+  HUB_CONTROLLER_EXTENSION_TYPE,
+} from './hub-controller.js'
 import {
   ledgerEntryDigest,
   signLedgerEntry,
@@ -205,6 +211,7 @@ export type CommitWithEntriesParams = YieldOptions & {
   proposals: Array<EngineProposal>
   pendingState?: EngineState
   enacted: Array<string>
+  hubHandover?: SignedHubStatement
   capabilityTokens?: Array<string>
   ratchetTreeExtension?: boolean
   requireAdmin?: boolean
@@ -242,7 +249,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     throw new Error('the committer must hold a leaf')
   }
   const ratchetTreeExtension = params.ratchetTreeExtension ?? false
-  const requireAdmin = params.requireAdmin ?? true
+  const requireAdmin = params.requireAdmin ?? params.hubHandover == null
   if (
     requireAdmin &&
     group.anchor.controller == null &&
@@ -353,7 +360,20 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
   )
 
   const proposals = [...extraProposals]
-  const extensions = entryIDs.length > 0 ? extensionsWithHead(group, entryIDs) : undefined
+  let extensions = entryIDs.length > 0 ? extensionsWithHead(group, entryIDs) : undefined
+  if (params.hubHandover != null) {
+    extensions ??= group.extensions()
+    const previous = extensions.find((ext) => ext.type === HUB_CONTROLLER_EXTENSION_TYPE)
+    const entries = previous == null ? [] : decodeHubControllerChain(previous.data)
+    const extension = {
+      type: HUB_CONTROLLER_EXTENSION_TYPE,
+      data: encodeHubControllerChain([...entries, params.hubHandover]),
+    }
+    extensions =
+      previous == null
+        ? [...extensions, extension]
+        : extensions.map((ext) => (ext.type === HUB_CONTROLLER_EXTENSION_TYPE ? extension : ext))
+  }
 
   const gate = await prepareLifecycleGate({
     tokens,
@@ -656,6 +676,40 @@ export async function commitInvite({
       welcomeMessage,
       newGroup,
       epoch: newGroup.epoch,
+    }
+  })
+}
+
+export type CommitHubHandoverParams = YieldOptions & {
+  group: GroupHandle
+  handover: SignedHubStatement
+}
+
+export async function commitHubHandover({
+  group,
+  handover,
+  ...options
+}: CommitHubHandoverParams): Promise<CommitLedgerEntriesResult> {
+  return mutexFor(group).run(async () => {
+    const result = await commitWithEntries({
+      ...options,
+      group,
+      proposals: [],
+      enacted: [],
+      hubHandover: handover,
+    })
+    const newGroup = await deriveGroup({
+      group,
+      state: result.state,
+      capabilityTokens: result.capabilityTokens,
+      options,
+    })
+    await newGroup.applyLedgerEntries(result.enacted, options)
+    return {
+      commitMessage: result.commit,
+      newGroup,
+      epoch: newGroup.epoch,
+      carriedTokens: result.carriedTokens,
     }
   })
 }

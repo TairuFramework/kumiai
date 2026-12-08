@@ -1,12 +1,21 @@
+import {
+  assertHubPublicKey,
+  deriveChainID,
+  deriveNodeID,
+  hubKeyPairFromSeed,
+  signHubStatement,
+} from '@kumiai/hub-chain'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { equalBytes } from '@sozai/bytes'
 import { fromUTF, toUTF } from '@sozai/codec'
 
+import type { PendingCommit, RotationTranscript, SignedRotation } from '../../src/commit.js'
 import {
   AppFrameStorageError,
   FrameEpochError,
   type GroupCrypto,
+  type HubAnchorKeys,
   type PendingAppFrame,
   type PendingAppFrames,
   sortPendingAppFrames,
@@ -14,6 +23,7 @@ import {
 import { decodeMemoryCommit } from './memory-group-mls.js'
 
 export type FakeCryptoOptions = {
+  hubAnchor?: HubAnchorKeys | null
   epoch?: number
   secret?: Uint8Array
   key?: number
@@ -26,7 +36,13 @@ export type FakeCryptoOptions = {
   }
 }
 
+export type FakeCryptoSignRotationParams = {
+  childEpoch: number
+  transcript: RotationTranscript
+}
+
 export type FakeCrypto = GroupCrypto & {
+  signRotation: (params: FakeCryptoSignRotationParams) => SignedRotation
   setEpoch: (n: number) => void
   saveState: () => Uint8Array
   forceUnnamedSender: () => () => void
@@ -82,11 +98,86 @@ export function fakeEpochSecret({
   return out
 }
 
+const HUB_EPOCH_KEY_LABEL = 'kumiai/hub-epoch-key/v1'
+
+function assertFakeSigningChain(
+  anchor: HubAnchorKeys | null | undefined,
+  chainID: Uint8Array,
+): void {
+  if (anchor == null) throw new Error('Hub signing requires a hub anchor')
+  if (!equalBytes(chainID, deriveChainID(anchor.genesisKey)))
+    throw new Error('Hub signing chain does not match the anchor')
+}
+
+export type SignFakeRotationParams = {
+  hubAnchor?: HubAnchorKeys | null
+  epoch: number
+  childEpoch: number
+  transcript: RotationTranscript
+  base?: Uint8Array
+}
+
+export function signFakeRotation({
+  hubAnchor,
+  epoch,
+  childEpoch,
+  transcript,
+  base,
+}: SignFakeRotationParams): SignedRotation {
+  assertFakeSigningChain(hubAnchor, transcript.chainID)
+  if (childEpoch !== epoch + 1)
+    throw new Error('signRotation: child epoch must follow parent epoch')
+  const parentKey = hubKeyPairFromSeed(
+    fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base }),
+  )
+  const childKey = hubKeyPairFromSeed(
+    fakeEpochSecret({ epoch: epoch + 1, label: HUB_EPOCH_KEY_LABEL, length: 32, base }),
+  )
+  try {
+    const parent = deriveNodeID({ chainID: transcript.chainID, publicKey: parentKey.publicKey })
+    const child = deriveNodeID({ chainID: transcript.chainID, publicKey: childKey.publicKey })
+    const signed = signHubStatement({
+      secretKey: parentKey.secretKey,
+      statement: {
+        kind: 'rotation',
+        chainID: transcript.chainID,
+        parent,
+        epoch: epoch + 1,
+        childKey: childKey.publicKey,
+        committerDID: transcript.committerDID,
+        commitTopic: transcript.commitTopic,
+        expectedHead: transcript.expectedHead,
+        publishID: transcript.publishID,
+        handover: null,
+      },
+    })
+    return { epoch: epoch + 1, parent, child, childKey: childKey.publicKey, signed }
+  } finally {
+    parentKey.secretKey.fill(0)
+    childKey.secretKey.fill(0)
+  }
+}
+
 export function createFakeCrypto(
   options: FakeCryptoOptions & { pending: NonNullable<FakeCryptoOptions['pending']> },
 ): FakeCrypto & { pending: PendingAppFrames }
 export function createFakeCrypto(options?: FakeCryptoOptions): FakeCrypto
 export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
+  if (options.hubAnchor != null) {
+    assertHubPublicKey(options.hubAnchor.genesisKey)
+    if (options.hubAnchor.initialControllerKey != null)
+      assertHubPublicKey(options.hubAnchor.initialControllerKey)
+  }
+  const hubAnchor =
+    options.hubAnchor == null
+      ? null
+      : {
+          genesisKey: new Uint8Array(options.hubAnchor.genesisKey),
+          initialControllerKey:
+            options.hubAnchor.initialControllerKey == null
+              ? null
+              : new Uint8Array(options.hubAnchor.initialControllerKey),
+        }
   const restored =
     options.state == null || options.state.length === 0
       ? null
@@ -278,10 +369,63 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
 
   return {
     epoch: () => epoch,
-    exportSecret: ({ label, length = secret.length }) => ({
-      secret: fakeEpochSecret({ epoch, label, length, base: secret }),
-      epoch,
-    }),
+    signRotation: ({ childEpoch, transcript }) =>
+      signFakeRotation({ epoch, childEpoch, hubAnchor, transcript, base: secret }),
+    hubEpochKey: async () => {
+      const key = hubKeyPairFromSeed(
+        fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),
+      )
+      try {
+        return { epoch, publicKey: key.publicKey }
+      } finally {
+        key.secretKey.fill(0)
+      }
+    },
+    signHubProof: async ({ audience, requesterDID, chainID, issuedAt }) => {
+      assertFakeSigningChain(hubAnchor, chainID)
+      const key = hubKeyPairFromSeed(
+        fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),
+      )
+      try {
+        const node = deriveNodeID({ chainID, publicKey: key.publicKey })
+        const signed = signHubStatement({
+          secretKey: key.secretKey,
+          statement: { kind: 'proof', audience, requesterDID, chainID, node, issuedAt },
+        })
+        return { epoch, node, signed }
+      } finally {
+        key.secretKey.fill(0)
+      }
+    },
+    signHubDelegation: async ({ chainID, delegateKey, requesterDID, notAfter, nonce }) => {
+      assertFakeSigningChain(hubAnchor, chainID)
+      const key = hubKeyPairFromSeed(
+        fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),
+      )
+      try {
+        const node = deriveNodeID({ chainID, publicKey: key.publicKey })
+        const signed = signHubStatement({
+          secretKey: key.secretKey,
+          statement: {
+            kind: 'delegation',
+            chainID,
+            parent: node,
+            delegateKey,
+            requesterDID,
+            notAfter,
+            nonce,
+          },
+        })
+        return { epoch, node, signed }
+      } finally {
+        key.secretKey.fill(0)
+      }
+    },
+    exportSecret: ({ label, length = secret.length }) => {
+      if (label === HUB_EPOCH_KEY_LABEL || label === 'kumiai/ledger-entries/v1')
+        throw new Error('exportSecret: reserved label')
+      return { secret: fakeEpochSecret({ epoch, label, length, base: secret }), epoch }
+    },
     wrap,
     unwrap,
     frameEpoch,
@@ -305,6 +449,31 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
       return () => {
         unnamedSender = false
       }
+    },
+  }
+}
+
+export type WithFakeRotationSignerParams = {
+  parent: FakeCrypto
+  childEpoch: number
+  pending: Omit<PendingCommit, 'signRotation'>
+}
+
+export function withFakeRotationSigner({
+  parent,
+  childEpoch,
+  pending,
+}: WithFakeRotationSignerParams): PendingCommit {
+  let closed = false
+  return {
+    ...pending,
+    signRotation: async (transcript) => {
+      if (closed) throw new Error('signRotation: the commit was already accepted')
+      return parent.signRotation({ childEpoch, transcript })
+    },
+    onAccepted: async () => {
+      closed = true
+      await pending.onAccepted()
     },
   }
 }

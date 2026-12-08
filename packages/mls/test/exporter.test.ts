@@ -1,4 +1,5 @@
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { ed25519 } from '@noble/curves/ed25519.js'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -10,6 +11,11 @@ import {
   processWelcome,
   removeMember,
 } from '../src/group.js'
+import {
+  deriveHubEpochKey,
+  type GroupHandleExportSecretParams,
+  HUB_EPOCH_KEY_LABEL,
+} from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 
@@ -118,5 +124,66 @@ describe('MLS exporter secret', () => {
     expect(
       await aliceGroup.exportSecret({ label: LABEL, context: CONTEXT, length: 64 }),
     ).toHaveLength(64)
+  })
+})
+
+describe('hub epoch key', () => {
+  test('keeps the call-time epoch when the handle advances during export', async () => {
+    const exported = Promise.withResolvers<Uint8Array>()
+    const handle = {
+      epoch: 2n,
+      exportSecret: () => exported.promise,
+    } satisfies Pick<GroupHandle, 'exportSecret' | 'epoch'>
+
+    const pending = deriveHubEpochKey({ handle })
+
+    handle.epoch = 3n
+    exported.resolve(new Uint8Array(32).fill(7))
+
+    expect((await pending).epoch).toBe(2)
+  })
+
+  test('members at one epoch derive one key, a speculative handle derives the next, and it moves', async () => {
+    const { aliceGroup, bobGroup, carolGroup } = await threeMemberGroup('hub-epoch-key')
+    const alice = await deriveHubEpochKey({ handle: aliceGroup })
+
+    expect(alice.epoch).toBe(2)
+    expect(alice.publicKey).toEqual(
+      ed25519.getPublicKey(
+        await aliceGroup.exportSecret({
+          label: 'kumiai/hub-epoch-key/v1',
+          context: new Uint8Array(0),
+          length: 32,
+        }),
+      ),
+    )
+    expect(HUB_EPOCH_KEY_LABEL).toBe('kumiai/hub-epoch-key/v1')
+
+    const calls: Array<GroupHandleExportSecretParams> = []
+    const recording = {
+      epoch: aliceGroup.epoch,
+      exportSecret: async (params: GroupHandleExportSecretParams) => {
+        calls.push(params)
+        return await aliceGroup.exportSecret(params)
+      },
+    }
+
+    expect(await deriveHubEpochKey({ handle: recording })).toEqual(alice)
+    expect(calls).toEqual([
+      { label: 'kumiai/hub-epoch-key/v1', context: new Uint8Array(0), length: 32 },
+    ])
+    expect(await deriveHubEpochKey({ handle: bobGroup })).toEqual(alice)
+    expect(await deriveHubEpochKey({ handle: carolGroup })).toEqual(alice)
+
+    const removed = await removeMember({ group: aliceGroup, leafIndex: 1 })
+    const speculative = await deriveHubEpochKey({ handle: removed.newGroup })
+
+    expect(speculative.epoch).toBe(3)
+    expect(speculative.publicKey).not.toEqual(alice.publicKey)
+
+    await carolGroup.processMessage({ message: removed.commitMessage })
+
+    expect(await deriveHubEpochKey({ handle: carolGroup })).toEqual(speculative)
+    expect(await deriveHubEpochKey({ handle: bobGroup })).toEqual(alice)
   })
 })

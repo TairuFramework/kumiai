@@ -113,6 +113,7 @@ import {
   readLedgerHeadExtension,
 } from './head.js'
 import { settleAdvisory } from './history.js'
+import { readHubControllerKey } from './hub-controller.js'
 import { ledgerEntryDigest, type VerifiedLedgerEntry, verifyLedgerEntry } from './ledger.js'
 import {
   assertSenderNotLapsed,
@@ -1930,6 +1931,7 @@ export function buildCommitPolicyContext(
       ? new Uint8Array()
       : encodeLedgerHead(extendHead({ head: currentHead.head, entryIDs: args.entryIDs }))
   return {
+    epoch: handle.epoch,
     baseRoster: args.baseRoster,
     candidateRoster: args.candidateRoster,
     didOfLeaf: (leafIndex: number) => leafToDID.get(leafIndex),
@@ -1999,6 +2001,7 @@ export async function createGroupHandle(params: InternalHandleParams): Promise<G
   if (anchor == null) {
     throw new Error('group has no anchor extension; cannot seed a control roster')
   }
+  readHubControllerKey({ anchor, extensions: () => fromEngineExtensions(params.state) })
   const crypto = params.crypto ?? deviceDenyHolderFor(params.context)?.crypto
   const folded = await foldLedgerControl({
     ledger: [...(params.ledger ?? [])],

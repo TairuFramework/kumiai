@@ -1,0 +1,211 @@
+import {
+  deriveChainID,
+  deriveNodeID,
+  digestSignedHubStatement,
+  signHubStatement,
+} from '@kumiai/hub-chain'
+import {
+  decodeHubControllerChain,
+  deriveHubEpochKey,
+  type GroupHandle,
+  HUB_CONTROLLER_EXTENSION_TYPE,
+  readHubAnchorKeys,
+} from '@kumiai/mls'
+import type {
+  GroupCryptoSignHubDelegationParams,
+  GroupCryptoSignHubProofParams,
+  HubEpochKey,
+  HubEpochSignature,
+  PendingCommit,
+  RotationTranscript,
+  SignedRotation,
+} from '@kumiai/rpc'
+import { equalBytes } from '@sozai/bytes'
+
+export async function readHubEpochKey(handle: GroupHandle): Promise<HubEpochKey> {
+  const key = await deriveHubEpochKey({ handle })
+  try {
+    return { epoch: key.epoch, publicKey: key.publicKey }
+  } finally {
+    key.secretKey.fill(0)
+  }
+}
+
+function assertSigningChain(handle: GroupHandle, chainID: Uint8Array): void {
+  const anchor = readHubAnchorKeys(handle.anchor)
+  if (anchor == null) throw new Error('Hub signing requires a hub anchor')
+  if (!equalBytes(chainID, deriveChainID(anchor.genesisKey))) {
+    throw new Error('Hub signing chain does not match the anchor')
+  }
+}
+
+export type SignHubProofForHandleParams = GroupCryptoSignHubProofParams & { handle: GroupHandle }
+
+export async function signHubProofForHandle({
+  handle,
+  audience,
+  requesterDID,
+  chainID,
+  issuedAt,
+}: SignHubProofForHandleParams): Promise<HubEpochSignature> {
+  assertSigningChain(handle, chainID)
+  const key = await deriveHubEpochKey({ handle })
+  try {
+    const node = deriveNodeID({ chainID, publicKey: key.publicKey })
+    const signed = signHubStatement({
+      secretKey: key.secretKey,
+      statement: { kind: 'proof', audience, requesterDID, chainID, node, issuedAt },
+    })
+    return { epoch: key.epoch, node, signed }
+  } finally {
+    key.secretKey.fill(0)
+  }
+}
+
+export type SignHubDelegationForHandleParams = GroupCryptoSignHubDelegationParams & {
+  handle: GroupHandle
+}
+
+export async function signHubDelegationForHandle({
+  handle,
+  chainID,
+  delegateKey,
+  requesterDID,
+  notAfter,
+  nonce,
+}: SignHubDelegationForHandleParams): Promise<HubEpochSignature> {
+  assertSigningChain(handle, chainID)
+  const key = await deriveHubEpochKey({ handle })
+  try {
+    const node = deriveNodeID({ chainID, publicKey: key.publicKey })
+    const signed = signHubStatement({
+      secretKey: key.secretKey,
+      statement: {
+        kind: 'delegation',
+        chainID,
+        parent: node,
+        delegateKey,
+        requesterDID,
+        notAfter,
+        nonce,
+      },
+    })
+    return { epoch: key.epoch, node, signed }
+  } finally {
+    key.secretKey.fill(0)
+  }
+}
+
+function readControllerChain(handle: GroupHandle) {
+  const extension = handle.extensions().find(({ type }) => type === HUB_CONTROLLER_EXTENSION_TYPE)
+  return extension == null ? [] : decodeHubControllerChain(extension.data)
+}
+
+function rotationHandover(parent: GroupHandle, child: GroupHandle): Uint8Array | null {
+  const before = readControllerChain(parent)
+  const after = readControllerChain(child)
+  if (
+    (after.length !== before.length && after.length !== before.length + 1) ||
+    before.some((entry, index) => {
+      const next = after[index]
+      if (next == null) return true
+      const digest = digestSignedHubStatement(entry)
+      const nextDigest = digestSignedHubStatement(next)
+      return !equalBytes(digest, nextDigest)
+    })
+  ) {
+    throw new Error('signRotation: invalid hub controller chain transition')
+  }
+  const gained = after[before.length]
+  return gained == null ? null : digestSignedHubStatement(gained)
+}
+
+export type CreateRotationSignerParams = { parent: GroupHandle; child: GroupHandle }
+
+export type RotationSigner = {
+  signRotation(transcript: RotationTranscript): Promise<SignedRotation>
+  close(): void
+}
+
+export function createRotationSigner({
+  parent,
+  child,
+}: CreateRotationSignerParams): RotationSigner {
+  let closed = false
+  return {
+    async signRotation(transcript) {
+      if (closed) throw new Error('signRotation: the commit was already accepted')
+      assertSigningChain(parent, transcript.chainID)
+      assertSigningChain(child, transcript.chainID)
+      const parentKey = await deriveHubEpochKey({ handle: parent })
+      try {
+        const childKey = await deriveHubEpochKey({ handle: child })
+        try {
+          if (closed) throw new Error('signRotation: the commit was already accepted')
+          if (childKey.epoch !== parentKey.epoch + 1) {
+            throw new Error('signRotation: child epoch must follow parent epoch')
+          }
+          const parentNode = deriveNodeID({
+            chainID: transcript.chainID,
+            publicKey: parentKey.publicKey,
+          })
+          const childNode = deriveNodeID({
+            chainID: transcript.chainID,
+            publicKey: childKey.publicKey,
+          })
+          const signed = signHubStatement({
+            secretKey: parentKey.secretKey,
+            statement: {
+              kind: 'rotation',
+              chainID: transcript.chainID,
+              parent: parentNode,
+              epoch: childKey.epoch,
+              childKey: childKey.publicKey,
+              committerDID: transcript.committerDID,
+              commitTopic: transcript.commitTopic,
+              expectedHead: transcript.expectedHead,
+              publishID: transcript.publishID,
+              handover: rotationHandover(parent, child),
+            },
+          })
+          return {
+            epoch: childKey.epoch,
+            parent: parentNode,
+            child: childNode,
+            childKey: childKey.publicKey,
+            signed,
+          }
+        } finally {
+          childKey.secretKey.fill(0)
+        }
+      } finally {
+        parentKey.secretKey.fill(0)
+      }
+    },
+    close() {
+      closed = true
+    },
+  }
+}
+
+export type WithRotationSignerParams = {
+  parent: GroupHandle
+  child: GroupHandle
+  pending: Omit<PendingCommit, 'signRotation'>
+}
+
+export function withRotationSigner({
+  parent,
+  child,
+  pending,
+}: WithRotationSignerParams): PendingCommit {
+  const signer = createRotationSigner({ parent, child })
+  return {
+    ...pending,
+    signRotation: signer.signRotation,
+    onAccepted: async () => {
+      signer.close()
+      await pending.onAccepted()
+    },
+  }
+}

@@ -42,6 +42,7 @@
     "@enkaku/transport": "catalog:",
     "@kokuin/token": "catalog:",
     "@kumiai/broadcast": "workspace:^",
+    "@kumiai/hub-chain": "workspace:^",
     "@kumiai/hub-protocol": "workspace:^",
     "@kumiai/hub-tunnel": "workspace:^",
     "@noble/hashes": "catalog:",

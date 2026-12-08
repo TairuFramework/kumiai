@@ -1,3 +1,6 @@
+import { assertHubPublicKey } from '@kumiai/hub-chain'
+import { fromB64U, toB64U } from '@sozai/codec'
+
 import { MAX_LEAF_LIFETIME, MAX_TRUSTED_GRANT_LIFETIME } from './capability.js'
 import { defaultLeafCapabilities } from './engine/extensions.js'
 import type { GroupHandle } from './group.js'
@@ -11,6 +14,8 @@ export const RESERVED_EXTENSION_TYPE = 0xf102
 
 export const CAPABILITY_TOKENS_EXTENSION_TYPE = 0xf103
 
+export const HUB_CONTROLLER_EXTENSION_TYPE = 0xf104
+
 const CURRENT_VERSION = 1
 
 const encoder = new TextEncoder()
@@ -22,7 +27,43 @@ export type GroupAnchor = {
   controller?: string
   leafLifetime?: number
   trustedGrantLifetime?: number
+  hubGenesis?: string
+  hubInitialController?: string
   app?: unknown
+}
+
+export type HubAnchorKeys = {
+  genesisKey: Uint8Array
+  initialControllerKey: Uint8Array | null
+}
+
+export function isHubAnchorKey(bytes: Uint8Array): boolean {
+  try {
+    assertHubPublicKey(bytes)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function isHubPublicKey(value: unknown): boolean {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value)) return false
+
+  try {
+    return isHubAnchorKey(fromB64U(value))
+  } catch {
+    return false
+  }
+}
+
+export function readHubAnchorKeys(anchor: GroupAnchor): HubAnchorKeys | null {
+  if (anchor.hubGenesis === undefined) return null
+
+  return {
+    genesisKey: fromB64U(anchor.hubGenesis),
+    initialControllerKey:
+      anchor.hubInitialController === undefined ? null : fromB64U(anchor.hubInitialController),
+  }
 }
 
 export function encodeGroupAnchor(anchor: GroupAnchor): Uint8Array {
@@ -60,11 +101,19 @@ export function decodeGroupAnchor(bytes: Uint8Array): GroupAnchor | null {
       }
     }
   }
+  for (const field of ['hubGenesis', 'hubInitialController'] as const) {
+    if (field in record && !isHubPublicKey(record[field])) return null
+  }
+  if ('hubInitialController' in record && !('hubGenesis' in record)) return null
+
   const anchor: GroupAnchor = { creatorDID: record.creatorDID, version: record.version }
   if (typeof record.controller === 'string') anchor.controller = record.controller
   if (typeof record.leafLifetime === 'number') anchor.leafLifetime = record.leafLifetime
   if (typeof record.trustedGrantLifetime === 'number')
     anchor.trustedGrantLifetime = record.trustedGrantLifetime
+  if (typeof record.hubGenesis === 'string') anchor.hubGenesis = record.hubGenesis
+  if (typeof record.hubInitialController === 'string')
+    anchor.hubInitialController = record.hubInitialController
   if (record.version <= CURRENT_VERSION && 'app' in record && record.app !== undefined) {
     anchor.app = record.app
   }
@@ -80,14 +129,28 @@ export function buildGroupAnchorExtension(anchor: GroupAnchor): GroupExtension {
 
 export type BuildCurrentGroupAnchorExtensionParams = {
   creatorDID: string
+  hub?: HubAnchorKeys
   app?: unknown
 }
 
 export function buildCurrentGroupAnchorExtension({
   creatorDID,
+  hub,
   app,
 }: BuildCurrentGroupAnchorExtensionParams): GroupExtension {
-  return buildGroupAnchorExtension({ creatorDID, version: CURRENT_VERSION, app })
+  return buildGroupAnchorExtension({
+    creatorDID,
+    version: CURRENT_VERSION,
+    ...(hub == null
+      ? {}
+      : {
+          hubGenesis: toB64U(hub.genesisKey),
+          ...(hub.initialControllerKey === null
+            ? {}
+            : { hubInitialController: toB64U(hub.initialControllerKey) }),
+        }),
+    app,
+  })
 }
 
 export function controlCapabilities(): LeafCapabilities {
@@ -97,6 +160,7 @@ export function controlCapabilities(): LeafCapabilities {
   extensions.add(LEDGER_HEAD_EXTENSION_TYPE)
   extensions.add(RESERVED_EXTENSION_TYPE)
   extensions.add(CAPABILITY_TOKENS_EXTENSION_TYPE)
+  extensions.add(HUB_CONTROLLER_EXTENSION_TYPE)
   return { ...base, extensions: [...extensions] }
 }
 

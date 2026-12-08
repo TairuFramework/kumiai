@@ -1,3 +1,4 @@
+import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import { restoreGroupState, serializeGroupState } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import {
@@ -22,6 +23,7 @@ import {
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
+import { createRotationSigner } from '../src/hub-signing.js'
 import { createGroupMLS } from '../src/mls.js'
 import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
 
@@ -35,8 +37,18 @@ const _mlsCoversPort = (mls: ConformanceMLSMember['mls']): GroupMLS => mls
 
 testGroupCryptoConformance({
   label: 'createGroupCrypto over a real GroupHandle',
-  createGroup: async ({ size, id }) => {
-    const group = await createRealGroup(size, `crypto-conformance-${id}`)
+  createGroup: async ({ size, id, hub = true }) => {
+    const factory = createRealGroupFactory(createLedgerEntrySlot, {
+      ...(hub
+        ? {
+            hub: {
+              genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+              initialControllerKey: null,
+            },
+          }
+        : {}),
+    })
+    const group = await factory(size, `crypto-conformance-${id}`)
     let hintOffset = 0
     const accesses = group.members.map((member) =>
       (() => {
@@ -58,6 +70,19 @@ testGroupCryptoConformance({
         if (member == null) throw new Error('missing member')
         return { did: member.identity.id, crypto: createGroupCrypto({ access }) }
       }),
+      rotate: async (transcript) => {
+        const parent = group.committer.handle
+        const commit = await buildRealCommit(group, {})
+        const rotation = await createRotationSigner({
+          parent,
+          child: group.committer.handle,
+        }).signRotation(transcript)
+        for (const access of accesses)
+          await access.mutate((handle, persist) =>
+            handle.processMessage({ message: commit, persist }),
+          )
+        return rotation
+      },
       advance: async () => {
         const commit = await buildRealCommit(group, {})
         for (const access of accesses)
@@ -165,8 +190,11 @@ testGroupMLSConformance({
   label: 'createGroupMLS over a real GroupHandle',
   createBoundAdmission: (binding) => createRealBoundAdmission(undefined, binding),
   createBoundRecovery: (binding) => createRealBoundRecovery({ options: {}, bindingKind: binding }),
-  createGroup: async ({ size, id }) => {
-    const group = await createRealGroup(size, `mls-conformance-${id}`)
+  createGroup: async ({ size, id, hub }) => {
+    const group = await createRealGroupFactory(createLedgerEntrySlot, { hub })(
+      size,
+      `mls-conformance-${id}`,
+    )
     let hintOffset = 0
     return {
       groupID: group.committer.handle.groupID,

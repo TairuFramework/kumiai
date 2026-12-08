@@ -1,4 +1,5 @@
 import type { OwnIdentity } from '@kokuin/token'
+import { deriveChainID, hubKeyPairFromSeed, verifyHubStatement } from '@kumiai/hub-chain'
 import {
   type ControllerBinding,
   commitInvite,
@@ -10,7 +11,7 @@ import {
 } from '@kumiai/mls'
 import * as adapter from '@kumiai/mls-rpc'
 import { createGroupMLS, createLedgerEntrySlot, simpleHandleAccess } from '@kumiai/mls-rpc'
-import { commitTopic } from '@kumiai/rpc'
+import { commitTopic, type PendingCommit, type SignedRotation } from '@kumiai/rpc'
 import { testCommitJournalConformance } from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -40,7 +41,7 @@ const controller = (await import('./fixtures/lifecycle.js')) as {
 
 afterEach(() => vi.restoreAllMocks())
 
-async function setup() {
+async function setup(anchored = false) {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const identity = fixture.agent(41)
   const subjectIdentity = fixture.agent(61)
@@ -52,6 +53,14 @@ async function setup() {
         now: Date.now,
         identity,
         groupID: 'proven-revoke',
+        ...(anchored
+          ? {
+              hub: {
+                genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+                initialControllerKey: null,
+              },
+            }
+          : {}),
         controllerLog: { chain: [fixture.inception], events: [] },
         controller: await fixture.timedBinding({ identity: identity, iat: 100, exp: 200 }),
         resolveLedgerEntries: entrySlot.resolve,
@@ -154,10 +163,7 @@ test('restart adopts the journalled derived state with its proof ledger entries'
   try {
     const before = [...s.member.handle().ledgerTokens]
     await s.member.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'after revoke' } })
-    let delivered = (): void => {}
-    const delivery = new Promise<void>((resolve) => {
-      delivered = resolve
-    })
+    const { promise: delivery, resolve: delivered } = Promise.withResolvers<void>()
     const remove = s.member.appOutbox.remove
     s.member.appOutbox.remove = async (seq) => {
       await remove(seq)
@@ -393,6 +399,59 @@ test('a serializer failure publishes nothing and the caller can rerun', async ()
       epoch: Number(epoch) + 1,
       effects: [{ kind: 'deny', did: s.subject, ref: { chainIndex: 1 } }],
     })
+  } finally {
+    await s.member.peer.dispose()
+    await s.member.peer.drained()
+    await s.other.peer.dispose()
+    await s.other.peer.drained()
+    await s.hub.dispose()
+  }
+})
+
+test('the revoke commit signs a rotation from the live epoch key to the adopted one', async () => {
+  const s = await setup(true)
+  try {
+    const before = await adapter.readHubEpochKey(s.member.handle())
+    const transcript = {
+      chainID: deriveChainID(hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey),
+      committerDID: s.member.identity.id,
+      commitTopic: 'LiTQjqTW12dPAFIn-qCKZmdtAsWTVu4hKI6VeJ5-W6c',
+      expectedHead: null,
+      publishID: 'p-1',
+    }
+    let captured: PendingCommit | undefined
+    let first: SignedRotation | undefined
+    let second: SignedRotation | undefined
+    const result = await adapter.publishRevokeProof({
+      peer: {
+        commit: async (params) =>
+          await s.member.peer.commit({
+            ...params,
+            build: async () => {
+              const pending = await params.build()
+              captured = pending
+              if (pending.signRotation == null) throw new Error('Missing signRotation')
+              first = await pending.signRotation(transcript)
+              second = await pending.signRotation(transcript)
+              return pending
+            },
+          }),
+      },
+      mls: s.mls,
+      input: { deny: [s.subject], log: { chain: s.log, events: [] } },
+      options: { serializeJournal: encodeJournal },
+    })
+    expect(result.status).toBe('committed')
+    if (first == null || second == null || captured?.signRotation == null)
+      throw new Error('Missing rotation')
+    expect(first.signed).toEqual(second.signed)
+    expect(
+      verifyHubStatement({ signed: first.signed, publicKey: before.publicKey, kind: 'rotation' }),
+    ).toBeDefined()
+    const adopted = await adapter.readHubEpochKey(s.member.handle())
+    expect(adopted.publicKey).toEqual(first.childKey)
+    expect(adopted.epoch).toBe(first.epoch)
+    await expect(captured.signRotation(transcript)).rejects.toThrow('already accepted')
   } finally {
     await s.member.peer.dispose()
     await s.member.peer.drained()
