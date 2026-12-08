@@ -1,25 +1,46 @@
+export type {
+  ChainView,
+  IsWitnessParams,
+  PathControllerResult,
+  PlanAdoptionResult,
+} from './chain-rules.js'
+export { isWitness, pathController, pathHead, pathTo, planAdoption } from './chain-rules.js'
 export { keyPackageDigest } from './digest.js'
 export type { HubErrorFromCodeParams } from './errors.js'
 export {
   AuthorizationDeniedError,
+  ChainExistsError,
+  ControllerStaleError,
+  EpochKeyMismatchError,
   HeadMismatchError,
   HUB_ERROR_CODES,
   type HubErrorCode,
   hubErrorCodeOf,
   hubErrorFromCode,
   InvalidPayloadError,
+  InvalidStatementError,
   KeyPackageFetchLimitError,
   KeyPackageQuotaExceededError,
+  NodeUnknownError,
   NotSubscribedError,
+  ProofRequiredError,
   RateLimitedError,
   RetentionExceededError,
+  StaleEpochError,
   SubscriptionQuotaExceededError,
+  SupersededError,
+  TopicInUseError,
   WakeNotSupportedError,
 } from './errors.js'
 export type { HubProtocol } from './protocol.js'
 export { hubProtocol, MAX_TOPIC_PAGE_SIZE } from './protocol.js'
 export type {
   AckParams,
+  ChainNodeRecord,
+  ChainNodeState,
+  ChainProofRecord,
+  ChainRecord,
+  ChainTopicKind,
   CountKeyPackagesParams,
   FetchKeyPackagesParams,
   FetchLastResortKeyPackageParams,

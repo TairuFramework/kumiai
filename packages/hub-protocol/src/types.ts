@@ -139,3 +139,45 @@ export type HubStore = {
   storeLastResortKeyPackage(params: StoreLastResortKeyPackageParams): Promise<void>
   fetchLastResortKeyPackage(params: FetchLastResortKeyPackageParams): Promise<string | null>
 }
+
+export type ChainNodeState = 'live' | 'superseded' | 'dead'
+
+export type ChainTopicKind = 'commit' | 'rendezvous' | 'member'
+
+export type ChainNodeRecord = {
+  chainID: string
+  nodeID: string
+  parentID: string | null
+  epoch: number
+  key: Uint8Array
+  committerDID: string | null
+  publishID: string | null
+  acceptedSeq: string | null
+  rotation: Uint8Array | null
+  handover: Uint8Array | null
+  handoverKey: Uint8Array | null
+  state: ChainNodeState
+  adoptedChild: string | null
+}
+
+export type ChainRecord = {
+  chainID: string
+  genesis: Uint8Array
+  genesisKey: Uint8Array
+  rendezvousKey: Uint8Array
+  initialControllerKey: Uint8Array | null
+  rootID: string
+  commitTopicID: string
+  rendezvousTopicID: string
+  controllerSeq: number
+  controllerKey: Uint8Array | null
+  handoverCount: number
+}
+
+export type ChainProofRecord = {
+  chainID: string
+  did: string
+  firstNode: string | null
+  latestNode: string | null
+  rendezvous: boolean
+}

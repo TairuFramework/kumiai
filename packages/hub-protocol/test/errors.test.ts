@@ -2,14 +2,23 @@ import { describe, expect, test } from 'vitest'
 
 import {
   AuthorizationDeniedError,
+  ChainExistsError,
+  ControllerStaleError,
+  EpochKeyMismatchError,
   HUB_ERROR_CODES,
   hubErrorCodeOf,
   hubErrorFromCode,
   InvalidPayloadError,
+  InvalidStatementError,
   KeyPackageFetchLimitError,
   KeyPackageQuotaExceededError,
+  NodeUnknownError,
+  ProofRequiredError,
   RateLimitedError,
+  StaleEpochError,
   SubscriptionQuotaExceededError,
+  SupersededError,
+  TopicInUseError,
   WakeNotSupportedError,
 } from '../src/errors.js'
 
@@ -83,5 +92,32 @@ describe('RateLimitedError', () => {
     const rebuilt = hubErrorFromCode({ code: 'HUB_RATE_LIMITED', message: 'slow down' })
     expect(rebuilt).toBeInstanceOf(RateLimitedError)
     expect(rebuilt?.message).toBe('slow down')
+  })
+})
+
+describe('Chain errors', () => {
+  const cases = [
+    [ChainExistsError, HUB_ERROR_CODES.chainExists, 'HUB_CHAIN_EXISTS'],
+    [TopicInUseError, HUB_ERROR_CODES.topicInUse, 'HUB_TOPIC_IN_USE'],
+    [StaleEpochError, HUB_ERROR_CODES.staleEpoch, 'HUB_STALE_EPOCH'],
+    [SupersededError, HUB_ERROR_CODES.superseded, 'HUB_SUPERSEDED'],
+    [NodeUnknownError, HUB_ERROR_CODES.nodeUnknown, 'HUB_NODE_UNKNOWN'],
+    [ControllerStaleError, HUB_ERROR_CODES.controllerStale, 'HUB_CONTROLLER_STALE'],
+    [EpochKeyMismatchError, HUB_ERROR_CODES.epochKeyMismatch, 'HUB_EPOCH_KEY_MISMATCH'],
+    [ProofRequiredError, HUB_ERROR_CODES.proofRequired, 'HUB_PROOF_REQUIRED'],
+    [InvalidStatementError, HUB_ERROR_CODES.invalidStatement, 'HUB_INVALID_STATEMENT'],
+  ] as const
+
+  test.each(cases)('%o round-trips through %s', (ErrorClass, code, wireCode) => {
+    expect(code).toBe(wireCode)
+
+    const error = new ErrorClass('chain operation refused')
+    expect(error.name).toBe(ErrorClass.name)
+    expect(hubErrorCodeOf(error)).toBe(wireCode)
+
+    const rebuilt = hubErrorFromCode({ code: wireCode, message: error.message })
+    expect(rebuilt).toBeInstanceOf(ErrorClass)
+    expect(rebuilt?.message).toBe(error.message)
+    expect(hubErrorCodeOf(rebuilt)).toBe(wireCode)
   })
 })
