@@ -759,7 +759,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const alice = memberAt(group.members, 0)
             const bob = memberAt(group.members, 1)
             const before = await alice.mls.exportRecoverySecret()
-            expect(before.length).toBeGreaterThan(0)
+            expect(before.length).toBeGreaterThanOrEqual(32)
             expect(await bob.mls.exportRecoverySecret()).toEqual(before)
 
             const removal = await group.buildCommit({ removes: 2 })

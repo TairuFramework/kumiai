@@ -55,8 +55,16 @@ import { createRegistryMember } from './fixtures/registry-world.js'
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
-async function fixture() {
-  const real = await createRealGroup(2, 'commit-builders')
+async function fixture(hub = false) {
+  const factory = hub
+    ? createRealGroupFactory(createLedgerEntrySlot, {
+        hub: {
+          genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+          initialControllerKey: null,
+        },
+      })
+    : createRealGroup
+  const real = await factory(2, 'commit-builders')
   const author = real.committer
   const access = simpleHandleAccess({
     handle: () => author.handle,
@@ -102,7 +110,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
     'signs a rotation from the live epoch key to the adopted one',
     'signRotation is refused after acceptance',
   ])(`${kind} %s`, async (behavior) => {
-    const f = await fixture()
+    const f = await fixture(true)
     const before = await readHubEpochKey(f.author.handle)
     const options = { serializeJournal: () => new Uint8Array([7, 8, 9]) }
     const build =

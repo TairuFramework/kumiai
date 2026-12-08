@@ -41,7 +41,7 @@ const controller = (await import('./fixtures/lifecycle.js')) as {
 
 afterEach(() => vi.restoreAllMocks())
 
-async function setup() {
+async function setup(anchored = false) {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const identity = fixture.agent(41)
   const subjectIdentity = fixture.agent(61)
@@ -53,6 +53,14 @@ async function setup() {
         now: Date.now,
         identity,
         groupID: 'proven-revoke',
+        ...(anchored
+          ? {
+              hub: {
+                genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+                initialControllerKey: null,
+              },
+            }
+          : {}),
         controllerLog: { chain: [fixture.inception], events: [] },
         controller: await fixture.timedBinding({ identity: identity, iat: 100, exp: 200 }),
         resolveLedgerEntries: entrySlot.resolve,
@@ -401,7 +409,7 @@ test('a serializer failure publishes nothing and the caller can rerun', async ()
 })
 
 test('the revoke commit signs a rotation from the live epoch key to the adopted one', async () => {
-  const s = await setup()
+  const s = await setup(true)
   try {
     const before = await adapter.readHubEpochKey(s.member.handle())
     const transcript = {

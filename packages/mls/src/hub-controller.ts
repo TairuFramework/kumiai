@@ -8,10 +8,10 @@ import {
 } from '@kumiai/hub-chain'
 import { concatBytes, equalBytes } from '@sozai/bytes'
 
-import { type GroupAnchor, readHubAnchorKeys } from './anchor.js'
+import { type GroupAnchor, HUB_CONTROLLER_EXTENSION_TYPE, readHubAnchorKeys } from './anchor.js'
 import type { GroupHandle } from './group-handle.js'
 
-export const HUB_CONTROLLER_EXTENSION_TYPE = 0xf104
+export { HUB_CONTROLLER_EXTENSION_TYPE } from './anchor.js'
 
 function assertCount(count: number): void {
   if (count < 1 || count > 64) throw new HubStatementError('Invalid hub controller chain count')

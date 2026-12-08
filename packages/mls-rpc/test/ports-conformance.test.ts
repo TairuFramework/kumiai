@@ -1,3 +1,4 @@
+import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import { restoreGroupState, serializeGroupState } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import {
@@ -36,8 +37,18 @@ const _mlsCoversPort = (mls: ConformanceMLSMember['mls']): GroupMLS => mls
 
 testGroupCryptoConformance({
   label: 'createGroupCrypto over a real GroupHandle',
-  createGroup: async ({ size, id }) => {
-    const group = await createRealGroup(size, `crypto-conformance-${id}`)
+  createGroup: async ({ size, id, hub = true }) => {
+    const factory = createRealGroupFactory(createLedgerEntrySlot, {
+      ...(hub
+        ? {
+            hub: {
+              genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+              initialControllerKey: null,
+            },
+          }
+        : {}),
+    })
+    const group = await factory(size, `crypto-conformance-${id}`)
     let hintOffset = 0
     const accesses = group.members.map((member) =>
       (() => {

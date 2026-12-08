@@ -36,7 +36,10 @@ import {
   withRotationSigner,
 } from '../src/index.js'
 
-const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
+const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(9)).publicKey
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot, {
+  hub: { genesisKey, initialControllerKey: null },
+})
 const chainID = deriveChainID(hubKeyPairFromSeed(new Uint8Array(32).fill(9)).publicKey)
 const transcript: RotationTranscript = {
   chainID,
@@ -46,8 +49,9 @@ const transcript: RotationTranscript = {
   publishID: 'rotation-1',
 }
 
-async function rotationFixture() {
-  const real = await createRealGroup(1, 'hub-signing')
+async function rotationFixture(hub = true) {
+  const factory = hub ? createRealGroup : createRealGroupFactory(createLedgerEntrySlot)
+  const real = await factory(1, 'hub-signing')
   const parent = real.committer.handle
   const member = real.members[0]
   if (member == null) throw new Error('Missing member')
@@ -309,3 +313,59 @@ test('every path refuses the hub epoch-key label', async () => {
   expect(() => assertExportLabel(HUB_EPOCH_KEY_LABEL)).toThrow()
   expect(() => assertExportLabel('application/key')).not.toThrow()
 })
+
+for (const anchored of [false, true]) {
+  for (const kind of ['proof', 'delegation', 'rotation'] as const) {
+    test(`hub ${kind} refuses ${anchored ? 'a foreign chain' : 'an unanchored group'}`, async () => {
+      const { parent, child } = await rotationFixture(anchored)
+      const input = { ...transcript, chainID: anchored ? new Uint8Array(32) : chainID }
+      const sign = () => {
+        if (kind === 'proof')
+          return signHubProofForHandle({
+            handle: parent,
+            ...input,
+            audience: 'hub',
+            requesterDID: transcript.committerDID,
+            issuedAt: 123,
+          })
+        if (kind === 'delegation')
+          return signHubDelegationForHandle({
+            handle: parent,
+            ...input,
+            delegateKey: genesisKey,
+            requesterDID: transcript.committerDID,
+            notAfter: 456,
+            nonce: new Uint8Array(32),
+          })
+        return createRotationSigner({ parent, child }).signRotation(input)
+      }
+      await expect(sign()).rejects.toThrow()
+    })
+  }
+}
+
+for (const hub of [false, true]) {
+  test(`rotation refuses a child with ${hub ? 'a foreign anchor' : 'no anchor'}`, async () => {
+    const { parent } = await rotationFixture()
+    const factory = createRealGroupFactory(
+      createLedgerEntrySlot,
+      hub
+        ? {
+            hub: {
+              genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+              initialControllerKey: null,
+            },
+          }
+        : {},
+    )
+    const other = await factory(1, 'foreign-child')
+    const leaf = other.members[0]
+    if (leaf == null) throw new Error('Missing member')
+    const leafIndex = other.committer.handle.findMemberLeafIndex(leaf.identity.id)
+    if (leafIndex == null) throw new Error('Missing leaf')
+    const { newGroup: child } = await removeMember({ group: other.committer.handle, leafIndex })
+    await expect(createRotationSigner({ parent, child }).signRotation(transcript)).rejects.toThrow(
+      'Hub signing',
+    )
+  })
+}

@@ -47,6 +47,8 @@ depend on both.
 
 Both `createGroupCrypto` and `createRegistryGroupCrypto` implement `hubEpochKey`, `signHubProof` and `signHubDelegation` under handle access.
 They return epoch-paired public material and signatures, erasing temporary signing seeds.
+Proof, delegation and rotation signing require a hub anchor and refuse a `chainID` that differs
+from `deriveChainID` of its genesis key.
 Both refuse `kumiai/hub-epoch-key/v1` and `kumiai/ledger-entries/v1` through `exportSecret`.
 `createGroupMLS` supplies `hubAnchor()` from the immutable MLS anchor.
 Every pending commit builder supplies `signRotation`, which closes when `onAccepted` runs.
@@ -308,7 +310,7 @@ steps over as a commit it will never apply.
 
 `exportRecoverySecret` defaults to `deriveRecoverySecret`, the anchor KDF. A host whose groups
 already rendezvous on another secret passes `recoverySecret: (handle) => ...` for every restore of
-those groups: both the commit and the rendezvous topic follow it. A result under 16 bytes or a throw
+those groups: both the commit and the rendezvous topic follow it. A result under 32 bytes or a throw
 is refused; the default is never tried as a fallback.
 
 ## Two seals, one exporter

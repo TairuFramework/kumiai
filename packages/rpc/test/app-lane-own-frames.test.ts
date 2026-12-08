@@ -32,6 +32,7 @@ test('the app-log drain never opens a frame the hub attributes to this member', 
   const opened: Array<Uint8Array> = []
   const crypto: typeof base = {
     hubEpochKey: () => base.hubEpochKey(),
+    signRotation: (params) => base.signRotation(params),
     signHubProof: (params) => base.signHubProof(params),
     signHubDelegation: (params) => base.signHubDelegation(params),
     epoch: () => base.epoch(),

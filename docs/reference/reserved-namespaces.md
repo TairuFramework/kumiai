@@ -46,13 +46,13 @@ not its to hold.
 | Label                      | Constant                                                 | Purpose                              |
 | -------------------------- | -------------------------------------------------------- | ------------------------------------ |
 | `kumiai/recovery/v1`       | `RECOVERY_LABEL` (`packages/mls-rpc/src/mls.ts:27`)      | The lifelong recovery secret         |
-| `kumiai/ledger-entries/v1` | `ENTRY_SEAL_LABEL` (`packages/mls-rpc/src/hub-signing.ts`) | Sealing a commit's ledger-entry blob |
+| `kumiai/ledger-entries/v1` | `ENTRY_SEAL_LABEL` (`packages/mls-rpc/src/export-labels.ts`) | Sealing a commit's ledger-entry blob |
 | `kumiai/hub-epoch-key/v1` | `HUB_EPOCH_KEY_LABEL` (`packages/mls/src/hub-epoch-key.ts`) | A 32-byte MLS exporter seed for the epoch's Ed25519 hub key, with empty context |
 
 Both `createGroupCrypto` and `createRegistryGroupCrypto` in `@kumiai/mls-rpc` refuse
 `kumiai/ledger-entries/v1` and `kumiai/hub-epoch-key/v1` through `exportSecret`.
 These labels expose ledger-entry and hub signing keys.
-The shared guard lives in `packages/mls-rpc/src/hub-signing.ts`.
+The shared guard lives in `packages/mls-rpc/src/export-labels.ts`.
 
 Recovery confirmation also uses the reserved exporter label `kumiai.rejoin-confirm`, despite its historical dotted spelling.
 Its framed context binds group, publication position and commit digest at the speculative target epoch.
@@ -97,7 +97,7 @@ A reservation of a different kind. Five type numbers, advertised by every new me
 | `0xf101` | `LEDGER_HEAD_EXTENSION_TYPE`  | The control-ledger head |
 | `0xf102` | `RESERVED_EXTENSION_TYPE`     | Reserved, unused today  |
 | `0xf103` | `CAPABILITY_TOKENS_EXTENSION_TYPE` | Capability token closure in KeyPackage, Welcome GroupInfo and exported GroupInfo |
-| `0xf104` | `HUB_CONTROLLER_EXTENSION_TYPE` (`packages/mls/src/hub-controller.ts`) | Append-only hub-controller handover chain in GroupContext |
+| `0xf104` | `HUB_CONTROLLER_EXTENSION_TYPE` (`packages/mls/src/anchor.ts`) | Append-only hub-controller handover chain in GroupContext; positions are 1-based, starting at 1 |
 
 RFC 9420 requires a leaf to advertise a custom extension type before it can be installed, and leaves
 cannot be rewritten - so a type introduced after members have already joined can never be installed

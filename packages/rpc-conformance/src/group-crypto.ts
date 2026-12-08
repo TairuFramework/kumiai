@@ -97,6 +97,7 @@ export type ConformanceCryptoGroup = {
 export type GroupCryptoConformanceParamsCreateGroupParams = {
   size: number
   id: string
+  hub?: boolean
 }
 
 export type GroupCryptoConformanceParams = {
@@ -143,11 +144,12 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
   type WithGroupParams = {
     size: number
     id: string
+    hub?: boolean
     run: (group: ConformanceCryptoGroup) => Promise<void>
   }
 
-  const withGroup = async ({ size, id, run }: WithGroupParams): Promise<void> => {
-    const group = await createGroup({ size, id })
+  const withGroup = async ({ size, id, hub, run }: WithGroupParams): Promise<void> => {
+    const group = await createGroup({ size, id, hub })
     try {
       await run(group)
     } finally {
@@ -205,6 +207,46 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
     }, 30_000)
 
     describe('hub epoch key', () => {
+      for (const hub of [false, true]) {
+        for (const kind of ['proof', 'delegation', 'rotation'] as const) {
+          test(`refuses ${kind} for ${hub ? 'a foreign chain' : 'an unanchored group'}`, async () => {
+            await withGroup({
+              size: 2,
+              id: `hub-refusal-${kind}-${hub}`,
+              hub,
+              run: async (group) => {
+                const alice = memberAt(group.members, 0)
+                const chainID = hub ? new Uint8Array(32) : CHAIN_ID
+                await refuses(() => {
+                  if (kind === 'proof')
+                    return alice.crypto.signHubProof({
+                      chainID,
+                      audience: 'hub',
+                      requesterDID: alice.did,
+                      issuedAt: 123,
+                    })
+                  if (kind === 'delegation')
+                    return alice.crypto.signHubDelegation({
+                      chainID,
+                      delegateKey: hubKeyPairFromSeed(new Uint8Array(32).fill(8)).publicKey,
+                      requesterDID: alice.did,
+                      notAfter: 456,
+                      nonce: new Uint8Array(32),
+                    })
+                  return group.rotate({
+                    chainID,
+                    committerDID: alice.did,
+                    commitTopic: COMMIT_TOPIC,
+                    expectedHead: null,
+                    publishID: 'refused',
+                  })
+                })
+              },
+            })
+          })
+        }
+      }
+
       test('every member at an epoch holds one key, the epoch hint cannot move it, and a removal moves it for survivors only', async () => {
         await withGroup({
           size: 3,
@@ -232,21 +274,22 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
         })
       })
 
-      test('exportSecret refuses the hub epoch-key label at any length', async () => {
-        await withGroup({
-          size: 3,
-          id: 'hub-key-reserved',
-          run: async ({ members }) => {
-            for (const member of members) {
-              for (const length of [undefined, 16, 32, 64]) {
-                await refuses(() =>
-                  member.crypto.exportSecret({ label: HUB_EPOCH_KEY_LABEL, length }),
-                )
+      test.each([HUB_EPOCH_KEY_LABEL, 'kumiai/ledger-entries/v1'])(
+        'exportSecret refuses reserved label %s at any length',
+        async (label) => {
+          await withGroup({
+            size: 3,
+            id: 'hub-key-reserved',
+            run: async ({ members }) => {
+              for (const member of members) {
+                for (const length of [undefined, 16, 32, 64]) {
+                  await refuses(() => member.crypto.exportSecret({ label, length }))
+                }
               }
-            }
-          },
-        })
-      })
+            },
+          })
+        },
+      )
 
       test("a proof and a delegation verify under the signer's epoch key and stop verifying after a commit", async () => {
         await withGroup({

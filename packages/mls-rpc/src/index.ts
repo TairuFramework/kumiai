@@ -52,6 +52,7 @@ export {
   type MLSEncryptorParams,
   type MLSEncryptorRegistry,
 } from './encryptor.js'
+export { assertExportLabel } from './export-labels.js'
 export * from './group-handle-access.js'
 export * from './group-handle-registry.js'
 export type {
@@ -80,7 +81,6 @@ export type {
   WithRotationSignerParams,
 } from './hub-signing.js'
 export {
-  assertExportLabel,
   createRotationSigner,
   readHubEpochKey,
   signHubDelegationForHandle,

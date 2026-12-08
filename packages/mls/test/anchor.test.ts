@@ -732,3 +732,20 @@ test.each([CONTROLLER, null, undefined])(
     }
   },
 )
+
+const MIXED_ORDER = ed25519.Point.BASE.add(
+  ed25519.Point.fromBytes(new Uint8Array(32), false),
+).toBytes()
+
+test.each(['hubGenesis', 'hubInitialController'])('anchor refuses mixed-order %s', (field) => {
+  expect(
+    decodeGroupAnchor(
+      encodeGroupAnchor({
+        creatorDID: 'did:example:creator',
+        version: 1,
+        hubGenesis: toB64U(GENESIS),
+        [field]: toB64U(MIXED_ORDER),
+      }),
+    ),
+  ).toBeNull()
+})

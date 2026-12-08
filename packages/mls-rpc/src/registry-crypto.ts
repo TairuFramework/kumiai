@@ -15,10 +15,10 @@ import {
   openEntries as openLedgerEntries,
   sealEntries as sealLedgerEntries,
 } from './crypto.js'
+import { assertExportLabel } from './export-labels.js'
 import { createRegistryHandleAccess } from './group-handle-access.js'
 import type { GroupHandleRegistry } from './group-handle-registry.js'
 import {
-  assertExportLabel,
   readHubEpochKey,
   signHubDelegationForHandle,
   signHubProofForHandle,

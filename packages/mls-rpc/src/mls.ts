@@ -75,7 +75,7 @@ export type GroupMLSParams = YieldOptions & {
   recoveryBinding?: RecoveryBinding
 }
 
-const MIN_RECOVERY_SECRET_BYTES = 16
+const MIN_RECOVERY_SECRET_BYTES = 32
 
 type PendingRequest = {
   ephemeralPrivateKey: Uint8Array

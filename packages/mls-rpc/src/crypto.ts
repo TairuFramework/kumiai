@@ -19,15 +19,14 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 
 import type { HandleAccess } from './access.js'
+import { assertExportLabel, ENTRY_SEAL_LABEL } from './export-labels.js'
 import {
-  assertExportLabel,
-  ENTRY_SEAL_LABEL,
   readHubEpochKey,
   signHubDelegationForHandle,
   signHubProofForHandle,
 } from './hub-signing.js'
 
-export { ENTRY_SEAL_LABEL } from './hub-signing.js'
+export { ENTRY_SEAL_LABEL } from './export-labels.js'
 
 const EXPORT_CONTEXT = new Uint8Array()
 

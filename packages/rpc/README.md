@@ -194,6 +194,10 @@ Hosts implementing either port must supply these members and pass the contract s
 The transcript binds `chainID`, `committerDID`, `commitTopic`, `expectedHead` and `publishID`.
 The result carries `epoch`, `parent`, `child`, `childKey` and `signed`.
 Every pending commit built by `@kumiai/mls-rpc` supplies this signer.
+Proof, delegation and rotation signing require a hub anchor and a `chainID` equal to
+`deriveChainID` of its genesis key. Rotation signing refuses after acceptance and requires the
+child epoch to be the parent epoch plus one; the parent epoch key signs the statement.
+`exportRecoverySecret` must return at least 32 bytes.
 
 ## What a host must supply for the commit lane
 

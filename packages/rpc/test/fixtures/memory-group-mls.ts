@@ -1044,6 +1044,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           }
     },
     exportRecoverySecret() {
+      if (recoverySecret.length < 32) throw new Error('Recovery secret must be at least 32 bytes')
       return recoverySecret
     },
   }

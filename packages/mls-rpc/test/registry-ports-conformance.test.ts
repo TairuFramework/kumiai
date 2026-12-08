@@ -1,3 +1,4 @@
+import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import { serializeGroupState } from '@kumiai/mls'
 import {
   createGroupCrypto,
@@ -35,8 +36,19 @@ for (const fast of [true, false]) {
     label: fast
       ? 'createRegistryGroupCrypto over the memory world'
       : 'createGroupCrypto over registry HandleAccess',
-    createGroup: async ({ size, id }) => {
-      const group = await createRegistryGroup({ size, id: `registry-crypto-${fast}-${id}` })
+    createGroup: async ({ size, id, hub = true }) => {
+      const group = await createRegistryGroup({
+        size,
+        id: `registry-crypto-${fast}-${id}`,
+        ...(hub
+          ? {
+              hub: {
+                genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+                initialControllerKey: null,
+              },
+            }
+          : {}),
+      })
       let hintOffset = 0
       const accesses = group.members.map((member) =>
         createRegistryHandleAccess({

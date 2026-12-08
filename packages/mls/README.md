@@ -31,6 +31,7 @@ Groups carrying these fields require members that preserve them when decoding th
 - `CommitPolicyContext.epoch` - the pre-commit epoch as a bigint.
 
 Members and joiners verify the controller chain. A handover preserves the genesis anchor.
+Handover list positions are 1-based; the first handover has index 1.
 Leaves lacking `0xf104` in their capabilities block handover commits.
 The [lifecycle reference](../../docs/reference/mls-lifecycle.md) describes anchor compatibility.
 

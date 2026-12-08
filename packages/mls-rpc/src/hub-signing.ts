@@ -1,10 +1,15 @@
-import { deriveNodeID, digestSignedHubStatement, signHubStatement } from '@kumiai/hub-chain'
+import {
+  deriveChainID,
+  deriveNodeID,
+  digestSignedHubStatement,
+  signHubStatement,
+} from '@kumiai/hub-chain'
 import {
   decodeHubControllerChain,
   deriveHubEpochKey,
   type GroupHandle,
   HUB_CONTROLLER_EXTENSION_TYPE,
-  HUB_EPOCH_KEY_LABEL,
+  readHubAnchorKeys,
 } from '@kumiai/mls'
 import type {
   GroupCryptoSignHubDelegationParams,
@@ -17,20 +22,20 @@ import type {
 } from '@kumiai/rpc'
 import { equalBytes } from '@sozai/bytes'
 
-export const ENTRY_SEAL_LABEL = 'kumiai/ledger-entries/v1'
-
-export function assertExportLabel(label: string): void {
-  if (label === ENTRY_SEAL_LABEL || label === HUB_EPOCH_KEY_LABEL) {
-    throw new Error(`exportSecret: label '${label}' is reserved`)
-  }
-}
-
 export async function readHubEpochKey(handle: GroupHandle): Promise<HubEpochKey> {
   const key = await deriveHubEpochKey({ handle })
   try {
     return { epoch: key.epoch, publicKey: key.publicKey }
   } finally {
     key.secretKey.fill(0)
+  }
+}
+
+function assertSigningChain(handle: GroupHandle, chainID: Uint8Array): void {
+  const anchor = readHubAnchorKeys(handle.anchor)
+  if (anchor == null) throw new Error('Hub signing requires a hub anchor')
+  if (!equalBytes(chainID, deriveChainID(anchor.genesisKey))) {
+    throw new Error('Hub signing chain does not match the anchor')
   }
 }
 
@@ -43,6 +48,7 @@ export async function signHubProofForHandle({
   chainID,
   issuedAt,
 }: SignHubProofForHandleParams): Promise<HubEpochSignature> {
+  assertSigningChain(handle, chainID)
   const key = await deriveHubEpochKey({ handle })
   try {
     const node = deriveNodeID({ chainID, publicKey: key.publicKey })
@@ -68,6 +74,7 @@ export async function signHubDelegationForHandle({
   notAfter,
   nonce,
 }: SignHubDelegationForHandleParams): Promise<HubEpochSignature> {
+  assertSigningChain(handle, chainID)
   const key = await deriveHubEpochKey({ handle })
   try {
     const node = deriveNodeID({ chainID, publicKey: key.publicKey })
@@ -128,6 +135,8 @@ export function createRotationSigner({
   return {
     async signRotation(transcript) {
       if (closed) throw new Error('signRotation: the commit was already accepted')
+      assertSigningChain(parent, transcript.chainID)
+      assertSigningChain(child, transcript.chainID)
       const parentKey = await deriveHubEpochKey({ handle: parent })
       try {
         const childKey = await deriveHubEpochKey({ handle: child })

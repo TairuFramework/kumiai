@@ -62,7 +62,14 @@ and carries the child epoch and public key. Its signed statement has `handover: 
 Each member's `ConformanceGroupCrypto` requires `hubEpochKey()`, `signHubProof(params)` and
 `signHubDelegation(params)`, returning promises of `ConformanceHubEpochKey` and
 `ConformanceHubEpochSignature` respectively. Members at the same epoch share a hub key. Signing
-uses the locked epoch, and `exportSecret` must refuse `kumiai/hub-epoch-key/v1` at every length.
+uses the locked epoch, and `exportSecret` must refuse both `kumiai/hub-epoch-key/v1` and
+`kumiai/ledger-entries/v1` at every length.
+
+The crypto factory takes `{ size, id, hub? }`, with `hub` defaulting to `true`.
+When enabled, anchor the public key from `hubKeyPairFromSeed(new Uint8Array(32).fill(7))`;
+when `false`, create an unanchored group. Proof, delegation and rotation signing must refuse
+unanchored groups and chain IDs that differ from `deriveChainID` of the anchored genesis key.
+Recovery secrets returned by the MLS port must contain at least 32 bytes.
 
 The `GroupMLS` harness returns the members plus a
 `committerDID` outside them and a `buildCommit()` that frames at the current epoch and advances only

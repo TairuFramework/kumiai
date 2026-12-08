@@ -1,10 +1,9 @@
-import { ed25519 } from '@noble/curves/ed25519.js'
+import { assertHubPublicKey } from '@kumiai/hub-chain'
 import { fromB64U, toB64U } from '@sozai/codec'
 
 import { MAX_LEAF_LIFETIME, MAX_TRUSTED_GRANT_LIFETIME } from './capability.js'
 import { defaultLeafCapabilities } from './engine/extensions.js'
 import type { GroupHandle } from './group.js'
-import { HUB_CONTROLLER_EXTENSION_TYPE } from './hub-controller.js'
 import type { GroupExtension, LeafCapabilities } from './types.js'
 
 export const GROUP_ANCHOR_EXTENSION_TYPE = 0xf100
@@ -14,6 +13,8 @@ export const LEDGER_HEAD_EXTENSION_TYPE = 0xf101
 export const RESERVED_EXTENSION_TYPE = 0xf102
 
 export const CAPABILITY_TOKENS_EXTENSION_TYPE = 0xf103
+
+export const HUB_CONTROLLER_EXTENSION_TYPE = 0xf104
 
 const CURRENT_VERSION = 1
 
@@ -37,13 +38,9 @@ export type HubAnchorKeys = {
 }
 
 export function isHubAnchorKey(bytes: Uint8Array): boolean {
-  if (!(bytes instanceof Uint8Array) || bytes.length !== 32) return false
-
   try {
-    return (
-      ed25519.utils.isValidPublicKey(bytes, false) &&
-      !ed25519.Point.fromBytes(bytes, false).isSmallOrder()
-    )
+    assertHubPublicKey(bytes)
+    return true
   } catch {
     return false
   }

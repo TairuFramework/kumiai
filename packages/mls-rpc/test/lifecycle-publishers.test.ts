@@ -36,7 +36,7 @@ import { agent, managementFixture, timedBinding } from './fixtures/controller.js
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 
-async function fixture({ lapsed }: { lapsed?: boolean } = {}) {
+async function fixture({ lapsed, hub = false }: { lapsed?: boolean; hub?: boolean } = {}) {
   const time = Math.floor(Date.now() / 1000) - 160
   const identity = agent(41)
   const target = agent(51)
@@ -47,6 +47,14 @@ async function fixture({ lapsed }: { lapsed?: boolean } = {}) {
         identity,
         now: () => (time + 100) * 1000,
         groupID: 'lifecycle-publishers',
+        ...(hub
+          ? {
+              hub: {
+                genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+                initialControllerKey: null,
+              },
+            }
+          : {}),
         controller: binding,
         controllerLog: { chain: binding.prefix, events: [] },
       }),
@@ -542,7 +550,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
 
 for (const kind of ['renewal', 'lapse removal'] as const) {
   test(`${kind} signs a rotation to the adopted epoch key`, async () => {
-    const f = await fixture({ lapsed: kind === 'lapse removal' })
+    const f = await fixture({ lapsed: kind === 'lapse removal', hub: true })
     const before = await f.access.read(readHubEpochKey)
     let rotation: SignedRotation | undefined
     const commit = async (build: CommitBuild) => {

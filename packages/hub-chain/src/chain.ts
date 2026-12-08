@@ -36,8 +36,9 @@ export function assertHubPublicKey(key: Uint8Array): void {
   }
 
   try {
-    if (ed25519.Point.fromBytes(key, false).isSmallOrder()) {
-      throw new TypeError('Hub public key must not have small order')
+    const point = ed25519.Point.fromBytes(key, false)
+    if (point.isSmallOrder() || !point.isTorsionFree()) {
+      throw new TypeError('Hub public key must have prime order')
     }
   } catch (cause) {
     throw new TypeError('Invalid hub public key', { cause })
@@ -97,7 +98,12 @@ export function deriveRendezvousKeyPair(recoverySecret: Uint8Array): HubKeyPair 
     throw new TypeError('Recovery secret must be at least 32 bytes')
   }
 
-  return hubKeyPairFromSeed(hkdf(sha256, recoverySecret, undefined, RENDEZVOUS_LABEL, 32))
+  const seed = hkdf(sha256, recoverySecret, undefined, RENDEZVOUS_LABEL, 32)
+  try {
+    return hubKeyPairFromSeed(seed)
+  } finally {
+    seed.fill(0)
+  }
 }
 
 export function deriveControllerKeyPair({
@@ -110,5 +116,10 @@ export function deriveControllerKeyPair({
 
   assertHubPublicKey(genesisKey)
 
-  return hubKeyPairFromSeed(hkdf(sha256, secret, genesisKey, CONTROLLER_LABEL, 32))
+  const seed = hkdf(sha256, secret, genesisKey, CONTROLLER_LABEL, 32)
+  try {
+    return hubKeyPairFromSeed(seed)
+  } finally {
+    seed.fill(0)
+  }
 }

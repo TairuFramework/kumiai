@@ -19,6 +19,17 @@ const NON_CANONICAL = Uint8Array.from([0xed, ...new Array(30).fill(0xff), 0x7f])
 const SMALL_ORDER = Uint8Array.from([1, ...new Array(31).fill(0)])
 
 describe('chain identifiers', () => {
+  test('refuses a mixed-order public key', () => {
+    const torsion = ed25519.Point.fromBytes(new Uint8Array(32), false)
+    const mixed = ed25519.Point.BASE.add(torsion)
+    expect(hex(mixed.toBytes())).toBe(
+      '5252cc0a7f208133b620acbd4537eba2a4123bf0a8c2e4f980c3b31bb69765ea',
+    )
+    expect(mixed.isSmallOrder()).toBe(false)
+    expect(mixed.isTorsionFree()).toBe(false)
+    expect(() => assertHubPublicKey(mixed.toBytes())).toThrow(TypeError)
+  })
+
   test('match the pinned vectors', () => {
     const genesis = hubKeyPairFromSeed(filled(1))
     expect(hex(genesis.publicKey)).toBe(
