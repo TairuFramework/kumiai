@@ -154,8 +154,13 @@ Both operations report failures through `onStoreError` independently. Disposal w
 Mailbox frames on the same topic are not counted, so a member cannot evict the log with a mailbox
 flood.
 
-Publish rate limits are per DID (20/s, burst 50) and per topic (100/s, burst 200), merged over
-`DEFAULT_RATE_LIMITS`; `hub/v1/keypackage/fetch` has its own request quota per requester DID.
+Rate limits share a per-DID budget (20/s, burst 50), with a per-topic publish budget (100/s, burst 200), merged over `DEFAULT_RATE_LIMITS`.
+All five chain procedures (`register`, `bind`, `prove`, `info` and `control`) consume the DID budget before statement processing.
+On bound topics, publish consumes both budgets, and subscribe and `topic/fetch` consume the DID budget, before chain authorisation.
+Accepted rotation replays bypass the limiters.
+On unbound topics, publish and subscribe consume their budgets after the host authorisation hook allows the request.
+Unbound `topic/fetch` remains unthrottled.
+`hub/v1/keypackage/fetch` has its own request quota per requester DID.
 A request over a limit is refused with `HUB_RATE_LIMITED` (`RateLimitedError`) before it takes effect, so the caller waits and retries it.
 
 ## A store failure that is not a request failure

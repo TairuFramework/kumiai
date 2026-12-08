@@ -272,18 +272,23 @@ describe('chain handlers', () => {
     ).rejects.toMatchObject({ code: 'EK02', message: 'Host refused' })
   })
 
-  test('unbound fetch never consumes or checks rate limits', async () => {
-    const { handlers, store } = await setup({
-      rateLimits: { perDID: { rate: 0, burst: 1 }, perTopic: { rate: 0, burst: 0 } },
-      monotonicNow: () => 0,
-    })
-    await store.subscribe({ subscriberDID: DID, topicID: 'unbound' })
-    const fetch = () => handlers['hub/v1/topic/fetch'](context({ topicID: 'unbound' }))
-    await expect(fetch()).resolves.toMatchObject({ messages: [] })
-    await expect(fetch()).resolves.toMatchObject({ messages: [] })
-    await handlers['hub/v1/chain/info'](context({ chainID }))
-    await expect(fetch()).resolves.toMatchObject({ messages: [] })
-  })
+  test.each([1, 2])(
+    'unbound fetch never consumes or checks rate limits with burst %s',
+    async (burst) => {
+      const { handlers, store } = await setup({
+        rateLimits: { perDID: { rate: 0, burst }, perTopic: { rate: 0, burst: 0 } },
+        monotonicNow: () => 0,
+      })
+      await store.subscribe({ subscriberDID: DID, topicID: 'unbound' })
+      const fetch = () => handlers['hub/v1/topic/fetch'](context({ topicID: 'unbound' }))
+      await expect(fetch()).resolves.toMatchObject({ messages: [] })
+      await expect(fetch()).resolves.toMatchObject({ messages: [] })
+      for (let index = 0; index < burst; index++) {
+        await handlers['hub/v1/chain/info'](context({ chainID }))
+      }
+      await expect(fetch()).resolves.toMatchObject({ messages: [] })
+    },
+  )
 
   test('ordinary bound publishes resolve the binding once after avoiding replay chain reads', async () => {
     const base = createMemoryStore()
@@ -326,7 +331,7 @@ describe('chain handlers', () => {
     },
   )
 
-  test.each(['publish', 'subscribe'] as const)(
+  test.each(['publish', 'subscribe', 'topic/fetch'] as const)(
     'exhausted DID limiter refuses %s before inline proof processing',
     async (procedure) => {
       const { handlers } = await setup({
@@ -338,7 +343,42 @@ describe('chain handlers', () => {
         handlers[`hub/v1/${procedure}`](
           context({ topicID: commitTopic, payload: toB64(root.publicKey), proof: '!' }),
         ),
+      ).rejects.toMatchObject({
+        code: 'HUB_RATE_LIMITED',
+        message: `${procedure === 'publish' ? 'Publish' : procedure === 'subscribe' ? 'Subscribe' : 'Fetch'} rate limit exceeded for DID`,
+      })
+    },
+  )
+
+  test.each([
+    ['malformed', '!'],
+    ['invalid signature', toB64(proof({}, child))],
+    ['valid', toB64(proof())],
+  ])(
+    'bound fetch refuses %s proof before chain reads or proof writes over the limit',
+    async (_kind, inlineProof) => {
+      const base = createMemoryStore()
+      let chainReads = 0
+      const store: HubStore = {
+        ...base,
+        async getChain(params) {
+          chainReads++
+          return base.getChain(params)
+        },
+      }
+      const { handlers } = await setup({
+        store,
+        rateLimits: { perDID: { rate: 0, burst: 1 } },
+        monotonicNow: () => 0,
+      })
+      await handlers['hub/v1/chain/info'](context({ chainID }))
+      chainReads = 0
+      expect(await store.getProof({ chainID, did: DID })).toBeNull()
+      await expect(
+        handlers['hub/v1/topic/fetch'](context({ topicID: commitTopic, proof: inlineProof })),
       ).rejects.toMatchObject({ code: 'HUB_RATE_LIMITED' })
+      expect(await store.getProof({ chainID, did: DID })).toBeNull()
+      expect(chainReads).toBe(0)
     },
   )
 

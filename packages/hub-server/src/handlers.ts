@@ -325,11 +325,12 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     did: string
     topicID: string
     proof?: string
-    subscribe?: boolean
+    rateLimitMessage?: string
   }): Promise<TopicBinding | false | 'unbound'> {
     try {
       const binding = await store.getTopicBinding({ topicID: params.topicID })
-      if (binding !== null && params.subscribe) consumeDID(params.did)
+      if (binding !== null && params.rateLimitMessage)
+        consumeDID(params.did, params.rateLimitMessage)
       return await chain.authorizeRead({
         binding,
         did: params.did,
@@ -416,7 +417,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         })
         if (replay !== null) return { sequenceID: replay }
         if (binding !== null) {
-          consumeDID(senderDID)
+          consumeDID(senderDID, 'Publish rate limit exceeded for DID')
           if (!topicLimiter.tryConsume(topicID))
             throw new HandlerError({
               code: HUB_ERROR_CODES.rateLimited,
@@ -548,7 +549,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         did: clientDID,
         topicID,
         proof: ctx.param.proof,
-        subscribe: true,
+        rateLimitMessage: 'Subscribe rate limit exceeded for DID',
       })
       if (allowed === false) rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
       const decision = normalizeAuthorizeDecision(
@@ -578,7 +579,12 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     'hub/v1/topic/fetch': (async (ctx) => {
       const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       const subscriberDID = getClientDID(ctx)
-      const allowed = await authorizeRead({ did: subscriberDID, topicID, proof: ctx.param.proof })
+      const allowed = await authorizeRead({
+        did: subscriberDID,
+        topicID,
+        proof: ctx.param.proof,
+        rateLimitMessage: 'Fetch rate limit exceeded for DID',
+      })
       if (allowed === false) rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
       const decision = normalizeAuthorizeDecision(
         allowed === 'unbound'

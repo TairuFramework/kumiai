@@ -23,6 +23,7 @@ Correctness is not affected. The cost grows with group traffic once slice 3 bind
 3. Cache topic bindings in the hub server process. Bindings are immutable once written, so a positive cache needs no invalidation. Cache negative results only with a short expiry, because an unbound topic can be bound later.
 4. Replace the hub-wide binding snapshot fences with topic-scoped serialisation while preserving repeatable-read safety.
 5. Measure before and after with a publish benchmark on a chain with many nodes.
+6. Give bound topic fetches a client pacer token before slice 3. Unbound fetches retain zero-token pacing.
 
 ## Acceptance
 
