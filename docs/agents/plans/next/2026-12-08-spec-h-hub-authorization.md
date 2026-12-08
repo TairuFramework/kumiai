@@ -1,8 +1,13 @@
 # Hub authorization by epoch-key chains - design
 
-Date: 2026-12-07. Base: kumiai main at `58b22e94` (PR #137). Inputs: `spec-h-recon.md`,
-`spec-h-questions.md`. Code claims below were re-read at that commit unless marked "(recon)". Paths
-are relative to the kumiai root.
+Date: 2026-12-07. Base: kumiai main at `58b22e94` (PR #137). Code claims below were re-read at
+that commit, unless marked "(recon)". A "(recon)" claim comes from an earlier survey and was not
+re-read. Paths are relative to the kumiai root, and line numbers may have drifted since then.
+
+Status, 2026-12-08: slice 1 (chain primitives) shipped in PR #141. Slices 2-4 remain. Read
+`docs/agents/plans/completed/2026-12-08-spec-h-chain-primitives.partial.md` for what shipped and how
+it differs from this design. Read `docs/agents/plans/next/2026-12-08-spec-h-follow-ups.md` for the
+requirements that slice 1 handed to the later slices.
 
 ## Intent and why
 
@@ -156,8 +161,10 @@ becomes removal from the hub.
   - **Handover rules members enforce.** A commit may change the extension only by appending exactly
     one handover, signed by the current head, naming the chain's `chainID`, the commit's parent MLS
     epoch and the next list position, with a valid next key. Every member refuses any other change,
-    including removal or rewriting of earlier entries. Only an admin member may commit a change to
-    the extension, and only as the committer, never as a separate proposal. Every member checks
+    including removal or rewriting of earlier entries. Only the committer may change the extension,
+    never through a separate proposal. In an uncontrolled group the committer must be an admin. In
+    a controlled group every member leaf counts as admin, because controlled groups have no admin
+    registry. The current controller key's signature is the authority (user ruling, 2026-12-08). Every member checks
     this in the mandatory lifecycle gate on receive, for controlled and uncontrolled groups, and a
     commit that otherwise only enacts device entries gets no exemption. Every leaf advertises the
     extension type in its capabilities, whether it was created, added or joined externally, so the
@@ -651,7 +658,7 @@ no suite case still runs both suites.
 
 **Slices:**
 
-1. **Chain primitives.** The new hub-chain package (IDs, derivations, statement codecs), mls,
+1. **Chain primitives (shipped, PR #141).** The new hub-chain package (IDs, derivations, statement codecs), mls,
    mls-rpc and rpc ports, `signRotation`, the hub-controller extension with its policy rule and
    join check, new rpc-conformance cases. No
    behaviour change for groups without hub fields.
