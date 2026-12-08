@@ -423,16 +423,14 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         )
       }
       const retain =
-        authorization.bound && authorization.chain.kind === 'rotation'
-          ? 'log'
-          : (ctx.param.retain ?? 'mailbox')
+        authorization.bound && authorization.chain.kind === 'rotation' ? 'log' : ctx.param.retain
       const decision = normalizeAuthorizeDecision(
         authorization.bound ||
           (await authorize({
             action: 'publish',
             did: senderDID,
             topicID,
-            retain,
+            retain: retain ?? 'mailbox',
             payloadSize: payloadBytes.length,
           })),
       )

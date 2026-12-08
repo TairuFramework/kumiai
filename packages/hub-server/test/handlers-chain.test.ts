@@ -165,6 +165,41 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
 const invalid = { code: 'HUB_INVALID_STATEMENT' }
 
 describe('chain handlers', () => {
+  test.each([
+    ['unbound', undefined],
+    ['rotation', 'log'],
+  ] as const)('passes omitted %s retention to the store correctly', async (kind, retain) => {
+    const base = createMemoryStore()
+    const storedRetains: Array<string | undefined> = []
+    const authorizedRetains: Array<string> = []
+    const store: HubStore = {
+      ...base,
+      async publish(params) {
+        storedRetains.push(params.retain)
+        return base.publish(params)
+      },
+    }
+    const { handlers, prove, publish } = await setup({
+      store,
+      authorize: (req) => {
+        if (req.action === 'publish') authorizedRetains.push(req.retain)
+        return true
+      },
+    })
+
+    if (kind === 'rotation') {
+      await prove()
+      await publish()
+    } else {
+      await handlers['hub/v1/publish'](
+        context({ topicID: memberTopic, payload: toB64(root.publicKey) }),
+      )
+    }
+
+    expect(storedRetains).toEqual([retain])
+    expect(authorizedRetains).toEqual(kind === 'rotation' ? [] : ['mailbox'])
+  })
+
   test('registers a genesis and binds its two topics', async () => {
     const { store, handlers, prove } = await setup()
     expect(await store.getTopicBinding({ topicID: commitTopic })).toEqual({
