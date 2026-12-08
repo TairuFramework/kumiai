@@ -32,7 +32,7 @@ function reqCtx({ prc, param, did = REQUESTER }: ReqCtxParams) {
 function setup(overrides: Partial<CreateHandlersParams> = {}) {
   const store = createMemoryStore()
   const registry = new HubClientRegistry()
-  const handlers = createHandlers({ store, registry, ...overrides })
+  const handlers = createHandlers({ serverDID: 'did:key:hub', store, registry, ...overrides })
   return { store, registry, handlers }
 }
 
@@ -679,7 +679,11 @@ describe('a store failure during unsubscribe crosses the wire coded', () => {
 
   test('a named store error carries its hub error code', async () => {
     const store = unsubscribeFails(new NotSubscribedError('not a subscriber of topic-1'))
-    const handlers = createHandlers({ store, registry: new HubClientRegistry() })
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      store,
+      registry: new HubClientRegistry(),
+    })
 
     await expect(
       (handlers['hub/v1/unsubscribe'] as any)(
@@ -691,6 +695,7 @@ describe('a store failure during unsubscribe crosses the wire coded', () => {
   test('anything else passes through untouched', async () => {
     const boom = new Error('subscription table is gone')
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       store: unsubscribeFails(boom),
       registry: new HubClientRegistry(),
     })

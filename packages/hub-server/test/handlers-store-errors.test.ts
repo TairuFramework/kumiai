@@ -64,6 +64,7 @@ describe('a store failure the hub declines to turn into a request failure is rep
     const store = failingStore('fetchLastResortKeyPackage', boom)
     const seen: Array<HubStoreErrorEvent> = []
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       store,
       registry: new HubClientRegistry(),
       onStoreError: (event) => void seen.push(event),
@@ -86,7 +87,11 @@ describe('a store failure the hub declines to turn into a request failure is rep
     const error = vi.fn()
     setup(getDefaultConfig({ console: { error } as unknown as Console }))
     try {
-      const handlers = createHandlers({ store, registry: new HubClientRegistry() })
+      const handlers = createHandlers({
+        serverDID: 'did:key:hub',
+        store,
+        registry: new HubClientRegistry(),
+      })
       await (handlers['hub/v1/keypackage/upload'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/upload', param: { keyPackages: ['kp-1'] }, did: TARGET }),
       )
@@ -105,7 +110,11 @@ describe('a store failure the hub declines to turn into a request failure is rep
     const records: Array<CapturedRecord> = []
     setupCapture(records)
     try {
-      const handlers = createHandlers({ store, registry: new HubClientRegistry() })
+      const handlers = createHandlers({
+        serverDID: 'did:key:hub',
+        store,
+        registry: new HubClientRegistry(),
+      })
       await (handlers['hub/v1/keypackage/upload'] as any)(
         reqCtx({ prc: 'hub/v1/keypackage/upload', param: { keyPackages: ['kp-1'] }, did: TARGET }),
       )
@@ -124,6 +133,7 @@ describe('a store failure the hub declines to turn into a request failure is rep
   test('a hook that throws does not fail the request', async () => {
     const store = failingStore('fetchLastResortKeyPackage', new Error('boom'))
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       store,
       registry: new HubClientRegistry(),
       onStoreError: () => {
@@ -176,6 +186,7 @@ describe('an ack the store refused is reported without stopping the loop', () =>
     })
     const seen: Array<HubStoreErrorEvent> = []
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       store: failingAck,
       registry: new HubClientRegistry(),
       onStoreError: (event) => void seen.push(event),
@@ -221,7 +232,11 @@ describe('an ack the store refused is reported without stopping the loop', () =>
     const records: Array<CapturedRecord> = []
     setupCapture(records)
     try {
-      const handlers = createHandlers({ store: failingAck, registry: new HubClientRegistry() })
+      const handlers = createHandlers({
+        serverDID: 'did:key:hub',
+        store: failingAck,
+        registry: new HubClientRegistry(),
+      })
       const acks = new ReadableStream<{ ack: Array<string> }>({
         start(controller) {
           controller.enqueue({ ack: ['seq-1'] })
@@ -256,6 +271,7 @@ describe('a publish whose fan-out cannot read its subscribers still succeeds', (
     const store = failingStore('getSubscribers', boom)
     const seen: Array<HubStoreErrorEvent> = []
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       store,
       registry: new HubClientRegistry(),
       onStoreError: (event) => void seen.push(event),
@@ -284,6 +300,7 @@ describe('a publish whose fan-out cannot read its subscribers still succeeds', (
   test('a hook that throws does not fail the publish', async () => {
     const store = failingStore('getSubscribers', new Error('subscriber index is gone'))
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       store,
       registry: new HubClientRegistry(),
       onStoreError: () => {

@@ -79,7 +79,12 @@ describe('hub/v1/receive ack window', () => {
   test('the drain stops at the frame window and resumes as acks arrive', async () => {
     const store = createMemoryStore()
     const ids = await seed({ store, count: 300 })
-    const handlers = createHandlers({ registry: new HubClientRegistry(), store, receiveWindow: 64 })
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      registry: new HubClientRegistry(),
+      store,
+      receiveWindow: 64,
+    })
     const feed = ackFeed()
     const written: Array<Frame> = []
     const { controller, done } = open({ handlers, acks: feed.readable, written })
@@ -100,6 +105,7 @@ describe('hub/v1/receive ack window', () => {
     const store = createMemoryStore()
     const ids = await seed({ store, count: 10, bytes: 3000 })
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry: new HubClientRegistry(),
       store,
       receiveWindowBytes: 10_000,
@@ -121,6 +127,7 @@ describe('hub/v1/receive ack window', () => {
     const bigWritten: Array<Frame> = []
     const bigRun = open({
       handlers: createHandlers({
+        serverDID: 'did:key:hub',
         registry: new HubClientRegistry(),
         store: big,
         receiveWindowBytes: 10_000,
@@ -137,7 +144,12 @@ describe('hub/v1/receive ack window', () => {
   test('batched acks (10 at a time) drain a backlog many times the window, in order', async () => {
     const store = createMemoryStore()
     const ids = await seed({ store, count: 600 })
-    const handlers = createHandlers({ registry: new HubClientRegistry(), store, receiveWindow: 32 })
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      registry: new HubClientRegistry(),
+      store,
+      receiveWindow: 32,
+    })
     const feed = ackFeed()
     const written: Array<Frame> = []
     const { controller, done } = open({ handlers, acks: feed.readable, written })
@@ -160,7 +172,12 @@ describe('hub/v1/receive ack window', () => {
   test('an ack releases every frame written before it (frames the client never acks do not hold the window)', async () => {
     const store = createMemoryStore()
     const ids = await seed({ store, count: 200 })
-    const handlers = createHandlers({ registry: new HubClientRegistry(), store, receiveWindow: 64 })
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      registry: new HubClientRegistry(),
+      store,
+      receiveWindow: 64,
+    })
     const feed = ackFeed()
     const written: Array<Frame> = []
     const { controller, done } = open({ handlers, acks: feed.readable, written })
@@ -198,7 +215,12 @@ describe('hub/v1/receive ack window', () => {
       })
       claimed.push(sequenceID)
     }
-    const handlers = createHandlers({ registry: new HubClientRegistry(), store, receiveWindow: 8 })
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      registry: new HubClientRegistry(),
+      store,
+      receiveWindow: 8,
+    })
     const feed = ackFeed()
     const written: Array<Frame & { topicID: string }> = []
     const { controller, done } = open({
@@ -251,6 +273,7 @@ describe('hub/v1/receive ack window', () => {
     const ids = await seed({ store, count: 20 })
     const registry = new HubClientRegistry()
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       receiveWindow: 5,
@@ -290,6 +313,7 @@ describe('hub/v1/receive ack window', () => {
     const store = createMemoryStore()
     const ids = await seed({ store, count: 40 })
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry: new HubClientRegistry(),
       store,
       receiveWindow: 4,
@@ -313,7 +337,7 @@ describe('hub/v1/receive ack window', () => {
     const store = createMemoryStore()
     await store.subscribe({ subscriberDID: DID, topicID: TOPIC })
     const registry = new HubClientRegistry()
-    const handlers = createHandlers({ registry, store, receiveWindow: 4 })
+    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store, receiveWindow: 4 })
     const feed = ackFeed()
     const written: Array<Frame> = []
     const { controller, done } = open({ handlers, acks: feed.readable, written })
@@ -346,7 +370,12 @@ describe('hub/v1/receive ack window', () => {
   test('acks during the drain land (the ack loop runs from connect, not after the drain)', async () => {
     const store = createMemoryStore()
     const ids = await seed({ store, count: 100 })
-    const handlers = createHandlers({ registry: new HubClientRegistry(), store, receiveWindow: 10 })
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      registry: new HubClientRegistry(),
+      store,
+      receiveWindow: 10,
+    })
     const feed = ackFeed()
     const written: Array<Frame> = []
     const { controller, done } = open({ handlers, acks: feed.readable, written })

@@ -198,6 +198,7 @@ for (const backend of [...backendsToTest, null]) {
       const released = Promise.withResolvers<void>()
       let held = false
       const handlers = createHandlers({
+        serverDID: 'did:key:hub',
         store: {
           ...store,
           async unsubscribe(params: UnsubscribeParams) {

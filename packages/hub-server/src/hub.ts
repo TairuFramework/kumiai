@@ -41,6 +41,7 @@ type SubscriptionReapingStore = HubStore & {
 export type HubReplayOptions = Omit<ReplayOptions, 'enabled' | 'rejectStale'>
 
 export type CreateHubParams = CryptoOptions & {
+  now?: Now
   monotonicNow?: Now
   transport: ServerTransportOf<HubProtocol>
   store: HubStore
@@ -83,6 +84,8 @@ export function createHub(params: CreateHubParams): HubInstance {
           onError: ({ did, error }) => storeErrorReporter({ method: 'wake', did, error }),
         })
   const handlers = createHandlers({
+    serverDID: params.identity.id,
+    now: params.now,
     monotonicNow: params.monotonicNow,
     registry,
     store: params.store,

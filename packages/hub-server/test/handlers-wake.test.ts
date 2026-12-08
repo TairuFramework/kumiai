@@ -790,6 +790,7 @@ describe('a throwing wake dispatcher', () => {
     }
     const storeErrors: Array<{ method: string; did?: string }> = []
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       wake: { registry: createMemoryWakeRegistry(), dispatcher: throwingDispatcher },

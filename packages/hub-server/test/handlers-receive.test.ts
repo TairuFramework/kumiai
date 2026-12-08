@@ -59,6 +59,7 @@ describe('hub/v1/receive connect gate', () => {
     const store = createMemoryStore()
     const registry = new HubClientRegistry()
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       authorize: (req) => req.action !== 'receive',
@@ -81,6 +82,7 @@ describe('hub/v1/receive connect gate', () => {
     const registry = new HubClientRegistry()
     const seen: Array<AuthorizeRequestAction> = []
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       authorize: (req) => {
@@ -122,7 +124,7 @@ describe('hub/v1/receive ack loop', () => {
       applied.push(params.sequenceIDs)
     })
     const registry = new HubClientRegistry()
-    const handlers = createHandlers({ registry, store })
+    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store })
 
     const controller = new AbortController()
     const written: Array<unknown> = []
@@ -146,7 +148,7 @@ describe('hub/v1/receive pre-aborted signal', () => {
   test('an already-aborted signal runs cleanup and resolves without leaking the writer', async () => {
     const store = createMemoryStore()
     const registry = new HubClientRegistry()
-    const handlers = createHandlers({ registry, store })
+    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store })
 
     const controller = new AbortController()
     controller.abort()
@@ -210,7 +212,7 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
     })
     const { store } = drainGateStore([[frame('000000000001'), frame('000000000002')]], gate)
     const registry = new HubClientRegistry()
-    const handlers = createHandlers({ registry, store })
+    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store })
 
     const controller = new AbortController()
     const written: Array<{ sequenceID: string }> = []
@@ -244,7 +246,7 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
     })
     const { store } = drainGateStore([[frame('000000000001')], [frame('000000000002')]], gate)
     const registry = new HubClientRegistry()
-    const handlers = createHandlers({ registry, store })
+    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store })
 
     const controller = new AbortController()
     const written: Array<{ sequenceID: string }> = []
@@ -274,7 +276,7 @@ describe('hub/v1/receive delivery ordering (H1)', () => {
     })
     const { store } = drainGateStore([[frame('000000000001')]], drainGate)
     const registry = new HubClientRegistry()
-    const handlers = createHandlers({ registry, store })
+    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store })
 
     let openFlushWrite: () => void = () => {}
     const flushWriteGate = new Promise<void>((resolve) => {
@@ -325,7 +327,12 @@ describe('hub/v1/receive backpressure (H3)', () => {
   test('a stalled writer over the buffer limit tears down and releases the registry writer', async () => {
     const store = createMemoryStore()
     const registry = new HubClientRegistry()
-    const handlers = createHandlers({ registry, store, receiveBufferLimit: 4 })
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      registry,
+      store,
+      receiveBufferLimit: 4,
+    })
 
     const controller = new AbortController()
     const stalled = new WritableStream({
@@ -353,7 +360,12 @@ describe('hub/v1/receive backpressure (H3)', () => {
   test('a stalled reader during the drain does not grow liveBuffer without bound (H3 during draining)', async () => {
     const { store } = drainGateStore([[frame('000000000001')]], Promise.resolve())
     const registry = new HubClientRegistry()
-    const handlers = createHandlers({ registry, store, receiveBufferLimit: 4 })
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      registry,
+      store,
+      receiveBufferLimit: 4,
+    })
 
     const controller = new AbortController()
     const stalled = new WritableStream({
@@ -438,6 +450,7 @@ describe('hub/v1/receive per-frame gate', () => {
 
       let allowed = true
       const handlers = createHandlers({
+        serverDID: 'did:key:hub',
         registry,
         store,
         receiveWindow: 1,
@@ -504,6 +517,7 @@ describe('hub/v1/receive per-frame gate', () => {
     const store = backlogStore([msg('000000000001', 'topicX'), msg('000000000002', 'topicY')])
     const registry = new HubClientRegistry()
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       authorize: (req) => !(req.action === 'receive/deliver' && req.topicID === 'topicX'),
@@ -519,6 +533,7 @@ describe('hub/v1/receive per-frame gate', () => {
     const store = backlogStore([])
     const registry = new HubClientRegistry()
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       authorize: (req) => !(req.action === 'receive/deliver' && req.topicID === 'topicX'),
@@ -537,6 +552,7 @@ describe('hub/v1/receive per-frame gate', () => {
     const store = backlogStore([msg('000000000001', 'topicX')])
     const registry = new HubClientRegistry()
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       authorize: (req) => {
@@ -559,6 +575,7 @@ describe('hub/v1/receive per-frame gate', () => {
     const { store } = drainGateStore([[frame('000000000001', 'topicY')]], gate)
     const registry = new HubClientRegistry()
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       authorize: (req) => !(req.action === 'receive/deliver' && req.topicID === 'topicX'),
@@ -593,6 +610,7 @@ describe('hub/v1/receive per-frame gate', () => {
     const { store } = drainGateStore([[frame('000000000005', 'topicX')]], gate)
     const registry = new HubClientRegistry()
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       authorize: (req) => !(req.action === 'receive/deliver' && req.topicID === 'topicX'),
@@ -625,6 +643,7 @@ describe('receiveAuthCacheTTL', () => {
     const registry = new HubClientRegistry()
     let deliverCalls = 0
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       receiveAuthCacheTTL: 5000,
@@ -649,6 +668,7 @@ describe('receiveAuthCacheTTL', () => {
     const registry = new HubClientRegistry()
     let deliverCalls = 0
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       receiveAuthCacheTTL: 0,
@@ -672,6 +692,7 @@ describe('receiveAuthCacheTTL', () => {
     const registry = new HubClientRegistry()
     let deliverCalls = 0
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       receiveAuthCacheTTL: -1,
@@ -695,6 +716,7 @@ describe('receiveAuthCacheTTL', () => {
     const registry = new HubClientRegistry()
     let deliverCalls = 0
     const handlers = createHandlers({
+      serverDID: 'did:key:hub',
       registry,
       store,
       receiveAuthCacheTTL: Number.POSITIVE_INFINITY,

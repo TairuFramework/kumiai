@@ -15,15 +15,18 @@ import {
   HUB_ERROR_CODES,
   hubErrorCodeOf,
   InvalidPayloadError,
+  InvalidStatementError,
   KeyPackageFetchLimitError,
   keyPackageDigest,
   MAX_TOPIC_PAGE_SIZE,
+  ProofRequiredError,
   wakeRecipientKeyProblem,
 } from '@kumiai/hub-protocol'
 import { fromB64, toB64 } from '@sozai/codec'
 import { getLogger, getReporter } from '@sozai/log'
 import type { Now } from '@sozai/runtime'
 
+import { createChainLayer, type PublishAuthorization } from './chain.js'
 import { createRateLimiter, type RateLimitConfig } from './rateLimit.js'
 import type { HubClientRegistry } from './registry.js'
 import type { WakeDispatcher } from './wake.js'
@@ -164,6 +167,8 @@ export const DEFAULT_RECEIVE_WINDOW_BYTES = 512 * 1024
 export const DEFAULT_RECEIVE_ACK_TIMEOUT = 15_000
 
 export type CreateHandlersParams = {
+  serverDID: string
+  now?: Now
   monotonicNow?: Now
   registry: HubClientRegistry
   store: HubStore
@@ -203,6 +208,18 @@ function rethrowAsHandlerError(error: unknown): never {
   throw error
 }
 
+function decodeRequiredStatement(value: string): Uint8Array {
+  try {
+    return fromB64(value)
+  } catch (cause) {
+    throw new InvalidStatementError('Invalid base64 statement', { cause })
+  }
+}
+
+function decodeStatement(value?: string): Uint8Array | undefined {
+  return value === undefined ? undefined : decodeRequiredStatement(value)
+}
+
 function resolveReceiveAuthCacheTTL(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value) || value < 0) {
     return DEFAULT_RECEIVE_AUTH_CACHE_TTL
@@ -230,6 +247,11 @@ function toReceiveFrame(message: StoredMessage): ReceiveFrame {
 
 export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<HubProtocol> {
   const { store, registry } = params
+  const chain = createChainLayer({
+    store,
+    serverDID: params.serverDID,
+    now: params.now ?? (() => Math.floor(Date.now() / 1000)),
+  })
   const monotonicNow = params.monotonicNow ?? (() => performance.now())
   const authorize: AuthorizeHook = params.authorize ?? (() => true)
   const rateLimits: HubRateLimits = {
@@ -298,10 +320,98 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     window.count += amount
   }
 
+  async function authorizeRead(params: {
+    did: string
+    topicID: string
+    proof?: string
+  }): Promise<boolean | 'unbound'> {
+    try {
+      return await chain.authorizeRead({
+        did: params.did,
+        topicID: params.topicID,
+        get proof() {
+          return decodeStatement(params.proof)
+        },
+      })
+    } catch (error) {
+      rethrowAsHandlerError(error)
+    }
+  }
+
   return {
+    'hub/v1/chain/register': (async (ctx) => {
+      try {
+        return await chain.register({
+          did: getClientDID(ctx),
+          genesisKey: decodeRequiredStatement(ctx.param.genesisKey),
+          genesis: decodeRequiredStatement(ctx.param.genesis),
+        })
+      } catch (error) {
+        rethrowAsHandlerError(error)
+      }
+    }) as RequestHandler<HubProtocol, 'hub/v1/chain/register'>,
+    'hub/v1/chain/bind': (async (ctx) => {
+      try {
+        return await chain.bind({ ...ctx.param, did: getClientDID(ctx) })
+      } catch (error) {
+        rethrowAsHandlerError(error)
+      }
+    }) as RequestHandler<HubProtocol, 'hub/v1/chain/bind'>,
+    'hub/v1/chain/prove': (async (ctx) => {
+      try {
+        return await chain.prove({
+          did: getClientDID(ctx),
+          proof: decodeRequiredStatement(ctx.param.proof),
+        })
+      } catch (error) {
+        rethrowAsHandlerError(error)
+      }
+    }) as RequestHandler<HubProtocol, 'hub/v1/chain/prove'>,
+    'hub/v1/chain/info': (async (ctx) => {
+      getClientDID(ctx)
+      try {
+        return await chain.info(ctx.param)
+      } catch (error) {
+        rethrowAsHandlerError(error)
+      }
+    }) as RequestHandler<HubProtocol, 'hub/v1/chain/info'>,
+    'hub/v1/chain/control': (async (ctx) => {
+      getClientDID(ctx)
+      try {
+        return await chain.control({ statement: decodeRequiredStatement(ctx.param.statement) })
+      } catch (error) {
+        rethrowAsHandlerError(error)
+      }
+    }) as RequestHandler<HubProtocol, 'hub/v1/chain/control'>,
     'hub/v1/publish': (async (ctx) => {
       const { topicID, payload } = ctx.param
       const senderDID = getClientDID(ctx)
+      let authorization: PublishAuthorization
+      try {
+        authorization = await chain.authorizePublish({
+          did: senderDID,
+          topicID,
+          publishID: ctx.param.publishID,
+          expectedHead: ctx.param.expectedHead,
+          retain: ctx.param.retain,
+          get rotation() {
+            return decodeStatement(ctx.param.rotation)
+          },
+          get handover() {
+            return decodeStatement(ctx.param.handover)
+          },
+          get delegation() {
+            return decodeStatement(ctx.param.delegation)
+          },
+          get proof() {
+            return decodeStatement(ctx.param.proof)
+          },
+        })
+      } catch (error) {
+        rethrowAsHandlerError(error)
+      }
+      if (authorization.bound && authorization.replay !== null)
+        return { sequenceID: authorization.replay }
       let payloadBytes: Uint8Array
       try {
         payloadBytes = fromB64(payload)
@@ -312,15 +422,19 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           ),
         )
       }
-      const retain = ctx.param.retain ?? 'mailbox'
+      const retain =
+        authorization.bound && authorization.chain.kind === 'rotation'
+          ? 'log'
+          : (ctx.param.retain ?? 'mailbox')
       const decision = normalizeAuthorizeDecision(
-        await authorize({
-          action: 'publish',
-          did: senderDID,
-          topicID,
-          retain,
-          payloadSize: payloadBytes.length,
-        }),
+        authorization.bound ||
+          (await authorize({
+            action: 'publish',
+            did: senderDID,
+            topicID,
+            retain,
+            payloadSize: payloadBytes.length,
+          })),
       )
       if (!decision.allow) {
         throw new HandlerError({
@@ -356,7 +470,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           attribution,
           topicID,
           payload: payloadBytes,
-          retain: ctx.param.retain,
+          retain,
+          ...(authorization.bound ? { chain: authorization.chain } : {}),
           ...('expectedHead' in ctx.param ? { expectedHead: ctx.param.expectedHead } : {}),
           publishID: ctx.param.publishID,
         })
@@ -367,7 +482,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       }
 
       if (!deduped) {
-        const logPosition = ctx.param.retain === 'log' ? { logPosition: sequenceID } : {}
+        const logPosition = retain === 'log' ? { logPosition: sequenceID } : {}
         let subscribers: Array<string>
         try {
           subscribers = await store.getSubscribers({ topicID })
@@ -401,8 +516,12 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     'hub/v1/subscribe': (async (ctx) => {
       const { topicID, retention } = ctx.param
       const clientDID = getClientDID(ctx)
+      const allowed = await authorizeRead({ did: clientDID, topicID, proof: ctx.param.proof })
+      if (allowed === false) rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
       const decision = normalizeAuthorizeDecision(
-        await authorize({ action: 'subscribe', did: clientDID, topicID, retention }),
+        allowed === 'unbound'
+          ? await authorize({ action: 'subscribe', did: clientDID, topicID, retention })
+          : true,
       )
       if (!decision.allow) {
         throw new HandlerError({
@@ -426,8 +545,12 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     'hub/v1/topic/fetch': (async (ctx) => {
       const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       const subscriberDID = getClientDID(ctx)
+      const allowed = await authorizeRead({ did: subscriberDID, topicID, proof: ctx.param.proof })
+      if (allowed === false) rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
       const decision = normalizeAuthorizeDecision(
-        await authorize({ action: 'topic/fetch', did: subscriberDID, topicID }),
+        allowed === 'unbound'
+          ? await authorize({ action: 'topic/fetch', did: subscriberDID, topicID })
+          : true,
       )
       if (!decision.allow) {
         throw new HandlerError({
@@ -490,6 +613,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
 
       const authCache = new Map<string, { allow: boolean; expiresAt: number }>()
       const gate = async (topicID: string): Promise<boolean> => {
+        const allowed = await authorizeRead({ did: clientDID, topicID })
+        if (allowed !== 'unbound') return allowed
         const key = `${clientDID} ${topicID}`
         const now = monotonicNow()
         const cached = authCache.get(key)
