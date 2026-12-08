@@ -234,6 +234,26 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       ).toEqual(await node(rotation.chain.child.nodeID))
     })
 
+    test('replay survives trim and purge', async () => {
+      const { store, chain, rotation, node } = await setup()
+      const accepted = await store.publish(rotation)
+      const storedNode = await node(rotation.chain.child.nodeID)
+      await store.trim({ topicID: chain.commitTopicID, before: '999999999999' })
+      await store.purge({ olderThan: Date.now() + 3600000 })
+      await store.subscribe({ subscriberDID: DID, topicID: chain.commitTopicID })
+      expect(
+        (await store.fetchTopic({ subscriberDID: DID, topicID: chain.commitTopicID })).messages,
+      ).toEqual([])
+      expect(await store.publish(rotation)).toMatchObject({
+        sequenceID: accepted.sequenceID,
+        deduped: true,
+      })
+      expect(await node(rotation.chain.child.nodeID)).toEqual(storedNode)
+      expect(
+        (await store.fetchTopic({ subscriberDID: DID, topicID: chain.commitTopicID })).messages,
+      ).toEqual([])
+    })
+
     test('refuses a rotation with a stale expected head', async () => {
       const { store, rotation } = await setup()
       await store.publish(rotation)

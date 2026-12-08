@@ -1,15 +1,22 @@
 import { type HozonDB, type Kysely, sql } from '@hozon/db'
+import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import {
+  ControllerStaleError,
   HeadMismatchError,
   type HubStore,
+  InvalidStatementError,
   type RegisterChainParams,
+  StaleEpochError,
+  SupersededError,
   TopicInUseError,
 } from '@kumiai/hub-protocol'
+import { toB64U } from '@sozai/codec'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore, type HubStoreOptions } from '../src/index.js'
 import { createHubStore } from '../src/store.js'
 import type { HubTables } from '../src/tables.js'
+import { chainFixture, DID, rotationFixture } from './chainFixtures.js'
 import { backends, hubTables } from './databases.js'
 
 const postgres = backends().find((backend) => backend.name === 'postgres')
@@ -353,32 +360,11 @@ describe.skipIf(postgres == null)('topic binding atomicity (separate Postgres co
         await setup.registerChain(input)
         await setup.recordProof({ chainID: input.chain.chainID, did: 'did:member', nodeID: 'root' })
       }
-      function barrier(table: string, kind: string) {
-        const reached = Promise.withResolvers<void>()
-        const released = Promise.withResolvers<void>()
-        const selected = new WeakSet<object>()
-        let paused = false
-        const plugin: Parameters<Kysely<HubTables>['withPlugin']>[0] = {
-          transformQuery({ node, queryId }) {
-            if (node.kind === kind && JSON.stringify(node).includes(table)) selected.add(queryId)
-            return node
-          },
-          async transformResult({ queryId, result }) {
-            if (selected.has(queryId) && !paused) {
-              paused = true
-              reached.resolve()
-              await released.promise
-            }
-            return result
-          },
-        }
-        return { reached, released, plugin }
-      }
-      const writerCut = barrier(
-        writer === 'publish' ? 'hub_messages' : 'hub_subscriptions',
-        'InsertQueryNode',
-      )
-      const chainCut = barrier('hub_chains', 'SelectQueryNode')
+      const writerCut = queryBarrier({
+        table: writer === 'publish' ? 'hub_messages' : 'hub_subscriptions',
+        kind: 'InsertQueryNode',
+      })
+      const chainCut = queryBarrier({ table: 'hub_chains', kind: 'SelectQueryNode' })
       const store = createHubStore({
         db: writerTables.withPlugin(writerCut.plugin),
         adapter: writerDB.adapter,
@@ -443,3 +429,375 @@ describe.skipIf(postgres == null)('topic binding atomicity (separate Postgres co
     },
   )
 })
+
+type QueryBarrierParams = {
+  table: string
+  kind: string
+  contains?: string
+}
+
+function queryBarrier({ table, kind, contains }: QueryBarrierParams) {
+  const reached = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  const selected = new WeakSet<object>()
+  let paused = false
+  const plugin: Parameters<Kysely<HubTables>['withPlugin']>[0] = {
+    transformQuery({ node, queryId }) {
+      if (
+        node.kind === kind &&
+        JSON.stringify(node).includes(table) &&
+        (contains == null || JSON.stringify(node).includes(contains))
+      )
+        selected.add(queryId)
+      return node
+    },
+    async transformResult({ queryId, result }) {
+      if (selected.has(queryId) && !paused) {
+        paused = true
+        reached.resolve()
+        await released.promise
+      }
+      return result
+    },
+  }
+  return { reached, released, plugin }
+}
+
+type AuthorityRaceParams = {
+  first: (store: HubStore) => Promise<unknown>
+  second: (store: HubStore) => Promise<unknown>
+  firstTables: Kysely<HubTables>
+  secondTables: Kysely<HubTables>
+  observer: Kysely<HubTables>
+  adapter: HozonDB['adapter']
+}
+
+type RaceResult = { ok: true; value: unknown } | { ok: false; error: unknown }
+
+async function outcome(operation: Promise<unknown>): Promise<RaceResult> {
+  return await operation.then(
+    (value) => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error }),
+  )
+}
+
+async function authorityRace({
+  first,
+  second,
+  firstTables,
+  secondTables,
+  observer,
+  adapter,
+}: AuthorityRaceParams) {
+  const { reached, released, plugin } = queryBarrier({
+    table: 'hub_meta',
+    kind: 'SelectQueryNode',
+    contains: 'chain-head:',
+  })
+  const firstRun = outcome(first(createHubStore({ db: firstTables.withPlugin(plugin), adapter })))
+  void firstRun.then((result) => {
+    if (!result.ok) reached.reject(result.error)
+  })
+  const closed = Promise.withResolvers<void>()
+  const ready = Promise.withResolvers<{ store: HubStore; pid: number }>()
+  const connection = secondTables.connection().execute(async (db) => {
+    const row = (await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(db)).rows[0]
+    if (row == null) throw new Error('Expected writer PID')
+    ready.resolve({ store: createHubStore({ db, adapter }), pid: row.pid })
+    await closed.promise
+  })
+  void connection.catch(ready.reject)
+  let secondRun: Promise<RaceResult> | undefined
+  try {
+    await reached.promise
+    const { store, pid } = await ready.promise
+    let completed = false
+    secondRun = outcome(second(store)).then((result) => {
+      completed = true
+      return result
+    })
+    await expect
+      .poll(
+        async () => {
+          if (completed) return true
+          const row = (
+            await sql<{ blocked: boolean }>`select exists (
+        select 1 from pg_stat_activity where pid = ${pid} and wait_event_type = 'Lock'
+        and cardinality(pg_blocking_pids(pid)) > 0
+      ) as blocked`.execute(observer)
+          ).rows[0]
+          return row?.blocked === true
+        },
+        { timeout: 5000 },
+      )
+      .toBe(true)
+    released.resolve()
+    return await Promise.all([firstRun, secondRun])
+  } finally {
+    released.resolve()
+    await firstRun
+    await secondRun
+    closed.resolve()
+    await connection
+  }
+}
+
+describe.skipIf(postgres == null)(
+  'chain authority atomicity (separate Postgres connections)',
+  () => {
+    afterEach(async () => {
+      await postgres?.cleanup()
+    })
+
+    async function setup() {
+      if (postgres == null) throw new Error('Postgres is unavailable')
+      const open = await postgres.createReopenable()
+      const firstDB = open()
+      const secondDB = open()
+      const observerDB = open()
+      for (const db of [firstDB, secondDB, observerDB]) db.register(createHubStoreDefinition())
+      const firstTables = await hubTables(firstDB)
+      const secondTables = await hubTables(secondDB)
+      const observer = await hubTables(observerDB)
+      const store = createHubStore({ db: firstTables, adapter: firstDB.adapter })
+      const data = chainFixture()
+      await store.registerChain(data)
+      await store.recordProof({ chainID: data.chain.chainID, did: DID, nodeID: data.root.nodeID })
+      await store.recordProof({
+        chainID: data.chain.chainID,
+        did: 'did:key:witness',
+        nodeID: data.root.nodeID,
+      })
+      const node = (nodeID: string) => store.getNode({ chainID: data.chain.chainID, nodeID })
+      const frames = async () => {
+        const rows = await observer
+          .selectFrom('hub_messages')
+          .selectAll()
+          .orderBy('sequence_id')
+          .execute()
+        return rows.map((row) => ({ ...row, payload: new Uint8Array(row.payload) }))
+      }
+      const race = (operations: Pick<AuthorityRaceParams, 'first' | 'second'>) => {
+        return authorityRace({
+          ...operations,
+          firstTables,
+          secondTables,
+          observer,
+          adapter: firstDB.adapter,
+        })
+      }
+      const controller = (target: HubStore, childID: string) => {
+        return target.adoptByController({
+          chainID: data.chain.chainID,
+          parentID: data.root.nodeID,
+          childID,
+          controllerKey: data.chain.controllerKey,
+          seq: 1,
+        })
+      }
+      const assertController = async (seq: number, key = data.chain.controllerKey) => {
+        expect(await store.getChain({ chainID: data.chain.chainID })).toMatchObject({
+          chain: { controllerSeq: seq, controllerKey: key },
+          controllerKey: key,
+        })
+      }
+      return { ...data, store, node, frames, race, controller, assertController }
+    }
+
+    test('concurrent rotations from one parent serialise on the path head', async () => {
+      const { chain, root, node, frames, race, assertController } = await setup()
+      const first = rotationFixture({ chain, parent: root })
+      const second = rotationFixture({ chain, parent: root, seed: 21 })
+      const results = await race({
+        first: (store) => store.publish(first),
+        second: (store) => store.publish(second),
+      })
+      expect(results[0]?.ok).toBe(true)
+      expect(results[1]).toMatchObject({ ok: false, error: expect.any(HeadMismatchError) })
+      const persisted = await frames()
+      expect(persisted).toHaveLength(1)
+      expect(persisted[0]).toMatchObject({ node_id: root.nodeID, payload: first.payload })
+      expect(await node(first.chain.child.nodeID)).toEqual({
+        ...first.chain.child,
+        acceptedSeq: persisted[0]?.sequence_id,
+      })
+      expect(await node(second.chain.child.nodeID)).toBeNull()
+      expect(await node(root.nodeID)).toEqual(root)
+      await assertController(0)
+    })
+
+    describe.each([true, false])('adoption first: %s', (adoptionFirst) => {
+      test('adoption and rotation from the parent serialise', async () => {
+        const { chain, root, store, node, frames, race, controller, assertController } =
+          await setup()
+        const child = rotationFixture({ chain, parent: root })
+        const accepted = await store.publish(child)
+        const sibling = rotationFixture({
+          chain,
+          parent: root,
+          seed: 21,
+          expectedHead: accepted.sequenceID,
+        })
+        const adoption = (target: HubStore) => controller(target, child.chain.child.nodeID)
+        const rotation = (target: HubStore) => target.publish(sibling)
+        const results = await race({
+          first: adoptionFirst ? adoption : rotation,
+          second: adoptionFirst ? rotation : adoption,
+        })
+        expect(results[0]?.ok).toBe(true)
+        expect(results[1]).toMatchObject(
+          adoptionFirst ? { ok: false, error: expect.any(SupersededError) } : { ok: true },
+        )
+        expect(await node(root.nodeID)).toEqual({
+          ...root,
+          state: 'superseded',
+          adoptedChild: child.chain.child.nodeID,
+        })
+        expect(await node(child.chain.child.nodeID)).toEqual({
+          ...child.chain.child,
+          acceptedSeq: accepted.sequenceID,
+        })
+        const persisted = await frames()
+        expect(persisted).toHaveLength(adoptionFirst ? 1 : 2)
+        expect(persisted.every((frame) => frame.node_id === root.nodeID)).toBe(true)
+        expect(await node(sibling.chain.child.nodeID)).toEqual(
+          adoptionFirst
+            ? null
+            : { ...sibling.chain.child, state: 'dead', acceptedSeq: persisted[1]?.sequence_id },
+        )
+        await assertController(1)
+      })
+
+      test('adoption and member publish at the parent serialise', async () => {
+        const { chain, root, topicIDs, store, node, frames, race, controller, assertController } =
+          await setup()
+        await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] })
+        const child = rotationFixture({ chain, parent: root })
+        const accepted = await store.publish(child)
+        const adoption = (target: HubStore) => controller(target, child.chain.child.nodeID)
+        const publish = (target: HubStore) =>
+          target.publish({
+            topicID: topicIDs[2],
+            senderDID: DID,
+            payload: new Uint8Array([42]),
+            retain: 'log',
+            chain: { kind: 'member', chainID: chain.chainID },
+          })
+        const results = await race({
+          first: adoptionFirst ? adoption : publish,
+          second: adoptionFirst ? publish : adoption,
+        })
+        expect(results[0]?.ok).toBe(true)
+        expect(results[1]).toMatchObject(
+          adoptionFirst ? { ok: false, error: expect.any(StaleEpochError) } : { ok: true },
+        )
+        expect(await node(root.nodeID)).toEqual({
+          ...root,
+          state: 'superseded',
+          adoptedChild: child.chain.child.nodeID,
+        })
+        expect(await node(child.chain.child.nodeID)).toEqual({
+          ...child.chain.child,
+          acceptedSeq: accepted.sequenceID,
+        })
+        const persisted = await frames()
+        expect(persisted).toHaveLength(adoptionFirst ? 1 : 2)
+        if (!adoptionFirst)
+          expect(persisted[1]).toMatchObject({
+            topic_id: topicIDs[2],
+            node_id: root.nodeID,
+            payload: new Uint8Array([42]),
+          })
+        await assertController(1)
+      })
+    })
+
+    describe.each([true, false])('controller first: %s', (controllerFirst) => {
+      test('controller and witness adoption of different children', async () => {
+        const { chain, root, store, node, frames, race, controller, assertController } =
+          await setup()
+        const nextKey = hubKeyPairFromSeed(new Uint8Array(32).fill(50)).publicKey
+        const first = rotationFixture({ chain, parent: root, handoverKey: nextKey })
+        const a = await store.publish(first)
+        const witnessKey = hubKeyPairFromSeed(new Uint8Array(32).fill(51)).publicKey
+        const second = rotationFixture({
+          chain,
+          parent: root,
+          seed: 21,
+          expectedHead: a.sequenceID,
+          handoverKey: witnessKey,
+        })
+        const b = await store.publish(second)
+        const adopting = (target: HubStore) => controller(target, first.chain.child.nodeID)
+        const witnessing = (target: HubStore) =>
+          target.recordProof({
+            chainID: chain.chainID,
+            did: 'did:key:witness',
+            nodeID: second.chain.child.nodeID,
+          })
+        const results = await race({
+          first: controllerFirst ? adopting : witnessing,
+          second: controllerFirst ? witnessing : adopting,
+        })
+        expect(results.filter((result) => result.ok)).toHaveLength(1)
+        expect(results[0]?.ok).toBe(true)
+        expect(results[1]).toMatchObject({
+          ok: false,
+          error: expect.any(controllerFirst ? SupersededError : ControllerStaleError),
+        })
+        expect(await node(root.nodeID)).toEqual({
+          ...root,
+          state: 'superseded',
+          adoptedChild: controllerFirst ? first.chain.child.nodeID : second.chain.child.nodeID,
+        })
+        expect(await node(first.chain.child.nodeID)).toEqual({
+          ...first.chain.child,
+          acceptedSeq: a.sequenceID,
+          state: controllerFirst ? 'live' : 'dead',
+        })
+        expect(await node(second.chain.child.nodeID)).toEqual({
+          ...second.chain.child,
+          acceptedSeq: b.sequenceID,
+          state: controllerFirst ? 'dead' : 'live',
+        })
+        expect(await frames()).toMatchObject([
+          { node_id: root.nodeID, sequence_id: a.sequenceID },
+          { node_id: root.nodeID, sequence_id: b.sequenceID },
+        ])
+        await assertController(controllerFirst ? 1 : 0, controllerFirst ? nextKey : witnessKey)
+      })
+    })
+
+    test('one nonce used by two delegated rotations', async () => {
+      const { chain, root, store, node, frames, race, assertController } = await setup()
+      const first = rotationFixture({ chain, parent: root })
+      const a = await store.publish(first)
+      const second = rotationFixture({ chain, parent: root, seed: 21, expectedHead: a.sequenceID })
+      const b = await store.publish(second)
+      const parentA = { ...first.chain.child, acceptedSeq: a.sequenceID }
+      const parentB = { ...second.chain.child, acceptedSeq: b.sequenceID }
+      const nonce = toB64U(crypto.getRandomValues(new Uint8Array(32)))
+      const left = rotationFixture({ chain, parent: parentA, seed: 22, delegationNonce: nonce })
+      const right = rotationFixture({ chain, parent: parentB, seed: 23, delegationNonce: nonce })
+      const results = await race({
+        first: (target) => target.publish(left),
+        second: (target) => target.publish(right),
+      })
+      expect(results.filter((result) => result.ok)).toHaveLength(1)
+      expect(results[0]?.ok).toBe(true)
+      expect(results[1]).toMatchObject({ ok: false, error: expect.any(InvalidStatementError) })
+      const persisted = await frames()
+      expect(persisted).toHaveLength(3)
+      expect(persisted[2]).toMatchObject({ node_id: parentA.nodeID, payload: left.payload })
+      expect(await node(left.chain.child.nodeID)).toEqual({
+        ...left.chain.child,
+        acceptedSeq: persisted[2]?.sequence_id,
+      })
+      expect(await node(right.chain.child.nodeID)).toBeNull()
+      expect(await node(root.nodeID)).toEqual(root)
+      expect(await node(parentA.nodeID)).toEqual(parentA)
+      expect(await node(parentB.nodeID)).toEqual(parentB)
+      await assertController(0)
+    })
+  },
+)
