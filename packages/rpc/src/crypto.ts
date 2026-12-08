@@ -1,3 +1,5 @@
+import type { SignedHubStatement } from '@kumiai/hub-chain'
+
 export type GroupCryptoExportSecretParams = {
   label: string
   length?: number
@@ -241,4 +243,20 @@ export type GroupMLS = {
 
 export function isMissingLedgerEntries(error: unknown): boolean {
   return error instanceof Error && error.name === 'MissingLedgerEntriesError'
+}
+
+export type HubEpochKey = { epoch: number; publicKey: Uint8Array }
+export type HubEpochSignature = { epoch: number; node: Uint8Array; signed: SignedHubStatement }
+export type GroupCryptoSignHubProofParams = {
+  audience: string
+  requesterDID: string
+  chainID: Uint8Array
+  issuedAt: number
+}
+export type GroupCryptoSignHubDelegationParams = {
+  chainID: Uint8Array
+  delegateKey: Uint8Array
+  requesterDID: string
+  notAfter: number
+  nonce: Uint8Array
 }

@@ -12,12 +12,12 @@ import type { Runtime } from '@sozai/runtime'
 import {
   createGroupCrypto,
   deriveEntryKey,
-  ENTRY_SEAL_LABEL,
   openEntries as openLedgerEntries,
   sealEntries as sealLedgerEntries,
 } from './crypto.js'
 import { createRegistryHandleAccess } from './group-handle-access.js'
 import type { GroupHandleRegistry } from './group-handle-registry.js'
+import { assertExportLabel } from './hub-signing.js'
 
 const TOPIC_SECRET_CONTEXT = new Uint8Array(0)
 const DEFAULT_SECRET_LENGTH = 32
@@ -87,9 +87,7 @@ export function createRegistryGroupCrypto<TScope>(
         })
 
   const exportSecret: GroupCrypto['exportSecret'] = ({ label, length }) => {
-    if (label === ENTRY_SEAL_LABEL) {
-      throw new Error(`exportSecret: label '${label}' is reserved for the ledger-entry seal`)
-    }
+    assertExportLabel(label)
     return registry.readHandle({
       groupID,
       fn: async (handle) => {

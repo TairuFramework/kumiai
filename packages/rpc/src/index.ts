@@ -18,7 +18,11 @@ export {
   digestAppliedCommit,
   UNKNOWN_FRAME_VERSION,
 } from './classify.js'
-export type { CommitJournalMarkAcceptedParams } from './commit.js'
+export type {
+  CommitJournalMarkAcceptedParams,
+  RotationTranscript,
+  SignedRotation,
+} from './commit.js'
 export {
   CommitDeadlineError,
   type CommitJournal,
@@ -61,6 +65,8 @@ export {
 export type {
   FrameEpochErrorParams,
   GroupCryptoExportSecretParams,
+  GroupCryptoSignHubDelegationParams,
+  GroupCryptoSignHubProofParams,
   GroupCryptoUnwrapParams,
   GroupCryptoWrapParams,
   GroupMLSApplyRecoveryParams,
@@ -70,6 +76,8 @@ export type {
   GroupMLSOpenSealedLedgerParams,
   GroupMLSProcessCommitParams,
   GroupMLSSealRecoveryVerdictParams,
+  HubEpochKey,
+  HubEpochSignature,
   PendingRecoveryConfirmationKeyParams,
 } from './crypto.js'
 export {

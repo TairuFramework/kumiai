@@ -1,4 +1,4 @@
-import { GroupHandle, serializeGroupState } from '@kumiai/mls'
+import { GroupHandle, HUB_EPOCH_KEY_LABEL, serializeGroupState } from '@kumiai/mls'
 import {
   createRegistryGroupCrypto,
   deriveEntryKey,
@@ -235,4 +235,19 @@ test('entry seals retain the deployed v1 bytes', async () => {
   expect(sealed[0]).toBe(1)
   expect(sealed.length).toBe(1 + 24 + entries.length + 16)
   expect(sealed).toEqual(v1Blob)
+})
+
+test('registry export refuses the hub epoch-key label for every length', async () => {
+  const s = await setup()
+  const crypto = createRegistryGroupCrypto({
+    registry: s.aliceRegistry,
+    groupID: s.groupID,
+    initialEpoch: await currentEpoch(s.aliceRegistry, s.groupID),
+    runtime: createRuntime(),
+  })
+  for (const length of [undefined, 16, 64]) {
+    await expect(
+      Promise.resolve().then(() => crypto.exportSecret({ label: HUB_EPOCH_KEY_LABEL, length })),
+    ).rejects.toThrow(`exportSecret: label '${HUB_EPOCH_KEY_LABEL}' is reserved`)
+  }
 })

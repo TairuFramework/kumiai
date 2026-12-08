@@ -1,3 +1,4 @@
+import type { SignedHubStatement } from '@kumiai/hub-chain'
 import { HeadMismatchError } from '@kumiai/hub-protocol'
 
 export type CommitKind = 'ledger' | 'invite' | 'remove'
@@ -59,4 +60,19 @@ export function isHeadMismatch(error: unknown): boolean {
     error instanceof HeadMismatchError ||
     (error instanceof Error && error.name === 'HeadMismatchError')
   )
+}
+
+export type RotationTranscript = {
+  chainID: Uint8Array
+  committerDID: string
+  commitTopic: string
+  expectedHead: string | null
+  publishID: string
+}
+export type SignedRotation = {
+  epoch: number
+  parent: Uint8Array
+  child: Uint8Array
+  childKey: Uint8Array
+  signed: SignedHubStatement
 }

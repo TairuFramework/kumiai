@@ -189,7 +189,7 @@ describe('createGroupCrypto', () => {
     const alice = cryptoOver(aliceGroup)
 
     expect(() => alice.crypto.exportSecret({ label: ENTRY_SEAL_LABEL })).toThrow(
-      `label '${ENTRY_SEAL_LABEL}' is reserved for the ledger-entry seal`,
+      `label '${ENTRY_SEAL_LABEL}' is reserved`,
     )
 
     const customLabel = 'kumiai/mls-rpc-test/custom-entry-label'

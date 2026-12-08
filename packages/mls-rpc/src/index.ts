@@ -72,6 +72,21 @@ export type {
   SaveOpenedGroupStateParams,
   StoredGroupState,
 } from './group-state-store.js'
+export type {
+  CreateRotationSignerParams,
+  RotationSigner,
+  SignHubDelegationForHandleParams,
+  SignHubProofForHandleParams,
+  WithRotationSignerParams,
+} from './hub-signing.js'
+export {
+  assertExportLabel,
+  createRotationSigner,
+  readHubEpochKey,
+  signHubDelegationForHandle,
+  signHubProofForHandle,
+  withRotationSigner,
+} from './hub-signing.js'
 export type { RecoveryPendingPutParams } from './mls.js'
 export {
   createGroupMLS,
