@@ -7,6 +7,15 @@ import { decodeCommitFrame } from './commit-frame.js'
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from './handshake.js'
 import type { RecoveryTrigger } from './peer-types.js'
 
+export type AbandonedPublication = {
+  position: string
+  commitDigest: string
+}
+
+export type RecoveryJournalForgetAbandonedBeforeParams = {
+  position: string
+}
+
 export type RecoveryRecord = {
   publishID: string
   expectedHead: string | null
@@ -49,6 +58,8 @@ export type RecoveryJournal = {
   markPublished(params: RecoveryJournalMarkPublishedParams): Promise<void>
   markAbandoned(params: RecoveryJournalMarkAbandonedParams): Promise<void>
   clear(publishID: string): Promise<void>
+  abandoned(): Promise<Array<AbandonedPublication>>
+  forgetAbandonedBefore(params: RecoveryJournalForgetAbandonedBeforeParams): Promise<void>
   getIntent(): Promise<OwedEntriesIntent | null>
   putIntent(intent: OwedEntriesIntent): Promise<void>
   clearIntent(): Promise<void>

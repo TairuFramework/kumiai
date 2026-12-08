@@ -243,3 +243,16 @@ entries stashed by an earlier automatic heal. Each entry is handed out once.
 `onStrand` and terminal `onRecovery` notices run after the producing commit-lane operation settles.
 `started` is dispatched earlier. None is awaited; throws and rejections are swallowed. `onAppWindowPruned`
 retains its existing behavior.
+
+## Recovery journal abandoned publications
+
+`RecoveryJournal.abandoned()` returns an isolated snapshot of abandoned publication identities: position and commit digest, without secret material.
+`markAbandoned` atomically marks the matching record and remembers its identity before allowing replacement.
+Repeated markers are idempotent. Markers for other publications change nothing.
+The list survives record replacement and `clear(publishID)`, independently of records and owed intent.
+The walk skips work only when both position and digest match a listed identity.
+`forgetAbandonedBefore({ position })` idempotently removes identities strictly before the supplied durable commit cursor.
+The peer calls it only after persisting that cursor, or after loading it on restart.
+Entries at or ahead of the cursor remain recognisable. Failed pruning safely retains extra entries.
+A stranded cursor advances through abandoned work only when the peer was not already stranded.
+Earlier unresolved commits therefore remain available after restart.

@@ -85,3 +85,13 @@ compile the moment a port grows a member the conformance shape does not carry. W
 invisible by construction — a port member with no clause produces no failure — and it was real:
 eight of `GroupMLS`'s twelve members had no contract at all, across the recovery and ledger lanes,
 which carry the group's whole authority state.
+
+## Recovery journal records
+
+`testRecoveryJournalConformance` verifies publication replacement, idempotent markers, intent lifetime, and isolated record snapshots.
+It also checks the journal-level abandoned publication list, whose identities contain only position and commit digest.
+`markAbandoned` atomically remembers the matching identity before permitting replacement. Repeated and stale markers add nothing.
+`abandoned()` returns isolated arrays and identity objects. Record replacement, markers, and clear preserve existing identities.
+`forgetAbandonedBefore({ position })` removes only identities strictly before the supplied durable cursor, regardless of insertion order.
+Entries at or ahead of the cursor remain. Pruning is idempotent and leaves records and intent untouched.
+Hosts must persist the cursor before pruning. Failed pruning retains entries for retry.

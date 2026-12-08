@@ -132,6 +132,8 @@ export const recoveryJournalHostMembers = {
   put: 'host',
   markPublished: 'host',
   markAbandoned: 'host',
+  abandoned: 'host',
+  forgetAbandonedBefore: 'host',
   clear: 'host',
   getIntent: 'host',
   putIntent: 'host',

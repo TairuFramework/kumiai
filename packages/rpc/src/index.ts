@@ -186,6 +186,7 @@ export {
   type RecoveryVerdictFrame,
 } from './recovery.js'
 export {
+  type AbandonedPublication,
   type ClassifyRecordSuccessorParams,
   classifyRecordSuccessor,
   drainedOwedIntent,
@@ -196,6 +197,7 @@ export {
   type RecordSuccessor,
   type RecordSuccessorPage,
   type RecoveryJournal,
+  type RecoveryJournalForgetAbandonedBeforeParams,
   type RecoveryJournalMarkAbandonedParams,
   type RecoveryJournalMarkPublishedParams,
   type RecoveryRecord,

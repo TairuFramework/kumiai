@@ -31,7 +31,7 @@ describe('recovery durability across peer replacement', { concurrent: false }, (
     expect(s.alice.recoveryJournal?.record()?.abandoned).toBeUndefined()
   })
 
-  test.fails('a restart without a responder abandons its recovery commit and publishes at most one more', async () => {
+  test('a restart without a responder abandons its recovery commit and publishes at most one more', async () => {
     const s = await startUnconfirmedRecovery()
     await s.alice.peer.dispose()
     await s.bob.peer.dispose()
@@ -69,7 +69,7 @@ describe('recovery durability across peer replacement', { concurrent: false }, (
     expect(restartedAlice.mls.epoch()).toBe(1)
   })
 
-  test.fails('a restart with a responder online completes a fresh recovery through confirmation', async () => {
+  test('a restart with a responder online completes a fresh recovery through confirmation', async () => {
     const s = await startUnconfirmedRecovery()
     s.restorePublish()
     await s.alice.peer.dispose()
@@ -122,6 +122,7 @@ describe('recovery durability across peer replacement', { concurrent: false }, (
       },
     )
     for (let round = 0; round < 10 && !settled; round += 1) {
+      await drainUntil({ done: () => settled, description: 'fresh recovery confirmed' })
       await vi.advanceTimersByTimeAsync(200)
     }
     expect((await done).advanced).toBe(true)

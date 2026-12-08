@@ -30,7 +30,10 @@ function capturePublish(s: UnconfirmedRecoveryStart) {
   return publish.bind(s.hub)
 }
 
-async function settleRecovery(s: UnconfirmedRecoveryStart) {
+async function settleRecovery(
+  s: UnconfirmedRecoveryStart,
+  { confirmed = false }: { confirmed?: boolean } = {},
+) {
   const count = () =>
     s.hub.published.filter((frame) => {
       if (frame.topicID === s.topicID) return false
@@ -48,6 +51,7 @@ async function settleRecovery(s: UnconfirmedRecoveryStart) {
       return { error }
     },
   )
+  if (confirmed) return settled
   while (!done) {
     await drainUntil({
       done: () => done || count() > before,
@@ -245,7 +249,7 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
       })
     }
     s.alice.recoveryJournal?.failNext('clear')
-    expect(await settleRecovery(s)).toHaveProperty('value.advanced', true)
+    expect(await settleRecovery(s, { confirmed: true })).toHaveProperty('value.advanced', true)
     expect(s.events).toContainEqual(expect.objectContaining({ phase: 'succeeded' }))
     const adopted = s.alice.recoveryJournal?.record()
     expect(adopted).toBeTruthy()
@@ -442,7 +446,7 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
     const s = await prepareUnconfirmedRecovery()
     s.restorePublish()
     s.alice.recoveryJournal?.failNext('clear')
-    expect(await settleRecovery(s)).toHaveProperty('value.advanced', true)
+    expect(await settleRecovery(s, { confirmed: true })).toHaveProperty('value.advanced', true)
     const old = s.alice.recoveryJournal?.record()
     expect(old).toBeTruthy()
     s.alice.recoveryJournal?.failNext('clear')

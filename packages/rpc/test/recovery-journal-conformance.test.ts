@@ -47,6 +47,7 @@ test('a crashed journal refuses every later write until revived', async () => {
     () => journal.clear(entry.publishID),
     () => journal.putIntent({ owed: ['role:bob=admin'], awaitingBootstrap: null }),
     () => journal.clearIntent(),
+    () => journal.forgetAbandonedBefore({ position: 'position-b' }),
   ]
   for (const write of writes) {
     await expect(write()).rejects.toThrow('Recovery journal crashed')
@@ -120,6 +121,12 @@ test('fault injection applies to every journal method', async () => {
         journal.markAbandoned({ publishID: entry.publishID, position: 'position-a' }),
     },
     { method: 'clear', run: (journal: MemoryRecoveryJournal) => journal.clear(entry.publishID) },
+    { method: 'abandoned', run: (journal: MemoryRecoveryJournal) => journal.abandoned() },
+    {
+      method: 'forgetAbandonedBefore',
+      run: (journal: MemoryRecoveryJournal) =>
+        journal.forgetAbandonedBefore({ position: 'position-b' }),
+    },
     { method: 'getIntent', run: (journal: MemoryRecoveryJournal) => journal.getIntent() },
     {
       method: 'putIntent',
@@ -150,6 +157,7 @@ test('fault injection applies to every journal method', async () => {
       expect(crashing.crashed()).toBe(true)
       expect(crashing.record()).toEqual(reference.record())
       expect(crashing.intent()).toEqual(reference.intent())
+      expect(await crashing.abandoned()).toEqual(await reference.abandoned())
       expect(crashing.trace()).toEqual(reference.trace())
     }
   }

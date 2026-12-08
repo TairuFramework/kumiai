@@ -1,4 +1,5 @@
 import type {
+  ConformanceAbandonedPublication,
   ConformanceOwedEntriesIntent,
   ConformanceRecoveryJournal,
   ConformanceRecoveryRecord,
@@ -10,6 +11,8 @@ export type RecoveryJournalMethod =
   | 'markPublished'
   | 'markAbandoned'
   | 'clear'
+  | 'abandoned'
+  | 'forgetAbandonedBefore'
   | 'getIntent'
   | 'putIntent'
   | 'clearIntent'
@@ -38,7 +41,11 @@ export type MemoryRecoveryJournal = ConformanceRecoveryJournal & {
 function copyRecord(record: ConformanceRecoveryRecord | null): ConformanceRecoveryRecord | null {
   return record == null
     ? null
-    : { ...record, commit: record.commit.slice(), request: record.request.slice() }
+    : {
+        ...record,
+        commit: record.commit.slice(),
+        request: record.request.slice(),
+      }
 }
 
 function copyIntent(
@@ -63,13 +70,14 @@ export function createMemoryRecoveryJournal(
 ): MemoryRecoveryJournal {
   let record = copyRecord(options.record ?? null)
   let intent = copyIntent(options.intent ?? null)
+  let abandoned: Array<ConformanceAbandonedPublication> = []
   const trace: Array<string> = []
   const failures = new Set<RecoveryJournalMethod>()
   let crash: RecoveryJournalCrashParams | null = null
   let crashed = false
 
   function call<T>(method: RecoveryJournalMethod, apply: () => T): T {
-    const write = method !== 'get' && method !== 'getIntent'
+    const write = method !== 'get' && method !== 'getIntent' && method !== 'abandoned'
     if (crashed && write) throw new Error('Recovery journal crashed')
     if (failures.delete(method)) throw new Error('Recovery journal write refused')
 
@@ -111,6 +119,15 @@ export function createMemoryRecoveryJournal(
     async markAbandoned(params) {
       call('markAbandoned', () => {
         if (record?.publishID !== params.publishID || record.abandoned) return
+        const identity = { position: params.position, commitDigest: record.commitDigest }
+        if (
+          !abandoned.some(
+            (entry) =>
+              entry.position === identity.position && entry.commitDigest === identity.commitDigest,
+          )
+        ) {
+          abandoned.push(identity)
+        }
         record = { ...record, position: params.position, abandoned: true }
         trace.push(`markAbandoned:${params.publishID}`)
       })
@@ -120,6 +137,15 @@ export function createMemoryRecoveryJournal(
         if (record?.publishID !== publishID) return
         record = null
         trace.push(`clear:${publishID}`)
+      })
+    },
+    async abandoned() {
+      return call('abandoned', () => abandoned.map((identity) => ({ ...identity })))
+    },
+    async forgetAbandonedBefore({ position }) {
+      call('forgetAbandonedBefore', () => {
+        abandoned = abandoned.filter((identity) => identity.position >= position)
+        trace.push(`forgetAbandonedBefore:${position}`)
       })
     },
     async getIntent() {

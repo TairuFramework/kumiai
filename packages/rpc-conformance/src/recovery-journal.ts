@@ -1,5 +1,14 @@
 import { describe, expect, test } from 'vitest'
 
+export type ConformanceAbandonedPublication = {
+  position: string
+  commitDigest: string
+}
+
+export type ConformanceRecoveryJournalForgetAbandonedBeforeParams = {
+  position: string
+}
+
 export type ConformanceRecoveryRecord = {
   publishID: string
   expectedHead: string | null
@@ -29,6 +38,10 @@ export type ConformanceRecoveryJournal = {
   markPublished(params: { publishID: string; position: string; fingerprint: string }): Promise<void>
   markAbandoned(params: { publishID: string; position: string }): Promise<void>
   clear(publishID: string): Promise<void>
+  abandoned(): Promise<Array<ConformanceAbandonedPublication>>
+  forgetAbandonedBefore(
+    params: ConformanceRecoveryJournalForgetAbandonedBeforeParams,
+  ): Promise<void>
   getIntent(): Promise<ConformanceOwedEntriesIntent | null>
   putIntent(intent: ConformanceOwedEntriesIntent): Promise<void>
   clearIntent(): Promise<void>
@@ -108,6 +121,80 @@ export function testRecoveryJournalConformance({
       await journal.markAbandoned({ publishID: 'recovery-a', position: 'position-a' })
       await journal.put(record('recovery-b'))
       expect(await journal.get()).toEqual(record('recovery-b'))
+    })
+
+    test('abandoned identities survive replacement, markers and clear with isolated snapshots', async () => {
+      const journal = createJournal()
+      expect(await journal.abandoned()).toEqual([])
+      await journal.put(record())
+      await journal.markAbandoned({ publishID: 'recovery-a', position: 'position-a' })
+      const expected = [{ position: 'position-a', commitDigest: 'digest-a' }]
+      expect(await journal.abandoned()).toEqual(expected)
+      await journal.put(record('recovery-b'))
+      const read = await journal.abandoned()
+      const identity = read[0]
+      if (identity == null) throw new Error('Missing abandoned identity')
+      identity.commitDigest = 'changed'
+      read.push({ position: 'outside', commitDigest: 'outside' })
+      expect(await journal.abandoned()).toEqual(expected)
+      await journal.markPublished({
+        publishID: 'recovery-b',
+        position: 'position-b',
+        fingerprint: 'fp',
+      })
+      expect(await journal.abandoned()).toEqual(expected)
+      await journal.markAbandoned({ publishID: 'recovery-b', position: 'position-b' })
+      expect(await journal.get()).toEqual({
+        ...record('recovery-b'),
+        position: 'position-b',
+        fingerprint: 'fp',
+        abandoned: true,
+      })
+      expected.push({ position: 'position-b', commitDigest: 'digest-a' })
+      expect(await journal.abandoned()).toEqual(expected)
+      await journal.clear('recovery-b')
+      await journal.clear('recovery-b')
+      await journal.clearIntent()
+      expect(await journal.get()).toBeNull()
+      expect(await journal.abandoned()).toEqual(expected)
+    })
+
+    test('abandonment atomically remembers the matching identity before replacement is allowed', async () => {
+      const journal = createJournal()
+      await journal.put(record())
+      await journal.markAbandoned({ publishID: 'wrong', position: 'wrong' })
+      expect(await journal.abandoned()).toEqual([])
+      await expect(journal.put(record('recovery-b'))).rejects.toThrow()
+      const marker = { publishID: 'recovery-a', position: 'position-a' }
+      await journal.markAbandoned(marker)
+      await journal.markAbandoned(marker)
+      expect(await journal.abandoned()).toEqual([
+        { position: 'position-a', commitDigest: 'digest-a' },
+      ])
+      await journal.put(record('recovery-b'))
+      await journal.markAbandoned(marker)
+      expect(await journal.abandoned()).toEqual([
+        { position: 'position-a', commitDigest: 'digest-a' },
+      ])
+    })
+
+    test('pruning removes only identities strictly before the durable cursor and is idempotent', async () => {
+      const journal = createJournal()
+      for (const position of ['000003', '000001', '000002']) {
+        await journal.put(record(position))
+        await journal.markAbandoned({ publishID: position, position })
+      }
+      await journal.forgetAbandonedBefore({ position: '000002' })
+      await journal.forgetAbandonedBefore({ position: '000002' })
+      expect(await journal.abandoned()).toEqual([
+        { position: '000003', commitDigest: 'digest-a' },
+        { position: '000002', commitDigest: 'digest-a' },
+      ])
+      expect(await journal.get()).toMatchObject({ publishID: '000002', abandoned: true })
+      await journal.forgetAbandonedBefore({ position: '000004' })
+      expect(await journal.abandoned()).toEqual([])
+      await journal.markAbandoned({ publishID: '000002', position: '000002' })
+      expect(await journal.abandoned()).toEqual([])
     })
 
     test('marking published binds position and fingerprint only on the matching record', async () => {

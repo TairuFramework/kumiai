@@ -76,8 +76,10 @@ export {
   testPendingGroupCryptoConformance,
 } from './pending-group-crypto.js'
 export {
+  type ConformanceAbandonedPublication,
   type ConformanceOwedEntriesIntent,
   type ConformanceRecoveryJournal,
+  type ConformanceRecoveryJournalForgetAbandonedBeforeParams,
   type ConformanceRecoveryRecord,
   type RecoveryJournalConformanceParams,
   testRecoveryJournalConformance,
