@@ -464,6 +464,9 @@ importers:
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
+      '@sozai/codec':
+        specifier: 'catalog:'
+        version: 0.5.0
     devDependencies:
       vitest:
         specifier: 'catalog:'
@@ -563,6 +566,9 @@ importers:
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
+      '@sozai/bytes':
+        specifier: 'catalog:'
+        version: 0.1.0
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.5.0
@@ -603,6 +609,9 @@ importers:
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
+      '@sozai/bytes':
+        specifier: 'catalog:'
+        version: 0.1.0
       '@sozai/event':
         specifier: 'catalog:'
         version: 0.1.7(@logtape/logtape@2.4.2)

@@ -36,12 +36,14 @@ export type { HubProtocol } from './protocol.js'
 export { hubProtocol, MAX_TOPIC_PAGE_SIZE } from './protocol.js'
 export type {
   AckParams,
+  AdoptByControllerParams,
   BindTopicsParams,
   ChainInfo,
   ChainNodeRecord,
   ChainNodeState,
   ChainProofParams,
   ChainProofRecord,
+  ChainPublish,
   ChainRecord,
   ChainTopicKind,
   CountKeyPackagesParams,
@@ -51,6 +53,7 @@ export type {
   FetchResult,
   FetchTopicParams,
   FetchTopicResult,
+  FindAcceptedRotationParams,
   GetChainParams,
   GetNodeParams,
   GetSubscribersParams,

@@ -19,6 +19,7 @@ export type PublishOutcome = 'inserted' | 'deduplicated' | 'no-recipients'
 export type OccupancyRow = HubAttribution & { bytes: number; frames: number }
 
 export type PublishParams = {
+  chain?: ChainPublish
   attribution?: HubAttribution
   senderDID: string
   topicID: string
@@ -121,6 +122,8 @@ export type HubStoreEvents = {
 }
 
 export type HubStore = {
+  findAcceptedRotation(params: FindAcceptedRotationParams): Promise<ChainNodeRecord | null>
+  adoptByController(params: AdoptByControllerParams): Promise<void>
   registerChain(params: RegisterChainParams): Promise<'registered' | 'existing'>
   bindTopics(params: BindTopicsParams): Promise<void>
   getTopicBinding(params: GetTopicBindingParams): Promise<TopicBinding | null>
@@ -204,3 +207,22 @@ export type ChainInfo = {
   controllerKey: Uint8Array | null
 }
 export type RecordedProof = { node: string; live: boolean; adoptedChild: string | null }
+
+export type ChainPublish =
+  | { kind: 'member'; chainID: string }
+  | { kind: 'rendezvous'; chainID: string }
+  | {
+      kind: 'rotation'
+      chainID: string
+      parentID: string
+      child: ChainNodeRecord
+      delegationNonce: string | null
+    }
+export type FindAcceptedRotationParams = { chainID: string; publishID: string }
+export type AdoptByControllerParams = {
+  chainID: string
+  parentID: string
+  childID: string
+  seq: number
+  controllerKey: Uint8Array
+}

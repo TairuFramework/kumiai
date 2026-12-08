@@ -1,11 +1,13 @@
 import type {
   AckParams,
+  AdoptByControllerParams,
   BindTopicsParams,
   ChainInfo,
   ChainNodeRecord,
   ChainProofParams,
   ChainProofRecord,
   ChainRecord,
+  ChainView,
   CountKeyPackagesParams,
   FetchKeyPackagesParams,
   FetchLastResortKeyPackageParams,
@@ -13,6 +15,7 @@ import type {
   FetchResult,
   FetchTopicParams,
   FetchTopicResult,
+  FindAcceptedRotationParams,
   GetChainParams,
   GetNodeParams,
   GetSubscribersParams,
@@ -35,17 +38,24 @@ import type {
 } from '@kumiai/hub-protocol'
 import {
   ChainExistsError,
+  ControllerStaleError,
   HeadMismatchError,
+  InvalidStatementError,
+  isWitness,
   KeyPackageQuotaExceededError,
   NodeUnknownError,
   NotSubscribedError,
   ProofRequiredError,
+  pathHead,
+  pathTo,
+  planAdoption,
   RetentionExceededError,
   StaleEpochError,
   SubscriptionQuotaExceededError,
   SupersededError,
   TopicInUseError,
 } from '@kumiai/hub-protocol'
+import { equalBytes } from '@sozai/bytes'
 import { EventEmitter } from '@sozai/event'
 import type { Now } from '@sozai/runtime'
 
@@ -56,6 +66,7 @@ type LogEntry = {
   senderDID: string
   topicID: string
   payload: Uint8Array
+  nodeID: string | null
   storedAt: number
   retain: RetentionClass
   pendingFor: Set<string>
@@ -124,6 +135,46 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   const proofs = new Map<string, Map<string, ChainProofRecord>>()
   const proofNodes = new Map<string, Map<string, Set<string>>>()
 
+  const commitHeads = new Map<string, Map<string, string>>()
+  const nonces = new Map<string, Set<string>>()
+  const handovers = new Map<string, Array<Uint8Array>>()
+
+  function chainView(chainID: string): ChainView {
+    const chain = chains.get(chainID)
+    const chainNodes = nodes.get(chainID)
+    if (chain == null || chainNodes == null) throw new NodeUnknownError(chainID)
+    return { chain, nodes: chainNodes, commitHeadByNode: commitHeads.get(chainID) ?? new Map() }
+  }
+
+  function adopt(view: ChainView, childID: string): void {
+    const plan = planAdoption(view, childID)
+    let deepestID = childID
+    while (view.nodes.get(deepestID)?.adoptedChild != null) {
+      deepestID = view.nodes.get(deepestID)?.adoptedChild ?? deepestID
+    }
+    const path = pathTo(view, deepestID).filter((node) => node.handover !== null)
+    for (const node of path) {
+      if (node.handoverKey == null) throw new InvalidStatementError('Missing handover key')
+    }
+    const parent = view.nodes.get(plan.superseded)
+    if (parent == null) throw new NodeUnknownError(plan.superseded)
+    parent.state = 'superseded'
+    parent.adoptedChild = childID
+    for (const nodeID of plan.dead) {
+      const node = view.nodes.get(nodeID)
+      if (node != null) node.state = 'dead'
+    }
+    if (path.length > 0) {
+      const deepest = path.at(-1)
+      view.chain.controllerKey = deepest?.handoverKey?.slice() ?? null
+      view.chain.handoverCount = path.length
+      handovers.set(
+        view.chain.chainID,
+        path.flatMap((node) => (node.handover == null ? [] : [node.handover])),
+      )
+    }
+  }
+
   function topicInUse(topicID: string): boolean {
     return (
       bindings.has(topicID) ||
@@ -184,11 +235,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     async registerChain({ chain, root }: RegisterChainParams): Promise<'registered' | 'existing'> {
       const existing = chains.get(chain.chainID)
       if (existing != null) {
-        if (
-          existing.genesis.length === chain.genesis.length &&
-          existing.genesis.every((byte, index) => byte === chain.genesis[index])
-        )
-          return 'existing'
+        if (equalBytes(existing.genesis, chain.genesis)) return 'existing'
         throw new ChainExistsError(chain.chainID)
       }
       for (const topicID of [chain.commitTopicID, chain.rendezvousTopicID]) {
@@ -228,7 +275,11 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       const chain = chains.get(chainID)
       return chain == null
         ? null
-        : structuredClone({ chain, handovers: [], controllerKey: chain.controllerKey })
+        : structuredClone({
+            chain,
+            handovers: handovers.get(chainID) ?? [],
+            controllerKey: chain.controllerKey,
+          })
     },
 
     async getNode({ chainID, nodeID }: GetNodeParams): Promise<ChainNodeRecord | null> {
@@ -238,6 +289,13 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     async recordProof({ chainID, did, nodeID }: RecordProofParams): Promise<RecordedProof> {
       const node = nodes.get(chainID)?.get(nodeID)
       if (node == null) throw new NodeUnknownError(nodeID)
+      const view = chainView(chainID)
+      const parent = node.parentID == null ? undefined : view.nodes.get(node.parentID)
+      if (
+        parent?.adoptedChild !== nodeID &&
+        isWitness({ provenNodes: proofNodes.get(chainID)?.get(did) ?? new Set(), child: node, did })
+      )
+        adopt(view, nodeID)
       const byDID = proofs.get(chainID) ?? new Map<string, ChainProofRecord>()
       const existing = byDID.get(did)
       byDID.set(did, {
@@ -253,7 +311,11 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       seen.add(nodeID)
       history.set(did, seen)
       proofNodes.set(chainID, history)
-      return { node: nodeID, live: node.state === 'live', adoptedChild: node.adoptedChild }
+      return {
+        node: nodeID,
+        live: node.state === 'live',
+        adoptedChild: parent?.adoptedChild ?? node.adoptedChild,
+      }
     },
 
     async recordRendezvousProof({ chainID, did }: ChainProofParams): Promise<void> {
@@ -273,18 +335,114 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     async getProof({ chainID, did }: ChainProofParams): Promise<ChainProofRecord | null> {
       return structuredClone(proofs.get(chainID)?.get(did) ?? null)
     },
+    async findAcceptedRotation({
+      chainID,
+      publishID,
+    }: FindAcceptedRotationParams): Promise<ChainNodeRecord | null> {
+      return structuredClone(
+        Array.from(nodes.get(chainID)?.values() ?? []).find(
+          (node) => node.publishID === publishID,
+        ) ?? null,
+      )
+    },
+
+    async adoptByController({
+      chainID,
+      parentID,
+      childID,
+      seq,
+      controllerKey,
+    }: AdoptByControllerParams): Promise<void> {
+      const view = chainView(chainID)
+      if (view.chain.controllerKey == null || !equalBytes(controllerKey, view.chain.controllerKey))
+        throw new ControllerStaleError(chainID)
+      const child = view.nodes.get(childID)
+      const parent = view.nodes.get(parentID)
+      if (child == null || parent == null) throw new NodeUnknownError(childID)
+      if (child.parentID !== parentID) throw new InvalidStatementError(childID)
+      if (parent.adoptedChild === childID) return
+      if (seq !== view.chain.controllerSeq + 1) throw new ControllerStaleError(chainID)
+      adopt(view, childID)
+      view.chain.controllerSeq = seq
+    },
     events,
     async publish(params: PublishParams): Promise<PublishResult> {
-      const retain: RetentionClass = params.retain ?? 'mailbox'
+      const input = params.chain
+      const rotation = input?.kind === 'rotation' ? input : null
+      const retain: RetentionClass = rotation == null ? (params.retain ?? 'mailbox') : 'log'
+      let nodeID: string | null = null
+      let view: ChainView | undefined
+      if (input != null) {
+        view = chainView(input.chainID)
+        if (rotation != null) {
+          const accepted = Array.from(view.nodes.values()).find(
+            (node) => node.publishID === params.publishID,
+          )
+          if (accepted != null) {
+            if (
+              accepted.rotation == null ||
+              rotation.child.rotation == null ||
+              !equalBytes(accepted.rotation, rotation.child.rotation) ||
+              accepted.committerDID !== params.senderDID
+            )
+              throw new InvalidStatementError('Rotation replay mismatch')
+            if (accepted.acceptedSeq == null)
+              throw new InvalidStatementError('Missing accepted sequence')
+            return {
+              sequenceID: accepted.acceptedSeq,
+              deduped: true,
+              outcome: 'deduplicated',
+              storedBytes: 0,
+            }
+          }
+          const parent = view.nodes.get(rotation.parentID)
+          if (parent == null) throw new NodeUnknownError(rotation.parentID)
+          if (parent.state !== 'live') throw new SupersededError(parent.nodeID)
+          if (
+            rotation.delegationNonce == null &&
+            !proofNodes.get(input.chainID)?.get(params.senderDID)?.has(parent.nodeID)
+          )
+            throw new ProofRequiredError(params.senderDID)
+          if (view.nodes.has(rotation.child.nodeID))
+            throw new InvalidStatementError(rotation.child.nodeID)
+          if (
+            params.publishID == null ||
+            params.expectedHead === undefined ||
+            (params.retain != null && params.retain !== 'log') ||
+            rotation.child.publishID !== params.publishID ||
+            rotation.child.committerDID !== params.senderDID
+          )
+            throw new InvalidStatementError('Invalid rotation inputs')
+          if (pathHead(view, parent.nodeID) !== params.expectedHead)
+            throw new HeadMismatchError(parent.nodeID)
+          if (
+            rotation.delegationNonce != null &&
+            nonces.get(input.chainID)?.has(rotation.delegationNonce)
+          )
+            throw new InvalidStatementError('Spent delegation nonce')
+          nodeID = parent.nodeID
+        } else {
+          const proof = proofs.get(input.chainID)?.get(params.senderDID)
+          if (input.kind === 'member') {
+            if (proof?.latestNode == null) throw new ProofRequiredError(params.senderDID)
+            const node = view.nodes.get(proof.latestNode)
+            if (node == null) throw new NodeUnknownError(proof.latestNode)
+            if (node.state === 'superseded') throw new StaleEpochError(node.nodeID)
+            if (node.state === 'dead') throw new SupersededError(node.nodeID)
+            nodeID = node.nodeID
+          } else if (proof == null || (!proof.rendezvous && proof.latestNode == null))
+            throw new ProofRequiredError(params.senderDID)
+        }
+      }
 
-      if (params.publishID != null) {
+      if (rotation == null && params.publishID != null) {
         const accepted = publishRecords.get(params.publishID)
         if (accepted !== undefined) {
           return { sequenceID: accepted, deduped: true, outcome: 'deduplicated', storedBytes: 0 }
         }
       }
 
-      if (params.expectedHead !== undefined) {
+      if (rotation == null && params.expectedHead !== undefined) {
         const head = heads.get(params.topicID) ?? null
         if (head !== params.expectedHead) {
           throw new HeadMismatchError(
@@ -295,8 +453,16 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
 
       counter++
       const sequenceID = formatSequenceID(counter)
-      if (params.publishID != null) {
+      if (rotation == null && params.publishID != null) {
         publishRecords.set(params.publishID, sequenceID)
+      }
+
+      if (rotation != null && view != null) {
+        if (rotation.delegationNonce != null) {
+          const spent = nonces.get(rotation.chainID) ?? new Set<string>()
+          spent.add(rotation.delegationNonce)
+          nonces.set(rotation.chainID, spent)
+        }
       }
 
       if (retain === 'log') {
@@ -315,16 +481,29 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
         return { sequenceID, deduped: false, outcome: 'no-recipients', storedBytes: 0 }
       }
 
+      if (view != null && nodeID != null && params.topicID === view.chain.commitTopicID) {
+        const byNode = commitHeads.get(view.chain.chainID) ?? new Map<string, string>()
+        byNode.set(nodeID, sequenceID)
+        commitHeads.set(view.chain.chainID, byNode)
+      }
+
       const entry: LogEntry = {
         sequenceID,
         senderDID: params.senderDID,
         topicID: params.topicID,
         payload: params.payload,
+        nodeID,
         storedAt: wallNow(),
         retain,
         pendingFor: recipients,
       }
       entries.set(sequenceID, entry)
+      if (rotation != null && view != null) {
+        view.nodes.set(
+          rotation.child.nodeID,
+          structuredClone({ ...rotation.child, state: 'live', acceptedSeq: sequenceID }),
+        )
+      }
 
       let log = topicLogs.get(params.topicID)
       if (log == null) {
