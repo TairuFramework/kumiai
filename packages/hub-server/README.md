@@ -7,7 +7,7 @@ client registry for push fan-out, and an in-memory `HubStore` for development an
 
 - `createHub({ transport, store, identity, ... })` -- handlers, registry, access rules, rate limits and an optional scheduled purge.
   Returns `{ registry, server, dispose }`.
-- `createHandlers({ registry, store, ... })` — the handlers alone, for a host assembling its own
+- `createHandlers({ registry, store, serverDID, ... })` - the handlers alone, for a host assembling its own
   server.
 - `createMemoryStore({ maxDepth?, retention? })` — an in-memory `HubStore`. For testing and
   development; it is also what runs the `@kumiai/hub-conformance` suites in this repo.
@@ -38,15 +38,43 @@ Topic fetch pages are capped at `MAX_TOPIC_PAGE_SIZE` (500), exported by `@kumia
 An omitted `limit` defaults to that cap before calling either the memory or SQL store; the request
 schema rejects limits above the cap. Use the last returned sequence ID as `after` to continue.
 
-Authorization is two layers, and only the second one knows about topics: `accessRules` gate the
-procedures (the default lets any authenticated DID call them), and the optional
-`authorize(request)` hook decides the rest. It takes one discriminated `AuthorizeRequest` — narrow
-on `request.action` — and returns `AuthorizeDecision`, either a boolean or
+Authorisation has two layers. `accessRules` gate procedures and allow any authenticated DID by default.
+The optional `authorize(request)` hook decides access to unbound topics and other host actions.
+It takes one discriminated `AuthorizeRequest` - narrow on `request.action` - and returns `AuthorizeDecision`, either a boolean or
 `{ allow, reason?, code?, retryAfterMs? }`. `AuthorizeRequest` names nine actions, of which only
 `unsubscribe` is not dispatched today; the two `wake/*` actions gate push registration, which is the
 one durable per-device identifier the hub stores. The default allows any authenticated DID, and a
 hook should allow any action it does not recognise, so that a hook written before a variant shipped
 does not start refusing a procedure that used to be ungated.
+
+## Chain authority
+
+`createHub` serves `hub/v1/chain/register`, `hub/v1/chain/bind`, `hub/v1/chain/prove`,
+`hub/v1/chain/info` and `hub/v1/chain/control` through the supplied store.
+The [protocol reference](../hub-protocol/README.md#chain-calls) lists their inputs, results and errors.
+`createMemoryStore` supports the required chain methods, including rotation replay and adoption.
+Custom stores must implement the extended `HubStore` contract.
+
+Direct `createHandlers` callers must supply `serverDID` for proof audience verification.
+`createHub` supplies `identity.id` automatically.
+Both accept optional `now: () => number` in Unix seconds for proof and delegation checks.
+The default uses the current Unix time.
+
+Bound topics bypass `authorize` for publish, subscribe, topic fetch and receive delivery.
+Chain proofs, signatures, liveness and controller authority determine access instead. Procedure access rules still apply.
+Unbound topics retain the host hook and the allow-all default when omitted.
+A binding lookup failure or missing bound chain row produces an internal error and never falls back to the hook.
+
+Member publishing needs the latest proven node to be live.
+Commit publishing requires a rotation with matching `publishID` and `expectedHead`, and omitted or log retention.
+Rendezvous publishing accepts a recorded rendezvous proof or epoch proof.
+Publish accepts optional `rotation`, `handover`, `delegation` and `proof`. Subscribe and topic fetch accept optional `proof`.
+Accepted rotation replay returns its original sequence without another frame or fan-out, including after trim or purge.
+
+Interim subscribe, topic fetch and receive delivery require any recorded epoch proof on bound member and commit topics.
+Rendezvous reads accept a rendezvous proof or any epoch proof. Topic fetch also requires subscription.
+Reads do not yet filter frames by path. This is incomplete path security.
+Peer binding must not ship before path filtering in slice 2b.
 
 ## Durable subscription, ephemeral connection
 

@@ -18,8 +18,109 @@ that cross the wire. Types and schemas only — no client, no server, no storage
 - `keyPackageDigest` — SHA-256 hex digest of a stored key package string, used to compare a client's
   retained last-resort record against `hub/v1/keypackage/status`'s `lastResort` field.
 
-The hub is blind: topic IDs are opaque strings it never derives or interprets, and payloads are
-base64 on the wire and `Uint8Array` in the store.
+Payloads are base64 on the wire and `Uint8Array` in the store.
+Unbound topic IDs are opaque. Chain registration and binding derive bound topic IDs from signed genesis data and tags.
+
+## Chain calls
+
+`hubProtocol` and `HubProtocol` include these five request procedures.
+The corresponding `HubClient` methods come from `@kumiai/hub-client`.
+Each method returns a validated request call with metadata and cancellation support.
+
+| Procedure | Client call | Result |
+| --- | --- | --- |
+| `hub/v1/chain/register` | `registerChain({ genesisKey, genesis })` | `{ chainID }` |
+| `hub/v1/chain/bind` | `bindChain({ chainID, tags })` | `{ topicIDs }` |
+| `hub/v1/chain/prove` | `proveChain({ proof })` | `{ node, live, adoptedChild }` |
+| `hub/v1/chain/info` | `chainInfo({ chainID })` | `{ genesis, controllerKey, controllerSeq, handovers }` |
+| `hub/v1/chain/control` | `controlChain({ statement })` | `{ adopted: true }` |
+
+Keys and signed statements use base64 on the wire. Chain IDs, node IDs and tags use base64url.
+Tags contain 43 characters, and bind accepts one through 64 tags.
+Statement inputs have a 4096-character limit.
+Registration binds the genesis commit and rendezvous topics. Identical genesis registration succeeds again.
+Member-topic binding requires the caller's latest epoch proof to identify a live node.
+
+An epoch proof records membership and may trigger witness adoption.
+Its result names the proven node and the parent's adopted child, which may be null.
+A root proof has no parent and returns `adoptedChild: null`.
+A rendezvous proof returns `{ node: null, live: true, adoptedChild: null }`.
+Proofs bind the authenticated requester and hub DID. Their Unix-seconds issue time must be within 300 seconds of the hub clock.
+Info returns ordered handovers and the current controller key, or null for an uncontrolled chain.
+Control accepts a signed controller adoption. Only controller adoption advances `controllerSeq`.
+
+Publish accepts optional `rotation`, `handover`, `delegation` and `proof` statements.
+Subscribe and topic fetch accept optional `proof` for recording a proof with the request.
+These wire fields are also available on the corresponding `HubClient` methods.
+The store's `PublishParams.chain` instead carries verified `ChainPublish` data. Store subscribe and fetch parameters do not carry wire proofs.
+
+## Bound topic authority
+
+Bound topics use chain authority and bypass the host `authorize` hook for publishing, subscribing, topic fetch and receive delivery.
+Procedure access rules still apply. Unbound topics retain the host hook and its allow-all default when omitted.
+A failed binding lookup or missing bound chain row fails closed with an internal error.
+Neither condition falls back to the host hook.
+
+Member publishing requires the caller's latest proven node to be live.
+Rendezvous publishing accepts a recorded rendezvous proof or epoch proof.
+Commit publishing requires a signed rotation, `publishID` and `expectedHead`, including an explicit null head when appropriate.
+The publish ID and expected head must match the signed rotation.
+The rotation head is the latest commit-topic sequence tagged with its parent node.
+Without such a frame, it is the parent's accepted sequence, or null for the root.
+Frame deletion does not reset this head.
+Rotation retention must be omitted or `log`. Accepted rotations always use log retention.
+Non-delegated rotations require historical proof at the live parent. Delegated rotations require no publisher proof.
+Delegations expire between the current hub time and 900 seconds later, inclusive.
+
+Rotation replay matches the chain, publish ID, signed rotation bytes and authenticated issuer.
+It returns the original sequence after adoption, expiry, trim or purge without another frame or fan-out.
+A different statement or issuer under the same rotation publish ID is rejected.
+
+Interim reads require any recorded epoch proof for bound member and commit topics.
+Bound rendezvous reads accept either a rendezvous proof or any epoch proof.
+This applies to subscribe, topic fetch and receive delivery. Topic fetch still requires a subscription.
+Reads do not yet filter frames by path. This is incomplete path security.
+Peer binding must not ship before path filtering in slice 2b.
+
+## Chain errors
+
+`HUB_ERROR_CODES`, `hubErrorCodeOf` and `hubErrorFromCode` include these exported errors.
+All nine codes are non-terminal in the hub-client adapter.
+
+| Error | Wire code | Meaning |
+| --- | --- | --- |
+| `ChainExistsError` | `HUB_CHAIN_EXISTS` | Conflicting genesis for an existing chain. |
+| `TopicInUseError` | `HUB_TOPIC_IN_USE` | A requested binding conflicts with occupied or bound topics. |
+| `StaleEpochError` | `HUB_STALE_EPOCH` | An action uses a superseded node. |
+| `SupersededError` | `HUB_SUPERSEDED` | An action uses a dead node, or rotation/adoption uses a superseded or dead parent. |
+| `NodeUnknownError` | `HUB_NODE_UNKNOWN` | The requested chain or node is unknown. |
+| `ControllerStaleError` | `HUB_CONTROLLER_STALE` | The controller key or adoption sequence is stale. |
+| `EpochKeyMismatchError` | `HUB_EPOCH_KEY_MISMATCH` | An epoch proof fails verification under the recorded node key. |
+| `ProofRequiredError` | `HUB_PROOF_REQUIRED` | The caller lacks the required recorded proof. |
+| `InvalidStatementError` | `HUB_INVALID_STATEMENT` | A statement, signature, binding or replay identity is invalid. |
+
+## Chain store contract
+
+`HubStore` gains ten required methods. Hosts implementing this port must add all ten.
+
+| Method | Result |
+| --- | --- |
+| `registerChain({ chain, root })` | `'registered'` or `'existing'` |
+| `bindTopics({ chainID, did, topicIDs })` | No value |
+| `getTopicBinding({ topicID })` | `TopicBinding` or null |
+| `getChain({ chainID })` | `ChainInfo` or null |
+| `getNode({ chainID, nodeID })` | `ChainNodeRecord` or null |
+| `recordProof({ chainID, did, nodeID })` | `RecordedProof` |
+| `recordRendezvousProof({ chainID, did })` | No value |
+| `getProof({ chainID, did })` | `ChainProofRecord` or null |
+| `findAcceptedRotation({ chainID, publishID })` | `ChainNodeRecord` or null |
+| `adoptByController({ chainID, parentID, childID, seq, controllerKey })` | No value |
+
+All methods return promises. Store records use base64url IDs and `Uint8Array` keys and signed statements.
+`ChainRecord`, `ChainNodeRecord`, `ChainProofRecord`, `TopicBinding`, `ChainInfo`, `RecordedProof` and `ChainPublish` are public exports.
+`ChainNodeState` is `live`, `superseded` or `dead`. `ChainTopicKind` is `commit`, `rendezvous` or `member`.
+Chain state and accepted-rotation identity survive frame deletion. Public `StoredMessage` and wire frame shapes remain unchanged.
+Run `testHubChainConformance` from `@kumiai/hub-conformance` alongside the existing store suite for every implementation and double.
 
 ## Retention is a class and a duration, and they are independent
 

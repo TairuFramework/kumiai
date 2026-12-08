@@ -1,10 +1,9 @@
 # Reserved namespaces
 
-What a host may not define. kumiai reserves two string prefixes and five MLS extension types, and
-explains one it uses without reserving. Both prefixes name kumiai, so a host can tell at a glance
-what is not theirs.
+What a host may not define. kumiai reserves application prefixes, hub procedure and storage names, and five MLS extension types.
+It also explains one MLS extension type it uses without reserving.
 
-**Application entry types and topic labels must not start with either prefix.** Everything else is
+**Application entry types and topic labels must not start with `kumiai.` or `kumiai/`.** Everything else is
 yours, including `group.` - reserved until 2026-07-20, now application space.
 
 ## `kumiai.` - control-ledger entry types
@@ -85,6 +84,43 @@ reserved prefix and a host must not collide with them.
 `kumiai/conformance/export-a` and `kumiai/conformance/export-b` also exist, in
 `@kumiai/rpc-conformance` only, as arbitrary distinct labels for asserting that two labels derive
 two different secrets. They are test fixtures, not part of the reserved surface a host must respect.
+
+## `hub/v1/chain/` - chain procedures
+
+Reserved by `hubProtocol` in `packages/hub-protocol/src/protocol.ts`.
+Hosts must not register their own procedures under this prefix.
+
+| Procedure | Purpose |
+| --- | --- |
+| `hub/v1/chain/register` | Register signed genesis and its initial topic bindings. |
+| `hub/v1/chain/bind` | Bind member-topic tags to a chain. |
+| `hub/v1/chain/prove` | Record an epoch or rendezvous proof. |
+| `hub/v1/chain/info` | Read genesis, current controller and ordered handovers. |
+| `hub/v1/chain/control` | Adopt a child using a signed controller statement. |
+
+## Hub chain storage names
+
+Reserved within each hub store's database namespace. `HozonDB` applies its configured table prefix.
+Migration `3-hub-chain` in `packages/hub-store/src/migrations.ts` introduces these tables.
+
+| Table | Purpose |
+| --- | --- |
+| `hub_chains` | Genesis, initial topics and current controller state. |
+| `hub_chain_nodes` | Persistent nodes, liveness, adopted edges and accepted-rotation identity. |
+| `hub_chain_handovers` | Ordered controller handovers. |
+| `hub_chain_nonces` | Spent delegation nonces. |
+| `hub_chain_bindings` | Topic-to-chain bindings and topic kinds. |
+| `hub_chain_proofs` | First/latest epoch proof and rendezvous proof state per DID. |
+| `hub_chain_proof_nodes` | Historical proven nodes per DID. |
+
+The migration also reserves `node_id` on `hub_messages` for internal frame tags.
+`packages/hub-store/src/store.ts` reserves these key prefixes within the existing `hub_meta` table.
+Hosts must not overwrite or independently delete these metadata rows.
+
+| Key pattern | Purpose |
+| --- | --- |
+| `topic-lock:<topicID>` | Serialise topic occupancy checks and writes, including topics without a head row. |
+| `chain-head:<chainID>:<nodeID>` | Preserve a node's commit path head after frame deletion. |
 
 ## MLS extension types
 
