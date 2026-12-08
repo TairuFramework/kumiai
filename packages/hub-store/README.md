@@ -50,6 +50,32 @@ one Postgres database cannot both accept a publish at the same head.
 
 Concurrent retries of one publish ID wait for the accepting transaction and return its sequence ID with `deduped: true`.
 
+## Chain storage and migration
+
+`getHubStore` returns a `SQLHubStore` supporting every required chain method on `HubStore`.
+These include registration, topic binding, node and proof reads, proof recording, accepted-rotation lookup and controller adoption.
+The [store contract](../hub-protocol/README.md#chain-store-contract) lists their inputs and results.
+Hosts implementing `HubStore` must add these methods when upgrading.
+
+Migration `3-hub-chain` adds chain, node, path-head, handover, nonce, binding, proof and proof-history tables.
+It also adds a nullable internal node tag to stored messages.
+Public message and wire frame shapes remain unchanged. Existing unbound messages survive the upgrade.
+The database applies this migration through the registered store definition.
+
+Chain state, proof history, spent delegation nonces and accepted-rotation identities persist across reopen.
+Trim and purge preserve chain authority and rotation replay, including the original accepted sequence.
+The `hub_chain_heads` table preserves path heads after frame deletion, independently of database collation.
+Node records retain nullable delegation bytes for verification from genesis.
+Postgres topic occupancy uses transaction advisory locks without permanent lock rows.
+Binding also fences snapshots through the existing publish and subscription sequence rows.
+SQLite serialises writers and refuses stale snapshot upgrades.
+Publish and subscribe recheck topic bindings before writing.
+Chain writes serialise authority checks and updates in one transaction.
+Callers supplying repeatable-read transactions must retry the whole transaction after serialisation failures.
+
+Unbound publish deduplication uses the topic and publish ID together.
+Accepted rotations instead use chain and publish ID, with exact signed statement and issuer matching.
+
 ## Subscription reaping
 
 `store.purgeSubscriptions({ olderThan })` removes subscriptions inactive for strictly more than `olderThan` seconds.

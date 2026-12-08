@@ -1,0 +1,1059 @@
+import type { HubKeyPair, HubStatement } from '@kumiai/hub-chain'
+import {
+  deriveBoundTopicID,
+  deriveChainID,
+  deriveNodeID,
+  digestSignedHubStatement,
+  encodeSignedHubStatement,
+  hubKeyPairFromSeed,
+  signHubStatement,
+} from '@kumiai/hub-chain'
+import type { HubStore } from '@kumiai/hub-protocol'
+import { fromB64U, toB64, toB64U } from '@sozai/codec'
+import { describe, expect, test } from 'vitest'
+
+import type { CreateHandlersParams } from '../src/handlers.js'
+import { createHandlers } from '../src/handlers.js'
+import { createMemoryStore } from '../src/memoryStore.js'
+import { HubClientRegistry } from '../src/registry.js'
+
+const DID = 'did:key:publisher'
+const WITNESS = 'did:key:witness'
+const SERVER = 'did:key:hub'
+const NOW = 1_800_000_000
+const key = (seed: number) => hubKeyPairFromSeed(new Uint8Array(32).fill(seed))
+const genesisKey = key(1)
+const root = key(2)
+const child = key(3)
+const controller = key(4)
+const nextController = key(5)
+const rendezvous = key(6)
+const delegate = key(7)
+const chainBytes = deriveChainID(genesisKey.publicKey)
+const chainID = toB64U(chainBytes)
+const rootBytes = deriveNodeID({ chainID: chainBytes, publicKey: root.publicKey })
+const rootID = toB64U(rootBytes)
+const childID = toB64U(deriveNodeID({ chainID: chainBytes, publicKey: child.publicKey }))
+const commitTag = toB64U(key(8).publicKey)
+const rendezvousTag = toB64U(key(9).publicKey)
+const memberTag = toB64U(key(10).publicKey)
+const commitTopic = deriveBoundTopicID({ chainID: chainBytes, tag: commitTag })
+const rendezvousTopic = deriveBoundTopicID({ chainID: chainBytes, tag: rendezvousTag })
+const memberTopic = deriveBoundTopicID({ chainID: chainBytes, tag: memberTag })
+
+function signed(statement: HubStatement, signer: HubKeyPair): Uint8Array {
+  return encodeSignedHubStatement(signHubStatement({ statement, secretKey: signer.secretKey }))
+}
+
+function genesis(overrides: Partial<Extract<HubStatement, { kind: 'genesis' }>> = {}) {
+  return signed(
+    {
+      kind: 'genesis',
+      chainID: chainBytes,
+      rootEpoch: 7,
+      rootKey: root.publicKey,
+      rendezvousKey: rendezvous.publicKey,
+      initialControllerKey: controller.publicKey,
+      commitTag,
+      rendezvousTag,
+      ...overrides,
+    },
+    genesisKey,
+  )
+}
+
+function proof(overrides: Partial<Extract<HubStatement, { kind: 'proof' }>> = {}, signer = root) {
+  return signed(
+    {
+      kind: 'proof',
+      audience: SERVER,
+      requesterDID: DID,
+      chainID: chainBytes,
+      node: rootBytes,
+      issuedAt: NOW,
+      ...overrides,
+    },
+    signer,
+  )
+}
+
+function rotation(
+  overrides: Partial<Extract<HubStatement, { kind: 'rotation' }>> = {},
+  signer = root,
+) {
+  return signed(
+    {
+      kind: 'rotation',
+      chainID: chainBytes,
+      parent: rootBytes,
+      epoch: 8,
+      childKey: child.publicKey,
+      committerDID: DID,
+      commitTopic,
+      expectedHead: null,
+      publishID: 'rotation-1',
+      handover: null,
+      ...overrides,
+    },
+    signer,
+  )
+}
+
+function delegation(overrides: Partial<Extract<HubStatement, { kind: 'delegation' }>> = {}) {
+  return signed(
+    {
+      kind: 'delegation',
+      chainID: chainBytes,
+      parent: rootBytes,
+      delegateKey: delegate.publicKey,
+      requesterDID: DID,
+      notAfter: NOW + 60,
+      nonce: key(11).publicKey,
+      ...overrides,
+    },
+    root,
+  )
+}
+
+function handover(overrides: Partial<Extract<HubStatement, { kind: 'controllerHandover' }>> = {}) {
+  return signHubStatement({
+    statement: {
+      kind: 'controllerHandover',
+      chainID: chainBytes,
+      epoch: 7,
+      controllerKey: nextController.publicKey,
+      index: 1,
+      ...overrides,
+    },
+    secretKey: controller.secretKey,
+  })
+}
+
+function context(param: Record<string, unknown>, did = DID): never {
+  return { param, message: { payload: { iss: did } } } as never
+}
+
+async function setup(overrides: Partial<CreateHandlersParams> = {}) {
+  const store = overrides.store ?? createMemoryStore()
+  const registry = overrides.registry ?? new HubClientRegistry()
+  const handlers = createHandlers({
+    store,
+    registry,
+    serverDID: SERVER,
+    now: () => NOW,
+    ...overrides,
+  })
+  await handlers['hub/v1/chain/register'](
+    context(
+      { genesisKey: toB64(genesisKey.publicKey), genesis: toB64(genesis()) },
+      overrides.rateLimits == null ? DID : 'did:key:registrar',
+    ),
+  )
+  const prove = (bytes = proof(), did = DID) =>
+    handlers['hub/v1/chain/prove'](context({ proof: toB64(bytes) }, did))
+  const publish = (extra: Record<string, unknown> = {}) =>
+    handlers['hub/v1/publish'](
+      context({
+        topicID: commitTopic,
+        payload: toB64(child.publicKey),
+        rotation: toB64(rotation()),
+        publishID: 'rotation-1',
+        expectedHead: null,
+        ...extra,
+      }),
+    )
+  return { store, registry, handlers, prove, publish }
+}
+
+const invalid = { code: 'HUB_INVALID_STATEMENT' }
+
+describe('chain handlers', () => {
+  test.each([
+    ['unbound', undefined],
+    ['rotation', 'log'],
+  ] as const)('passes omitted %s retention to the store correctly', async (kind, retain) => {
+    const base = createMemoryStore()
+    const storedRetains: Array<string | undefined> = []
+    const authorizedRetains: Array<string> = []
+    const store: HubStore = {
+      ...base,
+      async publish(params) {
+        storedRetains.push(params.retain)
+        return base.publish(params)
+      },
+    }
+    const { handlers, prove, publish } = await setup({
+      store,
+      authorize: (req) => {
+        if (req.action === 'publish') authorizedRetains.push(req.retain)
+        return true
+      },
+    })
+
+    if (kind === 'rotation') {
+      await prove()
+      await publish()
+    } else {
+      await handlers['hub/v1/publish'](
+        context({ topicID: memberTopic, payload: toB64(root.publicKey) }),
+      )
+    }
+
+    expect(storedRetains).toEqual([retain])
+    expect(authorizedRetains).toEqual(kind === 'rotation' ? [] : ['mailbox'])
+  })
+
+  test('registers a genesis and binds its two topics', async () => {
+    const { store, handlers, prove } = await setup()
+    expect(await store.getTopicBinding({ topicID: commitTopic })).toEqual({
+      chainID,
+      kind: 'commit',
+    })
+    expect(await store.getTopicBinding({ topicID: rendezvousTopic })).toEqual({
+      chainID,
+      kind: 'rendezvous',
+    })
+    await prove()
+    await expect(
+      handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] })),
+    ).resolves.toEqual({ topicIDs: [memberTopic] })
+    await expect(handlers['hub/v1/chain/info'](context({ chainID }))).resolves.toEqual({
+      genesis: toB64(genesis()),
+      controllerKey: toB64(controller.publicKey),
+      controllerSeq: 0,
+      handovers: [],
+    })
+  })
+
+  test.each(['publish', 'subscribe'] as const)(
+    'unbound %s host denials preserve budgets and take priority over limits',
+    async (procedure) => {
+      let allow = false
+      const { handlers } = await setup({
+        rateLimits: { perDID: { rate: 0, burst: 1 }, perTopic: { rate: 0, burst: 1 } },
+        monotonicNow: () => 0,
+        authorize: () => ({ allow, reason: 'Host refused' }),
+      })
+      const request = () =>
+        handlers[`hub/v1/${procedure}`](
+          context({ topicID: 'unbound', payload: toB64(root.publicKey) }),
+        )
+      await expect(request()).rejects.toMatchObject({
+        code: procedure === 'publish' ? 'EK02' : 'HUB_AUTHORIZATION_DENIED',
+        message: 'Host refused',
+      })
+      allow = true
+      await expect(request()).resolves.toBeDefined()
+      await expect(request()).rejects.toMatchObject({
+        code: 'HUB_RATE_LIMITED',
+        message: `${procedure === 'publish' ? 'Publish' : 'Subscribe'} rate limit exceeded for DID`,
+      })
+      allow = false
+      await expect(request()).rejects.toMatchObject({
+        code: procedure === 'publish' ? 'EK02' : 'HUB_AUTHORIZATION_DENIED',
+        message: 'Host refused',
+      })
+    },
+  )
+
+  test('unbound publish ignores chain statement fields before the host decision', async () => {
+    const { handlers } = await setup({
+      authorize: () => ({ allow: false, reason: 'Host refused' }),
+    })
+    await expect(
+      handlers['hub/v1/publish'](
+        context({
+          topicID: 'unbound',
+          payload: toB64(root.publicKey),
+          publishID: 'ordinary',
+          rotation: '!',
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'EK02', message: 'Host refused' })
+  })
+
+  test.each([1, 2])(
+    'unbound fetch never consumes or checks rate limits with burst %s',
+    async (burst) => {
+      const { handlers, store } = await setup({
+        rateLimits: { perDID: { rate: 0, burst }, perTopic: { rate: 0, burst: 0 } },
+        monotonicNow: () => 0,
+      })
+      await store.subscribe({ subscriberDID: DID, topicID: 'unbound' })
+      const fetch = () => handlers['hub/v1/topic/fetch'](context({ topicID: 'unbound' }))
+      await expect(fetch()).resolves.toMatchObject({ messages: [] })
+      await expect(fetch()).resolves.toMatchObject({ messages: [] })
+      for (let index = 0; index < burst; index++) {
+        await handlers['hub/v1/chain/info'](context({ chainID }))
+      }
+      await expect(fetch()).resolves.toMatchObject({ messages: [] })
+    },
+  )
+
+  test('ordinary bound publishes resolve the binding once after avoiding replay chain reads', async () => {
+    const base = createMemoryStore()
+    let bindingReads = 0
+    let chainReads = 0
+    const store: HubStore = {
+      ...base,
+      getTopicBinding: async (params) => {
+        bindingReads++
+        return base.getTopicBinding(params)
+      },
+      getChain: async (params) => {
+        chainReads++
+        return base.getChain(params)
+      },
+    }
+    const { handlers, prove } = await setup({ store })
+    await prove()
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    bindingReads = 0
+    chainReads = 0
+    await handlers['hub/v1/publish'](
+      context({ topicID: memberTopic, payload: toB64(root.publicKey), publishID: 'member' }),
+    )
+    expect(bindingReads).toBe(1)
+    expect(chainReads).toBe(1)
+  })
+
+  test.each(['register', 'prove', 'bind', 'control', 'info'] as const)(
+    'exhausted DID limiter refuses chain/%s before decoding',
+    async (procedure) => {
+      const { handlers } = await setup({
+        rateLimits: { perDID: { rate: 0, burst: 1 } },
+        monotonicNow: () => 0,
+      })
+      await handlers['hub/v1/chain/info'](context({ chainID }))
+      await expect(handlers[`hub/v1/chain/${procedure}`](context({}))).rejects.toMatchObject({
+        code: 'HUB_RATE_LIMITED',
+      })
+    },
+  )
+
+  test.each(['publish', 'subscribe', 'topic/fetch'] as const)(
+    'exhausted DID limiter refuses %s before inline proof processing',
+    async (procedure) => {
+      const { handlers } = await setup({
+        rateLimits: { perDID: { rate: 0, burst: 1 } },
+        monotonicNow: () => 0,
+      })
+      await handlers['hub/v1/chain/info'](context({ chainID }))
+      await expect(
+        handlers[`hub/v1/${procedure}`](
+          context({ topicID: commitTopic, payload: toB64(root.publicKey), proof: '!' }),
+        ),
+      ).rejects.toMatchObject({
+        code: 'HUB_RATE_LIMITED',
+        message: `${procedure === 'publish' ? 'Publish' : procedure === 'subscribe' ? 'Subscribe' : 'Fetch'} rate limit exceeded for DID`,
+      })
+    },
+  )
+
+  test.each([
+    ['malformed', '!'],
+    ['invalid signature', toB64(proof({}, child))],
+    ['valid', toB64(proof())],
+  ])(
+    'bound fetch refuses %s proof before chain reads or proof writes over the limit',
+    async (_kind, inlineProof) => {
+      const base = createMemoryStore()
+      let chainReads = 0
+      const store: HubStore = {
+        ...base,
+        async getChain(params) {
+          chainReads++
+          return base.getChain(params)
+        },
+      }
+      const { handlers } = await setup({
+        store,
+        rateLimits: { perDID: { rate: 0, burst: 1 } },
+        monotonicNow: () => 0,
+      })
+      await handlers['hub/v1/chain/info'](context({ chainID }))
+      chainReads = 0
+      expect(await store.getProof({ chainID, did: DID })).toBeNull()
+      await expect(
+        handlers['hub/v1/topic/fetch'](context({ topicID: commitTopic, proof: inlineProof })),
+      ).rejects.toMatchObject({ code: 'HUB_RATE_LIMITED' })
+      expect(await store.getProof({ chainID, did: DID })).toBeNull()
+      expect(chainReads).toBe(0)
+    },
+  )
+
+  test('exhausted topic limiter refuses rotation before inline proof processing', async () => {
+    const { publish } = await setup({
+      rateLimits: { perTopic: { rate: 0, burst: 0 } },
+      monotonicNow: () => 0,
+    })
+    await expect(publish({ proof: '!' })).rejects.toMatchObject({ code: 'HUB_RATE_LIMITED' })
+  })
+
+  test('refuses a genesis whose key does not derive its chain ID', async () => {
+    const { handlers } = await setup()
+    await expect(
+      handlers['hub/v1/chain/register'](
+        context({
+          genesisKey: toB64(genesisKey.publicKey),
+          genesis: toB64(genesis({ chainID: deriveChainID(child.publicKey) })),
+        }),
+      ),
+    ).rejects.toMatchObject(invalid)
+  })
+
+  test('bound topics bypass the host hook', async () => {
+    const seen: Array<string> = []
+    const { handlers, prove } = await setup({
+      authorize: (req) => {
+        seen.push(req.action)
+        return false
+      },
+    })
+    await prove()
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }))
+    await handlers['hub/v1/publish'](
+      context({ topicID: memberTopic, payload: toB64(child.publicKey), retain: 'log' }),
+    )
+    await handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic }))
+    expect(seen).toEqual([])
+  })
+
+  test('refuses a commit-topic publish without rotation', async () => {
+    const { handlers, prove } = await setup()
+    await prove()
+    await expect(
+      handlers['hub/v1/publish'](context({ topicID: commitTopic, payload: toB64(root.publicKey) })),
+    ).rejects.toMatchObject(invalid)
+  })
+
+  test('refuses a rotation publish without publishID or expectedHead', async () => {
+    const { publish, prove } = await setup()
+    await prove()
+    await expect(publish({ publishID: undefined })).rejects.toMatchObject(invalid)
+    await expect(publish({ expectedHead: undefined })).rejects.toMatchObject(invalid)
+  })
+
+  test('refuses a rotation publish with mailbox retention', async () => {
+    const { publish, prove } = await setup()
+    await prove()
+    await expect(publish({ retain: 'mailbox' })).rejects.toMatchObject(invalid)
+  })
+
+  test('refuses a rotation for another chain or commit topic', async () => {
+    const { publish, prove } = await setup()
+    await prove()
+    for (const overrides of [
+      { chainID: deriveChainID(child.publicKey) },
+      { commitTopic: memberTopic },
+    ]) {
+      await expect(publish({ rotation: toB64(rotation(overrides)) })).rejects.toMatchObject(invalid)
+    }
+  })
+
+  test('refuses a rotation whose epoch does not follow the parent', async () => {
+    const { publish, prove } = await setup()
+    await prove()
+    await expect(publish({ rotation: toB64(rotation({ epoch: 9 })) })).rejects.toMatchObject(
+      invalid,
+    )
+  })
+
+  test('refuses a rotation whose handover digest does not match', async () => {
+    const { publish, prove } = await setup()
+    await prove()
+    const h = handover()
+    await expect(
+      publish({
+        rotation: toB64(
+          rotation({
+            handover: digestSignedHubStatement(handover({ controllerKey: delegate.publicKey })),
+          }),
+        ),
+        handover: toB64(encodeSignedHubStatement(h)),
+      }),
+    ).rejects.toMatchObject(invalid)
+  })
+
+  test.each([
+    ['refuses a handover at the wrong index', { index: 0 }],
+    ['refuses a handover signed for another parent epoch', { epoch: 8 }],
+  ])('%s', async (_name, overrides) => {
+    const { publish, prove } = await setup()
+    await prove()
+    const h = handover(overrides)
+    await expect(
+      publish({
+        rotation: toB64(rotation({ handover: digestSignedHubStatement(h) })),
+        handover: toB64(encodeSignedHubStatement(h)),
+      }),
+    ).rejects.toMatchObject(invalid)
+  })
+
+  test('accepts a delegated rotation once', async () => {
+    const { publish, store } = await setup()
+    const result = await publish({
+      rotation: toB64(rotation({}, delegate)),
+      delegation: toB64(delegation()),
+    })
+    expect(result.sequenceID).toEqual(expect.any(String))
+    expect((await store.getNode({ chainID, nodeID: childID }))?.delegation).toEqual(delegation())
+    await expect(
+      publish({
+        publishID: 'rotation-2',
+        rotation: toB64(
+          rotation(
+            {
+              publishID: 'rotation-2',
+              childKey: key(12).publicKey,
+              expectedHead: result.sequenceID,
+            },
+            delegate,
+          ),
+        ),
+        expectedHead: result.sequenceID,
+        delegation: toB64(delegation()),
+      }),
+    ).rejects.toMatchObject(invalid)
+    expect(
+      await store.getNode({
+        chainID,
+        nodeID: toB64U(deriveNodeID({ chainID: chainBytes, publicKey: key(12).publicKey })),
+      }),
+    ).toBeNull()
+  })
+
+  test.each([
+    ['refuses a delegation for another requester', { requesterDID: WITNESS }],
+    ['refuses a delegation for another parent', { parent: fromB64U(childID) }],
+    ['refuses an expired delegation', { notAfter: NOW - 1 }],
+    ['refuses a delegation beyond 900 seconds', { notAfter: NOW + 901 }],
+  ])('%s', async (_name, overrides) => {
+    const { publish } = await setup()
+    await expect(
+      publish({
+        rotation: toB64(rotation({}, delegate)),
+        delegation: toB64(delegation(overrides)),
+      }),
+    ).rejects.toMatchObject(invalid)
+  })
+
+  test('refuses a proof outside the skew window', async () => {
+    const { prove } = await setup()
+    for (const issuedAt of [NOW - 301, NOW + 301])
+      await expect(prove(proof({ issuedAt }))).rejects.toMatchObject(invalid)
+  })
+
+  test('refuses a proof for another audience', async () => {
+    const { prove } = await setup()
+    await expect(prove(proof({ audience: WITNESS }))).rejects.toMatchObject(invalid)
+  })
+
+  test('reports epoch key mismatch for a wrong node key', async () => {
+    const { prove } = await setup()
+    await expect(prove(proof({}, child))).rejects.toMatchObject({ code: 'HUB_EPOCH_KEY_MISMATCH' })
+  })
+
+  test('replays an accepted rotation ahead of limits and liveness', async () => {
+    let clock = NOW
+    let limiterReads = 0
+    let attributions = 0
+    const seen: Array<string> = []
+    const { store, publish, registry, handlers } = await setup({
+      now: () => clock,
+      monotonicNow: () => {
+        limiterReads++
+        return 0
+      },
+      rateLimits: { perDID: { rate: 0, burst: 1 }, perTopic: { rate: 0, burst: 1 } },
+      authorize: (req) => {
+        seen.push(req.action)
+        return true
+      },
+      resolveAttribution: () => {
+        attributions++
+        return undefined
+      },
+    })
+    await store.recordProof({ chainID, did: WITNESS, nodeID: rootID })
+    await store.subscribe({
+      subscriberDID: WITNESS,
+      topicID: commitTopic,
+      chain: { chainID, kind: 'commit' },
+    })
+    registry.register(WITNESS)
+    const frames: Array<unknown> = []
+    registry.bindReceiveWriter({
+      did: WITNESS,
+      writer: (frame) => frames.push(frame),
+      endReceive: () => {},
+    })
+    const extra = { rotation: toB64(rotation({}, delegate)), delegation: toB64(delegation()) }
+    const accepted = await publish(extra)
+    expect(frames).toHaveLength(1)
+    await store.recordProof({ chainID, did: WITNESS, nodeID: childID })
+    expect((await store.getNode({ chainID, nodeID: rootID }))?.state).toBe('superseded')
+    const before = {
+      chain: await store.getChain({ chainID }),
+      node: await store.getNode({ chainID, nodeID: childID }),
+      proof: await store.getProof({ chainID, did: WITNESS }),
+    }
+    const reads = limiterReads
+    clock += 1000
+    await expect(publish({ ...extra, proof: toB64(proof()) })).resolves.toEqual(accepted)
+    expect(limiterReads).toBe(reads)
+    expect(attributions).toBe(1)
+    expect(frames).toHaveLength(1)
+    expect(seen).toEqual([])
+    expect({
+      chain: await store.getChain({ chainID }),
+      node: await store.getNode({ chainID, nodeID: childID }),
+      proof: await store.getProof({ chainID, did: WITNESS }),
+    }).toEqual(before)
+    await expect(
+      handlers['hub/v1/publish'](context({ topicID: memberTopic, payload: toB64(root.publicKey) })),
+    ).rejects.toMatchObject({ code: 'HUB_RATE_LIMITED' })
+  })
+
+  test('the store replays a rotation accepted after the initial replay lookup', async () => {
+    const base = createMemoryStore()
+    const bytes = rotation()
+    let competingSequence: string | null = null
+    let race = false
+    const store: HubStore = {
+      ...base,
+      async getNode(params) {
+        if (race && params.nodeID === rootID) {
+          race = false
+          const result = await base.publish({
+            senderDID: DID,
+            topicID: commitTopic,
+            payload: child.publicKey,
+            publishID: 'rotation-1',
+            expectedHead: null,
+            retain: 'log',
+            chain: {
+              kind: 'rotation',
+              chainID,
+              parentID: rootID,
+              delegationNonce: null,
+              child: {
+                chainID,
+                nodeID: childID,
+                parentID: rootID,
+                epoch: 8,
+                key: child.publicKey,
+                committerDID: DID,
+                publishID: 'rotation-1',
+                acceptedSeq: null,
+                rotation: bytes,
+                delegation: null,
+                handover: null,
+                handoverKey: null,
+                state: 'live',
+                adoptedChild: null,
+              },
+            },
+          })
+          competingSequence = result.sequenceID
+        }
+        return base.getNode(params)
+      },
+    }
+    const { publish, prove } = await setup({ store })
+    await prove()
+    race = true
+    const result = await publish()
+    expect(result.sequenceID).toBe(competingSequence)
+  })
+
+  test('controller adoption uses the current key, not a pending handover key', async () => {
+    const { publish, prove, handlers, store } = await setup()
+    await prove()
+    const h = handover()
+    await publish({
+      rotation: toB64(rotation({ handover: digestSignedHubStatement(h) })),
+      handover: toB64(encodeSignedHubStatement(h)),
+    })
+    const adoption: HubStatement = {
+      kind: 'controllerAdoption',
+      chainID: chainBytes,
+      parent: rootBytes,
+      child: fromB64U(childID),
+      seq: 1,
+    }
+    await expect(
+      handlers['hub/v1/chain/control'](
+        context({ statement: toB64(signed(adoption, nextController)) }),
+      ),
+    ).rejects.toMatchObject(invalid)
+    await expect(
+      handlers['hub/v1/chain/control'](context({ statement: toB64(signed(adoption, controller)) })),
+    ).resolves.toEqual({ adopted: true })
+    expect((await store.getChain({ chainID }))?.controllerKey).toEqual(nextController.publicKey)
+  })
+
+  test('controller statements use the initial key after a no-handover sibling wins', async () => {
+    const { publish, prove, handlers, store } = await setup()
+    await prove()
+    const h = handover()
+    const first = await publish({
+      rotation: toB64(rotation({ handover: digestSignedHubStatement(h) })),
+      handover: toB64(encodeSignedHubStatement(h)),
+    })
+    const siblingKey = key(12)
+    const siblingID = deriveNodeID({ chainID: chainBytes, publicKey: siblingKey.publicKey })
+    const sibling = await publish({
+      publishID: 'sibling',
+      expectedHead: first.sequenceID,
+      rotation: toB64(
+        rotation({
+          publishID: 'sibling',
+          expectedHead: first.sequenceID,
+          childKey: siblingKey.publicKey,
+        }),
+      ),
+    })
+    await prove(proof({ node: fromB64U(childID) }, child))
+    const grandchildKey = key(13)
+    const grandchildID = deriveNodeID({ chainID: chainBytes, publicKey: grandchildKey.publicKey })
+    await publish({
+      publishID: 'grandchild',
+      expectedHead: first.sequenceID,
+      rotation: toB64(
+        rotation(
+          {
+            parent: fromB64U(childID),
+            epoch: 9,
+            publishID: 'grandchild',
+            expectedHead: first.sequenceID,
+            childKey: grandchildKey.publicKey,
+          },
+          child,
+        ),
+      ),
+    })
+    const control = (statement: HubStatement, signer: HubKeyPair) =>
+      handlers['hub/v1/chain/control'](context({ statement: toB64(signed(statement, signer)) }))
+    await control(
+      {
+        kind: 'controllerAdoption',
+        chainID: chainBytes,
+        parent: fromB64U(childID),
+        child: grandchildID,
+        seq: 1,
+      },
+      controller,
+    )
+    expect((await store.getChain({ chainID }))?.controllerKey).toEqual(nextController.publicKey)
+    await control(
+      {
+        kind: 'controllerAdoption',
+        chainID: chainBytes,
+        parent: rootBytes,
+        child: siblingID,
+        seq: 2,
+      },
+      nextController,
+    )
+    await expect(handlers['hub/v1/chain/info'](context({ chainID }))).resolves.toMatchObject({
+      controllerKey: toB64(controller.publicKey),
+      handovers: [],
+    })
+    await prove(proof({ node: siblingID }, siblingKey))
+    const nextKey = key(14)
+    const nextID = deriveNodeID({ chainID: chainBytes, publicKey: nextKey.publicKey })
+    await publish({
+      publishID: 'next',
+      expectedHead: sibling.sequenceID,
+      rotation: toB64(
+        rotation(
+          {
+            parent: siblingID,
+            epoch: 9,
+            publishID: 'next',
+            expectedHead: sibling.sequenceID,
+            childKey: nextKey.publicKey,
+          },
+          siblingKey,
+        ),
+      ),
+    })
+    const statement: HubStatement = {
+      kind: 'controllerAdoption',
+      chainID: chainBytes,
+      parent: siblingID,
+      child: nextID,
+      seq: 3,
+    }
+    await expect(control(statement, nextController)).rejects.toMatchObject(invalid)
+    await expect(control(statement, controller)).resolves.toEqual({ adopted: true })
+  })
+
+  test('a failing binding read fails closed without the host hook', async () => {
+    const base = createMemoryStore()
+    const store: HubStore = {
+      ...base,
+      getTopicBinding: async () => {
+        throw new Error('binding read failed')
+      },
+    }
+    const seen: Array<string> = []
+    const { handlers } = await setup({
+      store,
+      authorize: (req) => {
+        seen.push(req.action)
+        return true
+      },
+    })
+    for (const prc of ['hub/v1/publish', 'hub/v1/subscribe', 'hub/v1/topic/fetch'] as const) {
+      await expect(
+        handlers[prc](
+          context({
+            topicID: memberTopic,
+            payload: toB64(root.publicKey),
+            rotation: '!',
+            proof: '!',
+          }),
+        ),
+      ).rejects.toThrow('binding read failed')
+    }
+    expect(seen).toEqual([])
+  })
+
+  test('a binding with no chain row fails closed', async () => {
+    const base = createMemoryStore()
+    const store: HubStore = { ...base, getChain: async () => null }
+    const seen: Array<string> = []
+    const { handlers } = await setup({
+      store,
+      authorize: (req) => {
+        seen.push(req.action)
+        return true
+      },
+    })
+    for (const prc of ['hub/v1/publish', 'hub/v1/subscribe', 'hub/v1/topic/fetch'] as const) {
+      await expect(
+        handlers[prc](context({ topicID: commitTopic, payload: toB64(root.publicKey) })),
+      ).rejects.toThrow('chain')
+    }
+    expect(seen).toEqual([])
+  })
+
+  test('rendezvous accepts a rendezvous proof', async () => {
+    const { handlers } = await setup()
+    const bytes = signed(
+      {
+        kind: 'rendezvousProof',
+        chainID: chainBytes,
+        audience: SERVER,
+        requesterDID: DID,
+        issuedAt: NOW,
+      },
+      rendezvous,
+    )
+    await expect(handlers['hub/v1/chain/prove'](context({ proof: toB64(bytes) }))).resolves.toEqual(
+      { node: null, live: true, adoptedChild: null },
+    )
+    await handlers['hub/v1/subscribe'](context({ topicID: rendezvousTopic }))
+    await handlers['hub/v1/publish'](
+      context({ topicID: rendezvousTopic, payload: toB64(root.publicKey) }),
+    )
+    await expect(
+      handlers['hub/v1/subscribe'](context({ topicID: commitTopic })),
+    ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+  })
+
+  test('inline proofs authorise member publishes and interim reads', async () => {
+    const { handlers, prove } = await setup()
+    await prove()
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    await handlers['hub/v1/subscribe'](
+      context({ topicID: memberTopic, proof: toB64(proof({ requesterDID: WITNESS })) }, WITNESS),
+    )
+    await handlers['hub/v1/publish'](
+      context({
+        topicID: memberTopic,
+        payload: toB64(root.publicKey),
+        proof: toB64(proof()),
+        retain: 'log',
+      }),
+    )
+    const page = await handlers['hub/v1/topic/fetch'](
+      context({ topicID: memberTopic, proof: toB64(proof({ requesterDID: WITNESS })) }, WITNESS),
+    )
+    expect(page.messages).toHaveLength(1)
+  })
+
+  test('proofs reject another requester and accept the skew boundaries', async () => {
+    const { prove } = await setup()
+    await expect(prove(proof({ requesterDID: WITNESS }))).rejects.toMatchObject(invalid)
+    for (const issuedAt of [NOW - 300, NOW + 300]) {
+      await expect(prove(proof({ issuedAt }))).resolves.toEqual({
+        node: rootID,
+        live: true,
+        adoptedChild: null,
+      })
+    }
+  })
+
+  test('delegations accept the expiry boundaries', async () => {
+    for (const notAfter of [NOW, NOW + 900]) {
+      const { publish } = await setup()
+      await expect(
+        publish({
+          rotation: toB64(rotation({}, delegate)),
+          delegation: toB64(delegation({ notAfter })),
+        }),
+      ).resolves.toMatchObject({ sequenceID: expect.any(String) })
+    }
+  })
+
+  test('refuses a rotation signed with another epoch key or committer', async () => {
+    const { publish, prove } = await setup()
+    await prove()
+    await expect(publish({ rotation: toB64(rotation({}, child)) })).rejects.toMatchObject(invalid)
+    await expect(
+      publish({ rotation: toB64(rotation({ committerDID: WITNESS })) }),
+    ).rejects.toMatchObject(invalid)
+  })
+
+  test('accepted rotation replay rejects changed bytes and another issuer', async () => {
+    const { publish, prove, handlers } = await setup()
+    await prove()
+    await publish()
+    await expect(publish({ rotation: toB64(rotation({ epoch: 9 })) })).rejects.toMatchObject(
+      invalid,
+    )
+    await expect(
+      handlers['hub/v1/publish'](
+        context(
+          {
+            topicID: commitTopic,
+            payload: toB64(root.publicKey),
+            rotation: toB64(rotation()),
+            publishID: 'rotation-1',
+            expectedHead: null,
+          },
+          WITNESS,
+        ),
+      ),
+    ).rejects.toMatchObject(invalid)
+    await expect(
+      publish({
+        expectedHead: undefined,
+        retain: 'mailbox',
+        proof: '!',
+        handover: '!',
+        delegation: '!',
+        payload: '!',
+      }),
+    ).resolves.toMatchObject({ sequenceID: expect.any(String) })
+  })
+
+  test('uncontrolled chains refuse controller adoption', async () => {
+    const { handlers } = await setup()
+    const secondGenesis = key(20)
+    const secondChain = deriveChainID(secondGenesis.publicKey)
+    await handlers['hub/v1/chain/register'](
+      context({
+        genesisKey: toB64(secondGenesis.publicKey),
+        genesis: toB64(
+          signed(
+            {
+              kind: 'genesis',
+              chainID: secondChain,
+              rootEpoch: 0,
+              rootKey: root.publicKey,
+              rendezvousKey: rendezvous.publicKey,
+              initialControllerKey: null,
+              commitTag,
+              rendezvousTag,
+            },
+            secondGenesis,
+          ),
+        ),
+      }),
+    )
+    const adoption: HubStatement = {
+      kind: 'controllerAdoption',
+      chainID: secondChain,
+      parent: deriveNodeID({ chainID: secondChain, publicKey: root.publicKey }),
+      child: deriveNodeID({ chainID: secondChain, publicKey: child.publicKey }),
+      seq: 1,
+    }
+    await expect(
+      handlers['hub/v1/chain/control'](context({ statement: toB64(signed(adoption, controller)) })),
+    ).rejects.toMatchObject(invalid)
+  })
+
+  test.each([true, false])(
+    'receive delivery enforces recorded chain proof: %s',
+    async (hasProof) => {
+      const base = createMemoryStore()
+      const abort = new AbortController()
+      let fetches = 0
+      const store: HubStore = {
+        ...base,
+        async fetch(params) {
+          const result = await base.fetch({ ...params, limit: 1 })
+          fetches++
+          if (fetches === 2) abort.abort()
+          return result
+        },
+      }
+      const seen: Array<string> = []
+      const { handlers, prove } = await setup({
+        store,
+        authorize: (req) => {
+          seen.push(req.action)
+          return req.action === 'receive'
+        },
+      })
+      await prove()
+      if (hasProof) await prove(proof({ requesterDID: WITNESS }), WITNESS)
+      await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+      await store.subscribe({
+        subscriberDID: WITNESS,
+        topicID: memberTopic,
+        chain: { chainID, kind: 'member' },
+      })
+      for (const payload of [root.publicKey, child.publicKey]) {
+        await handlers['hub/v1/publish'](context({ topicID: memberTopic, payload: toB64(payload) }))
+      }
+      const frames: Array<unknown> = []
+      await handlers['hub/v1/receive']({
+        message: { payload: { iss: WITNESS } },
+        param: {},
+        signal: abort.signal,
+        readable: new ReadableStream({
+          start(controller) {
+            controller.close()
+          },
+        }),
+        writable: new WritableStream({
+          write(frame) {
+            frames.push(frame)
+          },
+        }),
+      } as never)
+      expect(frames).toHaveLength(hasProof ? 1 : 0)
+      expect(seen).toEqual(['receive'])
+    },
+  )
+
+  test('unbound topics keep the host hook', async () => {
+    const seen: Array<string> = []
+    const { handlers } = await setup({
+      authorize: (req) => {
+        seen.push(req.action)
+        return false
+      },
+    })
+    await expect(
+      handlers['hub/v1/publish'](context({ topicID: memberTopic, payload: toB64(root.publicKey) })),
+    ).rejects.toMatchObject({ code: 'EK02' })
+    expect(seen).toEqual(['publish'])
+  })
+})

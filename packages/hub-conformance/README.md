@@ -1,8 +1,7 @@
 # @kumiai/hub-conformance
 
-The contract suites for the hub: one for the `HubStore` storage contract of `@kumiai/hub-protocol`,
-and one for the `LogHub` / `MailboxHub` seam the peer and tunnel layers actually hold. Both are
-vitest suites the caller runs inside its own test run.
+The contract suites cover the `HubStore` storage and chain authority contracts of `@kumiai/hub-protocol`,
+and the `LogHub` / `MailboxHub` seam. Callers run these vitest suites inside their own test run.
 
 ## The rule
 
@@ -22,6 +21,7 @@ outlives the log".
 ## Exports
 
 - `testHubStoreConformance({ createStore, maxRetention, maxDepth? })` — the `HubStore` contract.
+- `testHubChainConformance({ createStore })` - the chain authority contract. `HubChainConformanceParams` is its public parameter type.
 - `testLogHubConformance({ createHub, maxRetention, maxDepth, label })` — the log seam.
 - `testMailboxHubConformance({ createHub, maxRetention, maxDepth, label })` — the mailbox subset,
   which every `LogHub` run includes.
@@ -45,8 +45,12 @@ outlives the log".
 
 ```ts
 import { testHubStoreConformance } from '@kumiai/hub-conformance'
+import { createMemoryStore } from '@kumiai/hub-server'
 
-testHubStoreConformance({ createStore: () => new SQLHubStore(freshDatabase()), maxRetention: 3600 })
+testHubStoreConformance({
+  createStore: () => createMemoryStore({ retention: { max: 3600 } }),
+  maxRetention: 3600,
+})
 ```
 
 `createStore` must return a fresh empty store per case, configured with **default retention zero**,
@@ -54,9 +58,27 @@ so `purge({ olderThan: 0 })` can empty a topic whose only subscriber holds the d
 default floors the age bound and the purge-empties clauses never fire. `maxDepth` is optional and
 counts log frames only: omit it and the depth clause is skipped.
 
-## Two suites, and the store suite is not bridged to the seam
+## Chain conformance
 
-`testHubStoreConformance` checks a `HubStore`, and exactly one implementation runs it. What the rpc
+`testHubChainConformance` runs alongside `testHubStoreConformance` for every `HubStore` implementation and double.
+Its `createStore` callback returns a fresh empty `HubStore`, directly or through a promise.
+Use default retention zero so its trim-and-purge replay case can remove the retained frames.
+
+```ts
+import { testHubChainConformance } from '@kumiai/hub-conformance'
+import { createMemoryStore } from '@kumiai/hub-server'
+
+testHubChainConformance({ createStore: () => createMemoryStore() })
+```
+
+The suite covers genesis idempotency, topic occupancy, proof history, live-node publishing, rotation replay, delegation nonces and witness/controller adoption.
+It also checks controller handovers and replay after trim and purge.
+Run it against memory, frozen memory through the reaping decorator, SQLite and Postgres.
+Separate-connection database races and reopen checks remain necessary alongside this suite.
+
+## Store suites and hub seam suites
+
+`testHubStoreConformance` and `testHubChainConformance` check a `HubStore`. What the rpc
 and tunnel suites execute against are `LogHub`s — a different, narrower shape — and until the second
 suite existed those were checked by nothing.
 

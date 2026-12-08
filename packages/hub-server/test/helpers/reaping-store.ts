@@ -11,6 +11,16 @@ export function createReapingStore(params: {
   const base = params.store
   return {
     events: base.events,
+    findAcceptedRotation: (input) => base.findAcceptedRotation(input),
+    adoptByController: (input) => base.adoptByController(input),
+    registerChain: (input) => base.registerChain(input),
+    bindTopics: (input) => base.bindTopics(input),
+    getTopicBinding: (input) => base.getTopicBinding(input),
+    getChain: (input) => base.getChain(input),
+    getNode: (input) => base.getNode(input),
+    recordProof: (input) => base.recordProof(input),
+    recordRendezvousProof: (input) => base.recordRendezvousProof(input),
+    getProof: (input) => base.getProof(input),
     publish: (input) => base.publish(input),
     fetch: (input) => base.fetch(input),
     fetchTopic: (input) => base.fetchTopic(input),

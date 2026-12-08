@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HozonDB, type Kysely, type StoreDefinition } from '@hozon/db'
+import { HozonDB, Kysely, type StoreDefinition, sql } from '@hozon/db'
 import { NodeSQLiteAdapter } from '@hozon/node-sqlite'
 import { PostgresAdapter } from '@hozon/postgres'
 import { inject } from 'vitest'
@@ -14,6 +14,8 @@ declare module 'vitest' {
   // biome-ignore lint/style/useConsistentTypeDefinitions: module augmentation needs an interface.
   interface ProvidedContext {
     postgresURL: string | null
+    postgresICUURL: string | null
+    postgresFileDatabasePrefix: string
   }
 }
 
@@ -59,21 +61,45 @@ function createSQLiteBackend(): Backend {
   }
 }
 
-function createPostgresBackend(url: string): Backend {
+let fileDatabaseURL: Promise<string> | null = null
+
+async function createFileDatabase(serverURL: string): Promise<string> {
+  const database = `${inject('postgresFileDatabasePrefix')}${randomUUID().replaceAll('-', '')}`
+  const adapter = new PostgresAdapter({ url: serverURL })
+  const db = new Kysely({ dialect: adapter.dialect })
+  try {
+    await sql`CREATE DATABASE ${sql.id(database)}`.execute(db)
+  } finally {
+    await db.destroy()
+  }
+  const url = new URL(serverURL)
+  url.pathname = `/${database}`
+  return url.toString()
+}
+
+function fileDatabase(serverURL: string): Promise<string> {
+  fileDatabaseURL ??= createFileDatabase(serverURL).catch((error) => {
+    fileDatabaseURL = null
+    throw error
+  })
+  return fileDatabaseURL
+}
+
+export function createPostgresBackend(resolveURL: () => Promise<string>): Backend {
   const opened: Array<HozonDB> = []
-  const openAt = (tablePrefix: string): HozonDB => {
-    const adapter = new PostgresAdapter({ url, options: { onnotice: () => {} } })
-    const db = new HozonDB({ adapter, tablePrefix })
-    opened.push(db)
-    return db
+  const openAt = async (tablePrefix: string): Promise<() => HozonDB> => {
+    const url = await resolveURL()
+    return () => {
+      const adapter = new PostgresAdapter({ url, options: { onnotice: () => {} } })
+      const db = new HozonDB({ adapter, tablePrefix })
+      opened.push(db)
+      return db
+    }
   }
   return {
     name: 'postgres',
-    open: async () => openAt(freshPrefix()),
-    async createReopenable() {
-      const tablePrefix = freshPrefix()
-      return () => openAt(tablePrefix)
-    },
+    open: async () => (await openAt(freshPrefix()))(),
+    createReopenable: () => openAt(freshPrefix()),
     async cleanup() {
       await Promise.all(opened.splice(0).map((db) => db.close()))
     },
@@ -82,7 +108,9 @@ function createPostgresBackend(url: string): Backend {
 
 export function backends(): Array<Backend> {
   const url = postgresURL()
-  return url == null ? [createSQLiteBackend()] : [createSQLiteBackend(), createPostgresBackend(url)]
+  return url == null
+    ? [createSQLiteBackend()]
+    : [createSQLiteBackend(), createPostgresBackend(() => fileDatabase(url))]
 }
 
 const TABLES_PROBE = 'kumiai-hub-tables-probe'

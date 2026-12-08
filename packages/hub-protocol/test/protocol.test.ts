@@ -8,6 +8,11 @@ describe('hubProtocol', () => {
   test('defines the pub/sub + bootstrap procedures', () => {
     expect(Object.keys(hubProtocol).sort()).toEqual(
       [
+        'hub/v1/chain/register',
+        'hub/v1/chain/bind',
+        'hub/v1/chain/prove',
+        'hub/v1/chain/info',
+        'hub/v1/chain/control',
         'hub/v1/keypackage/fetch',
         'hub/v1/keypackage/status',
         'hub/v1/keypackage/upload',

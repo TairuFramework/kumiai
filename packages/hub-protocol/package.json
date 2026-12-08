@@ -43,6 +43,7 @@
     "@sozai/event": "catalog:"
   },
   "devDependencies": {
+    "@sozai/schema": "catalog:",
     "vitest": "catalog:"
   },
   "publishConfig": {

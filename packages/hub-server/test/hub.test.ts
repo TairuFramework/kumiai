@@ -167,7 +167,7 @@ describe('hub authentication', () => {
   test('handlers reject messages without a verified issuer DID', async () => {
     const registry = new HubClientRegistry()
     const store = createMemoryStore()
-    const handlers = createHandlers({ registry, store })
+    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store })
     await expect(
       handlers['hub/v1/publish']({
         message: { header: {}, payload: { typ: 'request', prc: 'hub/v1/publish', rid: '1' } },

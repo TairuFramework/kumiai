@@ -4,7 +4,96 @@ export const MAX_TOPIC_PAGE_SIZE = 500
 
 const topicIDSchema = { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' } as const
 
+const statementSchema = { type: 'string', contentEncoding: 'base64', maxLength: 4096 } as const
+
 export const hubProtocol = {
+  'hub/v1/chain/register': {
+    type: 'request',
+    param: {
+      type: 'object',
+      properties: { genesisKey: statementSchema, genesis: statementSchema },
+      required: ['genesisKey', 'genesis'],
+      additionalProperties: false,
+    },
+    result: {
+      type: 'object',
+      properties: { chainID: topicIDSchema },
+      required: ['chainID'],
+      additionalProperties: false,
+    },
+  },
+  'hub/v1/chain/bind': {
+    type: 'request',
+    param: {
+      type: 'object',
+      properties: {
+        chainID: topicIDSchema,
+        tags: { type: 'array', items: topicIDSchema, minItems: 1, maxItems: 64 },
+      },
+      required: ['chainID', 'tags'],
+      additionalProperties: false,
+    },
+    result: {
+      type: 'object',
+      properties: { topicIDs: { type: 'array', items: topicIDSchema } },
+      required: ['topicIDs'],
+      additionalProperties: false,
+    },
+  },
+  'hub/v1/chain/prove': {
+    type: 'request',
+    param: {
+      type: 'object',
+      properties: { proof: statementSchema },
+      required: ['proof'],
+      additionalProperties: false,
+    },
+    result: {
+      type: 'object',
+      properties: {
+        node: { type: ['string', 'null'] },
+        live: { type: 'boolean' },
+        adoptedChild: { type: ['string', 'null'] },
+      },
+      required: ['node', 'live', 'adoptedChild'],
+      additionalProperties: false,
+    },
+  },
+  'hub/v1/chain/info': {
+    type: 'request',
+    param: {
+      type: 'object',
+      properties: { chainID: topicIDSchema },
+      required: ['chainID'],
+      additionalProperties: false,
+    },
+    result: {
+      type: 'object',
+      properties: {
+        genesis: statementSchema,
+        controllerKey: { type: ['string', 'null'], contentEncoding: 'base64', maxLength: 4096 },
+        controllerSeq: { type: 'integer' },
+        handovers: { type: 'array', items: { type: 'string', contentEncoding: 'base64' } },
+      },
+      required: ['genesis', 'controllerKey', 'controllerSeq', 'handovers'],
+      additionalProperties: false,
+    },
+  },
+  'hub/v1/chain/control': {
+    type: 'request',
+    param: {
+      type: 'object',
+      properties: { statement: statementSchema },
+      required: ['statement'],
+      additionalProperties: false,
+    },
+    result: {
+      type: 'object',
+      properties: { adopted: { type: 'boolean', const: true } },
+      required: ['adopted'],
+      additionalProperties: false,
+    },
+  },
   'hub/v1/publish': {
     type: 'request',
     description: 'Publish an opaque message to a topic; fans out to current subscribers',
@@ -16,6 +105,10 @@ export const hubProtocol = {
         retain: { type: 'string', enum: ['log', 'mailbox'] },
         expectedHead: { type: ['string', 'null'], maxLength: 64 },
         publishID: { type: 'string', minLength: 1, maxLength: 128 },
+        rotation: statementSchema,
+        handover: statementSchema,
+        delegation: statementSchema,
+        proof: statementSchema,
       },
       required: ['topicID', 'payload'],
       additionalProperties: false,
@@ -37,6 +130,7 @@ export const hubProtocol = {
       properties: {
         topicID: topicIDSchema,
         retention: { type: 'integer', minimum: 0 },
+        proof: statementSchema,
       },
       required: ['topicID'],
       additionalProperties: false,
@@ -82,6 +176,7 @@ export const hubProtocol = {
         topicID: topicIDSchema,
         after: { type: 'string', maxLength: 64 },
         limit: { type: 'integer', minimum: 1, maximum: MAX_TOPIC_PAGE_SIZE },
+        proof: statementSchema,
       },
       required: ['topicID'],
       additionalProperties: false,
