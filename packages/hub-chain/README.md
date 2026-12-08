@@ -27,5 +27,10 @@ strict Ed25519 decoding and must not have small order. Invalid derivation inputs
 - `digestSignedHubStatement` - SHA-256 digest of the signed container.
 - `HubStatementError` - every statement encode, decode, sign or verify refusal uses this error.
 
+The seven `HubStatementKind` values are `genesis`, `rotation`, `proof`, `delegation`,
+`rendezvousProof`, `controllerAdoption` and `controllerHandover`.
+Each statement carries an Ed25519 algorithm byte. Verification uses strict Ed25519 with `zip215: false`.
+This package depends on neither `@kumiai/mls` nor `@kumiai/hub-protocol`.
+
 Statement strings use canonical UTF-8, preserve leading BOMs and contain at most 1024 bytes.
 Statement integers are non-negative safe integers encoded as big-endian u64 values.

@@ -3,7 +3,7 @@
 High-level, MLS-aware group RPC for Enkaku. Wraps the pub/sub hub and the
 broadcast primitives so a group is a first-class messaging substrate: address
 the whole group (events), a subgroup, anycast a request, gather replies, or run
-directed 1:1 RPC (request/stream/channel) to a single member — all over
+directed 1:1 RPC (request/stream/channel) to a single member - all over
 epoch-rotating opaque topics, with an authenticated sender on every surface.
 
 `peer.protocol(name).gather(prc, { param, quorum?, timeoutMs?, onReply?, signal? })` resolves with
@@ -16,11 +16,11 @@ already aborted resolves `[]` without sending, including while the peer waits fo
 
 group-rpc never imports MLS. It owns transport and orchestration; the consumer supplies the crypto
 half through two ports:
-- **`GroupCrypto`** — a synchronous epoch hint, `exportSecret(label, length?)` for as many epoch-bound,
+- **`GroupCrypto`** - a synchronous epoch hint, `exportSecret(label, length?)` for as many epoch-bound,
   domain-separated exported secrets as there are labels, `wrap`/`unwrap` for app traffic,
   `frameEpoch` and `frameAAD` to read a sealed frame's cleartext metadata, optional `pending`
   storage for durable app delivery, and `sealEntries`/`openEntries` for a commit's ledger-entry blob.
-- **`GroupMLS`** — the lifecycle half: read a Commit's own claims before touching it, apply the ones
+- **`GroupMLS`** - the lifecycle half: read a Commit's own claims before touching it, apply the ones
   this member is in a position to apply, report the roster the apply left behind, and drive the
   recovery/ledger rendezvous.
 
@@ -31,8 +31,8 @@ contract every implementation and every double must pass.
 `@kumiai/mls-rpc` gets both ports right by construction and inherits its conformance run. A host
 that writes its own does not, and one method makes that most expensive: `exportSecret` is the member
 of either port whose MOST CONSEQUENTIAL failure mode is silent. Derive its bytes from anything a
-removed member keeps and nothing breaks — the group works, removals remove, the health monitor is
-quiet — while an evicted member can still name and read the app topic, which derives from it.
+removed member keeps and nothing breaks - the group works, removals remove, the health monitor is
+quiet - while an evicted member can still name and read the app topic, which derives from it.
 `sealEntries`/`openEntries` rest on the same per-epoch removal boundary and fail the same way: a
 hand-rolled seal keyed off anything but the epoch secret round-trips, throws nothing, and lets a
 removed member open the ledger-entry blobs of commits enacted after its removal.
@@ -49,7 +49,7 @@ Four constraints a port implementation is most likely to get wrong, all of which
   my epoch". A readable frame at another epoch must throw `FrameEpochError { frameEpoch,
   handleEpoch }` before anything is decrypted. The lane retains a frame only on that error's
   "ahead" answer; any other refusal marks it dead.
-- **`readCommitHeader` returning `null` means "these bytes are not a Commit at all"** — never "a
+- **`readCommitHeader` returning `null` means "these bytes are not a Commit at all"** - never "a
   Commit I could not read". The lane files `null` as poison and steps over it, so a port answering
   `null` for every commit framed away from its own epoch makes a peer that fell behind read the
   group's entire future as garbage, walk to the end of the log, and report itself fully reconciled at
@@ -60,7 +60,7 @@ Four constraints a port implementation is most likely to get wrong, all of which
   resolver or store failure. A commit at another epoch, including one the handle moved past while
   entries resolved, is `advanced: false` with the handle's epoch. A fault makes the lane re-read
   the frame, so a port that throws on a commit it was never in a position to apply wedges the lane
-  there forever — a late joiner would wedge on its own add-commit, the first frame it reads.
+  there forever - a late joiner would wedge on its own add-commit, the first frame it reads.
 
 `sealEntries`/`openEntries` are deliberately not `wrap`/`unwrap`. The entry blob is opened from
 inside the apply of the commit that carries it, and a ratchet-backed open mutates the handle, which
@@ -144,16 +144,16 @@ drops it.
 
 ### The anchor
 
-App-lane topics are derived from an **anchor** — a secret and the epoch it was exported at — that
+App-lane topics are derived from an **anchor** - a secret and the epoch it was exported at - that
 sits at the last commit which changed the roster, not at the live epoch. Both constraints meet only
 there: a Remove must move it, because an evicted member keeps every topic ID it derived; an Add must
 move it too, because MLS ratchets forward and a member added at epoch E cannot export any earlier
 epoch's secret. `max(last add, last remove)` is the only epoch that is both after every removal and
 holdable by every current member, and every member reaches it by applying the same commit, so they
-agree natively. A rejoin rotates it as well, on the applied commit's own external flag — a rejoining
+agree natively. A rejoin rotates it as well, on the applied commit's own external flag - a rejoining
 member's effective join is its rejoin epoch, and nothing a roster diff can see moves. So does a
 stale-leaf replacement (a Remove and an Add of the same DID in one commit): the DID set is unchanged,
-so the peer reads it from `RosterEntry.admission` — an admission present after the commit and absent
+so the peer reads it from `RosterEntry.admission` - an admission present after the commit and absent
 before it is an Add.
 
 `GroupPeer.anchorEpoch()` exposes where it sits.
@@ -162,16 +162,16 @@ before it is an Add.
 
 A peer that was away pulls each app topic's retained segment and delivers it through the _same_
 handlers the live bus server is built from, so a drained frame and a pushed one reach the host by the
-same door. Its own frames are not delivered — the live fan-out never echoes a publisher its own
+same door. Its own frames are not delivered - the live fan-out never echoes a publisher its own
 broadcast, and a drain that did would make a returning member the only one to see its own messages
 arrive.
 
 The rule that makes the durable cursor safe: **a cursor may only pass a frame that is DELIVERED or
-DEAD.** A frame sealed below the handle's epoch is dead (MLS ratchets forward — those bytes are
+DEAD.** A frame sealed below the handle's epoch is dead (MLS ratchets forward - those bytes are
 ciphertext forever), as is one that claims this epoch and will not open, as are bytes that are not a
 sealed frame at all. A frame sealed _ahead_ of the walk is neither: it opens once the walk gets
 there, so the cursor stops behind it and the frame stays buffered. That distinction is what
-`GroupCrypto.frameEpoch` exists for — `unwrap` throwing says "not my epoch" and cannot say which.
+`GroupCrypto.frameEpoch` exists for - `unwrap` throwing says "not my epoch" and cannot say which.
 
 When the hub's retention floor has passed the position a peer had read to, the frames between them
 aged out unread and the optional `onAppWindowPruned` callback says so. It is a notice, not an error:
@@ -179,29 +179,45 @@ the frames that survived are delivered either way. It over-reports (a peer whose
 aged out cannot prove nothing was published between it and the floor) and never stays quiet about a
 real gap.
 
+## Hub chain ports
+
+`GroupCrypto` requires `hubEpochKey()`, `signHubProof(params)` and `signHubDelegation(params)`.
+`HubEpochKey` carries the public key and its paired epoch, without exposing the signing seed.
+`HubEpochSignature` carries the paired epoch, node identifier and signed statement.
+`GroupCryptoSignHubProofParams` supplies `audience`, `requesterDID`, `chainID` and `issuedAt`.
+`GroupCryptoSignHubDelegationParams` supplies `chainID`, `delegateKey`, `requesterDID`, `notAfter` and `nonce`.
+
+`GroupMLS.hubAnchor()` returns `HubAnchorKeys | null`: a `genesisKey` and nullable `initialControllerKey`.
+Hosts implementing either port must supply these members and pass the contract suites.
+
+`PendingCommit.signRotation` is optional in the port and takes a `RotationTranscript`, returning `SignedRotation`.
+The transcript binds `chainID`, `committerDID`, `commitTopic`, `expectedHead` and `publishID`.
+The result carries `epoch`, `parent`, `child`, `childKey` and `signed`.
+Every pending commit built by `@kumiai/mls-rpc` supplies this signer.
+
 ## What a host must supply for the commit lane
 
 `mls`, `journal`, `anchorStore`, `appCursorStore` and `adoptJournalled` arrive **together or not at
-all** — the params type is a union, so a host cannot wire a subset. Each missing piece is a silent
+all** - the params type is a union, so a host cannot wire a subset. Each missing piece is a silent
 failure:
 
 |                                                                                         | Without it                                                                                                                                                                            |
 | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `journal` — durable single slot, written before every publish, cleared on both outcomes | every commit whose process died in the acceptance window is silently lost                                                                                                             |
-| `anchorStore` — one slot, overwritten on every rotation, read once at construction      | the peer re-seeds the anchor at its live epoch on the next restart and silently partitions from its own group, deriving topics no member that stayed up is on                         |
-| `appCursorStore` — a read position per topic, written as each drain finishes            | the peer re-reads its app history from the hub's oldest retained frame every restart, re-delivers what it already delivered, and has nowhere to notice the retention floor passing it |
+| `journal` - durable single slot, written before every publish, cleared on both outcomes | every commit whose process died in the acceptance window is silently lost                                                                                                             |
+| `anchorStore` - one slot, overwritten on every rotation, read once at construction      | the peer re-seeds the anchor at its live epoch on the next restart and silently partitions from its own group, deriving topics no member that stayed up is on                         |
+| `appCursorStore` - a read position per topic, written as each drain finishes            | the peer re-reads its app history from the hub's oldest retained frame every restart, re-delivers what it already delivered, and has nowhere to notice the retention floor passing it |
 
 Neither the anchor nor the cursor can be re-derived. The anchor sits at an epoch the live handle then
 runs past, and MLS ratchets forward, so a rebooted handle can never re-export it.
 
 `adoptJournalled` is the restart half of a pending commit's `onAccepted`, and must be idempotent: the
 peer cannot tell an entry whose `onAccepted` already ran from one whose process died before it, so a
-Welcome goes out again — at-least-once, by design.
+Welcome goes out again - at-least-once, by design.
 
 The hub is asked to retain both the commit log and the app log for **28 days** by default. Two days
 below the reference hub ceiling, deliberately, so an upward override has somewhere to go: a hub
 refuses a retention above its ceiling rather than clamping it, and a default sitting exactly on the
-ceiling would make every upward override an outright refusal — leaving the peer not a subscriber of
+ceiling would make every upward override an outright refusal - leaving the peer not a subscriber of
 its own commit topic. The two windows are aligned so there is no span in which a returning member can
 rebuild its membership but not its messages.
 
@@ -242,4 +258,4 @@ entries stashed by an earlier automatic heal. Each entry is handed out once.
 
 `onStrand` and terminal `onRecovery` notices run after the producing commit-lane operation settles.
 `started` is dispatched earlier. None is awaited; throws and rejections are swallowed. `onAppWindowPruned`
-retains its existing behavior.
+retains its existing behaviour.

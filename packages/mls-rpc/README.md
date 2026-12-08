@@ -43,6 +43,25 @@ depend on both.
 - `MLSEncryptor({ registry, groupID, peerDID, role })` - the `@kumiai/hub-tunnel` `Encryptor` for
   one peer of a group, over an `MLSEncryptorRegistry` (see below).
 
+## Hub chain signing
+
+Both `createGroupCrypto` and `createRegistryGroupCrypto` implement `hubEpochKey`, `signHubProof` and `signHubDelegation` under handle access.
+They return epoch-paired public material and signatures, erasing temporary signing seeds.
+Both refuse `kumiai/hub-epoch-key/v1` and `kumiai/ledger-entries/v1` through `exportSecret`.
+`createGroupMLS` supplies `hubAnchor()` from the immutable MLS anchor.
+Every pending commit builder supplies `signRotation`, which closes when `onAccepted` runs.
+
+The signing helpers are also exported:
+
+- `assertExportLabel` - refuse the two reserved signing and sealing exporter labels.
+- `readHubEpochKey` - read the handle's epoch-paired public hub key.
+- `signHubProofForHandle` / `SignHubProofForHandleParams` - sign a proof with the handle's epoch key.
+- `signHubDelegationForHandle` / `SignHubDelegationForHandleParams` - sign a delegation with the handle's epoch key.
+- `createRotationSigner` / `CreateRotationSignerParams` / `RotationSigner` - sign transitions between parent and child handles, including an appended handover's digest.
+- `withRotationSigner` / `WithRotationSignerParams` - attach signing and close it before the pending commit's acceptance callback.
+
+`publishRevokeProof` accepts any peer exposing `commit`.
+
 ## GroupHandleRegistry
 
 `GroupHandleRegistry<TScope>` takes `scopes`, optional `hooks`, a `runtime` and an optional `logger`.

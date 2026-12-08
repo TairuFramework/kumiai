@@ -12,6 +12,28 @@ Serialise reserve, build and consume against the source handle. Adopt the derive
 Persistence must complete durably and leave storage unchanged on rejection.
 The `@kumiai/mls-rpc` adapter supplies both reservation hooks to the RPC peer.
 
+## Hub chain surface
+
+`createGroup({ hub })` accepts `HubAnchorKeys`: `genesisKey` and nullable `initialControllerKey`.
+`GroupAnchor` stores them as optional `hubGenesis` and `hubInitialController` strings.
+`readHubAnchorKeys(anchor)` returns decoded keys or `null` when no hub genesis is present.
+The decoder rejects malformed keys and an initial controller without a genesis key.
+Groups carrying these fields require members that preserve them when decoding the anchor.
+
+- `deriveHubEpochKey` / `DeriveHubEpochKeyParams` / `HubEpochKeyPair` - derive the current epoch's Ed25519 key pair.
+  `HUB_EPOCH_KEY_LABEL` is `kumiai/hub-epoch-key/v1`, with empty context and a 32-byte exporter seed.
+  Callers must erase the returned `secretKey` after use.
+- `HUB_CONTROLLER_EXTENSION_TYPE` - `0xf104`, the append-only controller handover chain.
+- `encodeHubControllerChain` / `decodeHubControllerChain` - encode and decode one to 64 signed handovers.
+- `verifyHubControllerChain` / `VerifyHubControllerChainParams` - verify the chain against the anchor and return its head key.
+- `readHubControllerKey` - read the verified head, fall back to the initial controller key, or return `null`.
+- `commitHubHandover` / `CommitHubHandoverParams` - build a speculative commit appending one verified handover through a GroupContextExtensions proposal.
+- `CommitPolicyContext.epoch` - the pre-commit epoch as a bigint.
+
+Members and joiners verify the controller chain. A handover preserves the genesis anchor.
+Leaves lacking `0xf104` in their capabilities block handover commits.
+The [lifecycle reference](../../docs/reference/mls-lifecycle.md) describes anchor compatibility.
+
 ## Persisted client state
 
 `GroupHandle` exposes these state accessors:
@@ -56,24 +78,24 @@ Decoding requires the body's canonical re-encoding to match its stored bytes.
 
 ## Capabilities
 
-- `createGroup` — creator opens a new group as its sole member and first admin
-- `createInvite` + `commitInvite` — an admin signs the invitee's role entry and produces the MLS Commit + Welcome. In a lifecycle group, admitting a DID that still holds a stale leaf removes that leaf in the same commit when the new key package carries a strictly newer binding; two leaves for the DID throw `DuplicateMemberLeafError`
-- `processWelcome` — invitee joins after folding the ledger the invite carries and checking its head
-- `commitLedgerEntries` — an admin promotes or demotes by committing signed `kumiai.role` entries
-- `removeMember` — an admin evicts a leaf and rotates keys
-- `restoreGroup` — rehydrate a `GroupHandle` from persisted `ClientState` and the stored ledger tokens
-- `GroupHandle.processMessage(message, { persist? })` and `bootstrapLedger(tokens, { persist? })` — persist accepted commits, proposals, or a ledger bootstrap before notifications; a rejected persist restores the prior in-memory state. Application-message receive ratchets are not persisted by this option. Persist runs under the handle mutex, so it must not call back into that handle. Writes must be atomic: rejection must leave storage unchanged.
-- `encodeKeyPackage` + `decodeKeyPackage` — convert a key package to and from the opaque string a hub stores; decode is strict and returns `null` rather than throwing
-- `encodePrivateKeyPackage` + `decodePrivateKeyPackage` — the canonical string form of a key package's **private** half, for a host that must persist it across restarts (a reusable last-resort package outlives the process that made it). Secret material: never publish or log it.
-- `keyPackageRef` — the base64 KeyPackageRef a Welcome names, stable across a codec round trip. Use it as the identity of a stored package.
-- `exportGroupInfo` + `joinGroupExternal` — stale-device self-rejoin (see below)
-- `GroupHandle.decryptStaged` — open an app frame while withholding its consumed-key state until
+- `createGroup` - creator opens a new group as its sole member and first admin
+- `createInvite` + `commitInvite` - an admin signs the invitee's role entry and produces the MLS Commit + Welcome. In a lifecycle group, admitting a DID that still holds a stale leaf removes that leaf in the same commit when the new key package carries a strictly newer binding; two leaves for the DID throw `DuplicateMemberLeafError`
+- `processWelcome` - invitee joins after folding the ledger the invite carries and checking its head
+- `commitLedgerEntries` - an admin promotes or demotes by committing signed `kumiai.role` entries
+- `removeMember` - an admin evicts a leaf and rotates keys
+- `restoreGroup` - rehydrate a `GroupHandle` from persisted `ClientState` and the stored ledger tokens
+- `GroupHandle.processMessage(message, { persist? })` and `bootstrapLedger(tokens, { persist? })` - persist accepted commits, proposals, or a ledger bootstrap before notifications; a rejected persist restores the prior in-memory state. Application-message receive ratchets are not persisted by this option. Persist runs under the handle mutex, so it must not call back into that handle. Writes must be atomic: rejection must leave storage unchanged.
+- `encodeKeyPackage` + `decodeKeyPackage` - convert a key package to and from the opaque string a hub stores; decode is strict and returns `null` rather than throwing
+- `encodePrivateKeyPackage` + `decodePrivateKeyPackage` - the canonical string form of a key package's **private** half, for a host that must persist it across restarts (a reusable last-resort package outlives the process that made it). Secret material: never publish or log it.
+- `keyPackageRef` - the base64 KeyPackageRef a Welcome names, stable across a codec round trip. Use it as the identity of a stored package.
+- `exportGroupInfo` + `joinGroupExternal` - stale-device self-rejoin (see below)
+- `GroupHandle.decryptStaged` - open an app frame while withholding its consumed-key state until
   a host has atomically saved that state and its pending delivery record
-- `readMessageAAD(bytes)` — read a PrivateMessage's cleartext authenticated data without a key;
+- `readMessageAAD(bytes)` - read a PrivateMessage's cleartext authenticated data without a key;
   returns `null` for unreadable bytes and never throws
-- `decryptFramed(handle, { message, expectedAAD })` — `GroupHandle.decrypt` that throws when the
+- `decryptFramed(handle, { message, expectedAAD })` - `GroupHandle.decrypt` that throws when the
   authenticated leaf has no nameable sender, so `senderDID` is always a string
-- `foldAdminRoster({ entries, anchor, groupID, throughPosition })` + `selectRoleEntries(ledger)` —
+- `foldAdminRoster({ entries, anchor, groupID, throughPosition })` + `selectRoleEntries(ledger)` -
   the admin set folded from a handle's ledger, optionally as it stood at a ledger position.
   Positions index the whole ledger, so they compare with non-role entries
 
@@ -98,10 +120,10 @@ may be held while awaiting a handle or peer operation. The real `@kumiai/mls-rpc
 ## Standard-group authority model
 
 Authority is a **roster**, folded from a signed **control ledger** and rooted at a genesis anchor installed in the GroupContext when the group is created. There is no capability chain: a member's right to act is decided by the roster every peer computes independently, not by a token the member carries.
-- **The ledger is an ordered log of enactments.** Each entry is a token signed by its issuer (a `kumiai.role` entry names a subject DID and grants it `admin` or `member` of the group). The log is replayable and position-dependent: the same claim recurring later is meaningful — a demotion back to a previously-held role is exactly that.
+- **The ledger is an ordered log of enactments.** Each entry is a token signed by its issuer (a `kumiai.role` entry names a subject DID and grants it `admin` or `member` of the group). The log is replayable and position-dependent: the same claim recurring later is meaningful - a demotion back to a previously-held role is exactly that.
 - **The roster is the fold.** `foldRoster` applies each entry only if its issuer was an admin _in the state so far, at that entry's own position_. A token signed by a since-demoted admin is dead paper whoever carries it. The fold starts from the anchor (`{creator: 'admin'}`), so no one can promote themselves by padding an invite.
 - **Enactment is admin-only, structurally.** Entries reach the group inside a commit, and a commit that enacts entries must extend the GroupContext ledger-head extension by exactly those ids, in order. Moving the head needs a `group_context_extensions` proposal, which needs admin. A plain member's only permitted proposal is `update`; attaching an envelope to it fails for want of a head move. The write path runs the receivers' own fold before authoring, so it never builds a commit the group would reject.
-- **`GroupPermission` is `'admin' | 'member'` — there is no read-only tier.** It cannot exist: a group member holds the epoch secrets, which is what membership _is_ in MLS. A `read` member derives the same application keys as any other member and can decrypt everything. Read-only observers do not belong in the group; gate them outside MLS, at the transport or storage layer.
+- **`GroupPermission` is `'admin' | 'member'` - there is no read-only tier.** It cannot exist: a group member holds the epoch secrets, which is what membership _is_ in MLS. A `read` member derives the same application keys as any other member and can decrypt everything. Read-only observers do not belong in the group; gate them outside MLS, at the transport or storage layer.
 
 The invite carries the full ordered ledger plus the invitee's new role entry last, so a joiner folds the same roster the group holds and cannot fork from a role change made before it joined.
 
@@ -135,7 +157,7 @@ The [lifecycle reference](../../docs/reference/mls-lifecycle.md) defines binding
 
 Each device owns its MLS leaf and ratchet state. A device that stays offline long enough for the group to advance epochs (adds, removes, key rotations) can no longer decrypt current application messages. Replaying every missed commit sequentially is expensive and may be impossible if intermediate commits are no longer available.
 
-RFC 9420 §11.2.1 defines an external commit: a non-member (or stale member) builds a Commit using only the group's `GroupInfo` (carrying an `external_pub` key). `@kumiai/mls` wraps this for the stale-member case — same DID, cached `MemberCredential`, `resync: true` so the joiner's old leaf is removed in the same commit.
+RFC 9420 §11.2.1 defines an external commit: a non-member (or stale member) builds a Commit using only the group's `GroupInfo` (carrying an `external_pub` key). `@kumiai/mls` wraps this for the stale-member case - same DID, cached `MemberCredential`, `resync: true` so the joiner's old leaf is removed in the same commit.
 
 ```ts
 // On any healthy member (online, current epoch):
@@ -153,7 +175,7 @@ const { commitMessage, group } = await joinGroupExternal({
 })
 // Broadcast commitMessage (Uint8Array) to the other members; each decodes and calls
 // group.processMessage(decoded). The returned `group` is already at the post-commit
-// epoch — ready to encrypt/decrypt.
+// epoch - ready to encrypt/decrypt.
 ```
 
 Core callers holding known state must call `assertRetainsKnownEffects` in `beforeBinding` before adoption. mls-rpc installs this check.
@@ -161,14 +183,14 @@ Core callers holding known state must call `assertRetainsKnownEffects` in `befor
 
 ### Trust model
 
-An external commit is enforced as a **resync of an existing roster member**, never a new join. Every receiver runs the commit policy on it: the committing DID (resolved from the commit's own UpdatePath leaf credential) must be in the roster, and the commit's proposals must be exactly one `external_init` plus one `remove` of the leaf whose DID equals that committer — nothing else. A stranger in no roster who obtains a leaked `GroupInfo` is rejected; a legitimate member rejoining is accepted. New members never arrive this way — they join through Welcome.
+An external commit is enforced as a **resync of an existing roster member**, never a new join. Every receiver runs the commit policy on it: the committing DID (resolved from the commit's own UpdatePath leaf credential) must be in the roster, and the commit's proposals must be exactly one `external_init` plus one `remove` of the leaf whose DID equals that committer - nothing else. A stranger in no roster who obtains a leaked `GroupInfo` is rejected; a legitimate member rejoining is accepted. New members never arrive this way - they join through Welcome.
 
 ### Transport
 
 `@kumiai/mls` ships bytes, not channels. Callers own:
 - Delivering `groupInfo` bytes from a healthy member to the stale device (e.g. via a hub, directory service, or DM).
 - Broadcasting `commitMessage` bytes to every other member.
-- Rebuilding application state (message backlog, per-member projections) — enkaku does not replay missed application messages.
+- Rebuilding application state (message backlog, per-member projections) - enkaku does not replay missed application messages.
 
 ### Not yet supported
 
@@ -178,7 +200,7 @@ An external commit is enforced as a **resync of an existing roster member**, nev
 
 ### ⚠️ Security: removal is not revocation
 
-MLS has no cryptographic member revocation. `removeMember` evicts a leaf; it does not erase the removed DID's `kumiai.role` grant — its role in the group — which lives in the roster independently of MLS membership. So a device that retains its `MemberCredential` can rejoin via `joinGroupExternal` **even after being removed** — its DID is still a roster member, so the external-commit policy admits the resync — provided it can still obtain a fresh `GroupInfo`. (The policy stops _strangers_, who are in no roster; it does not stop a removed member.) Consumers must assume a removed member can rejoin until role revocation lands in a follow-up spec. Mitigations available today:
+MLS has no cryptographic member revocation. `removeMember` evicts a leaf; it does not erase the removed DID's `kumiai.role` grant - its role in the group - which lives in the roster independently of MLS membership. So a device that retains its `MemberCredential` can rejoin via `joinGroupExternal` **even after being removed** - its DID is still a roster member, so the external-commit policy admits the resync - provided it can still obtain a fresh `GroupInfo`. (The policy stops _strangers_, who are in no roster; it does not stop a removed member.) Consumers must assume a removed member can rejoin until role revocation lands in a follow-up spec. Mitigations available today:
 - Rotate the group: create a new group, migrate non-removed members via fresh invites, abandon the old group.
 - Enforce access control outside MLS: block the removed device at the transport layer (e.g. hub auth).
 
@@ -186,11 +208,11 @@ The follow-up revocation work will introduce a ledger entry that removes a DID's
 
 ### ⚠️ Security: retain the last-resort bundle after Welcome
 
-`createLastResortKeyPackageBundle` produces a `KeyPackageBundle` marked with the `last_resort` extension (draft-ietf-mls-extensions) — reusable by design, so a hub may hand the same one to every future inviter once the owner's ordinary pool is drained. `@kumiai/mls` never owns private key material: `processWelcome` takes the bundle as a caller-supplied parameter and does not persist it, so retention is entirely the host's responsibility. Delete a last-resort `privatePackage` after processing a Welcome — the way a host correctly would for an ordinary, single-use bundle — and the member is silently unaddable forever, which is the exact outage this feature exists to prevent. The host must keep the last-resort bundle's private half around, distinct from ordinary bundles, for as long as it may be reused. A `KeyPackageBundle` carries no marker of its own, so a host that persists bundles generically can recognize one with `bundle.publicPackage.extensions.some((e) => e.extensionType === LAST_RESORT_EXTENSION_TYPE)` — `LAST_RESORT_EXTENSION_TYPE` is exported for exactly this.
+`createLastResortKeyPackageBundle` produces a `KeyPackageBundle` marked with the `last_resort` extension (draft-ietf-mls-extensions) - reusable by design, so a hub may hand the same one to every future inviter once the owner's ordinary pool is drained. `@kumiai/mls` never owns private key material: `processWelcome` takes the bundle as a caller-supplied parameter and does not persist it, so retention is entirely the host's responsibility. Delete a last-resort `privatePackage` after processing a Welcome - the way a host correctly would for an ordinary, single-use bundle - and the member is silently unaddable forever, which is the exact outage this feature exists to prevent. The host must keep the last-resort bundle's private half around, distinct from ordinary bundles, for as long as it may be reused. A `KeyPackageBundle` carries no marker of its own, so a host that persists bundles generically can recognize one with `bundle.publicPackage.extensions.some((e) => e.extensionType === LAST_RESORT_EXTENSION_TYPE)` - `LAST_RESORT_EXTENSION_TYPE` is exported for exactly this.
 
 ### ⚠️ Security: rotate the last-resort bundle before it expires
 
-A last-resort key package carries an MLS lifetime of `LAST_RESORT_LIFETIME_DAYS` (90). The inviter validates that lifetime when building the Add, so an expired package is refused at the far end with `Current time not within Lifetime` — and refused _no matter what the hub does_, because the hub stores opaque bytes and cannot see the expiry.
+A last-resort key package carries an MLS lifetime of `LAST_RESORT_LIFETIME_DAYS` (90). The inviter validates that lifetime when building the Add, so an expired package is refused at the far end with `Current time not within Lifetime` - and refused _no matter what the hub does_, because the hub stores opaque bytes and cannot see the expiry.
 
 That makes the failure worse than an empty slot: the hub goes on reporting the slot as full and serving the dead package, so the availability floor looks healthy while every join through it fails. A host must generate and upload a fresh last-resort bundle before the window elapses, and keep the new private half. Uploading once at enrolment buys 90 days, not forever.
 

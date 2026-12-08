@@ -7,12 +7,12 @@ implementation over live MLS.
 ## The rule
 
 **Every implementation of these ports passes this suite, and so does every double that stands in for
-one.** Not a nicety — it is why the package exists. A double that answers where its real port
+one.** Not a nicety - it is why the package exists. A double that answers where its real port
 refuses hides a production defect behind a green suite: the code under test is exercised against a
 world that is more permissive than the one it will run in, so the bug it has cannot fail.
 
 That is not hypothetical here. Six defects in one session had exactly that root cause, and the worst
-two made the app lane fail to deliver a single message over real MLS while 288 tests stayed green —
+two made the app lane fail to deliver a single message over real MLS while 288 tests stayed green -
 the fake's `unwrap` was a pure XOR where the real one spends a ratchet key. Every clause in this
 package is one of those, or something found by running the two implementations against each other. A
 clause only one side can pass is a divergence, and finding one is the point.
@@ -27,25 +27,57 @@ say there that implementing them obliges running this suite. If you arrived here
 - `testGroupMLSConformance({ label, createGroup })`
 
 `label` prefixes the describe block, so a failure names the implementation it came from.
-`createGroup(size, id)` is called once per case, with a unique `id` so an implementation keyed by
-group id gets a clean one.
+`createGroup({ size, id })` is called once per case, with a unique `id` so an implementation keyed by
+group ID gets a clean one. The MLS factory also accepts `hub` as described below.
+
+The hub types are exported alongside the structural port and harness types:
+
+- `ConformanceHubEpochKey` - `{ epoch, publicKey }`, pairing the locked epoch with its public key.
+- `ConformanceHubEpochSignature` - `{ epoch, node, signed }`, pairing the signing epoch and node
+  identifier with a `SignedHubStatement` from `@kumiai/hub-chain`.
+- `ConformanceSignHubProofParams` - `audience`, `requesterDID`, `chainID` and `issuedAt`.
+- `ConformanceSignHubDelegationParams` - `chainID`, `delegateKey`, `requesterDID`, `notAfter` and `nonce`.
+- `ConformanceRotationTranscript` - `chainID`, `committerDID`, `commitTopic`, nullable `expectedHead`
+  and `publishID`.
+- `ConformanceSignedRotation` - `epoch`, `parent`, `child`, `childKey` and `signed`.
+- `ConformanceHubAnchorKeys` - `genesisKey` and nullable `initialControllerKey`, both public key
+  byte arrays when present.
 
 `vitest` is a peer dependency: the suites call `describe`/`test`/`expect` directly, so they run
 inside the caller's own vitest run.
 
 ## Both suites take a harness, not an implementation
 
-A `GroupCrypto` on its own cannot be asked what happens at another epoch — moving between epochs is
+A `GroupCrypto` on its own cannot be asked what happens at another epoch - moving between epochs is
 `GroupMLS`'s job, and on a real handle it is a whole MLS commit. So each suite asks for a _group_ it
 can rotate. The `GroupCrypto` harness returns the members plus `advance()` (every member moves one
 epoch) and `removeMember(index)` (everyone moves but the one dropped, which holds its last epoch for
-life) — the removal boundary _is_ the epoch boundary this port is asked about, which is why it is a
-separate operation from a bare advance. The `GroupMLS` harness returns the members plus a
+life) - the removal boundary _is_ the epoch boundary this port is asked about, which is why it is a
+separate operation from a bare advance. It also requires
+`rotate(transcript: ConformanceRotationTranscript): Promise<ConformanceSignedRotation>`: build a
+commit, sign the transition with the parent epoch key and advance every member to the child epoch.
+The returned rotation binds the supplied transcript, names the parent and child node identifiers,
+and carries the child epoch and public key. Its signed statement has `handover: null`.
+
+Each member's `ConformanceGroupCrypto` requires `hubEpochKey()`, `signHubProof(params)` and
+`signHubDelegation(params)`, returning promises of `ConformanceHubEpochKey` and
+`ConformanceHubEpochSignature` respectively. Members at the same epoch share a hub key. Signing
+uses the locked epoch, and `exportSecret` must refuse `kumiai/hub-epoch-key/v1` at every length.
+
+The `GroupMLS` harness returns the members plus a
 `committerDID` outside them and a `buildCommit()` that frames at the current epoch and advances only
-the author, so `processCommit` is only ever asked about a _received_ commit — the case the port's
+the author, so `processCommit` is only ever asked about a _received_ commit - the case the port's
 contract is about, and the one the memory double got wrong. `buildExternalCommit` is optional: an
 implementation with no way to build a rejoin says so by omitting it, and the two external clauses
 are skipped rather than faked.
+
+The MLS factory takes `GroupMLSConformanceParamsCreateGroupParams`: `{ size, id, hub? }`.
+When `hub` is supplied, anchor its `ConformanceHubAnchorKeys` at group creation. Each member's
+`ConformanceGroupMLS.hubAnchor()` returns a promise of those keys, or `null` when `hub` is absent,
+and preserves them across commits. A genesis-only anchor uses `initialControllerKey: null`.
+Reject malformed shapes and invalid public keys; keys must be canonical 32-byte Ed25519 keys
+without small order. Copy supplied and returned key bytes so mutations cannot change the anchor,
+including when the arrays use shared backing memory.
 
 Both harnesses also return `setEpochHintOffset(offset)`: the implementation's synchronous `epoch()`
 must then report its locked epoch plus `offset`. The epoch clauses set it one behind and one ahead
@@ -60,7 +92,7 @@ import { testGroupCryptoConformance } from '@kumiai/rpc-conformance'
 
 testGroupCryptoConformance({
   label: 'createGroupCrypto over a real GroupHandle',
-  createGroup: async (size, id) => {
+  createGroup: async ({ size, id }) => {
     /* ... */
   },
 })
@@ -73,7 +105,7 @@ testGroupCryptoConformance({
 a cycle in the package graph. Structural typing means a real port satisfies them without a cast.
 
 What keeps the copies honest is a pair of assignments in each caller's test file, checked by the
-compiler rather than by eye — and they run **both ways**:
+compiler rather than by eye - and they run **both ways**:
 
 ```ts
 const _mlsIsAPort = (mls: GroupMLS): ConformanceMLSMember['mls'] => mls
@@ -82,6 +114,6 @@ const _mlsCoversPort = (mls: ConformanceMLSMember['mls']): GroupMLS => mls
 
 The first says the suite asks for nothing the port lacks. The second is the tripwire: it fails to
 compile the moment a port grows a member the conformance shape does not carry. Without it the gap is
-invisible by construction — a port member with no clause produces no failure — and it was real:
+invisible by construction - a port member with no clause produces no failure - and it was real:
 eight of `GroupMLS`'s twelve members had no contract at all, across the recovery and ledger lanes,
 which carry the group's whole authority state.
