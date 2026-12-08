@@ -10,9 +10,11 @@ export {
   encodeGroupAnchor,
   GROUP_ANCHOR_EXTENSION_TYPE,
   type GroupAnchor,
+  type HubAnchorKeys,
   LEDGER_HEAD_EXTENSION_TYPE,
   readGroupAnchor,
   readGroupAnchorExtension,
+  readHubAnchorKeys,
 } from './anchor.js'
 export {
   type MintLeafCapabilityParams,

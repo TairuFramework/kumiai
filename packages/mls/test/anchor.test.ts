@@ -1,4 +1,6 @@
 import { createIdentity, randomIdentity } from '@kokuin/token'
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { fromB64U, toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -22,6 +24,7 @@ import {
   createKeyPackageBundle,
   processWelcome,
 } from '../src/group.js'
+import { type HubAnchorKeys, readHubAnchorKeys } from '../src/index.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 
@@ -481,3 +484,251 @@ test('a supplied standard anchor keeps its exact bytes without a binding', async
   )
   expect(readGroupAnchorExtension(group)?.data).toEqual(bytes)
 })
+
+const GENESIS = ed25519.getPublicKey(new Uint8Array(32).fill(1))
+const CONTROLLER = ed25519.getPublicKey(new Uint8Array(32).fill(5))
+const NON_CANONICAL_B64U = toB64U(Uint8Array.from([0xed, ...new Array(30).fill(0xff), 0x7f]))
+const SMALL_ORDER = Uint8Array.from([1, ...new Array(31).fill(0)])
+
+test.each([CONTROLLER, null])(
+  'createGroup writes the hub keys into the anchor and a Welcome joiner reads them: %j',
+  async (initialControllerKey) => {
+    const alice = randomIdentity()
+    const bob = randomIdentity()
+    const hub: HubAnchorKeys = { genesisKey: GENESIS, initialControllerKey }
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: alice,
+        groupID: 'hub-welcome',
+        hub,
+      }),
+    )
+    const bundle = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity: bob }))
+    const { invite } = await createInvite({
+      group,
+      identity: alice,
+      recipientDID: bob.id,
+      permission: 'member',
+    })
+    const { welcomeMessage } = await commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: bundle.publicPackage,
+      invite,
+    })
+    const { group: joined } = await processWelcome({
+      identity: bob,
+      invite,
+      welcome: welcomeMessage,
+      keyPackageBundle: bundle,
+    })
+    expect(readHubAnchorKeys(group.anchor)).toEqual(hub)
+    expect(readHubAnchorKeys(joined.anchor)).toEqual(hub)
+    const bytes = readGroupAnchorExtension(group)?.data
+    if (!(bytes instanceof Uint8Array)) throw new Error('expected anchor bytes')
+    const json = JSON.parse(new TextDecoder().decode(bytes))
+    expect(json.hubGenesis).toBe(toB64U(GENESIS))
+    if (initialControllerKey === null) expect(json).not.toHaveProperty('hubInitialController')
+    else expect(json.hubInitialController).toBe(toB64U(CONTROLLER))
+  },
+)
+
+test('creation without hub keys preserves the default anchor bytes', async () => {
+  const identity = randomIdentity()
+  const { group } = await createGroup(
+    fixtureOptions({ now: Date.now, identity, groupID: 'no-hub' }),
+  )
+  expect(readHubAnchorKeys(group.anchor)).toBeNull()
+  expect(readGroupAnchorExtension(group)?.data).toEqual(
+    new TextEncoder().encode(JSON.stringify({ creatorDID: identity.id, version: 1 })),
+  )
+})
+
+for (const field of ['genesisKey', 'initialControllerKey'] as const) {
+  test.each([new Uint8Array(31), fromB64U(NON_CANONICAL_B64U), SMALL_ORDER])(
+    `createGroup refuses malformed hub keys in ${field}: %j`,
+    async (key) => {
+      await expect(
+        createGroup(
+          fixtureOptions({
+            now: Date.now,
+            identity: randomIdentity(),
+            groupID: 'invalid-hub',
+            hub: { genesisKey: GENESIS, initialControllerKey: CONTROLLER, [field]: key },
+          }),
+        ),
+      ).rejects.toThrow(new TypeError('createGroup: invalid hub key'))
+    },
+  )
+}
+
+for (const version of [1, 2]) {
+  test.each([
+    { hubGenesis: toB64U(GENESIS).slice(1) },
+    { hubGenesis: `${toB64U(GENESIS)}=` },
+    { hubGenesis: 7 },
+    { hubGenesis: NON_CANONICAL_B64U },
+    { hubGenesis: toB64U(SMALL_ORDER) },
+    { hubInitialController: toB64U(CONTROLLER) },
+    ...[
+      toB64U(CONTROLLER).slice(1),
+      `${toB64U(CONTROLLER)}=`,
+      7,
+      NON_CANONICAL_B64U,
+      toB64U(SMALL_ORDER),
+    ].map((hubInitialController) => ({ hubGenesis: toB64U(GENESIS), hubInitialController })),
+    { hubGenesis: `${toB64U(GENESIS).slice(0, -1)}x` },
+  ])(`decodeGroupAnchor refuses malformed hub keys on version ${version}: %j`, (fields) => {
+    expect(
+      decodeGroupAnchor(
+        new TextEncoder().encode(
+          JSON.stringify({
+            creatorDID: 'did:key:z',
+            version,
+            ...fields,
+          }),
+        ),
+      ),
+    ).toBeNull()
+  })
+  test(`decodeGroupAnchor preserves hub fields in recovery order on version ${version}`, () => {
+    const anchor = {
+      creatorDID: 'did:key:z',
+      version,
+      controller: 'did:kokuin:profile',
+      leafLifetime: 86_400,
+      trustedGrantLifetime: 2_592_000,
+      hubGenesis: toB64U(GENESIS),
+      hubInitialController: toB64U(CONTROLLER),
+      ...(version === 1 ? { app: { label: 'hub' } } : {}),
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify(anchor))
+    const decoded = decodeGroupAnchor(bytes)
+    if (decoded == null) throw new Error('expected decoded anchor')
+    expect(encodeGroupAnchor(decoded)).toEqual(bytes)
+  })
+}
+
+test('the hub genesis key is part of the recovery secret', async () => {
+  const identity = randomIdentity()
+  const secrets: Array<string> = []
+  for (const genesisKey of [
+    GENESIS,
+    ed25519.getPublicKey(new Uint8Array(32).fill(2)),
+    null,
+    GENESIS,
+  ]) {
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'hub-recovery',
+        ...(genesisKey === null ? {} : { hub: { genesisKey, initialControllerKey: null } }),
+      }),
+    )
+    secrets.push(toB64U(await group.deriveRecoverySecret()))
+  }
+  expect(new Set(secrets.slice(0, 3)).size).toBe(3)
+  expect(secrets[0]).toBe(secrets[3])
+})
+
+test.each([
+  {},
+  { hubGenesis: toB64U(CONTROLLER) },
+  { hubGenesis: toB64U(GENESIS), hubInitialController: toB64U(CONTROLLER) },
+])('a supplied anchor must carry exactly the hub keys it is created with: %j', async (fields) => {
+  const identity = randomIdentity()
+  await expect(
+    createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'hub-mismatch',
+        hub: { genesisKey: GENESIS, initialControllerKey: null },
+        extensions: [buildGroupAnchorExtension({ creatorDID: identity.id, version: 1, ...fields })],
+      }),
+    ),
+  ).rejects.toThrow('createGroup: the hub keys must match the supplied anchor')
+})
+
+test('a supplied anchor with matching hub keys keeps its bytes', async () => {
+  const identity = randomIdentity()
+  const supplied = buildGroupAnchorExtension({
+    creatorDID: identity.id,
+    version: 1,
+    hubGenesis: toB64U(GENESIS),
+  })
+  const hub: HubAnchorKeys = { genesisKey: GENESIS, initialControllerKey: null }
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'hub-match',
+      hub,
+      extensions: [supplied],
+    }),
+  )
+  expect(readHubAnchorKeys(group.anchor)).toEqual(hub)
+  expect(readGroupAnchorExtension(group)?.data).toEqual(supplied.data)
+})
+
+test('a binding enriches a supplied anchor without dropping its hub keys', async () => {
+  const { identity, controller } = await suppliedAnchorFixture()
+  const hub: HubAnchorKeys = { genesisKey: GENESIS, initialControllerKey: CONTROLLER }
+  const { group } = await createGroup(
+    fixtureOptions({
+      now: Date.now,
+      identity,
+      groupID: 'hub-enriched',
+      controller,
+      controllerLog: { chain: controller.prefix, events: [] },
+      hub,
+      extensions: [
+        buildGroupAnchorExtension({
+          creatorDID: identity.id,
+          version: 1,
+          hubGenesis: toB64U(GENESIS),
+          hubInitialController: toB64U(CONTROLLER),
+          app: { label: 'preserved' },
+        }),
+      ],
+    }),
+  )
+  expect(readHubAnchorKeys(group.anchor)).toEqual(hub)
+  expect(group.anchor.app).toEqual({ label: 'preserved' })
+  expect(group.anchor.controller).toBe(controller.id)
+})
+
+test.each([CONTROLLER, null, undefined])(
+  'a binding builds an anchor with optional hub keys: %j',
+  async (initialControllerKey) => {
+    const { identity, controller } = await suppliedAnchorFixture()
+    const hub =
+      initialControllerKey === undefined ? undefined : { genesisKey: GENESIS, initialControllerKey }
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity,
+        groupID: 'hub-controlled',
+        controller,
+        controllerLog: { chain: controller.prefix, events: [] },
+        hub,
+      }),
+    )
+    expect(readHubAnchorKeys(group.anchor)).toEqual(hub ?? null)
+    if (hub === undefined) {
+      expect(readGroupAnchorExtension(group)?.data).toEqual(
+        new TextEncoder().encode(
+          JSON.stringify({
+            creatorDID: identity.id,
+            version: 1,
+            controller: controller.id,
+            leafLifetime: 86_400,
+            trustedGrantLifetime: 2_592_000,
+          }),
+        ),
+      )
+    }
+  },
+)

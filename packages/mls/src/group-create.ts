@@ -1,5 +1,6 @@
 import { pruneLog } from '@kokuin/controller'
 import { normalizeDID, type OwnIdentity } from '@kokuin/token'
+import { toB64U } from '@sozai/codec'
 import type { Now } from '@sozai/runtime'
 
 import {
@@ -8,6 +9,8 @@ import {
   decodeGroupAnchor,
   GROUP_ANCHOR_EXTENSION_TYPE,
   type GroupAnchor,
+  type HubAnchorKeys,
+  isHubAnchorKey,
   LEDGER_HEAD_EXTENSION_TYPE,
 } from './anchor.js'
 import { tokenSetOf } from './capability-tokens.js'
@@ -31,6 +34,7 @@ export type CreateGroupParams = {
   identity: OwnIdentity
   groupID: string
   now: Now
+  hub?: HubAnchorKeys
 } & GroupOptions &
   YieldOptions
 
@@ -38,8 +42,25 @@ export async function createGroup({
   identity,
   groupID,
   now,
+  hub,
   ...options
 }: CreateGroupParams): Promise<CreateGroupResult> {
+  let hubFields: Pick<GroupAnchor, 'hubGenesis' | 'hubInitialController'> = {}
+  if (hub !== undefined) {
+    if (
+      !isHubAnchorKey(hub.genesisKey) ||
+      (hub.initialControllerKey !== null && !isHubAnchorKey(hub.initialControllerKey))
+    ) {
+      throw new TypeError('createGroup: invalid hub key')
+    }
+    hubFields = {
+      hubGenesis: toB64U(hub.genesisKey),
+      ...(hub.initialControllerKey === null
+        ? {}
+        : { hubInitialController: toB64U(hub.initialControllerKey) }),
+    }
+  }
+
   assertBindingAuthorTime({
     tokens: { held: new Map(), carried: tokenSetOf(options.capabilityTokens ?? []) },
     controller: options?.controller,
@@ -52,6 +73,14 @@ export async function createGroup({
     const suppliedAnchorData = suppliedAnchorExtension.data
     const suppliedAnchor =
       suppliedAnchorData instanceof Uint8Array ? decodeGroupAnchor(suppliedAnchorData) : null
+    if (
+      hub !== undefined &&
+      (suppliedAnchor == null ||
+        suppliedAnchor.hubGenesis !== hubFields.hubGenesis ||
+        suppliedAnchor.hubInitialController !== hubFields.hubInitialController)
+    ) {
+      throw new Error('createGroup: the hub keys must match the supplied anchor')
+    }
     if (
       suppliedAnchor != null &&
       normalizeDID(suppliedAnchor.creatorDID) !== normalizeDID(identity.id)
@@ -94,13 +123,14 @@ export async function createGroup({
   if (suppliedAnchorExtension == null) {
     extensions.push(
       options?.controller == null
-        ? buildCurrentGroupAnchorExtension({ creatorDID: identity.id })
+        ? buildCurrentGroupAnchorExtension({ creatorDID: identity.id, hub })
         : buildGroupAnchorExtension({
             creatorDID: identity.id,
             version: 1,
             controller: options.controller.id,
             leafLifetime: options.leafLifetime ?? 86_400,
             trustedGrantLifetime: options.trustedGrantLifetime ?? 2_592_000,
+            ...hubFields,
           }),
     )
   }
