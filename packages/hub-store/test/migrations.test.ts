@@ -469,11 +469,14 @@ describe.each(backends())('chain storage isolation ($name)', (backend) => {
       { chain_id: first.chain.chainID, node_id: sharedNodeID, seq: acceptedA.sequenceID },
       { chain_id: second.chain.chainID, node_id: sharedNodeID, seq: acceptedB.sequenceID },
     ])
+    const publishID = a.chain.child.publishID
+    if (publishID == null) throw new Error('Rotation fixture requires a publish ID')
+
     expect(
       (
         await store.findAcceptedRotation({
           chainID: first.chain.chainID,
-          publishID: a.chain.child.publishID as string,
+          publishID,
         })
       )?.acceptedSeq,
     ).toBe(acceptedA.sequenceID)
@@ -481,7 +484,7 @@ describe.each(backends())('chain storage isolation ($name)', (backend) => {
       (
         await store.findAcceptedRotation({
           chainID: second.chain.chainID,
-          publishID: b.chain.child.publishID as string,
+          publishID,
         })
       )?.acceptedSeq,
     ).toBe(acceptedB.sequenceID)

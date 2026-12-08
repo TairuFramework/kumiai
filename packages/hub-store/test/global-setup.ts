@@ -51,9 +51,9 @@ export async function setup(project: TestProject): Promise<void> {
       url.pathname = `/${database}`
       icuURL = url.toString()
     } catch (error) {
-      console.warn(
-        `[hub-store] ICU database unavailable: ${error instanceof Error ? error.message : String(error)}`,
-      )
+      await server.stop()
+      server = null
+      throw new Error('ICU database is required when Postgres is available', { cause: error })
     } finally {
       await db.destroy()
     }

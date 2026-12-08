@@ -115,6 +115,7 @@ Migration `3-hub-chain` in `packages/hub-store/src/migrations.ts` introduces the
 | `hub_chain_proof_nodes` | Historical proven nodes per DID. |
 
 The migration also reserves `node_id` on `hub_messages` for internal frame tags.
+
 ## MLS extension types
 
 A reservation of a different kind. Five type numbers, advertised by every new member leaf through `controlCapabilities()` in

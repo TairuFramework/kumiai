@@ -106,6 +106,7 @@ export type SQLHubStore = HubStore &
 
 export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   const { db, adapter, options = {} } = params
+  const topicLockNamespace = sql`${sql.table('hub_topics')}`.compile(db).sql
   const wallNow = options.now ?? (() => Date.now())
   const nowSeconds = (): number => Math.floor(wallNow() / 1000)
   const defaultRetention = options.defaultRetention ?? 0
@@ -166,7 +167,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
   async function lockTopicOccupancy(trx: Kysely<HubTables>, topicID: string): Promise<void> {
     if (adapter.kind === 'postgres') {
-      await sql`select pg_advisory_xact_lock(hashtextextended(${`topic-lock:${topicID}`}, 0))`.execute(
+      await sql`select pg_advisory_xact_lock(hashtextextended(${`topic-lock:${topicLockNamespace}:${topicID}`}, 0))`.execute(
         trx,
       )
     }

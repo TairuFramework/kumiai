@@ -47,6 +47,31 @@ describe.skipIf(postgres == null)('HubStore CAS atomicity (separate Postgres con
     return stores
   }
 
+  test('equal topics in separate table prefixes do not share advisory locks', async () => {
+    if (postgres == null) throw new Error('Postgres is unavailable')
+    const firstDB = await postgres.open()
+    const secondDB = await postgres.open()
+    for (const db of [firstDB, secondDB]) db.register(createHubStoreDefinition())
+    const firstTables = await hubTables(firstDB)
+    const secondTables = await hubTables(secondDB)
+    const topicID = 'topic:independent-prefixes'
+    await firstTables.transaction().execute(async (first) => {
+      await createHubStore({ db: first, adapter: firstDB.adapter }).subscribe({
+        subscriberDID: DID,
+        topicID,
+      })
+      await secondTables.transaction().execute(async (second) => {
+        await sql`SET LOCAL lock_timeout = '1s'`.execute(second)
+        await expect(
+          createHubStore({ db: second, adapter: secondDB.adapter }).subscribe({
+            subscriberDID: DID,
+            topicID,
+          }),
+        ).resolves.toEqual(expect.any(String))
+      })
+    })
+  })
+
   test('N publishers racing at the same head: exactly one append is accepted', async () => {
     const N = 8
     const stores = await freshStores(N + 1)

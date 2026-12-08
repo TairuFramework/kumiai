@@ -823,8 +823,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
     })
 
-    test('a dropped mailbox publish does not advance the path head', async () => {
-      const { store, chain, rotation, topicIDs } = await setup()
+    test('a member mailbox publish without recipients leaves no retained frame', async () => {
+      const { store, chain, topicIDs } = await setup()
       await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] })
       await expect(
         store.publish({
@@ -834,7 +834,14 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           chain: { kind: 'member', chainID: chain.chainID },
         }),
       ).resolves.toMatchObject({ outcome: 'no-recipients' })
-      await expect(store.publish(rotation)).resolves.toMatchObject({ outcome: 'inserted' })
+      await store.subscribe({
+        subscriberDID: DID,
+        topicID: topicIDs[2],
+        chain: { kind: 'member', chainID: chain.chainID },
+      })
+      await expect(
+        store.fetchTopic({ subscriberDID: DID, topicID: topicIDs[2] }),
+      ).resolves.toMatchObject({ messages: [], head: null })
     })
 
     test('path heads are independent across branches and survive trim', async () => {

@@ -325,9 +325,13 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     did: string
     topicID: string
     proof?: string
+    subscribe?: boolean
   }): Promise<TopicBinding | false | 'unbound'> {
     try {
+      const binding = await store.getTopicBinding({ topicID: params.topicID })
+      if (binding !== null && params.subscribe) consumeDID(params.did)
       return await chain.authorizeRead({
+        binding,
         did: params.did,
         topicID: params.topicID,
         get proof() {
@@ -339,11 +343,11 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     }
   }
 
-  function consumeDID(did: string): void {
+  function consumeDID(did: string, message = 'Request rate limit exceeded for DID'): void {
     if (!didLimiter.tryConsume(did))
       throw new HandlerError({
         code: HUB_ERROR_CODES.rateLimited,
-        message: 'Request rate limit exceeded for DID',
+        message,
       })
   }
 
@@ -400,7 +404,9 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const senderDID = getClientDID(ctx)
       let authorization: PublishAuthorization
       try {
+        const binding = await store.getTopicBinding({ topicID })
         const replay = await chain.findReplay({
+          binding,
           did: senderDID,
           topicID,
           publishID: ctx.param.publishID,
@@ -409,13 +415,16 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           },
         })
         if (replay !== null) return { sequenceID: replay }
-        consumeDID(senderDID)
-        if (!topicLimiter.tryConsume(topicID))
-          throw new HandlerError({
-            code: HUB_ERROR_CODES.rateLimited,
-            message: 'Publish rate limit exceeded for topic',
-          })
+        if (binding !== null) {
+          consumeDID(senderDID)
+          if (!topicLimiter.tryConsume(topicID))
+            throw new HandlerError({
+              code: HUB_ERROR_CODES.rateLimited,
+              message: 'Publish rate limit exceeded for topic',
+            })
+        }
         authorization = await chain.authorizePublish({
+          binding,
           did: senderDID,
           topicID,
           publishID: ctx.param.publishID,
@@ -464,6 +473,14 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           code: 'EK02',
           message: decision.reason ?? 'Not authorized to publish to topic',
         })
+      }
+      if (!authorization.bound) {
+        consumeDID(senderDID, 'Publish rate limit exceeded for DID')
+        if (!topicLimiter.tryConsume(topicID))
+          throw new HandlerError({
+            code: HUB_ERROR_CODES.rateLimited,
+            message: 'Publish rate limit exceeded for topic',
+          })
       }
       let sequenceID: string
       let deduped: boolean
@@ -527,8 +544,12 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     'hub/v1/subscribe': (async (ctx) => {
       const { topicID, retention } = ctx.param
       const clientDID = getClientDID(ctx)
-      consumeDID(clientDID)
-      const allowed = await authorizeRead({ did: clientDID, topicID, proof: ctx.param.proof })
+      const allowed = await authorizeRead({
+        did: clientDID,
+        topicID,
+        proof: ctx.param.proof,
+        subscribe: true,
+      })
       if (allowed === false) rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
       const decision = normalizeAuthorizeDecision(
         allowed === 'unbound'
@@ -541,6 +562,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           message: decision.reason ?? 'Not authorized to subscribe to topic',
         })
       }
+      if (allowed === 'unbound') consumeDID(clientDID, 'Subscribe rate limit exceeded for DID')
       try {
         const generation = await store.subscribe({
           subscriberDID: clientDID,
@@ -556,7 +578,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     'hub/v1/topic/fetch': (async (ctx) => {
       const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       const subscriberDID = getClientDID(ctx)
-      consumeDID(subscriberDID)
       const allowed = await authorizeRead({ did: subscriberDID, topicID, proof: ctx.param.proof })
       if (allowed === false) rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
       const decision = normalizeAuthorizeDecision(

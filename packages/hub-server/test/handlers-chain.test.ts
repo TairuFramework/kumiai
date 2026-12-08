@@ -225,6 +225,93 @@ describe('chain handlers', () => {
     })
   })
 
+  test.each(['publish', 'subscribe'] as const)(
+    'unbound %s host denials preserve budgets and take priority over limits',
+    async (procedure) => {
+      let allow = false
+      const { handlers } = await setup({
+        rateLimits: { perDID: { rate: 0, burst: 1 }, perTopic: { rate: 0, burst: 1 } },
+        monotonicNow: () => 0,
+        authorize: () => ({ allow, reason: 'Host refused' }),
+      })
+      const request = () =>
+        handlers[`hub/v1/${procedure}`](
+          context({ topicID: 'unbound', payload: toB64(root.publicKey) }),
+        )
+      await expect(request()).rejects.toMatchObject({
+        code: procedure === 'publish' ? 'EK02' : 'HUB_AUTHORIZATION_DENIED',
+        message: 'Host refused',
+      })
+      allow = true
+      await expect(request()).resolves.toBeDefined()
+      await expect(request()).rejects.toMatchObject({
+        code: 'HUB_RATE_LIMITED',
+        message: `${procedure === 'publish' ? 'Publish' : 'Subscribe'} rate limit exceeded for DID`,
+      })
+      allow = false
+      await expect(request()).rejects.toMatchObject({
+        code: procedure === 'publish' ? 'EK02' : 'HUB_AUTHORIZATION_DENIED',
+        message: 'Host refused',
+      })
+    },
+  )
+
+  test('unbound publish ignores chain statement fields before the host decision', async () => {
+    const { handlers } = await setup({
+      authorize: () => ({ allow: false, reason: 'Host refused' }),
+    })
+    await expect(
+      handlers['hub/v1/publish'](
+        context({
+          topicID: 'unbound',
+          payload: toB64(root.publicKey),
+          publishID: 'ordinary',
+          rotation: '!',
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'EK02', message: 'Host refused' })
+  })
+
+  test('unbound fetch never consumes or checks rate limits', async () => {
+    const { handlers, store } = await setup({
+      rateLimits: { perDID: { rate: 0, burst: 1 }, perTopic: { rate: 0, burst: 0 } },
+      monotonicNow: () => 0,
+    })
+    await store.subscribe({ subscriberDID: DID, topicID: 'unbound' })
+    const fetch = () => handlers['hub/v1/topic/fetch'](context({ topicID: 'unbound' }))
+    await expect(fetch()).resolves.toMatchObject({ messages: [] })
+    await expect(fetch()).resolves.toMatchObject({ messages: [] })
+    await handlers['hub/v1/chain/info'](context({ chainID }))
+    await expect(fetch()).resolves.toMatchObject({ messages: [] })
+  })
+
+  test('ordinary bound publishes resolve the binding once after avoiding replay chain reads', async () => {
+    const base = createMemoryStore()
+    let bindingReads = 0
+    let chainReads = 0
+    const store: HubStore = {
+      ...base,
+      getTopicBinding: async (params) => {
+        bindingReads++
+        return base.getTopicBinding(params)
+      },
+      getChain: async (params) => {
+        chainReads++
+        return base.getChain(params)
+      },
+    }
+    const { handlers, prove } = await setup({ store })
+    await prove()
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    bindingReads = 0
+    chainReads = 0
+    await handlers['hub/v1/publish'](
+      context({ topicID: memberTopic, payload: toB64(root.publicKey), publishID: 'member' }),
+    )
+    expect(bindingReads).toBe(1)
+    expect(chainReads).toBe(1)
+  })
+
   test.each(['register', 'prove', 'bind', 'control', 'info'] as const)(
     'exhausted DID limiter refuses chain/%s before decoding',
     async (procedure) => {
@@ -239,7 +326,7 @@ describe('chain handlers', () => {
     },
   )
 
-  test.each(['publish', 'subscribe', 'topic/fetch'] as const)(
+  test.each(['publish', 'subscribe'] as const)(
     'exhausted DID limiter refuses %s before inline proof processing',
     async (procedure) => {
       const { handlers } = await setup({
@@ -249,7 +336,7 @@ describe('chain handlers', () => {
       await handlers['hub/v1/chain/info'](context({ chainID }))
       await expect(
         handlers[`hub/v1/${procedure}`](
-          context({ topicID: memberTopic, payload: toB64(root.publicKey), proof: '!' }),
+          context({ topicID: commitTopic, payload: toB64(root.publicKey), proof: '!' }),
         ),
       ).rejects.toMatchObject({ code: 'HUB_RATE_LIMITED' })
     },

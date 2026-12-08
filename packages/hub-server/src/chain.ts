@@ -40,6 +40,7 @@ export type ChainInfoResult = {
 export type AuthorizePublishParams = {
   did: string
   topicID: string
+  binding: TopicBinding | null
   publishID?: string
   expectedHead?: string | null
   retain?: 'log' | 'mailbox'
@@ -49,7 +50,12 @@ export type AuthorizePublishParams = {
   proof?: Uint8Array
 }
 export type PublishAuthorization = { bound: false } | { bound: true; chain: ChainPublish }
-export type AuthorizeReadParams = { did: string; topicID: string; proof?: Uint8Array }
+export type AuthorizeReadParams = {
+  did: string
+  topicID: string
+  binding?: TopicBinding | null
+  proof?: Uint8Array
+}
 export type ChainLayer = {
   register(params: RegisterParams): Promise<{ chainID: string }>
   bind(params: BindParams): Promise<{ topicIDs: Array<string> }>
@@ -86,8 +92,13 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
     return info
   }
 
-  async function resolveBinding(topicID: string): Promise<TopicBinding | null> {
-    const binding = await store.getTopicBinding({ topicID })
+  async function resolveBinding(params: {
+    topicID: string
+    binding?: TopicBinding | null
+  }): Promise<TopicBinding | null> {
+    const { topicID } = params
+    const binding =
+      params.binding === undefined ? await store.getTopicBinding({ topicID }) : params.binding
     if (binding !== null && (await store.getChain({ chainID: binding.chainID })) === null) {
       throw new Error(`Missing chain row for bound topic ${topicID}`)
     }
@@ -137,34 +148,30 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
   }
 
   async function findReplay(params: AuthorizePublishParams): Promise<string | null> {
-    if (params.publishID === undefined) return null
-    const { did, topicID } = params
-    const binding = await resolveBinding(topicID)
-    if (binding === null) return null
-    const { chainID } = binding
+    const { did, binding, publishID } = params
+    if (publishID === undefined || binding === null) return null
     const rotation = params.rotation
-    if (rotation !== undefined) {
-      const accepted = await store.findAcceptedRotation({ chainID, publishID: params.publishID })
-      if (accepted !== null) {
-        if (
-          binding.kind !== 'commit' ||
-          accepted.rotation === null ||
-          !equalBytes(accepted.rotation, rotation) ||
-          accepted.committerDID !== did ||
-          accepted.acceptedSeq === null ||
-          accepted.parentID === null
-        ) {
-          throw new InvalidStatementError('Accepted rotation identity mismatch')
-        }
-        return accepted.acceptedSeq
-      }
+    if (rotation === undefined) return null
+    const { chainID } = binding
+    const accepted = await store.findAcceptedRotation({ chainID, publishID })
+    if (accepted === null) return null
+    await resolveBinding(params)
+    if (
+      binding.kind !== 'commit' ||
+      accepted.rotation === null ||
+      !equalBytes(accepted.rotation, rotation) ||
+      accepted.committerDID !== did ||
+      accepted.acceptedSeq === null ||
+      accepted.parentID === null
+    ) {
+      throw new InvalidStatementError('Accepted rotation identity mismatch')
     }
-    return null
+    return accepted.acceptedSeq
   }
 
   async function authorizePublish(params: AuthorizePublishParams): Promise<PublishAuthorization> {
     const { did, topicID } = params
-    const binding = await resolveBinding(topicID)
+    const binding = await resolveBinding(params)
     if (binding === null) return { bound: false }
     const { chainID } = binding
     const rotation = params.rotation
@@ -397,8 +404,8 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
     },
     authorizePublish,
     async authorizeRead(params) {
-      const { did, topicID } = params
-      const binding = await resolveBinding(topicID)
+      const { did } = params
+      const binding = await resolveBinding(params)
       if (binding === null) return 'unbound'
       const proof = params.proof
       if (proof !== undefined) await prove({ did, proof })
