@@ -229,8 +229,8 @@ catalogs:
       specifier: ^0.7.4
       version: 0.7.4
     '@kokuin/crypto':
-      specifier: ^0.7.2
-      version: 0.7.2
+      specifier: ^0.7.3
+      version: 0.7.3
     '@kokuin/crypto-napi':
       specifier: ^0.7.5
       version: 0.7.5
@@ -578,7 +578,7 @@ importers:
         version: 0.23.3(@logtape/logtape@2.4.2)
       '@kokuin/crypto':
         specifier: 'catalog:'
-        version: 0.7.2
+        version: 0.7.3
       '@kumiai/hub-conformance':
         specifier: workspace:^
         version: link:../hub-conformance
@@ -707,7 +707,7 @@ importers:
         version: 0.7.4(@logtape/logtape@2.4.2)
       '@kokuin/crypto':
         specifier: 'catalog:'
-        version: 0.7.2
+        version: 0.7.3
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.8.2(@logtape/logtape@2.4.2)
@@ -805,7 +805,7 @@ importers:
     dependencies:
       '@kokuin/crypto':
         specifier: 'catalog:'
-        version: 0.7.2
+        version: 0.7.3
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.8.2(@logtape/logtape@2.4.2)
@@ -992,6 +992,9 @@ importers:
       '@kumiai/hub-tunnel':
         specifier: workspace:^
         version: link:../hub-tunnel
+      '@kumiai/rpc-conformance':
+        specifier: workspace:^
+        version: link:../rpc-conformance
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
@@ -2100,8 +2103,8 @@ packages:
     resolution: {integrity: sha512-ld9T53ZEAgpfqp+nxMjq4lApGlUY+vSURbQrxz6vF6hETQqrzWOyaRTlmCGKc8MtLBy/KZye3h86MQGGEB0JJA==}
     engines: {node: '>=22'}
 
-  '@kokuin/crypto@0.7.2':
-    resolution: {integrity: sha512-7OgV23h7L3+VPetr7E6n2XZ0fM7IgOOa0iwSJ28afhf94QPZQm3gbCmmSFA6073sjYepkgSPQem9BhCkT7rnpA==}
+  '@kokuin/crypto@0.7.3':
+    resolution: {integrity: sha512-iXGwjdXoEeo1lNRuMlZsN2wLTmACC8CyzeimP7woEiMmC2IuFB07/StqvekDG4RD4QnDaaueGW1rvGWZqfxbgQ==}
 
   '@kokuin/expo@0.7.1':
     resolution: {integrity: sha512-SERQs3GiGIql4ABg5tJg3vJAKUZTtSYtGNh7iwCvd4x3uQIg6f2wWo65JGaGdR9sRDAnTRmzODOhuzOSOqQWIQ==}
@@ -2242,8 +2245,16 @@ packages:
     resolution: {integrity: sha512-P4/62zrgfH33CneE3Dn4WhJVA22YUU0eR51wKIan4NVRvwsA0YnPTwWGpNbpuacSujmSFLvyzpyuR30+fbq2Ew==}
     engines: {node: '>= 20.19.0'}
 
+  '@noble/curves@2.5.0':
+    resolution: {integrity: sha512-5PmvPl+TYtKIANX9oGbLxmwjRI2LDwO4jtu5KdHZxm+jVKpRcs8BGlBj3kZjIPkYnVMyEzEzdSXHtsuhcMuidQ==}
+    engines: {node: '>= 20.19.0'}
+
   '@noble/hashes@2.4.0':
     resolution: {integrity: sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA==}
+    engines: {node: '>= 20.19.0'}
+
+  '@noble/hashes@2.5.0':
+    resolution: {integrity: sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA==}
     engines: {node: '>= 20.19.0'}
 
   '@noble/post-quantum@0.7.1':
@@ -5857,7 +5868,7 @@ snapshots:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
       '@enkaku/protocol': 0.23.5(@logtape/logtape@2.4.2)
       '@kokuin/capability': 0.7.6(@logtape/logtape@2.4.2)
-      '@kokuin/crypto': 0.7.2
+      '@kokuin/crypto': 0.7.3
       '@kokuin/token': 0.8.2(@logtape/logtape@2.4.2)
       '@sozai/async': 0.4.6
       '@sozai/event': 0.1.7(@logtape/logtape@2.4.2)
@@ -6479,7 +6490,7 @@ snapshots:
 
   '@kokuin/capability@0.7.6(@logtape/logtape@2.4.2)':
     dependencies:
-      '@kokuin/crypto': 0.7.2
+      '@kokuin/crypto': 0.7.3
       '@kokuin/token': 0.8.2(@logtape/logtape@2.4.2)
       '@noble/hashes': 2.4.0
       '@sozai/bytes': 0.1.0
@@ -6488,7 +6499,7 @@ snapshots:
 
   '@kokuin/controller@0.7.4(@logtape/logtape@2.4.2)':
     dependencies:
-      '@kokuin/crypto': 0.7.2
+      '@kokuin/crypto': 0.7.3
       '@kokuin/token': 0.8.2(@logtape/logtape@2.4.2)
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
@@ -6525,7 +6536,7 @@ snapshots:
 
   '@kokuin/crypto-napi@0.7.5':
     dependencies:
-      '@kokuin/crypto': 0.7.2
+      '@kokuin/crypto': 0.7.3
       '@kokuin/crypto-node': 0.7.2
     optionalDependencies:
       '@kokuin/crypto-napi-darwin-arm64': 0.7.5
@@ -6539,16 +6550,16 @@ snapshots:
 
   '@kokuin/crypto-node@0.7.2':
     dependencies:
-      '@kokuin/crypto': 0.7.2
+      '@kokuin/crypto': 0.7.3
 
-  '@kokuin/crypto@0.7.2':
+  '@kokuin/crypto@0.7.3':
     dependencies:
-      '@noble/curves': 2.4.0
-      '@noble/hashes': 2.4.0
+      '@noble/curves': 2.5.0
+      '@noble/hashes': 2.5.0
 
   '@kokuin/expo@0.7.1(@logtape/logtape@2.4.2)(expo@58.1.1(@babel/core@7.29.17(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))':
     dependencies:
-      '@kokuin/crypto': 0.7.2
+      '@kokuin/crypto': 0.7.3
       '@kokuin/otel': 0.7.0(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.8.2(@logtape/logtape@2.4.2)
       '@sozai/codec': 0.5.0
@@ -6569,7 +6580,7 @@ snapshots:
 
   '@kokuin/token@0.7.1(@logtape/logtape@2.4.2)':
     dependencies:
-      '@kokuin/crypto': 0.7.2
+      '@kokuin/crypto': 0.7.3
       '@kokuin/otel': 0.7.0(@logtape/logtape@2.4.2)
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
@@ -6583,7 +6594,7 @@ snapshots:
 
   '@kokuin/token@0.8.2(@logtape/logtape@2.4.2)':
     dependencies:
-      '@kokuin/crypto': 0.7.2
+      '@kokuin/crypto': 0.7.3
       '@kokuin/otel': 0.7.0(@logtape/logtape@2.4.2)
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
@@ -6683,7 +6694,13 @@ snapshots:
     dependencies:
       '@noble/hashes': 2.4.0
 
+  '@noble/curves@2.5.0':
+    dependencies:
+      '@noble/hashes': 2.5.0
+
   '@noble/hashes@2.4.0': {}
+
+  '@noble/hashes@2.5.0': {}
 
   '@noble/post-quantum@0.7.1':
     dependencies:

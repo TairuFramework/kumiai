@@ -30,6 +30,7 @@ import type { GroupProcedureHandlers } from './handlers.js'
 import type { ReceiveLaneEnded, SubscribeFailure } from './hub-mux.js'
 import type { AppOutboxCleared } from './log-delivery.js'
 import type { GroupProtocolDefinition } from './protocol.js'
+import type { RecoveryJournal } from './recovery-journal.js'
 
 export const DEFAULT_RECOVERY_TIMEOUT_MS = 5000
 export const DEFAULT_RECOVERY_JITTER_MS = 250
@@ -48,6 +49,7 @@ export type GroupPeerMLSParams = {
   appOutboxLimit: number
   onAppOutboxCleared?: (event: AppOutboxCleared) => void | Promise<void>
   journal: CommitJournal
+  recoveryJournal?: RecoveryJournal
   anchorStore: AnchorStore
   appCursorStore: AppCursorStore
   adoptJournalled: (journal: Uint8Array) => Promise<void>
@@ -126,6 +128,7 @@ export type GroupPeerParams<Protocols extends Record<string, GroupProtocolDefini
       appOutbox?: undefined
       appOutboxLimit?: undefined
       journal?: undefined
+      recoveryJournal?: undefined
       adoptJournalled?: undefined
       anchorStore?: undefined
       appCursorStore?: undefined

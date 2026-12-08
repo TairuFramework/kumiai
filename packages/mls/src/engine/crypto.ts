@@ -125,7 +125,7 @@ type AeadDecryptParams = {
   ciphertext: Uint8Array
 }
 
-function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
+function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng, crypto: KokuinCryptoProvider): Hpke {
   const { kem } = hpkeAlg
 
   let aeadKeySize: number
@@ -248,9 +248,10 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
       info: Uint8Array,
       aad?: Uint8Array,
     ): Promise<{ ct: Uint8Array; enc: Uint8Array }> {
-      const { sharedSecret, enc } = kem.encap({
+      const { sharedSecret, enc } = await kem.encap({
         recipientPublicKey: unwrapKey(publicKey),
         randomBytes: rng.randomBytes,
+        crypto,
       })
       const { key, baseNonce } = keySchedule(sharedSecret, info)
       const ct = aeadEncrypt({ key, nonce: baseNonce, aad: aad ?? new Uint8Array(0), plaintext })
@@ -264,7 +265,11 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
       info: Uint8Array,
       aad?: Uint8Array,
     ): Promise<Uint8Array> {
-      const sharedSecret = kem.decap({ enc: kemOutput, recipientPrivateKey: unwrapKey(privateKey) })
+      const sharedSecret = await kem.decap({
+        enc: kemOutput,
+        recipientPrivateKey: unwrapKey(privateKey),
+        crypto,
+      })
       const { key, baseNonce } = keySchedule(sharedSecret, info)
       return aeadDecrypt({ key, nonce: baseNonce, aad: aad ?? new Uint8Array(0), ciphertext })
     },
@@ -324,9 +329,10 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
       length: number,
       info: Uint8Array,
     ): Promise<{ enc: Uint8Array; secret: Uint8Array }> {
-      const { sharedSecret, enc } = kem.encap({
+      const { sharedSecret, enc } = await kem.encap({
         recipientPublicKey: unwrapKey(publicKey),
         randomBytes: rng.randomBytes,
+        crypto,
       })
       const { exporterSecret } = keySchedule(sharedSecret, info)
       const secret = labeledExpand({
@@ -347,7 +353,11 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
       length: number,
       info: Uint8Array,
     ): Promise<Uint8Array> {
-      const sharedSecret = kem.decap({ enc: kemOutput, recipientPrivateKey: unwrapKey(privateKey) })
+      const sharedSecret = await kem.decap({
+        enc: kemOutput,
+        recipientPrivateKey: unwrapKey(privateKey),
+        crypto,
+      })
       const { exporterSecret } = keySchedule(sharedSecret, info)
       return labeledExpand({
         hash: kdfHash,
@@ -360,13 +370,13 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
     },
 
     async deriveKeyPair(ikm: Uint8Array): Promise<{ privateKey: unknown; publicKey: unknown }> {
-      const { privateKey, publicKey } = kem.deriveKeyPair(ikm)
+      const { privateKey, publicKey } = await kem.deriveKeyPair(ikm, crypto)
       return { privateKey: wrapPrivateKey(privateKey), publicKey: wrapPublicKey(publicKey) }
     },
 
     async generateKeyPair(): Promise<{ privateKey: unknown; publicKey: unknown }> {
       const privateKey = rng.randomBytes(kem.privateKeyLength)
-      const publicKey = kem.publicKeyFromPrivate(privateKey)
+      const publicKey = await kem.publicKeyFromPrivate(privateKey, crypto)
       return { privateKey: wrapPrivateKey(privateKey), publicKey: wrapPublicKey(publicKey) }
     },
     keyLength: aeadKeySize,
@@ -396,7 +406,7 @@ export function createNobleCryptoProvider(options?: NobleCryptoProviderOptions):
         hash: makeHash(config.hash),
         kdf: makeKdf(config.kdf),
         signature: makeSignature({ scheme: config.signature, crypto, rng }),
-        hpke: makeHpke(config, rng),
+        hpke: makeHpke(config, rng, crypto),
         rng,
         id,
       }

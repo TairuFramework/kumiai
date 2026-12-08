@@ -214,6 +214,13 @@ failure:
 Neither the anchor nor the cursor can be re-derived. The anchor sits at an epoch the live handle then
 runs past, and MLS ratchets forward, so a rebooted handle can never re-export it.
 
+The optional per-group `recoveryJournal: RecoveryJournal` peer parameter stores recovery commit bytes,
+publication and request metadata, an adoption fingerprint, abandoned publication identities, and owed re-enact intent.
+It stores no secrets: no private keys, MLS pending state, or confirmation keys.
+Hosts must atomically persist each journal operation across its record, intent and abandoned identities.
+The peer persists the commit cursor before pruning identities strictly behind it.
+Hosts must pass `testRecoveryJournalConformance` from `@kumiai/rpc-conformance`.
+
 `adoptJournalled` is the restart half of a pending commit's `onAccepted`, and must be idempotent: the
 peer cannot tell an entry whose `onAccepted` already ran from one whose process died before it, so a
 Welcome goes out again - at-least-once, by design.
@@ -263,3 +270,29 @@ entries stashed by an earlier automatic heal. Each entry is handed out once.
 `onStrand` and terminal `onRecovery` notices run after the producing commit-lane operation settles.
 `started` is dispatched earlier. None is awaited; throws and rejections are swallowed. `onAppWindowPruned`
 retains its existing behaviour.
+
+## Recovery journal abandoned publications
+
+`RecoveryJournal.abandoned()` returns an isolated snapshot of abandoned publication identities: position and commit digest, without secret material.
+`markAbandoned` atomically marks the matching record and remembers its identity before allowing replacement.
+Repeated markers are idempotent. Markers for other publications change nothing.
+The list survives record replacement and `clear(publishID)`, independently of records and owed intent.
+The walk skips work only when both position and digest match a listed identity.
+`forgetAbandonedBefore({ position })` idempotently removes identities strictly before the supplied durable commit cursor.
+The peer calls it only after persisting that cursor, or after loading it on restart.
+Entries at or ahead of the cursor remain recognisable. Failed pruning safely retains extra entries.
+A stranded cursor advances through abandoned work only when the peer was not already stranded.
+Earlier unresolved commits therefore remain available after restart.
+
+`put` accepts only unpublished records, without `position`, `fingerprint` or `abandoned`.
+Reusing a stored `publishID` requires an identical payload, including commit bytes, request bytes and `freshIn`.
+An identical re-put preserves existing outcome fields. A different payload rejects without changing journal state.
+`markPublished` rejects abandoned records. For an open record, the first successful publication marker wins.
+`markAbandoned` rejects a position different from the record's published position without changing the record or identities.
+Markers for another publication remain no-ops. Identical repeated markers remain idempotent.
+Positions use the peer walk's lexicographic string ordering. The abandoned snapshot has no specified ordering.
+
+Bootstrap intents name their recovery `publishID`.
+A restart finalises bootstrap only for an adopted or already cleared publication.
+An unresolved successor lookup preserves `awaitingBootstrap` until reconciliation proves the outcome.
+Only a lost, abandoned or proven unadopted publication moves its entries into `inFlight` for a later heal.

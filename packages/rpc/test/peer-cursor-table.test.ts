@@ -6,498 +6,510 @@ import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { encodeMemoryCommit, memoryEntryID } from './fixtures/memory-group-mls.js'
-import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
+import {
+  buildLedgerCommit,
+  makeMLSPeer as createPeer,
+  type MakeMLSPeerParams,
+} from './fixtures/peer.js'
 
-const flush = (ms = 30) => new Promise((r) => setTimeout(r, ms))
+describe.each(['memory', 'absent'] as const)('recovery journal %s', (journal) => {
+  const makeMLSPeer = (params: MakeMLSPeerParams) =>
+    createPeer({
+      ...params,
+      options: { ...params.options, recoveryJournal: journal === 'absent' ? null : undefined },
+    })
 
-type WaitForParams = {
-  condition: () => boolean
-  description: string
-  timeoutMs?: number
-}
+  const flush = (ms = 30) => new Promise((r) => setTimeout(r, ms))
 
-async function waitFor({ condition, description, timeoutMs = 3000 }: WaitForParams) {
-  const start = performance.now()
-  while (!condition()) {
-    if (performance.now() - start > timeoutMs) {
-      throw new Error(`Timeout waiting for ${description} after ${timeoutMs}ms`)
-    }
-    await new Promise((r) => setTimeout(r, 5))
+  type WaitForParams = {
+    condition: () => boolean
+    description: string
+    timeoutMs?: number
   }
-}
 
-function heals(hub: FakeHub, recoverySecret: Uint8Array): Array<unknown> {
-  const topic = rendezvousTopic(recoverySecret)
-  return hub.published.filter((m) => {
-    if (m.topicID !== topic) return false
-    try {
-      return decodeHandshakeFrame(m.payload).kind === HANDSHAKE_KIND.recoveryRequest
-    } catch {
-      return false
+  async function waitFor({ condition, description, timeoutMs = 3000 }: WaitForParams) {
+    const start = performance.now()
+    while (!condition()) {
+      if (performance.now() - start > timeoutMs) {
+        throw new Error(`Timeout waiting for ${description} after ${timeoutMs}ms`)
+      }
+      await new Promise((r) => setTimeout(r, 5))
     }
-  })
-}
+  }
 
-const fastRecovery = { timeoutMs: 100, getDelayMs: () => 5, deadlineMs: 300 }
-
-const members = ['alice', 'bob', 'carol']
-
-describe('a peer that meets its own un-merged commit', { concurrent: false }, () => {
-  test('heals, and its epoch advances — with no journal to repair it', async () => {
-    controlRecoveryClock(5)
-    const hub = new FakeHub()
-    const rs = new Uint8Array(32).fill(0x41)
-
-    await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
-
-    const bob = makeMLSPeer({
-      hub,
-      localDID: 'bob',
-      recoverySecret: rs,
-      options: { epoch: 1, members, recovery: fastRecovery },
+  function heals(hub: FakeHub, recoverySecret: Uint8Array): Array<unknown> {
+    const topic = rendezvousTopic(recoverySecret)
+    return hub.published.filter((m) => {
+      if (m.topicID !== topic) return false
+      try {
+        return decodeHandshakeFrame(m.payload).kind === HANDSHAKE_KIND.recoveryRequest
+      } catch {
+        return false
+      }
     })
-    await waitFor({
-      condition: () => bob.mls.epoch() === 2,
-      description: "bob applies alice's orphaned commit",
-    })
-    expect(bob.mls.epoch()).toBe(2)
+  }
 
-    const alice = makeMLSPeer({
-      hub,
-      localDID: 'alice',
-      recoverySecret: rs,
-      options: { epoch: 1, members, recovery: fastRecovery },
-    })
-    await waitFor({
-      condition: () => alice.mls.epoch() === 3 && bob.mls.epoch() === 3,
-      description: 'alice heals and the group advances to epoch 3',
-    })
+  const fastRecovery = { timeoutMs: 100, getDelayMs: () => 5, deadlineMs: 300 }
 
-    expect(alice.mls.epoch()).toBe(3)
-    expect(bob.mls.epoch()).toBe(3)
-    expect(heals(hub, rs)).toHaveLength(1)
+  const members = ['alice', 'bob', 'carol']
 
-    expect(alice.mls.seen()).toBe(0)
-    expect(alice.mls.commits()).toBe(0)
+  describe('a peer that meets its own un-merged commit', { concurrent: false }, () => {
+    test('heals, and its epoch advances — with no journal to repair it', async () => {
+      controlRecoveryClock(5)
+      const hub = new FakeHub()
+      const rs = new Uint8Array(32).fill(0x41)
 
-    await alice.peer.dispose()
-    await bob.peer.dispose()
-  })
+      await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
 
-  test('applies none of the commits it jumped over, and heals only once', async () => {
-    controlRecoveryClock(5)
-    const hub = new FakeHub()
-    const rs = new Uint8Array(32).fill(0x42)
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: { epoch: 1, members, recovery: fastRecovery },
+      })
+      await waitFor({
+        condition: () => bob.mls.epoch() === 2,
+        description: "bob applies alice's orphaned commit",
+      })
+      expect(bob.mls.epoch()).toBe(2)
 
-    await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
-    const bob = makeMLSPeer({
-      hub,
-      localDID: 'bob',
-      recoverySecret: rs,
-      options: { epoch: 1, members, recovery: fastRecovery },
-    })
-    await waitFor({
-      condition: () => bob.mls.epoch() === 2,
-      description: "bob applies alice's orphaned commit",
-    })
-    const token = 'signed-token: bob enacted this while alice was dead'
-    await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [token] }) })
-    await waitFor({
-      condition: () => bob.mls.epoch() === 3,
-      description: "bob's own commit lands at epoch 3",
-    })
-    expect(bob.mls.epoch()).toBe(3)
+      const alice = makeMLSPeer({
+        hub,
+        localDID: 'alice',
+        recoverySecret: rs,
+        options: { epoch: 1, members, recovery: fastRecovery },
+      })
+      await waitFor({
+        condition: () => alice.mls.epoch() === 3 && bob.mls.epoch() === 3,
+        description: 'alice heals and the group advances to epoch 3',
+      })
 
-    const alice = makeMLSPeer({
-      hub,
-      localDID: 'alice',
-      recoverySecret: rs,
-      options: { epoch: 1, members, recovery: fastRecovery },
-    })
-    await waitFor({
-      condition: () =>
-        alice.mls.epoch() === 4 && bob.mls.epoch() === 4 && alice.mls.ledgerIDs().length === 1,
-      description: 'alice heals to epoch 4 and refolds the ledger',
+      expect(alice.mls.epoch()).toBe(3)
+      expect(bob.mls.epoch()).toBe(3)
+      expect(heals(hub, rs)).toHaveLength(1)
+
+      expect(alice.mls.seen()).toBe(0)
+      expect(alice.mls.commits()).toBe(0)
+
+      await alice.peer.dispose()
+      await bob.peer.dispose()
     })
 
-    expect(alice.mls.epoch()).toBe(4)
-    expect(bob.mls.epoch()).toBe(4)
-    expect(alice.mls.seen()).toBe(0)
-    expect(alice.mls.commits()).toBe(0)
-    expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(token)])
-    expect(heals(hub, rs)).toHaveLength(1)
+    test('applies none of the commits it jumped over, and heals only once', async () => {
+      controlRecoveryClock(5)
+      const hub = new FakeHub()
+      const rs = new Uint8Array(32).fill(0x42)
 
-    await publishCommit({ hub, senderDID: 'zoe', recoverySecret: rs, epoch: 4 })
-    await waitFor({
-      condition: () => alice.mls.epoch() === 5,
-      description: "zoe's commit reaches alice and applies",
+      await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: { epoch: 1, members, recovery: fastRecovery },
+      })
+      await waitFor({
+        condition: () => bob.mls.epoch() === 2,
+        description: "bob applies alice's orphaned commit",
+      })
+      const token = 'signed-token: bob enacted this while alice was dead'
+      await bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [token] }) })
+      await waitFor({
+        condition: () => bob.mls.epoch() === 3,
+        description: "bob's own commit lands at epoch 3",
+      })
+      expect(bob.mls.epoch()).toBe(3)
+
+      const alice = makeMLSPeer({
+        hub,
+        localDID: 'alice',
+        recoverySecret: rs,
+        options: { epoch: 1, members, recovery: fastRecovery },
+      })
+      await waitFor({
+        condition: () =>
+          alice.mls.epoch() === 4 && bob.mls.epoch() === 4 && alice.mls.ledgerIDs().length === 1,
+        description: 'alice heals to epoch 4 and refolds the ledger',
+      })
+
+      expect(alice.mls.epoch()).toBe(4)
+      expect(bob.mls.epoch()).toBe(4)
+      expect(alice.mls.seen()).toBe(0)
+      expect(alice.mls.commits()).toBe(0)
+      expect(alice.mls.ledgerIDs()).toEqual([memoryEntryID(token)])
+      expect(heals(hub, rs)).toHaveLength(1)
+
+      await publishCommit({ hub, senderDID: 'zoe', recoverySecret: rs, epoch: 4 })
+      await waitFor({
+        condition: () => alice.mls.epoch() === 5,
+        description: "zoe's commit reaches alice and applies",
+      })
+      expect(alice.mls.seen()).toBe(1)
+      expect(alice.mls.commits()).toBe(1)
+      expect(alice.mls.epoch()).toBe(5)
+
+      await alice.peer.dispose()
+      await bob.peer.dispose()
     })
-    expect(alice.mls.seen()).toBe(1)
-    expect(alice.mls.commits()).toBe(1)
-    expect(alice.mls.epoch()).toBe(5)
-
-    await alice.peer.dispose()
-    await bob.peer.dispose()
-  })
-})
-
-describe('a hostile commit cannot make an honest peer do expensive work', {
-  concurrent: false,
-}, () => {
-  const removed = (did: string): boolean => did !== 'mallory'
-
-  test('a removed member’s policy-refused commit is poison, and nobody heals', async () => {
-    const hub = new FakeHub()
-    const rs = new Uint8Array(32).fill(0x43)
-    const bob = makeMLSPeer({
-      hub,
-      localDID: 'bob',
-      recoverySecret: rs,
-      options: { acceptsCommitter: removed, recovery: fastRecovery },
-    })
-    const carol = makeMLSPeer({
-      hub,
-      localDID: 'carol',
-      recoverySecret: rs,
-      options: {
-        acceptsCommitter: removed,
-        recovery: fastRecovery,
-      },
-    })
-    await flush()
-
-    await publishCommit({ hub, senderDID: 'mallory', recoverySecret: rs, epoch: 1 })
-    await waitFor({
-      condition: () => bob.mls.seen() === 1 && carol.mls.seen() === 1,
-      description: 'both peers read the poison frame',
-    })
-    await flush(fastRecovery.deadlineMs)
-
-    expect(bob.mls.seen()).toBe(1)
-    expect(bob.mls.commits()).toBe(0)
-    expect(bob.mls.epoch()).toBe(1)
-    expect(carol.mls.seen()).toBe(1)
-    expect(carol.mls.epoch()).toBe(1)
-
-    expect(heals(hub, rs)).toHaveLength(0)
-
-    await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
-    await waitFor({
-      condition: () => bob.mls.epoch() === 2 && carol.mls.epoch() === 2,
-      description: 'the honest commit lands behind the poison and applies',
-    })
-    expect(bob.mls.epoch()).toBe(2)
-    expect(carol.mls.epoch()).toBe(2)
-    expect(heals(hub, rs)).toHaveLength(0)
-
-    await bob.peer.dispose()
-    await carol.peer.dispose()
   })
 
-  test('and still nobody heals when the hub swears each peer sent it themselves', async () => {
-    const hub = new FakeHub()
-    const rs = new Uint8Array(32).fill(0x44)
-    hub.lieAboutSender((message, readerDID) =>
-      message.topicID === commitTopic(rs) ? readerDID : message.senderDID,
-    )
+  describe('a hostile commit cannot make an honest peer do expensive work', {
+    concurrent: false,
+  }, () => {
+    const removed = (did: string): boolean => did !== 'mallory'
 
-    const bob = makeMLSPeer({
-      hub,
-      localDID: 'bob',
-      recoverySecret: rs,
-      options: { acceptsCommitter: removed, recovery: fastRecovery },
-    })
-    const carol = makeMLSPeer({
-      hub,
-      localDID: 'carol',
-      recoverySecret: rs,
-      options: {
-        acceptsCommitter: removed,
-        recovery: fastRecovery,
-      },
-    })
-    await flush()
+    test('a removed member’s policy-refused commit is poison, and nobody heals', async () => {
+      const hub = new FakeHub()
+      const rs = new Uint8Array(32).fill(0x43)
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: { acceptsCommitter: removed, recovery: fastRecovery },
+      })
+      const carol = makeMLSPeer({
+        hub,
+        localDID: 'carol',
+        recoverySecret: rs,
+        options: {
+          acceptsCommitter: removed,
+          recovery: fastRecovery,
+        },
+      })
+      await flush()
 
-    await publishCommit({ hub, senderDID: 'mallory', recoverySecret: rs, epoch: 1 })
-    await waitFor({
-      condition: () => bob.mls.lastSender() === 'bob' && carol.mls.lastSender() === 'carol',
-      description: 'both peers read the frame the hub mis-attributed to them',
-    })
-    await flush(fastRecovery.deadlineMs)
+      await publishCommit({ hub, senderDID: 'mallory', recoverySecret: rs, epoch: 1 })
+      await waitFor({
+        condition: () => bob.mls.seen() === 1 && carol.mls.seen() === 1,
+        description: 'both peers read the poison frame',
+      })
+      await flush(fastRecovery.deadlineMs)
 
-    expect(heals(hub, rs)).toHaveLength(0)
-    expect(bob.mls.epoch()).toBe(1)
-    expect(bob.mls.commits()).toBe(0)
-    expect(carol.mls.epoch()).toBe(1)
+      expect(bob.mls.seen()).toBe(1)
+      expect(bob.mls.commits()).toBe(0)
+      expect(bob.mls.epoch()).toBe(1)
+      expect(carol.mls.seen()).toBe(1)
+      expect(carol.mls.epoch()).toBe(1)
 
-    expect(bob.mls.lastSender()).toBe('bob')
-    expect(carol.mls.lastSender()).toBe('carol')
+      expect(heals(hub, rs)).toHaveLength(0)
 
-    await bob.peer.dispose()
-    await carol.peer.dispose()
-  })
+      await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
+      await waitFor({
+        condition: () => bob.mls.epoch() === 2 && carol.mls.epoch() === 2,
+        description: 'the honest commit lands behind the poison and applies',
+      })
+      expect(bob.mls.epoch()).toBe(2)
+      expect(carol.mls.epoch()).toBe(2)
+      expect(heals(hub, rs)).toHaveLength(0)
 
-  test('a frame whose bodies nobody can supply is poison, and nobody heals', async () => {
-    const hub = new FakeHub()
-    const rs = new Uint8Array(32).fill(0x45)
-    const bob = makeMLSPeer({
-      hub,
-      localDID: 'bob',
-      recoverySecret: rs,
-      options: { recovery: fastRecovery },
-    })
-    const carol = makeMLSPeer({
-      hub,
-      localDID: 'carol',
-      recoverySecret: rs,
-      options: { recovery: fastRecovery },
-    })
-    await flush()
-
-    const orphan = memoryEntryID('a body nobody can supply')
-    await publishCommit({
-      hub,
-      senderDID: 'mallory',
-      recoverySecret: rs,
-      epoch: 1,
-      commit: encodeMemoryCommit({ epoch: 1, committerDID: 'mallory', entryIDs: [orphan] }),
-    })
-    await waitFor({
-      condition: () => bob.mls.seen() === 1 && carol.mls.seen() === 1,
-      description: 'both peers read the unresolvable frame',
-    })
-    await flush(fastRecovery.deadlineMs)
-
-    expect(bob.mls.seen()).toBe(1)
-    expect(bob.mls.commits()).toBe(0)
-    expect(bob.mls.epoch()).toBe(1)
-    expect(carol.mls.epoch()).toBe(1)
-
-    expect(heals(hub, rs)).toHaveLength(0)
-
-    await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
-    await waitFor({
-      condition: () => bob.mls.epoch() === 2 && carol.mls.epoch() === 2,
-      description: 'the honest commit lands behind the dead frame and applies',
-    })
-    expect(bob.mls.commits()).toBe(1)
-    expect(bob.mls.epoch()).toBe(2)
-    expect(carol.mls.epoch()).toBe(2)
-    expect(heals(hub, rs)).toHaveLength(0)
-
-    await bob.peer.dispose()
-    await carol.peer.dispose()
-  })
-
-  test('a commit that can never be applied is read ONCE, and the cursor never walks back over it', async () => {
-    const hub = new FakeHub()
-    const rs = new Uint8Array(32).fill(0x46)
-    const bob = makeMLSPeer({
-      hub,
-      localDID: 'bob',
-      recoverySecret: rs,
-      options: { acceptsCommitter: removed, recovery: fastRecovery },
-    })
-    await flush()
-
-    await publishCommit({ hub, senderDID: 'mallory', recoverySecret: rs, epoch: 1 })
-    await waitFor({
-      condition: () => bob.mls.seen() === 1,
-      description: 'bob reads the first poison frame',
-    })
-    expect(bob.mls.seen()).toBe(1)
-
-    const orphan = memoryEntryID('a body nobody can supply')
-    await publishCommit({
-      hub,
-      senderDID: 'alice',
-      recoverySecret: rs,
-      epoch: 1,
-      commit: encodeMemoryCommit({ epoch: 1, committerDID: 'alice', entryIDs: [orphan] }),
-    })
-    await waitFor({
-      condition: () => bob.mls.seen() === 2,
-      description: 'bob reads the second poison frame',
-    })
-    expect(bob.mls.seen()).toBe(2)
-    expect(bob.mls.commits()).toBe(0)
-    expect(bob.mls.epoch()).toBe(1)
-
-    const token = 'signed-token: carol is an admin'
-    await publishCommit({
-      hub,
-      senderDID: 'alice',
-      recoverySecret: rs,
-      epoch: 1,
-      entries: [token],
-    })
-    await waitFor({
-      condition: () => bob.mls.seen() === 3,
-      description: 'bob reads the honest frame behind the dead ones',
+      await bob.peer.dispose()
+      await carol.peer.dispose()
     })
 
-    expect(bob.mls.seen()).toBe(3)
-    expect(bob.mls.commits()).toBe(1)
-    expect(bob.mls.epoch()).toBe(2)
-    expect(bob.mls.ledgerIDs()).toEqual([memoryEntryID(token)])
-    expect(heals(hub, rs)).toHaveLength(0)
+    test('and still nobody heals when the hub swears each peer sent it themselves', async () => {
+      const hub = new FakeHub()
+      const rs = new Uint8Array(32).fill(0x44)
+      hub.lieAboutSender((message, readerDID) =>
+        message.topicID === commitTopic(rs) ? readerDID : message.senderDID,
+      )
 
-    await bob.peer.dispose()
-  })
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: { acceptsCommitter: removed, recovery: fastRecovery },
+      })
+      const carol = makeMLSPeer({
+        hub,
+        localDID: 'carol',
+        recoverySecret: rs,
+        options: {
+          acceptsCommitter: removed,
+          recovery: fastRecovery,
+        },
+      })
+      await flush()
 
-  test('a forged epoch claim buys exactly ONE heal per frame, and does not wedge or loop', async () => {
-    const hub = new FakeHub()
-    const rs = new Uint8Array(32).fill(0x4a)
-    const bob = makeMLSPeer({
-      hub,
-      localDID: 'bob',
-      recoverySecret: rs,
-      options: { members, recovery: fastRecovery },
+      await publishCommit({ hub, senderDID: 'mallory', recoverySecret: rs, epoch: 1 })
+      await waitFor({
+        condition: () => bob.mls.lastSender() === 'bob' && carol.mls.lastSender() === 'carol',
+        description: 'both peers read the frame the hub mis-attributed to them',
+      })
+      await flush(fastRecovery.deadlineMs)
+
+      expect(heals(hub, rs)).toHaveLength(0)
+      expect(bob.mls.epoch()).toBe(1)
+      expect(bob.mls.commits()).toBe(0)
+      expect(carol.mls.epoch()).toBe(1)
+
+      expect(bob.mls.lastSender()).toBe('bob')
+      expect(carol.mls.lastSender()).toBe('carol')
+
+      await bob.peer.dispose()
+      await carol.peer.dispose()
     })
-    await flush()
-    const healthy = bob.mls.epoch()
 
-    await publishCommit({
-      hub,
-      senderDID: 'mallory',
-      recoverySecret: rs,
-      epoch: 0,
-      commit: encodeMemoryCommit({ epoch: healthy + 999, committerDID: 'mallory', entryIDs: [] }),
-    })
-    await waitFor({
-      condition: () => heals(hub, rs).length === 1,
-      description: 'the forged epoch claim buys exactly one heal',
-    })
+    test('a frame whose bodies nobody can supply is poison, and nobody heals', async () => {
+      const hub = new FakeHub()
+      const rs = new Uint8Array(32).fill(0x45)
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: { recovery: fastRecovery },
+      })
+      const carol = makeMLSPeer({
+        hub,
+        localDID: 'carol',
+        recoverySecret: rs,
+        options: { recovery: fastRecovery },
+      })
+      await flush()
 
-    expect(heals(hub, rs)).toHaveLength(1)
-    expect(bob.mls.epoch()).toBeLessThan(healthy + 999)
-
-    const before = bob.mls.epoch()
-    await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: before })
-    await waitFor({
-      condition: () => bob.mls.epoch() === before + 1,
-      description: "the group's next honest commit applies",
-    })
-    expect(bob.mls.epoch()).toBe(before + 1)
-    expect(heals(hub, rs)).toHaveLength(1)
-
-    await bob.peer.dispose()
-  })
-})
-
-describe('a peer that must recover before it can commit', { concurrent: false }, () => {
-  test('is told so, and the commit does not happen', async () => {
-    const hub = new FakeHub()
-    const rs = new Uint8Array(32).fill(0x48)
-
-    await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
-    const alice = makeMLSPeer({
-      hub,
-      localDID: 'alice',
-      recoverySecret: rs,
-      options: {
+      const orphan = memoryEntryID('a body nobody can supply')
+      await publishCommit({
+        hub,
+        senderDID: 'mallory',
+        recoverySecret: rs,
         epoch: 1,
-        recovery: { timeoutMs: 40, getDelayMs: () => 5 },
-      },
+        commit: encodeMemoryCommit({ epoch: 1, committerDID: 'mallory', entryIDs: [orphan] }),
+      })
+      await waitFor({
+        condition: () => bob.mls.seen() === 1 && carol.mls.seen() === 1,
+        description: 'both peers read the unresolvable frame',
+      })
+      await flush(fastRecovery.deadlineMs)
+
+      expect(bob.mls.seen()).toBe(1)
+      expect(bob.mls.commits()).toBe(0)
+      expect(bob.mls.epoch()).toBe(1)
+      expect(carol.mls.epoch()).toBe(1)
+
+      expect(heals(hub, rs)).toHaveLength(0)
+
+      await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
+      await waitFor({
+        condition: () => bob.mls.epoch() === 2 && carol.mls.epoch() === 2,
+        description: 'the honest commit lands behind the dead frame and applies',
+      })
+      expect(bob.mls.commits()).toBe(1)
+      expect(bob.mls.epoch()).toBe(2)
+      expect(carol.mls.epoch()).toBe(2)
+      expect(heals(hub, rs)).toHaveLength(0)
+
+      await bob.peer.dispose()
+      await carol.peer.dispose()
     })
-    await flush(120)
-    expect(alice.mls.epoch()).toBe(1)
 
-    await expect(
-      alice.peer.commit({
-        build: buildLedgerCommit({ member: alice, tokens: ['signed-token: a'] }),
-      }),
-    ).rejects.toThrow(RecoveryRequiredError)
-    expect(hub.published.filter((m) => m.topicID === commitTopic(rs))).toHaveLength(1)
-    expect(alice.journal.slot()).toBeNull()
+    test('a commit that can never be applied is read ONCE, and the cursor never walks back over it', async () => {
+      const hub = new FakeHub()
+      const rs = new Uint8Array(32).fill(0x46)
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: { acceptsCommitter: removed, recovery: fastRecovery },
+      })
+      await flush()
 
-    await alice.peer.dispose()
-  })
-})
+      await publishCommit({ hub, senderDID: 'mallory', recoverySecret: rs, epoch: 1 })
+      await waitFor({
+        condition: () => bob.mls.seen() === 1,
+        description: 'bob reads the first poison frame',
+      })
+      expect(bob.mls.seen()).toBe(1)
 
-describe('a peer the group left behind', { concurrent: false }, () => {
-  test('learns it from a later frame, not from the one it could not apply, and heals', async () => {
-    controlRecoveryClock(5)
-    const hub = new FakeHub()
-    const rs = new Uint8Array(32).fill(0x46)
-
-    const token = 'signed-token: a body bob was never given'
-    await publishCommit({
-      hub,
-      senderDID: 'alice',
-      recoverySecret: rs,
-      epoch: 1,
-      commit: encodeMemoryCommit({
+      const orphan = memoryEntryID('a body nobody can supply')
+      await publishCommit({
+        hub,
+        senderDID: 'alice',
+        recoverySecret: rs,
         epoch: 1,
-        committerDID: 'alice',
-        entryIDs: [memoryEntryID(token)],
-      }),
-    })
-    await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 2 })
+        commit: encodeMemoryCommit({ epoch: 1, committerDID: 'alice', entryIDs: [orphan] }),
+      })
+      await waitFor({
+        condition: () => bob.mls.seen() === 2,
+        description: 'bob reads the second poison frame',
+      })
+      expect(bob.mls.seen()).toBe(2)
+      expect(bob.mls.commits()).toBe(0)
+      expect(bob.mls.epoch()).toBe(1)
 
-    const carol = makeMLSPeer({
-      hub,
-      localDID: 'carol',
-      recoverySecret: rs,
-      options: { epoch: 3, members, recovery: fastRecovery },
-    })
-    await carol.peer.resync()
+      const token = 'signed-token: carol is an admin'
+      await publishCommit({
+        hub,
+        senderDID: 'alice',
+        recoverySecret: rs,
+        epoch: 1,
+        entries: [token],
+      })
+      await waitFor({
+        condition: () => bob.mls.seen() === 3,
+        description: 'bob reads the honest frame behind the dead ones',
+      })
 
-    const bob = makeMLSPeer({
-      hub,
-      localDID: 'bob',
-      recoverySecret: rs,
-      options: { epoch: 1, members, recovery: fastRecovery },
-    })
-    await drainUntil({
-      done: () => bob.mls.epoch() === 4 && carol.mls.epoch() === 4,
-      description: 'bob heals and the group advances to epoch 4',
+      expect(bob.mls.seen()).toBe(3)
+      expect(bob.mls.commits()).toBe(1)
+      expect(bob.mls.epoch()).toBe(2)
+      expect(bob.mls.ledgerIDs()).toEqual([memoryEntryID(token)])
+      expect(heals(hub, rs)).toHaveLength(0)
+
+      await bob.peer.dispose()
     })
 
-    expect(bob.mls.epoch()).toBe(4)
-    expect(carol.mls.epoch()).toBe(4)
-    expect(heals(hub, rs)).toHaveLength(1)
-    expect(bob.mls.seen()).toBe(1)
-    expect(bob.mls.commits()).toBe(0)
+    test('a forged epoch claim buys exactly ONE heal per frame, and does not wedge or loop', async () => {
+      const hub = new FakeHub()
+      const rs = new Uint8Array(32).fill(0x4a)
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: { members, recovery: fastRecovery },
+      })
+      await flush()
+      const healthy = bob.mls.epoch()
 
-    await bob.peer.dispose()
-    await carol.peer.dispose()
+      await publishCommit({
+        hub,
+        senderDID: 'mallory',
+        recoverySecret: rs,
+        epoch: 0,
+        commit: encodeMemoryCommit({ epoch: healthy + 999, committerDID: 'mallory', entryIDs: [] }),
+      })
+      await waitFor({
+        condition: () => heals(hub, rs).length === 1,
+        description: 'the forged epoch claim buys exactly one heal',
+      })
+
+      expect(heals(hub, rs)).toHaveLength(1)
+      expect(bob.mls.epoch()).toBeLessThan(healthy + 999)
+
+      const before = bob.mls.epoch()
+      await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: before })
+      await waitFor({
+        condition: () => bob.mls.epoch() === before + 1,
+        description: "the group's next honest commit applies",
+      })
+      expect(bob.mls.epoch()).toBe(before + 1)
+      expect(heals(hub, rs)).toHaveLength(1)
+
+      await bob.peer.dispose()
+    })
   })
 
-  test('a Welcome joiner reading history it was never part of does not heal on arrival', async () => {
-    const hub = new FakeHub()
-    const rs = new Uint8Array(32).fill(0x47)
+  describe('a peer that must recover before it can commit', { concurrent: false }, () => {
+    test('is told so, and the commit does not happen', async () => {
+      const hub = new FakeHub()
+      const rs = new Uint8Array(32).fill(0x48)
 
-    const daveRole = 'signed-token: dave is a member'
-    await publishCommit({
-      hub,
-      senderDID: 'alice',
-      recoverySecret: rs,
-      epoch: 0,
-      entries: [daveRole],
+      await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
+      const alice = makeMLSPeer({
+        hub,
+        localDID: 'alice',
+        recoverySecret: rs,
+        options: {
+          epoch: 1,
+          recovery: { timeoutMs: 40, getDelayMs: () => 5 },
+        },
+      })
+      await flush(120)
+      expect(alice.mls.epoch()).toBe(1)
+
+      await expect(
+        alice.peer.commit({
+          build: buildLedgerCommit({ member: alice, tokens: ['signed-token: a'] }),
+        }),
+      ).rejects.toThrow(RecoveryRequiredError)
+      expect(hub.published.filter((m) => m.topicID === commitTopic(rs))).toHaveLength(1)
+      expect(alice.journal.slot()).toBeNull()
+
+      await alice.peer.dispose()
     })
-    await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
-    await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 2 })
+  })
 
-    const dave = makeMLSPeer({
-      hub,
-      localDID: 'dave',
-      recoverySecret: rs,
-      options: {
+  describe('a peer the group left behind', { concurrent: false }, () => {
+    test('learns it from a later frame, not from the one it could not apply, and heals', async () => {
+      controlRecoveryClock(5)
+      const hub = new FakeHub()
+      const rs = new Uint8Array(32).fill(0x46)
+
+      const token = 'signed-token: a body bob was never given'
+      await publishCommit({
+        hub,
+        senderDID: 'alice',
+        recoverySecret: rs,
         epoch: 1,
-        bodies: [daveRole],
-        recovery: fastRecovery,
-      },
-    })
-    await waitFor({
-      condition: () => dave.mls.epoch() === 3,
-      description: 'dave walks the log and rises to epoch 3',
+        commit: encodeMemoryCommit({
+          epoch: 1,
+          committerDID: 'alice',
+          entryIDs: [memoryEntryID(token)],
+        }),
+      })
+      await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 2 })
+
+      const carol = makeMLSPeer({
+        hub,
+        localDID: 'carol',
+        recoverySecret: rs,
+        options: { epoch: 3, members, recovery: fastRecovery },
+      })
+      await carol.peer.resync()
+
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: { epoch: 1, members, recovery: fastRecovery },
+      })
+      await drainUntil({
+        done: () => bob.mls.epoch() === 4 && carol.mls.epoch() === 4,
+        description: 'bob heals and the group advances to epoch 4',
+      })
+
+      expect(bob.mls.epoch()).toBe(4)
+      expect(carol.mls.epoch()).toBe(4)
+      expect(heals(hub, rs)).toHaveLength(1)
+      expect(bob.mls.seen()).toBe(1)
+      expect(bob.mls.commits()).toBe(0)
+
+      await bob.peer.dispose()
+      await carol.peer.dispose()
     })
 
-    expect(dave.mls.epoch()).toBe(3)
-    expect(dave.mls.commits()).toBe(2)
-    expect(heals(hub, rs)).toHaveLength(0)
+    test('a Welcome joiner reading history it was never part of does not heal on arrival', async () => {
+      const hub = new FakeHub()
+      const rs = new Uint8Array(32).fill(0x47)
 
-    await dave.peer.dispose()
+      const daveRole = 'signed-token: dave is a member'
+      await publishCommit({
+        hub,
+        senderDID: 'alice',
+        recoverySecret: rs,
+        epoch: 0,
+        entries: [daveRole],
+      })
+      await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 1 })
+      await publishCommit({ hub, senderDID: 'alice', recoverySecret: rs, epoch: 2 })
+
+      const dave = makeMLSPeer({
+        hub,
+        localDID: 'dave',
+        recoverySecret: rs,
+        options: {
+          epoch: 1,
+          bodies: [daveRole],
+          recovery: fastRecovery,
+        },
+      })
+      await waitFor({
+        condition: () => dave.mls.epoch() === 3,
+        description: 'dave walks the log and rises to epoch 3',
+      })
+
+      expect(dave.mls.epoch()).toBe(3)
+      expect(dave.mls.commits()).toBe(2)
+      expect(heals(hub, rs)).toHaveLength(0)
+
+      await dave.peer.dispose()
+    })
   })
 })

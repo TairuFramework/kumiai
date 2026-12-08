@@ -44,6 +44,7 @@ import type {
 } from '@kumiai/rpc'
 import { createGroupPeer } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
+import type { MemoryRecoveryJournal } from '@kumiai/rpc-testing'
 
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import type { WireHub } from './log-hub-over-wire.js'
@@ -156,6 +157,7 @@ export type Member = {
   appOutbox: AppOutbox
   appCursorStore: MemoryAppCursorStore
   journal: MemoryCommitJournal
+  recoveryJournal?: MemoryRecoveryJournal
   stateStore: StateStore
   pendingStore?: Map<string, PendingAppFrame>
   entrySlot: LedgerEntrySlot
@@ -169,6 +171,7 @@ export type MakeMemberParams = {
   entrySlot: LedgerEntrySlot
   handlers?: Record<string, unknown>
   restartOf?: Member
+  recoveryJournal?: MemoryRecoveryJournal
   beforeAdopt?: (next: GroupHandle) => void | Promise<void>
   durablePending?: boolean
   recoveryBinding?: GroupMLSParams['recoveryBinding']
@@ -182,6 +185,7 @@ export function makeMember(params: MakeMemberParams): Member {
   const anchorStore = restartOf?.anchorStore ?? createMemoryAnchorStore()
   const appCursorStore = restartOf?.appCursorStore ?? createMemoryAppCursorStore()
   const journal = restartOf?.journal ?? createMemoryCommitJournal()
+  const recoveryJournal = restartOf?.recoveryJournal ?? params.recoveryJournal
   const stateStore = restartOf?.stateStore ?? createMemoryStateStore()
   const pendingStore =
     restartOf?.pendingStore ??
@@ -231,6 +235,7 @@ export function makeMember(params: MakeMemberParams): Member {
     crypto,
     mls,
     journal,
+    recoveryJournal,
     anchorStore,
     appCursorStore,
     appOutbox,
@@ -254,6 +259,7 @@ export function makeMember(params: MakeMemberParams): Member {
     appCursorStore,
     appOutbox,
     journal,
+    recoveryJournal,
     stateStore,
     pendingStore,
     entrySlot,
