@@ -84,8 +84,6 @@ test('a refused decrypt rejects to the caller and never escapes unhandled', asyn
   await bobCrypto.unwrap({ bytes: framed })
 
   await expect(bobCrypto.unwrap({ bytes: framed })).rejects.toThrow()
-
-  await new Promise((resolve) => setTimeout(resolve, 50))
 })
 
 test('the app topic secret is the MLS exporter under the caller label', async () => {

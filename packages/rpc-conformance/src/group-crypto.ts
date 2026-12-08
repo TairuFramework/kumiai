@@ -273,7 +273,16 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
               ...proofParams,
               requesterDID: bob.did,
             })
+            const bobKey = await bob.crypto.hubEpochKey()
+            expect(bobProof.epoch).toBe(bobKey.epoch)
             expect(bobProof.node).toEqual(node)
+            expect(
+              verifyHubStatement({
+                signed: bobProof.signed,
+                publicKey: bobKey.publicKey,
+                kind: 'proof',
+              }),
+            ).toEqual({ kind: 'proof', ...proofParams, requesterDID: bob.did, node })
             const delegationParams = {
               chainID: CHAIN_ID,
               delegateKey: hubKeyPairFromSeed(new Uint8Array(32).fill(8)).publicKey,

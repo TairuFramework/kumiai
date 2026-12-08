@@ -12,6 +12,7 @@ import {
   testGroupMLSConformance,
   testPendingGroupCryptoConformance,
 } from '@kumiai/rpc-conformance'
+import { equalBytes } from '@sozai/bytes'
 
 import type { HandleAccess } from '../src/access.js'
 import { simpleHandleAccess } from '../src/access.js'
@@ -151,10 +152,9 @@ testPendingGroupCryptoConformance({
           : undefined
       },
       saveHandle: saveLive,
-      liveContextOwned: () =>
-        store
-          .snapshot()
-          .state.every((byte, index) => byte === serializeGroupState(host.live()).mlsState[index]),
+      liveContextOwned: () => {
+        return equalBytes(store.snapshot().state, serializeGroupState(host.live()).mlsState)
+      },
       liveState: () => serializeGroupState(host.live()).mlsState,
       persistCalls: () => persistCalls,
       unnamedSender: () => {

@@ -21,6 +21,7 @@ import {
   testGroupMLSConformance,
   testPendingGroupCryptoConformance,
 } from '@kumiai/rpc-conformance'
+import { equalBytes } from '@sozai/bytes'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
@@ -208,10 +209,7 @@ testPendingGroupCryptoConformance({
       },
       liveContextOwned: () => {
         const state = serializeGroupState(live).mlsState
-        return (
-          state.length === storedState.length &&
-          state.every((byte, index) => byte === storedState[index])
-        )
+        return equalBytes(state, storedState)
       },
       liveState: () => serializeGroupState(live).mlsState,
       persistCalls: () => member.store.count('saveOpened'),

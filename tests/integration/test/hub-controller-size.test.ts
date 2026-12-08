@@ -1,12 +1,12 @@
+import { createControllerIdentity, createInception, didFromInception } from '@kokuin/controller'
+import { createFullIdentity, type OwnIdentity } from '@kokuin/token'
 import {
   deriveChainID,
   hubKeyPairFromSeed,
   type SignedHubStatement,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import { toB64 } from '@sozai/codec'
-import { expect, test } from 'vitest'
-
+import { hubProtocol } from '@kumiai/hub-protocol'
 import {
   type ControllerBinding,
   commitHubHandover,
@@ -18,15 +18,17 @@ import {
   type GroupHandle,
   HUB_CONTROLLER_EXTENSION_TYPE,
   mintLeafCapability,
+  mintTrustedGrant,
   processWelcome,
   readHubControllerKey,
   renewLeaf,
-} from '../src/index.js'
-import { rememberToken } from './fixtures/capability-tokens.js'
-import { buildEpoch } from './fixtures/controller-epoch.js'
-import { agent, trustedGrant } from './fixtures/lifecycle-ledger.js'
+} from '@kumiai/mls'
+import { toB64 } from '@sozai/codec'
+import { expect, test } from 'vitest'
 
-test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
+import { rememberToken } from './fixtures/capability-tokens.js'
+
+test('a commit with 64 controller handovers and its welcome fit a hub publish', async () => {
   const filled = (seed: number) => new Uint8Array(32).fill(seed)
   const genesisKey = hubKeyPairFromSeed(filled(10)).publicKey
   const initial = hubKeyPairFromSeed(filled(11))
@@ -48,9 +50,26 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
     )
     current = next
   }
+  const agent = (seed: number) => {
+    const privateKey = new Uint8Array(32).fill(seed)
+    return { ...createFullIdentity({ privateKey }), privateKey }
+  }
+  const seed = new Uint8Array(32).fill(31)
+  const inception = await createInception({ seed, profile: 0 })
+  const epoch = { did: didFromInception(inception.event), log: { chain: [inception], events: [] } }
+  const signer = await createControllerIdentity({ seed, profile: 0, log: epoch.log })
+  const trustedGrant = async (identity: OwnIdentity) => {
+    return await mintTrustedGrant({
+      now: Date.now,
+      signer,
+      controllerID: epoch.did,
+      audience: identity.id,
+      leafKey: identity.publicKey,
+      exp: Math.floor(Date.now() / 1000) + 7200,
+    })
+  }
   const creator = agent(41)
-  const epoch = await buildEpoch({ members: 0 })
-  const parent = await trustedGrant(creator, epoch.log.chain)
+  const parent = await trustedGrant(creator)
   const root: ControllerBinding = {
     id: epoch.did,
     prefix: epoch.log.chain,
@@ -58,7 +77,7 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
   }
   const delegatedDevice = async (seed: number) => {
     const identity = agent(seed)
-    const holder = await trustedGrant(identity, epoch.log.chain)
+    const holder = await trustedGrant(identity)
     const capability = await mintLeafCapability({
       now: Date.now,
       signer: creator,
@@ -138,7 +157,7 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
   const controllerData = encodeHubControllerChain(entries)
   expect(controllerData.byteLength).toBe(10_945)
   const moved = await commitHubHandover({ group, handover })
-  const limit = 1_048_576
+  const limit = hubProtocol['hub/v1/publish'].param.properties.payload.maxLength
   expect(toB64(moved.commitMessage).length).toBeLessThanOrEqual(limit)
   group = moved.newGroup
   if (peer == null) throw new Error('Missing receiving member')

@@ -102,91 +102,102 @@ const handover = {
 const BOM = String.fromCharCode(0xfeff)
 const HANDOVER_DIGEST = '7b0996dffc158cbd30803d1906918c6dc66260c415ca483a6e004c9d2de2dd46'
 
-test.each([
-  [
-    'genesis without a controller',
-    genesis,
-    194,
-    'c4f4c35084e68d3b9bb6bf27aa6e9f80ec25685c53a96f7a8fa2cf12518cdf36',
-  ],
-  [
-    'genesis with a controller',
-    { ...genesis, initialControllerKey: controllerKey },
-    226,
-    '775af609842016575ea2fdcb9ee2c4404bcad5cfa041e50f1c70f1680549ad40',
-  ],
-  [
-    'rotation with a head',
-    rotation,
-    197,
-    '5f415124c462e3a7928efff159514cb882de479ab1c0f0821a9f32c0fd40be48',
-  ],
-  [
-    'rotation without a head',
-    { ...rotation, expectedHead: null },
-    193,
-    'c976a1644b3f9171cf57e968fab772470950aee26f85f8a4df80b63f16ee7efb',
-  ],
-  [
-    'rotation carrying a handover',
-    { ...rotation, handover: fromHex(HANDOVER_DIGEST) },
-    229,
-    'eb6db9c3d0316114d78053ab91c14bbaf057fde3ee90f2633ff3737852620d95',
-  ],
-  ['proof', proof, 133, '9856ebd0e64c9238344eb5e555e61fbc08d31d8ef0922b63b7c33d2f04c08940'],
-  [
-    'proof with a leading BOM',
-    { ...proof, audience: `${BOM}did:example:hub` },
-    136,
-    '4e29294aca9fb3b4468eabee51ab8011393be8980e69b8a7c99891f9e04249e0',
-  ],
-  [
-    'delegation',
-    {
-      kind: 'delegation',
-      chainID,
-      parent: node,
-      delegateKey: hubKeyPairFromSeed(filled(8)).publicKey,
-      requesterDID: 'did:example:rejoiner',
-      notAfter: 1_700_000_060_000,
-      nonce: filled(9),
-    },
-    183,
-    '46be194672f6bab7b3b272b8b8900ef762bfe179d0a62cabddddcb8b50249e41',
-  ],
-  [
-    'rendezvous proof',
-    {
-      kind: 'rendezvousProof',
-      audience: 'did:example:hub',
-      requesterDID: 'did:example:alice',
-      chainID,
-      issuedAt: 1_700_000_000_000,
-    },
-    101,
-    '5d3080c85ab6430418197407d03fdd48ef19884a88b37948c27781cfa09b41e1',
-  ],
-  [
-    'controller adoption',
-    {
-      kind: 'controllerAdoption',
-      chainID,
-      parent: node,
-      child: deriveNodeID({ chainID, publicKey: childKey }),
-      seq: 1,
-    },
-    129,
-    'fc5f35d6420438cd6f5d69981dc6a04d4450fad65321ca6949e881ccdd5e4952',
-  ],
-  [
-    'controller handover',
-    handover,
-    105,
-    '2d60cc4cc0f2081ca3affd853e81ec9d2d8da8d79ed739b0ecfbe4a197d3e59b',
-  ],
-] as const)(
-  '%s encodes to the pinned digest and round-trips byte for byte',
-  (_, statement, length, digest) => {
+type PinnedStatementParams = {
+  name: string
+  statement: HubStatement
+  length: number
+  digest: string
+}
+
+test.each(
+  (
+    [
+      [
+        'genesis without a controller',
+        genesis,
+        194,
+        'c4f4c35084e68d3b9bb6bf27aa6e9f80ec25685c53a96f7a8fa2cf12518cdf36',
+      ],
+      [
+        'genesis with a controller',
+        { ...genesis, initialControllerKey: controllerKey },
+        226,
+        '775af609842016575ea2fdcb9ee2c4404bcad5cfa041e50f1c70f1680549ad40',
+      ],
+      [
+        'rotation with a head',
+        rotation,
+        197,
+        '5f415124c462e3a7928efff159514cb882de479ab1c0f0821a9f32c0fd40be48',
+      ],
+      [
+        'rotation without a head',
+        { ...rotation, expectedHead: null },
+        193,
+        'c976a1644b3f9171cf57e968fab772470950aee26f85f8a4df80b63f16ee7efb',
+      ],
+      [
+        'rotation carrying a handover',
+        { ...rotation, handover: fromHex(HANDOVER_DIGEST) },
+        229,
+        'eb6db9c3d0316114d78053ab91c14bbaf057fde3ee90f2633ff3737852620d95',
+      ],
+      ['proof', proof, 133, '9856ebd0e64c9238344eb5e555e61fbc08d31d8ef0922b63b7c33d2f04c08940'],
+      [
+        'proof with a leading BOM',
+        { ...proof, audience: `${BOM}did:example:hub` },
+        136,
+        '4e29294aca9fb3b4468eabee51ab8011393be8980e69b8a7c99891f9e04249e0',
+      ],
+      [
+        'delegation',
+        {
+          kind: 'delegation',
+          chainID,
+          parent: node,
+          delegateKey: hubKeyPairFromSeed(filled(8)).publicKey,
+          requesterDID: 'did:example:rejoiner',
+          notAfter: 1_700_000_060_000,
+          nonce: filled(9),
+        },
+        183,
+        '46be194672f6bab7b3b272b8b8900ef762bfe179d0a62cabddddcb8b50249e41',
+      ],
+      [
+        'rendezvous proof',
+        {
+          kind: 'rendezvousProof',
+          audience: 'did:example:hub',
+          requesterDID: 'did:example:alice',
+          chainID,
+          issuedAt: 1_700_000_000_000,
+        },
+        101,
+        '5d3080c85ab6430418197407d03fdd48ef19884a88b37948c27781cfa09b41e1',
+      ],
+      [
+        'controller adoption',
+        {
+          kind: 'controllerAdoption',
+          chainID,
+          parent: node,
+          child: deriveNodeID({ chainID, publicKey: childKey }),
+          seq: 1,
+        },
+        129,
+        'fc5f35d6420438cd6f5d69981dc6a04d4450fad65321ca6949e881ccdd5e4952',
+      ],
+      [
+        'controller handover',
+        handover,
+        105,
+        '2d60cc4cc0f2081ca3affd853e81ec9d2d8da8d79ed739b0ecfbe4a197d3e59b',
+      ],
+    ] as const
+  ).map(([name, statement, length, digest]) => ({ name, statement, length, digest })),
+)(
+  '$name encodes to the pinned digest and round-trips byte for byte',
+  ({ statement, length, digest }: PinnedStatementParams) => {
     const bytes = encodeHubStatement(statement)
     expect(bytes).toHaveLength(length)
     expect(hex(sha256(bytes))).toBe(digest)

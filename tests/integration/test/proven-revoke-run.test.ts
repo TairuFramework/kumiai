@@ -155,10 +155,7 @@ test('restart adopts the journalled derived state with its proof ledger entries'
   try {
     const before = [...s.member.handle().ledgerTokens]
     await s.member.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'after revoke' } })
-    let delivered = (): void => {}
-    const delivery = new Promise<void>((resolve) => {
-      delivered = resolve
-    })
+    const { promise: delivery, resolve: delivered } = Promise.withResolvers<void>()
     const remove = s.member.appOutbox.remove
     s.member.appOutbox.remove = async (seq) => {
       await remove(seq)

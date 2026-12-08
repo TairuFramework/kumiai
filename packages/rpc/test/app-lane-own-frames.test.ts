@@ -1,3 +1,4 @@
+import { setTimeout } from 'node:timers/promises'
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { expect, test } from 'vitest'
 
@@ -6,8 +7,6 @@ import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { makeMLSPeer } from './fixtures/peer.js'
-
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 test('the app-log drain never opens a frame the hub attributes to this member', async () => {
   const hub = new DurableFakeHub()
@@ -61,7 +60,7 @@ test('the app-log drain never opens a frame the hub attributes to this member', 
       handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
     },
   })
-  await flush()
+  await setTimeout(0)
 
   expect(seen).toEqual([{ text: 'from carol' }])
   expect(opened).toEqual([carolSealed])
@@ -76,7 +75,7 @@ test('the app-log drain never opens a frame the hub attributes to this member', 
       handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
     },
   })
-  await flush()
+  await setTimeout(0)
   expect(seen).toEqual([{ text: 'from carol' }])
   expect(opened).toEqual([carolSealed])
 
