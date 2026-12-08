@@ -134,7 +134,7 @@ describe('recovery durability across peer replacement', { concurrent: false }, (
     expect(strands.filter((observation) => observation.kind === 'own-unmerged')).toEqual([])
   })
 
-  test.fails('entries owed after an automatic heal remain available after restart', async () => {
+  test('entries owed after an automatic heal remain available after restart', async () => {
     controlRecoveryClock(5)
     const hub = new FakeHub()
     hub.acceptAtAnyHead()

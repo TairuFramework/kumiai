@@ -103,6 +103,12 @@ import {
   type RecoveryCommitOutcome,
   waitForRecoveryConfirmation,
 } from './recovery-confirmation.js'
+import {
+  drainedOwedIntent,
+  mergeOwedIntent,
+  type OwedEntriesIntent,
+  settleOwedIntent,
+} from './recovery-journal.js'
 import { detectLeafAdmission, detectRosterChange } from './roster.js'
 import {
   APP_TOPIC_LABEL,
@@ -208,7 +214,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     crypto,
     mls,
     journal: hostJournal,
-    recoveryJournal: _recoveryJournal,
+    recoveryJournal,
     adoptJournalled,
     anchorStore,
     appCursorStore,
@@ -710,6 +716,48 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   let rejoinRuntimeNeedsBuild = false
 
   let pendingReenact: Array<string> = []
+
+  let owedIntent: OwedEntriesIntent | null = null
+  let intentChain: Promise<void> = Promise.resolve()
+
+  const mirrorIntent = (intent: OwedEntriesIntent | null): void => {
+    owedIntent = intent
+    pendingReenact = intent?.owed ?? []
+    awaitingBootstrap = intent?.awaitingBootstrap ?? null
+    inFlightEntries = awaitingBootstrap?.entries ?? null
+  }
+
+  const updateIntent = (
+    next: (current: OwedEntriesIntent | null) => OwedEntriesIntent | null,
+  ): Promise<void> => {
+    const update = intentChain.then(async () => {
+      const intent = next(owedIntent)
+      if (intent == null) await recoveryJournal?.clearIntent()
+      else await recoveryJournal?.putIntent(intent)
+      mirrorIntent(intent)
+    })
+    intentChain = update.catch(() => {})
+    return update
+  }
+
+  const drainOwed = async (): Promise<Array<string>> => {
+    if (recoveryJournal == null) {
+      const reenact = pendingReenact
+      pendingReenact = []
+      return reenact
+    }
+    let reenact: Array<string> = []
+    try {
+      await updateIntent((current) => {
+        if (current == null) return null
+        reenact = current.owed
+        return drainedOwedIntent(current)
+      })
+      return reenact
+    } catch {
+      return []
+    }
+  }
 
   let hostOutbox: Array<() => void> = []
   let recoveryNotices: Array<() => void> = []
@@ -1577,11 +1625,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     return true
   }
 
-  const takeLost = (): LaneResult => {
+  const takeLost = async (): Promise<LaneResult> => {
     const lost = lostCommit
     lostCommit = undefined
-    const reenact = pendingReenact
-    pendingReenact = []
+    const reenact = await drainOwed()
     return {
       ...(lost != null ? { lost } : {}),
       ...(reenact.length > 0 ? { reenact } : {}),
@@ -1608,9 +1655,13 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     const held = new Set(await port.getLedger())
     assertLive()
     const owed = entries.filter((token) => !held.has(token))
-    if (owed.length > 0) pendingReenact = [...pendingReenact, ...owed]
-    awaitingBootstrap = null
-    inFlightEntries = null
+    if (recoveryJournal != null) {
+      await updateIntent((current) => settleOwedIntent({ current, owed }))
+    } else {
+      if (owed.length > 0) pendingReenact = [...pendingReenact, ...owed]
+      awaitingBootstrap = null
+      inFlightEntries = null
+    }
     if (bootstrapHealRequested) {
       healRequested = false
       bootstrapHealRequested = false
@@ -1821,7 +1872,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         assertLive()
         await rebuildEpoch()
         assertLive()
-        return takeLost()
+        return await takeLost()
       }
       throw new CommitDeadlineError(
         `commit: gave up after ${COMMIT_ATTEMPT_CEILING} attempts inside its deadline`,
@@ -1840,7 +1891,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         await finalizeBootstrap(mls)
       }
       assertLive()
-      return takeLost()
+      return await takeLost()
     })
   }
 
@@ -2130,6 +2181,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           const rejoinedAtEpoch = (await port.readCommitHeader(pending.commit))?.epoch
           assertLive()
           retryRecoveryAdoption = async () => {
+            if (recoveryJournal != null) {
+              await updateIntent((current) =>
+                mergeOwedIntent({ current, awaiting: { attemptID, trigger, entries: inFlight } }),
+              )
+            }
             await advanceHandle({
               port,
               ratchet: async () => {
@@ -2139,7 +2195,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
                   accepted = true
                 } finally {
                   if (accepted || (await port.readEpoch()) !== epochBeforeRejoin) {
-                    awaitingBootstrap = { attemptID, trigger, entries: inFlight }
+                    if (recoveryJournal == null) {
+                      awaitingBootstrap = { attemptID, trigger, entries: inFlight }
+                    }
                     if (rejoinedAtEpoch != null) {
                       appliedByEpoch.set(rejoinedAtEpoch, {
                         sequenceID,
@@ -2176,7 +2234,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
           if (!(await ensureLedger(deadline))) {
             assertLive()
-            awaitingBootstrap = { attemptID, trigger, entries: inFlight }
+            if (recoveryJournal == null) {
+              awaitingBootstrap = { attemptID, trigger, entries: inFlight }
+            }
             healRequested = true
             bootstrapHealRequested = true
             return failed('bootstrap-failed')
@@ -2185,11 +2245,17 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
           const held = new Set(await port.getLedger())
           assertLive()
-          const reenact = inFlight.filter((token) => !held.has(token))
-          inFlightEntries = null
-          awaitingBootstrap = null
+          const reenact = (awaitingBootstrap?.entries ?? inFlight).filter(
+            (token) => !held.has(token),
+          )
+          if (recoveryJournal != null) {
+            await updateIntent((current) => settleOwedIntent({ current, owed: reenact }))
+          } else {
+            inFlightEntries = null
+            awaitingBootstrap = null
+            if (reenact.length > 0) pendingReenact = [...pendingReenact, ...reenact]
+          }
           bootstrapHealRequested = false
-          if (reenact.length > 0) pendingReenact = [...pendingReenact, ...reenact]
           recoveryGeneration += 1
           clearRecoveryRetry()
           recoveryBackoff = 1000
@@ -2251,8 +2317,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     refusalHeld = false
     clearRecoveryRetry()
     const { advanced } = await runRecovery('consumer')
-    const reenact = pendingReenact
-    pendingReenact = []
+    const reenact = await drainOwed()
     return { advanced, reenact }
   }
 
@@ -2296,6 +2361,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   }
 
   const ready = (async () => {
+    if (recoveryJournal != null) mirrorIntent(await recoveryJournal.getIntent())
     await journal?.get()
     const stored = await anchorStore?.load()
     if (disposed) return
