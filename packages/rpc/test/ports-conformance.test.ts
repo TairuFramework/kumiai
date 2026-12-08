@@ -20,7 +20,7 @@ import {
   type PendingAppFrame,
 } from '../src/crypto.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
-import { createFakeCrypto } from './fixtures/fake-crypto.js'
+import { createFakeCrypto, signFakeRotation } from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import {
   createMemoryGroupMLS,
@@ -58,6 +58,13 @@ testGroupCryptoConformance({
       })),
       setEpochHintOffset: (offset) => {
         hintOffset = offset
+      },
+      rotate: async (transcript) => {
+        const member = members[0]
+        if (member == null) throw new Error('missing member')
+        const rotation = signFakeRotation({ epoch: member.crypto.epoch(), transcript })
+        for (const member of members) member.crypto.setEpoch(member.crypto.epoch() + 1)
+        return rotation
       },
       advance: async () => {
         for (const member of members) member.crypto.setEpoch(member.crypto.epoch() + 1)

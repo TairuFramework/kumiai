@@ -16,6 +16,7 @@ import {
 import type { HandleAccess } from '../src/access.js'
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
+import { createRotationSigner } from '../src/hub-signing.js'
 import { createGroupMLS } from '../src/mls.js'
 import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
 import {
@@ -50,6 +51,19 @@ testGroupCryptoConformance({
         if (member == null) throw new Error('missing member')
         return { did: member.identity.id, crypto: createGroupCrypto({ access }) }
       }),
+      rotate: async (transcript) => {
+        const parent = group.committer.handle
+        const commit = await buildRealCommit(group, {})
+        const rotation = await createRotationSigner({
+          parent,
+          child: group.committer.handle,
+        }).signRotation(transcript)
+        for (const access of accesses)
+          await access.mutate((handle, persist) =>
+            handle.processMessage({ message: commit, persist }),
+          )
+        return rotation
+      },
       advance: async () => {
         const commit = await buildRealCommit(group, {})
         for (const access of accesses)

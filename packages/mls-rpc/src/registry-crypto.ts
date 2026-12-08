@@ -17,7 +17,12 @@ import {
 } from './crypto.js'
 import { createRegistryHandleAccess } from './group-handle-access.js'
 import type { GroupHandleRegistry } from './group-handle-registry.js'
-import { assertExportLabel } from './hub-signing.js'
+import {
+  assertExportLabel,
+  readHubEpochKey,
+  signHubDelegationForHandle,
+  signHubProofForHandle,
+} from './hub-signing.js'
 
 const TOPIC_SECRET_CONTEXT = new Uint8Array(0)
 const DEFAULT_SECRET_LENGTH = 32
@@ -228,6 +233,26 @@ export function createRegistryGroupCrypto<TScope>(
 
   return {
     epoch,
+    hubEpochKey: () => registry.readHandle({ groupID, fn: readHubEpochKey }),
+    signHubProof: ({ audience, requesterDID, chainID, issuedAt }) =>
+      registry.readHandle({
+        groupID,
+        fn: (handle) =>
+          signHubProofForHandle({ handle, audience, requesterDID, chainID, issuedAt }),
+      }),
+    signHubDelegation: ({ chainID, delegateKey, requesterDID, notAfter, nonce }) =>
+      registry.readHandle({
+        groupID,
+        fn: (handle) =>
+          signHubDelegationForHandle({
+            handle,
+            chainID,
+            delegateKey,
+            requesterDID,
+            notAfter,
+            nonce,
+          }),
+      }),
     exportSecret,
     wrap,
     unwrap,

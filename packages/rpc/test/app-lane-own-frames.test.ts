@@ -32,6 +32,9 @@ test('the app-log drain never opens a frame the hub attributes to this member', 
   const base = Object.freeze(createFakeCrypto({ epoch: 1, localDID: 'bob' }))
   const opened: Array<Uint8Array> = []
   const crypto: typeof base = {
+    hubEpochKey: () => base.hubEpochKey(),
+    signHubProof: (params) => base.signHubProof(params),
+    signHubDelegation: (params) => base.signHubDelegation(params),
     epoch: () => base.epoch(),
     exportSecret: (params) => base.exportSecret(params),
     wrap: (params) => base.wrap(params),

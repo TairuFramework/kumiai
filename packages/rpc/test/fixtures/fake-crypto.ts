@@ -1,8 +1,10 @@
+import { deriveNodeID, hubKeyPairFromSeed, signHubStatement } from '@kumiai/hub-chain'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { equalBytes } from '@sozai/bytes'
 import { fromUTF, toUTF } from '@sozai/codec'
 
+import type { RotationTranscript, SignedRotation } from '../../src/commit.js'
 import {
   AppFrameStorageError,
   FrameEpochError,
@@ -80,6 +82,50 @@ export function fakeEpochSecret({
     )
   }
   return out
+}
+
+const HUB_EPOCH_KEY_LABEL = 'kumiai/hub-epoch-key/v1'
+
+export type SignFakeRotationParams = {
+  epoch: number
+  transcript: RotationTranscript
+  base?: Uint8Array
+}
+
+export function signFakeRotation({
+  epoch,
+  transcript,
+  base,
+}: SignFakeRotationParams): SignedRotation {
+  const parentKey = hubKeyPairFromSeed(
+    fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base }),
+  )
+  const childKey = hubKeyPairFromSeed(
+    fakeEpochSecret({ epoch: epoch + 1, label: HUB_EPOCH_KEY_LABEL, length: 32, base }),
+  )
+  try {
+    const parent = deriveNodeID({ chainID: transcript.chainID, publicKey: parentKey.publicKey })
+    const child = deriveNodeID({ chainID: transcript.chainID, publicKey: childKey.publicKey })
+    const signed = signHubStatement({
+      secretKey: parentKey.secretKey,
+      statement: {
+        kind: 'rotation',
+        chainID: transcript.chainID,
+        parent,
+        epoch: epoch + 1,
+        childKey: childKey.publicKey,
+        committerDID: transcript.committerDID,
+        commitTopic: transcript.commitTopic,
+        expectedHead: transcript.expectedHead,
+        publishID: transcript.publishID,
+        handover: null,
+      },
+    })
+    return { epoch: epoch + 1, parent, child, childKey: childKey.publicKey, signed }
+  } finally {
+    parentKey.secretKey.fill(0)
+    childKey.secretKey.fill(0)
+  }
 }
 
 export function createFakeCrypto(
@@ -278,10 +324,59 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
 
   return {
     epoch: () => epoch,
-    exportSecret: ({ label, length = secret.length }) => ({
-      secret: fakeEpochSecret({ epoch, label, length, base: secret }),
-      epoch,
-    }),
+    hubEpochKey: async () => {
+      const key = hubKeyPairFromSeed(
+        fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),
+      )
+      try {
+        return { epoch, publicKey: key.publicKey }
+      } finally {
+        key.secretKey.fill(0)
+      }
+    },
+    signHubProof: async ({ audience, requesterDID, chainID, issuedAt }) => {
+      const key = hubKeyPairFromSeed(
+        fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),
+      )
+      try {
+        const node = deriveNodeID({ chainID, publicKey: key.publicKey })
+        const signed = signHubStatement({
+          secretKey: key.secretKey,
+          statement: { kind: 'proof', audience, requesterDID, chainID, node, issuedAt },
+        })
+        return { epoch, node, signed }
+      } finally {
+        key.secretKey.fill(0)
+      }
+    },
+    signHubDelegation: async ({ chainID, delegateKey, requesterDID, notAfter, nonce }) => {
+      const key = hubKeyPairFromSeed(
+        fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),
+      )
+      try {
+        const node = deriveNodeID({ chainID, publicKey: key.publicKey })
+        const signed = signHubStatement({
+          secretKey: key.secretKey,
+          statement: {
+            kind: 'delegation',
+            chainID,
+            parent: node,
+            delegateKey,
+            requesterDID,
+            notAfter,
+            nonce,
+          },
+        })
+        return { epoch, node, signed }
+      } finally {
+        key.secretKey.fill(0)
+      }
+    },
+    exportSecret: ({ label, length = secret.length }) => {
+      if (label === HUB_EPOCH_KEY_LABEL)
+        throw new Error('exportSecret: reserved hub epoch-key label')
+      return { secret: fakeEpochSecret({ epoch, label, length, base: secret }), epoch }
+    },
     wrap,
     unwrap,
     frameEpoch,

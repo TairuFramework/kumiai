@@ -40,6 +40,9 @@ export const pendingCommitHostMembers = {
 } as const satisfies HostMembers<PendingCommit>
 
 export const cryptoHostMembers = {
+  hubEpochKey: 'host',
+  signHubProof: 'host',
+  signHubDelegation: 'host',
   epoch: 'host',
   exportSecret: 'host',
   wrap: 'host',

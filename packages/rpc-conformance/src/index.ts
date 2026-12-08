@@ -21,6 +21,12 @@ export type {
   ConformanceGroupCryptoExportSecretParams,
   ConformanceGroupCryptoUnwrapParams,
   ConformanceGroupCryptoWrapParams,
+  ConformanceHubEpochKey,
+  ConformanceHubEpochSignature,
+  ConformanceRotationTranscript,
+  ConformanceSignedRotation,
+  ConformanceSignHubDelegationParams,
+  ConformanceSignHubProofParams,
   GroupCryptoConformanceParamsCreateGroupParams,
 } from './group-crypto.js'
 export {

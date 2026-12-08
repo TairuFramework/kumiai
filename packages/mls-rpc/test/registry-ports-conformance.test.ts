@@ -4,6 +4,7 @@ import {
   createGroupMLS,
   createRegistryGroupCrypto,
   createRegistryHandleAccess,
+  createRotationSigner,
   GroupHandleRegistry,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
@@ -78,6 +79,19 @@ for (const fast of [true, false]) {
           }
         },
         members,
+        rotate: async (transcript) => {
+          const parent = group.real.committer.handle
+          const commit = await buildRealCommit(group.real, {})
+          const rotation = await createRotationSigner({
+            parent,
+            child: group.real.committer.handle,
+          }).signRotation(transcript)
+          for (const access of accesses)
+            await access.mutate((handle, persist) =>
+              handle.processMessage({ message: commit, persist }),
+            )
+          return rotation
+        },
         advance: async () => {
           const commit = await buildRealCommit(group.real, {})
           for (const access of accesses)

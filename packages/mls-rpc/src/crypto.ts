@@ -19,7 +19,13 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 
 import type { HandleAccess } from './access.js'
-import { assertExportLabel, ENTRY_SEAL_LABEL } from './hub-signing.js'
+import {
+  assertExportLabel,
+  ENTRY_SEAL_LABEL,
+  readHubEpochKey,
+  signHubDelegationForHandle,
+  signHubProofForHandle,
+} from './hub-signing.js'
 
 export { ENTRY_SEAL_LABEL } from './hub-signing.js'
 
@@ -137,6 +143,15 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto {
   if (entryLabel === HUB_EPOCH_KEY_LABEL) assertExportLabel(entryLabel)
 
   return {
+    hubEpochKey: () => access.read(readHubEpochKey),
+    signHubProof: ({ audience, requesterDID, chainID, issuedAt }) =>
+      access.read((handle) =>
+        signHubProofForHandle({ handle, audience, requesterDID, chainID, issuedAt }),
+      ),
+    signHubDelegation: ({ chainID, delegateKey, requesterDID, notAfter, nonce }) =>
+      access.read((handle) =>
+        signHubDelegationForHandle({ handle, chainID, delegateKey, requesterDID, notAfter, nonce }),
+      ),
     epoch: () => access.epoch(),
     exportSecret: ({ label, length = SECRET_LENGTH }) => {
       assertExportLabel(label)
