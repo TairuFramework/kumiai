@@ -160,6 +160,7 @@ On bound topics, publish consumes both budgets, and subscribe and `topic/fetch` 
 Accepted rotation replays bypass the limiters.
 On unbound topics, publish and subscribe consume their budgets after the host authorisation hook allows the request.
 Unbound `topic/fetch` remains unthrottled.
+`unsubscribe`, `keypackage/upload`, `keypackage/status`, `wake/register` and `wake/unregister` also consume the DID budget.
 `hub/v1/keypackage/fetch` has its own request quota per requester DID.
 A request over a limit is refused with `HUB_RATE_LIMITED` (`RateLimitedError`) before it takes effect, so the caller waits and retries it.
 
