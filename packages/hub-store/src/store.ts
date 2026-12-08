@@ -543,7 +543,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         .where('chain_id', '=', chainID)
         .where('did', '=', did)
         .execute()
-      let adoptedChild = parent?.adoptedChild ?? node.adoptedChild
+      let adoptedChild = parent?.adoptedChild ?? null
       if (
         parent?.adoptedChild !== nodeID &&
         isWitness({ provenNodes: new Set(history.map((row) => row.node_id)), child: node, did })

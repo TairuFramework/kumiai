@@ -447,6 +447,39 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       expect((await node(root.nodeID))?.state).toBe('live')
     })
 
+    test('a proof returns the unadopted parent edge despite an adopted descendant', async () => {
+      const { store, chain, root, rotation, proof, adopt, node } = await setup()
+      const first = await store.publish(rotation)
+      await store.recordProof({ ...proof, nodeID: rotation.chain.child.nodeID })
+      const second = rotationFixture({
+        chain,
+        parent: { ...rotation.chain.child, acceptedSeq: first.sequenceID },
+        seed: 21,
+      })
+      await store.publish(second)
+      await adopt({ parentID: rotation.chain.child.nodeID, childID: second.chain.child.nodeID })
+      expect(await node(rotation.chain.child.nodeID)).toMatchObject({
+        adoptedChild: second.chain.child.nodeID,
+        state: 'superseded',
+      })
+      expect(await node(root.nodeID)).toEqual(root)
+
+      const result = await store.recordProof({ ...proof, nodeID: rotation.chain.child.nodeID })
+      expect(await node(root.nodeID)).toEqual(root)
+      expect(result.adoptedChild).toBeNull()
+    })
+
+    test('a root proof returns no adopted child after the root adopts a child', async () => {
+      const { store, root, rotation, proof, adopt, node } = await setup()
+      await store.publish(rotation)
+      await adopt()
+      expect(await node(root.nodeID)).toMatchObject({
+        adoptedChild: rotation.chain.child.nodeID,
+        state: 'superseded',
+      })
+      expect((await store.recordProof(proof)).adoptedChild).toBeNull()
+    })
+
     test('controller adoption requires the next sequence', async () => {
       const { store, rotation, adopt, chain } = await setup()
       await store.publish(rotation)

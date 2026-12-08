@@ -314,7 +314,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       return {
         node: nodeID,
         live: node.state === 'live',
-        adoptedChild: parent?.adoptedChild ?? node.adoptedChild,
+        adoptedChild: parent?.adoptedChild ?? null,
       }
     },
 
