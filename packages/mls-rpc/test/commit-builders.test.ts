@@ -1,4 +1,5 @@
 import { randomIdentity } from '@kokuin/token'
+import { deriveChainID, hubKeyPairFromSeed, verifyHubStatement } from '@kumiai/hub-chain'
 import {
   type CommitLedgerEntriesResult,
   commitInvite,
@@ -40,6 +41,7 @@ import {
   guardedReplace,
   type InviteCommitResult,
   type PendingCommitOptions,
+  readHubEpochKey,
   retainsKnownEffects,
   simpleHandleAccess,
 } from '../src/index.js'
@@ -96,6 +98,60 @@ async function fixture() {
 }
 
 for (const kind of ['ledger', 'invite', 'remove'] as const) {
+  test.each([
+    'signs a rotation from the live epoch key to the adopted one',
+    'signRotation is refused after acceptance',
+  ])(`${kind} %s`, async (behavior) => {
+    const f = await fixture()
+    const before = await readHubEpochKey(f.author.handle)
+    const options = { serializeJournal: () => new Uint8Array([7, 8, 9]) }
+    const build =
+      kind === 'ledger'
+        ? buildLedgerCommit({ access: f.access, tokens: [f.token], options })
+        : kind === 'invite'
+          ? buildInviteCommit({
+              access: f.access,
+              now: Date.now,
+              prepare: async ({ group }) => ({
+                ...(await f.prepareInvite({ group })),
+                keyPackage: f.bundle.publicPackage,
+                options,
+              }),
+            })
+          : buildRemoveCommit({
+              access: f.access,
+              memberDID: f.target.identity.id,
+              prepare: async () => ({ ledgerEntries: [f.token], options }),
+            })
+    const transcript = {
+      chainID: deriveChainID(hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey),
+      committerDID: f.author.identity.id,
+      commitTopic: 'LiTQjqTW12dPAFIn-qCKZmdtAsWTVu4hKI6VeJ5-W6c',
+      expectedHead: null,
+      publishID: 'p-1',
+    }
+    const pending = await build()
+    if (pending.signRotation == null) throw new Error('Missing signRotation')
+    const rotation = await pending.signRotation(transcript)
+    if (behavior === 'signRotation is refused after acceptance') {
+      expect((await pending.signRotation(transcript)).signed).toEqual(rotation.signed)
+      await pending.onAccepted()
+      await expect(pending.signRotation(transcript)).rejects.toThrow('already accepted')
+    } else {
+      expect(
+        verifyHubStatement({
+          signed: rotation.signed,
+          publicKey: before.publicKey,
+          kind: 'rotation',
+        }),
+      ).toBeDefined()
+      await pending.onAccepted()
+      const adopted = await readHubEpochKey(f.author.handle)
+      expect(adopted.publicKey).toEqual(rotation.childKey)
+      expect(adopted.epoch).toBe(rotation.epoch)
+    }
+  })
+
   test(`${kind} forwards exact pending fields and only adopts on acceptance`, async () => {
     const f = await fixture()
     const before = f.author.handle

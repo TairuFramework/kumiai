@@ -16,6 +16,7 @@ import {
 import type { PendingCommit } from '@kumiai/rpc'
 
 import { guardedReplace, type HandleAccess } from './access.js'
+import { withRotationSigner } from './hub-signing.js'
 
 export type CommitBuild = () => Promise<PendingCommit>
 
@@ -61,17 +62,21 @@ export function buildLedgerCommit(params: BuildLedgerCommitParams): CommitBuild 
     return await access.read(async (group) => {
       const result = await commitLedgerEntries({ group, tokens: params.tokens })
       const journal = await params.options.serializeJournal({ result })
-      return {
-        commit: result.commitMessage,
-        bodies: params.tokens,
-        tokens: result.carriedTokens,
-        kind: 'ledger',
-        journal,
-        onAccepted: async () => {
-          if (params.options.adopt != null) await params.options.adopt({ result, journal })
-          else await guardedReplace({ access, next: result.newGroup })
+      return withRotationSigner({
+        parent: group,
+        child: result.newGroup,
+        pending: {
+          commit: result.commitMessage,
+          bodies: params.tokens,
+          tokens: result.carriedTokens,
+          kind: 'ledger',
+          journal,
+          onAccepted: async () => {
+            if (params.options.adopt != null) await params.options.adopt({ result, journal })
+            else await guardedReplace({ access, next: result.newGroup })
+          },
         },
-      }
+      })
     })
   }
 }
@@ -88,17 +93,21 @@ export function buildInviteCommit(params: BuildInviteCommitParams): CommitBuild 
         addedTokens,
       }
       const journal = await options.serializeJournal({ result })
-      return {
-        commit: result.commitMessage,
-        bodies: addedTokens,
-        tokens: result.carriedTokens,
-        kind: 'invite',
-        journal,
-        onAccepted: async () => {
-          if (options.adopt != null) await options.adopt({ result, journal })
-          else await guardedReplace({ access, next: result.newGroup })
+      return withRotationSigner({
+        parent: group,
+        child: result.newGroup,
+        pending: {
+          commit: result.commitMessage,
+          bodies: addedTokens,
+          tokens: result.carriedTokens,
+          kind: 'invite',
+          journal,
+          onAccepted: async () => {
+            if (options.adopt != null) await options.adopt({ result, journal })
+            else await guardedReplace({ access, next: result.newGroup })
+          },
         },
-      }
+      })
     })
   }
 }
@@ -112,17 +121,21 @@ export function buildRemoveCommit(params: BuildRemoveCommitParams): CommitBuild 
       const { ledgerEntries, options } = await params.prepare({ group, leafIndex })
       const result = await removeMember({ group, leafIndex, ledgerEntries })
       const journal = await options.serializeJournal({ result })
-      return {
-        commit: result.commitMessage,
-        bodies: ledgerEntries,
-        tokens: result.carriedTokens,
-        kind: 'remove',
-        journal,
-        onAccepted: async () => {
-          if (options.adopt != null) await options.adopt({ result, journal })
-          else await guardedReplace({ access, next: result.newGroup })
+      return withRotationSigner({
+        parent: group,
+        child: result.newGroup,
+        pending: {
+          commit: result.commitMessage,
+          bodies: ledgerEntries,
+          tokens: result.carriedTokens,
+          kind: 'remove',
+          journal,
+          onAccepted: async () => {
+            if (options.adopt != null) await options.adopt({ result, journal })
+            else await guardedReplace({ access, next: result.newGroup })
+          },
         },
-      }
+      })
     })
   }
 }
@@ -166,18 +179,22 @@ export async function publishLeafRenewal(params: PublishLeafRenewalParams): Prom
         bodies: built.newGroup.ledgerTokens.filter((token) => !prior.has(token)),
       }
       const journal = await options.serializeJournal({ result })
-      return {
-        commit: result.commitMessage,
-        tokens: result.carriedTokens,
-        bodies: result.bodies,
-        kind: 'ledger',
-        journal,
-        onAccepted: async () => {
-          if (options.adopt != null) await options.adopt({ result, journal })
-          else await guardedReplace({ access, next: result.newGroup })
-          epoch = Number(result.epoch)
+      return withRotationSigner({
+        parent: group,
+        child: result.newGroup,
+        pending: {
+          commit: result.commitMessage,
+          tokens: result.carriedTokens,
+          bodies: result.bodies,
+          kind: 'ledger',
+          journal,
+          onAccepted: async () => {
+            if (options.adopt != null) await options.adopt({ result, journal })
+            else await guardedReplace({ access, next: result.newGroup })
+            epoch = Number(result.epoch)
+          },
         },
-      }
+      })
     })
   })
   if (epoch == null) throw new Error('Leaf renewal was not adopted')
@@ -205,18 +222,22 @@ export async function publishLapseRemoval(
         }
         await params.beforeJournal?.({ group, result })
         const journal = await options.serializeJournal({ result })
-        return {
-          commit: result.commitMessage,
-          tokens: result.carriedTokens,
-          bodies: result.bodies,
-          kind: 'remove',
-          journal,
-          onAccepted: async () => {
-            if (options.adopt != null) await options.adopt({ result, journal })
-            else await guardedReplace({ access, next: result.newGroup })
-            removed = result.removedDIDs
+        return withRotationSigner({
+          parent: group,
+          child: result.newGroup,
+          pending: {
+            commit: result.commitMessage,
+            tokens: result.carriedTokens,
+            bodies: result.bodies,
+            kind: 'remove',
+            journal,
+            onAccepted: async () => {
+              if (options.adopt != null) await options.adopt({ result, journal })
+              else await guardedReplace({ access, next: result.newGroup })
+              removed = result.removedDIDs
+            },
           },
-        }
+        })
       })
     })
     if (removed == null) throw new Error('Lapse removal was not adopted')

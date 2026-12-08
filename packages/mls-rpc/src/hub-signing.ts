@@ -185,12 +185,11 @@ export type WithRotationSignerParams = {
   pending: Omit<PendingCommit, 'signRotation'>
 }
 
-export function withRotationSigner({ parent, child, pending }: WithRotationSignerParams): Omit<
-  PendingCommit,
-  'signRotation'
-> & {
-  signRotation: RotationSigner['signRotation']
-} {
+export function withRotationSigner({
+  parent,
+  child,
+  pending,
+}: WithRotationSignerParams): PendingCommit {
   const signer = createRotationSigner({ parent, child })
   return {
     ...pending,

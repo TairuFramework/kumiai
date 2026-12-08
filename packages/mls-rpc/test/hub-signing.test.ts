@@ -277,6 +277,7 @@ test('withRotationSigner closes the signer before adopting', async () => {
       kind: 'remove',
       journal: new Uint8Array([2]),
       onAccepted: async () => {
+        if (pending.signRotation == null) throw new Error('Missing signRotation')
         await expect(pending.signRotation(transcript)).rejects.toThrow(
           'signRotation: the commit was already accepted',
         )
@@ -284,6 +285,7 @@ test('withRotationSigner closes the signer before adopting', async () => {
       },
     },
   })
+  if (pending.signRotation == null) throw new Error('Missing signRotation')
   await pending.signRotation(transcript)
   await pending.onAccepted()
   expect(refused).toBe(true)

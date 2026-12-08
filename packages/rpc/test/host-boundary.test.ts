@@ -183,6 +183,7 @@ describe('host invocation boundary', () => {
     expect(pendingRecoveryHostMembers.confirmationKey).toBe('host')
     expect(pendingRecoveryHostMembers.judgeVerdict).toBe('host')
     expect(pendingCommitHostMembers.onAccepted).toBe('host')
+    expect(pendingCommitHostMembers.signRotation).toBe('host')
   })
 
   test('counts a notice even though notifyHost abandons its promise and swallows errors', async () => {

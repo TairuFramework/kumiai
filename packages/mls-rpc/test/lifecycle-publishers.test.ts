@@ -1,3 +1,4 @@
+import { deriveChainID, hubKeyPairFromSeed, verifyHubStatement } from '@kumiai/hub-chain'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -11,7 +12,7 @@ import {
   serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
-import { createGroupPeer } from '@kumiai/rpc'
+import { createGroupPeer, type SignedRotation } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
@@ -25,6 +26,7 @@ import {
   publishLapseRemoval,
   publishLeafRenewal,
   type RenewalCommitResult,
+  readHubEpochKey,
   simpleHandleAccess,
 } from '../src/index.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
@@ -535,5 +537,39 @@ for (const kind of ['renewal', 'lapse'] as const) {
     } finally {
       await peer.dispose()
     }
+  })
+}
+
+for (const kind of ['renewal', 'lapse removal'] as const) {
+  test(`${kind} signs a rotation to the adopted epoch key`, async () => {
+    const f = await fixture({ lapsed: kind === 'lapse removal' })
+    const before = await f.access.read(readHubEpochKey)
+    let rotation: SignedRotation | undefined
+    const commit = async (build: CommitBuild) => {
+      const pending = await build()
+      if (pending.signRotation == null) throw new Error('Missing signRotation')
+      rotation = await pending.signRotation({
+        chainID: deriveChainID(hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey),
+        committerDID: f.identity.id,
+        commitTopic: 'LiTQjqTW12dPAFIn-qCKZmdtAsWTVu4hKI6VeJ5-W6c',
+        expectedHead: null,
+        publishID: 'p-1',
+      })
+      expect(
+        verifyHubStatement({
+          signed: rotation.signed,
+          publicKey: before.publicKey,
+          kind: 'rotation',
+        }),
+      ).toBeDefined()
+      await pending.onAccepted()
+    }
+    const params = { access: f.access, commit, options: { serializeJournal: () => journal } }
+    if (kind === 'renewal') await publishLeafRenewal({ ...params, input: f.input })
+    else await publishLapseRemoval(params)
+    if (rotation == null) throw new Error('Missing rotation')
+    const adopted = await f.access.read(readHubEpochKey)
+    expect(adopted.publicKey).toEqual(rotation.childKey)
+    expect(adopted.epoch).toBe(rotation.epoch)
   })
 }
