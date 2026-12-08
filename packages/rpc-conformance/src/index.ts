@@ -75,3 +75,10 @@ export {
   type PendingCryptoFixture,
   testPendingGroupCryptoConformance,
 } from './pending-group-crypto.js'
+export {
+  type ConformanceOwedEntriesIntent,
+  type ConformanceRecoveryJournal,
+  type ConformanceRecoveryRecord,
+  type RecoveryJournalConformanceParams,
+  testRecoveryJournalConformance,
+} from './recovery-journal.js'

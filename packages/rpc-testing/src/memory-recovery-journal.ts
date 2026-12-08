@@ -1,0 +1,155 @@
+import type {
+  ConformanceOwedEntriesIntent,
+  ConformanceRecoveryJournal,
+  ConformanceRecoveryRecord,
+} from '@kumiai/rpc-conformance'
+
+export type RecoveryJournalMethod =
+  | 'get'
+  | 'put'
+  | 'markPublished'
+  | 'markAbandoned'
+  | 'clear'
+  | 'getIntent'
+  | 'putIntent'
+  | 'clearIntent'
+
+export type RecoveryJournalCrashParams = {
+  method: RecoveryJournalMethod
+  applied: boolean
+  occurrence?: number
+}
+
+export type MemoryRecoveryJournalOptions = {
+  record?: ConformanceRecoveryRecord
+  intent?: ConformanceOwedEntriesIntent
+}
+
+export type MemoryRecoveryJournal = ConformanceRecoveryJournal & {
+  record(): ConformanceRecoveryRecord | null
+  intent(): ConformanceOwedEntriesIntent | null
+  trace(): Array<string>
+  failNext(method: RecoveryJournalMethod): void
+  crashAt(params: RecoveryJournalCrashParams): void
+  crashed(): boolean
+  revive(): void
+}
+
+function copyRecord(record: ConformanceRecoveryRecord | null): ConformanceRecoveryRecord | null {
+  return record == null
+    ? null
+    : { ...record, commit: record.commit.slice(), request: record.request.slice() }
+}
+
+function copyIntent(
+  intent: ConformanceOwedEntriesIntent | null,
+): ConformanceOwedEntriesIntent | null {
+  return intent == null
+    ? null
+    : {
+        owed: intent.owed.slice(),
+        awaitingBootstrap:
+          intent.awaitingBootstrap == null
+            ? null
+            : {
+                ...intent.awaitingBootstrap,
+                entries: intent.awaitingBootstrap.entries.slice(),
+              },
+      }
+}
+
+export function createMemoryRecoveryJournal(
+  options: MemoryRecoveryJournalOptions = {},
+): MemoryRecoveryJournal {
+  let record = copyRecord(options.record ?? null)
+  let intent = copyIntent(options.intent ?? null)
+  const trace: Array<string> = []
+  const failures = new Set<RecoveryJournalMethod>()
+  let crash: RecoveryJournalCrashParams | null = null
+  let crashed = false
+
+  function call<T>(method: RecoveryJournalMethod, apply: () => T): T {
+    const write = method !== 'get' && method !== 'getIntent'
+    if (crashed && write) throw new Error('Recovery journal crashed')
+    if (failures.delete(method)) throw new Error('Recovery journal write refused')
+
+    if (crash?.method === method) {
+      const remaining = (crash.occurrence ?? 1) - 1
+      if (remaining > 0) {
+        crash = { ...crash, occurrence: remaining }
+      } else {
+        const applied = crash.applied
+        crash = null
+        if (applied) apply()
+        crashed = true
+        throw new Error('Recovery journal crashed')
+      }
+    }
+
+    return apply()
+  }
+
+  return {
+    async get() {
+      return call('get', () => copyRecord(record))
+    },
+    async put(next) {
+      call('put', () => {
+        if (record?.publishID === next.publishID) return
+        if (record != null && !record.abandoned) throw new Error('Recovery journal record is open')
+        record = copyRecord(next)
+        trace.push(`put:${next.publishID}`)
+      })
+    },
+    async markPublished(params) {
+      call('markPublished', () => {
+        if (record?.publishID !== params.publishID || record.fingerprint != null) return
+        record = { ...record, position: params.position, fingerprint: params.fingerprint }
+        trace.push(`markPublished:${params.publishID}`)
+      })
+    },
+    async markAbandoned(params) {
+      call('markAbandoned', () => {
+        if (record?.publishID !== params.publishID || record.abandoned) return
+        record = { ...record, position: params.position, abandoned: true }
+        trace.push(`markAbandoned:${params.publishID}`)
+      })
+    },
+    async clear(publishID) {
+      call('clear', () => {
+        if (record?.publishID !== publishID) return
+        record = null
+        trace.push(`clear:${publishID}`)
+      })
+    },
+    async getIntent() {
+      return call('getIntent', () => copyIntent(intent))
+    },
+    async putIntent(next) {
+      call('putIntent', () => {
+        intent = copyIntent(next)
+        trace.push('putIntent')
+      })
+    },
+    async clearIntent() {
+      call('clearIntent', () => {
+        if (intent == null) return
+        intent = null
+        trace.push('clearIntent')
+      })
+    },
+    record: () => copyRecord(record),
+    intent: () => copyIntent(intent),
+    trace: () => trace.slice(),
+    failNext(method) {
+      failures.add(method)
+    },
+    crashAt(params) {
+      crash = { ...params }
+    },
+    crashed: () => crashed,
+    revive() {
+      crashed = false
+    },
+  }
+}
