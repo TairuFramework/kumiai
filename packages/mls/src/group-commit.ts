@@ -220,6 +220,9 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
   }
 > {
   const { group, proposals: extraProposals } = params
+  for (const proposal of extraProposals) {
+    if (isAddProposal(proposal)) assertKeyPackageCiphersuite(proposal.keyPackage)
+  }
   if (extraProposals.some(isAddProposal) && !params.ratchetTreeExtension) {
     throw new Error('commitWithEntries: ratchet-tree extension is required for an Add')
   }

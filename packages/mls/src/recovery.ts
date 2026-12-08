@@ -22,7 +22,7 @@ import {
   openRecovery,
   sealRecovery,
 } from './engine/recovery.js'
-import { CIPHERSUITES } from './engine/suites.js'
+import { XWING_KEM } from './engine/xwing.js'
 import { exportGroupInfo, type GroupHandle, readGroupInfoBinding } from './group.js'
 import { engineContextFor } from './group-handle.js'
 import { assertHeadMatches, computeHead, decodeLedgerHead } from './head.js'
@@ -38,7 +38,7 @@ export const SEALED_GROUP_INFO_VERSION = 1
 
 export const SEALED_LEDGER_VERSION = 1
 
-const kem = CIPHERSUITES[0]!.kem
+const kem = XWING_KEM
 
 export type FailParams = {
   reason: SealedReplyRejection

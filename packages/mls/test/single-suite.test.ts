@@ -21,6 +21,7 @@ import { joinEngineExternal } from '../src/engine/join.js'
 import { nativeState } from '../src/engine/native-state.js'
 import { GroupStateMismatchError, UnsupportedCiphersuiteError } from '../src/errors.js'
 import {
+  addDevice,
   commitInvite,
   createGroup,
   createInvite,
@@ -30,8 +31,10 @@ import {
   processWelcome,
   processWelcomeOnce,
 } from '../src/group.js'
+import { commitWithEntries } from '../src/group-commit.js'
 import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
 import { readKeyPackageInfo } from '../src/index.js'
+import { fixtureToken } from './fixtures/capability-tokens.js'
 import {
   bundleBytes,
   encodeEngine,
@@ -39,6 +42,7 @@ import {
   engineState,
   welcomeBytes,
 } from './fixtures/engine.js'
+import { bindingFor } from './fixtures/lifecycle-ledger.js'
 
 const oldName = 'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519'
 const refusal = (ciphersuite: number | string) => ({
@@ -189,6 +193,44 @@ test('oldSuiteWelcomeRefused', async () => {
   await expect(processWelcomeOnce({ ...params, joined: ['old-suite'] })).rejects.toMatchObject(
     refusal(1),
   )
+})
+
+test('addDevice refuses a stock suite 1 KeyPackage before credential validation', async () => {
+  const { bob } = await oldFixture()
+  const { group, identity } = await solo()
+  const bundle = bundleBytes({ ...bob, ownerDID: identity.id })
+  const binding = await bindingFor({ identity })
+  const capability = fixtureToken(binding.capabilityDigest)
+  const epoch = group.epoch
+  await expect(
+    addDevice({
+      now: Date.now,
+      group,
+      identity,
+      keyPackage: bundle.publicPackage,
+      device: identity.id,
+      controller: binding.id,
+      capability,
+    }),
+  ).rejects.toMatchObject(refusal(1))
+  expect(group.epoch).toBe(epoch)
+})
+
+test('commitWithEntries refuses a stock suite 1 Add KeyPackage', async () => {
+  const { bob } = await oldFixture()
+  const { group, identity } = await solo()
+  const bundle = bundleBytes({ ...bob, ownerDID: identity.id })
+  const epoch = group.epoch
+  await expect(
+    commitWithEntries({
+      now: Date.now,
+      group,
+      proposals: [{ kind: 'add', keyPackage: bundle.publicPackage }],
+      enacted: [],
+      ratchetTreeExtension: true,
+    }),
+  ).rejects.toMatchObject(refusal(1))
+  expect(group.epoch).toBe(epoch)
 })
 
 function capabilityOverride() {

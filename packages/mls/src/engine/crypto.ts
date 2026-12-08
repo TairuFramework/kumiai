@@ -277,7 +277,7 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
           actualLength: k.length,
         })
       }
-      return wrapPrivateKey(k)
+      return wrapPrivateKey(k.slice())
     },
 
     async importPublicKey(k: Uint8Array): Promise<unknown> {
@@ -297,7 +297,7 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
           actualLength: raw.length,
         })
       }
-      return raw
+      return raw.slice()
     },
 
     async encryptAead(

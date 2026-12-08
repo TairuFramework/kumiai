@@ -3,7 +3,7 @@ import type { Now } from '@sozai/runtime'
 
 import { advanceTokenSet, citedTokenDigests, tokenSetOf } from './capability-tokens.js'
 import type { ControllerBinding, MemberCredential } from './credential.js'
-import { assertWelcomeCiphersuite, joinEngineExternal, joinEngineWelcome } from './engine/join.js'
+import { joinEngineExternal, joinEngineWelcome } from './engine/join.js'
 import type { TreeView } from './engine/tree.js'
 import { decodeControlEnvelope, encodeControlEnvelope } from './envelope.js'
 import { LeafBindingError } from './errors.js'
@@ -38,7 +38,6 @@ export type ProcessWelcomeParams = YieldOptions & {
 
 export async function processWelcome(params: ProcessWelcomeParams): Promise<ProcessWelcomeResult> {
   const { identity, invite, welcome, keyPackageBundle, options } = params
-  assertWelcomeCiphersuite(welcome)
   const context = await resolveMLSContext(options)
 
   if (normalizeDID(invite.recipientDID) !== normalizeDID(identity.id)) {

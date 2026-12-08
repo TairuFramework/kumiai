@@ -144,5 +144,5 @@ export function toEngineCapabilities(capabilities: LeafCapabilities): Capabiliti
 }
 
 export function defaultLeafCapabilities(): LeafCapabilities {
-  return toEngineCapabilities({ ...defaultCapabilities(), ciphersuites: [MLS_CIPHERSUITE_ID] })
+  return toEngineCapabilities(defaultCapabilities())
 }

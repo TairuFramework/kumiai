@@ -1,6 +1,9 @@
 import type { SignatureAlgorithmName } from '@kokuin/crypto'
 
+import { MLS_CIPHERSUITE_ID } from './ciphersuite-constants.js'
 import { XWING_KEM } from './xwing.js'
+
+export { MLS_CIPHERSUITE_ID, MLS_CIPHERSUITE_NAME } from './ciphersuite-constants.js'
 
 export type KEMKeyPair = { privateKey: Uint8Array; publicKey: Uint8Array }
 export type KEMEncapParams = {
@@ -42,9 +45,6 @@ export const ED25519_SCHEME: SignatureSchemeDescriptor = {
 }
 
 export const MLS_LEAF_KEY_ALGORITHM: SignatureAlgorithmName = 'EdDSA'
-
-export const MLS_CIPHERSUITE_NAME = 'MLS_256_XWING_AES256GCM_SHA512_Ed25519'
-export const MLS_CIPHERSUITE_ID = 0xf00d
 
 export const CIPHERSUITES: ReadonlyArray<CiphersuiteDescriptor> = [
   {

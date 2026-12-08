@@ -1,4 +1,4 @@
-import { MLS_CIPHERSUITE_NAME } from './engine/suites.js'
+import { MLS_CIPHERSUITE_ID, MLS_CIPHERSUITE_NAME } from './engine/ciphersuite-constants.js'
 
 export type LeafBindingReason =
   | 'capability-missing'
@@ -242,7 +242,7 @@ export class UnsupportedCiphersuiteError extends Error {
 
   constructor({ ciphersuite }: { ciphersuite: number | string }) {
     super(
-      `Unsupported ciphersuite ${ciphersuite}; only ${MLS_CIPHERSUITE_NAME} (0xf00d) is supported`,
+      `Unsupported ciphersuite ${ciphersuite}; only ${MLS_CIPHERSUITE_NAME} (0x${MLS_CIPHERSUITE_ID.toString(16)}) is supported`,
     )
     this.name = 'UnsupportedCiphersuiteError'
     this.#ciphersuite = ciphersuite

@@ -390,8 +390,13 @@ describe('nobleCryptoProvider', () => {
     const impl = await getCiphersuiteImpl()
     const input = new Uint8Array(32).fill(255)
     const privateKey = await impl.hpke.importPrivateKey(input)
-    expect(await impl.hpke.exportPrivateKey(privateKey)).toBe(input)
+    expect(await impl.hpke.exportPrivateKey(privateKey)).toEqual(input)
     expect(input).toEqual(new Uint8Array(32).fill(255))
+    input.fill(0)
+    const exported = await impl.hpke.exportPrivateKey(privateKey)
+    expect(exported).toEqual(new Uint8Array(32).fill(255))
+    exported.fill(0)
+    expect(await impl.hpke.exportPrivateKey(privateKey)).toEqual(new Uint8Array(32).fill(255))
   })
 
   test('HPKE export secret', async () => {

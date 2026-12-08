@@ -8,7 +8,7 @@ import {
   removeProposal,
 } from './engine/commit.js'
 import { devicePackageIdentity } from './engine/device.js'
-import type { KeyPackageBytes } from './engine/key-package-codec.js'
+import { assertKeyPackageCiphersuite, type KeyPackageBytes } from './engine/key-package-codec.js'
 import { commitWithEntries } from './group-commit.js'
 import { deriveGroup, type GroupHandle, mutexFor } from './group-handle.js'
 import { signLedgerEntry } from './ledger.js'
@@ -136,6 +136,7 @@ export async function addDevice({
   ...params
 }: AddDeviceParams): Promise<DeviceWriteResult & { welcomeMessage: Uint8Array }> {
   return mutexFor(group).run(async () => {
+    assertKeyPackageCiphersuite(params.keyPackage)
     const credential = devicePackageIdentity(params.keyPackage)
     if (credential == null) {
       throw new Error(
