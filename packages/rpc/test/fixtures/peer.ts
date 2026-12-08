@@ -96,7 +96,7 @@ export function makeMLSPeer({
   const crypto = options.crypto ?? restartOf?.crypto ?? createFakeCrypto({ epoch, localDID })
   const mls =
     options.mls ??
-    restartOf?.mls ??
+    restartOf?.mls.restart({ onAdvance: (e) => crypto.setEpoch(e) }) ??
     createMemoryGroupMLS({
       recoverySecret,
       epoch,
