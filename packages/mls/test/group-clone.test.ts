@@ -422,21 +422,18 @@ describe('GroupHandle.clone', () => {
         groupID: 'clone-cache-eviction',
       }),
     )
-    const fillers: Array<string> = []
-    for (let index = 0; index <= VERIFIED_LEDGER_TOKEN_CACHE_SIZE; index++) {
-      fillers.push(
-        await signLedgerEntry({
-          identity: alice,
-          entry: {
-            type: 'app.record',
-            groupID: filler.groupID,
-            subject: alice.id,
-            value: index,
-          },
-        }),
-      )
-    }
-    await filler.applyLedgerEntries(fillers)
+    const verify = vi.spyOn(ledgerModule, 'verifyLedgerEntry').mockResolvedValue({
+      issuer: alice.id,
+      entry: { type: 'app.record', groupID: 'cache-eviction-only', subject: alice.id, value: 0 },
+    })
+    const fillers = Array.from(
+      { length: VERIFIED_LEDGER_TOKEN_CACHE_SIZE + 1 },
+      (_, index) => `filler-${index}`,
+    )
+    await filler.applyLedgerEntries(fillers, { yield: false })
+    expect(verify).toHaveBeenCalledTimes(fillers.length)
+    expect(filler.ledger).toHaveLength(0)
+    verify.mockRestore()
     const clone = receiver.clone()
     const held = clone.ledger[0]
     if (held == null) throw new Error('Missing entry')
@@ -444,10 +441,10 @@ describe('GroupHandle.clone', () => {
     held.verified.entry.subject = 'did:example:tampered'
     expect(receiver.ledger[0]?.verified.entry.subject).toBe(originalSubject)
     const tokens = clone.ledgerTokens
-    const verify = vi.spyOn(ledgerModule, 'verifyLedgerEntry')
+    const reverify = vi.spyOn(ledgerModule, 'verifyLedgerEntry')
     await clone.applyLedgerEntries(tokens)
     expect(clone.ledger.at(-1)?.verified.entry.subject).toBe(originalSubject)
-    expect(verify).not.toHaveBeenCalled()
+    expect(reverify).not.toHaveBeenCalled()
   })
 })
 
