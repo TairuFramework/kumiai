@@ -154,6 +154,14 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     return row?.head ?? null
   }
 
+  async function lockTopicOccupancy(trx: Kysely<HubTables>, topicID: string): Promise<void> {
+    await trx
+      .insertInto('hub_meta')
+      .values({ key: `topic-lock:${topicID}`, value: '' })
+      .onConflict((oc) => oc.column('key').doUpdateSet({ value: '' }))
+      .execute()
+  }
+
   function encodeBinary(value: Uint8Array): Uint8Array {
     return adapter.encodeBinary(value) as Uint8Array
   }
@@ -281,8 +289,9 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
           return 'existing'
         throw new ChainExistsError(chain.chainID)
       }
-      for (const topicID of [chain.commitTopicID, chain.rendezvousTopicID])
-        await assertTopicUnused(trx, topicID)
+      const topicIDs = [...new Set([chain.commitTopicID, chain.rendezvousTopicID])].sort()
+      for (const topicID of topicIDs) await lockTopicOccupancy(trx, topicID)
+      for (const topicID of topicIDs) await assertTopicUnused(trx, topicID)
       await insertBinding({
         trx,
         chainID: chain.chainID,
@@ -320,6 +329,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   async function bindTopics({ chainID, did, topicIDs }: BindTopicsParams): Promise<void> {
     await withStoreTransaction(db, async (trx) => {
       await lockChain(trx, chainID)
+      const sortedTopicIDs = [...new Set(topicIDs)].sort()
+      for (const topicID of sortedTopicIDs) await lockTopicOccupancy(trx, topicID)
       const proof = await trx
         .selectFrom('hub_chain_proofs')
         .select('latest_node')
@@ -336,7 +347,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       if (node == null) throw new NodeUnknownError(proof.latest_node)
       if (node.state === 'superseded') throw new StaleEpochError(node.node_id)
       if (node.state === 'dead') throw new SupersededError(node.node_id)
-      for (const topicID of new Set(topicIDs)) {
+      for (const topicID of sortedTopicIDs) {
         const binding = await trx
           .selectFrom('hub_chain_bindings')
           .select('chain_id')
@@ -479,6 +490,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const { senderDID, topicID } = publishParams
 
     return await withStoreTransaction(db, async (trx) => {
+      await lockTopicOccupancy(trx, topicID)
       if (publishParams.publishID != null) {
         const claimed = await trx
           .insertInto('hub_publish_ids')
@@ -966,6 +978,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const retention = subscribeParams.retention ?? defaultRetention
 
     return await withStoreTransaction(db, async (trx) => {
+      await lockTopicOccupancy(trx, topicID)
       const row = await trx
         .updateTable('hub_subscription_sequence')
         .set((eb) => ({ counter: eb('counter', '+', 1) }))
