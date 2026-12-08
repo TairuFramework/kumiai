@@ -1,5 +1,5 @@
 import type { ColumnType } from '@hozon/db'
-import type { HubAttribution } from '@kumiai/hub-protocol'
+import type { ChainNodeState, ChainTopicKind, HubAttribution } from '@kumiai/hub-protocol'
 
 export type HubTables = {
   hub_meta: {
@@ -18,6 +18,7 @@ export type HubTables = {
       HubAttribution['via'] | null | undefined,
       HubAttribution['via'] | null
     >
+    node_id: ColumnType<string | null, string | null | undefined, string | null>
     payload: Uint8Array
     stored_at: number
     retain: string
@@ -61,5 +62,60 @@ export type HubTables = {
     publish_id: string
     sequence_id: string | null
     recorded_at: number
+  }
+  hub_chains: {
+    chain_id: string
+    genesis: Uint8Array
+    genesis_key: Uint8Array
+    rendezvous_key: Uint8Array
+    initial_controller_key: Uint8Array | null
+    root_id: string
+    commit_topic_id: string
+    rendezvous_topic_id: string
+    controller_seq: number
+    controller_key: Uint8Array | null
+    handover_count: number
+  }
+  hub_chain_nodes: {
+    chain_id: string
+    node_id: string
+    parent_id: string | null
+    epoch: number
+    key: Uint8Array
+    committer_did: string | null
+    publish_id: string | null
+    accepted_seq: string | null
+    rotation: Uint8Array | null
+    handover: Uint8Array | null
+    handover_key: Uint8Array | null
+    state: ChainNodeState
+    adopted_child: string | null
+  }
+  hub_chain_handovers: {
+    chain_id: string
+    idx: number
+    handover: Uint8Array
+    controller_key: Uint8Array
+  }
+  hub_chain_nonces: {
+    chain_id: string
+    nonce: string
+  }
+  hub_chain_bindings: {
+    topic_id: string
+    chain_id: string
+    kind: ChainTopicKind
+  }
+  hub_chain_proofs: {
+    chain_id: string
+    did: string
+    first_node: string | null
+    latest_node: string | null
+    rendezvous: number
+  }
+  hub_chain_proof_nodes: {
+    chain_id: string
+    did: string
+    node_id: string
   }
 }

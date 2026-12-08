@@ -7,6 +7,107 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
   const t = ctx.types
   const p = ctx.tablePrefix
   return {
+    '3-hub-chain': {
+      async up(db) {
+        await db.schema
+          .createTable('hub_chains')
+          .addColumn('chain_id', t.text, (col) => col.notNull())
+          .addColumn('genesis', t.binary, (col) => col.notNull())
+          .addColumn('genesis_key', t.binary, (col) => col.notNull())
+          .addColumn('rendezvous_key', t.binary, (col) => col.notNull())
+          .addColumn('initial_controller_key', t.binary)
+          .addColumn('root_id', t.text, (col) => col.notNull())
+          .addColumn('commit_topic_id', t.text, (col) => col.notNull())
+          .addColumn('rendezvous_topic_id', t.text, (col) => col.notNull())
+          .addColumn('controller_seq', t.bigint, (col) => col.notNull())
+          .addColumn('controller_key', t.binary)
+          .addColumn('handover_count', t.bigint, (col) => col.notNull())
+          .addPrimaryKeyConstraint(`${p}_hub_chains_pk`, ['chain_id'])
+          .execute()
+        await db.schema
+          .createTable('hub_chain_nodes')
+          .addColumn('chain_id', t.text, (col) => col.notNull())
+          .addColumn('node_id', t.text, (col) => col.notNull())
+          .addColumn('parent_id', t.text)
+          .addColumn('epoch', t.bigint, (col) => col.notNull())
+          .addColumn('key', t.binary, (col) => col.notNull())
+          .addColumn('committer_did', t.text)
+          .addColumn('publish_id', t.text)
+          .addColumn('accepted_seq', t.text)
+          .addColumn('rotation', t.binary)
+          .addColumn('handover', t.binary)
+          .addColumn('handover_key', t.binary)
+          .addColumn('state', t.text, (col) => col.notNull())
+          .addColumn('adopted_child', t.text)
+          .addPrimaryKeyConstraint(`${p}_hub_chain_nodes_pk`, ['chain_id', 'node_id'])
+          .execute()
+        await db.schema
+          .createIndex(`${p}_hub_chain_nodes_parent`)
+          .on('hub_chain_nodes')
+          .columns(['chain_id', 'parent_id'])
+          .execute()
+        await db.schema
+          .createIndex(`${p}_hub_chain_nodes_publish`)
+          .unique()
+          .on('hub_chain_nodes')
+          .columns(['chain_id', 'publish_id'])
+          .execute()
+        await db.schema
+          .createTable('hub_chain_handovers')
+          .addColumn('chain_id', t.text, (col) => col.notNull())
+          .addColumn('idx', t.bigint, (col) => col.notNull())
+          .addColumn('handover', t.binary, (col) => col.notNull())
+          .addColumn('controller_key', t.binary, (col) => col.notNull())
+          .addPrimaryKeyConstraint(`${p}_hub_chain_handovers_pk`, ['chain_id', 'idx'])
+          .execute()
+        await db.schema
+          .createTable('hub_chain_nonces')
+          .addColumn('chain_id', t.text, (col) => col.notNull())
+          .addColumn('nonce', t.text, (col) => col.notNull())
+          .addPrimaryKeyConstraint(`${p}_hub_chain_nonces_pk`, ['chain_id', 'nonce'])
+          .execute()
+        await db.schema
+          .createTable('hub_chain_bindings')
+          .addColumn('topic_id', t.text, (col) => col.notNull())
+          .addColumn('chain_id', t.text, (col) => col.notNull())
+          .addColumn('kind', t.text, (col) => col.notNull())
+          .addPrimaryKeyConstraint(`${p}_hub_chain_bindings_pk`, ['topic_id'])
+          .execute()
+        await db.schema
+          .createTable('hub_chain_proofs')
+          .addColumn('chain_id', t.text, (col) => col.notNull())
+          .addColumn('did', t.text, (col) => col.notNull())
+          .addColumn('first_node', t.text)
+          .addColumn('latest_node', t.text)
+          .addColumn('rendezvous', t.bigint, (col) => col.notNull())
+          .addPrimaryKeyConstraint(`${p}_hub_chain_proofs_pk`, ['chain_id', 'did'])
+          .execute()
+        await db.schema
+          .createTable('hub_chain_proof_nodes')
+          .addColumn('chain_id', t.text, (col) => col.notNull())
+          .addColumn('did', t.text, (col) => col.notNull())
+          .addColumn('node_id', t.text, (col) => col.notNull())
+          .addPrimaryKeyConstraint(`${p}_hub_chain_proof_nodes_pk`, ['chain_id', 'did', 'node_id'])
+          .execute()
+        await db.schema.alterTable('hub_messages').addColumn('node_id', t.text).execute()
+        await db.schema
+          .createIndex(`${p}_hub_messages_node`)
+          .on('hub_messages')
+          .columns(['topic_id', 'node_id', 'sequence_id'])
+          .execute()
+      },
+      async down(db) {
+        await db.schema.dropIndex(`${p}_hub_messages_node`).execute()
+        await db.schema.alterTable('hub_messages').dropColumn('node_id').execute()
+        await db.schema.dropTable('hub_chain_proof_nodes').execute()
+        await db.schema.dropTable('hub_chain_proofs').execute()
+        await db.schema.dropTable('hub_chain_bindings').execute()
+        await db.schema.dropTable('hub_chain_nonces').execute()
+        await db.schema.dropTable('hub_chain_handovers').execute()
+        await db.schema.dropTable('hub_chain_nodes').execute()
+        await db.schema.dropTable('hub_chains').execute()
+      },
+    },
     '2-subscription-generation': {
       async up(db) {
         await db.schema

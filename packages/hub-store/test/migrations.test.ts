@@ -1,4 +1,4 @@
-import { HozonDB, type Kysely, sql } from '@hozon/db'
+import { HozonDB, type Kysely, type Migration, sql } from '@hozon/db'
 import { NodeSQLiteAdapter } from '@hozon/node-sqlite'
 import { afterEach, describe, expect, test } from 'vitest'
 
@@ -27,6 +27,7 @@ describe('hub migrations', () => {
       '0-init',
       '1-attribution',
       '2-subscription-generation',
+      '3-hub-chain',
     ])
   })
 
@@ -57,6 +58,9 @@ describe('hub migrations', () => {
         ['hozon_hub_messages_topic', ['topic_id', 'retain', 'sequence_id']],
         ['hozon_hub_subscriptions_subscriber', ['subscriber_did']],
         ['hozon_hub_publish_ids_recorded', ['recorded_at']],
+        ['hozon_hub_chain_nodes_parent', ['chain_id', 'parent_id']],
+        ['hozon_hub_chain_nodes_publish', ['chain_id', 'publish_id']],
+        ['hozon_hub_messages_node', ['topic_id', 'node_id', 'sequence_id']],
       ] as const
       for (const [name, columns] of indexes) {
         const result = await sql<{ name: string }>`PRAGMA index_info(${sql.lit(name)})`.execute(
@@ -96,6 +100,7 @@ describe.each(backends())('subscription migration ($name)', (backend) => {
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
         delete migrations['2-subscription-generation']
+        delete migrations['3-hub-chain']
         return migrations
       },
     })
@@ -137,5 +142,246 @@ describe.each(backends())('subscription migration ($name)', (backend) => {
     ).toBe(false)
     expect((await store.fetch({ recipientDID: 'did:test:reader' })).messages).toHaveLength(1)
     expect(BigInt(generation)).toBeGreaterThan(0n)
+  })
+})
+
+describe.each(backends())('chain migration ($name)', (backend) => {
+  afterEach(() => backend.cleanup())
+
+  test('upgrades to 3-hub-chain and round-trips each chain table', async () => {
+    const reopen = await backend.createReopenable()
+    const legacy = reopen()
+    legacy.register({
+      ...createHubStoreDefinition(),
+      migrations(ctx) {
+        const migrations = hubStoreMigrations(ctx)
+        delete migrations['3-hub-chain']
+        return migrations
+      },
+    })
+    await getHubStore(legacy)
+    await legacy.close()
+
+    const db = reopen()
+    db.register(createHubStoreDefinition())
+    const tables = await hubTables(db)
+    const bytes =
+      backend.name === 'postgres' ? Buffer.from([0, 128, 255]) : new Uint8Array([0, 128, 255])
+    const chain = {
+      chain_id: 'chain',
+      genesis: bytes,
+      genesis_key: bytes,
+      rendezvous_key: bytes,
+      initial_controller_key: null,
+      root_id: 'root',
+      commit_topic_id: 'commit',
+      rendezvous_topic_id: 'rendezvous',
+      controller_seq: 0,
+      controller_key: null,
+      handover_count: 0,
+    }
+    const node = {
+      chain_id: 'chain',
+      node_id: 'root',
+      parent_id: null,
+      epoch: 0,
+      key: bytes,
+      committer_did: null,
+      publish_id: null,
+      accepted_seq: null,
+      rotation: null,
+      handover: null,
+      handover_key: null,
+      state: 'live' as const,
+      adopted_child: null,
+    }
+    const handover = { chain_id: 'chain', idx: 1, handover: bytes, controller_key: bytes }
+    const nonce = { chain_id: 'chain', nonce: 'nonce' }
+    const binding = { topic_id: 'commit', chain_id: 'chain', kind: 'commit' as const }
+    const proof = {
+      chain_id: 'chain',
+      did: 'did:test:reader',
+      first_node: null,
+      latest_node: null,
+      rendezvous: 1,
+    }
+    const proofNode = { chain_id: 'chain', did: 'did:test:reader', node_id: 'root' }
+
+    await tables.insertInto('hub_chains').values(chain).execute()
+    await tables.insertInto('hub_chain_nodes').values(node).execute()
+    await tables.insertInto('hub_chain_handovers').values(handover).execute()
+    await tables.insertInto('hub_chain_nonces').values(nonce).execute()
+    await tables.insertInto('hub_chain_bindings').values(binding).execute()
+    await tables.insertInto('hub_chain_proofs').values(proof).execute()
+    await tables.insertInto('hub_chain_proof_nodes').values(proofNode).execute()
+
+    expect(await tables.selectFrom('hub_chains').selectAll().execute()).toEqual([chain])
+    expect(await tables.selectFrom('hub_chain_nodes').selectAll().execute()).toEqual([node])
+    expect(await tables.selectFrom('hub_chain_handovers').selectAll().execute()).toEqual([handover])
+    expect(await tables.selectFrom('hub_chain_nonces').selectAll().execute()).toEqual([nonce])
+    expect(await tables.selectFrom('hub_chain_bindings').selectAll().execute()).toEqual([binding])
+    expect(await tables.selectFrom('hub_chain_proofs').selectAll().execute()).toEqual([proof])
+    expect(await tables.selectFrom('hub_chain_proof_nodes').selectAll().execute()).toEqual([
+      proofNode,
+    ])
+
+    await expect(tables.insertInto('hub_chains').values(chain).execute()).rejects.toThrow()
+    await expect(tables.insertInto('hub_chain_nodes').values(node).execute()).rejects.toThrow()
+    await expect(
+      tables.insertInto('hub_chain_handovers').values(handover).execute(),
+    ).rejects.toThrow()
+    await expect(tables.insertInto('hub_chain_nonces').values(nonce).execute()).rejects.toThrow()
+    await expect(
+      tables.insertInto('hub_chain_bindings').values(binding).execute(),
+    ).rejects.toThrow()
+    await expect(tables.insertInto('hub_chain_proofs').values(proof).execute()).rejects.toThrow()
+    await expect(
+      tables.insertInto('hub_chain_proof_nodes').values(proofNode).execute(),
+    ).rejects.toThrow()
+
+    await tables
+      .insertInto('hub_chain_nodes')
+      .values({ ...node, node_id: 'other-root' })
+      .execute()
+    const child = {
+      ...node,
+      node_id: 'child',
+      parent_id: 'root',
+      epoch: 1,
+      committer_did: 'did:test:sender',
+      publish_id: 'publish',
+      accepted_seq: '0001',
+      rotation: bytes,
+      handover: bytes,
+      handover_key: bytes,
+      adopted_child: 'grandchild',
+    }
+    await tables.insertInto('hub_chain_nodes').values(child).execute()
+    expect(
+      await tables
+        .selectFrom('hub_chain_nodes')
+        .selectAll()
+        .where('node_id', '=', 'child')
+        .executeTakeFirstOrThrow(),
+    ).toEqual(child)
+    await expect(
+      tables
+        .insertInto('hub_chain_nodes')
+        .values({ ...child, node_id: 'duplicate' })
+        .execute(),
+    ).rejects.toThrow()
+    await tables
+      .insertInto('hub_chain_nodes')
+      .values({ ...child, chain_id: 'other-chain' })
+      .execute()
+    await tables
+      .updateTable('hub_chains')
+      .set({
+        initial_controller_key: bytes,
+        controller_key: bytes,
+        controller_seq: 1,
+        handover_count: 1,
+      })
+      .execute()
+    expect(await tables.selectFrom('hub_chains').selectAll().executeTakeFirstOrThrow()).toEqual({
+      ...chain,
+      initial_controller_key: bytes,
+      controller_key: bytes,
+      controller_seq: 1,
+      handover_count: 1,
+    })
+    await tables
+      .updateTable('hub_chain_proofs')
+      .set({ first_node: 'root', latest_node: 'child', rendezvous: 0 })
+      .execute()
+    expect(
+      await tables.selectFrom('hub_chain_proofs').selectAll().executeTakeFirstOrThrow(),
+    ).toEqual({ ...proof, first_node: 'root', latest_node: 'child', rendezvous: 0 })
+  })
+
+  test('the down step removes the chain schema and preserves the existing log', async () => {
+    const db = await backend.open()
+    let migration: Migration | undefined
+    db.register({
+      ...createHubStoreDefinition(),
+      migrations(ctx) {
+        const migrations = hubStoreMigrations(ctx)
+        migration = migrations['3-hub-chain']
+        return migrations
+      },
+    })
+    const store = await getHubStore(db)
+    await store.publish({
+      topicID: 'topic',
+      senderDID: 'sender',
+      retain: 'log',
+      payload: new Uint8Array([1]),
+    })
+    const tables = await hubTables(db)
+    expect(migration?.down).toBeDefined()
+    if (migration?.down == null) throw new Error('Missing chain down migration')
+    await migration.down(tables)
+    for (const table of [
+      'hub_chains',
+      'hub_chain_nodes',
+      'hub_chain_handovers',
+      'hub_chain_nonces',
+      'hub_chain_bindings',
+      'hub_chain_proofs',
+      'hub_chain_proof_nodes',
+    ] as const) {
+      await expect(tables.selectFrom(table).selectAll().execute()).rejects.toThrow()
+    }
+    await expect(tables.selectFrom('hub_messages').select('node_id').execute()).rejects.toThrow()
+    expect(await tables.selectFrom('hub_messages').select('topic_id').execute()).toEqual([
+      { topic_id: 'topic' },
+    ])
+    await migration.up(tables)
+    expect(await tables.selectFrom('hub_messages').select('node_id').execute()).toEqual([
+      { node_id: null },
+    ])
+  })
+
+  test('an existing unbound log survives the upgrade', async () => {
+    const reopen = await backend.createReopenable()
+    const legacy = reopen()
+    legacy.register({
+      ...createHubStoreDefinition(),
+      migrations(ctx) {
+        const migrations = hubStoreMigrations(ctx)
+        delete migrations['3-hub-chain']
+        return migrations
+      },
+    })
+    const store = await getHubStore(legacy)
+    await store.subscribe({ topicID: 'topic', subscriberDID: 'did:test:reader' })
+    const params = {
+      topicID: 'topic',
+      senderDID: 'did:test:sender',
+      payload: new Uint8Array([0, 128, 255]),
+      retain: 'log' as const,
+      publishID: 'publish',
+    }
+    const published = await store.publish(params)
+    const fetchParams = { topicID: 'topic', subscriberDID: 'did:test:reader' }
+    const before = await store.fetchTopic(fetchParams)
+    expect(before.messages).toHaveLength(1)
+    expect(before.head).toBe(published.sequenceID)
+    await legacy.close()
+
+    const db = reopen()
+    db.register(createHubStoreDefinition())
+    const upgraded = await getHubStore(db)
+    expect(await upgraded.fetchTopic(fetchParams)).toEqual(before)
+    expect(await upgraded.publish(params)).toEqual({
+      sequenceID: published.sequenceID,
+      deduped: true,
+      outcome: 'deduplicated',
+      storedBytes: 0,
+    })
+    const tables = await hubTables(db)
+    expect(await tables.selectFrom('hub_messages').select('node_id').execute()).toEqual([
+      { node_id: null },
+    ])
   })
 })
