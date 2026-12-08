@@ -1,5 +1,6 @@
 import { type ChannelCall, Client, type ClientParams, type RequestCall } from '@enkaku/client'
 import { ClientTransport, type ClientTransportParams } from '@enkaku/http-fetch'
+import type { DataOf } from '@enkaku/protocol'
 import { type HubProtocol, hubProtocol } from '@kumiai/hub-protocol'
 import { toB64 } from '@sozai/codec'
 import { createValidator } from '@sozai/schema'
@@ -56,17 +57,33 @@ export type HubHTTPClientParams = Pick<
 
 export type HubClientParams = { client: Client<HubProtocol> } | HubHTTPClientParams
 
+export type RegisterChainParams = DataOf<HubProtocol['hub/v1/chain/register']['param']>
+export type RegisterChainResult = DataOf<HubProtocol['hub/v1/chain/register']['result']>
+export type BindChainParams = DataOf<HubProtocol['hub/v1/chain/bind']['param']>
+export type BindChainResult = DataOf<HubProtocol['hub/v1/chain/bind']['result']>
+export type ProveChainParams = DataOf<HubProtocol['hub/v1/chain/prove']['param']>
+export type ProveChainResult = DataOf<HubProtocol['hub/v1/chain/prove']['result']>
+export type ChainInfoParams = DataOf<HubProtocol['hub/v1/chain/info']['param']>
+export type ChainInfoResult = DataOf<HubProtocol['hub/v1/chain/info']['result']>
+export type ControlChainParams = DataOf<HubProtocol['hub/v1/chain/control']['param']>
+export type ControlChainResult = DataOf<HubProtocol['hub/v1/chain/control']['result']>
+
 export type PublishParams = {
   topicID: string
   payload: Uint8Array
   retain?: 'log' | 'mailbox'
   expectedHead?: string | null
   publishID?: string
+  rotation?: string
+  handover?: string
+  delegation?: string
+  proof?: string
 }
 
 export type SubscribeParams = {
   topicID: string
   retention?: number
+  proof?: string
 }
 export type UnsubscribeParams = { topicID: string; expectedGeneration?: string }
 export type UploadKeyPackagesParams = { keyPackages: Array<string>; notAfter?: number }
@@ -77,6 +94,7 @@ export type FetchTopicParams = {
   topicID: string
   after?: string
   limit?: number
+  proof?: string
 }
 
 export type FetchTopicResult = {
@@ -139,6 +157,26 @@ export class HubClient {
     return this.#client.dispose(reason)
   }
 
+  registerChain(params: RegisterChainParams): RequestCall<RegisterChainResult> {
+    return validateCall(this.#client.request('hub/v1/chain/register', { param: params }))
+  }
+
+  bindChain(params: BindChainParams): RequestCall<BindChainResult> {
+    return validateCall(this.#client.request('hub/v1/chain/bind', { param: params }))
+  }
+
+  proveChain(params: ProveChainParams): RequestCall<ProveChainResult> {
+    return validateCall(this.#client.request('hub/v1/chain/prove', { param: params }))
+  }
+
+  chainInfo(params: ChainInfoParams): RequestCall<ChainInfoResult> {
+    return validateCall(this.#client.request('hub/v1/chain/info', { param: params }))
+  }
+
+  controlChain(params: ControlChainParams): RequestCall<ControlChainResult> {
+    return validateCall(this.#client.request('hub/v1/chain/control', { param: params }))
+  }
+
   publish(params: PublishParams): RequestCall<{ sequenceID: string }> {
     return validateCall(
       this.#client.request('hub/v1/publish', {
@@ -148,6 +186,10 @@ export class HubClient {
           retain: params.retain,
           ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
           publishID: params.publishID,
+          rotation: params.rotation,
+          handover: params.handover,
+          delegation: params.delegation,
+          proof: params.proof,
         },
       }),
     )
@@ -156,14 +198,19 @@ export class HubClient {
   subscribe(params: SubscribeParams): RequestCall<{ subscribed: boolean; generation: string }> {
     return validateCall(
       this.#client.request('hub/v1/subscribe', {
-        param: { topicID: params.topicID, retention: params.retention },
+        param: { topicID: params.topicID, retention: params.retention, proof: params.proof },
       }),
     )
   }
 
   fetchTopic(params: FetchTopicParams): RequestCall<FetchTopicResult> {
     const call = this.#client.request('hub/v1/topic/fetch', {
-      param: { topicID: params.topicID, after: params.after, limit: params.limit },
+      param: {
+        topicID: params.topicID,
+        after: params.after,
+        limit: params.limit,
+        proof: params.proof,
+      },
     })
     return validateCall(call)
   }
