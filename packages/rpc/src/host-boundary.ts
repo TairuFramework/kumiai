@@ -6,6 +6,7 @@ import type { GroupCrypto, GroupMLS, PendingAppFrames, PendingRecovery } from '.
 import { CommitBuildHooksError, PeerDisposedError } from './errors.js'
 import type { GroupPeerMLSParams, GroupPeerParams } from './peer-types.js'
 import type { GroupProtocolDefinition } from './protocol.js'
+import type { RecoveryJournal } from './recovery-journal.js'
 
 type Callable = (...args: Array<unknown>) => unknown
 export type HostBoundary = {
@@ -97,6 +98,7 @@ export const peerHostFields = {
   crypto: 'crypto',
   mls: 'mls',
   journal: 'port',
+  recoveryJournal: 'port',
   anchorStore: 'port',
   appCursorStore: 'port',
   appOutbox: 'port',
@@ -124,6 +126,17 @@ export const anchorStoreHostMembers = {
   load: 'host',
   save: 'host',
 } as const satisfies HostMembers<AnchorStore>
+
+export const recoveryJournalHostMembers = {
+  get: 'host',
+  put: 'host',
+  markPublished: 'host',
+  markAbandoned: 'host',
+  clear: 'host',
+  getIntent: 'host',
+  putIntent: 'host',
+  clearIntent: 'host',
+} as const satisfies HostMembers<RecoveryJournal>
 
 export const gatherHostMembers = {
   quorum: 'data',
@@ -320,6 +333,12 @@ export function wrapPeerHost<TParams extends object>(
         boundary,
         value: value as AnchorStore,
         members: anchorStoreHostMembers,
+      })
+    else if (key === 'recoveryJournal')
+      selected = selectHostMembers({
+        boundary,
+        value: value as RecoveryJournal,
+        members: recoveryJournalHostMembers,
       })
     else if (kind === 'mls') {
       const mls = value as GroupMLS

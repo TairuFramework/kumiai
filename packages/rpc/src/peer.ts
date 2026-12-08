@@ -208,6 +208,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     crypto,
     mls,
     journal: hostJournal,
+    recoveryJournal: _recoveryJournal,
     adoptJournalled,
     anchorStore,
     appCursorStore,
