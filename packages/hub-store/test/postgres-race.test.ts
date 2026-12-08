@@ -516,21 +516,26 @@ async function authorityRace({
       completed = true
       return result
     })
+    let waitingQuery: string | undefined
     await expect
       .poll(
         async () => {
           if (completed) return true
           const row = (
-            await sql<{ blocked: boolean }>`select exists (
-        select 1 from pg_stat_activity where pid = ${pid} and wait_event_type = 'Lock'
+            await sql<{ query: string }>`select query
+        from pg_stat_activity where pid = ${pid} and wait_event_type = 'Lock'
         and cardinality(pg_blocking_pids(pid)) > 0
-      ) as blocked`.execute(observer)
+      `.execute(observer)
           ).rows[0]
-          return row?.blocked === true
+          waitingQuery = row?.query
+          return row != null
         },
         { timeout: 5000 },
       )
       .toBe(true)
+    expect(waitingQuery).toMatch(
+      /select \* from "[^"]*hub_chains" where "chain_id" = \$1 for update$/,
+    )
     released.resolve()
     return await Promise.all([firstRun, secondRun])
   } finally {
