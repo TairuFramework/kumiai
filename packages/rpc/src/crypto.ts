@@ -43,7 +43,13 @@ export type AppFrameRef = {
 
 export type ExportSecretResult = { secret: Uint8Array; epoch: number }
 export type SealEntriesResult = { sealed: Uint8Array; epoch: number }
-export type RecoveryRefusalReason = 'binding' | 'lapse' | 'floor' | 'policy' | 'invalid'
+export type RecoveryRefusalReason =
+  | 'binding'
+  | 'lapse'
+  | 'floor'
+  | 'policy'
+  | 'invalid'
+  | 'transition'
 export type RecoveryVerdict = {
   groupID: string
   requestID: string
@@ -198,9 +204,16 @@ export type GroupMLSOpenRecoveryVerdictParams = {
   requestID: string
 }
 
+export type CommitTransition = {
+  rotation: Uint8Array
+  handover: Uint8Array | null
+  delegation: Uint8Array | null
+}
+
 export type GroupMLSProcessCommitParams = {
   commit: Uint8Array
   context: CommitContext
+  transition?: CommitTransition
 }
 
 export type GroupMLSCreateRecoveryRequestParams = {

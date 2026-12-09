@@ -249,7 +249,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
         ...(header.external === true && { external: true }),
       }
     },
-    async processCommit({ commit, context }): Promise<ProcessCommitResult> {
+    async processCommit({ commit, context, transition }): Promise<ProcessCommitResult> {
       const frameEpoch = readMessageEpoch(commit)
       const eligible = await access.read(async (group) => {
         const header = await group.readCommitHeader(commit, { yield: params.yield })
@@ -289,6 +289,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
             yield: params.yield,
             handle: group,
             commit,
+            ...(transition == null ? {} : { transition }),
             resolveLedgerEntries: async (requested) =>
               requested.flatMap((id) => {
                 const token = resolved.get(id)

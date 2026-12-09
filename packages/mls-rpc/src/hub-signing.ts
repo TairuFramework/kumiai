@@ -105,7 +105,7 @@ function readControllerChain(handle: GroupHandle) {
 
 type RotationHandover = { statement: SignedHubStatement; digest: Uint8Array }
 
-function rotationHandover(parent: GroupHandle, child: GroupHandle): RotationHandover | null {
+export function rotationHandover(parent: GroupHandle, child: GroupHandle): RotationHandover | null {
   const before = readControllerChain(parent)
   const after = readControllerChain(child)
   if (

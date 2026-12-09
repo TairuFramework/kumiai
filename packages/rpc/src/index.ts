@@ -63,6 +63,7 @@ export {
   UnsupportedCommitFrameVersionError,
 } from './commit-frame.js'
 export type {
+  CommitTransition,
   FrameEpochErrorParams,
   GroupCryptoExportSecretParams,
   GroupCryptoSignHubDelegationParams,

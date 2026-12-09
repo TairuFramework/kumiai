@@ -901,7 +901,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
         ...(isExternal ? { external: true } : {}),
       }
     },
-    async processCommit({ commit, context }) {
+    async processCommit({ commit, context, transition }) {
       lastSender = context.senderDID
       seen += 1
       const parsed = decodeMemoryCommit(commit)
@@ -910,6 +910,9 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       }
       if (parsed.epoch !== epoch) {
         return { advanced: false, epochBefore: epoch, epochAfter: epoch }
+      }
+      if (transition != null) {
+        return { advanced: false, epochBefore: epoch, epochAfter: epoch, refusal: 'transition' }
       }
       const admissions = [...(parsed.adds ?? []), ...(parsed.external ? [parsed.committerDID] : [])]
       if (controllerLog != null || binding != null || parsed.bindings != null) {

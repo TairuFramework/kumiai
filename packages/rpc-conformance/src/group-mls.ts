@@ -18,7 +18,13 @@ export type ConformanceCommitContext = {
   resolveCarriedTokens?: () => Promise<Array<string>>
 }
 
-export type ConformanceRecoveryRefusalReason = 'binding' | 'lapse' | 'floor' | 'policy' | 'invalid'
+export type ConformanceRecoveryRefusalReason =
+  | 'binding'
+  | 'lapse'
+  | 'floor'
+  | 'policy'
+  | 'invalid'
+  | 'transition'
 export type ConformanceRecoveryVerdict = {
   groupID: string
   requestID: string
@@ -107,6 +113,11 @@ export type ConformanceGroupMLSOpenRecoveryVerdictParams = {
 export type ConformanceGroupMLSProcessCommitParams = {
   commit: Uint8Array
   context: ConformanceCommitContext
+  transition?: {
+    rotation: Uint8Array
+    handover: Uint8Array | null
+    delegation: Uint8Array | null
+  }
 }
 
 export type ConformanceGroupMLSCreateRecoveryRequestParams = {
@@ -707,6 +718,34 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
     })
 
     describe('processCommit', () => {
+      test('processCommit refuses a transition mismatch', async () => {
+        await withGroup({
+          size: 2,
+          id: 'transition-mismatch',
+          run: async (group) => {
+            const member = memberAt(group.members, 0)
+            const before = await member.mls.readEpoch()
+            const commit = await group.buildCommit()
+            const result = await member.mls.processCommit({
+              ...commit,
+              transition: {
+                rotation: new Uint8Array([0]),
+                handover: null,
+                delegation: null,
+              },
+            })
+            expect(result).toMatchObject({
+              advanced: false,
+              epochBefore: before,
+              epochAfter: before,
+              refusal: 'transition',
+            })
+            expect(await member.mls.readEpoch()).toBe(before)
+            expect(await member.mls.processCommit(commit)).toMatchObject({ advanced: true })
+          },
+        })
+      })
+
       test('advances IN PLACE for a received commit: the roster the same object reports has moved', async () => {
         await withGroup({
           size: 3,

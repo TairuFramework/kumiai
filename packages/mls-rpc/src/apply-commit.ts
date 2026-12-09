@@ -7,8 +7,14 @@ import {
   type VerifiedLedgerEntry,
   type YieldOptions,
 } from '@kumiai/mls'
-import type { CommitContext, RecoveryRefusalReason, RosterEntry } from '@kumiai/rpc'
+import type {
+  CommitContext,
+  CommitTransition,
+  RecoveryRefusalReason,
+  RosterEntry,
+} from '@kumiai/rpc'
 
+import { HubTransitionError, verifyCommitTransition } from './hub-transition.js'
 import type { LedgerEntrySlot } from './mls.js'
 
 const CONTROL_TYPE_PREFIX = 'kumiai.'
@@ -17,6 +23,7 @@ export type ApplyCommitParams = CommitContext &
   YieldOptions & {
     handle: GroupHandle
     commit: Uint8Array
+    transition?: CommitTransition
     entrySlot: LedgerEntrySlot
     ownDID: string
     persist?: ((handle: GroupHandle) => Promise<void>) | undefined
@@ -78,6 +85,8 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
     return refused(committerDID)
   }
 
+  const parent = params.transition == null ? undefined : handle.clone()
+
   let persistFailed = false
   let persisted = false
   let resolverFailed = false
@@ -100,8 +109,16 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
       message: commit,
       resolveCarriedTokens: params.resolveCarriedTokens,
       yield: params.yield,
-      ...(persist != null && {
+      ...((persist != null || params.transition != null) && {
         persist: async (current: GroupHandle) => {
+          if (parent != null && params.transition != null) {
+            await verifyCommitTransition({
+              parent,
+              candidate: current,
+              transition: params.transition,
+            })
+          }
+          if (persist == null) return
           try {
             await persist(current)
             persisted = true
@@ -116,6 +133,7 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
     if (error instanceof MissingLedgerEntriesError || persistFailed || resolverFailed) throw error
     threw = true
     if (error instanceof CommitRejectedError) refusal = error.reason
+    if (error instanceof HubTransitionError) refusal = 'transition'
   } finally {
     entrySlot.install(undefined)
   }

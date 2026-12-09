@@ -415,3 +415,28 @@ test('retained revocation knowledge rejects a signer without changing its tree o
   expect(author.bindingOfDID(bob.id)).toEqual(binding)
   expect(author.registry.devices.get(bob.id)?.status).not.toBe('revoked')
 })
+
+test('a transition refusal survives sealing and opening', async () => {
+  const identity = randomIdentity()
+  const { group } = await createGroup(
+    fixtureOptions({ now: Date.now, identity, groupID: 'transition-verdict' }),
+  )
+  const held = await createRecoveryRequest({ group, identity, requestID: 'transition-request' })
+  const verdict = {
+    groupID: group.groupID,
+    requestID: 'transition-request',
+    position: 'position',
+    commitDigest: 'digest',
+    verdict: 'refused' as const,
+    reason: 'transition' as const,
+  }
+  const sealed = await sealRecoveryVerdict({ group, identity, request: held.request, verdict })
+  expect(
+    await openRecoveryVerdict({
+      group,
+      sealed,
+      requestID: 'transition-request',
+      ephemeralPrivateKey: held.ephemeralPrivateKey,
+    }),
+  ).toEqual({ signer: normalizeDID(identity.id), verdict })
+})
