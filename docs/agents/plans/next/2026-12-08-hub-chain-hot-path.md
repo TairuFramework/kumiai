@@ -1,6 +1,6 @@
 # Hub chain hot-path cost
 
-Status: required before Spec H slice 3 binds group topics to chains.
+Status: implemented on the hub-chain-hot-path branch. Baseline benchmark and controller gates remain pending before Spec H slice 3.
 
 ## Problem
 

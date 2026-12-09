@@ -154,7 +154,8 @@ The chain layer's `ReadAction` selects subscribe, topic fetch, live head or rece
 `ReadAuthorization` distinguishes unbound, denied, rendezvous, live-head and scoped access.
 After recording an explicit or inline proof, the layer calls `onProved({ did, chainID })`.
 `HubClientRegistry.onProved(did, chainID)` wakes that DID's receive pump, including after proofs that move backwards.
-Each pump run reloads chain authority from the store. Held frames released by a proof on another hub instance arrive on the receiving instance's next pump run or on reconnect.
+Each pump run checks the stored chain version and reader proof, reusing the cached view when its version matches.
+Held frames released by another instance's proof arrive on the receiving instance's next pump run or on reconnect.
 
 Classification uses the latest proof before writing. Missing or persistently unknown member or commit node tags fail closed and report store errors.
 Rendezvous frames require a rendezvous proof or epoch proof and bypass node classification.
@@ -249,3 +250,29 @@ Hosts can use `onInvocation` to verify delegation before resolving attribution.
 The store receives the resolved attribution with the publish.
 The SQL stores persist it. The development memory store reports publish outcomes but does not implement occupancy sampling.
 Unconfigured hooks preserve existing routing, retention and delivery behaviour.
+
+## Chain hot-path caches and stale reads
+
+The server caches positive topic bindings for the process lifetime because bindings are immutable.
+It never caches unbound results. A later binding must take effect before the host authorisation hook can allow access.
+Handlers pass their resolved binding into chain authorisation to avoid duplicate lookups.
+Fetch and pending rows carry `StoredMessage.binding` from the store snapshot, including explicit rendezvous bindings for null-node frames.
+
+Chain views are cached by chain ID and `ChainRecord.version`.
+Every hot-path view read checks `getChainVersion` and reloads the full view when the version changes.
+Registration, accepted rotations and effective adoptions advance the version. Proof changes do not.
+The server therefore reads the current reader proof separately on every scoped action and pump run.
+Caches need no cross-instance notifications because version and proof reads observe stored authority.
+
+Scoped fetch and live-head fetch pass their computed scope or live node with the version and exact reader proof tuple.
+The store validates these expectations inside its snapshot and returns no data on `StaleViewError`.
+The handler recomputes authorisation and retries once. A second stale result fails closed with authorisation denied.
+
+The receive pump reloads when a frame references an unknown node and never writes or acknowledges that frame using stale state.
+Before writing after a credit wait, it rechecks the reader proof tuple.
+A moved proof triggers another authorisation pass. Frames outside the reader's path remain filtered.
+
+SQL stores use persistent per-topic fences for publish, subscribe, register and bind, preserving repeatable-read write-conflict safety.
+Member publishes take shared chain locks. Rotation and adoption retain exclusive locks.
+Sequence allocation happens late, but the global publish sequence remains a hub-wide throughput ceiling.
+The [store benchmark](../hub-store/README.md#hot-path-benchmark) records the workload and paired measurements.
