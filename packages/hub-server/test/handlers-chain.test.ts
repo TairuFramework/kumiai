@@ -1241,7 +1241,7 @@ describe('chain handlers', () => {
         async fetch(params) {
           const result = await base.fetch({ ...params, limit: 1 })
           fetches++
-          if (fetches === 2) abort.abort()
+          if (!hasProof && fetches === 2) abort.abort()
           return result
         },
       }
@@ -1277,6 +1277,7 @@ describe('chain handlers', () => {
         writable: new WritableStream({
           write(frame) {
             frames.push(frame)
+            abort.abort()
           },
         }),
       } as never)
