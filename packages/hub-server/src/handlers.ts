@@ -9,6 +9,7 @@ import type {
   HubProtocol,
   HubStore,
   StoredMessage,
+  TopicBinding,
   WakeRegistry,
 } from '@kumiai/hub-protocol'
 import {
@@ -340,10 +341,12 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     did: string
     topicID: string
     proof?: string
+    binding?: TopicBinding | null
     rateLimitMessage?: string
   }): Promise<ReadAuthorization> {
     try {
-      const binding = await cache.binding(params.topicID)
+      const binding =
+        params.binding === undefined ? await cache.binding(params.topicID) : params.binding
       if (binding !== null && params.rateLimitMessage)
         consumeDID(params.did, params.rateLimitMessage)
       return await chain.authorizeRead({
@@ -704,8 +707,16 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       registry.register(clientDID)
 
       const authCache = new Map<string, { allow: boolean; expiresAt: number }>()
-      const gate = async (topicID: string): Promise<boolean> => {
-        const allowed = await authorizeRead({ action: 'receive/deliver', did: clientDID, topicID })
+      const gate = async (
+        topicID: string,
+        binding: TopicBinding | null | undefined,
+      ): Promise<boolean> => {
+        const allowed = await authorizeRead({
+          action: 'receive/deliver',
+          did: clientDID,
+          topicID,
+          binding,
+        })
         if (allowed.kind !== 'unbound') return allowed.kind !== 'denied'
         const key = `${clientDID} ${topicID}`
         const now = monotonicNow()
@@ -729,7 +740,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       let receiveToken: symbol | undefined
 
       let phase: 'draining' | 'live' = 'draining'
-      const liveBuffer: Array<ReceiveFrame> = []
+      const liveBuffer: Array<{ frame: ReceiveFrame; binding: TopicBinding | null | undefined }> =
+        []
       let lastServed = ''
       let pending = 0
       let tornDown = false
@@ -827,7 +839,13 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         resolveDone()
       }
 
-      function pushWrite(frame: ReceiveFrame): void {
+      function pushWrite({
+        frame,
+        binding,
+      }: {
+        frame: ReceiveFrame
+        binding: TopicBinding | null | undefined
+      }): void {
         if (tornDown) return
         pending++
         if (pending > receiveBufferLimit) {
@@ -841,7 +859,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             if (!(await credit.acquire(bytes))) return
             if (tornDown) return
             await writer.ready
-            if (!(await gate(frame.topicID))) {
+            if (!(await gate(frame.topicID, binding))) {
               credit.release(bytes)
               return
             }
@@ -870,9 +888,9 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             finish()
             return
           }
-          liveBuffer.push(frame)
+          liveBuffer.push({ frame, binding: undefined })
         } else {
-          pushWrite(frame)
+          pushWrite({ frame, binding: undefined })
         }
       }
 
@@ -929,8 +947,10 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           })
           for (const msg of result.messages) {
             if (tornDown) break
-            if ((await cache.binding(msg.topicID)) != null) continue
-            pushWrite(toReceiveFrame(msg))
+            const binding =
+              msg.binding === undefined ? await cache.binding(msg.topicID) : msg.binding
+            if (binding !== null) continue
+            pushWrite({ frame: toReceiveFrame(msg), binding })
             await writeChain
           }
           await writeChain
@@ -944,8 +964,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             break
           }
           const batch = liveBuffer.splice(0)
-          for (const frame of batch) {
-            if (frame.sequenceID > lastServed) pushWrite(frame)
+          for (const entry of batch) {
+            if (entry.frame.sequenceID > lastServed) pushWrite(entry)
           }
           await writeChain
         }

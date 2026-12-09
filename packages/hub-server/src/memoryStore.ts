@@ -609,7 +609,14 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       })
       const messages = available.slice(0, params.limit).flatMap((sequenceID) => {
         const entry = entries.get(sequenceID)
-        return entry == null ? [] : [asStoredMessage(entry)]
+        return entry == null
+          ? []
+          : [
+              {
+                ...asStoredMessage(entry),
+                binding: structuredClone(bindings.get(entry.topicID) ?? null),
+              },
+            ]
       })
       return {
         messages,
@@ -662,7 +669,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       for (const sequenceID of selected) {
         const entry = entries.get(sequenceID)
         if (entry != null) {
-          resultMessages.push(asStoredMessage(entry))
+          resultMessages.push({
+            ...asStoredMessage(entry),
+            binding: structuredClone(bindings.get(entry.topicID) ?? null),
+          })
         }
       }
 

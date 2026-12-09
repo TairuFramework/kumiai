@@ -304,6 +304,54 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       return { ...data, topicID, publish, scope }
     }
 
+    test.each(['fetch', 'fetchPending'] as const)('%s reports bindings', async (method) => {
+      const { store, chain, root, topicIDs } = await setup()
+      const memberTopic = topicIDs[2]
+      const unboundTopic = 'unbound-binding-topic'
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [memberTopic] })
+      await store.recordProof({
+        chainID: chain.chainID,
+        did: 'did:key:binding-writer',
+        nodeID: root.nodeID,
+      })
+      const bindings = [
+        { topicID: memberTopic, binding: { chainID: chain.chainID, kind: 'member' as const } },
+        {
+          topicID: chain.rendezvousTopicID,
+          binding: { chainID: chain.chainID, kind: 'rendezvous' as const },
+        },
+        { topicID: unboundTopic, binding: null },
+      ]
+      for (const { topicID, binding } of bindings) {
+        await store.subscribe({
+          subscriberDID: DID,
+          topicID,
+          ...(binding ? { chain: binding } : {}),
+        })
+        await store.publish({
+          senderDID: 'did:key:binding-writer',
+          topicID,
+          payload: new Uint8Array([1]),
+          ...(binding ? { chain: binding } : {}),
+        })
+      }
+      const result =
+        method === 'fetch'
+          ? await store.fetch({ recipientDID: DID })
+          : await store.fetchPending({ recipientDID: DID, chainID: chain.chainID, limit: 50 })
+      expect(
+        result.messages.map(({ topicID, binding, nodeID }) => ({ topicID, binding, nodeID })),
+      ).toEqual(
+        bindings
+          .filter(({ binding }) => method === 'fetch' || binding !== null)
+          .map(({ topicID, binding }) => ({
+            topicID,
+            binding,
+            nodeID: binding?.kind === 'member' ? root.nodeID : null,
+          })),
+      )
+    })
+
     test('registration sets version 1', async () => {
       const store = await createStore()
       const data = fixture()

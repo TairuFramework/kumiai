@@ -421,6 +421,73 @@ async function runReceive(handlers: ProcedureHandlers<HubProtocol>, written: Arr
 }
 
 describe('hub/v1/receive per-frame gate', () => {
+  test('the drain delivers 20 unbound frames without binding lookups or wire metadata', async () => {
+    const messages = Array.from({ length: 20 }, (_, index) => ({
+      ...msg(String(index).padStart(12, '0'), `topic:${index}`),
+      binding: null,
+    }))
+    const store = backlogStore(messages)
+    const lookup = vi.spyOn(store, 'getTopicBinding')
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      registry: new HubClientRegistry(),
+      store,
+    })
+    const written: Array<StoredMessage> = []
+    const { controller, done } = await runReceive(handlers, written)
+    controller.abort()
+    await done
+    expect(written).toHaveLength(20)
+    expect(written.every((frame) => !Object.hasOwn(frame, 'binding'))).toBe(true)
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  test('a bound rendezvous frame with no node bypasses the host hook', async () => {
+    const store = backlogStore([
+      {
+        ...msg('000000000001', 'rendezvous'),
+        nodeID: null,
+        binding: { chainID: 'bound-chain', kind: 'rendezvous' },
+      },
+    ])
+    const authorize = vi.fn(() => true)
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      registry: new HubClientRegistry(),
+      store,
+      authorize,
+    })
+    const written: Array<unknown> = []
+    const { controller, done } = await runReceive(handlers, written)
+    controller.abort()
+    await done
+    expect(written).toEqual([])
+    expect(authorize.mock.calls).toHaveLength(1)
+    expect(authorize).toHaveBeenCalledWith({ action: 'receive', did: DID })
+  })
+
+  test('an unknown live binding is resolved before calling the host hook', async () => {
+    const store = backlogStore([])
+    const lookup = vi
+      .spyOn(store, 'getTopicBinding')
+      .mockResolvedValue({ chainID: 'bound-chain', kind: 'rendezvous' })
+    const authorize = vi.fn(() => true)
+    const registry = new HubClientRegistry()
+    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store, authorize })
+    const written: Array<unknown> = []
+    const { controller, done } = await runReceive(handlers, written)
+    onTestFinished(async () => {
+      controller.abort()
+      await done
+    })
+    registry.getClient(DID)?.sendMessage?.(msg('000000000001', 'rendezvous'))
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledWith({ topicID: 'rendezvous' }))
+    controller.abort()
+    await done
+    expect(written).toEqual([])
+    expect(authorize).toHaveBeenCalledTimes(1)
+  })
+
   test.each(['receive window', 'writer readiness'])(
     'revocation while waiting for %s skips delivery without blocking a lower-sequence live frame',
     async (backpressure) => {

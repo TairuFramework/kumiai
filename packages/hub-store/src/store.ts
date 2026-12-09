@@ -1031,6 +1031,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         'hub_messages.payload',
         'hub_messages.retain',
         'hub_messages.node_id',
+        'hub_chain_bindings.chain_id',
+        'hub_chain_bindings.kind',
       ])
       .where('hub_deliveries.recipient_did', '=', fetchParams.recipientDID)
       .where('hub_chain_bindings.chain_id', '=', fetchParams.chainID)
@@ -1047,6 +1049,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const messages: Array<StoredMessage> = resultRows.map((row) => ({
       sequenceID: row.sequence_id,
       nodeID: row.node_id,
+      binding:
+        row.chain_id == null || row.kind == null ? null : { chainID: row.chain_id, kind: row.kind },
       senderDID: row.sender_did,
       topicID: row.topic_id,
       payload: toBytes(row.payload),
@@ -1066,6 +1070,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     let query = db
       .selectFrom('hub_deliveries')
       .innerJoin('hub_messages', 'hub_messages.sequence_id', 'hub_deliveries.sequence_id')
+      .leftJoin('hub_chain_bindings', 'hub_chain_bindings.topic_id', 'hub_messages.topic_id')
       .select([
         'hub_messages.sequence_id',
         'hub_messages.sender_did',
@@ -1073,6 +1078,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         'hub_messages.payload',
         'hub_messages.retain',
         'hub_messages.node_id',
+        'hub_chain_bindings.chain_id',
+        'hub_chain_bindings.kind',
       ])
       .where('hub_deliveries.recipient_did', '=', fetchParams.recipientDID)
       .orderBy('hub_messages.sequence_id', 'asc')
@@ -1098,6 +1105,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const messages: Array<StoredMessage> = resultRows.map((row) => ({
       sequenceID: row.sequence_id,
       nodeID: row.node_id,
+      binding:
+        row.chain_id == null || row.kind == null ? null : { chainID: row.chain_id, kind: row.kind },
       senderDID: row.sender_did,
       topicID: row.topic_id,
       payload: toBytes(row.payload),

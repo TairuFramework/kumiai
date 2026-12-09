@@ -8,6 +8,7 @@ export type StoredMessage = {
   topicID: string
   payload: Uint8Array
   nodeID?: string | null
+  binding?: TopicBinding | null
   logPosition?: string
 }
 

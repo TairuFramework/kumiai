@@ -195,7 +195,44 @@ async function until(check: () => boolean | Promise<boolean>) {
 }
 
 describe('chain receive pump', () => {
-  test.each(['view', 'pending', 'classification'] as const)(
+  test.each([false, true])(
+    'rendezvous binding lookup is limited to unknown metadata (%s)',
+    async (unknown) => {
+      const base = createMemoryStore()
+      const store: HubStore = {
+        ...base,
+        async fetchPending(params) {
+          const page = await base.fetchPending(params)
+          return unknown
+            ? {
+                ...page,
+                messages: page.messages.map((message) => ({ ...message, binding: undefined })),
+              }
+            : page
+        },
+      }
+      const f = await fixture({ store })
+      await f.store.subscribe({
+        subscriberDID: WITNESS,
+        topicID: rendezvousTopic,
+        chain: { chainID, kind: 'rendezvous' },
+      })
+      const sent = await f.store.publish({
+        senderDID: DID,
+        topicID: rendezvousTopic,
+        payload: root.publicKey,
+        chain: { chainID, kind: 'rendezvous' },
+      })
+      const lookup = vi.spyOn(f.store, 'getTopicBinding')
+      const channel = f.open()
+      await until(() => channel.written.length === 1)
+      expect(channel.written[0]?.sequenceID).toBe(sent.sequenceID)
+      if (unknown) expect(lookup).toHaveBeenCalledWith({ topicID: rendezvousTopic })
+      else expect(lookup).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each(['view', 'pending', 'proof'] as const)(
     'a transient %s failure ends the channel and reconnect replays without overtaking',
     async (failure) => {
       const base = createMemoryStore()
@@ -217,9 +254,9 @@ describe('chain receive pump', () => {
           fail('pending')
           return base.fetchPending(params)
         },
-        async getTopicBinding(params) {
-          if (params.topicID === rendezvousTopic) fail('classification')
-          return base.getTopicBinding(params)
+        async getProof(params) {
+          fail('proof')
+          return base.getProof(params)
         },
       }
       const f = await fixture({ store, onStoreError: (event) => reports.push(event) })

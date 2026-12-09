@@ -168,7 +168,10 @@ export class ReceivePump {
     if (this.#loadedGeneration !== this.#generation) await this.#reload()
     if (!this.#params.active() || this.#view == null || !this.#proved) return 'hold'
     if (message.nodeID === null) {
-      const binding = await this.#params.store.getTopicBinding({ topicID: message.topicID })
+      const binding =
+        message.binding === undefined
+          ? await this.#params.store.getTopicBinding({ topicID: message.topicID })
+          : message.binding
       if (binding?.kind !== 'rendezvous') throw new NodeUnknownError('Missing bound frame node')
       return 'write'
     }
