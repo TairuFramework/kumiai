@@ -289,6 +289,7 @@ type MemoryGroupInfo = {
   epoch: number
   head: string
   members: Array<string>
+  hubControllerHistory: Array<string>
   controllerLog?: MemoryControllerLog
 }
 
@@ -727,7 +728,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     return info
   }
 
-  const hubControllerHistory = structuredClone(
+  let hubControllerHistory = structuredClone(
     options.restore?.hubControllerHistory ??
       (hubAnchor?.initialControllerKey == null ? [] : [hubAnchor.initialControllerKey]),
   )
@@ -743,6 +744,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       })
       if (
         !equalBytes(statement.chainID, deriveChainID(hubAnchor.genesisKey)) ||
+        hubControllerHistory.length > 64 ||
         statement.index !== hubControllerHistory.length ||
         statement.epoch !== epoch
       ) {
@@ -1050,6 +1052,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
             epoch,
             lineage,
             members: occupiedDIDs(),
+            hubControllerHistory: hubControllerHistory.map(toB64U),
             head: ledgerHead,
             controllerLog,
           } satisfies MemoryGroupInfo),
@@ -1181,6 +1184,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
           advance(info.epoch + 1, commit)
           binding = candidateBinding
           controllerLog = structuredClone(info.controllerLog)
+          hubControllerHistory = info.hubControllerHistory.map((key) => fromB64U(key))
           accepted = true
         },
       }

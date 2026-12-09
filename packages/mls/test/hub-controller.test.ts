@@ -211,6 +211,38 @@ test('controller history is null without a controller anchor', async () => {
   }
 })
 
+test.each([
+  { initialControllerKey: undefined, reader: readHubControllerKey },
+  { initialControllerKey: null, reader: readHubControllerKey },
+  { initialControllerKey: undefined, reader: readHubControllerHistory },
+  { initialControllerKey: null, reader: readHubControllerHistory },
+])(
+  '$reader.name refuses an extension without a controller anchor: $initialControllerKey',
+  async ({ initialControllerKey, reader }) => {
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: agent(41),
+        groupID: 'unanchored-controller-extension',
+        hub:
+          initialControllerKey === undefined
+            ? undefined
+            : { genesisKey: genesis, initialControllerKey },
+      }),
+    )
+    const handle = {
+      anchor: group.anchor,
+      extensions: () => [
+        {
+          type: HUB_CONTROLLER_EXTENSION_TYPE,
+          data: encodeHubControllerChain([handover({ epoch: group.epoch })]),
+        },
+      ],
+    }
+    expect(() => reader(handle)).toThrow(HubStatementError)
+  },
+)
+
 test('controller history rejects a handover at the wrong position', async () => {
   const { group } = await fixture(false)
   expect(() =>

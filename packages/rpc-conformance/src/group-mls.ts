@@ -291,6 +291,108 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         }
       })
 
+      test('more than 64 handovers are refused', async () => {
+        const group = await createGroup({
+          size: 1,
+          id: 'controller-chain-limit',
+          hub: { genesisKey, initialControllerKey: c0.publicKey },
+        })
+        try {
+          let signer = c0
+          for (let index = 1; index <= 64; index++) {
+            const next = hubKeyPairFromSeed(new Uint8Array(32).fill(index + 10))
+            const commit = await group.buildHubHandover(
+              signHubStatement({
+                secretKey: signer.secretKey,
+                statement: {
+                  kind: 'controllerHandover',
+                  chainID: deriveChainID(genesisKey),
+                  epoch: await memberAt(group.members, 0).mls.readEpoch(),
+                  index,
+                  controllerKey: next.publicKey,
+                },
+              }),
+            )
+            for (const { mls } of group.members) {
+              expect(await mls.processCommit(commit)).toMatchObject({ advanced: true })
+            }
+            signer = next
+          }
+          const before = await memberAt(group.members, 0).mls.readEpoch()
+          for (const { mls } of group.members) {
+            expect((await mls.hubController())?.index).toBe(64)
+          }
+          const overflow = async () => {
+            const commit = await group.buildHubHandover(
+              signHubStatement({
+                secretKey: signer.secretKey,
+                statement: {
+                  kind: 'controllerHandover',
+                  chainID: deriveChainID(genesisKey),
+                  epoch: before,
+                  index: 65,
+                  controllerKey: c0.publicKey,
+                },
+              }),
+            )
+            for (const { mls } of group.members) await mls.processCommit(commit)
+          }
+          await expect(overflow()).rejects.toThrow()
+          for (const { mls } of group.members) {
+            expect(await mls.readEpoch()).toBe(before)
+            expect((await mls.hubController())?.index).toBe(64)
+          }
+        } finally {
+          await group.dispose?.()
+        }
+      }, 180_000)
+
+      test('accepted recovery adopts the responder controller history across a handover', async () => {
+        const group = await createGroup({
+          size: 2,
+          id: 'controller-recovery',
+          hub: { genesisKey, initialControllerKey: c0.publicKey },
+        })
+        try {
+          const responder = memberAt(group.members, 0).mls
+          const lagging = memberAt(group.members, 1).mls
+          const commit = await group.buildHubHandover(
+            signHubStatement({
+              secretKey: c0.secretKey,
+              statement: {
+                kind: 'controllerHandover',
+                chainID: deriveChainID(genesisKey),
+                epoch: await responder.readEpoch(),
+                index: 1,
+                controllerKey: c1,
+              },
+            }),
+          )
+          expect(await responder.processCommit(commit)).toMatchObject({ advanced: true })
+          const expected = { key: c1, index: 1, history: [c0.publicKey, c1] }
+          expect(await responder.hubController()).toEqual(expected)
+          expect((await lagging.hubController())?.index).toBe(0)
+          const requestID = 'controller-recovery'
+          const request = await lagging.createRecoveryRequest({ requestID })
+          const pending = await lagging.applyRecovery({
+            sealed: await responder.sealGroupInfo(request),
+            requestID,
+          })
+          if (pending == null || 'renewalRequired' in pending)
+            throw new Error('No pending recovery')
+          expect((await lagging.hubController())?.index).toBe(0)
+          expect(
+            await responder.processCommit({ commit: pending.commit, context: {} }),
+          ).toMatchObject({ advanced: true })
+          await pending.onAccepted()
+          expect(await lagging.readEpoch()).toBe(await responder.readEpoch())
+          expect(await lagging.hubController()).toEqual(expected)
+          expect(await lagging.hubController()).toEqual(await responder.hubController())
+        } finally {
+          await group.dispose?.()
+        }
+      })
+
       test('an adopted handover returns the next controller and history', async () => {
         const group = await createGroup({
           size: 2,

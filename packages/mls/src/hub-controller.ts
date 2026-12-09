@@ -86,7 +86,6 @@ export function readHubControllerHistory(
     .filter((extension) => extension.type === HUB_CONTROLLER_EXTENSION_TYPE)
   if (extensions.length > 1) throw new HubStatementError('Duplicate hub controller extension')
   const initial = readHubAnchorKeys(handle.anchor)?.initialControllerKey
-  if (initial == null) return null
   const extension = extensions[0]
   if (extension != null) {
     return verifiedHubControllerChain({
@@ -94,7 +93,7 @@ export function readHubControllerHistory(
       entries: decodeHubControllerChain(extension.data),
     }).history
   }
-  return [initial]
+  return initial == null ? null : [initial]
 }
 
 export function readHubControllerKey(
