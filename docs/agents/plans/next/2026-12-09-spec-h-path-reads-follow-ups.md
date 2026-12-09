@@ -2,11 +2,6 @@
 
 Parked review findings from slice 2b. None affects path visibility. The slice summary is `docs/agents/plans/completed/2026-12-09-spec-h-path-reads.complete.md`.
 
-## Correctness
-
-- **Cursor collation.** SQL scoped fetch compares `after` with the database collation. A non-decimal `after` gives a different page and gap on ICU Postgres than on the memory store. Fix with a `COLLATE "C"` comparison, or a decimal `pattern` on the wire cursor. Add the ICU reproduction as a regression.
-- **`readScope` null `acceptedSeq`.** In `hub-protocol/src/chain-rules.ts`, a non-root path node with null `acceptedSeq` makes its ancestor unbounded. Both stores always set it. Throw `InvalidStatementError` instead.
-
 ## Performance
 
 - **Held rows cost credit.** The pump acquires credit before classifying, so held and dropped rows wait for credit and every trigger rescans them. Classify against the cached scope first, acquire credit only for writes, then re-check the generation before writing.
