@@ -131,13 +131,14 @@ export function createChainLayer({
     }
   }
 
-  async function resolveBinding(
-    params: { topicID: string; binding?: TopicBinding | null },
-    checkChain = true,
-  ): Promise<TopicBinding | null> {
+  async function resolveBinding(params: {
+    topicID: string
+    binding?: TopicBinding | null
+    checkChain?: boolean
+  }): Promise<TopicBinding | null> {
     const binding =
       params.binding === undefined ? await cache.binding(params.topicID) : params.binding
-    if (checkChain) await assertChainExists(params.topicID, binding)
+    if (params.checkChain !== false) await assertChainExists(params.topicID, binding)
     return binding
   }
 
@@ -456,7 +457,7 @@ export function createChainLayer({
     authorizePublish,
     async authorizeRead(params) {
       const { did, action } = params
-      const binding = await resolveBinding(params, false)
+      const binding = await resolveBinding({ ...params, checkChain: false })
       if (action === 'liveHead' && binding?.kind !== 'commit') {
         throw new InvalidPayloadError('Live head requires the commit topic')
       }
