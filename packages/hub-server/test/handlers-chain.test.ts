@@ -284,6 +284,7 @@ describe('chain handlers', () => {
     const base = createMemoryStore()
     const registry = new HubClientRegistry()
     let viewReads = 0
+    let versionReads = 0
     const store: HubStore = {
       ...base,
       async fetch(params) {
@@ -298,6 +299,10 @@ describe('chain handlers', () => {
         }
         return base.fetch(params)
       },
+      async getChainVersion(params) {
+        versionReads++
+        return base.getChainVersion(params)
+      },
       async getChainView(params) {
         viewReads++
         return base.getChainView(params)
@@ -308,8 +313,12 @@ describe('chain handlers', () => {
     await prove(proof({ requesterDID: WITNESS }), WITNESS)
     await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
     for (let index = 0; index < 2; index++) {
+      versionReads = 0
       await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }, WITNESS))
+      expect(versionReads).toBe(1)
+      versionReads = 0
       await handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic }, WITNESS))
+      expect(versionReads).toBe(1)
     }
     const abort = new AbortController()
     const frames: Array<unknown> = []
@@ -987,24 +996,37 @@ describe('chain handlers', () => {
     expect(seen).toEqual([])
   })
 
-  test('a binding with no chain row fails closed', async () => {
-    const base = createMemoryStore()
-    const store: HubStore = { ...base, getChainVersion: async () => null }
-    const seen: Array<string> = []
-    const { handlers } = await setup({
-      store,
-      authorize: (req) => {
-        seen.push(req.action)
-        return true
-      },
-    })
-    for (const prc of ['hub/v1/publish', 'hub/v1/subscribe', 'hub/v1/topic/fetch'] as const) {
-      await expect(
-        handlers[prc](context({ topicID: commitTopic, payload: toB64(root.publicKey) })),
-      ).rejects.toThrow('chain')
-    }
-    expect(seen).toEqual([])
-  })
+  test.each(['version', 'view'] as const)(
+    'a binding with no chain %s fails closed',
+    async (missing) => {
+      const base = createMemoryStore()
+      const store: HubStore = {
+        ...base,
+        ...(missing === 'version'
+          ? { getChainVersion: async () => null }
+          : { getChainView: async () => null }),
+      }
+      const seen: Array<string> = []
+      const { handlers, prove } = await setup({
+        store,
+        authorize: (req) => {
+          seen.push(req.action)
+          return true
+        },
+      })
+      await prove()
+      const procedures =
+        missing === 'version'
+          ? (['hub/v1/publish', 'hub/v1/subscribe', 'hub/v1/topic/fetch'] as const)
+          : (['hub/v1/subscribe', 'hub/v1/topic/fetch'] as const)
+      for (const prc of procedures) {
+        await expect(
+          handlers[prc](context({ topicID: commitTopic, payload: toB64(root.publicKey) })),
+        ).rejects.toThrow(`Missing chain row for bound topic ${commitTopic}`)
+      }
+      expect(seen).toEqual([])
+    },
+  )
 
   test('rendezvous accepts a rendezvous proof', async () => {
     const { handlers } = await setup()

@@ -147,7 +147,9 @@ Publish deduplication is scoped to `(topicID, publishID)` in both SQL and memory
 The store validates both the chain version and proof tuple inside its read snapshot.
 A proof can move without changing the version.
 Expectation mismatches throw `StaleViewError` without returning data.
-Scoped fetch filters frames against the supplied path. Missing node tags fail closed with `NodeUnknownError`.
+A version match proves node completeness: every node insert increments the version atomically, and nodes are never deleted.
+Scoped fetch filters off-path or unknown-node frames through `isFrameVisible`, failing closed.
+Missing node tags fail closed with `NodeUnknownError`.
 `fetch` and `fetchPending` return `StoredMessage.binding` from the same snapshot, including null for unbound topics.
 Rendezvous bindings remain explicit even when a message has a null node tag.
 

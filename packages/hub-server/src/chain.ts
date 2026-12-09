@@ -125,16 +125,31 @@ export function createChainLayer({
     return info
   }
 
-  async function resolveBinding(params: {
-    topicID: string
-    binding?: TopicBinding | null
-  }): Promise<TopicBinding | null> {
-    const { topicID } = params
-    const binding = params.binding === undefined ? await cache.binding(topicID) : params.binding
+  async function assertChainExists(topicID: string, binding: TopicBinding | null): Promise<void> {
     if (binding !== null && (await store.getChainVersion({ chainID: binding.chainID })) === null) {
       throw new Error(`Missing chain row for bound topic ${topicID}`)
     }
+  }
+
+  async function resolveBinding(
+    params: { topicID: string; binding?: TopicBinding | null },
+    checkChain = true,
+  ): Promise<TopicBinding | null> {
+    const binding =
+      params.binding === undefined ? await cache.binding(params.topicID) : params.binding
+    if (checkChain) await assertChainExists(params.topicID, binding)
     return binding
+  }
+
+  async function boundView(topicID: string, binding: TopicBinding): Promise<ChainView> {
+    try {
+      return await cache.view(binding.chainID)
+    } catch (cause) {
+      if (cause instanceof NodeUnknownError) {
+        throw new Error(`Missing chain row for bound topic ${topicID}`, { cause })
+      }
+      throw cause
+    }
   }
 
   async function getNode(chainID: string, nodeID: string): Promise<ChainNodeRecord> {
@@ -441,7 +456,7 @@ export function createChainLayer({
     authorizePublish,
     async authorizeRead(params) {
       const { did, action } = params
-      const binding = await resolveBinding(params)
+      const binding = await resolveBinding(params, false)
       if (action === 'liveHead' && binding?.kind !== 'commit') {
         throw new InvalidPayloadError('Live head requires the commit topic')
       }
@@ -449,11 +464,19 @@ export function createChainLayer({
       const proof = params.proof
       if (proof !== undefined) await prove({ did, proof })
       const recorded = await store.getProof({ chainID: binding.chainID, did })
+      if (
+        recorded === null ||
+        (action !== 'liveHead' &&
+          (binding.kind === 'rendezvous' || recorded.latestNode === null)) ||
+        (recorded.latestNode === null && !recorded.rendezvous)
+      ) {
+        await assertChainExists(params.topicID, binding)
+      }
       if (recorded === null) return { kind: 'denied' }
       const hasProof = recorded.latestNode !== null || recorded.rendezvous
       if (action === 'liveHead') {
         if (!hasProof) return { kind: 'denied' }
-        const view = await cache.view(binding.chainID)
+        const view = await boundView(params.topicID, binding)
         return {
           kind: 'liveHead',
           binding,
@@ -468,7 +491,7 @@ export function createChainLayer({
         return hasProof ? { kind: 'rendezvous', binding } : { kind: 'denied' }
       }
       if (recorded.latestNode === null) return { kind: 'denied' }
-      const view = await cache.view(binding.chainID)
+      const view = await boundView(params.topicID, binding)
       const scope = readScope(view, recorded)
       return scope === null
         ? { kind: 'denied' }
