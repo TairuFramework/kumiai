@@ -776,6 +776,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
             topic_id: topicID,
             publish_id: publishParams.publishID,
             sequence_id: null,
+            node_id: nodeID,
             recorded_at: wallNow(),
           })
           .onConflict((oc) => oc.columns(['topic_id', 'publish_id']).doNothing())
@@ -783,19 +784,14 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         if (Number(claimed.numInsertedOrUpdatedRows ?? 0n) === 0) {
           const existing = await trx
             .selectFrom('hub_publish_ids')
-            .select('sequence_id')
+            .select(['sequence_id', 'node_id'])
             .where('topic_id', '=', topicID)
             .where('publish_id', '=', publishParams.publishID)
             .executeTakeFirstOrThrow()
           if (existing.sequence_id == null) throw new Error('Incomplete publish-id record')
-          const message = await trx
-            .selectFrom('hub_messages')
-            .select('node_id')
-            .where('sequence_id', '=', existing.sequence_id)
-            .executeTakeFirst()
           return {
             sequenceID: existing.sequence_id,
-            nodeID: message?.node_id ?? null,
+            nodeID: existing.node_id,
             deduped: true,
             outcome: 'deduplicated',
             storedBytes: 0,

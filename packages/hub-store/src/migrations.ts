@@ -7,6 +7,14 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
   const t = ctx.types
   const p = ctx.tablePrefix
   return {
+    '4-hub-path-reads': {
+      async up(db) {
+        await db.schema.alterTable('hub_publish_ids').addColumn('node_id', t.text).execute()
+      },
+      async down(db) {
+        await db.schema.alterTable('hub_publish_ids').dropColumn('node_id').execute()
+      },
+    },
     '3-hub-chain': {
       async up(db) {
         await db.schema

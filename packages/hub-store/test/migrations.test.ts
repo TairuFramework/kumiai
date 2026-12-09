@@ -29,6 +29,7 @@ describe('hub migrations', () => {
       '1-attribution',
       '2-subscription-generation',
       '3-hub-chain',
+      '4-hub-path-reads',
     ])
   })
 
@@ -102,6 +103,7 @@ describe.each(backends())('subscription migration ($name)', (backend) => {
         const migrations = hubStoreMigrations(ctx)
         delete migrations['2-subscription-generation']
         delete migrations['3-hub-chain']
+        delete migrations['4-hub-path-reads']
         return migrations
       },
     })
@@ -157,6 +159,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
         delete migrations['3-hub-chain']
+        delete migrations['4-hub-path-reads']
         return migrations
       },
     })
@@ -353,6 +356,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
         delete migrations['3-hub-chain']
+        delete migrations['4-hub-path-reads']
         return migrations
       },
     })
@@ -422,6 +426,61 @@ describe.each(backends())('chain migration ($name)', (backend) => {
     expect(await tables.selectFrom('hub_messages').select('node_id').execute()).toEqual([
       { node_id: null },
     ])
+  })
+})
+
+describe.each(backends())('path reads migration ($name)', (backend) => {
+  afterEach(() => backend.cleanup())
+
+  test('round-trips nullable receipt tags and removes only the tag on downgrade', async () => {
+    const db = await backend.open()
+    let migration: Migration | undefined
+    db.register({
+      ...createHubStoreDefinition(),
+      migrations(ctx) {
+        const migrations = hubStoreMigrations(ctx)
+        migration = migrations['4-hub-path-reads']
+        return migrations
+      },
+    })
+    await getHubStore(db)
+    const tables = await hubTables(db)
+    await tables
+      .insertInto('hub_publish_ids')
+      .values([
+        {
+          topic_id: 'topic',
+          publish_id: 'tagged',
+          sequence_id: '1',
+          recorded_at: 1,
+          node_id: 'root',
+        },
+        {
+          topic_id: 'topic',
+          publish_id: 'untagged',
+          sequence_id: '2',
+          recorded_at: 1,
+          node_id: null,
+        },
+      ])
+      .execute()
+    expect(
+      await tables.selectFrom('hub_publish_ids').select('node_id').orderBy('publish_id').execute(),
+    ).toEqual([{ node_id: 'root' }, { node_id: null }])
+    if (migration?.down == null) throw new Error('Missing path reads down migration')
+    await migration.down(tables)
+    expect(
+      await tables
+        .selectFrom('hub_publish_ids')
+        .select('sequence_id')
+        .orderBy('publish_id')
+        .execute(),
+    ).toEqual([{ sequence_id: '1' }, { sequence_id: '2' }])
+    await expect(tables.selectFrom('hub_publish_ids').select('node_id').execute()).rejects.toThrow()
+    await migration.up(tables)
+    expect(
+      await tables.selectFrom('hub_publish_ids').select('node_id').orderBy('publish_id').execute(),
+    ).toEqual([{ node_id: null }, { node_id: null }])
   })
 })
 

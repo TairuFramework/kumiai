@@ -123,7 +123,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   const heads = new Map<string, string>()
   const removedThrough = new Map<string, string>()
   const deliveries = new Map<string, Array<string>>()
-  const publishRecords = new Map<string, string>()
+  const publishRecords = new Map<string, { sequenceID: string; nodeID: string | null }>()
   const subscriptions = new Map<string, Map<string, { retention: number; generation: string }>>()
   let subscriptionCounter = 0n
   const subsByDID = new Map<string, Set<string>>()
@@ -459,8 +459,8 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
         const accepted = publishRecords.get(params.publishID)
         if (accepted !== undefined) {
           return {
-            sequenceID: accepted,
-            nodeID: entries.get(accepted)?.nodeID ?? null,
+            sequenceID: accepted.sequenceID,
+            nodeID: accepted.nodeID,
             deduped: true,
             outcome: 'deduplicated',
             storedBytes: 0,
@@ -480,7 +480,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       counter++
       const sequenceID = formatSequenceID(counter)
       if (rotation == null && params.publishID != null) {
-        publishRecords.set(params.publishID, sequenceID)
+        publishRecords.set(params.publishID, { sequenceID, nodeID })
       }
 
       if (rotation != null && view != null) {

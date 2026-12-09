@@ -296,6 +296,56 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       ).toBeNull()
     })
 
+    test.each(['final mailbox acknowledgement', 'log trim', 'log purge'] as const)(
+      'preserves the original member publish tag after %s',
+      async (removal) => {
+        const { store, chain, root, rotation, topicIDs, proof } = await setup()
+        const topicID = topicIDs[2]
+        const recipientDID = 'did:key:bob'
+        await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicID] })
+        await store.subscribe({
+          subscriberDID: recipientDID,
+          topicID,
+          chain: { chainID: chain.chainID, kind: 'member' },
+        })
+        const member = {
+          senderDID: DID,
+          topicID,
+          payload: new Uint8Array([1]),
+          retain:
+            removal === 'final mailbox acknowledgement' ? ('mailbox' as const) : ('log' as const),
+          publishID: crypto.randomUUID(),
+          chain: { kind: 'member' as const, chainID: chain.chainID },
+        }
+        const first = await store.publish(member)
+        expect(first.nodeID).toBe(root.nodeID)
+        expect((await store.fetch({ recipientDID })).messages).toHaveLength(1)
+        if (removal === 'final mailbox acknowledgement') {
+          await store.ack({ recipientDID, sequenceIDs: [first.sequenceID] })
+        } else if (removal === 'log trim') {
+          await store.trim({ topicID, before: '999999999999' })
+        } else {
+          await store.purge({ olderThan: 0 })
+        }
+        expect((await store.fetch({ recipientDID })).messages).toEqual([])
+        expect((await store.fetchTopic({ topicID, subscriberDID: recipientDID })).messages).toEqual(
+          [],
+        )
+        const replay = {
+          sequenceID: first.sequenceID,
+          nodeID: root.nodeID,
+          deduped: true,
+          outcome: 'deduplicated',
+          storedBytes: 0,
+        }
+        expect(await store.publish(member)).toEqual(replay)
+        await store.publish(rotation)
+        await store.recordProof({ ...proof, nodeID: rotation.chain.child.nodeID })
+        expect(await store.publish(member)).toEqual(replay)
+        expect((await store.fetch({ recipientDID })).messages).toEqual([])
+      },
+    )
+
     test('pages pending chain deliveries inclusively and lists only chains with unacked rows', async () => {
       const { store, chain, root, topicIDs, rotation } = await setup()
       const recipientDID = 'did:key:bob'

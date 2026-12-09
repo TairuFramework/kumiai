@@ -61,6 +61,7 @@ export type HubTables = {
     topic_id: string
     publish_id: string
     sequence_id: string | null
+    node_id: ColumnType<string | null, string | null | undefined, string | null>
     recorded_at: number
   }
   hub_chains: {
