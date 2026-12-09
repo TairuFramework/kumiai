@@ -363,6 +363,7 @@ export function buildInviteCommit({
       bodies: material.invite.ledgerEntries,
       kind: 'invite',
       journal: encodeJournal(committed.newGroup),
+      hubWitness: null,
       onDiscarded: () => {},
       onAccepted: async () => {
         await member.adopt(committed.newGroup)
@@ -383,6 +384,7 @@ export function buildRemoveCommit(member: Member, victimDID: string): () => Prom
       bodies: [],
       kind: 'remove',
       journal: encodeJournal(committed.newGroup),
+      hubWitness: null,
       onDiscarded: () => {},
       onAccepted: async () => {
         await member.adopt(committed.newGroup)
@@ -421,6 +423,7 @@ export function buildLedgerCommit({
       bodies: [token],
       kind: 'ledger',
       journal: encodeJournal(committed.newGroup),
+      hubWitness: null,
       onDiscarded: () => {},
       onAccepted: async () => {
         await member.adopt(committed.newGroup)

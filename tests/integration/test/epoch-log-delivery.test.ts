@@ -213,6 +213,7 @@ test.each([
             bodies: [token],
             kind: 'ledger',
             journal: encodeJournal(result.newGroup),
+            hubWitness: null,
             onDiscarded: () => {},
             onAccepted: () => alice.adopt(result.newGroup),
           }

@@ -196,7 +196,10 @@ export type ConformanceMLSGroup = {
   setEpochHintOffset: (offset: number) => void
   committerDID: string
   buildHubHandover: (handover: SignedHubStatement) => Promise<ConformanceCommit>
-  buildCommit: (options?: { removes?: number; adds?: boolean }) => Promise<ConformanceCommit>
+  buildCommit: (options?: {
+    removes?: number
+    adds?: boolean
+  }) => Promise<ConformanceCommit & { hubWitness: { needsController: boolean } | null }>
   buildExternalCommit?: (params: {
     rejoining: number
     forgeAs: string
@@ -428,6 +431,19 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           await group.dispose?.()
         }
       })
+    })
+
+    test('built commits classify hub witness requirements only for anchored groups', async () => {
+      const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1)).publicKey
+      for (const hub of [undefined, { genesisKey, initialControllerKey: null }]) {
+        const group = await createGroup({ size: 1, id: 'hub-witness', hub })
+        try {
+          const pending = await group.buildCommit({ removes: 0 })
+          expect(pending.hubWitness).toEqual(hub == null ? null : { needsController: true })
+        } finally {
+          await group.dispose?.()
+        }
+      }
     })
 
     describe('hubAnchor', () => {

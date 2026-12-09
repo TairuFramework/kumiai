@@ -453,7 +453,11 @@ testGroupMLSConformance({
           },
         })
         committerEpoch += 1
-        return { commit, context: { senderDID: COMMITTER_DID } }
+        return {
+          hubWitness: hub == null ? null : { needsController: true },
+          commit,
+          context: { senderDID: COMMITTER_DID },
+        }
       },
       buildExternalCommit: async ({ rejoining, forgeAs }) => ({
         genuine: encodeMemoryCommit({

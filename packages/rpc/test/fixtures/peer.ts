@@ -198,6 +198,7 @@ export function buildLedgerCommit({
         bodies: tokens,
         kind: 'ledger',
         journal: commit,
+        hubWitness: (await member.mls.hubAnchor()) == null ? null : { needsController: true },
         onDiscarded: () => {},
         onAccepted: async () => {
           adoptJournalledBlob(member.mls, commit)
@@ -231,6 +232,7 @@ export function buildRemoveCommit({
         bodies: [],
         kind: 'remove',
         journal: commit,
+        hubWitness: (await member.mls.hubAnchor()) == null ? null : { needsController: true },
         onDiscarded: () => {},
         onAccepted: async () => {
           adoptJournalledBlob(member.mls, commit)
@@ -264,6 +266,7 @@ export function buildInviteCommit({
         bodies: [],
         kind: 'invite',
         journal: commit,
+        hubWitness: (await member.mls.hubAnchor()) == null ? null : { needsController: true },
         onDiscarded: () => {},
         onAccepted: async () => {
           adoptJournalledBlob(member.mls, commit)
@@ -298,6 +301,7 @@ export function buildReplaceCommit({
         bodies: [],
         kind: 'invite',
         journal: commit,
+        hubWitness: (await member.mls.hubAnchor()) == null ? null : { needsController: true },
         onDiscarded: () => {},
         onAccepted: async () => {
           adoptJournalledBlob(member.mls, commit)

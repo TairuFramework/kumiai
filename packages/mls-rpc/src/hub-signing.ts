@@ -1,3 +1,4 @@
+import { normalizeDID } from '@kokuin/token'
 import {
   deriveChainID,
   deriveNodeID,
@@ -191,7 +192,7 @@ export function createRotationSigner({
 export type WithRotationSignerParams = {
   parent: GroupHandle
   child: GroupHandle
-  pending: Omit<PendingCommit, 'signRotation' | 'onDiscarded'> & {
+  pending: Omit<PendingCommit, 'signRotation' | 'onDiscarded' | 'hubWitness'> & {
     onDiscarded?: () => void
   }
 }
@@ -202,8 +203,16 @@ export function withRotationSigner({
   pending,
 }: WithRotationSignerParams): PendingCommit {
   const signer = createRotationSigner({ parent, child })
+  const self = normalizeDID(parent.credential.id)
+  const parentDIDs = new Set(parent.listMembers().map(({ id }) => normalizeDID(id)))
+  const childDIDs = new Set(child.listMembers().map(({ id }) => normalizeDID(id)))
+  const hubWitness =
+    readHubAnchorKeys(parent.anchor) == null
+      ? null
+      : { needsController: ![...childDIDs].some((did) => did !== self && parentDIDs.has(did)) }
   return {
     ...pending,
+    hubWitness,
     signRotation: signer.signRotation,
     onDiscarded: () => {
       signer.close()

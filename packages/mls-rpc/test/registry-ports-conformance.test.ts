@@ -8,6 +8,7 @@ import {
   createRotationSigner,
   GroupHandleRegistry,
   simpleHandleAccess,
+  withRotationSigner,
 } from '@kumiai/mls-rpc'
 import {
   buildRealCommit,
@@ -300,13 +301,29 @@ testGroupMLSConformance({
           context: { senderDID: group.real.committer.identity.id },
         }
       },
-      buildCommit: async (options) => ({
-        commit: await buildRealCommit(group.real, options ?? {}),
-        context: {
-          senderDID: group.real.committer.identity.id,
-          resolveLedgerEntries: group.real.resolveLedgerEntries,
-        },
-      }),
+      buildCommit: async (options) => {
+        const parent = group.real.committer.handle
+        const commit = await buildRealCommit(group.real, options ?? {})
+        const pending = withRotationSigner({
+          parent,
+          child: group.real.committer.handle,
+          pending: {
+            commit,
+            tokens: [],
+            bodies: [],
+            kind: options?.removes == null ? 'invite' : 'remove',
+            journal: commit,
+            onAccepted: async () => {},
+          },
+        })
+        return {
+          ...pending,
+          context: {
+            senderDID: group.real.committer.identity.id,
+            resolveLedgerEntries: group.real.resolveLedgerEntries,
+          },
+        }
+      },
       buildExternalCommit: (params) => buildRealExternalCommit(group.real, params),
     }
   },

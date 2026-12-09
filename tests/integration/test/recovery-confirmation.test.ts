@@ -490,6 +490,7 @@ test('stale GroupInfo is superseded and retried without adopting the stale candi
         bodies: offered.invite.ledgerEntries,
         kind: 'invite',
         journal: encodeJournal(rotated.newGroup),
+        hubWitness: null,
         onDiscarded: () => {},
         onAccepted: () => guardedReplace({ access: s.aliceAccess, next: rotated.newGroup }),
       }

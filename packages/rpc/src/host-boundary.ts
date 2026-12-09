@@ -37,6 +37,7 @@ export const pendingCommitHostMembers = {
   tokens: 'data',
   kind: 'data',
   journal: 'data',
+  hubWitness: 'data',
   signRotation: 'host',
   onDiscarded: 'host',
   onAccepted: 'host',

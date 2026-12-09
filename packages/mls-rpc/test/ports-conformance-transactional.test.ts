@@ -18,7 +18,7 @@ import { equalBytes } from '@sozai/bytes'
 import type { HandleAccess } from '../src/access.js'
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
-import { createRotationSigner } from '../src/hub-signing.js'
+import { createRotationSigner, withRotationSigner } from '../src/hub-signing.js'
 import { createGroupMLS } from '../src/mls.js'
 import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
 import {
@@ -245,13 +245,29 @@ testGroupMLSConformance({
         group.committer.handle = result.newGroup
         return { commit: result.commitMessage, context: { senderDID: group.committer.identity.id } }
       },
-      buildCommit: async (options) => ({
-        commit: await buildRealCommit(group, options ?? {}),
-        context: {
-          senderDID: group.committer.identity.id,
-          resolveLedgerEntries: group.resolveLedgerEntries,
-        },
-      }),
+      buildCommit: async (options) => {
+        const parent = group.committer.handle
+        const commit = await buildRealCommit(group, options ?? {})
+        const pending = withRotationSigner({
+          parent,
+          child: group.committer.handle,
+          pending: {
+            commit,
+            tokens: [],
+            bodies: [],
+            kind: options?.removes == null ? 'invite' : 'remove',
+            journal: commit,
+            onAccepted: async () => {},
+          },
+        })
+        return {
+          ...pending,
+          context: {
+            senderDID: group.committer.identity.id,
+            resolveLedgerEntries: group.resolveLedgerEntries,
+          },
+        }
+      },
       buildExternalCommit: async (params) => await buildRealExternalCommit(group, params),
     }
   },
