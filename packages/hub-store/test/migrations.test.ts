@@ -1,5 +1,6 @@
 import { HozonDB, type Kysely, type Migration, sql } from '@hozon/db'
 import { NodeSQLiteAdapter } from '@hozon/node-sqlite'
+import { readScope } from '@kumiai/hub-protocol'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore } from '../src/index.js'
@@ -432,6 +433,65 @@ describe.each(backends())('chain migration ($name)', (backend) => {
 
 describe.each(backends())('path reads migration ($name)', (backend) => {
   afterEach(() => backend.cleanup())
+
+  test('upgrading a removed bound frame preserves conservative gaps around the historical floor', async () => {
+    const reopen = await backend.createReopenable()
+    const legacy = reopen()
+    legacy.register({
+      ...createHubStoreDefinition(),
+      migrations(ctx) {
+        const migrations = hubStoreMigrations(ctx)
+        delete migrations['4-hub-path-reads']
+        return migrations
+      },
+    })
+    const store = await getHubStore(legacy)
+    const data = chainFixture()
+    await store.registerChain(data)
+    await store.recordProof({ chainID: data.chain.chainID, did: DID, nodeID: data.root.nodeID })
+    const topicID = data.chain.commitTopicID
+    await store.subscribe({
+      topicID,
+      subscriberDID: DID,
+      chain: { chainID: data.chain.chainID, kind: 'commit' },
+    })
+    const tables = await hubTables(legacy)
+    const sequenceID = '000000000002'
+    await tables
+      .insertInto('hub_messages')
+      .values({
+        sequence_id: sequenceID,
+        topic_id: topicID,
+        sender_did: DID,
+        payload: backend.name === 'postgres' ? Buffer.from([1]) : new Uint8Array([1]),
+        payload_size: 1,
+        stored_at: Date.now(),
+        retain: 'log',
+        node_id: data.root.nodeID,
+      })
+      .execute()
+    await tables.insertInto('hub_topics').values({ topic_id: topicID, head: sequenceID }).execute()
+    await tables.deleteFrom('hub_messages').where('sequence_id', '=', sequenceID).execute()
+    await tables
+      .updateTable('hub_topics')
+      .set({ removed_through: sequenceID })
+      .where('topic_id', '=', topicID)
+      .execute()
+    await legacy.close()
+    const db = reopen()
+    db.register(createHubStoreDefinition())
+    const upgraded = await getHubStore(db)
+    const view = await upgraded.getChainView({ chainID: data.chain.chainID })
+    const proof = await upgraded.getProof({ chainID: data.chain.chainID, did: DID })
+    if (view == null || proof == null) throw new Error('Missing upgraded authority')
+    const scope = readScope(view, proof)
+    if (scope == null) throw new Error('Missing upgraded scope')
+    for (const after of [undefined, '000000000001', sequenceID, '000000000003']) {
+      const result = await upgraded.fetchTopic({ topicID, subscriberDID: DID, scope, after })
+      expect(result.messages).toEqual([])
+      expect(result.gap).toBe(after == null || after < sequenceID)
+    }
+  })
 
   test('round-trips receipt tags and tombstones and removes path read schema on downgrade', async () => {
     const db = await backend.open()

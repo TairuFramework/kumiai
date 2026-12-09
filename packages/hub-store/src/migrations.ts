@@ -11,6 +11,11 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
       async up(db) {
         await db.schema.alterTable('hub_publish_ids').addColumn('node_id', t.text).execute()
         await db.schema.alterTable('hub_topics').addColumn('tombstone_floor', t.text).execute()
+        await db
+          .updateTable('hub_topics')
+          .set((eb) => ({ tombstone_floor: eb.ref('removed_through') }))
+          .where('removed_through', 'is not', null)
+          .execute()
         await db.schema
           .createTable('hub_removed_frames')
           .addColumn('topic_id', t.text, (col) => col.notNull())

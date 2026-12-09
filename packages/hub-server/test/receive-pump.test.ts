@@ -9,7 +9,7 @@ import {
 } from '@kumiai/hub-chain'
 import type { HubStore } from '@kumiai/hub-protocol'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
-import { describe, expect, onTestFinished, test } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { CreateHandlersParams } from '../src/handlers.js'
 import { createHandlers } from '../src/handlers.js'
@@ -195,6 +195,177 @@ async function until(check: () => boolean | Promise<boolean>) {
 }
 
 describe('chain receive pump', () => {
+  test.each(['view', 'pending', 'classification'] as const)(
+    'a transient %s failure ends the channel and reconnect replays without overtaking',
+    async (failure) => {
+      const base = createMemoryStore()
+      const reports: Array<unknown> = []
+      let armed = false
+      const fail = (operation: string) => {
+        if (armed && failure === operation) {
+          armed = false
+          throw new Error('Transient receive store failure')
+        }
+      }
+      const store: HubStore = {
+        ...base,
+        async getChainView(params) {
+          fail('view')
+          return base.getChainView(params)
+        },
+        async fetchPending(params) {
+          fail('pending')
+          return base.fetchPending(params)
+        },
+        async getTopicBinding(params) {
+          if (params.topicID === rendezvousTopic) fail('classification')
+          return base.getTopicBinding(params)
+        },
+      }
+      const f = await fixture({ store, onStoreError: (event) => reports.push(event) })
+      await base.subscribe({
+        subscriberDID: WITNESS,
+        topicID: rendezvousTopic,
+        chain: { chainID, kind: 'rendezvous' },
+      })
+      const first = await base.publish({
+        senderDID: DID,
+        topicID: rendezvousTopic,
+        payload: root.publicKey,
+        chain: { chainID, kind: 'rendezvous' },
+      })
+      const later = await f.send()
+      armed = true
+      const channel = f.open(later[0])
+      await until(() => reports.length === 1 && !f.registry.isOnline(WITNESS))
+      await channel.done
+      expect(channel.written).toEqual([])
+      expect(
+        (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages,
+      ).toHaveLength(2)
+      const reconnected = f.open(later[0])
+      await until(() => reconnected.written.length === 2)
+      expect(reconnected.written.map((frame) => frame.sequenceID)).toEqual([
+        first.sequenceID,
+        ...later,
+      ])
+    },
+  )
+
+  test('a proof moved backwards through another chain layer is reloaded on local publish', async () => {
+    const base = createMemoryStore()
+    let scans = 0
+    const store: HubStore = {
+      ...base,
+      async fetchPending(params) {
+        scans++
+        return base.fetchPending(params)
+      },
+    }
+    const f = await fixture({ store })
+    await f.rotate()
+    await f.advance()
+    const channel = f.open()
+    const first = await f.send()
+    await until(() => channel.written.length === 1)
+    channel.ack(first)
+    await until(
+      async () =>
+        (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages.length ===
+        0,
+    )
+    const other = createHandlers({
+      store: base,
+      registry: new HubClientRegistry(),
+      serverDID: SERVER,
+      now: () => NOW,
+    })
+    await other['hub/v1/chain/prove'](
+      context({ proof: toB64(proof({ requesterDID: WITNESS })) }, WITNESS),
+    )
+    const before = scans
+    const held = await f.send()
+    await until(() => scans > before)
+    await base.subscribe({
+      subscriberDID: WITNESS,
+      topicID: rendezvousTopic,
+      chain: { chainID, kind: 'rendezvous' },
+    })
+    const visible = await f.handlers['hub/v1/publish'](
+      context({ topicID: rendezvousTopic, payload: toB64(root.publicKey) }),
+    )
+    await until(() => channel.written.length >= 2)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual([...first, visible.sequenceID])
+    expect(
+      (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages.map(
+        (frame) => frame.sequenceID,
+      ),
+    ).toContain(held[0])
+  })
+
+  test('a held child frame follows a later visible parent frame after the child proof', async () => {
+    const f = await fixture()
+    await f.rotate()
+    const held = await f.send()
+    await f.prove(proof())
+    const visible = await f.send()
+    const channel = f.open()
+    await until(() => channel.written.length === 1)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual(visible)
+    await f.advance()
+    await until(() => channel.written.length === 2)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual([...visible, ...held])
+  })
+
+  test('an acked rendezvous row in a stale page is not written again after held rows consume credit', async () => {
+    const base = createMemoryStore()
+    const acked = Promise.withResolvers<void>()
+    const scanned = Promise.withResolvers<void>()
+    let capture = false
+    let capturedScans = 0
+    const store: HubStore = {
+      ...base,
+      async ack(params) {
+        await base.ack(params)
+        acked.resolve()
+      },
+      async fetchPending(params) {
+        const page = await base.fetchPending(params)
+        if (capture) {
+          capturedScans++
+          scanned.resolve()
+        }
+        return page
+      },
+    }
+    const f = await fixture({ store, receiveWindow: 2, receiveAckTimeout: 60000 })
+    await f.rotate()
+    const held = await f.send(2)
+    await base.subscribe({
+      subscriberDID: WITNESS,
+      topicID: rendezvousTopic,
+      chain: { chainID, kind: 'rendezvous' },
+    })
+    const rv = await base.publish({
+      senderDID: DID,
+      topicID: rendezvousTopic,
+      payload: root.publicKey,
+      chain: { chainID, kind: 'rendezvous' },
+    })
+    const channel = f.open()
+    await until(() => channel.written.length === 1)
+    capture = true
+    await f.advance()
+    await scanned.promise
+    await until(() => channel.written.length === 2)
+    channel.ack([rv.sequenceID, ...held.slice(0, 1)])
+    await acked.promise
+    await until(() => channel.written.length >= 3)
+    await f.advance()
+    await until(() => capturedScans >= 2)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual([rv.sequenceID, ...held])
+  })
+
   test('held frames exceed the live buffer limit and become visible in order after proving the child', async () => {
     const f = await fixture({ receiveBufferLimit: 2 })
     const channel = f.open()
@@ -310,7 +481,7 @@ describe('chain receive pump', () => {
     await until(() => channel.written.length === 2)
     expect(channel.written.map((frame) => frame.sequenceID)).toEqual([...first, ...next])
     expect(errors).toEqual([])
-    expect(views).toBe(2)
+    expect(views).toBe(3)
   })
 
   test('sibling delivery rows are acked rather than held', async () => {
@@ -653,6 +824,36 @@ describe('chain receive pump', () => {
 })
 
 describe('channel receive credit', () => {
+  test('timeout re-arms while credit is reserved before any frame becomes in flight', async () => {
+    vi.useFakeTimers()
+    let timeouts = 0
+    const credit = new ReceiveCredit({
+      frames: 1,
+      bytes: 10,
+      timeout: 20,
+      onTimeout() {
+        timeouts++
+        if (timeouts === 2) credit.release(1)
+      },
+    })
+    onTestFinished(() => {
+      credit.close()
+      vi.useRealTimers()
+    })
+    expect(await credit.acquire(1)).toBe(true)
+    let acquired = false
+    const waiter = credit.acquire(1).then((ok) => {
+      acquired = ok
+    })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(timeouts).toBe(1)
+    expect(acquired).toBe(false)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(timeouts).toBe(2)
+    await waiter
+    expect(acquired).toBe(true)
+  })
+
   test('reserves atomically and wakes byte-limited waiters in FIFO order', async () => {
     const credit = new ReceiveCredit({ frames: 3, bytes: 10, timeout: 15000, onTimeout: () => {} })
     onTestFinished(() => credit.close())

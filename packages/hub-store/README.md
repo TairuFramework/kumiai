@@ -75,6 +75,8 @@ The host must authorise these parameters before calling the store.
 The [path-scoped fetch contract](../hub-protocol/README.md#path-scoped-topic-fetch) defines cutoffs, pagination and gap fallback.
 
 Migration `4-hub-path-reads` adds `hub_publish_ids.node_id`, `hub_removed_frames` and `hub_topics.tombstone_floor`.
+Migration 4 initialises the floor from existing `removed_through` markers because earlier removals have no node attribution.
+Those removals use conservative gap detection. Historical member-topic heads cannot be reconstructed exactly from deleted attribution.
 Removal tombstones cover tagged log frames deleted by trim, depth eviction and purge.
 Purge prunes tombstones using `tombstoneRetention` and advances the floor. Older reads use conservative topic-level gap detection.
 Spec H is unreleased. Existing chain-bound data written under migration 3 has no supported upgrade path.

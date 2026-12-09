@@ -25,6 +25,7 @@ export type {
   ClientEntry,
   HubClientRegistryBindReceiveWriterParams,
   HubClientRegistryReleaseReceiveWriterParams,
+  LiveMessage,
 } from './registry.js'
 export { HubClientRegistry } from './registry.js'
 export {

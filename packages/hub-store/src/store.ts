@@ -1111,50 +1111,36 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
             frame: { nodeID: row.node_id, sequenceID: row.sequence_id },
           })
         }
-        const removed = (
-          await trx
-            .selectFrom('hub_removed_frames')
-            .select(['node_id', 'sequence_id'])
-            .where('topic_id', '=', topicID)
-            .execute()
-        ).filter(visible)
-        let visibleHead = removed.reduce<string | null>((head, row) => {
-          return head == null || row.sequence_id > head ? row.sequence_id : head
-        }, null)
-        let oldest: string | null = null
-        let cursor: string | null = null
-        const messages: Array<StoredMessage> = []
-        const pageSize = 256
-        while (true) {
-          let query = trx
-            .selectFrom('hub_messages')
-            .select(['sequence_id', 'sender_did', 'topic_id', 'payload', 'node_id'])
-            .where('topic_id', '=', topicID)
-            .where('retain', '=', 'log')
-            .orderBy('sequence_id', 'asc')
-            .limit(pageSize)
-          if (cursor != null) query = query.where('sequence_id', '>', cursor)
-          const rows = await query.execute()
-          for (const row of rows) {
-            if (!visible(row)) continue
-            oldest ??= row.sequence_id
-            if (visibleHead == null || row.sequence_id > visibleHead) visibleHead = row.sequence_id
-            if (
-              (after == null || row.sequence_id > after) &&
-              (fetchParams.limit == null || messages.length < fetchParams.limit)
-            ) {
-              messages.push({
-                sequenceID: row.sequence_id,
-                senderDID: row.sender_did,
-                topicID: row.topic_id,
-                payload: toBytes(row.payload),
-                nodeID: row.node_id,
-                logPosition: row.sequence_id,
-              })
+        type ScanParams = {
+          removed?: boolean
+          direction: 'asc' | 'desc'
+          after?: string
+          limit?: number
+        }
+        async function scanTags(params: ScanParams) {
+          const found: Array<{ node_id: string | null; sequence_id: string }> = []
+          let cursor: string | undefined
+          while (params.limit == null || found.length < params.limit) {
+            const pageSize = 256
+            let query = trx
+              .selectFrom(params.removed ? 'hub_removed_frames' : 'hub_messages')
+              .select(['node_id', 'sequence_id'])
+              .where('topic_id', '=', topicID)
+              .orderBy('sequence_id', params.direction)
+              .limit(pageSize)
+            if (!params.removed) query = query.where('retain', '=', 'log')
+            if (params.after != null) query = query.where('sequence_id', '>', params.after)
+            if (cursor != null)
+              query = query.where('sequence_id', params.direction === 'asc' ? '>' : '<', cursor)
+            const rows = await query.execute()
+            for (const row of rows) {
+              if (visible(row)) found.push(row)
+              if (params.limit != null && found.length >= params.limit) return found
             }
+            if (rows.length < pageSize) break
+            cursor = rows.at(-1)?.sequence_id
           }
-          if (rows.length < pageSize) break
-          cursor = rows.at(-1)?.sequence_id ?? null
+          return found
         }
         const floorRow = await trx
           .selectFrom('hub_topics')
@@ -1164,8 +1150,44 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         const floor = floorRow?.tombstone_floor
         const gap =
           floor == null || (after != null && after >= floor)
-            ? removed.some((row) => after == null || row.sequence_id > after)
+            ? (await scanTags({ removed: true, direction: 'asc', after, limit: 1 })).length > 0
             : removedThrough != null && (after == null || removedThrough > after)
+        const oldest = (await scanTags({ direction: 'asc', limit: 1 }))[0]?.sequence_id ?? null
+        let visibleHead: string | null = null
+        if (topicID !== view.chain.commitTopicID) {
+          const retainedHead =
+            (await scanTags({ direction: 'desc', limit: 1 }))[0]?.sequence_id ?? null
+          const removedHead =
+            (await scanTags({ removed: true, direction: 'desc', limit: 1 }))[0]?.sequence_id ?? null
+          visibleHead =
+            retainedHead == null
+              ? removedHead
+              : removedHead == null || retainedHead > removedHead
+                ? retainedHead
+                : removedHead
+        }
+        const selected = await scanTags({ direction: 'asc', after, limit: fetchParams.limit })
+        const messages: Array<StoredMessage> = []
+        for (let offset = 0; offset < selected.length; offset += 256) {
+          const ids = selected.slice(offset, offset + 256).map((row) => row.sequence_id)
+          const rows = await trx
+            .selectFrom('hub_messages')
+            .select(['sequence_id', 'sender_did', 'topic_id', 'payload', 'node_id'])
+            .where('topic_id', '=', topicID)
+            .where('sequence_id', 'in', ids)
+            .orderBy('sequence_id', 'asc')
+            .execute()
+          for (const row of rows) {
+            messages.push({
+              sequenceID: row.sequence_id,
+              senderDID: row.sender_did,
+              topicID: row.topic_id,
+              payload: toBytes(row.payload),
+              nodeID: row.node_id,
+              logPosition: row.sequence_id,
+            })
+          }
+        }
         return {
           messages,
           head: topicID === view.chain.commitTopicID ? pathHead(view, scope.node) : visibleHead,

@@ -154,12 +154,13 @@ The chain layer's `ReadAction` selects subscribe, topic fetch, live head or rece
 `ReadAuthorization` distinguishes unbound, denied, rendezvous, live-head and scoped access.
 After recording an explicit or inline proof, the layer calls `onProved({ did, chainID })`.
 `HubClientRegistry.onProved(did, chainID)` wakes that DID's receive pump, including after proofs that move backwards.
+Each pump run reloads chain authority from the store. Held frames released by a proof on another hub instance arrive on the receiving instance's next pump run or on reconnect.
 
 Classification uses the latest proof before writing. Missing or persistently unknown member or commit node tags fail closed and report store errors.
 Rendezvous frames require a rendezvous proof or epoch proof and bypass node classification.
 
 All chain pumps and unbound delivery share channel-wide credit with FIFO waiters.
-Frames retain sequence order within each chain. No ordering is promised across chains or against unbound topics.
+Each pump scan writes frames in sequence order within a chain. A held frame released by a later proof can follow later-sequence frames of that chain already written. No ordering is promised across chains or against unbound topics.
 A bound frame is written at most once per channel until acknowledged. Ack timeout releases credit without resending it on that channel.
 Reconnect replays unacked deliveries, including held frames behind the receive `after` cursor.
 Delivery remains at least once across channels.

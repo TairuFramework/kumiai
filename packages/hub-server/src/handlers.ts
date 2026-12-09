@@ -749,7 +749,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             did: clientDID,
             chainID,
             credit,
-            delivered,
+            finish,
             active: () => !tornDown,
             bytes: (message) => frameBytes(toReceiveFrame(message)),
             write: async (message, bytes) => {
@@ -865,6 +865,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             release(ack)
             try {
               await store.ack({ recipientDID: clientDID, sequenceIDs: ack })
+              for (const pump of pumps.values()) pump.acknowledged(ack)
             } catch (error) {
               storeErrorReporter({ method: 'ack', did: clientDID, error })
             }

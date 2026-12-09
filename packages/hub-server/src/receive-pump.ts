@@ -74,6 +74,7 @@ export class ReceiveCredit {
       this.#timer = setTimeout(() => {
         this.#timer = undefined
         this.#params.onTimeout()
+        this.#wake()
       }, this.#params.timeout)
     }
   }
@@ -84,10 +85,10 @@ export type ReceivePumpParams = {
   did: string
   chainID: string
   credit: ReceiveCredit
-  delivered: Set<string>
   bytes(message: StoredMessage): number
   write(message: StoredMessage, bytes: number): Promise<void>
   report(error: unknown): void
+  finish(): void
   active(): boolean
 }
 
@@ -100,9 +101,17 @@ export class ReceivePump {
   #loadedGeneration = -1
   #running = false
   #rerun = false
+  #delivered = new Set<string>()
+  #acked = new Set<string>()
 
   constructor(params: ReceivePumpParams) {
     this.#params = params
+  }
+
+  acknowledged(sequenceIDs: Array<string>): void {
+    for (const id of sequenceIDs) {
+      if (this.#delivered.delete(id)) this.#acked.add(id)
+    }
   }
 
   proved(): void {
@@ -117,7 +126,10 @@ export class ReceivePump {
     this.#running = true
     void this.#run()
       .catch((error: unknown) => {
-        if (this.#params.active()) this.#params.report(error)
+        if (this.#params.active()) {
+          this.#params.report(error)
+          if (!(error instanceof NodeUnknownError)) this.#params.finish()
+        }
       })
       .finally(() => {
         this.#running = false
@@ -186,6 +198,10 @@ export class ReceivePump {
     do {
       this.#rerun = false
       const generation = this.#generation
+      await this.#reload()
+      if (!params.active()) return
+      const acked = new Set(this.#acked)
+      const stillPending = new Set<string>()
       let from: string | undefined
       scan: while (params.active()) {
         const page = await params.store.fetchPending({
@@ -197,7 +213,13 @@ export class ReceivePump {
         if (!params.active()) return
         for (const message of page.messages) {
           if (!params.active()) return
-          if (message.sequenceID === from || params.delivered.has(message.sequenceID)) continue
+          if (acked.has(message.sequenceID)) stillPending.add(message.sequenceID)
+          if (
+            message.sequenceID === from ||
+            this.#delivered.has(message.sequenceID) ||
+            this.#acked.has(message.sequenceID)
+          )
+            continue
           const bytes = params.bytes(message)
           if (!(await params.credit.acquire(bytes))) return
           if (!params.active()) return
@@ -211,7 +233,7 @@ export class ReceivePump {
             if (!params.active()) return
             if (generation !== this.#generation) break scan
             if (classification === 'write') {
-              params.delivered.add(message.sequenceID)
+              this.#delivered.add(message.sequenceID)
               transferred = true
               await params.write(message, bytes)
             } else if (classification === 'drop') {
@@ -223,12 +245,18 @@ export class ReceivePump {
               })
             }
           } catch (error) {
+            if (!(error instanceof NodeUnknownError)) throw error
             if (params.active()) params.report(error)
           } finally {
             if (!transferred && params.active()) params.credit.release(bytes)
           }
         }
-        if (!page.hasMore || page.cursor == null) break
+        if (!page.hasMore || page.cursor == null) {
+          for (const id of acked) {
+            if (!stillPending.has(id)) this.#acked.delete(id)
+          }
+          break
+        }
         from = page.cursor
       }
     } while (this.#rerun && params.active())
