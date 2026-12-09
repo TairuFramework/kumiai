@@ -146,6 +146,7 @@ hub-protocol, hub-store, hub-server, hub-client, hub-tunnel, rpc mux.
 - `JournalEntry` signed rotation and handover bytes, with exact-byte replay at the transport level.
 - Bound fetch takes one pacer token. Unbound fetch stays at zero.
 - Incoming transition metadata on fetch and receive (decision 8).
+- Bind the rotation's `committerDID` to the MLS committer (or to the delegation requester for an external commit) and to the frame's stamped sender. Compare `commitTopic` with the arrival topic once the transport supplies it.
 - `chain/info` node status (decision 1) and controller handover index (decision 3).
 - Retryable codes exposed, and `superseded` surfaced.
 - Tests: a real bound commit published and received through the wire fixtures, with metadata verified; Welcome admission proof and subscription over the wire; crash replay after another member adopted the child, with a journal-backed harness.
@@ -177,6 +178,7 @@ mls-rpc, rpc, integration tests.
 - Sign before journal and before `slot.put`, with exact-byte replay.
 - Prove after adoption and on restart, with the `proved` slot field. Retry bounds (decision 7). Security notices (decision 6).
 - PRs 3 and 4 wired into normal and restart execution.
+- `CommitTransition` becomes mandatory for anchored groups: refuse an anchored commit frame that arrives without one (decision 8).
 - Tests: all nine section 10 scenarios through `createGroupPeer`: removal on every lane; two-member removal adopted by the controller; restart with a pending obligation, local and external; insider fork reported to the host; recovery restart; refused rejoin; Welcome admission; crash replay after another member adopted the child; the returning-member walk.
 
 ## Left to the planner
