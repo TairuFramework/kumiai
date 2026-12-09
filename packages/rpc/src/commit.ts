@@ -73,6 +73,7 @@ export type RotationTranscript = {
   publishID: string
 }
 export type SignedRotation = {
+  handover: SignedHubStatement | null
   epoch: number
   parent: Uint8Array
   child: Uint8Array

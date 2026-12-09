@@ -1,3 +1,5 @@
+import type { SignedHubStatement } from '@kumiai/hub-chain'
+
 import { removeProposal } from './engine/commit.js'
 import { commitWithEntries } from './group-commit.js'
 import { deriveGroup, type GroupHandle, mutexFor } from './group-handle.js'
@@ -14,12 +16,14 @@ export type RemoveMemberParams = YieldOptions & {
   group: GroupHandle
   leafIndex: number
   ledgerEntries?: Array<string>
+  hubHandover?: SignedHubStatement
 }
 
 export async function removeMember({
   group,
   leafIndex,
   ledgerEntries,
+  hubHandover,
   ...options
 }: RemoveMemberParams): Promise<RemoveMemberResult> {
   return mutexFor(group).run(async () => {
@@ -31,6 +35,8 @@ export async function removeMember({
       group,
       proposals: [proposal],
       enacted,
+      hubHandover,
+      requireAdmin: true,
     })
 
     const newGroup = await deriveGroup({

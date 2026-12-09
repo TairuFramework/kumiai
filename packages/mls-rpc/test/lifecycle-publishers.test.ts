@@ -1,4 +1,11 @@
-import { deriveChainID, hubKeyPairFromSeed, verifyHubStatement } from '@kumiai/hub-chain'
+import {
+  decodeHubStatement,
+  deriveChainID,
+  digestSignedHubStatement,
+  hubKeyPairFromSeed,
+  signHubStatement,
+  verifyHubStatement,
+} from '@kumiai/hub-chain'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -6,6 +13,7 @@ import {
   createInvite,
   createKeyPackageBundle,
   type GroupHandle,
+  readHubControllerHistory,
   readMessageEpoch,
   removeLapsedLeaves,
   renewLeaf,
@@ -51,7 +59,7 @@ async function fixture({ lapsed, hub = false }: { lapsed?: boolean; hub?: boolea
           ? {
               hub: {
                 genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
-                initialControllerKey: null,
+                initialControllerKey: hubKeyPairFromSeed(new Uint8Array(32).fill(8)).publicKey,
               },
             }
           : {}),
@@ -581,3 +589,57 @@ for (const kind of ['renewal', 'lapse removal'] as const) {
     expect(adopted.epoch).toBe(rotation.epoch)
   })
 }
+
+test('lapse removal prepares a handover for the current lapsed set on every build', async () => {
+  const f = await fixture({ lapsed: true, hub: true })
+  const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(8))
+  const next = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
+  const chainID = deriveChainID(hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey)
+  const epochs: Array<bigint> = []
+  const removed = await publishLapseRemoval({
+    access: f.access,
+    prepareHandover: async ({ group, removedDIDs }) => {
+      expect(removedDIDs).toEqual([f.target.id])
+      expect(group.findMemberLeafIndex(f.target.id)).toBeDefined()
+      epochs.push(group.epoch)
+      return signHubStatement({
+        secretKey: controller.secretKey,
+        statement: {
+          kind: 'controllerHandover',
+          chainID,
+          epoch: Number(group.epoch),
+          controllerKey: next.publicKey,
+          index: 1,
+        },
+      })
+    },
+    commit: async (build) => {
+      const first = await build()
+      first.onDiscarded()
+      await f.advance()
+      const pending = await build()
+      if (pending.signRotation == null) throw new Error('Missing signer')
+      const rotation = await pending.signRotation({
+        chainID,
+        committerDID: f.identity.id,
+        commitTopic: 'LiTQjqTW12dPAFIn-qCKZmdtAsWTVu4hKI6VeJ5-W6c',
+        expectedHead: null,
+        publishID: 'lapse-handover',
+      })
+      expect(rotation.handover).not.toBeNull()
+      if (rotation.handover == null) throw new Error('Missing handover')
+      expect(decodeHubStatement(rotation.signed.statement)).toMatchObject({
+        handover: digestSignedHubStatement(rotation.handover),
+      })
+      await pending.onAccepted()
+    },
+    options: { serializeJournal: () => journal },
+  })
+  expect(epochs).toHaveLength(2)
+  expect(epochs[1]).toBe((epochs[0] ?? 0n) + 1n)
+  expect(removed).toEqual([f.target.id])
+  expect(await f.access.read(readHubControllerHistory)).toEqual([
+    controller.publicKey,
+    next.publicKey,
+  ])
+})

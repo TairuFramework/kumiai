@@ -1,5 +1,12 @@
 import { randomIdentity } from '@kokuin/token'
-import { deriveChainID, hubKeyPairFromSeed, verifyHubStatement } from '@kumiai/hub-chain'
+import {
+  decodeHubStatement,
+  deriveChainID,
+  digestSignedHubStatement,
+  hubKeyPairFromSeed,
+  signHubStatement,
+  verifyHubStatement,
+} from '@kumiai/hub-chain'
 import {
   type CommitLedgerEntriesResult,
   commitInvite,
@@ -13,6 +20,7 @@ import {
   joinGroupExternal,
   ledgerEntryDigest,
   processWelcome,
+  readHubControllerHistory,
   readMessageEpoch,
   removeMember,
   serializeGroupState,
@@ -835,4 +843,77 @@ test('a registry-backed ledger commit advances and persists the handle on accept
   } finally {
     await registry.dispose()
   }
+})
+
+test('a prepared removal handover reaches the commit and the signed rotation', async () => {
+  const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(7))
+  const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(8))
+  const next = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
+  const real = await createRealGroupFactory(createLedgerEntrySlot, {
+    hub: { genesisKey: genesis.publicKey, initialControllerKey: controller.publicKey },
+  })(1, 'removal-handover')
+  const target = real.members[0]
+  if (target == null) throw new Error('Missing target')
+  const author = real.committer
+  const access = simpleHandleAccess({
+    handle: () => author.handle,
+    adopt: (next) => {
+      author.handle = next
+    },
+  })
+  const handover = signHubStatement({
+    secretKey: controller.secretKey,
+    statement: {
+      kind: 'controllerHandover',
+      chainID: deriveChainID(genesis.publicKey),
+      epoch: Number(author.handle.epoch),
+      controllerKey: next.publicKey,
+      index: 1,
+    },
+  })
+  const pending = await buildRemoveCommit({
+    access,
+    memberDID: target.identity.id,
+    prepare: async () => ({
+      ledgerEntries: [],
+      hubHandover: handover,
+      options: { serializeJournal: () => new Uint8Array([1]) },
+    }),
+  })()
+  if (pending.signRotation == null) throw new Error('Missing signer')
+  const rotation = await pending.signRotation({
+    chainID: deriveChainID(genesis.publicKey),
+    committerDID: author.identity.id,
+    commitTopic: 'LiTQjqTW12dPAFIn-qCKZmdtAsWTVu4hKI6VeJ5-W6c',
+    expectedHead: null,
+    publishID: 'removal-handover',
+  })
+  expect(rotation.handover).toEqual(handover)
+  expect(decodeHubStatement(rotation.signed.statement)).toMatchObject({
+    handover: digestSignedHubStatement(handover),
+  })
+  await pending.onAccepted()
+  expect(readHubControllerHistory(author.handle)).toEqual([controller.publicKey, next.publicKey])
+  expect(author.handle.findMemberLeafIndex(target.identity.id)).toBeUndefined()
+})
+
+test('a rotation without a handover reports null', async () => {
+  const f = await fixture(true)
+  const pending = await buildRemoveCommit({
+    access: f.access,
+    memberDID: f.target.identity.id,
+    prepare: async () => ({
+      ledgerEntries: [],
+      options: { serializeJournal: () => new Uint8Array([1]) },
+    }),
+  })()
+  if (pending.signRotation == null) throw new Error('Missing signer')
+  const rotation = await pending.signRotation({
+    chainID: deriveChainID(hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey),
+    committerDID: f.author.identity.id,
+    commitTopic: 'LiTQjqTW12dPAFIn-qCKZmdtAsWTVu4hKI6VeJ5-W6c',
+    expectedHead: null,
+    publishID: 'no-handover',
+  })
+  expect(rotation.handover).toBeNull()
 })

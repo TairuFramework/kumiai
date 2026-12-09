@@ -3,6 +3,7 @@ import {
   deriveChainID,
   deriveNodeID,
   digestSignedHubStatement,
+  type SignedHubStatement,
   signHubStatement,
 } from '@kumiai/hub-chain'
 import {
@@ -102,7 +103,9 @@ function readControllerChain(handle: GroupHandle) {
   return extension == null ? [] : decodeHubControllerChain(extension.data)
 }
 
-function rotationHandover(parent: GroupHandle, child: GroupHandle): Uint8Array | null {
+type RotationHandover = { statement: SignedHubStatement; digest: Uint8Array }
+
+function rotationHandover(parent: GroupHandle, child: GroupHandle): RotationHandover | null {
   const before = readControllerChain(parent)
   const after = readControllerChain(child)
   if (
@@ -118,7 +121,7 @@ function rotationHandover(parent: GroupHandle, child: GroupHandle): Uint8Array |
     throw new Error('signRotation: invalid hub controller chain transition')
   }
   const gained = after[before.length]
-  return gained == null ? null : digestSignedHubStatement(gained)
+  return gained == null ? null : { statement: gained, digest: digestSignedHubStatement(gained) }
 }
 
 export type CreateRotationSignerParams = { parent: GroupHandle; child: GroupHandle }
@@ -154,6 +157,7 @@ export function createRotationSigner({
             chainID: transcript.chainID,
             publicKey: childKey.publicKey,
           })
+          const handover = rotationHandover(parent, child)
           const signed = signHubStatement({
             secretKey: parentKey.secretKey,
             statement: {
@@ -166,10 +170,11 @@ export function createRotationSigner({
               commitTopic: transcript.commitTopic,
               expectedHead: transcript.expectedHead,
               publishID: transcript.publishID,
-              handover: rotationHandover(parent, child),
+              handover: handover?.digest ?? null,
             },
           })
           return {
+            handover: handover?.statement ?? null,
             epoch: childKey.epoch,
             parent: parentNode,
             child: childNode,

@@ -7,6 +7,7 @@ import {
   pruneLog,
 } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
+import type { SignedHubStatement } from '@kumiai/hub-chain'
 import type { Now } from '@sozai/runtime'
 
 import { type TokenLookup, tokenSetOf } from './capability-tokens.js'
@@ -305,6 +306,8 @@ type BuildResultParams = YieldOptions & {
   group: GroupHandle
   proposals: Array<EngineProposal>
   tokens: Array<string>
+  hubHandover?: SignedHubStatement
+  requireAdmin?: boolean
   commitState?: EngineState
   capabilityTokens?: Array<string>
 }
@@ -316,7 +319,8 @@ async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult
     group,
     proposals: proposals,
     enacted: tokens,
-    requireAdmin: false,
+    requireAdmin: params.requireAdmin ?? false,
+    hubHandover: params.hubHandover,
     commitState,
     capabilityTokens: params.capabilityTokens,
   })
@@ -446,7 +450,7 @@ export type RemoveLapsedLeavesResult = {
 
 export async function removeLapsedLeaves(
   group: GroupHandle,
-  options?: YieldOptions,
+  options?: YieldOptions & { hubHandover?: SignedHubStatement },
 ): Promise<RemoveLapsedLeavesResult> {
   return mutexFor(group).run(async () => {
     const removed: Array<string> = []
@@ -460,7 +464,10 @@ export async function removeLapsedLeaves(
     }
     if (removed.length === 0) return { removed }
     const tokens: Array<string> = []
-    return { removed, result: await buildResult({ group, proposals, tokens, ...options }) }
+    return {
+      removed,
+      result: await buildResult({ group, proposals, tokens, ...options, requireAdmin: true }),
+    }
   })
 }
 
@@ -543,12 +550,13 @@ export async function survivorTargets({
 export type RevokeProofInput =
   | {
       log: ControllerLog
+      hubHandover?: SignedHubStatement
       deny?: Array<string>
       remove?: Array<{ did: string; add: string }>
       survivors?: Array<string>
       evidence?: Array<RemovalEvidence>
     }
-  | { reset: true; log: ControllerLog }
+  | { reset: true; log: ControllerLog; hubHandover?: SignedHubStatement }
 
 export type RevokeWithProofParams = YieldOptions & { group: GroupHandle } & RevokeProofInput
 
@@ -718,6 +726,8 @@ export async function revokeWithProof({
           group,
           proposals,
           tokens,
+          hubHandover: params.hubHandover,
+          requireAdmin: true,
           capabilityTokens: 'survivors' in params ? params.survivors : [],
           yield: params.yield,
         }),
