@@ -451,7 +451,9 @@ test('the revoke commit signs a rotation from the live epoch key to the adopted 
     const adopted = await adapter.readHubEpochKey(s.member.handle())
     expect(adopted.publicKey).toEqual(first.childKey)
     expect(adopted.epoch).toBe(first.epoch)
-    await expect(captured.signRotation(transcript)).rejects.toThrow('already accepted')
+    await expect(captured.signRotation(transcript)).rejects.toThrow(
+      'signRotation: the commit was discarded or accepted',
+    )
   } finally {
     await s.member.peer.dispose()
     await s.member.peer.drained()

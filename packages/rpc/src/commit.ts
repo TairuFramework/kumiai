@@ -10,6 +10,7 @@ export type PendingCommit = {
   kind: CommitKind
   journal: Uint8Array
   signRotation?: (transcript: RotationTranscript) => Promise<SignedRotation>
+  onDiscarded: () => void
   onAccepted: () => Promise<void>
 }
 

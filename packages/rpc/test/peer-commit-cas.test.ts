@@ -1,3 +1,4 @@
+import { HeadMismatchError } from '@kumiai/hub-protocol'
 import type { HubFetchTopicParams, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
 import { fromUTF } from '@sozai/codec'
@@ -48,6 +49,149 @@ function commitFrames(hub: FakeHub, recoverySecret: Uint8Array) {
 }
 
 describe('the commit loop converges, serializes and journals', () => {
+  test('a commit rejected with HeadMismatch is discarded before the retry builds again', async () => {
+    const hub = new FakeHub()
+    let publishes = 0
+    const trace: Array<string> = []
+    const journal = createMemoryCommitJournal({ trace })
+    const alice = makeMLSPeer({
+      hub: gatedHub(hub, (params) => {
+        if (params.publishID != null && ++publishes === 1) throw new HeadMismatchError()
+      }),
+      localDID: 'alice',
+      recoverySecret: new Uint8Array(32).fill(0x31),
+      options: { journal },
+    })
+    const build = buildLedgerCommit({ member: alice, tokens: [] })
+    let builds = 0
+    try {
+      await alice.peer.commit({
+        build: async () => {
+          const attempt = ++builds
+          trace.push(`build:${attempt}`)
+          return {
+            ...(await build()),
+            onDiscarded: () => {
+              trace.push(`discard:${attempt}`)
+            },
+          }
+        },
+      })
+      expect(trace.filter((step) => /^(build|discard):/.test(step))).toEqual([
+        'build:1',
+        'discard:1',
+        'build:2',
+      ])
+      expect(trace.indexOf('discard:1')).toBeGreaterThan(
+        trace.findIndex((step) => step.startsWith('journal.clear:')),
+      )
+    } finally {
+      await alice.peer.dispose()
+    }
+    expect(trace.filter((step) => step.startsWith('discard:'))).toEqual(['discard:1'])
+  })
+
+  test.each(['deadline', 'dispose'] as const)(
+    'an abandoned commit attempt discards its pending commit (%s)',
+    async (exit) => {
+      const hub = new FakeHub()
+      const publishing = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const alice = makeMLSPeer({
+        hub: gatedHub(hub, async (params) => {
+          if (params.publishID == null) return
+          if (exit === 'deadline') throw new HeadMismatchError()
+          publishing.resolve()
+          await release.promise
+        }),
+        localDID: 'alice',
+        recoverySecret: new Uint8Array(32).fill(0x32),
+        options: { commitDeadlineMs: 0 },
+      })
+      const build = buildLedgerCommit({ member: alice, tokens: [] })
+      let discarded = 0
+      const committing = alice.peer.commit({
+        build: async () => ({
+          ...(await build()),
+          onDiscarded: () => {
+            discarded++
+          },
+        }),
+      })
+      const rejected = expect(committing).rejects.toThrow(
+        exit === 'deadline' ? CommitDeadlineError : 'Peer is disposed',
+      )
+      if (exit === 'dispose') {
+        await publishing.promise
+        const disposing = alice.peer.dispose()
+        const discardedAtDispose = discarded
+        release.resolve()
+        await disposing
+        await rejected
+        expect(discardedAtDispose).toBe(1)
+      }
+      await rejected
+      expect(discarded).toBe(1)
+      await alice.peer.dispose()
+      expect(discarded).toBe(1)
+    },
+  )
+
+  test.each(['framing', 'journal', 'publish', 'acceptance'] as const)(
+    'a failure during %s discards the pending commit',
+    async (stage) => {
+      const hub = new FakeHub()
+      const failure = new Error(`failed ${stage}`)
+      const journal = createMemoryCommitJournal()
+      const alice = makeMLSPeer({
+        hub: gatedHub(hub, (params) => {
+          if (params.publishID != null && stage === 'publish') throw failure
+        }),
+        localDID: 'alice',
+        recoverySecret: new Uint8Array(32).fill(0x33),
+        options: {
+          journal: {
+            ...journal,
+            put: async (entry) => {
+              if (stage === 'journal') throw failure
+              await journal.put(entry)
+            },
+            markAccepted: async (params) => {
+              if (stage === 'acceptance') throw failure
+              await journal.markAccepted(params)
+            },
+          },
+        },
+      })
+      const build = buildLedgerCommit({ member: alice, tokens: [] })
+      let discarded = 0
+      try {
+        await expect(
+          alice.peer.commit({
+            build: async () => {
+              const pending = await build()
+              return {
+                ...pending,
+                get bodies() {
+                  if (stage === 'framing') throw failure
+                  return pending.bodies
+                },
+                onDiscarded: () => {
+                  discarded++
+                },
+              }
+            },
+          }),
+        ).rejects.toThrow(failure)
+        expect(discarded).toBe(1)
+        expect(journal.slot() != null).toBe(stage === 'publish' || stage === 'acceptance')
+      } finally {
+        await alice.peer.dispose()
+      }
+      expect(discarded).toBe(1)
+    },
+  )
+
   test('two admins commit at the same epoch: one wins, the loser rebases, and BOTH land', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x21)

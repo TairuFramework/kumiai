@@ -193,6 +193,7 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
           bodies: [token],
           kind: 'ledger' as const,
           journal: serializeGroupState(built.newGroup).mlsState,
+          onDiscarded: () => {},
           onAccepted: async () => {
             await guardedReplace({ access, next: built.newGroup })
           },
@@ -357,6 +358,7 @@ async function reservationPeer(name: string, loseCAS: boolean) {
       bodies: [],
       kind: 'ledger' as const,
       journal: serializeGroupState(built.newGroup).mlsState,
+      onDiscarded: () => {},
       onAccepted: async () => {
         await guardedReplace({
           access,

@@ -635,6 +635,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           deliveredLimit: params.appOutboxLimit,
         })
 
+  const pendingCommitDiscards = new Set<() => void>()
   let disposed = false
   let disposePromise: Promise<void> | undefined
   const assertLive = (): void => {
@@ -2021,83 +2022,100 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
         await mls.prepareCommitBuild?.()
         assertLive()
-        const pending = wrapPendingCommit(boundary, await build())
-        assertLive()
-        await mls.commitBuildFramed?.()
-        assertLive()
-
-        const publishID = newPublishID()
-        const expectedHead = commitLogHead
-        const { payload, epoch: framedEpoch } = await frameCommit({
-          commit: pending.commit,
-          bodies: pending.bodies,
-          tokens: pending.tokens,
-          framedAt: crypto.frameEpoch(pending.commit),
-        })
-        assertLive()
-        if (options?.holdLogSends === true) await settleLogSubmissions()
-        assertLive()
-        await slot.put({
-          publishID,
-          expectedHead,
-          epoch: framedEpoch,
-          commit: pending.commit,
-          bodies: pending.bodies,
-          tokens: pending.tokens,
-          kind: pending.kind,
-          journal: pending.journal,
-          ...(options?.holdLogSends === true ? { holdsLogSends: true } : {}),
-        })
-        assertLive()
-
-        let sequenceID: string
+        const built = await build()
+        const pending = wrapPendingCommit(boundary, built)
+        let markedAccepted = false
+        let discarded = false
+        const discard = () => {
+          if (markedAccepted || discarded) return
+          discarded = true
+          pendingCommitDiscards.delete(discard)
+          if (disposed) built.onDiscarded()
+          else pending.onDiscarded()
+        }
+        pendingCommitDiscards.add(discard)
         try {
-          sequenceID = (
-            await mux.publish({ topicID, payload, retain: 'log', expectedHead, publishID })
-          ).sequenceID
           assertLive()
-        } catch (error) {
-          if (disposed) throw new PeerDisposedError('Peer is disposed', { cause: error })
-          if (!isHeadMismatch(error)) {
-            throw error
+          await mls.commitBuildFramed?.()
+          assertLive()
+
+          const publishID = newPublishID()
+          const expectedHead = commitLogHead
+          const { payload, epoch: framedEpoch } = await frameCommit({
+            commit: pending.commit,
+            bodies: pending.bodies,
+            tokens: pending.tokens,
+            framedAt: crypto.frameEpoch(pending.commit),
+          })
+          assertLive()
+          if (options?.holdLogSends === true) await settleLogSubmissions()
+          assertLive()
+          await slot.put({
+            publishID,
+            expectedHead,
+            epoch: framedEpoch,
+            commit: pending.commit,
+            bodies: pending.bodies,
+            tokens: pending.tokens,
+            kind: pending.kind,
+            journal: pending.journal,
+            ...(options?.holdLogSends === true ? { holdsLogSends: true } : {}),
+          })
+          assertLive()
+
+          let sequenceID: string
+          try {
+            sequenceID = (
+              await mux.publish({ topicID, payload, retain: 'log', expectedHead, publishID })
+            ).sequenceID
+            assertLive()
+          } catch (error) {
+            if (disposed) throw new PeerDisposedError('Peer is disposed', { cause: error })
+            if (!isHeadMismatch(error)) {
+              throw error
+            }
+            await slot.clear(publishID)
+            assertLive()
+            if (monotonicNow() >= deadline) {
+              throw new CommitDeadlineError(
+                `commit: still rebasing after ${commitDeadlineMs}ms and ${attempt + 1} attempts`,
+                { cause: error },
+              )
+            }
+            continue
           }
+
+          await slot.markAccepted({ publishID, sequenceID })
+          markedAccepted = true
+          pendingCommitDiscards.delete(discard)
+          assertLive()
+
+          const accepted = asLogPosition(sequenceID)
+          reconciledHead = accepted
+          commitLogHead = accepted
+          appliedByEpoch.set(framedEpoch, {
+            sequenceID: accepted,
+            digest: digestAppliedCommit(pending.commit),
+          })
+          await advanceHandle({
+            port: mls,
+            ratchet: () => pending.onAccepted(),
+            identity: {
+              epochAfter: framedEpoch + 1,
+              forced: false,
+              advance: digestAppliedCommit(pending.commit),
+            },
+            floorPosition: accepted,
+          })
+          assertLive()
           await slot.clear(publishID)
           assertLive()
-          if (monotonicNow() >= deadline) {
-            throw new CommitDeadlineError(
-              `commit: still rebasing after ${commitDeadlineMs}ms and ${attempt + 1} attempts`,
-              { cause: error },
-            )
-          }
-          continue
+          await rebuildEpoch()
+          assertLive()
+          return await takeLost()
+        } finally {
+          discard()
         }
-
-        await slot.markAccepted({ publishID, sequenceID })
-        assertLive()
-
-        const accepted = asLogPosition(sequenceID)
-        reconciledHead = accepted
-        commitLogHead = accepted
-        appliedByEpoch.set(framedEpoch, {
-          sequenceID: accepted,
-          digest: digestAppliedCommit(pending.commit),
-        })
-        await advanceHandle({
-          port: mls,
-          ratchet: () => pending.onAccepted(),
-          identity: {
-            epochAfter: framedEpoch + 1,
-            forced: false,
-            advance: digestAppliedCommit(pending.commit),
-          },
-          floorPosition: accepted,
-        })
-        assertLive()
-        await slot.clear(publishID)
-        assertLive()
-        await rebuildEpoch()
-        assertLive()
-        return await takeLost()
       }
       throw new CommitDeadlineError(
         `commit: gave up after ${COMMIT_ATTEMPT_CEILING} attempts inside its deadline`,
@@ -2819,6 +2837,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       appOutboxAcceptance?.close()
       logDelivery?.close()
       clearRecoveryRetry()
+      for (const discard of pendingCommitDiscards) discard()
       boundary.close()
       abortPendingRestore?.()
       if (pendingRestoreTimer != null) clearTimeout(pendingRestoreTimer)

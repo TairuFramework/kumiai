@@ -165,6 +165,7 @@ test('accepted adoption entries seal at the matching admission epoch once the de
           bodies: [token],
           kind: 'ledger',
           journal: encodeJournal(result.newGroup),
+          onDiscarded: () => {},
           onAccepted: () => guardedReplace({ access, next: result.newGroup }),
         }),
       })

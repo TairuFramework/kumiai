@@ -134,14 +134,14 @@ export function createRotationSigner({
   let closed = false
   return {
     async signRotation(transcript) {
-      if (closed) throw new Error('signRotation: the commit was already accepted')
+      if (closed) throw new Error('signRotation: the commit was discarded or accepted')
       assertSigningChain(parent, transcript.chainID)
       assertSigningChain(child, transcript.chainID)
       const parentKey = await deriveHubEpochKey({ handle: parent })
       try {
         const childKey = await deriveHubEpochKey({ handle: child })
         try {
-          if (closed) throw new Error('signRotation: the commit was already accepted')
+          if (closed) throw new Error('signRotation: the commit was discarded or accepted')
           if (childKey.epoch !== parentKey.epoch + 1) {
             throw new Error('signRotation: child epoch must follow parent epoch')
           }
@@ -191,7 +191,9 @@ export function createRotationSigner({
 export type WithRotationSignerParams = {
   parent: GroupHandle
   child: GroupHandle
-  pending: Omit<PendingCommit, 'signRotation'>
+  pending: Omit<PendingCommit, 'signRotation' | 'onDiscarded'> & {
+    onDiscarded?: () => void
+  }
 }
 
 export function withRotationSigner({
@@ -203,6 +205,10 @@ export function withRotationSigner({
   return {
     ...pending,
     signRotation: signer.signRotation,
+    onDiscarded: () => {
+      signer.close()
+      pending.onDiscarded?.()
+    },
     onAccepted: async () => {
       signer.close()
       await pending.onAccepted()

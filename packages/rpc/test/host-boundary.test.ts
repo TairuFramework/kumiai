@@ -103,6 +103,7 @@ describe('host invocation boundary', () => {
       kind: 'ledger' as const,
       journal: bytes,
       data,
+      onDiscarded: () => {},
       get onAccepted() {
         return async function (this: { data: typeof data }) {
           expect(this.data).toBe(data)

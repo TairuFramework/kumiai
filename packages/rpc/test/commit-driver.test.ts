@@ -22,6 +22,7 @@ const build = async (): Promise<PendingCommit> => ({
   bodies: [],
   kind: 'ledger',
   journal: new Uint8Array(),
+  onDiscarded: () => {},
   onAccepted: async () => {},
 })
 

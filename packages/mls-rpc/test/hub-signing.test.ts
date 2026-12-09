@@ -205,7 +205,7 @@ test('signRotation is deterministic and refused once closed', async () => {
   })
   signer.close()
   await expect(signer.signRotation(transcript)).rejects.toThrow(
-    'signRotation: the commit was already accepted',
+    'signRotation: the commit was discarded or accepted',
   )
   await expect(
     createRotationSigner({ parent, child: parent }).signRotation(transcript),
@@ -268,6 +268,33 @@ test('a rotation carrying a handover signs its digest', async () => {
   ).toBeNull()
 })
 
+test('a discarded pending commit refuses to sign a rotation', async () => {
+  const { parent, child } = await rotationFixture()
+  let discarded = 0
+  const pending = withRotationSigner({
+    parent,
+    child,
+    pending: {
+      commit: new Uint8Array([1]),
+      tokens: [],
+      bodies: [],
+      kind: 'remove',
+      journal: new Uint8Array([2]),
+      onAccepted: async () => {},
+      onDiscarded: () => {
+        discarded++
+      },
+    },
+  })
+  if (pending.signRotation == null) throw new Error('Missing signRotation')
+  await pending.signRotation(transcript)
+  pending.onDiscarded()
+  await expect(pending.signRotation(transcript)).rejects.toThrow(
+    'signRotation: the commit was discarded or accepted',
+  )
+  expect(discarded).toBe(1)
+})
+
 test('withRotationSigner closes the signer before adopting', async () => {
   const { parent, child } = await rotationFixture()
   let refused = false
@@ -283,7 +310,7 @@ test('withRotationSigner closes the signer before adopting', async () => {
       onAccepted: async () => {
         if (pending.signRotation == null) throw new Error('Missing signRotation')
         await expect(pending.signRotation(transcript)).rejects.toThrow(
-          'signRotation: the commit was already accepted',
+          'signRotation: the commit was discarded or accepted',
         )
         refused = true
       },

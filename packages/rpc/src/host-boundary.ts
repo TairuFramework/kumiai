@@ -38,6 +38,7 @@ export const pendingCommitHostMembers = {
   kind: 'data',
   journal: 'data',
   signRotation: 'host',
+  onDiscarded: 'host',
   onAccepted: 'host',
 } as const satisfies HostMembers<PendingCommit>
 

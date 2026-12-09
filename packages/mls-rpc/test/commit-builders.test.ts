@@ -144,7 +144,9 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
     if (behavior === 'signRotation is refused after acceptance') {
       expect((await pending.signRotation(transcript)).signed).toEqual(rotation.signed)
       await pending.onAccepted()
-      await expect(pending.signRotation(transcript)).rejects.toThrow('already accepted')
+      await expect(pending.signRotation(transcript)).rejects.toThrow(
+        'signRotation: the commit was discarded or accepted',
+      )
     } else {
       expect(
         verifyHubStatement({

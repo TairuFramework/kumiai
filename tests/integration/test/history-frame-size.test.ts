@@ -151,6 +151,7 @@ test('a final frame one byte above the hub cap is rejected before journalling or
           bodies: [token],
           kind: 'ledger',
           journal: encodeJournal(built.newGroup),
+          onDiscarded: () => {},
           onAccepted: async () => guardedReplace({ access, next: built.newGroup }),
         }),
       }),
