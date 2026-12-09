@@ -2030,8 +2030,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           if (markedAccepted || discarded) return
           discarded = true
           pendingCommitDiscards.delete(discard)
-          if (disposed) built.onDiscarded()
-          else pending.onDiscarded()
+          notifyHost(() => {
+            if (disposed) built.onDiscarded()
+            else pending.onDiscarded()
+          }, undefined)
         }
         pendingCommitDiscards.add(discard)
         try {

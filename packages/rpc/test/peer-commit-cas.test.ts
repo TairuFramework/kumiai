@@ -49,50 +49,128 @@ function commitFrames(hub: FakeHub, recoverySecret: Uint8Array) {
 }
 
 describe('the commit loop converges, serializes and journals', () => {
-  test('a commit rejected with HeadMismatch is discarded before the retry builds again', async () => {
-    const hub = new FakeHub()
-    let publishes = 0
-    const trace: Array<string> = []
-    const journal = createMemoryCommitJournal({ trace })
-    const alice = makeMLSPeer({
-      hub: gatedHub(hub, (params) => {
-        if (params.publishID != null && ++publishes === 1) throw new HeadMismatchError()
-      }),
-      localDID: 'alice',
-      recoverySecret: new Uint8Array(32).fill(0x31),
-      options: { journal },
-    })
-    const build = buildLedgerCommit({ member: alice, tokens: [] })
-    let builds = 0
-    try {
-      await alice.peer.commit({
-        build: async () => {
-          const attempt = ++builds
-          trace.push(`build:${attempt}`)
-          return {
-            ...(await build()),
-            onDiscarded: () => {
-              trace.push(`discard:${attempt}`)
-            },
-          }
-        },
+  test.each([false, true])(
+    'a commit rejected with HeadMismatch is discarded before the retry builds again (throwing discard: %s)',
+    async (throwOnDiscard) => {
+      const hub = new FakeHub()
+      let publishes = 0
+      const trace: Array<string> = []
+      const journal = createMemoryCommitJournal({ trace })
+      const alice = makeMLSPeer({
+        hub: gatedHub(hub, (params) => {
+          if (params.publishID != null && ++publishes === 1) throw new HeadMismatchError()
+        }),
+        localDID: 'alice',
+        recoverySecret: new Uint8Array(32).fill(0x31),
+        options: { journal },
       })
-      expect(trace.filter((step) => /^(build|discard):/.test(step))).toEqual([
-        'build:1',
-        'discard:1',
-        'build:2',
-      ])
-      expect(trace.indexOf('discard:1')).toBeGreaterThan(
-        trace.findIndex((step) => step.startsWith('journal.clear:')),
+      const build = buildLedgerCommit({ member: alice, tokens: [] })
+      let builds = 0
+      try {
+        await alice.peer.commit({
+          build: async () => {
+            const attempt = ++builds
+            trace.push(`build:${attempt}`)
+            return {
+              ...(await build()),
+              onDiscarded: () => {
+                trace.push(`discard:${attempt}`)
+                if (throwOnDiscard) throw new Error('host discard failed')
+              },
+            }
+          },
+        })
+        expect(trace.filter((step) => /^(build|discard):/.test(step))).toEqual([
+          'build:1',
+          'discard:1',
+          'build:2',
+        ])
+        expect(journal.slot()).toBeNull()
+        expect(journal.putWhileOccupied()).toBe(0)
+        expect(trace.indexOf('discard:1')).toBeGreaterThan(
+          trace.findIndex((step) => step.startsWith('journal.clear:')),
+        )
+      } finally {
+        await alice.peer.dispose()
+      }
+      expect(trace.filter((step) => step.startsWith('discard:'))).toEqual(['discard:1'])
+    },
+  )
+
+  test.each(['publish', 'build'] as const)(
+    'a throwing discard callback allows full teardown during %s',
+    async (stage) => {
+      const hub = new FakeHub()
+      const paused = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      let transportClosed = false
+      const transport = gatedHub(hub, async (params) => {
+        if (stage !== 'publish' || params.publishID == null) return
+        paused.resolve()
+        await release.promise
+      })
+      const alice = makeMLSPeer({
+        hub: {
+          ...transport,
+          receive: (params) => {
+            const subscription = transport.receive(params)
+            const iterator = subscription[Symbol.asyncIterator]()
+            return {
+              ...subscription,
+              [Symbol.asyncIterator]: () => ({
+                next: () => iterator.next(),
+                return: async () => {
+                  if (iterator.return == null) throw new Error('Transport cannot close')
+                  const result = await iterator.return()
+                  transportClosed = true
+                  return result
+                },
+              }),
+            }
+          },
+        },
+        localDID: 'alice',
+        recoverySecret: new Uint8Array(32).fill(0x34),
+      })
+      const build = buildLedgerCommit({ member: alice, tokens: [] })
+      let discarded = 0
+      const committing = alice.peer
+        .commit({
+          build: async () => {
+            const pending = await build()
+            if (stage === 'build') {
+              paused.resolve()
+              await release.promise
+            }
+            return {
+              ...pending,
+              onDiscarded: () => {
+                discarded++
+                throw new Error('host discard failed')
+              },
+            }
+          },
+        })
+        .catch((error: unknown) => error)
+      await paused.promise
+      const disposing = Promise.resolve().then(() => alice.peer.dispose())
+      const disposed = disposing.then(
+        () => undefined,
+        (error: unknown) => error,
       )
-    } finally {
-      await alice.peer.dispose()
-    }
-    expect(trace.filter((step) => step.startsWith('discard:'))).toEqual(['discard:1'])
-  })
+      await disposed
+      release.resolve()
+      expect(await disposed).toBeUndefined()
+      expect(transportClosed).toBe(true)
+      await expect(alice.peer.drained()).resolves.toBeUndefined()
+      expect(await committing).toMatchObject({ name: 'PeerDisposedError' })
+      expect(discarded).toBe(1)
+      await expect(alice.peer.dispose()).resolves.toBeUndefined()
+    },
+  )
 
   test.each(['deadline', 'dispose'] as const)(
-    'an abandoned commit attempt discards its pending commit (%s)',
+    'a throwing discard callback preserves abandonment during %s',
     async (exit) => {
       const hub = new FakeHub()
       const publishing = Promise.withResolvers<void>()
@@ -115,6 +193,7 @@ describe('the commit loop converges, serializes and journals', () => {
           ...(await build()),
           onDiscarded: () => {
             discarded++
+            throw new Error('host discard failed')
           },
         }),
       })
@@ -138,7 +217,7 @@ describe('the commit loop converges, serializes and journals', () => {
   )
 
   test.each(['framing', 'journal', 'publish', 'acceptance'] as const)(
-    'a failure during %s discards the pending commit',
+    'a throwing discard callback preserves the failure during %s',
     async (stage) => {
       const hub = new FakeHub()
       const failure = new Error(`failed ${stage}`)
@@ -178,6 +257,7 @@ describe('the commit loop converges, serializes and journals', () => {
                 },
                 onDiscarded: () => {
                   discarded++
+                  throw new Error('host discard failed')
                 },
               }
             },
