@@ -121,7 +121,7 @@ async function fixture({ lapsed, hub = false }: { lapsed?: boolean; hub?: boolea
       next: (await commitLedgerEntries({ group: handle, tokens: [token] })).newGroup,
     })
   }
-  return { access, replace, input, target, advance, identity }
+  return { access, replace, input, target, advance, identity, time }
 }
 
 const journal = new Uint8Array([7, 3])
@@ -590,18 +590,47 @@ for (const kind of ['renewal', 'lapse removal'] as const) {
   })
 }
 
-test('lapse removal prepares a handover for the current lapsed set on every build', async () => {
+test('lapse removal rebuilds its handover and removal when another leaf expires', async () => {
   const f = await fixture({ lapsed: true, hub: true })
+  const additional = agent(61)
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      identity: additional,
+      now: () => (f.time + 150) * 1000,
+      controller: await timedBinding({
+        identity: additional,
+        iat: f.time + 150,
+        exp: f.time + 170,
+      }),
+    }),
+  )
+  const group = await f.access.read((group) => group)
+  const { invite } = await createInvite({
+    group,
+    identity: f.identity,
+    recipientDID: additional.id,
+  })
+  await guardedReplace({
+    access: f.access,
+    next: (
+      await commitInvite({
+        now: () => (f.time + 150) * 1000,
+        group,
+        invite,
+        keyPackage: bundle.publicPackage,
+      })
+    ).newGroup,
+  })
   const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(8))
   const next = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
   const chainID = deriveChainID(hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey)
-  const epochs: Array<bigint> = []
+  const preparations: Array<{ epoch: bigint; removedDIDs: Array<string> }> = []
+  const results: Array<LapseRemovalCommitResult> = []
   const removed = await publishLapseRemoval({
     access: f.access,
     prepareHandover: async ({ group, removedDIDs }) => {
-      expect(removedDIDs).toEqual([f.target.id])
       expect(group.findMemberLeafIndex(f.target.id)).toBeDefined()
-      epochs.push(group.epoch)
+      preparations.push({ epoch: group.epoch, removedDIDs: [...removedDIDs] })
       return signHubStatement({
         secretKey: controller.secretKey,
         statement: {
@@ -616,7 +645,22 @@ test('lapse removal prepares a handover for the current lapsed set on every buil
     commit: async (build) => {
       const first = await build()
       first.onDiscarded()
-      await f.advance()
+      await guardedReplace({
+        access: f.access,
+        next: (
+          await renewLeaf(
+            fixtureOptions({
+              group: await f.access.read((group) => group),
+              now: () => (f.time + 180) * 1000,
+              binding: await timedBinding({
+                identity: f.identity,
+                iat: f.time + 180,
+                exp: f.time + 280,
+              }),
+            }),
+          )
+        ).newGroup,
+      })
       const pending = await build()
       if (pending.signRotation == null) throw new Error('Missing signer')
       const rotation = await pending.signRotation({
@@ -633,11 +677,25 @@ test('lapse removal prepares a handover for the current lapsed set on every buil
       })
       await pending.onAccepted()
     },
-    options: { serializeJournal: () => journal },
+    options: {
+      serializeJournal: ({ result }) => {
+        results.push(result)
+        return journal
+      },
+    },
   })
-  expect(epochs).toHaveLength(2)
-  expect(epochs[1]).toBe((epochs[0] ?? 0n) + 1n)
-  expect(removed).toEqual([f.target.id])
+  expect(preparations).toEqual([
+    { epoch: group.epoch + 1n, removedDIDs: [f.target.id] },
+    { epoch: group.epoch + 2n, removedDIDs: [f.target.id, additional.id] },
+  ])
+  expect(results.map(({ removedDIDs }) => removedDIDs)).toEqual([
+    [f.target.id],
+    [f.target.id, additional.id],
+  ])
+  expect(results[0]?.newGroup.findMemberLeafIndex(additional.id)).toBeDefined()
+  expect(removed).toEqual([f.target.id, additional.id])
+  expect(await f.access.read((group) => group.findMemberLeafIndex(f.target.id))).toBeUndefined()
+  expect(await f.access.read((group) => group.findMemberLeafIndex(additional.id))).toBeUndefined()
   expect(await f.access.read(readHubControllerHistory)).toEqual([
     controller.publicKey,
     next.publicKey,

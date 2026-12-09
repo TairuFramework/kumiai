@@ -36,6 +36,7 @@ import {
   removeLapsedLeaves,
   removeMember,
   revokeWithProof,
+  serializeGroupState,
   verifyHubControllerChain,
 } from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
@@ -578,6 +579,49 @@ test('a lapse removal can append a controller handover', async () => {
   expect(readHubControllerHistory(removed.result.newGroup)).toEqual([c0.publicKey, c1.publicKey])
   expect(removed.result.newGroup.findMemberLeafIndex(added.identity.id)).toBeUndefined()
 })
+
+test('a controller-less lapse removal with a handover returns no work without changing state', async () => {
+  const initial = await fixture(false)
+  const added = await inviteMember({
+    group: initial.group,
+    creator: initial.identity,
+    controlled: false,
+  })
+  const group = added.joined
+  const before = serializeGroupState(group)
+
+  expect(group.anchor.controller).toBeUndefined()
+  expect(
+    await removeLapsedLeaves(group, { hubHandover: handover({ epoch: group.epoch }) }),
+  ).toEqual({ removed: [] })
+  expect(serializeGroupState(group)).toEqual(before)
+})
+
+test.each([false, true])(
+  'a controller-less proof revocation with a handover refuses without changing state: reset=%s',
+  async (reset) => {
+    const initial = await fixture(false)
+    const added = await inviteMember({
+      group: initial.group,
+      creator: initial.identity,
+      controlled: false,
+    })
+    const group = added.joined
+    const { log } = await buildEpoch({ members: 1 })
+    const before = serializeGroupState(group)
+
+    expect(group.anchor.controller).toBeUndefined()
+    expect(
+      await revokeWithProof({
+        group,
+        log,
+        hubHandover: handover({ epoch: group.epoch }),
+        ...(reset ? { reset: true as const } : { deny: [initial.identity.id] }),
+      }),
+    ).toEqual({ status: 'not-provable', reason: 'wrong-controller' })
+    expect(serializeGroupState(group)).toEqual(before)
+  },
+)
 
 test('a proof revocation can append a controller handover', async () => {
   const initial = await fixture()
