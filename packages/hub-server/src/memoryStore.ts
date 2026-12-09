@@ -142,6 +142,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
 
   const chains = new Map<string, ChainRecord>()
   const nodes = new Map<string, Map<string, ChainNodeRecord>>()
+  const acceptedRotations = new Map<string, Map<string, ChainNodeRecord>>()
   const bindings = new Map<string, TopicBinding>()
   const proofs = new Map<string, Map<string, ChainProofRecord>>()
   const proofNodes = new Map<string, Map<string, Set<string>>>()
@@ -379,11 +380,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       chainID,
       publishID,
     }: FindAcceptedRotationParams): Promise<ChainNodeRecord | null> {
-      return structuredClone(
-        Array.from(nodes.get(chainID)?.values() ?? []).find(
-          (node) => node.publishID === publishID,
-        ) ?? null,
-      )
+      return structuredClone(acceptedRotations.get(chainID)?.get(publishID) ?? null)
     },
 
     async adoptByController({
@@ -416,9 +413,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       if (input != null) {
         view = chainView(input.chainID)
         if (rotation != null) {
-          const accepted = Array.from(view.nodes.values()).find(
-            (node) => node.publishID === params.publishID,
-          )
+          const accepted =
+            params.publishID == null
+              ? null
+              : acceptedRotations.get(input.chainID)?.get(params.publishID)
           if (accepted != null) {
             if (
               accepted.rotation == null ||
@@ -548,10 +546,18 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       entries.set(sequenceID, entry)
       if (rotation != null && view != null) {
         view.chain.version += 1
-        view.nodes.set(
-          rotation.child.nodeID,
-          structuredClone({ ...rotation.child, state: 'live', acceptedSeq: sequenceID }),
-        )
+        const node: ChainNodeRecord = structuredClone({
+          ...rotation.child,
+          state: 'live',
+          acceptedSeq: sequenceID,
+        })
+        view.nodes.set(rotation.child.nodeID, node)
+        if (node.publishID != null) {
+          const byPublishID =
+            acceptedRotations.get(node.chainID) ?? new Map<string, ChainNodeRecord>()
+          byPublishID.set(node.publishID, node)
+          acceptedRotations.set(node.chainID, byPublishID)
+        }
       }
 
       let log = topicLogs.get(params.topicID)

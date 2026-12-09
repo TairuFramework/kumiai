@@ -591,6 +591,8 @@ function queryBarrier({ table, kind, contains }: QueryBarrierParams) {
 type AuthorityRaceParams = {
   first: (store: HubStore) => Promise<unknown>
   second: (store: HubStore) => Promise<unknown>
+  firstRead?: string
+  secondLock?: 'share' | 'update'
   firstTables: Kysely<HubTables>
   secondTables: Kysely<HubTables>
   observer: Kysely<HubTables>
@@ -609,13 +611,15 @@ async function outcome(operation: Promise<unknown>): Promise<RaceResult> {
 async function authorityRace({
   first,
   second,
+  firstRead = 'hub_chain_heads',
+  secondLock = 'update',
   firstTables,
   secondTables,
   observer,
   adapter,
 }: AuthorityRaceParams) {
   const { reached, released, plugin } = queryBarrier({
-    table: 'hub_chain_heads',
+    table: firstRead,
     kind: 'SelectQueryNode',
   })
   const firstRun = outcome(first(createHubStore({ db: firstTables.withPlugin(plugin), adapter })))
@@ -658,7 +662,9 @@ async function authorityRace({
       )
       .toBe(true)
     expect(waitingQuery).toMatch(
-      /select \* from "[^"]*hub_chains" where "chain_id" = \$1 for update$/,
+      new RegExp(
+        String.raw`select \* from "[^"]*hub_chains" where "chain_id" = \$1 for ${secondLock}$`,
+      ),
     )
     released.resolve()
     return await Promise.all([firstRun, secondRun])
@@ -706,7 +712,9 @@ describe.skipIf(postgres == null)(
           .execute()
         return rows.map((row) => ({ ...row, payload: new Uint8Array(row.payload) }))
       }
-      const race = (operations: Pick<AuthorityRaceParams, 'first' | 'second'>) => {
+      const race = (
+        operations: Pick<AuthorityRaceParams, 'first' | 'second' | 'firstRead' | 'secondLock'>,
+      ) => {
         return authorityRace({
           ...operations,
           firstTables,
@@ -730,8 +738,131 @@ describe.skipIf(postgres == null)(
           controllerKey: key,
         })
       }
-      return { ...data, store, node, frames, race, controller, assertController }
+      return {
+        ...data,
+        store,
+        node,
+        frames,
+        race,
+        controller,
+        assertController,
+        firstTables,
+        secondTables,
+        observer,
+        adapter: firstDB.adapter,
+      }
     }
+
+    test('a later publisher cannot expose a higher sequence while an earlier one is uncommitted', async () => {
+      const { store, firstTables, secondTables, observer, adapter } = await setup()
+      const recipientDID = 'did:key:recipient'
+      const topics = ['topic:earlier', 'topic:later'] as const
+      for (const topicID of topics) await store.subscribe({ topicID, subscriberDID: recipientDID })
+      const earlierCut = queryBarrier({ table: 'hub_sequence', kind: 'UpdateQueryNode' })
+      const earlier = createHubStore({
+        db: firstTables.withPlugin(earlierCut.plugin),
+        adapter,
+      }).publish({
+        topicID: topics[0],
+        senderDID: DID,
+        payload: new Uint8Array([1]),
+      })
+      void earlier.catch(earlierCut.reached.reject)
+      const closed = Promise.withResolvers<void>()
+      const ready = Promise.withResolvers<{ store: HubStore; pid: number }>()
+      const connection = secondTables.connection().execute(async (db) => {
+        const row = (await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(db)).rows[0]
+        if (row == null) throw new Error('Expected publisher PID')
+        ready.resolve({ store: createHubStore({ db, adapter }), pid: row.pid })
+        await closed.promise
+      })
+      void connection.catch(ready.reject)
+      let later: Promise<unknown> | undefined
+      try {
+        await earlierCut.reached.promise
+        const writer = await ready.promise
+        later = writer.store.publish({
+          topicID: topics[1],
+          senderDID: DID,
+          payload: new Uint8Array([2]),
+        })
+        void later.catch(() => {})
+        let waitingQuery: string | undefined
+        await expect
+          .poll(
+            async () => {
+              const result = await sql<{ query: string }>`select query from pg_stat_activity
+            where pid = ${writer.pid} and wait_event_type = 'Lock'
+            and cardinality(pg_blocking_pids(pid)) > 0`.execute(observer)
+              waitingQuery = result.rows[0]?.query
+              return waitingQuery != null
+            },
+            { timeout: 5000 },
+          )
+          .toBe(true)
+        expect(waitingQuery).toContain('hub_sequence')
+        const reader = createHubStore({ db: observer, adapter })
+        expect((await reader.fetch({ recipientDID })).messages).toEqual([])
+        earlierCut.released.resolve()
+        const first = await earlier
+        const second = await later
+        expect(second).toMatchObject({ outcome: 'inserted' })
+        const fetched = await reader.fetch({ recipientDID })
+        expect(fetched.messages).toHaveLength(2)
+        expect(fetched.messages[0]?.sequenceID).toBe(first.sequenceID)
+        expect(BigInt(fetched.messages[1]?.sequenceID ?? 0)).toBeGreaterThan(
+          BigInt(first.sequenceID),
+        )
+        expect(fetched.messages.map((message) => message.topicID)).toEqual(topics)
+      } finally {
+        earlierCut.released.resolve()
+        await Promise.allSettled([earlier, later])
+        closed.resolve()
+        await connection
+      }
+    })
+
+    test('concurrent member publishes on one chain do not wait on each other', async () => {
+      const { store, chain, topicIDs, firstTables, secondTables, adapter } = await setup()
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: topicIDs.slice(2) })
+      const chainCut = queryBarrier({ table: 'hub_chains', kind: 'SelectQueryNode' })
+      const sequenceCut = queryBarrier({ table: 'hub_sequence', kind: 'UpdateQueryNode' })
+      const publish = (target: HubStore, topicID: string) =>
+        target.publish({
+          topicID,
+          senderDID: DID,
+          payload: new Uint8Array([1]),
+          retain: 'log',
+          chain: { kind: 'member', chainID: chain.chainID },
+        })
+      const earlier = publish(
+        createHubStore({ db: firstTables.withPlugin(chainCut.plugin), adapter }),
+        topicIDs[2],
+      )
+      void earlier.catch(chainCut.reached.reject)
+      let later: Promise<unknown> | undefined
+      try {
+        await chainCut.reached.promise
+        later = publish(
+          createHubStore({ db: secondTables.withPlugin(sequenceCut.plugin), adapter }),
+          topicIDs[3],
+        )
+        let allocated = false
+        void sequenceCut.reached.promise.then(() => {
+          allocated = true
+        })
+        void later.catch(() => {})
+        await expect.poll(() => allocated, { timeout: 5000 }).toBe(true)
+        sequenceCut.released.resolve()
+        await later
+        chainCut.released.resolve()
+        await earlier
+      } finally {
+        chainCut.released.resolve()
+        sequenceCut.released.resolve()
+        await Promise.allSettled([earlier, later])
+      }
+    })
 
     test('concurrent rotations from one parent serialise on the path head', async () => {
       const { chain, root, node, frames, race, assertController } = await setup()
@@ -815,6 +946,8 @@ describe.skipIf(postgres == null)(
         const results = await race({
           first: adoptionFirst ? adoption : publish,
           second: adoptionFirst ? publish : adoption,
+          firstRead: adoptionFirst ? 'hub_chain_heads' : 'hub_chain_nodes',
+          secondLock: adoptionFirst ? 'share' : 'update',
         })
         expect(results[0]?.ok).toBe(true)
         expect(results[1]).toMatchObject(
@@ -895,6 +1028,24 @@ describe.skipIf(postgres == null)(
         ])
         await assertController(controllerFirst ? 1 : 0, controllerFirst ? nextKey : witnessKey)
       })
+    })
+
+    test('rendezvous publishes take a shared chain lock against adoption', async () => {
+      const { chain, root, topicIDs, store, race, controller } = await setup()
+      const child = rotationFixture({ chain, parent: root })
+      await store.publish(child)
+      const results = await race({
+        first: (target) => controller(target, child.chain.child.nodeID),
+        second: (target) =>
+          target.publish({
+            topicID: topicIDs[1],
+            senderDID: DID,
+            payload: new Uint8Array([42]),
+            chain: { kind: 'rendezvous', chainID: chain.chainID },
+          }),
+        secondLock: 'share',
+      })
+      expect(results.map((result) => result.ok)).toEqual([true, true])
     })
 
     test('one nonce used by two delegated rotations', async () => {

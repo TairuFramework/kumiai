@@ -8,7 +8,7 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import type { ChainNodeRecord, ChainRecord, PublishParams } from '@kumiai/hub-protocol'
+import type { ChainNodeRecord, ChainRecord, HubStore, PublishParams } from '@kumiai/hub-protocol'
 import { fromB64U, toB64U } from '@sozai/codec'
 
 export function chainFixture(seed = 1): {
@@ -89,6 +89,7 @@ type RotationFixtureParams = {
   chain: ChainRecord & { controllerKey: Uint8Array }
   parent: ChainNodeRecord
   seed?: number
+  keySeed?: Uint8Array
   expectedHead?: string | null
   delegationNonce?: string | null
   handoverKey?: Uint8Array
@@ -98,13 +99,14 @@ export function rotationFixture({
   chain,
   parent,
   seed = 20,
+  keySeed,
   expectedHead = parent.acceptedSeq,
   delegationNonce = null,
   handoverKey,
 }: RotationFixtureParams): PublishParams & {
   chain: Extract<NonNullable<PublishParams['chain']>, { kind: 'rotation' }>
 } {
-  const key = hubKeyPairFromSeed(new Uint8Array(32).fill(seed))
+  const key = hubKeyPairFromSeed(keySeed ?? new Uint8Array(32).fill(seed))
   const publishID = crypto.randomUUID()
   const handover =
     handoverKey == null
@@ -185,5 +187,22 @@ export function rotationFixture({
         adoptedChild: null,
       },
     },
+  }
+}
+
+export async function* chainRotationsFixture(store: HubStore) {
+  const { chain, root, topicIDs } = chainFixture()
+  await store.registerChain({ chain, root })
+  await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: root.nodeID })
+  await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: topicIDs.slice(2) })
+  let parent = root
+  for (let index = 1; index <= 1000; index++) {
+    const keySeed = new Uint8Array(32)
+    new DataView(keySeed.buffer).setUint32(0, index)
+    const rotation = rotationFixture({ chain, parent, keySeed })
+    const result = await store.publish(rotation)
+    parent = { ...rotation.chain.child, acceptedSeq: result.sequenceID }
+    await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: parent.nodeID })
+    yield { chain, topicIDs, rotation, result, nodeCount: index + 1 }
   }
 }
