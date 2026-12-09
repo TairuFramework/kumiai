@@ -39,7 +39,7 @@ The hub types are exported alongside the structural port and harness types:
 - `ConformanceSignHubDelegationParams` - `chainID`, `delegateKey`, `requesterDID`, `notAfter` and `nonce`.
 - `ConformanceRotationTranscript` - `chainID`, `committerDID`, `commitTopic`, nullable `expectedHead`
   and `publishID`.
-- `ConformanceSignedRotation` - `epoch`, `parent`, `child`, `childKey` and `signed`.
+- `ConformanceSignedRotation` - `epoch`, `parent`, `child`, `childKey`, `signed` and nullable signed `handover`.
 - `ConformanceHubAnchorKeys` - `genesisKey` and nullable `initialControllerKey`, both public key
   byte arrays when present.
 
@@ -147,3 +147,23 @@ Bootstrap intents name their recovery `publishID`.
 A restart finalises bootstrap only for an adopted or already cleared publication.
 An unresolved successor lookup preserves `awaitingBootstrap` until reconciliation proves the outcome.
 Only a lost, abandoned or proven unadopted publication moves its entries into `inFlight` for a later heal.
+
+## Commit lifecycle and controller transitions
+
+`GroupMLS.hubController()` returns the verified `{ key, index, history }`, or `null` without a
+hub anchor. The index starts at zero. The suite checks initial and adopted controller history,
+recovery across a handover and receiver refusal of more than 64 handovers.
+The handover harness must be able to build an overflowing commit for receiver validation.
+
+`buildCommit()` reports `hubWitness`: `null` without a hub anchor, otherwise `{ needsController }`.
+Controller adoption is needed when no parent DID other than the committer survives in the child.
+Multiple leaves with one DID count once; Welcome additions do not supply a parent witness.
+`processCommit` accepts `CommitTransition` metadata containing signed `rotation` bytes and nullable
+`handover` and `delegation` bytes. Invalid transitions return `refusal: 'transition'`.
+Removal builders accept optional `hubHandover`, including lapse removal and proof revocation;
+a removal carrying a handover still requires an admin committer.
+
+`PendingCommit.onDiscarded()` means this in-memory pending commit will never see `onAccepted`.
+It is not a hub refusal: a hub-accepted commit may be discarded and later adopted via journal
+replay. Never attach durable cleanup to this callback. Rotation signing closes on acceptance or
+discard; implementation tests cover this pending-commit lifecycle.

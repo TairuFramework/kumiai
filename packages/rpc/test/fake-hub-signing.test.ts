@@ -85,7 +85,7 @@ for (const kind of ['ledger', 'invite', 'remove', 'replace'] as const) {
           }).epoch,
         ).toBe(2)
         await pending.onAccepted()
-        await expect(pending.signRotation(transcript)).rejects.toThrow('already accepted')
+        await expect(pending.signRotation(transcript)).rejects.toThrow('discarded or accepted')
       } finally {
         await member.peer.dispose()
       }
@@ -142,4 +142,26 @@ test('fake crypto owns its hub anchor bytes even with shared backing', async () 
       kind: 'proof',
     }).chainID,
   ).toEqual(transcript.chainID)
+})
+
+test('a discarded fake pending commit refuses to sign a rotation', async () => {
+  const crypto = createFakeCrypto({ epoch: 1, hubAnchor })
+  const mls = createMemoryGroupMLS({ hubAnchor, epoch: 1, onAdvance: crypto.setEpoch })
+  const member = makeMLSPeer({
+    hub: new FakeHub(),
+    localDID: transcript.committerDID,
+    recoverySecret: new Uint8Array(32),
+    options: { crypto, mls },
+  })
+  try {
+    const pending = await buildLedgerCommit({ member, tokens: [] })()
+    if (pending.signRotation == null) throw new Error('Missing pending rotation signer')
+    pending.onDiscarded()
+    await expect(pending.signRotation(transcript)).rejects.toThrow(
+      'signRotation: the commit was discarded or accepted',
+    )
+    expect(mls.epoch()).toBe(1)
+  } finally {
+    await member.peer.dispose()
+  }
 })

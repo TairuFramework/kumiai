@@ -1,14 +1,26 @@
 import { normalizeDID } from '@kokuin/token'
 import {
   CommitRejectedError,
+  defaultCommitPolicy,
+  type GroupExtension,
   type GroupHandle,
   MissingLedgerEntriesError,
   readMessageEpoch,
   type VerifiedLedgerEntry,
   type YieldOptions,
 } from '@kumiai/mls'
-import type { CommitContext, RecoveryRefusalReason, RosterEntry } from '@kumiai/rpc'
+import type {
+  CommitContext,
+  CommitTransition,
+  RecoveryRefusalReason,
+  RosterEntry,
+} from '@kumiai/rpc'
 
+import {
+  HubTransitionError,
+  readCommitTransitionParent,
+  verifyCommitTransition,
+} from './hub-transition.js'
 import type { LedgerEntrySlot } from './mls.js'
 
 const CONTROL_TYPE_PREFIX = 'kumiai.'
@@ -17,6 +29,7 @@ export type ApplyCommitParams = CommitContext &
   YieldOptions & {
     handle: GroupHandle
     commit: Uint8Array
+    transition?: CommitTransition
     entrySlot: LedgerEntrySlot
     ownDID: string
     persist?: ((handle: GroupHandle) => Promise<void>) | undefined
@@ -78,6 +91,9 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
     return refused(committerDID)
   }
 
+  let candidateExtensions: Array<GroupExtension> = handle.extensions()
+  const callerPolicy = handle.commitPolicy
+
   let persistFailed = false
   let persisted = false
   let resolverFailed = false
@@ -96,12 +112,36 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
       }),
   )
   try {
+    const parent = params.transition == null ? undefined : await readCommitTransitionParent(handle)
     await handle.processMessage({
       message: commit,
+      ...(params.transition != null && {
+        commitPolicy: (change, context) => {
+          if (change.kind === 'commit') {
+            for (const proposal of change.proposals) {
+              if (proposal.kind === 'groupContextExtensions')
+                candidateExtensions = proposal.extensions
+            }
+          }
+          if (callerPolicy != null) return callerPolicy(change, context)
+          return handle.anchor.controller == null
+            ? defaultCommitPolicy({ incoming: change, context })
+            : 'accept'
+        },
+      }),
       resolveCarriedTokens: params.resolveCarriedTokens,
       yield: params.yield,
-      ...(persist != null && {
+      ...((persist != null || params.transition != null) && {
         persist: async (current: GroupHandle) => {
+          if (parent != null && params.transition != null) {
+            await verifyCommitTransition({
+              parent,
+              candidate: current,
+              candidateExtensions,
+              transition: params.transition,
+            })
+          }
+          if (persist == null) return
           try {
             await persist(current)
             persisted = true
@@ -116,6 +156,7 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
     if (error instanceof MissingLedgerEntriesError || persistFailed || resolverFailed) throw error
     threw = true
     if (error instanceof CommitRejectedError) refusal = error.reason
+    if (error instanceof HubTransitionError) refusal = 'transition'
   } finally {
     entrySlot.install(undefined)
   }

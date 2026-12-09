@@ -47,12 +47,20 @@ export function verifyHubControllerChain({
   anchor,
   entries,
 }: VerifyHubControllerChainParams): Uint8Array {
+  return verifiedHubControllerChain({ anchor, entries }).key
+}
+
+function verifiedHubControllerChain({ anchor, entries }: VerifyHubControllerChainParams): {
+  key: Uint8Array
+  history: Array<Uint8Array>
+} {
   const keys = readHubAnchorKeys(anchor)
   if (keys?.initialControllerKey == null)
     throw new HubStatementError('Missing hub controller anchor')
   assertCount(entries.length)
   const chainID = deriveChainID(keys.genesisKey)
   let current = keys.initialControllerKey
+  const history = [current]
   let previousEpoch = -1
   for (const [i, signed] of entries.entries()) {
     const statement = verifyHubStatement({ signed, publicKey: current, kind: 'controllerHandover' })
@@ -65,23 +73,31 @@ export function verifyHubControllerChain({
     }
     previousEpoch = statement.epoch
     current = statement.controllerKey
+    history.push(current)
   }
-  return current
+  return { key: current, history }
+}
+
+export function readHubControllerHistory(
+  handle: Pick<GroupHandle, 'anchor' | 'extensions'>,
+): Array<Uint8Array> | null {
+  const extensions = handle
+    .extensions()
+    .filter((extension) => extension.type === HUB_CONTROLLER_EXTENSION_TYPE)
+  if (extensions.length > 1) throw new HubStatementError('Duplicate hub controller extension')
+  const initial = readHubAnchorKeys(handle.anchor)?.initialControllerKey
+  const extension = extensions[0]
+  if (extension != null) {
+    return verifiedHubControllerChain({
+      anchor: handle.anchor,
+      entries: decodeHubControllerChain(extension.data),
+    }).history
+  }
+  return initial == null ? null : [initial]
 }
 
 export function readHubControllerKey(
   handle: Pick<GroupHandle, 'anchor' | 'extensions'>,
 ): Uint8Array | null {
-  const extensions = handle
-    .extensions()
-    .filter((extension) => extension.type === HUB_CONTROLLER_EXTENSION_TYPE)
-  if (extensions.length > 1) throw new HubStatementError('Duplicate hub controller extension')
-  const extension = extensions[0]
-  if (extension != null) {
-    return verifyHubControllerChain({
-      anchor: handle.anchor,
-      entries: decodeHubControllerChain(extension.data),
-    })
-  }
-  return readHubAnchorKeys(handle.anchor)?.initialControllerKey ?? null
+  return readHubControllerHistory(handle)?.at(-1) ?? null
 }

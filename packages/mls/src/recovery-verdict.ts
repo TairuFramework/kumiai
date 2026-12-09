@@ -28,7 +28,13 @@ import {
 } from './recovery.js'
 import type { DeviceRegistry } from './registry.js'
 
-export type RecoveryRefusalReason = 'binding' | 'lapse' | 'floor' | 'policy' | 'invalid'
+export type RecoveryRefusalReason =
+  | 'binding'
+  | 'lapse'
+  | 'floor'
+  | 'policy'
+  | 'invalid'
+  | 'transition'
 export type RecoveryVerdict = {
   groupID: string
   requestID: string
@@ -104,7 +110,7 @@ function isRecoveryVerdict(value: unknown): value is RecoveryVerdict {
       (v.epoch as number) >= 0 &&
       typeof v.tag === 'string') ||
     (v.verdict === 'refused' &&
-      ['binding', 'lapse', 'floor', 'policy', 'invalid'].includes(v.reason as string))
+      ['binding', 'lapse', 'floor', 'policy', 'invalid', 'transition'].includes(v.reason as string))
   )
 }
 

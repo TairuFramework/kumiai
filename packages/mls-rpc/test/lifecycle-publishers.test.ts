@@ -1,4 +1,11 @@
-import { deriveChainID, hubKeyPairFromSeed, verifyHubStatement } from '@kumiai/hub-chain'
+import {
+  decodeHubStatement,
+  deriveChainID,
+  digestSignedHubStatement,
+  hubKeyPairFromSeed,
+  signHubStatement,
+  verifyHubStatement,
+} from '@kumiai/hub-chain'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -6,6 +13,7 @@ import {
   createInvite,
   createKeyPackageBundle,
   type GroupHandle,
+  readHubControllerHistory,
   readMessageEpoch,
   removeLapsedLeaves,
   renewLeaf,
@@ -51,7 +59,7 @@ async function fixture({ lapsed, hub = false }: { lapsed?: boolean; hub?: boolea
           ? {
               hub: {
                 genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
-                initialControllerKey: null,
+                initialControllerKey: hubKeyPairFromSeed(new Uint8Array(32).fill(8)).publicKey,
               },
             }
           : {}),
@@ -113,7 +121,7 @@ async function fixture({ lapsed, hub = false }: { lapsed?: boolean; hub?: boolea
       next: (await commitLedgerEntries({ group: handle, tokens: [token] })).newGroup,
     })
   }
-  return { access, replace, input, target, advance, identity }
+  return { access, replace, input, target, advance, identity, time }
 }
 
 const journal = new Uint8Array([7, 3])
@@ -581,3 +589,208 @@ for (const kind of ['renewal', 'lapse removal'] as const) {
     expect(adopted.epoch).toBe(rotation.epoch)
   })
 }
+
+test('lapse removal rebuilds its handover and removal when another leaf expires', async () => {
+  const f = await fixture({ lapsed: true, hub: true })
+  const additional = agent(61)
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      identity: additional,
+      now: () => (f.time + 150) * 1000,
+      controller: await timedBinding({
+        identity: additional,
+        iat: f.time + 150,
+        exp: f.time + 170,
+      }),
+    }),
+  )
+  const group = await f.access.read((group) => group)
+  const { invite } = await createInvite({
+    group,
+    identity: f.identity,
+    recipientDID: additional.id,
+  })
+  await guardedReplace({
+    access: f.access,
+    next: (
+      await commitInvite({
+        now: () => (f.time + 150) * 1000,
+        group,
+        invite,
+        keyPackage: bundle.publicPackage,
+      })
+    ).newGroup,
+  })
+  const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(8))
+  const next = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
+  const chainID = deriveChainID(hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey)
+  const preparations: Array<{ epoch: bigint; removedDIDs: Array<string> }> = []
+  const results: Array<LapseRemovalCommitResult> = []
+  const removed = await publishLapseRemoval({
+    access: f.access,
+    prepareHandover: async ({ group, removedDIDs }) => {
+      expect(group.findMemberLeafIndex(f.target.id)).toBeDefined()
+      preparations.push({ epoch: group.epoch, removedDIDs: [...removedDIDs] })
+      return signHubStatement({
+        secretKey: controller.secretKey,
+        statement: {
+          kind: 'controllerHandover',
+          chainID,
+          epoch: Number(group.epoch),
+          controllerKey: next.publicKey,
+          index: 1,
+        },
+      })
+    },
+    commit: async (build) => {
+      const first = await build()
+      first.onDiscarded()
+      await guardedReplace({
+        access: f.access,
+        next: (
+          await renewLeaf(
+            fixtureOptions({
+              group: await f.access.read((group) => group),
+              now: () => (f.time + 180) * 1000,
+              binding: await timedBinding({
+                identity: f.identity,
+                iat: f.time + 180,
+                exp: f.time + 280,
+              }),
+            }),
+          )
+        ).newGroup,
+      })
+      const pending = await build()
+      if (pending.signRotation == null) throw new Error('Missing signer')
+      const rotation = await pending.signRotation({
+        chainID,
+        committerDID: f.identity.id,
+        commitTopic: 'LiTQjqTW12dPAFIn-qCKZmdtAsWTVu4hKI6VeJ5-W6c',
+        expectedHead: null,
+        publishID: 'lapse-handover',
+      })
+      expect(rotation.handover).not.toBeNull()
+      if (rotation.handover == null) throw new Error('Missing handover')
+      expect(decodeHubStatement(rotation.signed.statement)).toMatchObject({
+        handover: digestSignedHubStatement(rotation.handover),
+      })
+      await pending.onAccepted()
+    },
+    options: {
+      serializeJournal: ({ result }) => {
+        results.push(result)
+        return journal
+      },
+    },
+  })
+  expect(preparations).toEqual([
+    { epoch: group.epoch + 1n, removedDIDs: [f.target.id] },
+    { epoch: group.epoch + 2n, removedDIDs: [f.target.id, additional.id] },
+  ])
+  expect(results.map(({ removedDIDs }) => removedDIDs)).toEqual([
+    [f.target.id],
+    [f.target.id, additional.id],
+  ])
+  expect(results[0]?.newGroup.findMemberLeafIndex(additional.id)).toBeDefined()
+  expect(removed).toEqual([f.target.id, additional.id])
+  expect(await f.access.read((group) => group.findMemberLeafIndex(f.target.id))).toBeUndefined()
+  expect(await f.access.read((group) => group.findMemberLeafIndex(additional.id))).toBeUndefined()
+  expect(await f.access.read(readHubControllerHistory)).toEqual([
+    controller.publicKey,
+    next.publicKey,
+  ])
+})
+
+test('lapse removal refuses a changed removal set before journalling and rebuilds', async () => {
+  const f = await fixture({ lapsed: true, hub: true })
+  const additional = agent(61)
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      identity: additional,
+      now: () => (f.time + 150) * 1000,
+      controller: await timedBinding({
+        identity: additional,
+        iat: f.time + 150,
+        exp: f.time + 170,
+      }),
+    }),
+  )
+  const group = await f.access.read((group) => group)
+  const { invite } = await createInvite({
+    group,
+    identity: f.identity,
+    recipientDID: additional.id,
+  })
+  await guardedReplace({
+    access: f.access,
+    next: (
+      await commitInvite({
+        now: () => (f.time + 150) * 1000,
+        group,
+        invite,
+        keyPackage: bundle.publicPackage,
+      })
+    ).newGroup,
+  })
+  const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(8))
+  const next = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
+  const chainID = deriveChainID(hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey)
+  const preparations: Array<{ epoch: bigint; removedDIDs: Array<string> }> = []
+  const results: Array<LapseRemovalCommitResult> = []
+  const removed = await publishLapseRemoval({
+    access: f.access,
+    prepareHandover: async ({ group, removedDIDs }) => {
+      expect(group.findMemberLeafIndex(f.target.id)).toBeDefined()
+      preparations.push({ epoch: group.epoch, removedDIDs: [...removedDIDs] })
+      if (preparations.length === 1) {
+        const controllerID = group.anchor.controller
+        if (controllerID == null) throw new Error('Missing controller')
+        await group.applyLedgerEntries([
+          await signLedgerEntry({
+            identity: f.identity,
+            entry: {
+              type: 'kumiai.device',
+              groupID: group.groupID,
+              subject: controllerID,
+              value: { op: 'clock', time: f.time + 180 },
+            },
+          }),
+        ])
+      }
+      return signHubStatement({
+        secretKey: controller.secretKey,
+        statement: {
+          kind: 'controllerHandover',
+          chainID,
+          epoch: Number(group.epoch),
+          controllerKey: next.publicKey,
+          index: 1,
+        },
+      })
+    },
+    commit: async (build) => {
+      await expect(build()).rejects.toMatchObject({ name: 'HeadMismatchError' })
+      expect(results).toEqual([])
+      await (await build()).onAccepted()
+    },
+    options: {
+      serializeJournal: ({ result }) => {
+        results.push(result)
+        return journal
+      },
+    },
+  })
+  expect(preparations).toEqual([
+    { epoch: group.epoch + 1n, removedDIDs: [f.target.id] },
+    { epoch: group.epoch + 1n, removedDIDs: [f.target.id, additional.id] },
+  ])
+  expect(results.map(({ removedDIDs }) => removedDIDs)).toEqual([[f.target.id, additional.id]])
+  expect(removed).toEqual([f.target.id, additional.id])
+  expect(await f.access.read((group) => group.findMemberLeafIndex(f.target.id))).toBeUndefined()
+  expect(await f.access.read((group) => group.findMemberLeafIndex(additional.id))).toBeUndefined()
+  expect(await f.access.read(readHubControllerHistory)).toEqual([
+    controller.publicKey,
+    next.publicKey,
+  ])
+})

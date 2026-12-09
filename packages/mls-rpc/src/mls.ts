@@ -11,6 +11,7 @@ import {
   type RecoveryGroupInfo,
   readCommitEntryIDs,
   readHubAnchorKeys,
+  readHubControllerHistory,
   readMessageEpoch,
   recoverySignerEligible,
   sealGroupInfo,
@@ -161,6 +162,12 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
 
   const port: GroupMLS = {
     hubAnchor: () => access.read((group) => readHubAnchorKeys(group.anchor)),
+    hubController: () =>
+      access.read((group) => {
+        const history = readHubControllerHistory(group)
+        const key = history?.at(-1)
+        return history == null || key == null ? null : { key, index: history.length - 1, history }
+      }),
     async verifyRecoveryRequest(request: Uint8Array) {
       try {
         const crypto = await access.read((group) => group.crypto)
@@ -242,7 +249,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
         ...(header.external === true && { external: true }),
       }
     },
-    async processCommit({ commit, context }): Promise<ProcessCommitResult> {
+    async processCommit({ commit, context, transition }): Promise<ProcessCommitResult> {
       const frameEpoch = readMessageEpoch(commit)
       const eligible = await access.read(async (group) => {
         const header = await group.readCommitHeader(commit, { yield: params.yield })
@@ -282,6 +289,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
             yield: params.yield,
             handle: group,
             commit,
+            ...(transition == null ? {} : { transition }),
             resolveLedgerEntries: async (requested) =>
               requested.flatMap((id) => {
                 const token = resolved.get(id)

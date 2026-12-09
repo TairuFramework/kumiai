@@ -1,11 +1,16 @@
 import { isDeepStrictEqual } from 'node:util'
 import { encodeMultibase, normalizeDID } from '@kokuin/token'
-import { assertHubPublicKey } from '@kumiai/hub-chain'
+import {
+  assertHubPublicKey,
+  decodeSignedHubStatement,
+  deriveChainID,
+  verifyHubStatement,
+} from '@kumiai/hub-chain'
 import { XWING_KEM } from '@kumiai/mls'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@noble/hashes/utils.js'
-import { constantTimeEqual } from '@sozai/bytes'
+import { constantTimeEqual, equalBytes } from '@sozai/bytes'
 import { fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 
@@ -133,6 +138,7 @@ export type MemoryGroupMLSSnapshot = {
   binding?: MemoryRecoveryBinding
   controllerLog?: MemoryControllerLog
   hubAnchor?: HubAnchorKeys | null
+  hubControllerHistory: Array<Uint8Array>
   unusable: Array<string>
   commits: number
   seen: number
@@ -199,6 +205,7 @@ type MemoryCommit = {
   head?: string
   external?: boolean
   signerDID?: string
+  hubHandover?: string
   invalidContent?: true
   adds?: Array<string>
   bindings?: Record<string, MemoryRecoveryBinding>
@@ -211,6 +218,7 @@ export type EncodeMemoryCommitParams = {
   committerDID: string
   entryIDs?: Array<string>
   options?: {
+    hubHandover?: string
     nonce?: string
     handshakeGeneration?: number
     head?: string
@@ -234,6 +242,7 @@ export function encodeMemoryCommit({
     epoch,
     ...(options.nonce == null ? {} : { nonce: options.nonce }),
     handshakeGeneration: options.handshakeGeneration,
+    hubHandover: options.hubHandover,
     committerDID,
     entryIDs,
     ...(head != null ? { head } : {}),
@@ -280,6 +289,7 @@ type MemoryGroupInfo = {
   epoch: number
   head: string
   members: Array<string>
+  hubControllerHistory: Array<string>
   controllerLog?: MemoryControllerLog
 }
 
@@ -718,7 +728,30 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     return info
   }
 
+  let hubControllerHistory = structuredClone(
+    options.restore?.hubControllerHistory ??
+      (hubAnchor?.initialControllerKey == null ? [] : [hubAnchor.initialControllerKey]),
+  )
+
   const enact = (parsed: MemoryCommit, commit: Uint8Array): void => {
+    if (parsed.hubHandover != null) {
+      const key = hubControllerHistory.at(-1)
+      if (key == null || hubAnchor == null) throw new Error('Missing hub controller anchor')
+      const statement = verifyHubStatement({
+        signed: decodeSignedHubStatement(fromB64U(parsed.hubHandover)),
+        publicKey: key,
+        kind: 'controllerHandover',
+      })
+      if (
+        !equalBytes(statement.chainID, deriveChainID(hubAnchor.genesisKey)) ||
+        hubControllerHistory.length > 64 ||
+        statement.index !== hubControllerHistory.length ||
+        statement.epoch !== epoch
+      ) {
+        throw new Error('Invalid hub controller handover')
+      }
+      hubControllerHistory.push(statement.controllerKey)
+    }
     controllerLog = projectControllerLog(
       controllerLog,
       parsed.entryIDs.map((id) => bodies.get(id) ?? ''),
@@ -762,6 +795,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       binding,
       controllerLog,
       hubAnchor,
+      hubControllerHistory,
       unusable: [...unusable],
       commits,
       seen,
@@ -867,7 +901,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
         ...(isExternal ? { external: true } : {}),
       }
     },
-    async processCommit({ commit, context }) {
+    async processCommit({ commit, context, transition }) {
       lastSender = context.senderDID
       seen += 1
       const parsed = decodeMemoryCommit(commit)
@@ -876,6 +910,9 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       }
       if (parsed.epoch !== epoch) {
         return { advanced: false, epochBefore: epoch, epochAfter: epoch }
+      }
+      if (transition != null) {
+        return { advanced: false, epochBefore: epoch, epochAfter: epoch, refusal: 'transition' }
       }
       const admissions = [...(parsed.adds ?? []), ...(parsed.external ? [parsed.committerDID] : [])]
       if (controllerLog != null || binding != null || parsed.bindings != null) {
@@ -933,9 +970,13 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
           throw new MissingLedgerEntriesError(stillMissing)
         }
       }
-      commits += 1
       const epochBefore = epoch
-      enact(parsed, commit)
+      try {
+        enact(parsed, commit)
+      } catch {
+        return { advanced: false, epochBefore, epochAfter: epoch, refusal: 'invalid' }
+      }
+      commits += 1
       return { advanced: true, epochBefore, epochAfter: epoch }
     },
     async isLedgerComplete() {
@@ -1018,6 +1059,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
             epoch,
             lineage,
             members: occupiedDIDs(),
+            hubControllerHistory: hubControllerHistory.map(toB64U),
             head: ledgerHead,
             controllerLog,
           } satisfies MemoryGroupInfo),
@@ -1149,9 +1191,15 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
           advance(info.epoch + 1, commit)
           binding = candidateBinding
           controllerLog = structuredClone(info.controllerLog)
+          hubControllerHistory = info.hubControllerHistory.map((key) => fromB64U(key))
           accepted = true
         },
       }
+    },
+    async hubController() {
+      const history = structuredClone(hubControllerHistory)
+      const key = history.at(-1)
+      return key == null ? null : { key, index: history.length - 1, history }
     },
     async hubAnchor() {
       return hubAnchor === null

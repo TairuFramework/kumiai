@@ -303,6 +303,7 @@ export {
   decodeHubControllerChain,
   encodeHubControllerChain,
   HUB_CONTROLLER_EXTENSION_TYPE,
+  readHubControllerHistory,
   readHubControllerKey,
   type VerifyHubControllerChainParams,
   verifyHubControllerChain,

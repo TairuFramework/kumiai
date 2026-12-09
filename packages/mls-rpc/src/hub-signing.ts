@@ -1,7 +1,9 @@
+import { normalizeDID } from '@kokuin/token'
 import {
   deriveChainID,
   deriveNodeID,
   digestSignedHubStatement,
+  type SignedHubStatement,
   signHubStatement,
 } from '@kumiai/hub-chain'
 import {
@@ -96,12 +98,17 @@ export async function signHubDelegationForHandle({
   }
 }
 
-function readControllerChain(handle: GroupHandle) {
+function readControllerChain(handle: Pick<GroupHandle, 'extensions'>) {
   const extension = handle.extensions().find(({ type }) => type === HUB_CONTROLLER_EXTENSION_TYPE)
   return extension == null ? [] : decodeHubControllerChain(extension.data)
 }
 
-function rotationHandover(parent: GroupHandle, child: GroupHandle): Uint8Array | null {
+type RotationHandover = { statement: SignedHubStatement; digest: Uint8Array }
+
+export function rotationHandover(
+  parent: Pick<GroupHandle, 'extensions'>,
+  child: Pick<GroupHandle, 'extensions'>,
+): RotationHandover | null {
   const before = readControllerChain(parent)
   const after = readControllerChain(child)
   if (
@@ -117,7 +124,7 @@ function rotationHandover(parent: GroupHandle, child: GroupHandle): Uint8Array |
     throw new Error('signRotation: invalid hub controller chain transition')
   }
   const gained = after[before.length]
-  return gained == null ? null : digestSignedHubStatement(gained)
+  return gained == null ? null : { statement: gained, digest: digestSignedHubStatement(gained) }
 }
 
 export type CreateRotationSignerParams = { parent: GroupHandle; child: GroupHandle }
@@ -134,14 +141,14 @@ export function createRotationSigner({
   let closed = false
   return {
     async signRotation(transcript) {
-      if (closed) throw new Error('signRotation: the commit was already accepted')
+      if (closed) throw new Error('signRotation: the commit was discarded or accepted')
       assertSigningChain(parent, transcript.chainID)
       assertSigningChain(child, transcript.chainID)
       const parentKey = await deriveHubEpochKey({ handle: parent })
       try {
         const childKey = await deriveHubEpochKey({ handle: child })
         try {
-          if (closed) throw new Error('signRotation: the commit was already accepted')
+          if (closed) throw new Error('signRotation: the commit was discarded or accepted')
           if (childKey.epoch !== parentKey.epoch + 1) {
             throw new Error('signRotation: child epoch must follow parent epoch')
           }
@@ -153,6 +160,7 @@ export function createRotationSigner({
             chainID: transcript.chainID,
             publicKey: childKey.publicKey,
           })
+          const handover = rotationHandover(parent, child)
           const signed = signHubStatement({
             secretKey: parentKey.secretKey,
             statement: {
@@ -165,10 +173,11 @@ export function createRotationSigner({
               commitTopic: transcript.commitTopic,
               expectedHead: transcript.expectedHead,
               publishID: transcript.publishID,
-              handover: rotationHandover(parent, child),
+              handover: handover?.digest ?? null,
             },
           })
           return {
+            handover: handover?.statement ?? null,
             epoch: childKey.epoch,
             parent: parentNode,
             child: childNode,
@@ -191,7 +200,9 @@ export function createRotationSigner({
 export type WithRotationSignerParams = {
   parent: GroupHandle
   child: GroupHandle
-  pending: Omit<PendingCommit, 'signRotation'>
+  pending: Omit<PendingCommit, 'signRotation' | 'onDiscarded' | 'hubWitness'> & {
+    onDiscarded?: () => void
+  }
 }
 
 export function withRotationSigner({
@@ -200,9 +211,21 @@ export function withRotationSigner({
   pending,
 }: WithRotationSignerParams): PendingCommit {
   const signer = createRotationSigner({ parent, child })
+  const self = normalizeDID(parent.credential.id)
+  const parentDIDs = new Set(parent.listMembers().map(({ id }) => normalizeDID(id)))
+  const childDIDs = new Set(child.listMembers().map(({ id }) => normalizeDID(id)))
+  const hubWitness =
+    readHubAnchorKeys(parent.anchor) == null
+      ? null
+      : { needsController: ![...childDIDs].some((did) => did !== self && parentDIDs.has(did)) }
   return {
     ...pending,
+    hubWitness,
     signRotation: signer.signRotation,
+    onDiscarded: () => {
+      signer.close()
+      pending.onDiscarded?.()
+    },
     onAccepted: async () => {
       signer.close()
       await pending.onAccepted()

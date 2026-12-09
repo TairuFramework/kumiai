@@ -169,6 +169,8 @@ describe('the bodies ride the commit', () => {
             bodies: [token],
             kind: 'ledger' as const,
             journal: commit,
+            hubWitness: null,
+            onDiscarded: () => {},
             onAccepted: async () => {},
           }
         },

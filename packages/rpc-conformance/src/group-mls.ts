@@ -1,4 +1,9 @@
-import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
+import {
+  deriveChainID,
+  hubKeyPairFromSeed,
+  type SignedHubStatement,
+  signHubStatement,
+} from '@kumiai/hub-chain'
 import { describe, expect, test } from 'vitest'
 
 export type ConformanceCommitHeader = {
@@ -13,7 +18,13 @@ export type ConformanceCommitContext = {
   resolveCarriedTokens?: () => Promise<Array<string>>
 }
 
-export type ConformanceRecoveryRefusalReason = 'binding' | 'lapse' | 'floor' | 'policy' | 'invalid'
+export type ConformanceRecoveryRefusalReason =
+  | 'binding'
+  | 'lapse'
+  | 'floor'
+  | 'policy'
+  | 'invalid'
+  | 'transition'
 export type ConformanceRecoveryVerdict = {
   groupID: string
   requestID: string
@@ -102,6 +113,11 @@ export type ConformanceGroupMLSOpenRecoveryVerdictParams = {
 export type ConformanceGroupMLSProcessCommitParams = {
   commit: Uint8Array
   context: ConformanceCommitContext
+  transition?: {
+    rotation: Uint8Array
+    handover: Uint8Array | null
+    delegation: Uint8Array | null
+  }
 }
 
 export type ConformanceGroupMLSCreateRecoveryRequestParams = {
@@ -124,7 +140,14 @@ export type ConformanceHubAnchorKeys = {
   initialControllerKey: Uint8Array | null
 }
 
+export type ConformanceHubController = {
+  key: Uint8Array
+  index: number
+  history: Array<Uint8Array>
+}
+
 export type ConformanceGroupMLS = {
+  hubController: () => Promise<ConformanceHubController | null>
   hubAnchor: () => Promise<ConformanceHubAnchorKeys | null>
   verifyRecoveryRequest: (request: Uint8Array) => Promise<ConformanceVerifiedRecoveryRequest | null>
   confirmationKey: (
@@ -183,7 +206,11 @@ export type ConformanceMLSGroup = {
   members: Array<ConformanceMLSMember>
   setEpochHintOffset: (offset: number) => void
   committerDID: string
-  buildCommit: (options?: { removes?: number; adds?: boolean }) => Promise<ConformanceCommit>
+  buildHubHandover: (handover: SignedHubStatement) => Promise<ConformanceCommit>
+  buildCommit: (options?: {
+    removes?: number
+    adds?: boolean
+  }) => Promise<ConformanceCommit & { hubWitness: { needsController: boolean } | null }>
   buildExternalCommit?: (params: {
     rejoining: number
     forgeAs: string
@@ -243,6 +270,197 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
   }
 
   describe(`GroupMLS conformance — ${label}`, () => {
+    describe('hubController', () => {
+      const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1)).publicKey
+      const c0 = hubKeyPairFromSeed(new Uint8Array(32).fill(5))
+      const c1 = hubKeyPairFromSeed(new Uint8Array(32).fill(6)).publicKey
+
+      test('an unanchored group returns null', async () => {
+        for (const hub of [undefined, { genesisKey, initialControllerKey: null }]) {
+          const group = await createGroup({ size: 2, id: 'controller-absent', hub })
+          try {
+            for (const { mls } of group.members) expect(await mls.hubController()).toBeNull()
+          } finally {
+            await group.dispose?.()
+          }
+        }
+      })
+
+      test('an anchored group returns the initial controller', async () => {
+        const group = await createGroup({
+          size: 2,
+          id: 'controller-initial',
+          hub: { genesisKey, initialControllerKey: c0.publicKey },
+        })
+        try {
+          for (const { mls } of group.members) {
+            expect(await mls.hubController()).toEqual({
+              key: c0.publicKey,
+              index: 0,
+              history: [c0.publicKey],
+            })
+          }
+        } finally {
+          await group.dispose?.()
+        }
+      })
+
+      test('more than 64 handovers are refused', async () => {
+        const group = await createGroup({
+          size: 2,
+          id: 'controller-chain-limit',
+          hub: { genesisKey, initialControllerKey: c0.publicKey },
+        })
+        try {
+          let signer = c0
+          for (let index = 1; index <= 64; index++) {
+            const next = hubKeyPairFromSeed(new Uint8Array(32).fill(index + 10))
+            const commit = await group.buildHubHandover(
+              signHubStatement({
+                secretKey: signer.secretKey,
+                statement: {
+                  kind: 'controllerHandover',
+                  chainID: deriveChainID(genesisKey),
+                  epoch: await memberAt(group.members, 0).mls.readEpoch(),
+                  index,
+                  controllerKey: next.publicKey,
+                },
+              }),
+            )
+            for (const { mls } of group.members) {
+              expect(await mls.processCommit(commit)).toMatchObject({ advanced: true })
+            }
+            signer = next
+          }
+          const before = await memberAt(group.members, 0).mls.readEpoch()
+          for (const { mls } of group.members) {
+            expect((await mls.hubController())?.index).toBe(64)
+          }
+          const commit = await group.buildHubHandover(
+            signHubStatement({
+              secretKey: signer.secretKey,
+              statement: {
+                kind: 'controllerHandover',
+                chainID: deriveChainID(genesisKey),
+                epoch: before,
+                index: 65,
+                controllerKey: c0.publicKey,
+              },
+            }),
+          )
+          for (const { mls } of group.members) {
+            expect(await mls.processCommit(commit)).toMatchObject({
+              advanced: false,
+              epochBefore: before,
+              epochAfter: before,
+              refusal: 'invalid',
+            })
+          }
+          for (const { mls } of group.members) {
+            expect(await mls.readEpoch()).toBe(before)
+            expect((await mls.hubController())?.index).toBe(64)
+          }
+        } finally {
+          await group.dispose?.()
+        }
+      }, 360_000)
+
+      test('accepted recovery adopts the responder controller history across a handover', async () => {
+        const group = await createGroup({
+          size: 2,
+          id: 'controller-recovery',
+          hub: { genesisKey, initialControllerKey: c0.publicKey },
+        })
+        try {
+          const responder = memberAt(group.members, 0).mls
+          const lagging = memberAt(group.members, 1).mls
+          const commit = await group.buildHubHandover(
+            signHubStatement({
+              secretKey: c0.secretKey,
+              statement: {
+                kind: 'controllerHandover',
+                chainID: deriveChainID(genesisKey),
+                epoch: await responder.readEpoch(),
+                index: 1,
+                controllerKey: c1,
+              },
+            }),
+          )
+          expect(await responder.processCommit(commit)).toMatchObject({ advanced: true })
+          const expected = { key: c1, index: 1, history: [c0.publicKey, c1] }
+          expect(await responder.hubController()).toEqual(expected)
+          expect((await lagging.hubController())?.index).toBe(0)
+          const requestID = 'controller-recovery'
+          const request = await lagging.createRecoveryRequest({ requestID })
+          const pending = await lagging.applyRecovery({
+            sealed: await responder.sealGroupInfo(request),
+            requestID,
+          })
+          if (pending == null || 'renewalRequired' in pending)
+            throw new Error('No pending recovery')
+          expect((await lagging.hubController())?.index).toBe(0)
+          expect(
+            await responder.processCommit({ commit: pending.commit, context: {} }),
+          ).toMatchObject({ advanced: true })
+          await pending.onAccepted()
+          expect(await lagging.readEpoch()).toBe(await responder.readEpoch())
+          expect(await lagging.hubController()).toEqual(expected)
+          expect(await lagging.hubController()).toEqual(await responder.hubController())
+        } finally {
+          await group.dispose?.()
+        }
+      })
+
+      test('an adopted handover returns the next controller and history', async () => {
+        const group = await createGroup({
+          size: 2,
+          id: 'controller-handover',
+          hub: { genesisKey, initialControllerKey: c0.publicKey },
+        })
+        try {
+          const mls = memberAt(group.members, 0).mls
+          const next = await group.buildHubHandover(
+            signHubStatement({
+              secretKey: c0.secretKey,
+              statement: {
+                kind: 'controllerHandover',
+                chainID: deriveChainID(genesisKey),
+                epoch: await mls.readEpoch(),
+                index: 1,
+                controllerKey: c1,
+              },
+            }),
+          )
+          for (const { mls } of group.members) {
+            expect(await mls.hubController()).toEqual({
+              key: c0.publicKey,
+              index: 0,
+              history: [c0.publicKey],
+            })
+            expect(await mls.processCommit(next)).toMatchObject({ advanced: true })
+            const controller = await mls.hubController()
+            expect(controller).toEqual({ key: c1, index: 1, history: [c0.publicKey, c1] })
+            expect(controller?.key).toBe(controller?.history[controller.index])
+          }
+        } finally {
+          await group.dispose?.()
+        }
+      })
+    })
+
+    test('built commits classify hub witness requirements only for anchored groups', async () => {
+      const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1)).publicKey
+      for (const hub of [undefined, { genesisKey, initialControllerKey: null }]) {
+        const group = await createGroup({ size: 1, id: 'hub-witness', hub })
+        try {
+          const pending = await group.buildCommit({ removes: 0 })
+          expect(pending.hubWitness).toEqual(hub == null ? null : { needsController: true })
+        } finally {
+          await group.dispose?.()
+        }
+      }
+    })
+
     describe('hubAnchor', () => {
       const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1)).publicKey
       const initialControllerKey = hubKeyPairFromSeed(new Uint8Array(32).fill(5)).publicKey
@@ -504,6 +722,34 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
     })
 
     describe('processCommit', () => {
+      test('processCommit refuses a transition mismatch', async () => {
+        await withGroup({
+          size: 2,
+          id: 'transition-mismatch',
+          run: async (group) => {
+            const member = memberAt(group.members, 0)
+            const before = await member.mls.readEpoch()
+            const commit = await group.buildCommit()
+            const result = await member.mls.processCommit({
+              ...commit,
+              transition: {
+                rotation: new Uint8Array([0]),
+                handover: null,
+                delegation: null,
+              },
+            })
+            expect(result).toMatchObject({
+              advanced: false,
+              epochBefore: before,
+              epochAfter: before,
+              refusal: 'transition',
+            })
+            expect(await member.mls.readEpoch()).toBe(before)
+            expect(await member.mls.processCommit(commit)).toMatchObject({ advanced: true })
+          },
+        })
+      })
+
       test('advances IN PLACE for a received commit: the roster the same object reports has moved', async () => {
         await withGroup({
           size: 3,

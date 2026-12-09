@@ -8,6 +8,7 @@ import {
   createRotationSigner,
   GroupHandleRegistry,
   simpleHandleAccess,
+  withRotationSigner,
 } from '@kumiai/mls-rpc'
 import {
   buildRealCommit,
@@ -27,6 +28,7 @@ import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
+import { createHubHandoverBuilder } from './fixtures/hub-handover-builder.js'
 import { createManualScheduler, createRegistryGroup } from './fixtures/registry-world.js'
 
 const runtime = createRuntime()
@@ -292,13 +294,30 @@ testGroupMLSConformance({
         if (member == null) throw new Error('missing real member')
         return sealRealRecoveryVerdict({ member, request, verdict })
       },
-      buildCommit: async (options) => ({
-        commit: await buildRealCommit(group.real, options ?? {}),
-        context: {
-          senderDID: group.real.committer.identity.id,
-          resolveLedgerEntries: group.real.resolveLedgerEntries,
-        },
-      }),
+      buildHubHandover: createHubHandoverBuilder(group.real),
+      buildCommit: async (options) => {
+        const parent = group.real.committer.handle
+        const commit = await buildRealCommit(group.real, options ?? {})
+        const pending = withRotationSigner({
+          parent,
+          child: group.real.committer.handle,
+          pending: {
+            commit,
+            tokens: [],
+            bodies: [],
+            kind: options?.removes == null ? 'invite' : 'remove',
+            journal: commit,
+            onAccepted: async () => {},
+          },
+        })
+        return {
+          ...pending,
+          context: {
+            senderDID: group.real.committer.identity.id,
+            resolveLedgerEntries: group.real.resolveLedgerEntries,
+          },
+        }
+      },
       buildExternalCommit: (params) => buildRealExternalCommit(group.real, params),
     }
   },

@@ -9,7 +9,9 @@ export type PendingCommit = {
   bodies: Array<string>
   kind: CommitKind
   journal: Uint8Array
+  hubWitness: { needsController: boolean } | null
   signRotation?: (transcript: RotationTranscript) => Promise<SignedRotation>
+  onDiscarded: () => void
   onAccepted: () => Promise<void>
 }
 
@@ -71,6 +73,7 @@ export type RotationTranscript = {
   publishID: string
 }
 export type SignedRotation = {
+  handover: SignedHubStatement | null
   epoch: number
   parent: Uint8Array
   child: Uint8Array

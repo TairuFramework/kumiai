@@ -103,6 +103,8 @@ describe('host invocation boundary', () => {
       kind: 'ledger' as const,
       journal: bytes,
       data,
+      hubWitness: { needsController: true },
+      onDiscarded: () => {},
       get onAccepted() {
         return async function (this: { data: typeof data }) {
           expect(this.data).toBe(data)
@@ -117,6 +119,7 @@ describe('host invocation boundary', () => {
     expect(recovery.commit).toBe(bytes)
     const accepting = recovery.onAccepted()
     boundary.close()
+    expect(commit.hubWitness).toBe(receiver.hubWitness)
     let settled = false
     const drain = boundary.drained(Promise.resolve()).then(() => {
       settled = true

@@ -1,3 +1,4 @@
+import { createRevoke, epochHeads } from '@kokuin/controller'
 import type { OwnIdentity } from '@kokuin/token'
 import {
   deriveChainID,
@@ -30,7 +31,12 @@ import {
   joinGroupExternal,
   processWelcome,
   readGroupAnchorExtension,
+  readHubControllerHistory,
   readHubControllerKey,
+  removeLapsedLeaves,
+  removeMember,
+  revokeWithProof,
+  serializeGroupState,
   verifyHubControllerChain,
 } from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
@@ -109,21 +115,22 @@ async function fixture(controlled = true) {
       controllerLog: epoch?.log,
     }),
   )
-  return { group, identity, tokens }
+  return { group, identity, tokens, epoch }
 }
 
 type InviteMemberParams = {
   group: GroupHandle
   creator: OwnIdentity
   controlled?: boolean
+  expiry?: number
 }
 
-async function inviteMember({ group, creator, controlled = true }: InviteMemberParams) {
+async function inviteMember({ group, creator, controlled = true, expiry }: InviteMemberParams) {
   const identity = agent(61 + group.memberCount)
   const controller = await timedBinding({
     identity,
     iat: Math.floor(Date.now() / 1000),
-    exp: Math.floor(Date.now() / 1000) + 1000,
+    exp: expiry ?? Math.floor(Date.now() / 1000) + 1000,
   })
   const bundle = await createKeyPackageBundle(
     fixtureOptions({ now: Date.now, identity, controller }),
@@ -176,6 +183,86 @@ async function rawHandover(params: {
     authenticatedData: encodeControlEnvelope({ v: 1, entries: entryIDs }),
   })
 }
+
+test('controller history lists the initial key then each handover in order', async () => {
+  let { group } = await fixture(false)
+  expect(readHubControllerHistory(group)).toEqual([c0.publicKey])
+
+  for (const [index, signer, next] of [
+    [1, c0, c1],
+    [2, c1, c2],
+  ] as const) {
+    const result = await commitHubHandover({
+      group,
+      handover: handover({ epoch: group.epoch, index, signer, next }),
+    })
+    group = result.newGroup
+  }
+
+  const history = readHubControllerHistory(group)
+  expect(history).toEqual([c0.publicKey, c1.publicKey, c2.publicKey])
+})
+
+test('controller history is null without a controller anchor', async () => {
+  for (const hub of [undefined, { genesisKey: genesis, initialControllerKey: null }]) {
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: agent(41),
+        groupID: 'no-controller-history',
+        hub,
+      }),
+    )
+    expect(readHubControllerHistory(group)).toBeNull()
+  }
+})
+
+test.each([
+  { initialControllerKey: undefined, reader: readHubControllerKey },
+  { initialControllerKey: null, reader: readHubControllerKey },
+  { initialControllerKey: undefined, reader: readHubControllerHistory },
+  { initialControllerKey: null, reader: readHubControllerHistory },
+])(
+  '$reader.name refuses an extension without a controller anchor: $initialControllerKey',
+  async ({ initialControllerKey, reader }) => {
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: agent(41),
+        groupID: 'unanchored-controller-extension',
+        hub:
+          initialControllerKey === undefined
+            ? undefined
+            : { genesisKey: genesis, initialControllerKey },
+      }),
+    )
+    const handle = {
+      anchor: group.anchor,
+      extensions: () => [
+        {
+          type: HUB_CONTROLLER_EXTENSION_TYPE,
+          data: encodeHubControllerChain([handover({ epoch: group.epoch })]),
+        },
+      ],
+    }
+    expect(() => reader(handle)).toThrow(HubStatementError)
+  },
+)
+
+test('controller history rejects a handover at the wrong position', async () => {
+  const { group } = await fixture(false)
+  expect(() =>
+    readHubControllerHistory({
+      anchor: group.anchor,
+      extensions: () => [
+        {
+          type: HUB_CONTROLLER_EXTENSION_TYPE,
+          data: encodeHubControllerChain([handover({ epoch: group.epoch, index: 2 })]),
+        },
+      ],
+    }),
+  ).toThrow(HubStatementError)
+})
 
 test('a handover commit moves the controller key for every member and leaves the anchor alone', async () => {
   const initial = await fixture()
@@ -439,4 +526,123 @@ test('a non-admin cannot hand over on send', async () => {
   await expect(
     commitHubHandover({ group: added.joined, handover: handover({ epoch: added.joined.epoch }) }),
   ).rejects.toThrow('Unauthorised hub controller change')
+})
+
+test('a removal can append a controller handover', async () => {
+  const initial = await fixture(false)
+  const added = await inviteMember({
+    group: initial.group,
+    creator: initial.identity,
+    controlled: false,
+  })
+  const result = await removeMember({
+    group: added.newGroup,
+    leafIndex: added.joined.ownLeafIndex,
+    hubHandover: handover({ epoch: added.newGroup.epoch }),
+  })
+  expect(readHubControllerHistory(result.newGroup)).toEqual([c0.publicKey, c1.publicKey])
+  expect(result.newGroup.findMemberLeafIndex(added.identity.id)).toBeUndefined()
+})
+
+test('a removal with a handover still requires an admin on a controller-less group', async () => {
+  const initial = await fixture(false)
+  const added = await inviteMember({
+    group: initial.group,
+    creator: initial.identity,
+    controlled: false,
+  })
+  await expect(
+    removeMember({
+      group: added.joined,
+      leafIndex: added.newGroup.ownLeafIndex,
+      hubHandover: handover({ epoch: added.joined.epoch }),
+    }),
+  ).rejects.toThrow('the committer must be an admin in the group roster')
+})
+
+test('a lapse removal can append a controller handover', async () => {
+  const initial = await fixture()
+  const added = await inviteMember({
+    group: initial.group,
+    creator: initial.identity,
+    expiry: Math.floor(Date.now() / 1000) + 500,
+  })
+  const group = await groupAtFloor({
+    group: added.newGroup,
+    identity: initial.identity,
+    timeFloor: Math.floor(Date.now() / 1000) + 501,
+  })
+  const removed = await removeLapsedLeaves(group, { hubHandover: handover({ epoch: group.epoch }) })
+  expect(removed.removed).toEqual([added.identity.id])
+  expect(removed.result).toBeDefined()
+  if (removed.result == null) throw new Error('Missing removal')
+  expect(readHubControllerHistory(removed.result.newGroup)).toEqual([c0.publicKey, c1.publicKey])
+  expect(removed.result.newGroup.findMemberLeafIndex(added.identity.id)).toBeUndefined()
+})
+
+test('a controller-less lapse removal with a handover returns no work without changing state', async () => {
+  const initial = await fixture(false)
+  const added = await inviteMember({
+    group: initial.group,
+    creator: initial.identity,
+    controlled: false,
+  })
+  const group = added.joined
+  const before = serializeGroupState(group)
+
+  expect(group.anchor.controller).toBeUndefined()
+  expect(
+    await removeLapsedLeaves(group, { hubHandover: handover({ epoch: group.epoch }) }),
+  ).toEqual({ removed: [] })
+  expect(serializeGroupState(group)).toEqual(before)
+})
+
+test.each([false, true])(
+  'a controller-less proof revocation with a handover refuses without changing state: reset=%s',
+  async (reset) => {
+    const initial = await fixture(false)
+    const added = await inviteMember({
+      group: initial.group,
+      creator: initial.identity,
+      controlled: false,
+    })
+    const group = added.joined
+    const { log } = await buildEpoch({ members: 1 })
+    const before = serializeGroupState(group)
+
+    expect(group.anchor.controller).toBeUndefined()
+    expect(
+      await revokeWithProof({
+        group,
+        log,
+        hubHandover: handover({ epoch: group.epoch }),
+        ...(reset ? { reset: true as const } : { deny: [initial.identity.id] }),
+      }),
+    ).toEqual({ status: 'not-provable', reason: 'wrong-controller' })
+    expect(serializeGroupState(group)).toEqual(before)
+  },
+)
+
+test('a proof revocation can append a controller handover', async () => {
+  const initial = await fixture()
+  const added = await inviteMember({ group: initial.group, creator: initial.identity })
+  const epoch = initial.epoch
+  if (epoch == null) throw new Error('Missing controller epoch')
+  const revoked = await createRevoke({
+    did: epoch.did,
+    head: epoch.head,
+    parents: await epochHeads({ did: epoch.did, log: epoch.log }),
+    signer: epoch.root,
+    target: added.identity.id,
+  })
+  const built = await revokeWithProof({
+    group: added.newGroup,
+    log: { chain: epoch.log.chain, events: [...epoch.log.events, revoked] },
+    deny: [added.identity.id],
+    hubHandover: handover({ epoch: added.newGroup.epoch }),
+  })
+  expect(built.status).toBe('built')
+  if (built.status !== 'built') throw new Error('Missing proof commit')
+  expect(readHubControllerHistory(built.result.newGroup)).toEqual([c0.publicKey, c1.publicKey])
+  expect(built.result.newGroup.findMemberLeafIndex(added.identity.id)).toBeUndefined()
 })

@@ -1,0 +1,306 @@
+import {
+  decodeHubStatement,
+  deriveChainID,
+  encodeSignedHubStatement,
+  type HubStatement,
+  hubKeyPairFromSeed,
+  signHubStatement,
+  verifyHubStatement,
+} from '@kumiai/hub-chain'
+import {
+  commitHubHandover,
+  commitLedgerEntries,
+  deriveHubEpochKey,
+  type GroupHandle,
+  removeMember,
+  type SerializedGroupState,
+  serializeGroupState,
+  signLedgerEntry,
+} from '@kumiai/mls'
+import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
+import type { CommitTransition } from '@kumiai/rpc'
+import { toB64U } from '@sozai/codec'
+import { expect, test, vi } from 'vitest'
+
+import { applyCommit } from '../src/apply-commit.js'
+import { createRotationSigner } from '../src/hub-signing.js'
+import { createLedgerEntrySlot } from '../src/mls.js'
+
+const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(1))
+const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(2)).publicKey
+const chainID = deriveChainID(genesisKey)
+const createRealGroup = createRealGroupFactory(createLedgerEntrySlot, {
+  hub: { genesisKey, initialControllerKey: controller.publicKey },
+})
+
+async function fixture(withHandover = false, selfRemoval = false) {
+  const real = await createRealGroup(1, 'incoming-transition')
+  const parent = real.committer.handle
+  const bob = real.members[0]
+  if (bob == null) throw new Error('Missing Bob')
+  await parent.encrypt({ plaintext: new Uint8Array([1]) })
+  const message = await parent.encrypt({ plaintext: new Uint8Array([2]) })
+  await bob.handle.processMessage({ message })
+  const handover = signHubStatement({
+    secretKey: controller.secretKey,
+    statement: {
+      kind: 'controllerHandover',
+      chainID,
+      epoch: Number(parent.epoch),
+      index: 1,
+      controllerKey: hubKeyPairFromSeed(new Uint8Array(32).fill(3)).publicKey,
+    },
+  })
+  const token = await signLedgerEntry({
+    identity: real.committer.identity,
+    entry: {
+      type: 'app.note',
+      groupID: parent.groupID,
+      subject: real.committer.identity.id,
+      value: 'incoming commit',
+    },
+  })
+  const authored = selfRemoval
+    ? await removeMember({
+        group: parent,
+        leafIndex: bob.handle.ownLeafIndex,
+        ...(withHandover ? { hubHandover: handover } : {}),
+      })
+    : withHandover
+      ? await commitHubHandover({ group: parent, handover })
+      : await commitLedgerEntries({ group: parent, tokens: [token] })
+  const rotation = await createRotationSigner({ parent, child: authored.newGroup }).signRotation({
+    chainID,
+    committerDID: real.committer.identity.id,
+    commitTopic: toB64U(new Uint8Array(32).fill(4)),
+    expectedHead: null,
+    publishID: 'incoming-rotation',
+  })
+  const statement = decodeHubStatement(rotation.signed.statement)
+  if (statement.kind !== 'rotation') throw new Error('Missing rotation')
+  const transition: CommitTransition = {
+    rotation: encodeSignedHubStatement(rotation.signed),
+    handover: rotation.handover == null ? null : encodeSignedHubStatement(rotation.handover),
+    delegation: null,
+  }
+  const journal: Array<SerializedGroupState> = [serializeGroupState(bob.handle)]
+  const persist = vi.fn(async (current: GroupHandle) => {
+    journal.push(serializeGroupState(current))
+  })
+  const apply = (persistCandidate = true, metadata = true) =>
+    applyCommit({
+      handle: bob.handle,
+      commit: authored.commitMessage,
+      entrySlot: bob.slot,
+      ownDID: bob.identity.id,
+      resolveLedgerEntries: async () => [token],
+      ...(persistCandidate ? { persist } : {}),
+      ...(metadata ? { transition } : {}),
+    })
+  const resign = async (replacement: HubStatement) => {
+    const key = await deriveHubEpochKey({ handle: parent })
+    try {
+      transition.rotation = encodeSignedHubStatement(
+        signHubStatement({ secretKey: key.secretKey, statement: replacement }),
+      )
+    } finally {
+      key.secretKey.fill(0)
+    }
+  }
+  const refuse = async (persistCandidate = true) => {
+    const before = bob.handle.epoch
+    const ledgerBefore = structuredClone(bob.handle.ledger)
+    const stateBefore = serializeGroupState(bob.handle)
+    const journalBefore = structuredClone(journal)
+    const result = await apply(persistCandidate)
+    expect(bob.handle.ledger).toEqual(ledgerBefore)
+    expect(serializeGroupState(bob.handle)).toEqual(stateBefore)
+    expect(journal).toEqual(journalBefore)
+    expect(result).toMatchObject({
+      refusal: 'transition',
+      advanced: false,
+      epochBefore: Number(before),
+      epochAfter: Number(before),
+    })
+    expect(persist).not.toHaveBeenCalled()
+    expect(bob.handle.epoch).toBe(before)
+  }
+  return { parent, bob, statement, transition, handover, persist, journal, apply, resign, refuse }
+}
+
+test('a matching rotation is accepted', async () => {
+  const { apply, persist } = await fixture()
+  expect(await apply()).toMatchObject({ advanced: true })
+  expect(persist).toHaveBeenCalledOnce()
+})
+
+test('a matching rotation with a handover is accepted', async () => {
+  const { apply } = await fixture(true)
+  expect(await apply()).toMatchObject({ advanced: true })
+})
+
+test('a handover digest mismatch is refused before persistence', async () => {
+  const f = await fixture(true)
+  await f.resign({ ...f.statement, handover: new Uint8Array(32).fill(5) })
+  await f.refuse()
+})
+
+test.each([false, true])(
+  'a different valid frame handover is refused before persistence for removed member %s',
+  async (selfRemoval) => {
+    const f = await fixture(true, selfRemoval)
+    const appended = verifyHubStatement({
+      signed: f.handover,
+      publicKey: controller.publicKey,
+      kind: 'controllerHandover',
+    })
+    const different = signHubStatement({
+      secretKey: controller.secretKey,
+      statement: {
+        ...appended,
+        controllerKey: hubKeyPairFromSeed(new Uint8Array(32).fill(10)).publicKey,
+      },
+    })
+    verifyHubStatement({
+      signed: different,
+      publicKey: controller.publicKey,
+      kind: 'controllerHandover',
+    })
+    f.transition.handover = encodeSignedHubStatement(different)
+    await f.refuse()
+  },
+)
+
+test('a valid rotation for another parent rolls back and allows the correct transition', async () => {
+  const f = await fixture()
+  const correct = f.transition.rotation.slice()
+  await f.resign({ ...f.statement, parent: new Uint8Array(32).fill(11) })
+  await f.refuse()
+  f.transition.rotation = correct
+  expect(await f.apply()).toMatchObject({ advanced: true })
+  expect(f.bob.handle.epoch).toBe(f.parent.epoch + 1n)
+  expect(f.journal).toEqual([f.journal[0], serializeGroupState(f.bob.handle)])
+  expect(f.persist).toHaveBeenCalledOnce()
+})
+
+test('a frame handover that the commit did not append is refused', async () => {
+  const f = await fixture()
+  f.transition.handover = encodeSignedHubStatement(f.handover)
+  await f.refuse()
+})
+
+test('a rotation signed by the wrong epoch key is refused', async () => {
+  const f = await fixture()
+  f.transition.rotation = encodeSignedHubStatement(
+    signHubStatement({
+      secretKey: controller.secretKey,
+      statement: f.statement,
+    }),
+  )
+  await f.refuse()
+})
+
+for (const otherParent of [false, true]) {
+  test(
+    otherParent
+      ? 'a delegation for another parent is refused'
+      : 'a delegated rotation verifies through its delegation',
+    async () => {
+      const f = await fixture()
+      const delegate = hubKeyPairFromSeed(new Uint8Array(32).fill(6))
+      const key = await deriveHubEpochKey({ handle: f.parent })
+      try {
+        f.transition.delegation = encodeSignedHubStatement(
+          signHubStatement({
+            secretKey: key.secretKey,
+            statement: {
+              kind: 'delegation',
+              chainID,
+              parent: otherParent ? new Uint8Array(32).fill(7) : f.statement.parent,
+              delegateKey: delegate.publicKey,
+              requesterDID: f.statement.committerDID,
+              notAfter: Math.floor(Date.now() / 1000) + 60,
+              nonce: new Uint8Array(32).fill(8),
+            },
+          }),
+        )
+      } finally {
+        key.secretKey.fill(0)
+      }
+      f.transition.rotation = encodeSignedHubStatement(
+        signHubStatement({ secretKey: delegate.secretKey, statement: f.statement }),
+      )
+      if (otherParent) await f.refuse()
+      else expect(await f.apply()).toMatchObject({ advanced: true })
+    },
+  )
+}
+
+test('without transition metadata the commit applies as before', async () => {
+  const f = await fixture()
+  f.transition.rotation = new Uint8Array([0])
+  expect(await f.apply(true, false)).toMatchObject({ advanced: true })
+})
+
+for (const field of ['parent', 'epoch', 'childKey', 'chainID', 'handover'] as const) {
+  test(`a rotation with a mismatched ${field} is refused without host persistence`, async () => {
+    const f = await fixture()
+    await f.resign({
+      ...f.statement,
+      [field]:
+        field === 'epoch'
+          ? f.statement.epoch + 1
+          : field === 'childKey'
+            ? controller.publicKey
+            : new Uint8Array(32).fill(9),
+    })
+    await f.refuse(false)
+  })
+}
+
+test('malformed transition bytes are refused', async () => {
+  const f = await fixture()
+  f.transition.rotation = new Uint8Array([0])
+  await f.refuse()
+})
+
+test('an appended handover missing from the frame is refused', async () => {
+  const f = await fixture(true)
+  f.transition.handover = null
+  await f.refuse()
+})
+
+for (const withHandover of [false, true]) {
+  test(`a removed member verifies its removal with handover ${withHandover}`, async () => {
+    const f = await fixture(withHandover, true)
+    expect(await f.apply()).toMatchObject({ applied: true, advanced: false })
+    expect(f.persist).toHaveBeenCalledOnce()
+    expect(
+      f.bob.handle.listMembers().some(({ leafIndex }) => leafIndex === f.bob.handle.ownLeafIndex),
+    ).toBe(false)
+  })
+}
+
+for (const field of ['parent', 'epoch', 'chainID', 'handover', 'signature'] as const) {
+  test(`a removed member refuses a tampered rotation ${field}`, async () => {
+    const f = await fixture(true, true)
+    if (field === 'signature') {
+      const bytes = f.transition.rotation
+      const last = bytes.at(-1)
+      if (last == null) throw new Error('Missing signature')
+      bytes[bytes.length - 1] = last ^ 1
+    } else
+      await f.resign({
+        ...f.statement,
+        [field]: field === 'epoch' ? f.statement.epoch + 1 : new Uint8Array(32).fill(19),
+      })
+    await f.refuse()
+  })
+}
+
+test('transition verification does not clone the parent handle', async () => {
+  const f = await fixture(true)
+  const clone = vi.spyOn(f.bob.handle, 'clone')
+  expect(await f.apply()).toMatchObject({ advanced: true })
+  expect(clone).not.toHaveBeenCalled()
+})

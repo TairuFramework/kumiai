@@ -98,6 +98,8 @@ test('two peers add a controller-bound delegated leaf through the hub and retain
         tokens: added.carriedTokens,
         kind: 'invite',
         journal: encodeJournal(added.newGroup),
+        hubWitness: null,
+        onDiscarded: () => {},
         onAccepted: async () => alice.adopt(added.newGroup),
       }),
     })
@@ -147,6 +149,8 @@ test('two peers add a controller-bound delegated leaf through the hub and retain
           tokens: renewed.carriedTokens,
           kind: 'ledger',
           journal: encodeJournal(renewed.newGroup),
+          hubWitness: null,
+          onDiscarded: () => {},
           onAccepted: async () => carol.adopt(renewed.newGroup),
         }),
       })

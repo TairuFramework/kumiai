@@ -11,6 +11,7 @@ import type { RecoveryJournal } from './recovery-journal.js'
 type Callable = (...args: Array<unknown>) => unknown
 export type HostBoundary = {
   wrap<TValue extends object>(value: TValue): TValue
+  cleanup(callback: () => void): Promise<void>
   close(): void
   drained(teardown: Promise<unknown>): Promise<void>
 }
@@ -37,7 +38,9 @@ export const pendingCommitHostMembers = {
   tokens: 'data',
   kind: 'data',
   journal: 'data',
+  hubWitness: 'data',
   signRotation: 'host',
+  onDiscarded: 'host',
   onAccepted: 'host',
 } as const satisfies HostMembers<PendingCommit>
 
@@ -63,6 +66,7 @@ export const pendingFrameHostMembers = {
 
 export const mlsHostMembers = {
   hubAnchor: 'host',
+  hubController: 'host',
   verifyRecoveryRequest: 'host',
   confirmationKey: 'host',
   sealRecoveryVerdict: 'host',
@@ -175,10 +179,11 @@ export function createHostBoundary(): HostBoundary {
     callback: Callable
     receiver: unknown
     args: Array<unknown>
+    cleanup?: boolean
   }
 
-  const invoke = ({ callback, receiver, args }: InvokeParams): unknown => {
-    if (closed) throw new PeerDisposedError('Host boundary is closed')
+  const invoke = ({ callback, receiver, args, cleanup }: InvokeParams): unknown => {
+    if (closed && !cleanup) throw new PeerDisposedError('Host boundary is closed')
     active++
     try {
       const result = Reflect.apply(callback, receiver, args)
@@ -256,6 +261,9 @@ export function createHostBoundary(): HostBoundary {
 
   return {
     wrap,
+    cleanup: async (callback) => {
+      await invoke({ callback, receiver: undefined, args: [], cleanup: true })
+    },
     close: () => {
       closed = true
     },

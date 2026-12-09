@@ -87,6 +87,11 @@ export {
   signHubProofForHandle,
   withRotationSigner,
 } from './hub-signing.js'
+export {
+  HubTransitionError,
+  type VerifyCommitTransitionParams,
+  verifyCommitTransition,
+} from './hub-transition.js'
 export type { RecoveryPendingPutParams } from './mls.js'
 export {
   createGroupMLS,

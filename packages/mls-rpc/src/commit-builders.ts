@@ -1,3 +1,4 @@
+import type { SignedHubStatement } from '@kumiai/hub-chain'
 import {
   type CommitInviteParams,
   type CommitInviteResult,
@@ -17,6 +18,10 @@ import type { PendingCommit } from '@kumiai/rpc'
 
 import { guardedReplace, type HandleAccess } from './access.js'
 import { withRotationSigner } from './hub-signing.js'
+
+class RemovalSetChangedError extends Error {
+  override name = 'HeadMismatchError'
+}
 
 export type CommitBuild = () => Promise<PendingCommit>
 
@@ -46,6 +51,7 @@ export type BuildInviteCommitParams = {
 }
 
 export type PreparedRemoveCommit = {
+  hubHandover?: SignedHubStatement
   ledgerEntries: Array<string>
   options: PendingCommitOptions<RemoveMemberResult>
 }
@@ -118,8 +124,8 @@ export function buildRemoveCommit(params: BuildRemoveCommitParams): CommitBuild 
     return await access.read(async (group) => {
       const leafIndex = group.findMemberLeafIndex(params.memberDID)
       if (leafIndex == null) throw new Error(`Member ${params.memberDID} not found in MLS group`)
-      const { ledgerEntries, options } = await params.prepare({ group, leafIndex })
-      const result = await removeMember({ group, leafIndex, ledgerEntries })
+      const { ledgerEntries, options, hubHandover } = await params.prepare({ group, leafIndex })
+      const result = await removeMember({ group, leafIndex, ledgerEntries, hubHandover })
       const journal = await options.serializeJournal({ result })
       return withRotationSigner({
         parent: group,
@@ -159,6 +165,10 @@ export type LapseRemovalCommitResult = DeviceWriteResult & {
 export type PublishLapseRemovalParams = {
   access: HandleAccess
   commit: LifecycleCommit
+  prepareHandover?: (params: {
+    group: GroupHandle
+    removedDIDs: Array<string>
+  }) => Promise<SignedHubStatement | null>
   beforeBuild?: () => Promise<void>
   beforeJournal?: (params: {
     group: GroupHandle
@@ -213,7 +223,21 @@ export async function publishLapseRemoval(
       await params.beforeBuild?.()
       return access.read(async (group) => {
         const prior = new Set(group.ledgerTokens)
-        const built = await removeLapsedLeaves(group)
+        let built = await removeLapsedLeaves(group)
+        if (built.result == null) throw new NoLapsedLeaves()
+        const hubHandover = await params.prepareHandover?.({ group, removedDIDs: built.removed })
+        if (hubHandover != null) {
+          const prepared = new Set(built.removed)
+          built = await removeLapsedLeaves(group, { hubHandover })
+          if (
+            prepared.size !== new Set(built.removed).size ||
+            built.removed.some((did) => !prepared.has(did))
+          ) {
+            throw new RemovalSetChangedError(
+              'Lapsed removal set changed during handover preparation',
+            )
+          }
+        }
         if (built.result == null) throw new NoLapsedLeaves()
         const result: LapseRemovalCommitResult = {
           ...built.result,

@@ -151,7 +151,7 @@ export function signFakeRotation({
         handover: null,
       },
     })
-    return { epoch: epoch + 1, parent, child, childKey: childKey.publicKey, signed }
+    return { epoch: epoch + 1, parent, child, childKey: childKey.publicKey, signed, handover: null }
   } finally {
     parentKey.secretKey.fill(0)
     childKey.secretKey.fill(0)
@@ -468,8 +468,12 @@ export function withFakeRotationSigner({
   return {
     ...pending,
     signRotation: async (transcript) => {
-      if (closed) throw new Error('signRotation: the commit was already accepted')
+      if (closed) throw new Error('signRotation: the commit was discarded or accepted')
       return parent.signRotation({ childEpoch, transcript })
+    },
+    onDiscarded: () => {
+      closed = true
+      pending.onDiscarded()
     },
     onAccepted: async () => {
       closed = true

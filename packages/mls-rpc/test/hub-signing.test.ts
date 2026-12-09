@@ -1,4 +1,4 @@
-import { randomIdentity } from '@kokuin/token'
+import { createIdentity, randomIdentity } from '@kokuin/token'
 import {
   decodeHubStatement,
   deriveChainID,
@@ -9,17 +9,39 @@ import {
   verifyHubStatement,
 } from '@kumiai/hub-chain'
 import {
+  buildLedgerHeadExtension,
   commitHubHandover,
   commitInvite,
+  commitLedgerEntries,
+  computeHead,
+  controlCapabilities,
   createGroup,
   createInvite,
   createKeyPackageBundle,
+  encodeControlEnvelope,
+  type GroupHandle,
   HUB_EPOCH_KEY_LABEL,
+  keyPackageBytes,
+  ledgerEntryDigest,
+  processWelcome,
+  ROLE_ENTRY_TYPE,
   removeMember,
+  signLedgerEntry,
 } from '@kumiai/mls'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import type { RotationTranscript } from '@kumiai/rpc'
 import { toB64U } from '@sozai/codec'
+import {
+  createCommit,
+  defaultProposalTypes,
+  encode,
+  generateKeyPackageWithKey,
+  getCiphersuiteImpl,
+  keyPackageDecoder,
+  keyPackageEncoder,
+  makeCustomExtension,
+  mlsMessageEncoder,
+} from 'ts-mls'
 import { expect, test } from 'vitest'
 
 import {
@@ -205,7 +227,7 @@ test('signRotation is deterministic and refused once closed', async () => {
   })
   signer.close()
   await expect(signer.signRotation(transcript)).rejects.toThrow(
-    'signRotation: the commit was already accepted',
+    'signRotation: the commit was discarded or accepted',
   )
   await expect(
     createRotationSigner({ parent, child: parent }).signRotation(transcript),
@@ -268,6 +290,33 @@ test('a rotation carrying a handover signs its digest', async () => {
   ).toBeNull()
 })
 
+test('a discarded pending commit refuses to sign a rotation', async () => {
+  const { parent, child } = await rotationFixture()
+  let discarded = 0
+  const pending = withRotationSigner({
+    parent,
+    child,
+    pending: {
+      commit: new Uint8Array([1]),
+      tokens: [],
+      bodies: [],
+      kind: 'remove',
+      journal: new Uint8Array([2]),
+      onAccepted: async () => {},
+      onDiscarded: () => {
+        discarded++
+      },
+    },
+  })
+  if (pending.signRotation == null) throw new Error('Missing signRotation')
+  await pending.signRotation(transcript)
+  pending.onDiscarded()
+  await expect(pending.signRotation(transcript)).rejects.toThrow(
+    'signRotation: the commit was discarded or accepted',
+  )
+  expect(discarded).toBe(1)
+})
+
 test('withRotationSigner closes the signer before adopting', async () => {
   const { parent, child } = await rotationFixture()
   let refused = false
@@ -283,7 +332,7 @@ test('withRotationSigner closes the signer before adopting', async () => {
       onAccepted: async () => {
         if (pending.signRotation == null) throw new Error('Missing signRotation')
         await expect(pending.signRotation(transcript)).rejects.toThrow(
-          'signRotation: the commit was already accepted',
+          'signRotation: the commit was discarded or accepted',
         )
         refused = true
       },
@@ -369,3 +418,170 @@ for (const hub of [false, true]) {
     )
   })
 }
+
+function pendingRemoval(parent: GroupHandle, child: GroupHandle) {
+  return withRotationSigner({
+    parent,
+    child,
+    pending: {
+      commit: new Uint8Array([1]),
+      tokens: [],
+      bodies: [],
+      kind: 'remove',
+      journal: new Uint8Array([2]),
+      onAccepted: async () => {},
+    },
+  })
+}
+
+test('removing the only other member needs the controller', async () => {
+  const { parent, child } = await rotationFixture()
+  expect(pendingRemoval(parent, child).hubWitness).toEqual({ needsController: true })
+})
+
+test('a Welcome addition is not a witness', async () => {
+  const real = await createRealGroup(1, 'welcome-witness')
+  const alice = real.members[0]
+  if (alice?.peer == null) throw new Error('Missing independent member')
+  const grant = await signLedgerEntry({
+    identity: real.committer.identity,
+    entry: {
+      type: ROLE_ENTRY_TYPE,
+      groupID: real.committer.handle.groupID,
+      subject: alice.identity.id,
+      value: 'admin',
+    },
+  })
+  real.bodies.set(ledgerEntryDigest(grant), grant)
+  const promoted = await commitLedgerEntries({ group: real.committer.handle, tokens: [grant] })
+  await alice.handle.processMessage({ message: promoted.commitMessage })
+  await alice.peer.process(promoted.commitMessage)
+  const parent = alice.handle
+  const leafIndex = parent.findMemberLeafIndex(real.committer.identity.id)
+  if (leafIndex == null) throw new Error('Missing leaf')
+  const carol = randomIdentity()
+  const { invite } = await createInvite({
+    group: parent,
+    identity: alice.identity,
+    recipientDID: carol.id,
+    permission: 'member',
+  })
+  const bundle = await createKeyPackageBundle({ now: Date.now, identity: carol })
+  const decoded = keyPackageDecoder(bundle.publicPackage, 0)
+  if (decoded == null) throw new Error('Missing key package')
+  const head = buildLedgerHeadExtension(
+    computeHead({
+      groupID: parent.groupID,
+      entryIDs: invite.ledgerEntries.map(ledgerEntryDigest),
+    }),
+  )
+  const result = await createCommit({
+    context: alice.peer.context,
+    state: alice.peer.state,
+    extraProposals: [
+      { proposalType: defaultProposalTypes.remove, remove: { removed: leafIndex } },
+      { proposalType: defaultProposalTypes.add, add: { keyPackage: decoded[0] } },
+      {
+        proposalType: defaultProposalTypes.group_context_extensions,
+        groupContextExtensions: {
+          extensions: parent.extensions().map((extension) =>
+            makeCustomExtension({
+              extensionType: extension.type,
+              extensionData: extension.type === head.type ? head.data : extension.data,
+            }),
+          ),
+        },
+      },
+    ],
+    authenticatedData: encodeControlEnvelope({
+      v: 1,
+      entries: invite.ledgerEntries
+        .filter((token) => !parent.ledgerTokens.includes(token))
+        .map(ledgerEntryDigest),
+    }),
+    ratchetTreeExtension: true,
+  })
+  if (result.welcome == null) throw new Error('Missing Welcome')
+  const { group: child } = await processWelcome({
+    identity: carol,
+    invite,
+    keyPackageBundle: bundle,
+    welcome: encode(mlsMessageEncoder, result.welcome),
+  })
+  expect(pendingRemoval(parent, child).hubWitness).toEqual({ needsController: true })
+})
+
+test('another device of the committer is not a witness', async () => {
+  const alice = await createIdentity({
+    keys: [
+      { alg: 'EdDSA', purpose: 'sig' },
+      { alg: 'EdDSA', purpose: 'sig' },
+    ],
+  })
+  const secondKey = alice.keys[1]
+  if (secondKey == null) throw new Error('Missing signing key')
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: alice,
+    groupID: 'same-DID-witness',
+    hub: { genesisKey, initialControllerKey: null },
+  })
+  const bob = randomIdentity()
+  const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bobInvite = await createInvite({
+    group,
+    identity: alice,
+    recipientDID: bob.id,
+    permission: 'member',
+  })
+  const { newGroup: withBob } = await commitInvite({
+    now: Date.now,
+    group,
+    invite: bobInvite.invite,
+    keyPackage: bobBundle.publicPackage,
+  })
+  const keys = await generateKeyPackageWithKey({
+    credential: {
+      credentialType: 1,
+      identity: new TextEncoder().encode(
+        JSON.stringify({ id: alice.id, longForm: alice.longForm }),
+      ),
+    },
+    signatureKeyPair: { signKey: secondKey.privateKey, publicKey: secondKey.publicKey },
+    cipherSuite: await getCiphersuiteImpl('MLS_256_XWING_AES256GCM_SHA512_Ed25519'),
+    capabilities: controlCapabilities(),
+  })
+  const { invite } = await createInvite({
+    group: withBob,
+    identity: alice,
+    recipientDID: alice.id,
+    permission: 'admin',
+  })
+  const { newGroup: parent } = await commitInvite({
+    now: Date.now,
+    group: withBob,
+    invite,
+    keyPackage: keyPackageBytes(encode(keyPackageEncoder, keys.publicPackage)),
+  })
+  const leafIndex = parent.findMemberLeafIndex(bob.id)
+  if (leafIndex == null) throw new Error('Missing leaf')
+  const { newGroup: child } = await removeMember({ group: parent, leafIndex })
+  expect(child.listMembers().filter(({ id }) => id === alice.id)).toHaveLength(2)
+  expect(pendingRemoval(parent, child).hubWitness).toEqual({ needsController: true })
+})
+
+test('a surviving prior member is a witness', async () => {
+  const real = await createRealGroup(2, 'surviving-witness')
+  const parent = real.committer.handle
+  const bob = real.members[0]
+  if (bob == null) throw new Error('Missing member')
+  const leafIndex = parent.findMemberLeafIndex(bob.identity.id)
+  if (leafIndex == null) throw new Error('Missing leaf')
+  const { newGroup: child } = await removeMember({ group: parent, leafIndex })
+  expect(pendingRemoval(parent, child).hubWitness).toEqual({ needsController: false })
+})
+
+test('an unanchored group has no witness classification', async () => {
+  const { parent, child } = await rotationFixture(false)
+  expect(pendingRemoval(parent, child).hubWitness).toBeNull()
+})
