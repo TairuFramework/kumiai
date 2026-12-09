@@ -45,7 +45,6 @@ import {
   isFrameVisible,
   isWitness,
   KeyPackageQuotaExceededError,
-  liveTip,
   NodeUnknownError,
   NotSubscribedError,
   ProofRequiredError,
@@ -54,6 +53,7 @@ import {
   planAdoption,
   RetentionExceededError,
   StaleEpochError,
+  StaleViewError,
   SubscriptionQuotaExceededError,
   SupersededError,
   TopicInUseError,
@@ -676,9 +676,31 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     },
 
     async fetchTopic(params: FetchTopicParams): Promise<FetchTopicResult> {
+      const state = params.liveHead ?? params.scope
+      const chain = state == null ? null : chains.get(state.chainID)
+      if (state != null) {
+        const expected = state.expect
+        const proof = proofs.get(state.chainID)?.get(params.subscriberDID)
+        if (
+          chain?.version !== expected.version ||
+          expected.proof.did !== params.subscriberDID ||
+          proof == null ||
+          proof.firstNode !== expected.proof.firstNode ||
+          proof.latestNode !== expected.proof.latestNode
+        ) {
+          throw new StaleViewError('Chain version or reader proof changed')
+        }
+      }
+      const nodeHead = (nodeID: string) => {
+        if (state == null) return null
+        return (
+          commitHeads.get(state.chainID)?.get(nodeID) ??
+          nodes.get(state.chainID)?.get(nodeID)?.acceptedSeq ??
+          null
+        )
+      }
       if (params.liveHead != null) {
-        const view = chainView(params.liveHead.chainID)
-        return { messages: [], head: pathHead(view, liveTip(view)), oldest: null, gap: false }
+        return { messages: [], head: nodeHead(params.liveHead.node), oldest: null, gap: false }
       }
 
       if (!subscriptions.get(params.topicID)?.has(params.subscriberDID)) {
@@ -688,11 +710,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
 
       const scope = params.scope
-      const view = scope == null ? null : chainView(scope.chainID)
       const visible = (frame: { nodeID: string | null; sequenceID: string }) => {
-        if (scope == null || view == null) return true
+        if (scope == null) return true
         if (frame.nodeID == null) throw new NodeUnknownError('Missing frame node')
-        return isFrameVisible({ view, scope, frame: { ...frame, nodeID: frame.nodeID } })
+        return isFrameVisible({ scope, frame: { ...frame, nodeID: frame.nodeID } })
       }
       const log = (topicLogs.get(params.topicID) ?? []).filter((sequenceID) => {
         const entry = entries.get(sequenceID)
@@ -717,10 +738,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
 
       let head = heads.get(params.topicID) ?? null
-      if (scope != null && view != null) {
+      if (scope != null && chain != null) {
         head =
-          view.chain.commitTopicID === params.topicID
-            ? pathHead(view, scope.node)
+          chain.commitTopicID === params.topicID
+            ? nodeHead(scope.node)
             : ([...log, ...removed.map((frame) => frame.sequenceID)].sort().at(-1) ?? null)
       }
       const floor = tombstoneFloors.get(params.topicID)

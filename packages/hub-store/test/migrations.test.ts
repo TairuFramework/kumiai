@@ -529,7 +529,18 @@ describe.each(backends())('path reads migration ($name)', (backend) => {
     const scope = readScope(view, proof)
     if (scope == null) throw new Error('Missing upgraded scope')
     for (const after of [undefined, '000000000001', sequenceID, '000000000003']) {
-      const result = await upgraded.fetchTopic({ topicID, subscriberDID: DID, scope, after })
+      const result = await upgraded.fetchTopic({
+        topicID,
+        subscriberDID: DID,
+        scope: {
+          ...scope,
+          expect: {
+            version: view.chain.version,
+            proof: { did: DID, firstNode: proof.firstNode, latestNode: proof.latestNode },
+          },
+        },
+        after,
+      })
       expect(result.messages).toEqual([])
       expect(result.gap).toBe(after == null || after < sequenceID)
     }

@@ -18,11 +18,13 @@ import type {
   HubStore,
   ReadScope,
   TopicBinding,
+  ViewExpectation,
 } from '@kumiai/hub-protocol'
 import {
   EpochKeyMismatchError,
   InvalidPayloadError,
   InvalidStatementError,
+  liveTip,
   NodeUnknownError,
   readScope,
 } from '@kumiai/hub-protocol'
@@ -67,8 +69,13 @@ export type ReadAuthorization =
   | { kind: 'unbound' }
   | { kind: 'denied' }
   | { kind: 'rendezvous'; binding: TopicBinding }
-  | { kind: 'liveHead'; binding: TopicBinding }
-  | { kind: 'scoped'; binding: TopicBinding; scope: ReadScope; view: ChainView }
+  | { kind: 'liveHead'; binding: TopicBinding; node: string; expect: ViewExpectation }
+  | {
+      kind: 'scoped'
+      binding: TopicBinding
+      scope: ReadScope & { expect: ViewExpectation }
+      view: ChainView
+    }
 export type AuthorizeReadParams = {
   action: ReadAction
   did: string
@@ -445,7 +452,17 @@ export function createChainLayer({
       if (recorded === null) return { kind: 'denied' }
       const hasProof = recorded.latestNode !== null || recorded.rendezvous
       if (action === 'liveHead') {
-        return hasProof ? { kind: 'liveHead', binding } : { kind: 'denied' }
+        if (!hasProof) return { kind: 'denied' }
+        const view = await cache.view(binding.chainID)
+        return {
+          kind: 'liveHead',
+          binding,
+          node: liveTip(view),
+          expect: {
+            version: view.chain.version,
+            proof: { did, firstNode: recorded.firstNode, latestNode: recorded.latestNode },
+          },
+        }
       }
       if (binding.kind === 'rendezvous') {
         return hasProof ? { kind: 'rendezvous', binding } : { kind: 'denied' }
@@ -453,7 +470,20 @@ export function createChainLayer({
       if (recorded.latestNode === null) return { kind: 'denied' }
       const view = await cache.view(binding.chainID)
       const scope = readScope(view, recorded)
-      return scope === null ? { kind: 'denied' } : { kind: 'scoped', binding, scope, view }
+      return scope === null
+        ? { kind: 'denied' }
+        : {
+            kind: 'scoped',
+            binding,
+            scope: {
+              ...scope,
+              expect: {
+                version: view.chain.version,
+                proof: { did, firstNode: recorded.firstNode, latestNode: recorded.latestNode },
+              },
+            },
+            view,
+          }
     },
   }
 }

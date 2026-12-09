@@ -147,8 +147,16 @@ export function classifyFrame({ view, scope, frame }: ClassifyFrameParams): Fram
   return 'drop'
 }
 
-export function isFrameVisible(params: ClassifyFrameParams): boolean {
-  return classifyFrame(params) === 'write'
+export type IsFrameVisibleParams = {
+  view?: ChainView
+  scope: ReadScope
+  frame: { nodeID: string; sequenceID: string }
+}
+
+export function isFrameVisible({ view, scope, frame }: IsFrameVisibleParams): boolean {
+  if (view != null) return classifyFrame({ view, scope, frame }) === 'write'
+  const pathNode = scope.path.find((entry) => entry.nodeID === frame.nodeID)
+  return pathNode != null && (pathNode.through === null || frame.sequenceID <= pathNode.through)
 }
 
 export function liveTip(view: ChainView): string {

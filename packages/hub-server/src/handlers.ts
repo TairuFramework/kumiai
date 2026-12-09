@@ -12,6 +12,7 @@ import type {
   WakeRegistry,
 } from '@kumiai/hub-protocol'
 import {
+  AuthorizationDeniedError,
   HUB_ERROR_CODES,
   hubErrorCodeOf,
   InvalidPayloadError,
@@ -20,6 +21,7 @@ import {
   keyPackageDigest,
   MAX_TOPIC_PAGE_SIZE,
   ProofRequiredError,
+  StaleViewError,
   wakeRecipientKeyProblem,
 } from '@kumiai/hub-protocol'
 import { fromB64, toB64 } from '@sozai/codec'
@@ -599,7 +601,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     'hub/v1/topic/fetch': (async (ctx) => {
       const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       const subscriberDID = getClientDID(ctx)
-      const allowed = await authorizeRead({
+      let allowed = await authorizeRead({
         action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
         did: subscriberDID,
         topicID,
@@ -619,30 +621,50 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           message: decision.reason ?? 'Not authorized to fetch topic',
         })
       }
-      try {
-        const result = await store.fetchTopic({
-          subscriberDID,
-          topicID,
-          after,
-          limit,
-          ...(allowed.kind === 'scoped' ? { scope: allowed.scope } : {}),
-          ...(allowed.kind === 'liveHead'
-            ? { liveHead: { chainID: allowed.binding.chainID } }
-            : {}),
-        })
-        return {
-          messages: result.messages.map((message) => ({
-            sequenceID: message.sequenceID,
-            senderDID: message.senderDID,
-            topicID: message.topicID,
-            payload: toB64(message.payload),
-          })),
-          head: result.head,
-          oldest: result.oldest,
-          gap: result.gap,
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const result = await store.fetchTopic({
+            subscriberDID,
+            topicID,
+            after,
+            limit,
+            ...(allowed.kind === 'scoped' ? { scope: allowed.scope } : {}),
+            ...(allowed.kind === 'liveHead'
+              ? {
+                  liveHead: {
+                    chainID: allowed.binding.chainID,
+                    node: allowed.node,
+                    expect: allowed.expect,
+                  },
+                }
+              : {}),
+          })
+          return {
+            messages: result.messages.map((message) => ({
+              sequenceID: message.sequenceID,
+              senderDID: message.senderDID,
+              topicID: message.topicID,
+              payload: toB64(message.payload),
+            })),
+            head: result.head,
+            oldest: result.oldest,
+            gap: result.gap,
+          }
+        } catch (error) {
+          if (error instanceof StaleViewError) {
+            if (attempt === 1)
+              rethrowAsHandlerError(new AuthorizationDeniedError('Chain view changed during fetch'))
+            allowed = await authorizeRead({
+              action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
+              did: subscriberDID,
+              topicID,
+            })
+            if (allowed.kind !== 'scoped' && allowed.kind !== 'liveHead')
+              rethrowAsHandlerError(new AuthorizationDeniedError('Chain read no longer authorised'))
+            continue
+          }
+          rethrowAsHandlerError(error)
         }
-      } catch (error) {
-        rethrowAsHandlerError(error)
       }
     }) as RequestHandler<HubProtocol, 'hub/v1/topic/fetch'>,
     'hub/v1/unsubscribe': (async (ctx) => {

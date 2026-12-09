@@ -1,6 +1,11 @@
 import { type Kysely, sql } from '@hozon/db'
 import { encodeSignedHubStatement, hubKeyPairFromSeed, signHubStatement } from '@kumiai/hub-chain'
-import { type HubStore, type ReadScope, readScope } from '@kumiai/hub-protocol'
+import {
+  type HubStore,
+  type ReadScope,
+  readScope,
+  type ViewExpectation,
+} from '@kumiai/hub-protocol'
 import { createHandlers, HubClientRegistry } from '@kumiai/hub-server'
 import { fromB64U, toB64 } from '@sozai/codec'
 import { afterEach, describe, expect, onTestFinished, test } from 'vitest'
@@ -148,13 +153,19 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
       })
       return { written, abort, done }
     }
-    async function scope(): Promise<ReadScope> {
+    async function scope(): Promise<ReadScope & { expect: ViewExpectation }> {
       const view = await base.getChainView({ chainID })
       const proof = await base.getProof({ chainID, did: READER })
       if (view == null || proof == null) throw new Error('Missing reader chain state')
       const scope = readScope(view, proof)
       if (scope == null) throw new Error('Missing reader scope')
-      return scope
+      return {
+        ...scope,
+        expect: {
+          version: view.chain.version,
+          proof: { did: proof.did, firstNode: proof.firstNode, latestNode: proof.latestNode },
+        },
+      }
     }
     return {
       db,

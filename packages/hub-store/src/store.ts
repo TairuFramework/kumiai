@@ -50,7 +50,6 @@ import {
   isFrameVisible,
   isWitness,
   KeyPackageQuotaExceededError,
-  liveTip,
   NodeUnknownError,
   NotSubscribedError,
   ProofRequiredError,
@@ -59,6 +58,7 @@ import {
   planAdoption,
   RetentionExceededError,
   StaleEpochError,
+  StaleViewError,
   SubscriptionQuotaExceededError,
   SupersededError,
   TopicInUseError,
@@ -1113,19 +1113,56 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const { subscriberDID, topicID, after } = fetchParams
 
     return await readSnapshot(async (trx) => {
-      const chainID = fetchParams.liveHead?.chainID ?? fetchParams.scope?.chainID
-      let view: ChainView | null = null
-      if (chainID != null) {
-        const row = await trx
+      const state = fetchParams.liveHead ?? fetchParams.scope
+      let commitTopicID: string | null = null
+      if (state != null) {
+        const chain = await trx
           .selectFrom('hub_chains')
-          .selectAll()
-          .where('chain_id', '=', chainID)
+          .select(['version', 'commit_topic_id'])
+          .where('chain_id', '=', state.chainID)
           .executeTakeFirst()
-        if (row == null) throw new NodeUnknownError(chainID)
-        view = await chainView(trx, asChain(row))
+        const proof = await trx
+          .selectFrom('hub_chain_proofs')
+          .select(['first_node', 'latest_node'])
+          .where('chain_id', '=', state.chainID)
+          .where('did', '=', subscriberDID)
+          .executeTakeFirst()
+        const expected = state.expect
+        if (
+          chain?.version !== expected.version ||
+          expected.proof.did !== subscriberDID ||
+          proof == null ||
+          proof.first_node !== expected.proof.firstNode ||
+          proof.latest_node !== expected.proof.latestNode
+        ) {
+          throw new StaleViewError('Chain version or reader proof changed')
+        }
+        commitTopicID = chain.commit_topic_id
       }
-      if (fetchParams.liveHead != null && view != null) {
-        return { messages: [], head: pathHead(view, liveTip(view)), oldest: null, gap: false }
+      async function nodeHead(nodeID: string): Promise<string | null> {
+        if (state == null) return null
+        const head = await trx
+          .selectFrom('hub_chain_heads')
+          .select('seq')
+          .where('chain_id', '=', state.chainID)
+          .where('node_id', '=', nodeID)
+          .executeTakeFirst()
+        if (head != null) return head.seq
+        const node = await trx
+          .selectFrom('hub_chain_nodes')
+          .select('accepted_seq')
+          .where('chain_id', '=', state.chainID)
+          .where('node_id', '=', nodeID)
+          .executeTakeFirst()
+        return node?.accepted_seq ?? null
+      }
+      if (fetchParams.liveHead != null) {
+        return {
+          messages: [],
+          head: await nodeHead(fetchParams.liveHead.node),
+          oldest: null,
+          gap: false,
+        }
       }
 
       const subscription = await trx
@@ -1147,12 +1184,10 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       const removedThrough = topicRow?.removed_through ?? null
 
       const scope = fetchParams.scope
-      if (scope != null && view != null) {
-        const scopedView = view
+      if (scope != null) {
         const visible = (row: { node_id: string | null; sequence_id: string }) => {
           if (row.node_id == null) throw new NodeUnknownError('Missing frame node')
           return isFrameVisible({
-            view: scopedView,
             scope,
             frame: { nodeID: row.node_id, sequenceID: row.sequence_id },
           })
@@ -1200,7 +1235,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
             : removedThrough != null && (after == null || removedThrough > after)
         const oldest = (await scanTags({ direction: 'asc', limit: 1 }))[0]?.sequence_id ?? null
         let visibleHead: string | null = null
-        if (topicID !== view.chain.commitTopicID) {
+        if (topicID !== commitTopicID) {
           const retainedHead =
             (await scanTags({ direction: 'desc', limit: 1 }))[0]?.sequence_id ?? null
           const removedHead =
@@ -1236,7 +1271,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         }
         return {
           messages,
-          head: topicID === view.chain.commitTopicID ? pathHead(view, scope.node) : visibleHead,
+          head: topicID === commitTopicID ? await nodeHead(scope.node) : visibleHead,
           oldest,
           gap,
         }

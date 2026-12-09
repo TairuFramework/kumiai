@@ -9,6 +9,7 @@ import {
   signHubStatement,
 } from '@kumiai/hub-chain'
 import type { HubStore } from '@kumiai/hub-protocol'
+import { StaleViewError } from '@kumiai/hub-protocol'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
@@ -169,6 +170,70 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
 const invalid = { code: 'HUB_INVALID_STATEMENT' }
 
 describe('chain handlers', () => {
+  test('a stale scoped fetch recomputes scope after a proof moves through another chain layer', async () => {
+    const base = createMemoryStore()
+    const other = createChainLayer({
+      store: base,
+      serverDID: SERVER,
+      now: () => NOW,
+      onProved() {},
+    })
+    let moveProof = false
+    const store: HubStore = {
+      ...base,
+      async fetchTopic(params) {
+        if (moveProof) {
+          moveProof = false
+          await other.prove({ did: DID, proof: proof({ node: fromB64U(childID) }, child) })
+        }
+        return base.fetchTopic(params)
+      },
+    }
+    const { handlers, prove, publish } = await setup({ store })
+    await prove()
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }))
+    const early = await base.publish({
+      senderDID: DID,
+      topicID: memberTopic,
+      payload: root.publicKey,
+      retain: 'log',
+      chain: { chainID, kind: 'member' },
+    })
+    await publish()
+    await base.publish({
+      senderDID: DID,
+      topicID: memberTopic,
+      payload: root.publicKey,
+      retain: 'log',
+      chain: { chainID, kind: 'member' },
+    })
+    moveProof = true
+    const result = await handlers['hub/v1/topic/fetch'](
+      context({ topicID: memberTopic, proof: toB64(proof()) }),
+    )
+    expect(result.messages.map((message) => message.sequenceID)).toEqual([early.sequenceID])
+    expect((await base.getProof({ chainID, did: DID }))?.latestNode).toBe(childID)
+  })
+
+  test('two consecutive stale fetches fail closed with AuthorizationDeniedError', async () => {
+    const base = createMemoryStore()
+    let attempts = 0
+    const store: HubStore = {
+      ...base,
+      async fetchTopic(params) {
+        if (++attempts <= 2) throw new StaleViewError('Changed snapshot')
+        return base.fetchTopic(params)
+      },
+    }
+    const { handlers, prove } = await setup({ store })
+    await prove()
+    await handlers['hub/v1/subscribe'](context({ topicID: commitTopic }))
+    await expect(
+      handlers['hub/v1/topic/fetch'](context({ topicID: commitTopic })),
+    ).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
+  })
+
   test('reuses chain views across bound subscribes, scoped fetches and receive gates', async () => {
     const base = createMemoryStore()
     const registry = new HubClientRegistry()

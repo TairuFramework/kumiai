@@ -47,9 +47,14 @@ export type SubscribeParams = {
   retention?: number
 }
 
+export type ViewExpectation = {
+  version: number
+  proof: { did: string; firstNode: string | null; latestNode: string | null }
+}
+
 export type FetchTopicParams = {
-  scope?: ReadScope
-  liveHead?: { chainID: string }
+  scope?: ReadScope & { expect: ViewExpectation }
+  liveHead?: { chainID: string; node: string; expect: ViewExpectation }
   subscriberDID: string
   topicID: string
   after?: string
