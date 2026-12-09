@@ -1,4 +1,4 @@
-import type { Kysely } from '@hozon/db'
+import { type Kysely, sql } from '@hozon/db'
 import { encodeSignedHubStatement, hubKeyPairFromSeed, signHubStatement } from '@kumiai/hub-chain'
 import { type HubStore, type ReadScope, readScope } from '@kumiai/hub-protocol'
 import { createHandlers, HubClientRegistry } from '@kumiai/hub-server'
@@ -324,6 +324,113 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     expect(channel.written).toEqual([...expected, sentinel.sequenceID])
     expect(f.errors).toEqual([])
   })
+
+  test.skipIf(backend.name !== 'postgres')(
+    'publishes on separate topics wait for the chain transaction lock before allocating sequences',
+    async () => {
+      const f = await fixture()
+      await f.rotate()
+      await f.advance()
+      await f.base.bindTopics({ chainID: f.chainID, did: DID, topicIDs: [f.extraTopicID] })
+      for (const subscriberDID of [DID, READER]) {
+        await f.base.subscribe({
+          subscriberDID,
+          topicID: f.extraTopicID,
+          chain: { chainID: f.chainID, kind: 'member' },
+        })
+      }
+      const channel = f.connect()
+      await until(() => f.registry.isOnline(READER))
+      const tables = await hubTables(f.db)
+      const gate = barrier()
+      const holderPID = Promise.withResolvers<number>()
+      const holding = tables.transaction().execute(async (trx) => {
+        await trx
+          .selectFrom('hub_chains')
+          .selectAll()
+          .where('chain_id', '=', f.chainID)
+          .forNoKeyUpdate()
+          .executeTakeFirstOrThrow()
+        const { rows } = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(trx)
+        const row = rows[0]
+        if (row == null) throw new Error('Missing lock holder backend')
+        holderPID.resolve(row.pid)
+        await gate.wait()
+      })
+      const pid = await holderPID.promise
+      const observer = await hubTables(f.db)
+      async function blockedPublishes() {
+        const { rows } = await sql<{ pid: number }>`
+        WITH RECURSIVE blocked(pid) AS (
+          SELECT ${pid}::integer
+          UNION
+          SELECT activity.pid FROM pg_stat_activity AS activity
+          JOIN blocked ON blocked.pid = ANY(pg_blocking_pids(activity.pid))
+        )
+        SELECT pid FROM blocked WHERE pid <> ${pid}
+      `.execute(observer)
+        return rows.length
+      }
+      const publishing = []
+      try {
+        publishing.push(
+          f.base.publish({
+            senderDID: DID,
+            topicID: f.topicID,
+            payload: new Uint8Array([42]),
+            retain: 'log',
+            chain: { chainID: f.chainID, kind: 'member' },
+          }),
+        )
+        await expect.poll(blockedPublishes, { timeout: 5000 }).toBe(1)
+        publishing.push(
+          f.other.publish({
+            senderDID: DID,
+            topicID: f.extraTopicID,
+            payload: new Uint8Array([43]),
+            retain: 'log',
+            chain: { chainID: f.chainID, kind: 'member' },
+          }),
+        )
+        await expect.poll(blockedPublishes, { timeout: 5000 }).toBe(2)
+        expect(channel.written).toEqual([])
+        expect(
+          (await f.other.fetchPending({ recipientDID: READER, chainID: f.chainID, limit: 50 }))
+            .messages,
+        ).toEqual([])
+        gate.release()
+        await holding
+        const [first, second] = await Promise.all(publishing)
+        if (first == null || second == null) throw new Error('Missing publish results')
+        expect(first.sequenceID < second.sequenceID).toBe(true)
+        const expected = [first.sequenceID, second.sequenceID]
+        const page = await f.other.fetchPending({
+          recipientDID: READER,
+          chainID: f.chainID,
+          limit: 1,
+        })
+        expect(page.messages.map((frame) => frame.sequenceID)).toEqual([first.sequenceID])
+        expect(page.hasMore).toBe(true)
+        expect(page.cursor).toBe(first.sequenceID)
+        const next = await f.other.fetchPending({
+          recipientDID: READER,
+          chainID: f.chainID,
+          from: page.cursor ?? undefined,
+          limit: 50,
+        })
+        expect(next.messages.map((frame) => frame.sequenceID)).toEqual(expected)
+        expect(next.hasMore).toBe(false)
+        const sentinel = await f.send()
+        await until(() => channel.written.length === 3)
+        expect(channel.written).toEqual([...expected, sentinel.sequenceID])
+        expect(f.errors).toEqual([])
+      } finally {
+        gate.release()
+        await holding
+        await Promise.allSettled(publishing)
+      }
+    },
+  )
 
   test('scoped fetchTopic keeps one snapshot while publish trim and prove commit', async () => {
     const f = await fixture()
