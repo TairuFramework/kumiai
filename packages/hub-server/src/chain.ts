@@ -364,6 +364,7 @@ export function createChainLayer({
           controllerKey: statement.initialControllerKey,
           controllerSeq: 0,
           handoverCount: 0,
+          version: 1,
           commitTopicID: deriveBoundTopicID({ chainID: chainBytes, tag: statement.commitTag }),
           rendezvousTopicID: deriveBoundTopicID({
             chainID: chainBytes,

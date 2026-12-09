@@ -7,6 +7,39 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
   const t = ctx.types
   const p = ctx.tablePrefix
   return {
+    '5-hub-hot-path': {
+      async up(db) {
+        await db.schema
+          .alterTable('hub_chains')
+          .addColumn('version', 'integer', (col) => col.notNull().defaultTo(1))
+          .execute()
+        await db.schema
+          .createTable('hub_topic_fences')
+          .addColumn('topic_id', t.text, (col) => col.notNull().primaryKey())
+          .addColumn('touched', 'integer', (col) => col.notNull())
+          .execute()
+        const tables = db as Kysely<HubTables>
+        const topics = tables
+          .selectFrom('hub_subscriptions')
+          .select('topic_id')
+          .union(tables.selectFrom('hub_messages').select('topic_id'))
+          .union(tables.selectFrom('hub_chain_bindings').select('topic_id'))
+          .union(tables.selectFrom('hub_topics').select('topic_id'))
+        await tables
+          .insertInto('hub_topic_fences')
+          .columns(['topic_id', 'touched'])
+          .expression(
+            tables
+              .selectFrom(topics.as('topics'))
+              .select(['topic_id', sql<number>`0`.as('touched')]),
+          )
+          .execute()
+      },
+      async down(db) {
+        await db.schema.dropTable('hub_topic_fences').execute()
+        await db.schema.alterTable('hub_chains').dropColumn('version').execute()
+      },
+    },
     '4-hub-path-reads': {
       async up(db) {
         await db.schema.alterTable('hub_publish_ids').addColumn('node_id', t.text).execute()

@@ -216,6 +216,7 @@ describe.skipIf(postgres == null)('topic binding atomicity (separate Postgres co
         controllerKey: null,
         controllerSeq: 0,
         handoverCount: 0,
+        version: 1,
         rootID: 'root',
         commitTopicID: 'topic:commit',
         rendezvousTopicID: 'topic:rendezvous',

@@ -16,6 +16,7 @@ export function createReapingStore(params: {
     registerChain: (input) => base.registerChain(input),
     bindTopics: (input) => base.bindTopics(input),
     getTopicBinding: (input) => base.getTopicBinding(input),
+    getChainVersion: (input) => base.getChainVersion(input),
     getChainView: (input) => base.getChainView(input),
     fetchPending: (input) => base.fetchPending(input),
     listPendingChains: (input) => base.listPendingChains(input),

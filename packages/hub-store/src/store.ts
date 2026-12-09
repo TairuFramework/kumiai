@@ -251,6 +251,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   function asChain(row: HubTables['hub_chains']): ChainRecord {
     return {
       chainID: row.chain_id,
+      version: row.version,
       genesis: toBytes(row.genesis),
       genesisKey: toBytes(row.genesis_key),
       rendezvousKey: toBytes(row.rendezvous_key),
@@ -430,6 +431,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       .set({
         controller_key: controllerKey == null ? null : encodeBinary(controllerKey),
         handover_count: path.length,
+        version: sql<number>`version + 1`,
       })
       .where('chain_id', '=', view.chain.chainID)
       .execute()
@@ -487,6 +489,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
           .insertInto('hub_chains')
           .values({
             chain_id: chain.chainID,
+            version: 1,
             genesis: encodeBinary(chain.genesis),
             genesis_key: encodeBinary(chain.genesisKey),
             rendezvous_key: encodeBinary(chain.rendezvousKey),
@@ -571,6 +574,15 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       .where('topic_id', '=', topicID)
       .executeTakeFirst()
     return row == null ? null : { chainID: row.chain_id, kind: row.kind }
+  }
+
+  async function getChainVersion({ chainID }: GetChainParams): Promise<number | null> {
+    const row = await db
+      .selectFrom('hub_chains')
+      .select('version')
+      .where('chain_id', '=', chainID)
+      .executeTakeFirst()
+    return row?.version ?? null
   }
 
   async function getChainView({ chainID }: GetChainParams): Promise<ChainView | null> {
@@ -893,8 +905,14 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         }
       }
 
-      if (rotation != null)
+      if (rotation != null) {
         await insertNode(trx, { ...rotation.child, state: 'live', acceptedSeq: sequenceID })
+        await trx
+          .updateTable('hub_chains')
+          .set({ version: sql<number>`version + 1` })
+          .where('chain_id', '=', rotation.chainID)
+          .execute()
+      }
       if (inserted && view != null && nodeID != null && topicID === view.chain.commitTopicID) {
         await trx
           .insertInto('hub_chain_heads')
@@ -1658,6 +1676,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     getTopicBinding,
     getChain,
     getChainView,
+    getChainVersion,
     fetchPending,
     listPendingChains,
     getNode,

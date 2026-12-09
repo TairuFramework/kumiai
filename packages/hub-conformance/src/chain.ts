@@ -82,6 +82,7 @@ function fixture(seed = 1): {
     controllerKey,
     controllerSeq: 0,
     handoverCount: 0,
+    version: 1,
     rootID,
     commitTopicID: topicIDs[0],
     rendezvousTopicID: topicIDs[1],
@@ -281,6 +282,59 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       }
       return { ...data, topicID, publish, scope }
     }
+
+    test('registration sets version 1', async () => {
+      const store = await createStore()
+      const data = fixture()
+      await store.registerChain({ ...data, chain: { ...data.chain, version: 99 } })
+      const params = { chainID: data.chain.chainID }
+      expect(await store.getChainVersion(params)).toBe(1)
+      expect((await store.getChainView(params))?.chain.version).toBe(1)
+      await store.registerChain(data)
+      expect(await store.getChainVersion(params)).toBe(1)
+    })
+
+    test('accepted rotation bumps version', async () => {
+      const { store, chain, rotation } = await setup()
+      const params = { chainID: chain.chainID }
+      expect(await store.getChainVersion(params)).toBe(1)
+      await store.publish(rotation)
+      expect(await store.getChainVersion(params)).toBe(2)
+      expect((await store.getChainView(params))?.chain.version).toBe(2)
+      await store.publish(rotation)
+      expect(await store.getChainVersion(params)).toBe(2)
+    })
+
+    test.each(['controller', 'witness'] as const)(
+      'adoption bumps version once (%s)',
+      async (kind) => {
+        const { store, chain, rotation, proof, adopt } = await setup()
+        const params = { chainID: chain.chainID }
+        await store.publish(rotation)
+        await store.recordProof(proof)
+        await store.recordProof({ ...proof, nodeID: rotation.chain.child.nodeID })
+        expect(await store.getChainVersion(params)).toBe(2)
+        if (kind === 'controller') {
+          await adopt()
+          expect(await store.getChainVersion(params)).toBe(3)
+          await adopt({ seq: 99 })
+        } else {
+          const witness = { ...proof, did: 'did:key:bob' }
+          await store.recordProof(witness)
+          expect(await store.getChainVersion(params)).toBe(2)
+          await store.recordProof({ ...witness, nodeID: rotation.chain.child.nodeID })
+          expect(await store.getChainVersion(params)).toBe(3)
+          await store.recordProof({ ...witness, nodeID: rotation.chain.child.nodeID })
+        }
+        expect(await store.getChainVersion(params)).toBe(3)
+        expect((await store.getChainView(params))?.chain.version).toBe(3)
+      },
+    )
+
+    test('unknown chain returns a null version', async () => {
+      const store = await createStore()
+      expect(await store.getChainVersion({ chainID: fixture().chain.chainID })).toBeNull()
+    })
 
     test('scoped fetch fills pages across sibling and late ancestor frames and honours the floor', async () => {
       const { store, chain, root, rotation, topicID, publish, scope } = await scopedSetup()

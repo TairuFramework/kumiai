@@ -178,6 +178,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     const deepest = path.at(-1)
     view.chain.controllerKey =
       (deepest?.handoverKey ?? view.chain.initialControllerKey)?.slice() ?? null
+    view.chain.version += 1
     view.chain.handoverCount = path.length
     handovers.set(
       view.chain.chainID,
@@ -273,7 +274,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
       if (chain.commitTopicID === chain.rendezvousTopicID)
         throw new TopicInUseError(chain.commitTopicID)
-      chains.set(chain.chainID, structuredClone(chain))
+      chains.set(chain.chainID, structuredClone({ ...chain, version: 1 }))
       nodes.set(chain.chainID, new Map([[root.nodeID, structuredClone(root)]]))
       bindings.set(chain.commitTopicID, { chainID: chain.chainID, kind: 'commit' })
       bindings.set(chain.rendezvousTopicID, { chainID: chain.chainID, kind: 'rendezvous' })
@@ -299,6 +300,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
 
     async getTopicBinding({ topicID }: GetTopicBindingParams): Promise<TopicBinding | null> {
       return structuredClone(bindings.get(topicID) ?? null)
+    },
+
+    async getChainVersion({ chainID }: GetChainParams): Promise<number | null> {
+      return chains.get(chainID)?.version ?? null
     },
 
     async getChainView({ chainID }: GetChainParams): Promise<ChainView | null> {
@@ -542,6 +547,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
       entries.set(sequenceID, entry)
       if (rotation != null && view != null) {
+        view.chain.version += 1
         view.nodes.set(
           rotation.child.nodeID,
           structuredClone({ ...rotation.child, state: 'live', acceptedSeq: sequenceID }),

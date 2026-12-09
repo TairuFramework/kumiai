@@ -59,6 +59,7 @@ export function chainFixture(seed = 1): {
     controllerKey,
     controllerSeq: 0,
     handoverCount: 0,
+    version: 1,
     rootID,
     commitTopicID: topicIDs[0],
     rendezvousTopicID: topicIDs[1],

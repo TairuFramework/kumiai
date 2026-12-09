@@ -66,6 +66,7 @@ function createView(): ChainView {
       controllerSeq: 7,
       controllerKey: new Uint8Array(32).fill(7),
       handoverCount: 2,
+      version: 1,
     },
     nodes,
     commitHeadByNode: new Map(),

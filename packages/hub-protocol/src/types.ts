@@ -141,6 +141,7 @@ export type HubStore = {
   registerChain(params: RegisterChainParams): Promise<'registered' | 'existing'>
   bindTopics(params: BindTopicsParams): Promise<void>
   getTopicBinding(params: GetTopicBindingParams): Promise<TopicBinding | null>
+  getChainVersion(params: GetChainParams): Promise<number | null>
   getChainView(params: GetChainParams): Promise<ChainView | null>
   getChain(params: GetChainParams): Promise<ChainInfo | null>
   getNode(params: GetNodeParams): Promise<ChainNodeRecord | null>
@@ -190,6 +191,7 @@ export type ChainNodeRecord = {
 }
 
 export type ChainRecord = {
+  version: number
   chainID: string
   genesis: Uint8Array
   genesisKey: Uint8Array
