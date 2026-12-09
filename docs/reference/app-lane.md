@@ -93,6 +93,40 @@ frames are not echoed back to it, as the live fan-out would not.
 epoch". An implementation that opens strictly at the current epoch is a correct implementation of
 the port.
 
+## Bound path reads and held frames
+
+On chain-bound topics, hub reads use the DID's latest proven node and the epoch of its immutable first proven node.
+The path includes that node and its ancestors at or above the read floor.
+Ancestor frames are visible only through the accepted sequence of the next child on that path. Sibling frames are invisible.
+
+A later proof can move backwards or onto another branch, changing visibility without changing the floor.
+These hub checks govern frame visibility.
+MLS opening still determines ciphertext authenticity and readability at the sealing epoch.
+
+Normal topic fetch requires subscription and returns only path-visible log frames, paging across hidden rows to fill the requested limit.
+`oldest` names the first visible retained frame. Member-topic `head` includes visible retained frames and removal tombstones.
+The commit-topic head is durable path state and survives deletion of every retained frame.
+
+Trim, depth eviction and purge preserve tagged removal tombstones for exact scoped gap detection within the configured horizon.
+`tombstoneRetention` defaults to 30 days from each removed frame's original storage time.
+Purge prunes expired tombstones and advances a topic floor. Omitted cursors or cursors below that floor use conservative topic-level gap detection.
+A conservative gap can require resynchronisation despite no visible frame having been lost.
+
+Receive holds descendant frames at or above the floor as unacked store delivery rows until a proof makes them visible.
+Held frames survive reconnect and do not count against `receiveBufferLimit`. Sibling and pre-floor frames are dropped and acknowledged.
+A per-chain pump rechecks the latest proof before writing, sharing channel-wide credit with other chains and unbound traffic.
+Visible frames retain sequence order within a chain. There is no ordering guarantee across chains or against unbound topics.
+
+Ack timeout releases credit without resending bound frames on that channel. Reconnect can redeliver unacked frames, including held frames behind `after`.
+Rendezvous frames require a rendezvous proof or epoch proof and bypass node visibility rules.
+
+The wire request `hub/v1/topic/fetch` accepts `liveHead: true` on the bound commit topic for recovery.
+A rendezvous proof or epoch proof authorises it without subscription, including when the epoch proof is stale.
+It follows adopted children from the root and returns only that live path's durable head.
+Its result has empty messages, null oldest and no gap. A normal fetch instead follows the reader's proven path.
+
+`HubClient.fetchTopic({ topicID, liveHead: true })` exposes this option. Peer integration will connect rpc's recovery probe.
+
 ## The cursor, and why the port has `frameEpoch`
 
 The drain holds a **durable read position per topic** (`AppCursorStore`). Without one it re-reads a

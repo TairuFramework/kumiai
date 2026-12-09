@@ -61,18 +61,27 @@ counts log frames only: omit it and the depth clause is skipped.
 ## Chain conformance
 
 `testHubChainConformance` runs alongside `testHubStoreConformance` for every `HubStore` implementation and double.
-Its `createStore` callback returns a fresh empty `HubStore`, directly or through a promise.
+Its `createStore(options?)` callback returns a fresh empty `HubStore`, directly or through a promise.
+`ChainConformanceStoreOptions` supplies optional `now` (Unix milliseconds), `maxDepth` and `tombstoneRetention` (seconds).
+Factories must honour these options for deterministic eviction and tombstone-horizon cases.
 Use default retention zero so its trim-and-purge replay case can remove the retained frames.
 
 ```ts
 import { testHubChainConformance } from '@kumiai/hub-conformance'
 import { createMemoryStore } from '@kumiai/hub-server'
 
-testHubChainConformance({ createStore: () => createMemoryStore() })
+testHubChainConformance({ createStore: (options) => createMemoryStore(options) })
 ```
 
 The suite covers genesis idempotency, topic occupancy, proof history, live-node publishing, rotation replay, delegation nonces and witness/controller adoption.
 It also checks controller handovers and replay after trim and purge.
+
+Chain view and pending-delivery cases exercise `getChainView`, `fetchPending` and `listPendingChains`, including inclusive pagination and rendezvous deliveries.
+Publish cases verify `PublishResult.nodeID` and populated delivery tags, including deduplicated receipts after proof changes and frame deletion.
+Scoped fetch cases verify path cutoffs, read floors, hidden-row pagination, durable commit heads and visible removal gaps.
+Tombstone cases cover exact gaps within the horizon and conservative fallback after pruning.
+Live-head cases require no subscription and return only the adopted path's head.
+
 Run it against memory, frozen memory through the reaping decorator, SQLite and Postgres.
 Separate-connection database races and reopen checks remain necessary alongside this suite.
 

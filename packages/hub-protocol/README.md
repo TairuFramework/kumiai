@@ -2,7 +2,7 @@
 
 The hub's wire definition and storage contract: an `@enkaku` `ProtocolDefinition` for blind pub/sub
 over opaque topic IDs, the `HubStore` interface a host implements behind it, and the named errors
-that cross the wire. Types and schemas only — no client, no server, no storage.
+that cross the wire. Types, schemas and pure chain rules - no client, no server, no storage.
 
 ## Exports
 
@@ -76,11 +76,23 @@ Rotation replay matches the chain, publish ID, signed rotation bytes and authent
 It returns the original sequence after adoption, expiry, trim or purge without another frame or fan-out.
 A different statement or issuer under the same rotation publish ID is rejected.
 
-Interim reads require any recorded epoch proof for bound member and commit topics.
-Bound rendezvous reads accept either a rendezvous proof or any epoch proof.
-This applies to subscribe, topic fetch and receive delivery. Topic fetch still requires a subscription.
-Reads do not yet filter frames by path. This is incomplete path security.
-Peer binding must not ship before path filtering in slice 2b.
+Bound member and commit reads require a recorded epoch proof. Rendezvous reads accept a rendezvous proof or epoch proof.
+Normal topic fetch requires a subscription and filters frames by the latest proven path.
+The read floor is the epoch of the DID's immutable first proven node.
+A path includes the proven node and ancestors at or above that floor.
+Ancestor frames are visible only through the next child's `acceptedSeq`. Sibling branches are invisible.
+Visibility follows the latest proof, including a proof moving backwards or onto another branch.
+
+`hub/v1/topic/fetch` accepts `liveHead?: true` on the bound commit topic only.
+A rendezvous proof or epoch proof authorises this request without a subscription, even when the epoch proof is stale.
+It returns the adopted live path's head with `messages: []`, `oldest: null` and `gap: false`.
+`HubClient.fetchTopic({ topicID, liveHead: true })` exposes this wire option.
+
+`readScope(view, proof)` returns a `ReadScope`, or null without a latest node proof.
+`classifyFrame({ view, scope, frame })` returns `write`, `hold` or `drop` for a tagged frame.
+Visible frames are written. Descendant frames at or above the floor are held. Other frames are dropped.
+Unknown node tags throw `NodeUnknownError`. `isFrameVisible` selects only `write` frames.
+`liveTip(view)` follows `adoptedChild` links from the root.
 
 ## Chain errors
 
@@ -101,7 +113,7 @@ All nine codes are non-terminal in the hub-client adapter.
 
 ## Chain store contract
 
-`HubStore` gains ten required methods. Hosts implementing this port must add all ten.
+`HubStore` requires the following chain methods from every implementation and double.
 
 | Method | Result |
 | --- | --- |
@@ -109,6 +121,9 @@ All nine codes are non-terminal in the hub-client adapter.
 | `bindTopics({ chainID, did, topicIDs })` | No value |
 | `getTopicBinding({ topicID })` | `TopicBinding` or null |
 | `getChain({ chainID })` | `ChainInfo` or null |
+| `getChainView({ chainID })` | `ChainView` or null |
+| `fetchPending({ recipientDID, chainID, from?, limit })` | `FetchResult` |
+| `listPendingChains({ recipientDID })` | Distinct chain IDs with pending deliveries |
 | `getNode({ chainID, nodeID })` | `ChainNodeRecord` or null |
 | `recordProof({ chainID, did, nodeID })` | `RecordedProof` |
 | `recordRendezvousProof({ chainID, did })` | No value |
@@ -119,8 +134,33 @@ All nine codes are non-terminal in the hub-client adapter.
 All methods return promises. Store records use base64url IDs and `Uint8Array` keys and signed statements.
 `ChainRecord`, `ChainNodeRecord`, `ChainProofRecord`, `TopicBinding`, `ChainInfo`, `RecordedProof` and `ChainPublish` are public exports.
 `ChainNodeState` is `live`, `superseded` or `dead`. `ChainTopicKind` is `commit`, `rendezvous` or `member`.
-Chain state and accepted-rotation identity survive frame deletion. Public `StoredMessage` and wire frame shapes remain unchanged.
+Chain state and accepted-rotation identity survive frame deletion.
+`ChainView` contains the chain record, nodes and durable commit heads by node.
+`fetchPending` returns unacked deliveries across the chain's bound topics, including rendezvous topics, in ascending sequence order.
+Its optional `from` is inclusive. `cursor` names the last returned sequence, and `hasMore` indicates another page.
+`StoredMessage.nodeID` is optional in the type. Store fetches populate it for delivery classification.
+`PublishResult.nodeID` is required and preserves the accepted tag on deduplicated receipts, even after frame deletion.
+Member frames carry the publisher's proven node. Rotations carry their parent node. Unbound and rendezvous frames carry null.
+Node tags are store metadata and do not appear on wire receive frames.
 Run `testHubChainConformance` from `@kumiai/hub-conformance` alongside the existing store suite for every implementation and double.
+
+## Path-scoped topic fetch
+
+`FetchTopicParams.scope?: ReadScope` selects visible log frames after `after`, filling `limit` across hidden rows.
+`oldest` is the lowest visible retained sequence, or null.
+On the commit topic, `head` is the durable path head for `scope.node`, even after all frames disappear.
+On member topics, `head` is the highest visible sequence among retained frames and removal tombstones.
+
+Trim, depth eviction and purge record tombstones for removed tagged log frames. Mailbox acknowledgement and unsubscribe cleanup do not.
+Within the tombstone horizon, `gap` means a visible removed frame exists after `after`, or anywhere when `after` is omitted.
+`tombstoneRetention` defaults to 2,592,000 seconds (30 days), measured from the removed frame's original storage time.
+Purge prunes expired tombstones and advances the topic's `tombstone_floor`.
+With a floor set, omitted `after` or `after` below the floor uses the conservative topic-level removal rule.
+At or above the floor, gap detection remains exact for the scope. Conservative gaps can require resynchronisation unnecessarily.
+
+`FetchTopicParams.liveHead?: { chainID }` returns only the adopted live path's durable commit head, without checking subscription.
+The server authorises the wire request and supplies this store parameter.
+Without `scope` or `liveHead`, topic fetch retains its topic-level behaviour.
 
 ## Retention is a class and a duration, and they are independent
 
@@ -188,7 +228,7 @@ silently. The store is the one party that can report it, because it assigned bot
 Only a verified delegation yields `via: 'delegated'`.
 
 `PublishOutcome` is `'inserted' | 'deduplicated' | 'no-recipients'`.
-`PublishResult` requires `outcome` and `storedBytes`, alongside `sequenceID` and `deduped`.
+`PublishResult` requires `outcome` and `storedBytes`, alongside `sequenceID`, `deduped` and `nodeID`.
 Custom `HubStore` implementations must add these fields when upgrading.
 
 - `inserted`: a new frame was stored. `storedBytes` is its payload byte length, counted once regardless of delivery fan-out.
