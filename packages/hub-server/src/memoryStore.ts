@@ -80,6 +80,7 @@ export type MemoryStoreRetention = {
 
 export type MemoryStoreOptions = {
   now?: Now
+  tombstoneRetention?: number
   maxDepth?: number
   retention?: MemoryStoreRetention
   maxKeyPackagesPerDID?: number
@@ -112,6 +113,7 @@ function asStoredMessage(entry: LogEntry): StoredMessage {
 
 export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   const wallNow = options.now ?? (() => Date.now())
+  const tombstoneRetention = options.tombstoneRetention ?? 2_592_000
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
   const defaultRetention = options.retention?.default ?? 0
   const maxRetention = options.retention?.max ?? DEFAULT_MAX_RETENTION
@@ -121,6 +123,11 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   const entries = new Map<string, LogEntry>()
   const topicLogs = new Map<string, Array<string>>()
   const heads = new Map<string, string>()
+  const removedFrames = new Map<
+    string,
+    { topicID: string; nodeID: string; sequenceID: string; storedAt: number }
+  >()
+  const tombstoneFloors = new Map<string, string>()
   const removedThrough = new Map<string, string>()
   const deliveries = new Map<string, Array<string>>()
   const publishRecords = new Map<string, { sequenceID: string; nodeID: string | null }>()
@@ -211,6 +218,14 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     const entry = entries.get(sequenceID)
     if (entry == null) return
     if (entry.retain === 'log') {
+      if (entry.nodeID != null) {
+        removedFrames.set(sequenceID, {
+          topicID: entry.topicID,
+          nodeID: entry.nodeID,
+          sequenceID,
+          storedAt: entry.storedAt,
+        })
+      }
       const removed = removedThrough.get(entry.topicID)
       if (removed == null || sequenceID > removed) removedThrough.set(entry.topicID, sequenceID)
     }
@@ -709,6 +724,12 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
       for (const sequenceID of purgedIDs) {
         removeEntry(sequenceID)
+      }
+      for (const [sequenceID, frame] of removedFrames) {
+        if (frame.storedAt >= now - tombstoneRetention * 1000) continue
+        const floor = tombstoneFloors.get(frame.topicID)
+        if (floor == null || sequenceID > floor) tombstoneFloors.set(frame.topicID, sequenceID)
+        removedFrames.delete(sequenceID)
       }
       if (purgedIDs.length > 0) {
         await events.emit('purge', { sequenceIDs: purgedIDs })

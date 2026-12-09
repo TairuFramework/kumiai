@@ -69,6 +69,7 @@ import type { HubTables } from './tables.js'
 
 export type HubStoreOptions = {
   now?: Now
+  tombstoneRetention?: number
   defaultRetention?: number
   maxRetention?: number
   maxDepth?: number
@@ -110,6 +111,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   const topicLockNamespace = sql`${sql.table('hub_topics')}`.compile(db).sql
   const wallNow = options.now ?? (() => Date.now())
   const nowSeconds = (): number => Math.floor(wallNow() / 1000)
+  const tombstoneRetention = options.tombstoneRetention ?? 2_592_000
   const defaultRetention = options.defaultRetention ?? 0
   const maxRetention = options.maxRetention ?? 30 * 24 * 60 * 60
   const maxDepth = options.maxDepth ?? 1000
@@ -132,6 +134,36 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       const chunk = sequenceIDs.slice(index, index + DELETE_CHUNK_SIZE)
       await executor.deleteFrom('hub_deliveries').where('sequence_id', 'in', chunk).execute()
       await executor.deleteFrom('hub_messages').where('sequence_id', 'in', chunk).execute()
+    }
+  }
+
+  type RecordRemovalsParams = {
+    executor: Kysely<HubTables>
+    rows: Array<{
+      topic_id: string
+      node_id: string | null
+      sequence_id: string
+      stored_at: number
+    }>
+  }
+
+  async function recordRemovals({ executor, rows }: RecordRemovalsParams): Promise<void> {
+    const tagged = rows.flatMap((row) => {
+      if (row.node_id == null) return []
+      return [
+        {
+          topic_id: row.topic_id,
+          node_id: row.node_id,
+          sequence_id: row.sequence_id,
+          stored_at: row.stored_at,
+        },
+      ]
+    })
+    for (let index = 0; index < tagged.length; index += DELETE_CHUNK_SIZE) {
+      await executor
+        .insertInto('hub_removed_frames')
+        .values(tagged.slice(index, index + DELETE_CHUNK_SIZE))
+        .execute()
     }
   }
 
@@ -665,13 +697,15 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     if (maxDepth === Number.POSITIVE_INFINITY) return
     const logRows = await trx
       .selectFrom('hub_messages')
-      .select('sequence_id')
+      .select(['topic_id', 'node_id', 'sequence_id', 'stored_at'])
       .where('topic_id', '=', topicID)
       .where('retain', '=', 'log')
       .orderBy('sequence_id', 'asc')
       .execute()
     if (logRows.length <= maxDepth) return
-    const evict = logRows.slice(0, logRows.length - maxDepth).map((r) => r.sequence_id)
+    const removedRows = logRows.slice(0, logRows.length - maxDepth)
+    const evict = removedRows.map((r) => r.sequence_id)
+    await recordRemovals({ executor: trx, rows: removedRows })
     await deleteFrames(trx, evict)
     await advanceRemovedThrough({
       executor: trx,
@@ -1117,7 +1151,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       await lockTopic(trx, trimParams.topicID)
       const logRows = await trx
         .selectFrom('hub_messages')
-        .select('sequence_id')
+        .select(['topic_id', 'node_id', 'sequence_id', 'stored_at'])
         .where('topic_id', '=', trimParams.topicID)
         .where('retain', '=', 'log')
         .where('sequence_id', '<', trimParams.before)
@@ -1127,6 +1161,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       const sequenceIDs = logRows.map((r) => r.sequence_id)
       if (sequenceIDs.length === 0) return
 
+      await recordRemovals({ executor: trx, rows: logRows })
       await deleteFrames(trx, sequenceIDs)
       await advanceRemovedThrough({
         executor: trx,
@@ -1181,7 +1216,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
         const frames = await trx
           .selectFrom('hub_messages')
-          .select(['sequence_id', 'retain'])
+          .select(['topic_id', 'node_id', 'sequence_id', 'stored_at', 'retain'])
           .where('topic_id', '=', topic_id)
           .where((eb) => {
             const mailbox = eb.and([eb('retain', '=', 'mailbox'), eb('stored_at', '<=', threshold)])
@@ -1195,6 +1230,10 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         if (frames.length === 0) return []
 
         const frameIDs = frames.map((frame) => frame.sequence_id)
+        await recordRemovals({
+          executor: trx,
+          rows: frames.filter((frame) => frame.retain === 'log'),
+        })
         await deleteFrames(trx, frameIDs)
         const lastLog = frames.findLast((frame) => frame.retain === 'log')
         if (lastLog != null) {
@@ -1207,6 +1246,36 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         return frameIDs
       })
       removed.push(...ids)
+    }
+    const tombstoneTopics = await db
+      .selectFrom('hub_removed_frames')
+      .select('topic_id')
+      .distinct()
+      .orderBy('topic_id', 'asc')
+      .execute()
+    for (const { topic_id } of tombstoneTopics) {
+      await withStoreTransaction(db, async (trx) => {
+        await lockTopic(trx, topic_id)
+        const pruned = await trx
+          .deleteFrom('hub_removed_frames')
+          .where('topic_id', '=', topic_id)
+          .where('stored_at', '<', now - tombstoneRetention * 1000)
+          .returning('sequence_id')
+          .execute()
+        const floor = pruned
+          .map((row) => row.sequence_id)
+          .sort()
+          .at(-1)
+        if (floor == null) return
+        await trx
+          .updateTable('hub_topics')
+          .set({ tombstone_floor: floor })
+          .where('topic_id', '=', topic_id)
+          .where((eb) => {
+            return eb.or([eb('tombstone_floor', 'is', null), eb('tombstone_floor', '<', floor)])
+          })
+          .execute()
+      })
     }
     removed.sort()
 

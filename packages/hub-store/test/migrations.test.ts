@@ -63,6 +63,7 @@ describe('hub migrations', () => {
         ['hozon_hub_chain_nodes_parent', ['chain_id', 'parent_id']],
         ['hozon_hub_chain_nodes_publish', ['chain_id', 'publish_id']],
         ['hozon_hub_messages_node', ['topic_id', 'node_id', 'sequence_id']],
+        ['hozon_hub_removed_frames_node', ['topic_id', 'node_id', 'sequence_id']],
       ] as const
       for (const [name, columns] of indexes) {
         const result = await sql<{ name: string }>`PRAGMA index_info(${sql.lit(name)})`.execute(
@@ -432,7 +433,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
 describe.each(backends())('path reads migration ($name)', (backend) => {
   afterEach(() => backend.cleanup())
 
-  test('round-trips nullable receipt tags and removes only the tag on downgrade', async () => {
+  test('round-trips receipt tags and tombstones and removes path read schema on downgrade', async () => {
     const db = await backend.open()
     let migration: Migration | undefined
     db.register({
@@ -467,8 +468,25 @@ describe.each(backends())('path reads migration ($name)', (backend) => {
     expect(
       await tables.selectFrom('hub_publish_ids').select('node_id').orderBy('publish_id').execute(),
     ).toEqual([{ node_id: 'root' }, { node_id: null }])
+    await tables.insertInto('hub_topics').values({ topic_id: 'topic', head: '2' }).execute()
+    expect(await tables.selectFrom('hub_topics').select('tombstone_floor').execute()).toEqual([
+      { tombstone_floor: null },
+    ])
+    const removed = { topic_id: 'topic', node_id: 'root', sequence_id: '1', stored_at: 42 }
+    await tables.insertInto('hub_removed_frames').values(removed).execute()
+    expect(await tables.selectFrom('hub_removed_frames').selectAll().execute()).toEqual([removed])
+    await expect(
+      tables
+        .insertInto('hub_removed_frames')
+        .values({ ...removed, node_id: 'other' })
+        .execute(),
+    ).rejects.toThrow()
     if (migration?.down == null) throw new Error('Missing path reads down migration')
     await migration.down(tables)
+    await expect(tables.selectFrom('hub_removed_frames').selectAll().execute()).rejects.toThrow()
+    await expect(
+      tables.selectFrom('hub_topics').select('tombstone_floor').execute(),
+    ).rejects.toThrow()
     expect(
       await tables
         .selectFrom('hub_publish_ids')
