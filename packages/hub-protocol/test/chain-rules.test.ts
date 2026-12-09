@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 import type { ChainNodeRecord, ChainProofRecord, ChainView, ReadScope } from '../src/index.js'
 import {
   classifyFrame,
+  InvalidStatementError,
   isFrameVisible,
   isWitness,
   liveTip,
@@ -236,6 +237,19 @@ function requireScope(view: ChainView, proof = createProof()): ReadScope {
 }
 
 describe('readScope', () => {
+  test('rejects a child without an accepted sequence on a two-node path', () => {
+    const view = createReadView()
+    const root = getNode(view, 'r')
+    const child = getNode(view, 'a')
+    child.acceptedSeq = null
+    view.nodes = new Map([
+      ['r', root],
+      ['a', child],
+    ])
+
+    expect(() => readScope(view, createProof({ latestNode: 'a' }))).toThrow(InvalidStatementError)
+  })
+
   test('returns no scope without a latest node', () => {
     expect(
       readScope(createReadView(), createProof({ firstNode: null, latestNode: null })),

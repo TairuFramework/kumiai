@@ -4,6 +4,8 @@ export const MAX_TOPIC_PAGE_SIZE = 500
 
 const topicIDSchema = { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' } as const
 
+const sequenceIDSchema = { type: 'string', pattern: '^[0-9]+$', maxLength: 64 } as const
+
 const statementSchema = { type: 'string', contentEncoding: 'base64', maxLength: 4096 } as const
 
 export const hubProtocol = {
@@ -174,7 +176,7 @@ export const hubProtocol = {
       type: 'object',
       properties: {
         topicID: topicIDSchema,
-        after: { type: 'string', maxLength: 64 },
+        after: sequenceIDSchema,
         limit: { type: 'integer', minimum: 1, maximum: MAX_TOPIC_PAGE_SIZE },
         proof: statementSchema,
         liveHead: { type: 'boolean', const: true },
@@ -215,7 +217,7 @@ export const hubProtocol = {
     param: {
       type: 'object',
       properties: {
-        after: { type: 'string', maxLength: 64 },
+        after: sequenceIDSchema,
       },
       additionalProperties: false,
     },
@@ -224,7 +226,7 @@ export const hubProtocol = {
       properties: {
         ack: {
           type: 'array',
-          items: { type: 'string', maxLength: 64 },
+          items: sequenceIDSchema,
           maxItems: 1000,
         },
       },
