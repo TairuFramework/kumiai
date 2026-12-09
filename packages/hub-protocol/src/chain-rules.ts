@@ -1,4 +1,4 @@
-import { NodeUnknownError, SupersededError } from './errors.js'
+import { InvalidStatementError, NodeUnknownError, SupersededError } from './errors.js'
 import type { ChainNodeRecord, ChainProofRecord, ChainRecord } from './types.js'
 
 export type ChainView = {
@@ -119,10 +119,14 @@ export function readScope(view: ChainView, proof: ChainProofRecord): ReadScope |
     chainID: proof.chainID,
     node: proof.latestNode,
     floorEpoch: first.epoch,
-    path: path.map((node, index) => ({
-      nodeID: node.nodeID,
-      through: path[index + 1]?.acceptedSeq ?? null,
-    })),
+    path: path.map((node, index) => {
+      const next = path[index + 1]
+      if (next?.acceptedSeq === null) {
+        throw new InvalidStatementError(`Missing accepted sequence for node: ${next.nodeID}`)
+      }
+
+      return { nodeID: node.nodeID, through: next?.acceptedSeq ?? null }
+    }),
   }
 }
 

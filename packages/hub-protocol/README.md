@@ -208,6 +208,9 @@ Three more things a plausible store gets wrong:
   `AND is_last_resort` falls through and re-serves an ordinary, single-use package forever; a cap
   check that counts rows regardless of the flag charges the slot anyway.
 
+Wire `after` cursors and receive ack items must contain 1–64 ASCII decimal digits (`^[0-9]+$`).
+Hub-issued sequence IDs are 12-digit zero-padded decimals.
+
 ## `logPosition` is not `sequenceID`
 
 A pushed frame on `hub/v1/receive` carries both. `sequenceID` names its place in **this recipient's

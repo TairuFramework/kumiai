@@ -1,3 +1,4 @@
+import { createValidator } from '@sozai/schema'
 import { describe, expect, test } from 'vitest'
 
 import { hubProtocol } from '../src/protocol.js'
@@ -161,5 +162,34 @@ describe('hub/v1/wake/unregister', () => {
     expect(definition.type).toBe('request')
     expect(definition.param.additionalProperties).toBe(false)
     expect(Object.keys(definition.param.properties ?? {})).toEqual([])
+  })
+})
+
+describe('sequence cursor validation', () => {
+  const sites = [
+    [
+      'fetch after',
+      hubProtocol['hub/v1/topic/fetch'].param,
+      (value: string) => ({ topicID: 'A'.repeat(43), after: value }),
+    ],
+    ['receive after', hubProtocol['hub/v1/receive'].param, (value: string) => ({ after: value })],
+    ['receive ack', hubProtocol['hub/v1/receive'].send, (value: string) => ({ ack: [value] })],
+  ] as const
+
+  describe.each(sites)('%s', (_name, schema, param) => {
+    test.each(['', 'abc', '00000000000a', '-1', '1.0', ' 1', '١'])('rejects cursor %j', (value) => {
+      const validate = createValidator(schema)
+
+      expect(validate(param(value)).issues).toBeDefined()
+    })
+  })
+
+  test.each(sites)('%s accepts digit cursors up to 64 characters', (_name, schema, param) => {
+    const validate = createValidator(schema)
+
+    for (const value of ['0', '000000000001', '1'.repeat(64)]) {
+      expect(validate(param(value)).issues, value).toBeUndefined()
+    }
+    expect(validate(param('1'.repeat(65))).issues).toBeDefined()
   })
 })

@@ -7,7 +7,7 @@ import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import type { HubAttribution, HubProtocol, HubStore } from '@kumiai/hub-protocol'
 import { MAX_TOPIC_PAGE_SIZE } from '@kumiai/hub-protocol'
 import { fromB64, fromUTF, toB64, toB64U } from '@sozai/codec'
-import { describe, expect, test, vi } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { type AuthorizeRequest, createHandlers, type HubStoreErrorEvent } from '../src/handlers.js'
 import {
@@ -946,4 +946,57 @@ test('topic fetch defaults to the protocol cap and rejects oversized requests', 
   } finally {
     await testHub.dispose()
   }
+})
+
+describe('sequence cursor validation at the wire boundary', () => {
+  test.each(['', 'abc', '00000000000a'])('fetch rejects after %j', async (after) => {
+    const ctx = createTestHub()
+    onTestFinished(() => ctx.dispose())
+    const { client } = ctx.connect()
+    await client.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
+
+    await expect(
+      client.request('hub/v1/topic/fetch', { param: { topicID: TOPIC, after } }),
+    ).rejects.toThrow('Invalid protocol message')
+  })
+
+  test.each(['', 'abc', '00000000000a'])('receive rejects after %j', async (after) => {
+    const ctx = createTestHub()
+    onTestFinished(() => ctx.dispose())
+    const { client } = ctx.connect()
+    const channel = client.createChannel('hub/v1/receive', {
+      param: { after },
+      signal: AbortSignal.timeout(1000),
+    })
+
+    await expect(channel).rejects.toThrow('Invalid protocol message')
+  })
+
+  test('accepts a 12-digit after for fetch and receive', async () => {
+    const ctx = createTestHub()
+    onTestFinished(() => ctx.dispose())
+    const { client, identity } = ctx.connect()
+    await ctx.store.subscribe({ subscriberDID: identity.id, topicID: TOPIC })
+    const published = await ctx.store.publish({
+      senderDID: 'did:key:sender',
+      topicID: TOPIC,
+      payload: fromUTF('cursor'),
+      retain: 'log',
+    })
+    const after = '000000000000'
+
+    await expect(
+      client.request('hub/v1/topic/fetch', { param: { topicID: TOPIC, after } }),
+    ).resolves.toMatchObject({ messages: [{ sequenceID: published.sequenceID }] })
+    const channel = client.createChannel('hub/v1/receive', {
+      param: { after },
+      signal: AbortSignal.timeout(1000),
+    })
+    const closed = expect(channel).rejects.toEqual('Close')
+    const reader = channel.readable.getReader()
+
+    expect((await reader.read()).value?.sequenceID).toBe(published.sequenceID)
+    channel.close()
+    await closed
+  })
 })
