@@ -97,6 +97,32 @@ describe('the commit loop converges, serializes and journals', () => {
     },
   )
 
+  test('a build head mismatch rebuilds before journalling', async () => {
+    const hub = new FakeHub()
+    const journal = createMemoryCommitJournal()
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: new Uint8Array(32).fill(0x35),
+      options: { journal },
+    })
+    const build = buildLedgerCommit({ member: alice, tokens: [] })
+    let attempts = 0
+    try {
+      await alice.peer.commit({
+        build: async () => {
+          if (++attempts === 1) throw new HeadMismatchError()
+          return await build()
+        },
+      })
+      expect(attempts).toBe(2)
+      expect(journal.slot()).toBeNull()
+      expect(commitFrames(hub, new Uint8Array(32).fill(0x35))).toHaveLength(1)
+    } finally {
+      await alice.peer.dispose()
+    }
+  })
+
   test.each(['publish', 'build'] as const)(
     'a throwing discard callback allows full teardown during %s',
     async (stage) => {
@@ -168,6 +194,59 @@ describe('the commit loop converges, serializes and journals', () => {
       await expect(alice.peer.dispose()).resolves.toBeUndefined()
     },
   )
+
+  test('drained waits for an asynchronous discard returned after disposal', async () => {
+    const hub = new FakeHub()
+    const building = Promise.withResolvers<void>()
+    const releaseBuild = Promise.withResolvers<void>()
+    const discarding = Promise.withResolvers<void>()
+    const releaseDiscard = Promise.withResolvers<void>()
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret: new Uint8Array(32).fill(0x36),
+    })
+    const build = buildLedgerCommit({ member: alice, tokens: [] })
+    const committing = alice.peer
+      .commit({
+        build: async () => {
+          const pending = await build()
+          building.resolve()
+          await releaseBuild.promise
+          return {
+            ...pending,
+            onDiscarded: async () => {
+              discarding.resolve()
+              await releaseDiscard.promise
+              throw new Error('asynchronous discard failed')
+            },
+          }
+        },
+      })
+      .catch((error: unknown) => error)
+    try {
+      await building.promise
+      await alice.peer.dispose()
+      releaseBuild.resolve()
+      await discarding.promise
+      let drained = false
+      const draining = alice.peer.drained().then(() => {
+        drained = true
+      })
+      await committing
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(drained).toBe(false)
+      releaseDiscard.resolve()
+      await draining
+      expect(drained).toBe(true)
+    } finally {
+      releaseBuild.resolve()
+      releaseDiscard.resolve()
+      await committing
+      await alice.peer.dispose()
+    }
+  })
 
   test.each(['deadline', 'dispose'] as const)(
     'a throwing discard callback preserves abandonment during %s',

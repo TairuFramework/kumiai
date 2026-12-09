@@ -51,7 +51,21 @@ Proof, delegation and rotation signing require a hub anchor and refuse a `chainI
 from `deriveChainID` of its genesis key.
 Both refuse `kumiai/hub-epoch-key/v1` and `kumiai/ledger-entries/v1` through `exportSecret`.
 `createGroupMLS` supplies `hubAnchor()` from the immutable MLS anchor.
-Every pending commit builder supplies `signRotation`, which closes when `onAccepted` runs.
+Every pending commit builder supplies `signRotation`, which closes when `onAccepted` or
+`onDiscarded` runs. `onDiscarded` means this in-memory pending commit will never see `onAccepted`.
+It does not signal a hub refusal: a hub-accepted commit may be discarded and later adopted through
+journal replay. Never attach durable cleanup to this callback.
+`hubWitness` is `null` without a hub anchor; otherwise `needsController` says whether the child
+has no surviving parent DID other than the committer. Multiple leaves with one DID count once.
+`GroupMLS.hubController()` returns the verified controller `key`, zero-based `index` and `history`,
+or `null` without a hub anchor.
+
+`applyCommit` and `GroupMLS.processCommit` accept optional `CommitTransition` metadata containing
+signed rotation bytes and nullable handover and delegation bytes. Invalid bindings refuse with
+`refusal: 'transition'` before persistence. A removed receiver verifies the parent signature,
+epoch step and handover digest without deriving the child key.
+Member removal, lapse removal and proof revocation accept optional `hubHandover` signed statements;
+removals carrying a handover still require an admin committer.
 
 The signing helpers are also exported:
 
@@ -60,7 +74,7 @@ The signing helpers are also exported:
 - `signHubProofForHandle` / `SignHubProofForHandleParams` - sign a proof with the handle's epoch key.
 - `signHubDelegationForHandle` / `SignHubDelegationForHandleParams` - sign a delegation with the handle's epoch key.
 - `createRotationSigner` / `CreateRotationSignerParams` / `RotationSigner` - sign transitions between parent and child handles, including an appended handover's digest.
-- `withRotationSigner` / `WithRotationSignerParams` - attach signing and close it before the pending commit's acceptance callback.
+- `withRotationSigner` / `WithRotationSignerParams` - attach signing and close it before acceptance or discard.
 
 `publishRevokeProof` accepts any peer exposing `commit`.
 

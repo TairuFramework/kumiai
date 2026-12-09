@@ -2022,7 +2022,18 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
         await mls.prepareCommitBuild?.()
         assertLive()
-        const built = await build()
+        let built: PendingCommit
+        try {
+          built = await build()
+        } catch (error) {
+          if (!isHeadMismatch(error)) throw error
+          assertLive()
+          if (monotonicNow() >= deadline)
+            throw new CommitDeadlineError('commit: build kept rebasing past its deadline', {
+              cause: error,
+            })
+          continue
+        }
         const pending = wrapPendingCommit(boundary, built)
         let markedAccepted = false
         let discarded = false
@@ -2030,10 +2041,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           if (markedAccepted || discarded) return
           discarded = true
           pendingCommitDiscards.delete(discard)
-          notifyHost(() => {
-            if (disposed) built.onDiscarded()
-            else pending.onDiscarded()
-          }, undefined)
+          notifyHost(() => boundary.cleanup(() => built.onDiscarded()), undefined)
         }
         pendingCommitDiscards.add(discard)
         try {

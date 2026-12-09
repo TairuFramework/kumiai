@@ -19,6 +19,10 @@ import type { PendingCommit } from '@kumiai/rpc'
 import { guardedReplace, type HandleAccess } from './access.js'
 import { withRotationSigner } from './hub-signing.js'
 
+class RemovalSetChangedError extends Error {
+  override name = 'HeadMismatchError'
+}
+
 export type CommitBuild = () => Promise<PendingCommit>
 
 export type PendingCommitOptions<TResult> = {
@@ -222,7 +226,18 @@ export async function publishLapseRemoval(
         let built = await removeLapsedLeaves(group)
         if (built.result == null) throw new NoLapsedLeaves()
         const hubHandover = await params.prepareHandover?.({ group, removedDIDs: built.removed })
-        if (hubHandover != null) built = await removeLapsedLeaves(group, { hubHandover })
+        if (hubHandover != null) {
+          const prepared = new Set(built.removed)
+          built = await removeLapsedLeaves(group, { hubHandover })
+          if (
+            prepared.size !== new Set(built.removed).size ||
+            built.removed.some((did) => !prepared.has(did))
+          ) {
+            throw new RemovalSetChangedError(
+              'Lapsed removal set changed during handover preparation',
+            )
+          }
+        }
         if (built.result == null) throw new NoLapsedLeaves()
         const result: LapseRemovalCommitResult = {
           ...built.result,

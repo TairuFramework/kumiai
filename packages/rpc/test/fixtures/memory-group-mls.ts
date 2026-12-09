@@ -970,9 +970,13 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
           throw new MissingLedgerEntriesError(stillMissing)
         }
       }
-      commits += 1
       const epochBefore = epoch
-      enact(parsed, commit)
+      try {
+        enact(parsed, commit)
+      } catch {
+        return { advanced: false, epochBefore, epochAfter: epoch, refusal: 'invalid' }
+      }
+      commits += 1
       return { advanced: true, epochBefore, epochAfter: epoch }
     },
     async isLedgerComplete() {

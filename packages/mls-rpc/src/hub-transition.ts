@@ -5,8 +5,13 @@ import {
   digestSignedHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
-import { type GroupHandle, readHubAnchorKeys } from '@kumiai/mls'
-import type { CommitTransition } from '@kumiai/rpc'
+import {
+  type GroupExtension,
+  type GroupHandle,
+  HUB_CONTROLLER_EXTENSION_TYPE,
+  readHubAnchorKeys,
+} from '@kumiai/mls'
+import type { CommitTransition, HubEpochKey } from '@kumiai/rpc'
 import { equalBytes } from '@sozai/bytes'
 
 import { readHubEpochKey, rotationHandover } from './hub-signing.js'
@@ -15,27 +20,46 @@ export class HubTransitionError extends Error {
   name = 'HubTransitionError'
 }
 
+export type CommitTransitionParent = {
+  chainID: Uint8Array
+  key: HubEpochKey
+  extensions: Array<GroupExtension>
+}
+
+export async function readCommitTransitionParent(
+  parent: GroupHandle,
+): Promise<CommitTransitionParent> {
+  const anchor = readHubAnchorKeys(parent.anchor)
+  if (anchor == null) throw new HubTransitionError('Missing hub anchor')
+  return {
+    chainID: deriveChainID(anchor.genesisKey),
+    key: await readHubEpochKey(parent),
+    extensions: parent.extensions().filter(({ type }) => type === HUB_CONTROLLER_EXTENSION_TYPE),
+  }
+}
+
 export type VerifyCommitTransitionParams = {
-  parent: GroupHandle
+  parent: CommitTransitionParent
   candidate: GroupHandle
   transition: CommitTransition
+  candidateExtensions: Array<GroupExtension>
 }
 
 export async function verifyCommitTransition({
   parent,
   candidate,
   transition,
+  candidateExtensions,
 }: VerifyCommitTransitionParams): Promise<void> {
   try {
     const signed = decodeSignedHubStatement(transition.rotation)
-    const anchor = readHubAnchorKeys(parent.anchor)
     const candidateAnchor = readHubAnchorKeys(candidate.anchor)
-    if (anchor == null || candidateAnchor == null) throw new Error('Missing hub anchor')
-    const chainID = deriveChainID(anchor.genesisKey)
+    if (candidateAnchor == null) throw new Error('Missing hub anchor')
+    const chainID = parent.chainID
     if (!equalBytes(chainID, deriveChainID(candidateAnchor.genesisKey))) {
       throw new Error('Candidate hub anchor mismatch')
     }
-    const parentKey = await readHubEpochKey(parent)
+    const parentKey = parent.key
     const parentNode = deriveNodeID({ chainID, publicKey: parentKey.publicKey })
     let signer = parentKey.publicKey
     const delegation =
@@ -53,18 +77,25 @@ export async function verifyCommitTransition({
       signer = delegation.delegateKey
     }
     const rotation = verifyHubStatement({ signed, publicKey: signer, kind: 'rotation' })
-    const childKey = await readHubEpochKey(candidate)
+    const childKey = candidate
+      .listMembers()
+      .some(({ leafIndex }) => leafIndex === candidate.ownLeafIndex)
+      ? await readHubEpochKey(candidate)
+      : null
     if (
       !equalBytes(rotation.parent, parentNode) ||
-      rotation.epoch !== childKey.epoch ||
+      (childKey != null && rotation.epoch !== childKey.epoch) ||
       rotation.epoch !== parentKey.epoch + 1 ||
-      !equalBytes(rotation.childKey, childKey.publicKey) ||
+      (childKey != null && !equalBytes(rotation.childKey, childKey.publicKey)) ||
       !equalBytes(rotation.chainID, chainID) ||
       (delegation != null && delegation.requesterDID !== rotation.committerDID)
     ) {
       throw new Error('Rotation bindings mismatch')
     }
-    const appended = rotationHandover(parent, candidate)
+    const appended = rotationHandover(
+      { extensions: () => parent.extensions },
+      { extensions: () => candidateExtensions },
+    )
     if (appended == null) {
       if (transition.handover != null || rotation.handover != null) {
         throw new Error('Unexpected handover')

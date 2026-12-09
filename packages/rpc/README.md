@@ -192,12 +192,27 @@ Hosts implementing either port must supply these members and pass the contract s
 
 `PendingCommit.signRotation` is optional in the port and takes a `RotationTranscript`, returning `SignedRotation`.
 The transcript binds `chainID`, `committerDID`, `commitTopic`, `expectedHead` and `publishID`.
-The result carries `epoch`, `parent`, `child`, `childKey` and `signed`.
+The result carries `epoch`, `parent`, `child`, `childKey`, `signed` and nullable signed `handover`.
 Every pending commit built by `@kumiai/mls-rpc` supplies this signer.
 Proof, delegation and rotation signing require a hub anchor and a `chainID` equal to
-`deriveChainID` of its genesis key. Rotation signing refuses after acceptance and requires the
+`deriveChainID` of its genesis key. Rotation signing refuses after acceptance or discard and requires the
 child epoch to be the parent epoch plus one; the parent epoch key signs the statement.
 `exportRecoverySecret` must return at least 32 bytes.
+
+`PendingCommit.onDiscarded()` means this in-memory pending commit will never see `onAccepted`.
+It is not a hub refusal: a hub-accepted commit may still be discarded and later adopted through
+journal replay. Never attach durable cleanup to `onDiscarded`.
+`PendingCommit.hubWitness` is `null` for an unanchored group, otherwise `{ needsController }`.
+It requires controller adoption when the child has no surviving parent DID other than the
+committer; multiple leaves sharing a DID count once and new Welcome members do not count.
+
+`GroupMLS.hubController()` returns `{ key, index, history }` for the verified controller chain,
+or `null` without a hub anchor. The index starts at zero and `history[index]` is the current key.
+`processCommit` accepts optional `CommitTransition` metadata: signed `rotation` bytes and nullable
+`handover` and `delegation` bytes. A mismatch refuses with `refusal: 'transition'` before persistence.
+The MLS removal builders accept optional `hubHandover`, including lapse removal and proof
+revocation, and carry its digest in the rotation. A removal with a handover still requires an admin.
+
 
 ## What a host must supply for the commit lane
 

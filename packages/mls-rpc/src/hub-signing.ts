@@ -98,14 +98,17 @@ export async function signHubDelegationForHandle({
   }
 }
 
-function readControllerChain(handle: GroupHandle) {
+function readControllerChain(handle: Pick<GroupHandle, 'extensions'>) {
   const extension = handle.extensions().find(({ type }) => type === HUB_CONTROLLER_EXTENSION_TYPE)
   return extension == null ? [] : decodeHubControllerChain(extension.data)
 }
 
 type RotationHandover = { statement: SignedHubStatement; digest: Uint8Array }
 
-export function rotationHandover(parent: GroupHandle, child: GroupHandle): RotationHandover | null {
+export function rotationHandover(
+  parent: Pick<GroupHandle, 'extensions'>,
+  child: Pick<GroupHandle, 'extensions'>,
+): RotationHandover | null {
   const before = readControllerChain(parent)
   const after = readControllerChain(child)
   if (

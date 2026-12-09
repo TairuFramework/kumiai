@@ -307,7 +307,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
 
       test('more than 64 handovers are refused', async () => {
         const group = await createGroup({
-          size: 1,
+          size: 2,
           id: 'controller-chain-limit',
           hub: { genesisKey, initialControllerKey: c0.publicKey },
         })
@@ -336,22 +336,26 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           for (const { mls } of group.members) {
             expect((await mls.hubController())?.index).toBe(64)
           }
-          const overflow = async () => {
-            const commit = await group.buildHubHandover(
-              signHubStatement({
-                secretKey: signer.secretKey,
-                statement: {
-                  kind: 'controllerHandover',
-                  chainID: deriveChainID(genesisKey),
-                  epoch: before,
-                  index: 65,
-                  controllerKey: c0.publicKey,
-                },
-              }),
-            )
-            for (const { mls } of group.members) await mls.processCommit(commit)
+          const commit = await group.buildHubHandover(
+            signHubStatement({
+              secretKey: signer.secretKey,
+              statement: {
+                kind: 'controllerHandover',
+                chainID: deriveChainID(genesisKey),
+                epoch: before,
+                index: 65,
+                controllerKey: c0.publicKey,
+              },
+            }),
+          )
+          for (const { mls } of group.members) {
+            expect(await mls.processCommit(commit)).toMatchObject({
+              advanced: false,
+              epochBefore: before,
+              epochAfter: before,
+              refusal: 'invalid',
+            })
           }
-          await expect(overflow()).rejects.toThrow()
           for (const { mls } of group.members) {
             expect(await mls.readEpoch()).toBe(before)
             expect((await mls.hubController())?.index).toBe(64)
@@ -359,7 +363,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         } finally {
           await group.dispose?.()
         }
-      }, 180_000)
+      }, 360_000)
 
       test('accepted recovery adopts the responder controller history across a handover', async () => {
         const group = await createGroup({

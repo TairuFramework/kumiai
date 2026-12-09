@@ -1,6 +1,8 @@
 import { normalizeDID } from '@kokuin/token'
 import {
   CommitRejectedError,
+  defaultCommitPolicy,
+  type GroupExtension,
   type GroupHandle,
   MissingLedgerEntriesError,
   readMessageEpoch,
@@ -14,7 +16,11 @@ import type {
   RosterEntry,
 } from '@kumiai/rpc'
 
-import { HubTransitionError, verifyCommitTransition } from './hub-transition.js'
+import {
+  HubTransitionError,
+  readCommitTransitionParent,
+  verifyCommitTransition,
+} from './hub-transition.js'
 import type { LedgerEntrySlot } from './mls.js'
 
 const CONTROL_TYPE_PREFIX = 'kumiai.'
@@ -85,7 +91,8 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
     return refused(committerDID)
   }
 
-  const parent = params.transition == null ? undefined : handle.clone()
+  let candidateExtensions: Array<GroupExtension> = handle.extensions()
+  const callerPolicy = handle.commitPolicy
 
   let persistFailed = false
   let persisted = false
@@ -105,8 +112,23 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
       }),
   )
   try {
+    const parent = params.transition == null ? undefined : await readCommitTransitionParent(handle)
     await handle.processMessage({
       message: commit,
+      ...(params.transition != null && {
+        commitPolicy: (change, context) => {
+          if (change.kind === 'commit') {
+            for (const proposal of change.proposals) {
+              if (proposal.kind === 'groupContextExtensions')
+                candidateExtensions = proposal.extensions
+            }
+          }
+          if (callerPolicy != null) return callerPolicy(change, context)
+          return handle.anchor.controller == null
+            ? defaultCommitPolicy({ incoming: change, context })
+            : 'accept'
+        },
+      }),
       resolveCarriedTokens: params.resolveCarriedTokens,
       yield: params.yield,
       ...((persist != null || params.transition != null) && {
@@ -115,6 +137,7 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
             await verifyCommitTransition({
               parent,
               candidate: current,
+              candidateExtensions,
               transition: params.transition,
             })
           }

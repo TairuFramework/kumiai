@@ -1,5 +1,5 @@
 import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
-import { commitHubHandover, serializeGroupState } from '@kumiai/mls'
+import { serializeGroupState } from '@kumiai/mls'
 import {
   createGroupCrypto,
   createGroupMLS,
@@ -28,6 +28,7 @@ import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
+import { createHubHandoverBuilder } from './fixtures/hub-handover-builder.js'
 import { createManualScheduler, createRegistryGroup } from './fixtures/registry-world.js'
 
 const runtime = createRuntime()
@@ -293,14 +294,7 @@ testGroupMLSConformance({
         if (member == null) throw new Error('missing real member')
         return sealRealRecoveryVerdict({ member, request, verdict })
       },
-      buildHubHandover: async (handover) => {
-        const result = await commitHubHandover({ group: group.real.committer.handle, handover })
-        group.real.committer.handle = result.newGroup
-        return {
-          commit: result.commitMessage,
-          context: { senderDID: group.real.committer.identity.id },
-        }
-      },
+      buildHubHandover: createHubHandoverBuilder(group.real),
       buildCommit: async (options) => {
         const parent = group.real.committer.handle
         const commit = await buildRealCommit(group.real, options ?? {})
