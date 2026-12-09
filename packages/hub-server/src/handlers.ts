@@ -9,9 +9,11 @@ import type {
   HubProtocol,
   HubStore,
   StoredMessage,
+  TopicBinding,
   WakeRegistry,
 } from '@kumiai/hub-protocol'
 import {
+  AuthorizationDeniedError,
   HUB_ERROR_CODES,
   hubErrorCodeOf,
   InvalidPayloadError,
@@ -20,6 +22,7 @@ import {
   keyPackageDigest,
   MAX_TOPIC_PAGE_SIZE,
   ProofRequiredError,
+  StaleViewError,
   wakeRecipientKeyProblem,
 } from '@kumiai/hub-protocol'
 import { fromB64, toB64 } from '@sozai/codec'
@@ -32,6 +35,7 @@ import {
   type ReadAction,
   type ReadAuthorization,
 } from './chain.js'
+import { createChainCache } from './chain-cache.js'
 import { createRateLimiter, type RateLimitConfig } from './rateLimit.js'
 import { ReceiveCredit, ReceivePump } from './receive-pump.js'
 import type { HubClientRegistry, LiveMessage } from './registry.js'
@@ -256,8 +260,10 @@ function toReceiveFrame(message: StoredMessage): ReceiveFrame {
 
 export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<HubProtocol> {
   const { store, registry } = params
+  const cache = createChainCache({ store })
   const chain = createChainLayer({
     store,
+    cache,
     serverDID: params.serverDID,
     onProved: ({ did, chainID }) => registry.onProved(did, chainID),
     now: params.now ?? (() => Math.floor(Date.now() / 1000)),
@@ -335,10 +341,12 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     did: string
     topicID: string
     proof?: string
+    binding?: TopicBinding | null
     rateLimitMessage?: string
   }): Promise<ReadAuthorization> {
     try {
-      const binding = await store.getTopicBinding({ topicID: params.topicID })
+      const binding =
+        params.binding === undefined ? await cache.binding(params.topicID) : params.binding
       if (binding !== null && params.rateLimitMessage)
         consumeDID(params.did, params.rateLimitMessage)
       return await chain.authorizeRead({
@@ -416,7 +424,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const senderDID = getClientDID(ctx)
       let authorization: PublishAuthorization
       try {
-        const binding = await store.getTopicBinding({ topicID })
+        const binding = await cache.binding(topicID)
         const replay = await chain.findReplay({
           binding,
           did: senderDID,
@@ -596,7 +604,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     'hub/v1/topic/fetch': (async (ctx) => {
       const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       const subscriberDID = getClientDID(ctx)
-      const allowed = await authorizeRead({
+      let allowed = await authorizeRead({
         action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
         did: subscriberDID,
         topicID,
@@ -616,30 +624,51 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           message: decision.reason ?? 'Not authorized to fetch topic',
         })
       }
-      try {
-        const result = await store.fetchTopic({
-          subscriberDID,
-          topicID,
-          after,
-          limit,
-          ...(allowed.kind === 'scoped' ? { scope: allowed.scope } : {}),
-          ...(allowed.kind === 'liveHead'
-            ? { liveHead: { chainID: allowed.binding.chainID } }
-            : {}),
-        })
-        return {
-          messages: result.messages.map((message) => ({
-            sequenceID: message.sequenceID,
-            senderDID: message.senderDID,
-            topicID: message.topicID,
-            payload: toB64(message.payload),
-          })),
-          head: result.head,
-          oldest: result.oldest,
-          gap: result.gap,
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const result = await store.fetchTopic({
+            expectedBinding: allowed.kind === 'unbound' ? null : allowed.binding,
+            subscriberDID,
+            topicID,
+            after,
+            limit,
+            ...(allowed.kind === 'scoped' ? { scope: allowed.scope } : {}),
+            ...(allowed.kind === 'liveHead'
+              ? {
+                  liveHead: {
+                    chainID: allowed.binding.chainID,
+                    node: allowed.node,
+                    expect: allowed.expect,
+                  },
+                }
+              : {}),
+          })
+          return {
+            messages: result.messages.map((message) => ({
+              sequenceID: message.sequenceID,
+              senderDID: message.senderDID,
+              topicID: message.topicID,
+              payload: toB64(message.payload),
+            })),
+            head: result.head,
+            oldest: result.oldest,
+            gap: result.gap,
+          }
+        } catch (error) {
+          if (error instanceof StaleViewError) {
+            if (attempt === 1)
+              rethrowAsHandlerError(new AuthorizationDeniedError('Chain view changed during fetch'))
+            allowed = await authorizeRead({
+              action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
+              did: subscriberDID,
+              topicID,
+            })
+            if (allowed.kind !== 'scoped' && allowed.kind !== 'liveHead')
+              rethrowAsHandlerError(new AuthorizationDeniedError('Chain read no longer authorised'))
+            continue
+          }
+          rethrowAsHandlerError(error)
         }
-      } catch (error) {
-        rethrowAsHandlerError(error)
       }
     }) as RequestHandler<HubProtocol, 'hub/v1/topic/fetch'>,
     'hub/v1/unsubscribe': (async (ctx) => {
@@ -679,8 +708,16 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       registry.register(clientDID)
 
       const authCache = new Map<string, { allow: boolean; expiresAt: number }>()
-      const gate = async (topicID: string): Promise<boolean> => {
-        const allowed = await authorizeRead({ action: 'receive/deliver', did: clientDID, topicID })
+      const gate = async (
+        topicID: string,
+        binding: TopicBinding | null | undefined,
+      ): Promise<boolean> => {
+        const allowed = await authorizeRead({
+          action: 'receive/deliver',
+          did: clientDID,
+          topicID,
+          binding,
+        })
         if (allowed.kind !== 'unbound') return allowed.kind !== 'denied'
         const key = `${clientDID} ${topicID}`
         const now = monotonicNow()
@@ -704,7 +741,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       let receiveToken: symbol | undefined
 
       let phase: 'draining' | 'live' = 'draining'
-      const liveBuffer: Array<ReceiveFrame> = []
+      const liveBuffer: Array<{ frame: ReceiveFrame; binding: TopicBinding | null | undefined }> =
+        []
       let lastServed = ''
       let pending = 0
       let tornDown = false
@@ -746,6 +784,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         if (pump == null) {
           pump = new ReceivePump({
             store,
+            cache,
             did: clientDID,
             chainID,
             credit,
@@ -802,7 +841,13 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         resolveDone()
       }
 
-      function pushWrite(frame: ReceiveFrame): void {
+      function pushWrite({
+        frame,
+        binding,
+      }: {
+        frame: ReceiveFrame
+        binding: TopicBinding | null | undefined
+      }): void {
         if (tornDown) return
         pending++
         if (pending > receiveBufferLimit) {
@@ -816,7 +861,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             if (!(await credit.acquire(bytes))) return
             if (tornDown) return
             await writer.ready
-            if (!(await gate(frame.topicID))) {
+            if (!(await gate(frame.topicID, binding))) {
               credit.release(bytes)
               return
             }
@@ -845,9 +890,9 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             finish()
             return
           }
-          liveBuffer.push(frame)
+          liveBuffer.push({ frame, binding: undefined })
         } else {
-          pushWrite(frame)
+          pushWrite({ frame, binding: undefined })
         }
       }
 
@@ -904,8 +949,10 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           })
           for (const msg of result.messages) {
             if (tornDown) break
-            if ((await store.getTopicBinding({ topicID: msg.topicID })) != null) continue
-            pushWrite(toReceiveFrame(msg))
+            const binding =
+              msg.binding === undefined ? await cache.binding(msg.topicID) : msg.binding
+            if (binding !== null) continue
+            pushWrite({ frame: toReceiveFrame(msg), binding })
             await writeChain
           }
           await writeChain
@@ -919,8 +966,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             break
           }
           const batch = liveBuffer.splice(0)
-          for (const frame of batch) {
-            if (frame.sequenceID > lastServed) pushWrite(frame)
+          for (const entry of batch) {
+            if (entry.frame.sequenceID > lastServed) pushWrite(entry)
           }
           await writeChain
         }

@@ -31,6 +31,7 @@ describe('hub migrations', () => {
       '2-subscription-generation',
       '3-hub-chain',
       '4-hub-path-reads',
+      '5-hub-hot-path',
     ])
   })
 
@@ -106,6 +107,7 @@ describe.each(backends())('subscription migration ($name)', (backend) => {
         delete migrations['2-subscription-generation']
         delete migrations['3-hub-chain']
         delete migrations['4-hub-path-reads']
+        delete migrations['5-hub-hot-path']
         return migrations
       },
     })
@@ -162,6 +164,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
         const migrations = hubStoreMigrations(ctx)
         delete migrations['3-hub-chain']
         delete migrations['4-hub-path-reads']
+        delete migrations['5-hub-hot-path']
         return migrations
       },
     })
@@ -175,6 +178,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
       backend.name === 'postgres' ? Buffer.from([0, 128, 255]) : new Uint8Array([0, 128, 255])
     const chain = {
       chain_id: 'chain',
+      version: 1,
       genesis: bytes,
       genesis_key: bytes,
       rendezvous_key: bytes,
@@ -359,6 +363,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
         const migrations = hubStoreMigrations(ctx)
         delete migrations['3-hub-chain']
         delete migrations['4-hub-path-reads']
+        delete migrations['5-hub-hot-path']
         return migrations
       },
     })
@@ -442,20 +447,64 @@ describe.each(backends())('path reads migration ($name)', (backend) => {
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
         delete migrations['4-hub-path-reads']
+        delete migrations['5-hub-hot-path']
         return migrations
       },
     })
-    const store = await getHubStore(legacy)
     const data = chainFixture()
-    await store.registerChain(data)
-    await store.recordProof({ chainID: data.chain.chainID, did: DID, nodeID: data.root.nodeID })
-    const topicID = data.chain.commitTopicID
-    await store.subscribe({
-      topicID,
-      subscriberDID: DID,
-      chain: { chainID: data.chain.chainID, kind: 'commit' },
-    })
+    const { chain, root } = data
+    const topicID = chain.commitTopicID
     const tables = await hubTables(legacy)
+    await sql`INSERT INTO ${sql.table('hub_chains')} (
+      chain_id, genesis, genesis_key, rendezvous_key, initial_controller_key,
+      root_id, commit_topic_id, rendezvous_topic_id, controller_seq, controller_key, handover_count
+    ) VALUES (${chain.chainID}, ${chain.genesis}, ${chain.genesisKey}, ${chain.rendezvousKey},
+      ${chain.initialControllerKey}, ${chain.rootID}, ${chain.commitTopicID},
+      ${chain.rendezvousTopicID}, 0, ${chain.controllerKey}, 0)`.execute(tables)
+    await tables
+      .insertInto('hub_chain_bindings')
+      .values([
+        { topic_id: chain.commitTopicID, chain_id: chain.chainID, kind: 'commit' },
+        { topic_id: chain.rendezvousTopicID, chain_id: chain.chainID, kind: 'rendezvous' },
+      ])
+      .execute()
+    await tables
+      .insertInto('hub_chain_nodes')
+      .values({
+        chain_id: chain.chainID,
+        node_id: root.nodeID,
+        parent_id: null,
+        epoch: 0,
+        key: root.key,
+        committer_did: null,
+        publish_id: null,
+        accepted_seq: null,
+        rotation: null,
+        delegation: null,
+        handover: null,
+        handover_key: null,
+        state: 'live',
+        adopted_child: null,
+      })
+      .execute()
+    await tables
+      .insertInto('hub_chain_proofs')
+      .values({
+        chain_id: chain.chainID,
+        did: DID,
+        first_node: root.nodeID,
+        latest_node: root.nodeID,
+        rendezvous: 0,
+      })
+      .execute()
+    await tables
+      .insertInto('hub_subscriptions')
+      .values({
+        topic_id: topicID,
+        subscriber_did: DID,
+        last_active_at: Date.now(),
+      })
+      .execute()
     const sequenceID = '000000000002'
     await tables
       .insertInto('hub_messages')
@@ -487,7 +536,18 @@ describe.each(backends())('path reads migration ($name)', (backend) => {
     const scope = readScope(view, proof)
     if (scope == null) throw new Error('Missing upgraded scope')
     for (const after of [undefined, '000000000001', sequenceID, '000000000003']) {
-      const result = await upgraded.fetchTopic({ topicID, subscriberDID: DID, scope, after })
+      const result = await upgraded.fetchTopic({
+        topicID,
+        subscriberDID: DID,
+        scope: {
+          ...scope,
+          expect: {
+            version: view.chain.version,
+            proof: { did: DID, firstNode: proof.firstNode, latestNode: proof.latestNode },
+          },
+        },
+        after,
+      })
       expect(result.messages).toEqual([])
       expect(result.gap).toBe(after == null || after < sequenceID)
     }
@@ -626,5 +686,71 @@ describe.each(backends())('chain storage isolation ($name)', (backend) => {
         })
       )?.acceptedSeq,
     ).toBe(acceptedB.sequenceID)
+  })
+})
+
+describe.each(backends())('hot path migration ($name)', (backend) => {
+  afterEach(() => backend.cleanup())
+
+  test('upgrading to 5-hub-hot-path', async () => {
+    const reopen = await backend.createReopenable()
+    const legacy = reopen()
+    legacy.register({
+      ...createHubStoreDefinition(),
+      migrations(ctx) {
+        const migrations = hubStoreMigrations(ctx)
+        delete migrations['5-hub-hot-path']
+        return migrations
+      },
+    })
+    const tables = await hubTables(legacy)
+    await sql`INSERT INTO ${sql.table('hub_chains')} (
+      chain_id, genesis, genesis_key, rendezvous_key, initial_controller_key,
+      root_id, commit_topic_id, rendezvous_topic_id, controller_seq, controller_key, handover_count
+    ) VALUES ('legacy', ${new Uint8Array([1])}, ${new Uint8Array([2])}, ${new Uint8Array([3])},
+      NULL, 'root', 'commit', 'rendezvous', 0, NULL, 0)`.execute(tables)
+    await tables
+      .insertInto('hub_subscriptions')
+      .values({
+        topic_id: 'subscription',
+        subscriber_did: DID,
+        last_active_at: 1,
+      })
+      .execute()
+    await tables
+      .insertInto('hub_messages')
+      .values({
+        topic_id: 'mailbox',
+        sequence_id: '1',
+        sender_did: DID,
+        payload: new Uint8Array([1]),
+        stored_at: 1,
+        retain: 'mailbox',
+      })
+      .execute()
+    await tables
+      .insertInto('hub_chain_bindings')
+      .values({
+        topic_id: 'binding',
+        chain_id: 'legacy',
+        kind: 'member',
+      })
+      .execute()
+    await tables.insertInto('hub_topics').values({ topic_id: 'topic', head: '1' }).execute()
+    await legacy.close()
+    const db = reopen()
+    db.register(createHubStoreDefinition())
+    const upgraded = await hubTables(db)
+    expect(
+      await upgraded.selectFrom('hub_chains').select(['chain_id', 'version']).execute(),
+    ).toEqual([{ chain_id: 'legacy', version: 1 }])
+    expect(
+      await upgraded.selectFrom('hub_topic_fences').selectAll().orderBy('topic_id').execute(),
+    ).toEqual([
+      { topic_id: 'binding', touched: 0 },
+      { topic_id: 'mailbox', touched: 0 },
+      { topic_id: 'subscription', touched: 0 },
+      { topic_id: 'topic', touched: 0 },
+    ])
   })
 })

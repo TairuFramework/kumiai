@@ -71,7 +71,12 @@ export type HubTables = {
     node_id: ColumnType<string | null, string | null | undefined, string | null>
     recorded_at: number
   }
+  hub_topic_fences: {
+    topic_id: string
+    touched: number
+  }
   hub_chains: {
+    version: number
     chain_id: string
     genesis: Uint8Array
     genesis_key: Uint8Array

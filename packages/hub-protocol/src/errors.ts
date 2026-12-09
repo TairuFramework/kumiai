@@ -170,3 +170,7 @@ export function hubErrorFromCode({ code, message }: HubErrorFromCodeParams): Err
       return null
   }
 }
+
+export class StaleViewError extends Error {
+  override name = 'StaleViewError'
+}

@@ -45,7 +45,6 @@ import {
   isFrameVisible,
   isWitness,
   KeyPackageQuotaExceededError,
-  liveTip,
   NodeUnknownError,
   NotSubscribedError,
   ProofRequiredError,
@@ -54,6 +53,7 @@ import {
   planAdoption,
   RetentionExceededError,
   StaleEpochError,
+  StaleViewError,
   SubscriptionQuotaExceededError,
   SupersededError,
   TopicInUseError,
@@ -142,6 +142,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
 
   const chains = new Map<string, ChainRecord>()
   const nodes = new Map<string, Map<string, ChainNodeRecord>>()
+  const acceptedRotations = new Map<string, Map<string, ChainNodeRecord>>()
   const bindings = new Map<string, TopicBinding>()
   const proofs = new Map<string, Map<string, ChainProofRecord>>()
   const proofNodes = new Map<string, Map<string, Set<string>>>()
@@ -178,6 +179,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     const deepest = path.at(-1)
     view.chain.controllerKey =
       (deepest?.handoverKey ?? view.chain.initialControllerKey)?.slice() ?? null
+    view.chain.version += 1
     view.chain.handoverCount = path.length
     handovers.set(
       view.chain.chainID,
@@ -273,7 +275,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
       if (chain.commitTopicID === chain.rendezvousTopicID)
         throw new TopicInUseError(chain.commitTopicID)
-      chains.set(chain.chainID, structuredClone(chain))
+      chains.set(chain.chainID, structuredClone({ ...chain, version: 1 }))
       nodes.set(chain.chainID, new Map([[root.nodeID, structuredClone(root)]]))
       bindings.set(chain.commitTopicID, { chainID: chain.chainID, kind: 'commit' })
       bindings.set(chain.rendezvousTopicID, { chainID: chain.chainID, kind: 'rendezvous' })
@@ -299,6 +301,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
 
     async getTopicBinding({ topicID }: GetTopicBindingParams): Promise<TopicBinding | null> {
       return structuredClone(bindings.get(topicID) ?? null)
+    },
+
+    async getChainVersion({ chainID }: GetChainParams): Promise<number | null> {
+      return chains.get(chainID)?.version ?? null
     },
 
     async getChainView({ chainID }: GetChainParams): Promise<ChainView | null> {
@@ -374,11 +380,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       chainID,
       publishID,
     }: FindAcceptedRotationParams): Promise<ChainNodeRecord | null> {
-      return structuredClone(
-        Array.from(nodes.get(chainID)?.values() ?? []).find(
-          (node) => node.publishID === publishID,
-        ) ?? null,
-      )
+      return structuredClone(acceptedRotations.get(chainID)?.get(publishID) ?? null)
     },
 
     async adoptByController({
@@ -411,9 +413,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       if (input != null) {
         view = chainView(input.chainID)
         if (rotation != null) {
-          const accepted = Array.from(view.nodes.values()).find(
-            (node) => node.publishID === params.publishID,
-          )
+          const accepted =
+            params.publishID == null
+              ? null
+              : acceptedRotations.get(input.chainID)?.get(params.publishID)
           if (accepted != null) {
             if (
               accepted.rotation == null ||
@@ -473,7 +476,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
 
       if (rotation == null && params.publishID != null) {
-        const accepted = publishRecords.get(params.publishID)
+        const accepted = publishRecords.get(JSON.stringify([params.topicID, params.publishID]))
         if (accepted !== undefined) {
           return {
             sequenceID: accepted.sequenceID,
@@ -497,7 +500,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       counter++
       const sequenceID = formatSequenceID(counter)
       if (rotation == null && params.publishID != null) {
-        publishRecords.set(params.publishID, { sequenceID, nodeID })
+        publishRecords.set(JSON.stringify([params.topicID, params.publishID]), {
+          sequenceID,
+          nodeID,
+        })
       }
 
       if (rotation != null && view != null) {
@@ -542,10 +548,19 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
       entries.set(sequenceID, entry)
       if (rotation != null && view != null) {
-        view.nodes.set(
-          rotation.child.nodeID,
-          structuredClone({ ...rotation.child, state: 'live', acceptedSeq: sequenceID }),
-        )
+        view.chain.version += 1
+        const node: ChainNodeRecord = structuredClone({
+          ...rotation.child,
+          state: 'live',
+          acceptedSeq: sequenceID,
+        })
+        view.nodes.set(rotation.child.nodeID, node)
+        if (node.publishID != null) {
+          const byPublishID =
+            acceptedRotations.get(node.chainID) ?? new Map<string, ChainNodeRecord>()
+          byPublishID.set(node.publishID, node)
+          acceptedRotations.set(node.chainID, byPublishID)
+        }
       }
 
       let log = topicLogs.get(params.topicID)
@@ -597,7 +612,14 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       })
       const messages = available.slice(0, params.limit).flatMap((sequenceID) => {
         const entry = entries.get(sequenceID)
-        return entry == null ? [] : [asStoredMessage(entry)]
+        return entry == null
+          ? []
+          : [
+              {
+                ...asStoredMessage(entry),
+                binding: structuredClone(bindings.get(entry.topicID) ?? null),
+              },
+            ]
       })
       return {
         messages,
@@ -650,7 +672,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       for (const sequenceID of selected) {
         const entry = entries.get(sequenceID)
         if (entry != null) {
-          resultMessages.push(asStoredMessage(entry))
+          resultMessages.push({
+            ...asStoredMessage(entry),
+            binding: structuredClone(bindings.get(entry.topicID) ?? null),
+          })
         }
       }
 
@@ -664,9 +689,39 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     },
 
     async fetchTopic(params: FetchTopicParams): Promise<FetchTopicResult> {
+      if (params.expectedBinding !== undefined) {
+        const binding = bindings.get(params.topicID) ?? null
+        if (
+          binding?.chainID !== params.expectedBinding?.chainID ||
+          binding?.kind !== params.expectedBinding?.kind
+        )
+          throw new StaleViewError('Topic binding changed')
+      }
+      const state = params.liveHead ?? params.scope
+      const chain = state == null ? null : chains.get(state.chainID)
+      if (state != null) {
+        const expected = state.expect
+        const proof = proofs.get(state.chainID)?.get(params.subscriberDID)
+        if (
+          chain?.version !== expected.version ||
+          expected.proof.did !== params.subscriberDID ||
+          proof == null ||
+          proof.firstNode !== expected.proof.firstNode ||
+          proof.latestNode !== expected.proof.latestNode
+        ) {
+          throw new StaleViewError('Chain version or reader proof changed')
+        }
+      }
+      const nodeHead = (nodeID: string) => {
+        if (state == null) return null
+        return (
+          commitHeads.get(state.chainID)?.get(nodeID) ??
+          nodes.get(state.chainID)?.get(nodeID)?.acceptedSeq ??
+          null
+        )
+      }
       if (params.liveHead != null) {
-        const view = chainView(params.liveHead.chainID)
-        return { messages: [], head: pathHead(view, liveTip(view)), oldest: null, gap: false }
+        return { messages: [], head: nodeHead(params.liveHead.node), oldest: null, gap: false }
       }
 
       if (!subscriptions.get(params.topicID)?.has(params.subscriberDID)) {
@@ -676,11 +731,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
 
       const scope = params.scope
-      const view = scope == null ? null : chainView(scope.chainID)
       const visible = (frame: { nodeID: string | null; sequenceID: string }) => {
-        if (scope == null || view == null) return true
+        if (scope == null) return true
         if (frame.nodeID == null) throw new NodeUnknownError('Missing frame node')
-        return isFrameVisible({ view, scope, frame: { ...frame, nodeID: frame.nodeID } })
+        return isFrameVisible({ scope, frame: { ...frame, nodeID: frame.nodeID } })
       }
       const log = (topicLogs.get(params.topicID) ?? []).filter((sequenceID) => {
         const entry = entries.get(sequenceID)
@@ -705,10 +759,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
 
       let head = heads.get(params.topicID) ?? null
-      if (scope != null && view != null) {
+      if (scope != null && chain != null) {
         head =
-          view.chain.commitTopicID === params.topicID
-            ? pathHead(view, scope.node)
+          chain.commitTopicID === params.topicID
+            ? nodeHead(scope.node)
             : ([...log, ...removed.map((frame) => frame.sequenceID)].sort().at(-1) ?? null)
       }
       const floor = tombstoneFloors.get(params.topicID)

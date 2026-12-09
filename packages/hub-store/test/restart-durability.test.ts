@@ -119,8 +119,9 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
     await first.store.recordProof({ ...witness, nodeID: descendantNode.nodeID })
     await first.store.recordProof({ ...witness, nodeID: root.nodeID })
     const expectedChain = await first.store.getChain({ chainID: chain.chainID })
+    if (expectedChain == null) throw new Error('Missing chain')
     expect(expectedChain).toMatchObject({
-      chain: { controllerSeq: 2, controllerKey: nextKey, handoverCount: 1 },
+      chain: { controllerSeq: 2, controllerKey: nextKey, handoverCount: 1, version: 5 },
       controllerKey: nextKey,
       handovers: [descendant.chain.child.handover],
     })
@@ -208,7 +209,10 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
       state: 'superseded',
       adoptedChild: fresh.chain.child.nodeID,
     })
-    expect(await store.getChain({ chainID: chain.chainID })).toEqual(expectedChain)
+    expect(await store.getChain({ chainID: chain.chainID })).toEqual({
+      ...expectedChain,
+      chain: { ...expectedChain.chain, version: 7 },
+    })
   })
 
   test('offline subscriber receives a post-restart message from a re-subscribed peer', async () => {

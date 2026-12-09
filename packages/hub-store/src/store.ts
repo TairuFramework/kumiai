@@ -50,7 +50,6 @@ import {
   isFrameVisible,
   isWitness,
   KeyPackageQuotaExceededError,
-  liveTip,
   NodeUnknownError,
   NotSubscribedError,
   ProofRequiredError,
@@ -59,6 +58,7 @@ import {
   planAdoption,
   RetentionExceededError,
   StaleEpochError,
+  StaleViewError,
   SubscriptionQuotaExceededError,
   SupersededError,
   TopicInUseError,
@@ -110,7 +110,6 @@ export type SQLHubStore = HubStore &
 
 export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   const { db, adapter, options = {} } = params
-  const topicLockNamespace = sql`${sql.table('hub_topics')}`.compile(db).sql
   const wallNow = options.now ?? (() => Date.now())
   const nowSeconds = (): number => Math.floor(wallNow() / 1000)
   const tombstoneRetention = options.tombstoneRetention ?? 2_592_000
@@ -200,26 +199,18 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     return row?.head ?? null
   }
 
-  async function lockTopicOccupancy(trx: Kysely<HubTables>, topicID: string): Promise<void> {
-    if (adapter.kind === 'postgres') {
-      await sql`select pg_advisory_xact_lock(hashtextextended(${`topic-lock:${topicLockNamespace}:${topicID}`}, 0))`.execute(
-        trx,
-      )
+  async function fenceTopics(trx: Kysely<HubTables>, topicIDs: Array<string>): Promise<void> {
+    for (const topicID of [...new Set(topicIDs)].sort()) {
+      await trx
+        .insertInto('hub_topic_fences')
+        .values({ topic_id: topicID, touched: 0 })
+        .onConflict((oc) =>
+          oc
+            .column('topic_id')
+            .doUpdateSet({ touched: sql<number>`1 - ${sql.ref('hub_topic_fences.touched')}` }),
+        )
+        .execute()
     }
-  }
-
-  async function fenceBindingSnapshot(trx: Kysely<HubTables>): Promise<void> {
-    if (adapter.kind !== 'postgres') return
-    await trx
-      .updateTable('hub_sequence')
-      .set((eb) => ({ counter: eb.ref('counter') }))
-      .where('id', '=', 0)
-      .execute()
-    await trx
-      .updateTable('hub_subscription_sequence')
-      .set((eb) => ({ counter: eb.ref('counter') }))
-      .where('id', '=', 0)
-      .execute()
   }
 
   type AssertBindingParams = {
@@ -251,6 +242,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   function asChain(row: HubTables['hub_chains']): ChainRecord {
     return {
       chainID: row.chain_id,
+      version: row.version,
       genesis: toBytes(row.genesis),
       genesisKey: toBytes(row.genesis_key),
       rendezvousKey: toBytes(row.rendezvous_key),
@@ -292,6 +284,39 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       .$if(adapter.kind === 'postgres', (qb) => qb.forUpdate())
       .executeTakeFirst()
     return row == null ? null : asChain(row)
+  }
+
+  async function lockChainShared(
+    trx: Kysely<HubTables>,
+    chainID: string,
+  ): Promise<ChainRecord | null> {
+    const row = await trx
+      .selectFrom('hub_chains')
+      .selectAll()
+      .where('chain_id', '=', chainID)
+      .$if(adapter.kind === 'postgres', (qb) => qb.forShare())
+      .executeTakeFirst()
+    return row == null ? null : asChain(row)
+  }
+
+  type ReadNodeParams = {
+    trx: Kysely<HubTables>
+    chainID: string
+    nodeID: string
+  }
+
+  async function readNode({
+    trx,
+    chainID,
+    nodeID,
+  }: ReadNodeParams): Promise<ChainNodeRecord | null> {
+    const row = await trx
+      .selectFrom('hub_chain_nodes')
+      .selectAll()
+      .where('chain_id', '=', chainID)
+      .where('node_id', '=', nodeID)
+      .executeTakeFirst()
+    return row == null ? null : asNode(row)
   }
 
   async function assertTopicUnused(trx: Kysely<HubTables>, topicID: string): Promise<void> {
@@ -430,16 +455,17 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       .set({
         controller_key: controllerKey == null ? null : encodeBinary(controllerKey),
         handover_count: path.length,
+        version: sql<number>`version + 1`,
       })
       .where('chain_id', '=', view.chain.chainID)
       .execute()
   }
 
-  async function findAcceptedRotation({
-    chainID,
-    publishID,
-  }: FindAcceptedRotationParams): Promise<ChainNodeRecord | null> {
-    const row = await db
+  async function findAcceptedRotation(
+    { chainID, publishID }: FindAcceptedRotationParams,
+    trx: Kysely<HubTables> = db,
+  ): Promise<ChainNodeRecord | null> {
+    const row = await trx
       .selectFrom('hub_chain_nodes')
       .selectAll()
       .where('chain_id', '=', chainID)
@@ -487,6 +513,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
           .insertInto('hub_chains')
           .values({
             chain_id: chain.chainID,
+            version: 1,
             genesis: encodeBinary(chain.genesis),
             genesis_key: encodeBinary(chain.genesisKey),
             rendezvous_key: encodeBinary(chain.rendezvousKey),
@@ -509,8 +536,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         throw new ChainExistsError(chain.chainID)
       }
       const topicIDs = [...new Set([chain.commitTopicID, chain.rendezvousTopicID])].sort()
-      for (const topicID of topicIDs) await lockTopicOccupancy(trx, topicID)
-      await fenceBindingSnapshot(trx)
+      await fenceTopics(trx, topicIDs)
       for (const topicID of topicIDs) await assertTopicUnused(trx, topicID)
       await insertBinding({
         trx,
@@ -533,8 +559,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     await withStoreTransaction(db, async (trx) => {
       await lockChain(trx, chainID)
       const sortedTopicIDs = [...new Set(topicIDs)].sort()
-      for (const topicID of sortedTopicIDs) await lockTopicOccupancy(trx, topicID)
-      await fenceBindingSnapshot(trx)
+      await fenceTopics(trx, sortedTopicIDs)
       const proof = await trx
         .selectFrom('hub_chain_proofs')
         .select('latest_node')
@@ -573,6 +598,15 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     return row == null ? null : { chainID: row.chain_id, kind: row.kind }
   }
 
+  async function getChainVersion({ chainID }: GetChainParams): Promise<number | null> {
+    const row = await db
+      .selectFrom('hub_chains')
+      .select('version')
+      .where('chain_id', '=', chainID)
+      .executeTakeFirst()
+    return row?.version ?? null
+  }
+
   async function getChainView({ chainID }: GetChainParams): Promise<ChainView | null> {
     return await readSnapshot(async (trx) => {
       const row = await trx
@@ -586,9 +620,14 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   }
 
   async function getChain({ chainID }: GetChainParams): Promise<ChainInfo | null> {
-    return await withStoreTransaction(db, async (trx) => {
-      const chain = await lockChain(trx, chainID)
-      if (chain == null) return null
+    return await readSnapshot(async (trx) => {
+      const row = await trx
+        .selectFrom('hub_chains')
+        .selectAll()
+        .where('chain_id', '=', chainID)
+        .executeTakeFirst()
+      if (row == null) return null
+      const chain = asChain(row)
       const rows = await trx
         .selectFrom('hub_chain_handovers')
         .select('handover')
@@ -604,13 +643,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   }
 
   async function getNode({ chainID, nodeID }: GetNodeParams): Promise<ChainNodeRecord | null> {
-    const row = await db
-      .selectFrom('hub_chain_nodes')
-      .selectAll()
-      .where('chain_id', '=', chainID)
-      .where('node_id', '=', nodeID)
-      .executeTakeFirst()
-    return row == null ? null : asNode(row)
+    return await readNode({ trx: db, chainID, nodeID })
   }
 
   async function recordProof({ chainID, did, nodeID }: RecordProofParams): Promise<RecordedProof> {
@@ -723,17 +756,25 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const { senderDID, topicID } = publishParams
 
     return await withStoreTransaction(db, async (trx) => {
-      const chain = input == null ? null : await lockChain(trx, input.chainID)
-      await lockTopicOccupancy(trx, topicID)
+      const lock = rotation == null ? lockChainShared : lockChain
+      const chain = input == null ? null : await lock(trx, input.chainID)
+      await fenceTopics(trx, [topicID])
       await assertBinding({ trx, topicID, input })
       if (input != null && chain == null) throw new NodeUnknownError(input.chainID)
-      const view = chain == null ? null : await chainView(trx, chain)
+      let view: ChainView | null = null
       let nodeID: string | null = null
-      if (input != null && view != null) {
+      if (input != null && chain != null) {
         if (rotation != null) {
-          const accepted = Array.from(view.nodes.values()).find(
-            (node) => node.publishID === publishParams.publishID,
-          )
+          const accepted =
+            publishParams.publishID == null
+              ? null
+              : await findAcceptedRotation(
+                  {
+                    chainID: input.chainID,
+                    publishID: publishParams.publishID,
+                  },
+                  trx,
+                )
           if (accepted != null) {
             if (
               accepted.rotation == null ||
@@ -752,6 +793,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
               storedBytes: 0,
             }
           }
+          view = await chainView(trx, chain)
           const parent = view.nodes.get(rotation.parentID)
           if (parent == null) throw new NodeUnknownError(rotation.parentID)
           if (parent.state !== 'live') throw new SupersededError(parent.nodeID)
@@ -796,7 +838,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
             .executeTakeFirst()
           if (input.kind === 'member') {
             if (proof?.latest_node == null) throw new ProofRequiredError(senderDID)
-            const node = view.nodes.get(proof.latest_node)
+            const node = await readNode({ trx, chainID: input.chainID, nodeID: proof.latest_node })
             if (node == null) throw new NodeUnknownError(proof.latest_node)
             if (node.state === 'superseded') throw new StaleEpochError(node.nodeID)
             if (node.state === 'dead') throw new SupersededError(node.nodeID)
@@ -852,8 +894,6 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         )
       }
 
-      const sequenceID = await nextSequenceID(trx)
-
       const subscriberRows = await trx
         .selectFrom('hub_subscriptions')
         .select('subscriber_did')
@@ -863,11 +903,11 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         .map((r) => r.subscriber_did)
         .filter((did) => did !== senderDID)
 
-      let storedBytes = 0
       const inserted = retain === 'log' || recipients.length > 0
-      if (inserted) {
-        const payload = adapter.encodeBinary(publishParams.payload) as Uint8Array
-        storedBytes = payload.byteLength
+      const payload = inserted ? encodeBinary(publishParams.payload) : null
+      const storedBytes = payload?.byteLength ?? 0
+      const sequenceID = await nextSequenceID(trx)
+      if (payload != null) {
         await trx
           .insertInto('hub_messages')
           .values({
@@ -893,8 +933,14 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         }
       }
 
-      if (rotation != null)
+      if (rotation != null) {
         await insertNode(trx, { ...rotation.child, state: 'live', acceptedSeq: sequenceID })
+        await trx
+          .updateTable('hub_chains')
+          .set({ version: sql<number>`version + 1` })
+          .where('chain_id', '=', rotation.chainID)
+          .execute()
+      }
       if (inserted && view != null && nodeID != null && topicID === view.chain.commitTopicID) {
         await trx
           .insertInto('hub_chain_heads')
@@ -985,6 +1031,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         'hub_messages.payload',
         'hub_messages.retain',
         'hub_messages.node_id',
+        'hub_chain_bindings.chain_id',
+        'hub_chain_bindings.kind',
       ])
       .where('hub_deliveries.recipient_did', '=', fetchParams.recipientDID)
       .where('hub_chain_bindings.chain_id', '=', fetchParams.chainID)
@@ -1001,6 +1049,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const messages: Array<StoredMessage> = resultRows.map((row) => ({
       sequenceID: row.sequence_id,
       nodeID: row.node_id,
+      binding:
+        row.chain_id == null || row.kind == null ? null : { chainID: row.chain_id, kind: row.kind },
       senderDID: row.sender_did,
       topicID: row.topic_id,
       payload: toBytes(row.payload),
@@ -1020,6 +1070,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     let query = db
       .selectFrom('hub_deliveries')
       .innerJoin('hub_messages', 'hub_messages.sequence_id', 'hub_deliveries.sequence_id')
+      .leftJoin('hub_chain_bindings', 'hub_chain_bindings.topic_id', 'hub_messages.topic_id')
       .select([
         'hub_messages.sequence_id',
         'hub_messages.sender_did',
@@ -1027,6 +1078,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         'hub_messages.payload',
         'hub_messages.retain',
         'hub_messages.node_id',
+        'hub_chain_bindings.chain_id',
+        'hub_chain_bindings.kind',
       ])
       .where('hub_deliveries.recipient_did', '=', fetchParams.recipientDID)
       .orderBy('hub_messages.sequence_id', 'asc')
@@ -1052,6 +1105,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const messages: Array<StoredMessage> = resultRows.map((row) => ({
       sequenceID: row.sequence_id,
       nodeID: row.node_id,
+      binding:
+        row.chain_id == null || row.kind == null ? null : { chainID: row.chain_id, kind: row.kind },
       senderDID: row.sender_did,
       topicID: row.topic_id,
       payload: toBytes(row.payload),
@@ -1067,19 +1122,68 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const { subscriberDID, topicID, after } = fetchParams
 
     return await readSnapshot(async (trx) => {
-      const chainID = fetchParams.liveHead?.chainID ?? fetchParams.scope?.chainID
-      let view: ChainView | null = null
-      if (chainID != null) {
-        const row = await trx
-          .selectFrom('hub_chains')
-          .selectAll()
-          .where('chain_id', '=', chainID)
+      if (fetchParams.expectedBinding !== undefined) {
+        const binding = await trx
+          .selectFrom('hub_chain_bindings')
+          .select(['chain_id', 'kind'])
+          .where('topic_id', '=', topicID)
           .executeTakeFirst()
-        if (row == null) throw new NodeUnknownError(chainID)
-        view = await chainView(trx, asChain(row))
+        if (
+          binding?.chain_id !== fetchParams.expectedBinding?.chainID ||
+          binding?.kind !== fetchParams.expectedBinding?.kind
+        )
+          throw new StaleViewError('Topic binding changed')
       }
-      if (fetchParams.liveHead != null && view != null) {
-        return { messages: [], head: pathHead(view, liveTip(view)), oldest: null, gap: false }
+      const state = fetchParams.liveHead ?? fetchParams.scope
+      let commitTopicID: string | null = null
+      if (state != null) {
+        const chain = await trx
+          .selectFrom('hub_chains')
+          .select(['version', 'commit_topic_id'])
+          .where('chain_id', '=', state.chainID)
+          .executeTakeFirst()
+        const proof = await trx
+          .selectFrom('hub_chain_proofs')
+          .select(['first_node', 'latest_node'])
+          .where('chain_id', '=', state.chainID)
+          .where('did', '=', subscriberDID)
+          .executeTakeFirst()
+        const expected = state.expect
+        if (
+          chain?.version !== expected.version ||
+          expected.proof.did !== subscriberDID ||
+          proof == null ||
+          proof.first_node !== expected.proof.firstNode ||
+          proof.latest_node !== expected.proof.latestNode
+        ) {
+          throw new StaleViewError('Chain version or reader proof changed')
+        }
+        commitTopicID = chain.commit_topic_id
+      }
+      async function nodeHead(nodeID: string): Promise<string | null> {
+        if (state == null) return null
+        const head = await trx
+          .selectFrom('hub_chain_heads')
+          .select('seq')
+          .where('chain_id', '=', state.chainID)
+          .where('node_id', '=', nodeID)
+          .executeTakeFirst()
+        if (head != null) return head.seq
+        const node = await trx
+          .selectFrom('hub_chain_nodes')
+          .select('accepted_seq')
+          .where('chain_id', '=', state.chainID)
+          .where('node_id', '=', nodeID)
+          .executeTakeFirst()
+        return node?.accepted_seq ?? null
+      }
+      if (fetchParams.liveHead != null) {
+        return {
+          messages: [],
+          head: await nodeHead(fetchParams.liveHead.node),
+          oldest: null,
+          gap: false,
+        }
       }
 
       const subscription = await trx
@@ -1101,12 +1205,10 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       const removedThrough = topicRow?.removed_through ?? null
 
       const scope = fetchParams.scope
-      if (scope != null && view != null) {
-        const scopedView = view
+      if (scope != null) {
         const visible = (row: { node_id: string | null; sequence_id: string }) => {
           if (row.node_id == null) throw new NodeUnknownError('Missing frame node')
           return isFrameVisible({
-            view: scopedView,
             scope,
             frame: { nodeID: row.node_id, sequenceID: row.sequence_id },
           })
@@ -1154,7 +1256,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
             : removedThrough != null && (after == null || removedThrough > after)
         const oldest = (await scanTags({ direction: 'asc', limit: 1 }))[0]?.sequence_id ?? null
         let visibleHead: string | null = null
-        if (topicID !== view.chain.commitTopicID) {
+        if (topicID !== commitTopicID) {
           const retainedHead =
             (await scanTags({ direction: 'desc', limit: 1 }))[0]?.sequence_id ?? null
           const removedHead =
@@ -1190,7 +1292,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         }
         return {
           messages,
-          head: topicID === view.chain.commitTopicID ? pathHead(view, scope.node) : visibleHead,
+          head: topicID === commitTopicID ? await nodeHead(scope.node) : visibleHead,
           oldest,
           gap,
         }
@@ -1515,7 +1617,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
     return await withStoreTransaction(db, async (trx) => {
       if (subscribeParams.chain != null) await lockChain(trx, subscribeParams.chain.chainID)
-      await lockTopicOccupancy(trx, topicID)
+      await fenceTopics(trx, [topicID])
       await assertBinding({ trx, topicID, input: subscribeParams.chain })
       const row = await trx
         .updateTable('hub_subscription_sequence')
@@ -1658,6 +1760,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     getTopicBinding,
     getChain,
     getChainView,
+    getChainVersion,
     fetchPending,
     listPendingChains,
     getNode,

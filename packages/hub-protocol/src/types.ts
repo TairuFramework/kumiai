@@ -8,6 +8,7 @@ export type StoredMessage = {
   topicID: string
   payload: Uint8Array
   nodeID?: string | null
+  binding?: TopicBinding | null
   logPosition?: string
 }
 
@@ -47,9 +48,15 @@ export type SubscribeParams = {
   retention?: number
 }
 
+export type ViewExpectation = {
+  version: number
+  proof: { did: string; firstNode: string | null; latestNode: string | null }
+}
+
 export type FetchTopicParams = {
-  scope?: ReadScope
-  liveHead?: { chainID: string }
+  expectedBinding?: TopicBinding | null
+  scope?: ReadScope & { expect: ViewExpectation }
+  liveHead?: { chainID: string; node: string; expect: ViewExpectation }
   subscriberDID: string
   topicID: string
   after?: string
@@ -141,6 +148,7 @@ export type HubStore = {
   registerChain(params: RegisterChainParams): Promise<'registered' | 'existing'>
   bindTopics(params: BindTopicsParams): Promise<void>
   getTopicBinding(params: GetTopicBindingParams): Promise<TopicBinding | null>
+  getChainVersion(params: GetChainParams): Promise<number | null>
   getChainView(params: GetChainParams): Promise<ChainView | null>
   getChain(params: GetChainParams): Promise<ChainInfo | null>
   getNode(params: GetNodeParams): Promise<ChainNodeRecord | null>
@@ -190,6 +198,7 @@ export type ChainNodeRecord = {
 }
 
 export type ChainRecord = {
+  version: number
   chainID: string
   genesis: Uint8Array
   genesisKey: Uint8Array

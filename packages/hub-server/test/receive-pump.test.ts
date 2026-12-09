@@ -11,10 +11,12 @@ import type { HubStore } from '@kumiai/hub-protocol'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
+import { createChainLayer } from '../src/chain.js'
+import { createChainCache } from '../src/chain-cache.js'
 import type { CreateHandlersParams } from '../src/handlers.js'
 import { createHandlers } from '../src/handlers.js'
 import { createMemoryStore } from '../src/memoryStore.js'
-import { ReceiveCredit } from '../src/receive-pump.js'
+import { ReceiveCredit, ReceivePump } from '../src/receive-pump.js'
 import { HubClientRegistry } from '../src/registry.js'
 
 const DID = 'did:key:publisher'
@@ -195,7 +197,278 @@ async function until(check: () => boolean | Promise<boolean>) {
 }
 
 describe('chain receive pump', () => {
-  test.each(['view', 'pending', 'classification'] as const)(
+  test('a pump run with no chain change reads no full view', async () => {
+    const f = await fixture()
+    const views = vi.spyOn(f.store, 'getChainView')
+    const channel = f.open()
+    await until(() => f.registry.isOnline(WITNESS))
+    const first = await f.send()
+    await until(() => channel.written.length === 1)
+    const before = views.mock.calls.length
+    await f.send()
+    await until(() => channel.written.length === 2)
+    expect(first).toHaveLength(1)
+    expect(before).toBe(1)
+    expect(views).toHaveBeenCalledTimes(1)
+  })
+
+  test('a frame on a node unknown to the cached view reloads and is classified on fresh state', async () => {
+    const base = createMemoryStore()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let block = false
+    let prepare: (() => Promise<void>) | undefined
+    const store: HubStore = {
+      ...base,
+      async fetchPending(params) {
+        const run = prepare
+        prepare = undefined
+        if (run !== undefined) await run()
+        return base.fetchPending(params)
+      },
+      async getChainView(params) {
+        if (block) {
+          entered.resolve()
+          await resume.promise
+        }
+        return base.getChainView(params)
+      },
+    }
+    const f = await fixture({ store })
+    const cache = createChainCache({ store })
+    await cache.view(chainID)
+    const views = vi.spyOn(cache, 'view')
+    let ids: Array<string> = []
+    prepare = async () => {
+      await f.rotate()
+      ids = await f.send()
+      block = true
+    }
+    const credit = new ReceiveCredit({ frames: 1, bytes: 100, timeout: 60000, onTimeout() {} })
+    onTestFinished(() => credit.close())
+    const writes = vi.fn(async () => {})
+    const ack = vi.spyOn(store, 'ack')
+    const errors: Array<unknown> = []
+    const pump = new ReceivePump({
+      store,
+      cache,
+      chainID,
+      did: WITNESS,
+      credit,
+      bytes: () => 1,
+      write: writes,
+      report: (error) => errors.push(error),
+      finish() {},
+      active: () => true,
+    })
+    pump.trigger()
+    await entered.promise
+    expect(writes).not.toHaveBeenCalled()
+    expect(ack).not.toHaveBeenCalled()
+    resume.resolve()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(writes).not.toHaveBeenCalled()
+    expect(ack).not.toHaveBeenCalled()
+    expect(errors).toEqual([])
+    expect(views).toHaveBeenCalledTimes(2)
+    expect(
+      (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages.map(
+        (message) => message.sequenceID,
+      ),
+    ).toEqual(ids)
+  })
+
+  test('a sibling proof moved through another layer rescans without acknowledging the frame', async () => {
+    const base = createMemoryStore()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let pause = true
+    const store: HubStore = {
+      ...base,
+      async fetchPending(params) {
+        const page = await base.fetchPending(params)
+        if (pause) {
+          pause = false
+          entered.resolve()
+          await resume.promise
+        }
+        return page
+      },
+    }
+    const f = await setup({ store })
+    await f.prove()
+    await store.bindTopics({ chainID, did: DID, topicIDs: [memberTopic] })
+    const first = await f.publish()
+    const sibling = key(5)
+    const siblingBytes = deriveNodeID({ chainID: chainBytes, publicKey: sibling.publicKey })
+    await f.publish({
+      expectedHead: first.sequenceID,
+      publishID: 'sibling',
+      rotation: toB64(
+        rotation({
+          childKey: sibling.publicKey,
+          expectedHead: first.sequenceID,
+          publishID: 'sibling',
+        }),
+      ),
+    })
+    await f.prove(proof({ requesterDID: WITNESS, node: fromB64U(childID) }, child), WITNESS)
+    await f.prove(proof({ node: siblingBytes }, sibling))
+    await store.subscribe({
+      subscriberDID: WITNESS,
+      topicID: memberTopic,
+      chain: { chainID, kind: 'member' },
+    })
+    const sent = await store.publish({
+      senderDID: DID,
+      topicID: memberTopic,
+      payload: root.publicKey,
+      chain: { chainID, kind: 'member' },
+    })
+    const version = await store.getChainVersion({ chainID })
+    const credit = new ReceiveCredit({ frames: 1, bytes: 100, timeout: 60000, onTimeout() {} })
+    onTestFinished(() => credit.close())
+    const written: Array<string> = []
+    const errors: Array<unknown> = []
+    const ack = vi.spyOn(store, 'ack')
+    const pump = new ReceivePump({
+      store,
+      cache: createChainCache({ store }),
+      chainID,
+      did: WITNESS,
+      credit,
+      bytes: () => 1,
+      write: async (message) => {
+        written.push(message.sequenceID)
+      },
+      report: (error) => errors.push(error),
+      finish() {},
+      active: () => true,
+    })
+    pump.trigger()
+    await entered.promise
+    const other = createChainLayer({ store, serverDID: SERVER, now: () => NOW, onProved() {} })
+    await other.prove({
+      did: WITNESS,
+      proof: proof({ requesterDID: WITNESS, node: siblingBytes }, sibling),
+    })
+    expect(await store.getChainVersion({ chainID })).toBe(version)
+    expect(
+      (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages.map(
+        (message) => message.sequenceID,
+      ),
+    ).toEqual([sent.sequenceID])
+    resume.resolve()
+    await until(() => written.length === 1 || ack.mock.calls.length > 0)
+    expect(ack).not.toHaveBeenCalled()
+    expect(written).toEqual([sent.sequenceID])
+    expect(errors).toEqual([])
+    expect(
+      (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages.map(
+        (message) => message.sequenceID,
+      ),
+    ).toEqual([sent.sequenceID])
+  })
+
+  test('a proof moved back by another chain layer while the pump waits for credit stops the write', async () => {
+    const f = await fixture()
+    await f.rotate()
+    await f.advance()
+    const ids = await f.send()
+    const scans = vi.spyOn(f.store, 'fetchPending')
+    const credit = new ReceiveCredit({ frames: 1, bytes: 1, timeout: 60000, onTimeout() {} })
+    onTestFinished(() => credit.close())
+    expect(await credit.acquire(1)).toBe(true)
+    const waiting = Promise.withResolvers<void>()
+    const acquire = credit.acquire.bind(credit)
+    vi.spyOn(credit, 'acquire').mockImplementation((bytes) => {
+      waiting.resolve()
+      return acquire(bytes)
+    })
+    const release = vi.spyOn(credit, 'release')
+    const writes = vi.fn(async () => {})
+    const ack = vi.spyOn(f.store, 'ack')
+    const errors: Array<unknown> = []
+    const pump = new ReceivePump({
+      store: f.store,
+      cache: createChainCache({ store: f.store }),
+      chainID,
+      did: WITNESS,
+      credit,
+      bytes: () => 1,
+      write: writes,
+      report: (error) => errors.push(error),
+      finish() {},
+      active: () => true,
+    })
+    pump.trigger()
+    await waiting.promise
+    const other = createChainLayer({
+      store: f.store,
+      serverDID: SERVER,
+      now: () => NOW,
+      onProved() {},
+    })
+    await other.prove({ did: WITNESS, proof: proof({ requesterDID: WITNESS }) })
+    credit.release(1)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(writes).not.toHaveBeenCalled()
+    expect(ack).not.toHaveBeenCalled()
+    expect(errors).toEqual([])
+    expect(release).toHaveBeenCalledTimes(2)
+    expect(scans).toHaveBeenCalledTimes(2)
+    expect(
+      (await f.store.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages.map(
+        (message) => message.sequenceID,
+      ),
+    ).toEqual(ids)
+    expect(await acquire(1)).toBe(true)
+  })
+
+  test.each([false, true])(
+    'rendezvous binding lookup is limited to unknown metadata (%s)',
+    async (unknown) => {
+      const base = createMemoryStore()
+      const store: HubStore = {
+        ...base,
+        async fetchPending(params) {
+          const page = await base.fetchPending(params)
+          return unknown
+            ? {
+                ...page,
+                messages: page.messages.map((message) => ({ ...message, binding: undefined })),
+              }
+            : page
+        },
+      }
+      const f = await fixture({ store })
+      await f.store.subscribe({
+        subscriberDID: WITNESS,
+        topicID: rendezvousTopic,
+        chain: { chainID, kind: 'rendezvous' },
+      })
+      const sent = await f.store.publish({
+        senderDID: DID,
+        topicID: rendezvousTopic,
+        payload: root.publicKey,
+        chain: { chainID, kind: 'rendezvous' },
+      })
+      await f.store.publish({
+        senderDID: DID,
+        topicID: rendezvousTopic,
+        payload: child.publicKey,
+        chain: { chainID, kind: 'rendezvous' },
+      })
+      const lookup = vi.spyOn(f.store, 'getTopicBinding')
+      const channel = f.open()
+      await until(() => channel.written.length === 2)
+      expect(channel.written[0]?.sequenceID).toBe(sent.sequenceID)
+      if (unknown) expect(lookup).toHaveBeenCalledTimes(1)
+      else expect(lookup).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each(['view', 'pending', 'proof'] as const)(
     'a transient %s failure ends the channel and reconnect replays without overtaking',
     async (failure) => {
       const base = createMemoryStore()
@@ -217,9 +490,9 @@ describe('chain receive pump', () => {
           fail('pending')
           return base.fetchPending(params)
         },
-        async getTopicBinding(params) {
-          if (params.topicID === rendezvousTopic) fail('classification')
-          return base.getTopicBinding(params)
+        async getProof(params) {
+          fail('proof')
+          return base.getProof(params)
         },
       }
       const f = await fixture({ store, onStoreError: (event) => reports.push(event) })
@@ -481,7 +754,7 @@ describe('chain receive pump', () => {
     await until(() => channel.written.length === 2)
     expect(channel.written.map((frame) => frame.sequenceID)).toEqual([...first, ...next])
     expect(errors).toEqual([])
-    expect(views).toBe(3)
+    expect(views).toBe(2)
   })
 
   test('sibling delivery rows are acked rather than held', async () => {
@@ -800,7 +1073,7 @@ describe('chain receive pump', () => {
       const channel = f.open()
       await until(() => reports.length === 1)
       expect(channel.written).toEqual([])
-      expect(views).toBe(nodeID === 'unknown-node' ? 2 : 1)
+      expect(views).toBe(1)
       expect(
         (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages,
       ).toHaveLength(1)

@@ -1,6 +1,11 @@
 import { type Kysely, sql } from '@hozon/db'
 import { encodeSignedHubStatement, hubKeyPairFromSeed, signHubStatement } from '@kumiai/hub-chain'
-import { type HubStore, type ReadScope, readScope } from '@kumiai/hub-protocol'
+import {
+  type HubStore,
+  type ReadScope,
+  readScope,
+  type ViewExpectation,
+} from '@kumiai/hub-protocol'
 import { createHandlers, HubClientRegistry } from '@kumiai/hub-server'
 import { fromB64U, toB64 } from '@sozai/codec'
 import { afterEach, describe, expect, onTestFinished, test } from 'vitest'
@@ -148,13 +153,19 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
       })
       return { written, abort, done }
     }
-    async function scope(): Promise<ReadScope> {
+    async function scope(): Promise<ReadScope & { expect: ViewExpectation }> {
       const view = await base.getChainView({ chainID })
       const proof = await base.getProof({ chainID, did: READER })
       if (view == null || proof == null) throw new Error('Missing reader chain state')
       const scope = readScope(view, proof)
       if (scope == null) throw new Error('Missing reader scope')
-      return scope
+      return {
+        ...scope,
+        expect: {
+          version: view.chain.version,
+          proof: { did: proof.did, firstNode: proof.firstNode, latestNode: proof.latestNode },
+        },
+      }
     }
     return {
       db,
@@ -326,7 +337,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
   })
 
   test.skipIf(backend.name !== 'postgres')(
-    'publishes on separate topics wait for the chain transaction lock before allocating sequences',
+    'publishes on separate chain topics become visible in sequence allocation order',
     async () => {
       const f = await fixture()
       await f.rotate()
@@ -342,66 +353,73 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
       const channel = f.connect()
       await until(() => f.registry.isOnline(READER))
       const tables = await hubTables(f.db)
-      const gate = barrier()
+      const firstCommit = barrier()
+      const secondCommit = barrier()
       const holderPID = Promise.withResolvers<number>()
-      const holding = tables.transaction().execute(async (trx) => {
-        await trx
-          .selectFrom('hub_chains')
-          .selectAll()
-          .where('chain_id', '=', f.chainID)
-          .forNoKeyUpdate()
-          .executeTakeFirstOrThrow()
-        const { rows } = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(trx)
-        const row = rows[0]
-        if (row == null) throw new Error('Missing lock holder backend')
-        holderPID.resolve(row.pid)
-        await gate.wait()
-      })
-      const pid = await holderPID.promise
-      const observer = await hubTables(f.db)
-      async function blockedPublishes() {
-        const { rows } = await sql<{ pid: number }>`
-        WITH RECURSIVE blocked(pid) AS (
-          SELECT ${pid}::integer
-          UNION
-          SELECT activity.pid FROM pg_stat_activity AS activity
-          JOIN blocked ON blocked.pid = ANY(pg_blocking_pids(activity.pid))
-        )
-        SELECT pid FROM blocked WHERE pid <> ${pid}
-      `.execute(observer)
-        return rows.length
-      }
       const publishing = []
-      try {
-        publishing.push(
-          f.base.publish({
+      publishing.push(
+        tables.transaction().execute(async (trx) => {
+          const result = await createHubStore({ db: trx, adapter: f.db.adapter }).publish({
             senderDID: DID,
             topicID: f.topicID,
             payload: new Uint8Array([42]),
             retain: 'log',
             chain: { chainID: f.chainID, kind: 'member' },
-          }),
-        )
-        await expect.poll(blockedPublishes, { timeout: 5000 }).toBe(1)
+          })
+          const { rows } = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(trx)
+          const row = rows[0]
+          if (row == null) throw new Error('Missing sequence lock holder backend')
+          holderPID.resolve(row.pid)
+          await firstCommit.wait()
+          return result
+        }),
+      )
+      void publishing[0]?.catch(holderPID.reject)
+      try {
+        const pid = await holderPID.promise
+        await firstCommit.entered
         publishing.push(
-          f.other.publish({
-            senderDID: DID,
-            topicID: f.extraTopicID,
-            payload: new Uint8Array([43]),
-            retain: 'log',
-            chain: { chainID: f.chainID, kind: 'member' },
+          tables.transaction().execute(async (trx) => {
+            const result = await createHubStore({ db: trx, adapter: f.db.adapter }).publish({
+              senderDID: DID,
+              topicID: f.extraTopicID,
+              payload: new Uint8Array([43]),
+              retain: 'log',
+              chain: { chainID: f.chainID, kind: 'member' },
+            })
+            await secondCommit.wait()
+            return result
           }),
         )
-        await expect.poll(blockedPublishes, { timeout: 5000 }).toBe(2)
+        await expect
+          .poll(
+            async () => {
+              const { rows } = await sql<{ query: string }>`
+              SELECT query FROM pg_stat_activity
+              WHERE ${pid} = ANY(pg_blocking_pids(pid)) AND wait_event_type = 'Lock'
+            `.execute(tables)
+              return rows.map((row) => row.query)
+            },
+            { timeout: 5000 },
+          )
+          .toEqual([expect.stringContaining('hub_sequence')])
         expect(channel.written).toEqual([])
         expect(
           (await f.other.fetchPending({ recipientDID: READER, chainID: f.chainID, limit: 50 }))
             .messages,
         ).toEqual([])
-        gate.release()
-        await holding
-        const [first, second] = await Promise.all(publishing)
-        if (first == null || second == null) throw new Error('Missing publish results')
+        firstCommit.release()
+        const first = await publishing[0]
+        await secondCommit.entered
+        if (first == null) throw new Error('Missing first publish result')
+        expect(
+          (
+            await f.other.fetchPending({ recipientDID: READER, chainID: f.chainID, limit: 50 })
+          ).messages.map((frame) => frame.sequenceID),
+        ).toEqual([first.sequenceID])
+        secondCommit.release()
+        const second = await publishing[1]
+        if (second == null) throw new Error('Missing second publish result')
         expect(first.sequenceID < second.sequenceID).toBe(true)
         const expected = [first.sequenceID, second.sequenceID]
         const page = await f.other.fetchPending({
@@ -425,8 +443,8 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
         expect(channel.written).toEqual([...expected, sentinel.sequenceID])
         expect(f.errors).toEqual([])
       } finally {
-        gate.release()
-        await holding
+        firstCommit.release()
+        secondCommit.release()
         await Promise.allSettled(publishing)
       }
     },

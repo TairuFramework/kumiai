@@ -2,6 +2,7 @@ export type {
   ChainView,
   ClassifyFrameParams,
   FrameClass,
+  IsFrameVisibleParams,
   IsWitnessParams,
   PathControllerResult,
   PlanAdoptionResult,
@@ -41,6 +42,7 @@ export {
   RateLimitedError,
   RetentionExceededError,
   StaleEpochError,
+  StaleViewError,
   SubscriptionQuotaExceededError,
   SupersededError,
   TopicInUseError,
@@ -91,6 +93,7 @@ export type {
   TopicBinding,
   TrimParams,
   UnsubscribeParams,
+  ViewExpectation,
 } from './types.js'
 export type {
   WakeRegistration,

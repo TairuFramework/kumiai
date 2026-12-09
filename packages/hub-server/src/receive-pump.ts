@@ -1,5 +1,13 @@
-import type { ChainView, HubStore, ReadScope, StoredMessage } from '@kumiai/hub-protocol'
+import type {
+  ChainProofRecord,
+  ChainView,
+  HubStore,
+  ReadScope,
+  StoredMessage,
+} from '@kumiai/hub-protocol'
 import { classifyFrame, NodeUnknownError, readScope } from '@kumiai/hub-protocol'
+
+import type { ChainCache } from './chain-cache.js'
 
 export type ReceiveCreditParams = {
   frames: number
@@ -82,6 +90,7 @@ export class ReceiveCredit {
 
 export type ReceivePumpParams = {
   store: HubStore
+  cache: ChainCache
   did: string
   chainID: string
   credit: ReceiveCredit
@@ -97,6 +106,7 @@ export class ReceivePump {
   #view: ChainView | null = null
   #scope: ReadScope | null = null
   #proved = false
+  #proof: ChainProofRecord | null = null
   #generation = 0
   #loadedGeneration = -1
   #running = false
@@ -138,10 +148,10 @@ export class ReceivePump {
   }
 
   async #reload(): Promise<void> {
-    const { store, did, chainID } = this.#params
+    const { store, cache, did, chainID } = this.#params
     do {
       const generation = this.#generation
-      let view = await store.getChainView({ chainID })
+      let view = await cache.view(chainID)
       if (!this.#params.active()) return
       const proof = await store.getProof({ chainID, did })
       if (!this.#params.active()) return
@@ -152,11 +162,12 @@ export class ReceivePump {
           scope = readScope(view, proof)
         } catch (error) {
           if (!(error instanceof NodeUnknownError)) throw error
-          view = await store.getChainView({ chainID })
+          view = await cache.view(chainID)
           if (!this.#params.active()) return
           scope = view == null ? null : readScope(view, proof)
         }
       }
+      this.#proof = proof
       this.#view = view
       this.#scope = scope
       this.#proved = proof != null && (proof.rendezvous || proof.latestNode != null)
@@ -168,7 +179,10 @@ export class ReceivePump {
     if (this.#loadedGeneration !== this.#generation) await this.#reload()
     if (!this.#params.active() || this.#view == null || !this.#proved) return 'hold'
     if (message.nodeID === null) {
-      const binding = await this.#params.store.getTopicBinding({ topicID: message.topicID })
+      const binding =
+        message.binding === undefined
+          ? await this.#params.cache.binding(message.topicID)
+          : message.binding
       if (binding?.kind !== 'rendezvous') throw new NodeUnknownError('Missing bound frame node')
       return 'write'
     }
@@ -220,30 +234,63 @@ export class ReceivePump {
             this.#acked.has(message.sequenceID)
           )
             continue
+          let classification: 'write' | 'hold' | 'drop'
+          try {
+            classification = await this.#classify(message)
+          } catch (error) {
+            if (!(error instanceof NodeUnknownError)) throw error
+            if (params.active()) params.report(error)
+            continue
+          }
+          if (!params.active()) return
+          if (generation !== this.#generation) break scan
+          if (classification === 'hold') continue
+          if (classification === 'drop') {
+            const proof = this.#proof
+            const current = await params.store.getProof({
+              chainID: params.chainID,
+              did: params.did,
+            })
+            if (!params.active()) return
+            if (
+              generation !== this.#generation ||
+              current?.firstNode !== proof?.firstNode ||
+              current?.latestNode !== proof?.latestNode ||
+              current?.rendezvous !== proof?.rendezvous
+            ) {
+              this.#rerun = true
+              break scan
+            }
+            await params.store.ack({
+              recipientDID: params.did,
+              sequenceIDs: [message.sequenceID],
+            })
+            continue
+          }
+          const proof = this.#proof
           const bytes = params.bytes(message)
           if (!(await params.credit.acquire(bytes))) return
           if (!params.active()) return
-          if (generation !== this.#generation) {
-            params.credit.release(bytes)
-            break scan
-          }
           let transferred = false
           try {
-            const classification = await this.#classify(message)
-            if (!params.active()) return
             if (generation !== this.#generation) break scan
-            if (classification === 'write') {
-              this.#delivered.add(message.sequenceID)
-              transferred = true
-              await params.write(message, bytes)
-            } else if (classification === 'drop') {
-              params.credit.release(bytes)
-              transferred = true
-              await params.store.ack({
-                recipientDID: params.did,
-                sequenceIDs: [message.sequenceID],
-              })
+            const current = await params.store.getProof({
+              chainID: params.chainID,
+              did: params.did,
+            })
+            if (!params.active()) return
+            if (
+              generation !== this.#generation ||
+              current?.firstNode !== proof?.firstNode ||
+              current?.latestNode !== proof?.latestNode ||
+              current?.rendezvous !== proof?.rendezvous
+            ) {
+              this.#rerun = true
+              break scan
             }
+            this.#delivered.add(message.sequenceID)
+            transferred = true
+            await params.write(message, bytes)
           } catch (error) {
             if (!(error instanceof NodeUnknownError)) throw error
             if (params.active()) params.report(error)

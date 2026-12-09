@@ -9,6 +9,7 @@ import {
   signHubStatement,
 } from '@kumiai/hub-chain'
 import type { HubStore } from '@kumiai/hub-protocol'
+import { StaleViewError } from '@kumiai/hub-protocol'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
@@ -169,6 +170,178 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
 const invalid = { code: 'HUB_INVALID_STATEMENT' }
 
 describe('chain handlers', () => {
+  test('an in-flight unbound fetch reauthorises after binding before its snapshot', async () => {
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const f = await setup({
+      authorize: async ({ action }) => {
+        if (action === 'topic/fetch') {
+          entered.resolve()
+          await resume.promise
+        }
+        return { allow: true }
+      },
+    })
+    await f.prove(proof({ requesterDID: WITNESS }), WITNESS)
+    const pending = f.handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic }))
+    await entered.promise
+    await f.store.bindTopics({ chainID, did: WITNESS, topicIDs: [memberTopic] })
+    await f.store.publish({
+      senderDID: WITNESS,
+      topicID: memberTopic,
+      payload: root.publicKey,
+      retain: 'log',
+      chain: { chainID, kind: 'member' },
+    })
+    await f.handlers['hub/v1/publish'](
+      context(
+        {
+          topicID: commitTopic,
+          payload: toB64(child.publicKey),
+          rotation: toB64(rotation({ committerDID: WITNESS })),
+          publishID: 'rotation-1',
+          expectedHead: null,
+        },
+        WITNESS,
+      ),
+    )
+    await f.prove(proof({ node: fromB64U(childID) }, child))
+    await f.store.subscribe({
+      subscriberDID: DID,
+      topicID: memberTopic,
+      chain: { chainID, kind: 'member' },
+    })
+    resume.resolve()
+    const result = await pending
+    expect(result.messages).toEqual([])
+  })
+
+  test('a stale scoped fetch recomputes scope after a proof moves through another chain layer', async () => {
+    const base = createMemoryStore()
+    const other = createChainLayer({
+      store: base,
+      serverDID: SERVER,
+      now: () => NOW,
+      onProved() {},
+    })
+    let moveProof = false
+    const store: HubStore = {
+      ...base,
+      async fetchTopic(params) {
+        if (moveProof) {
+          moveProof = false
+          await other.prove({ did: DID, proof: proof({ node: fromB64U(childID) }, child) })
+        }
+        return base.fetchTopic(params)
+      },
+    }
+    const { handlers, prove, publish } = await setup({ store })
+    await prove()
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }))
+    const early = await base.publish({
+      senderDID: DID,
+      topicID: memberTopic,
+      payload: root.publicKey,
+      retain: 'log',
+      chain: { chainID, kind: 'member' },
+    })
+    await publish()
+    await base.publish({
+      senderDID: DID,
+      topicID: memberTopic,
+      payload: root.publicKey,
+      retain: 'log',
+      chain: { chainID, kind: 'member' },
+    })
+    moveProof = true
+    const result = await handlers['hub/v1/topic/fetch'](
+      context({ topicID: memberTopic, proof: toB64(proof()) }),
+    )
+    expect(result.messages.map((message) => message.sequenceID)).toEqual([early.sequenceID])
+    expect((await base.getProof({ chainID, did: DID }))?.latestNode).toBe(childID)
+  })
+
+  test('two consecutive stale fetches fail closed with AuthorizationDeniedError', async () => {
+    const base = createMemoryStore()
+    let attempts = 0
+    const store: HubStore = {
+      ...base,
+      async fetchTopic(params) {
+        if (++attempts <= 2) throw new StaleViewError('Changed snapshot')
+        return base.fetchTopic(params)
+      },
+    }
+    const { handlers, prove } = await setup({ store })
+    await prove()
+    await handlers['hub/v1/subscribe'](context({ topicID: commitTopic }))
+    await expect(
+      handlers['hub/v1/topic/fetch'](context({ topicID: commitTopic })),
+    ).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
+  })
+
+  test('reuses chain views across bound subscribes, scoped fetches and receive gates', async () => {
+    const base = createMemoryStore()
+    const registry = new HubClientRegistry()
+    let viewReads = 0
+    let versionReads = 0
+    const store: HubStore = {
+      ...base,
+      async fetch(params) {
+        for (let index = 0; index < 2; index++) {
+          registry.getClient(WITNESS)?.sendMessage?.({
+            sequenceID: `live-${index}`,
+            senderDID: DID,
+            topicID: memberTopic,
+            payload: root.publicKey,
+            nodeID: rootID,
+          })
+        }
+        return base.fetch(params)
+      },
+      async getChainVersion(params) {
+        versionReads++
+        return base.getChainVersion(params)
+      },
+      async getChainView(params) {
+        viewReads++
+        return base.getChainView(params)
+      },
+    }
+    const { handlers, prove } = await setup({ store, registry, receiveAuthCacheTTL: 0 })
+    await prove()
+    await prove(proof({ requesterDID: WITNESS }), WITNESS)
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    for (let index = 0; index < 2; index++) {
+      versionReads = 0
+      await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }, WITNESS))
+      expect(versionReads).toBe(1)
+      versionReads = 0
+      await handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic }, WITNESS))
+      expect(versionReads).toBe(1)
+    }
+    const abort = new AbortController()
+    const frames: Array<unknown> = []
+    await handlers['hub/v1/receive']({
+      message: { payload: { iss: WITNESS } },
+      param: {},
+      signal: abort.signal,
+      readable: new ReadableStream({
+        start(controller) {
+          controller.close()
+        },
+      }),
+      writable: new WritableStream({
+        write(frame) {
+          frames.push(frame)
+          if (frames.length === 2) abort.abort()
+        },
+      }),
+    } as never)
+    expect(frames).toHaveLength(2)
+    expect(viewReads).toBe(1)
+  })
+
   test.each([
     ['unbound', undefined],
     ['rotation', 'log'],
@@ -315,7 +488,7 @@ describe('chain handlers', () => {
       context({ topicID: memberTopic, payload: toB64(root.publicKey), publishID: 'member' }),
     )
     expect(bindingReads).toBe(1)
-    expect(chainReads).toBe(1)
+    expect(chainReads).toBe(0)
   })
 
   test.each(['register', 'prove', 'bind', 'control', 'info'] as const)(
@@ -823,24 +996,37 @@ describe('chain handlers', () => {
     expect(seen).toEqual([])
   })
 
-  test('a binding with no chain row fails closed', async () => {
-    const base = createMemoryStore()
-    const store: HubStore = { ...base, getChain: async () => null }
-    const seen: Array<string> = []
-    const { handlers } = await setup({
-      store,
-      authorize: (req) => {
-        seen.push(req.action)
-        return true
-      },
-    })
-    for (const prc of ['hub/v1/publish', 'hub/v1/subscribe', 'hub/v1/topic/fetch'] as const) {
-      await expect(
-        handlers[prc](context({ topicID: commitTopic, payload: toB64(root.publicKey) })),
-      ).rejects.toThrow('chain')
-    }
-    expect(seen).toEqual([])
-  })
+  test.each(['version', 'view'] as const)(
+    'a binding with no chain %s fails closed',
+    async (missing) => {
+      const base = createMemoryStore()
+      const store: HubStore = {
+        ...base,
+        ...(missing === 'version'
+          ? { getChainVersion: async () => null }
+          : { getChainView: async () => null }),
+      }
+      const seen: Array<string> = []
+      const { handlers, prove } = await setup({
+        store,
+        authorize: (req) => {
+          seen.push(req.action)
+          return true
+        },
+      })
+      await prove()
+      const procedures =
+        missing === 'version'
+          ? (['hub/v1/publish', 'hub/v1/subscribe', 'hub/v1/topic/fetch'] as const)
+          : (['hub/v1/subscribe', 'hub/v1/topic/fetch'] as const)
+      for (const prc of procedures) {
+        await expect(
+          handlers[prc](context({ topicID: commitTopic, payload: toB64(root.publicKey) })),
+        ).rejects.toThrow(`Missing chain row for bound topic ${commitTopic}`)
+      }
+      expect(seen).toEqual([])
+    },
+  )
 
   test('rendezvous accepts a rendezvous proof', async () => {
     const { handlers } = await setup()
