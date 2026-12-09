@@ -1,0 +1,887 @@
+import type { HubKeyPair, HubStatement } from '@kumiai/hub-chain'
+import {
+  deriveBoundTopicID,
+  deriveChainID,
+  deriveNodeID,
+  encodeSignedHubStatement,
+  hubKeyPairFromSeed,
+  signHubStatement,
+} from '@kumiai/hub-chain'
+import type { HubStore } from '@kumiai/hub-protocol'
+import { fromB64U, toB64, toB64U } from '@sozai/codec'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
+
+import type { CreateHandlersParams } from '../src/handlers.js'
+import { createHandlers } from '../src/handlers.js'
+import { createMemoryStore } from '../src/memoryStore.js'
+import { ReceiveCredit } from '../src/receive-pump.js'
+import { HubClientRegistry } from '../src/registry.js'
+
+const DID = 'did:key:publisher'
+const WITNESS = 'did:key:witness'
+const SERVER = 'did:key:hub'
+const NOW = 1_800_000_000
+const key = (seed: number) => hubKeyPairFromSeed(new Uint8Array(32).fill(seed))
+const genesisKey = key(1)
+const root = key(2)
+const child = key(3)
+const controller = key(4)
+const rendezvous = key(6)
+const chainBytes = deriveChainID(genesisKey.publicKey)
+const chainID = toB64U(chainBytes)
+const rootBytes = deriveNodeID({ chainID: chainBytes, publicKey: root.publicKey })
+const rootID = toB64U(rootBytes)
+const childID = toB64U(deriveNodeID({ chainID: chainBytes, publicKey: child.publicKey }))
+const commitTag = toB64U(key(8).publicKey)
+const rendezvousTag = toB64U(key(9).publicKey)
+const memberTag = toB64U(key(10).publicKey)
+const commitTopic = deriveBoundTopicID({ chainID: chainBytes, tag: commitTag })
+const rendezvousTopic = deriveBoundTopicID({ chainID: chainBytes, tag: rendezvousTag })
+const memberTopic = deriveBoundTopicID({ chainID: chainBytes, tag: memberTag })
+
+function signed(statement: HubStatement, signer: HubKeyPair): Uint8Array {
+  return encodeSignedHubStatement(signHubStatement({ statement, secretKey: signer.secretKey }))
+}
+
+function genesis(overrides: Partial<Extract<HubStatement, { kind: 'genesis' }>> = {}) {
+  return signed(
+    {
+      kind: 'genesis',
+      chainID: chainBytes,
+      rootEpoch: 7,
+      rootKey: root.publicKey,
+      rendezvousKey: rendezvous.publicKey,
+      initialControllerKey: controller.publicKey,
+      commitTag,
+      rendezvousTag,
+      ...overrides,
+    },
+    genesisKey,
+  )
+}
+
+function proof(overrides: Partial<Extract<HubStatement, { kind: 'proof' }>> = {}, signer = root) {
+  return signed(
+    {
+      kind: 'proof',
+      audience: SERVER,
+      requesterDID: DID,
+      chainID: chainBytes,
+      node: rootBytes,
+      issuedAt: NOW,
+      ...overrides,
+    },
+    signer,
+  )
+}
+
+function rotation(
+  overrides: Partial<Extract<HubStatement, { kind: 'rotation' }>> = {},
+  signer = root,
+) {
+  return signed(
+    {
+      kind: 'rotation',
+      chainID: chainBytes,
+      parent: rootBytes,
+      epoch: 8,
+      childKey: child.publicKey,
+      committerDID: DID,
+      commitTopic,
+      expectedHead: null,
+      publishID: 'rotation-1',
+      handover: null,
+      ...overrides,
+    },
+    signer,
+  )
+}
+
+function context(param: Record<string, unknown>, did = DID): never {
+  return { param, message: { payload: { iss: did } } } as never
+}
+
+async function setup(overrides: Partial<CreateHandlersParams> = {}) {
+  const store = overrides.store ?? createMemoryStore()
+  const registry = overrides.registry ?? new HubClientRegistry()
+  const handlers = createHandlers({
+    store,
+    registry,
+    serverDID: SERVER,
+    now: () => NOW,
+    ...overrides,
+  })
+  await handlers['hub/v1/chain/register'](
+    context(
+      { genesisKey: toB64(genesisKey.publicKey), genesis: toB64(genesis()) },
+      overrides.rateLimits == null ? DID : 'did:key:registrar',
+    ),
+  )
+  const prove = (bytes = proof(), did = DID) =>
+    handlers['hub/v1/chain/prove'](context({ proof: toB64(bytes) }, did))
+  const publish = (extra: Record<string, unknown> = {}) =>
+    handlers['hub/v1/publish'](
+      context({
+        topicID: commitTopic,
+        payload: toB64(child.publicKey),
+        rotation: toB64(rotation()),
+        publishID: 'rotation-1',
+        expectedHead: null,
+        ...extra,
+      }),
+    )
+  return { store, registry, handlers, prove, publish }
+}
+
+async function fixture(options: Partial<CreateHandlersParams> = {}) {
+  const f = await setup({
+    rateLimits: { perDID: { rate: 10000, burst: 10000 }, perTopic: { rate: 10000, burst: 10000 } },
+    ...options,
+  })
+  await f.prove()
+  await f.prove(proof({ requesterDID: WITNESS }), WITNESS)
+  await f.handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+  await f.store.subscribe({
+    subscriberDID: WITNESS,
+    topicID: memberTopic,
+    chain: { chainID, kind: 'member' },
+  })
+  const send = async (count = 1) => {
+    const ids: Array<string> = []
+    for (let i = 0; i < count; i++) {
+      const result = await f.handlers['hub/v1/publish'](
+        context({ topicID: memberTopic, payload: toB64(new Uint8Array([i])) }),
+      )
+      ids.push(result.sequenceID)
+    }
+    return ids
+  }
+  const rotate = async () => {
+    await f.publish()
+    await f.prove(proof({ node: fromB64U(childID) }, child))
+  }
+  const advance = () =>
+    f.prove(proof({ requesterDID: WITNESS, node: fromB64U(childID) }, child), WITNESS)
+  function open(after?: string) {
+    const abort = new AbortController()
+    const written: Array<{ sequenceID: string }> = []
+    let feed!: ReadableStreamDefaultController<{ ack: Array<string> }>
+    const done = f.handlers['hub/v1/receive']({
+      message: { payload: { iss: WITNESS } },
+      param: { after },
+      signal: abort.signal,
+      readable: new ReadableStream({
+        start(c) {
+          feed = c
+        },
+      }),
+      writable: new WritableStream({
+        write(frame) {
+          written.push(frame)
+        },
+      }),
+    } as never) as Promise<void>
+    onTestFinished(async () => {
+      abort.abort()
+      await done
+    })
+    return { written, abort, done, ack: (ids: Array<string>) => feed.enqueue({ ack: ids }) }
+  }
+  return { ...f, send, rotate, advance, open }
+}
+
+async function until(check: () => boolean | Promise<boolean>) {
+  await expect.poll(check, { timeout: 2000 }).toBe(true)
+}
+
+describe('chain receive pump', () => {
+  test.each(['view', 'pending', 'classification'] as const)(
+    'a transient %s failure ends the channel and reconnect replays without overtaking',
+    async (failure) => {
+      const base = createMemoryStore()
+      const reports: Array<unknown> = []
+      let armed = false
+      const fail = (operation: string) => {
+        if (armed && failure === operation) {
+          armed = false
+          throw new Error('Transient receive store failure')
+        }
+      }
+      const store: HubStore = {
+        ...base,
+        async getChainView(params) {
+          fail('view')
+          return base.getChainView(params)
+        },
+        async fetchPending(params) {
+          fail('pending')
+          return base.fetchPending(params)
+        },
+        async getTopicBinding(params) {
+          if (params.topicID === rendezvousTopic) fail('classification')
+          return base.getTopicBinding(params)
+        },
+      }
+      const f = await fixture({ store, onStoreError: (event) => reports.push(event) })
+      await base.subscribe({
+        subscriberDID: WITNESS,
+        topicID: rendezvousTopic,
+        chain: { chainID, kind: 'rendezvous' },
+      })
+      const first = await base.publish({
+        senderDID: DID,
+        topicID: rendezvousTopic,
+        payload: root.publicKey,
+        chain: { chainID, kind: 'rendezvous' },
+      })
+      const later = await f.send()
+      armed = true
+      const channel = f.open(later[0])
+      await until(() => reports.length === 1 && !f.registry.isOnline(WITNESS))
+      await channel.done
+      expect(channel.written).toEqual([])
+      expect(
+        (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages,
+      ).toHaveLength(2)
+      const reconnected = f.open(later[0])
+      await until(() => reconnected.written.length === 2)
+      expect(reconnected.written.map((frame) => frame.sequenceID)).toEqual([
+        first.sequenceID,
+        ...later,
+      ])
+    },
+  )
+
+  test('a proof moved backwards through another chain layer is reloaded on local publish', async () => {
+    const base = createMemoryStore()
+    let scans = 0
+    const store: HubStore = {
+      ...base,
+      async fetchPending(params) {
+        scans++
+        return base.fetchPending(params)
+      },
+    }
+    const f = await fixture({ store })
+    await f.rotate()
+    await f.advance()
+    const channel = f.open()
+    const first = await f.send()
+    await until(() => channel.written.length === 1)
+    channel.ack(first)
+    await until(
+      async () =>
+        (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages.length ===
+        0,
+    )
+    const other = createHandlers({
+      store: base,
+      registry: new HubClientRegistry(),
+      serverDID: SERVER,
+      now: () => NOW,
+    })
+    await other['hub/v1/chain/prove'](
+      context({ proof: toB64(proof({ requesterDID: WITNESS })) }, WITNESS),
+    )
+    const before = scans
+    const held = await f.send()
+    await until(() => scans > before)
+    await base.subscribe({
+      subscriberDID: WITNESS,
+      topicID: rendezvousTopic,
+      chain: { chainID, kind: 'rendezvous' },
+    })
+    const visible = await f.handlers['hub/v1/publish'](
+      context({ topicID: rendezvousTopic, payload: toB64(root.publicKey) }),
+    )
+    await until(() => channel.written.length >= 2)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual([...first, visible.sequenceID])
+    expect(
+      (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages.map(
+        (frame) => frame.sequenceID,
+      ),
+    ).toContain(held[0])
+  })
+
+  test('a held child frame follows a later visible parent frame after the child proof', async () => {
+    const f = await fixture()
+    await f.rotate()
+    const held = await f.send()
+    await f.prove(proof())
+    const visible = await f.send()
+    const channel = f.open()
+    await until(() => channel.written.length === 1)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual(visible)
+    await f.advance()
+    await until(() => channel.written.length === 2)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual([...visible, ...held])
+  })
+
+  test('an acked rendezvous row in a stale page is not written again after held rows consume credit', async () => {
+    const base = createMemoryStore()
+    const acked = Promise.withResolvers<void>()
+    const scanned = Promise.withResolvers<void>()
+    let capture = false
+    let capturedScans = 0
+    const store: HubStore = {
+      ...base,
+      async ack(params) {
+        await base.ack(params)
+        acked.resolve()
+      },
+      async fetchPending(params) {
+        const page = await base.fetchPending(params)
+        if (capture) {
+          capturedScans++
+          scanned.resolve()
+        }
+        return page
+      },
+    }
+    const f = await fixture({ store, receiveWindow: 2, receiveAckTimeout: 60000 })
+    await f.rotate()
+    const held = await f.send(2)
+    await base.subscribe({
+      subscriberDID: WITNESS,
+      topicID: rendezvousTopic,
+      chain: { chainID, kind: 'rendezvous' },
+    })
+    const rv = await base.publish({
+      senderDID: DID,
+      topicID: rendezvousTopic,
+      payload: root.publicKey,
+      chain: { chainID, kind: 'rendezvous' },
+    })
+    const channel = f.open()
+    await until(() => channel.written.length === 1)
+    capture = true
+    await f.advance()
+    await scanned.promise
+    await until(() => channel.written.length === 2)
+    channel.ack([rv.sequenceID, ...held.slice(0, 1)])
+    await acked.promise
+    await until(() => channel.written.length >= 3)
+    await f.advance()
+    await until(() => capturedScans >= 2)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual([rv.sequenceID, ...held])
+  })
+
+  test('held frames exceed the live buffer limit and become visible in order after proving the child', async () => {
+    const f = await fixture({ receiveBufferLimit: 2 })
+    const channel = f.open()
+    await until(() => f.registry.isOnline(WITNESS))
+    await f.rotate()
+    const ids = await f.send(60)
+    await f.advance()
+    await until(() => channel.written.length === ids.length)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual(ids)
+    expect(f.registry.isOnline(WITNESS)).toBe(true)
+  })
+
+  test('a page larger than the window drains with a live buffer below the page size', async () => {
+    const f = await fixture({ receiveWindow: 1, receiveBufferLimit: 2 })
+    const ids = await f.send(65)
+    const channel = f.open()
+    for (let i = 0; i < ids.length; i++) {
+      await until(() => channel.written.length === i + 1)
+      channel.ack(ids.slice(i, i + 1))
+    }
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual(ids)
+  })
+
+  test('queued descendants turn held when the proof moves backwards', async () => {
+    const f = await fixture({ receiveWindow: 1 })
+    await f.rotate()
+    await f.advance()
+    const ids = await f.send(2)
+    const channel = f.open()
+    await until(() => channel.written.length === 1)
+    await f.prove(proof({ requesterDID: WITNESS }), WITNESS)
+    channel.ack(ids.slice(0, 1))
+    await until(
+      async () =>
+        (await f.store.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages
+          .length === 1,
+    )
+    expect(channel.written).toHaveLength(1)
+    await f.advance()
+    await until(() => channel.written.length === 2)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual(ids)
+  })
+
+  test('ack timeout releases credit without re-sending delivered frames', async () => {
+    const f = await fixture({ receiveWindow: 1, receiveAckTimeout: 20 })
+    const ids = await f.send(2)
+    const channel = f.open()
+    await until(() => channel.written.length === 2)
+    await f.prove(proof({ requesterDID: WITNESS }), WITNESS)
+    await f.send()
+    await until(() => channel.written.length === 3)
+    expect(channel.written.slice(0, 2).map((frame) => frame.sequenceID)).toEqual(ids)
+  })
+
+  test('a newly created node reloads the cached view once before holding, then delivers after proof', async () => {
+    const base = createMemoryStore()
+    let views = 0
+    let reads = 0
+    const store: HubStore = {
+      ...base,
+      async getChainView(params) {
+        views++
+        return base.getChainView(params)
+      },
+      async fetchPending(params) {
+        reads++
+        return base.fetchPending(params)
+      },
+    }
+    const f = await fixture({ store })
+    const channel = f.open()
+    const first = await f.send()
+    await until(() => channel.written.length === 1)
+    channel.ack(first)
+    const before = views
+    await f.rotate()
+    const childFrames = await f.send()
+    const scanned = reads
+    await until(() => reads > scanned || views > before)
+    await until(() => views === before + 1)
+    expect(channel.written).toHaveLength(1)
+    await f.advance()
+    await until(() => channel.written.length === 2)
+    expect(channel.written[1]?.sequenceID).toBe(childFrames[0])
+  })
+
+  test('a proof between the view read and proof read refreshes once and writes without reporting', async () => {
+    const base = createMemoryStore()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let views = 0
+    const errors: Array<unknown> = []
+    const store: HubStore = {
+      ...base,
+      async getChainView(params) {
+        const view = await base.getChainView(params)
+        views++
+        if (views === 1) {
+          entered.resolve()
+          await resume.promise
+        }
+        return view
+      },
+    }
+    const f = await fixture({ store, onStoreError: (event) => errors.push(event) })
+    const first = await f.send()
+    const channel = f.open()
+    await entered.promise
+    await f.rotate()
+    const next = await f.send()
+    await f.advance()
+    resume.resolve()
+    await until(() => channel.written.length === 2)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual([...first, ...next])
+    expect(errors).toEqual([])
+    expect(views).toBe(3)
+  })
+
+  test('sibling delivery rows are acked rather than held', async () => {
+    const f = await fixture()
+    await f.rotate()
+    const node = await f.store.getNode({ chainID, nodeID: childID })
+    if (node == null) throw new Error('Missing child')
+    const siblingKey = key(44)
+    const siblingID = toB64U(deriveNodeID({ chainID: chainBytes, publicKey: siblingKey.publicKey }))
+    await f.store.publish({
+      senderDID: DID,
+      topicID: commitTopic,
+      payload: siblingKey.publicKey,
+      retain: 'log',
+      publishID: 'sibling-rotation',
+      expectedHead: node.acceptedSeq,
+      chain: {
+        kind: 'rotation',
+        chainID,
+        parentID: rootID,
+        delegationNonce: null,
+        child: {
+          ...node,
+          nodeID: siblingID,
+          key: siblingKey.publicKey,
+          publishID: 'sibling-rotation',
+        },
+      },
+    })
+    await f.store.recordProof({ chainID, did: DID, nodeID: siblingID })
+    const ids = await f.send()
+    await f.advance()
+    const channel = f.open()
+    await until(
+      async () =>
+        (await f.store.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages
+          .length === 0,
+    )
+    expect(channel.written).toEqual([])
+    expect(ids).toHaveLength(1)
+  })
+
+  test('dropping a frame releases channel credit before awaiting its store ack', async () => {
+    const base = createMemoryStore()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const store: HubStore = {
+      ...base,
+      async ack(params) {
+        entered.resolve()
+        await resume.promise
+        return base.ack(params)
+      },
+    }
+    const f = await fixture({ store, receiveWindow: 1 })
+    await f.rotate()
+    await base.recordProof({ chainID, did: DID, nodeID: rootID })
+    await f.send()
+    await f.advance()
+    await base.subscribe({ subscriberDID: WITNESS, topicID: 'unbound-drop-credit' })
+    const channel = f.open()
+    await entered.promise
+    await f.handlers['hub/v1/publish'](
+      context({ topicID: 'unbound-drop-credit', payload: toB64(root.publicKey) }),
+    )
+    await until(() => channel.written.length === 1)
+    resume.resolve()
+  })
+
+  test('rendezvous frames reach a rendezvous-only reader', async () => {
+    const f = await setup()
+    await f.prove()
+    await f.store.recordRendezvousProof({ chainID, did: WITNESS })
+    await f.store.subscribe({
+      subscriberDID: WITNESS,
+      topicID: rendezvousTopic,
+      chain: { chainID, kind: 'rendezvous' },
+    })
+    const frame = await f.store.publish({
+      senderDID: DID,
+      topicID: rendezvousTopic,
+      payload: root.publicKey,
+      chain: { chainID, kind: 'rendezvous' },
+    })
+    const abort = new AbortController()
+    const written: Array<{ sequenceID: string }> = []
+    const done = f.handlers['hub/v1/receive']({
+      message: { payload: { iss: WITNESS } },
+      param: {},
+      signal: abort.signal,
+      readable: new ReadableStream(),
+      writable: new WritableStream({
+        write(frame) {
+          written.push(frame)
+        },
+      }),
+    } as never) as Promise<void>
+    onTestFinished(async () => {
+      abort.abort()
+      await done
+    })
+    await until(() => written.length === 1)
+    expect(written[0]?.sequenceID).toBe(frame.sequenceID)
+  })
+
+  test('a prove after the first page read coalesces into exactly one further scan', async () => {
+    const base = createMemoryStore()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let reads = 0
+    const store: HubStore = {
+      ...base,
+      async fetchPending(params) {
+        const page = await base.fetchPending(params)
+        reads++
+        if (reads === 1) {
+          entered.resolve()
+          await resume.promise
+        }
+        return page
+      },
+    }
+    const f = await fixture({ store })
+    await f.rotate()
+    const ids = await f.send(3)
+    const channel = f.open()
+    await entered.promise
+    await f.advance()
+    await f.advance()
+    resume.resolve()
+    await until(() => channel.written.length === 3)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual(ids)
+    expect(reads).toBe(2)
+  })
+
+  test('delayed earlier publish fan-out preserves commit order', async () => {
+    const base = createMemoryStore()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let calls = 0
+    const store: HubStore = {
+      ...base,
+      async getSubscribers(params) {
+        calls++
+        if (calls === 1) {
+          entered.resolve()
+          await resume.promise
+        }
+        return base.getSubscribers(params)
+      },
+    }
+    const f = await fixture({ store })
+    const prior: Array<string> = []
+    for (let i = 0; i < 100; i++) {
+      const result = await base.publish({
+        senderDID: DID,
+        topicID: memberTopic,
+        payload: root.publicKey,
+        chain: { chainID, kind: 'member' },
+      })
+      prior.push(result.sequenceID)
+    }
+    await base.ack({ recipientDID: WITNESS, sequenceIDs: prior })
+    const channel = f.open()
+    await until(() => f.registry.isOnline(WITNESS))
+    const first = f.send()
+    await entered.promise
+    const second = await f.send()
+    await until(() => channel.written.length === 2)
+    resume.resolve()
+    const earlier = await first
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual([...earlier, ...second])
+  })
+
+  test('shared FIFO credit drains two chains and unbound traffic through timeout and teardown', async () => {
+    const f = await fixture({ receiveWindow: 1, receiveAckTimeout: 20 })
+    const secondGenesis = genesis({ chainID: deriveChainID(key(45).publicKey) })
+    const secondID = toB64U(deriveChainID(key(45).publicKey))
+    const secondRootID = toB64U(
+      deriveNodeID({ chainID: fromB64U(secondID), publicKey: root.publicKey }),
+    )
+    const original = await f.store.getChain({ chainID })
+    const originalRoot = await f.store.getNode({ chainID, nodeID: rootID })
+    if (original == null || originalRoot == null) throw new Error('Missing chain')
+    const secondTopic = deriveBoundTopicID({ chainID: fromB64U(secondID), tag: memberTag })
+    await f.store.registerChain({
+      chain: {
+        ...original.chain,
+        chainID: secondID,
+        rootID: secondRootID,
+        genesis: secondGenesis,
+        genesisKey: key(45).publicKey,
+        commitTopicID: deriveBoundTopicID({ chainID: fromB64U(secondID), tag: commitTag }),
+        rendezvousTopicID: deriveBoundTopicID({ chainID: fromB64U(secondID), tag: rendezvousTag }),
+      },
+      root: { ...originalRoot, chainID: secondID, nodeID: secondRootID },
+    })
+    for (const did of [DID, WITNESS])
+      await f.store.recordProof({ chainID: secondID, did, nodeID: secondRootID })
+    await f.store.bindTopics({ chainID: secondID, did: DID, topicIDs: [secondTopic] })
+    await f.store.subscribe({
+      subscriberDID: WITNESS,
+      topicID: secondTopic,
+      chain: { chainID: secondID, kind: 'member' },
+    })
+    await f.store.subscribe({ subscriberDID: WITNESS, topicID: 'unbound' })
+    await f.send(2)
+    for (let i = 0; i < 2; i++) {
+      await f.store.publish({
+        senderDID: DID,
+        topicID: secondTopic,
+        payload: root.publicKey,
+        chain: { chainID: secondID, kind: 'member' },
+      })
+      await f.store.publish({ senderDID: DID, topicID: 'unbound', payload: root.publicKey })
+    }
+    const channel = f.open()
+    await until(() => channel.written.length >= 3)
+    expect(new Set(channel.written.map((frame) => frame.sequenceID)).size).toBe(
+      channel.written.length,
+    )
+    for (let i = 3; i < 6; i++) {
+      channel.ack(channel.written.map((frame) => frame.sequenceID))
+      await until(() => channel.written.length >= i + 1)
+    }
+    expect(new Set(channel.written.map((frame) => frame.sequenceID)).size).toBe(6)
+    await f.send(5)
+    await f.handlers['hub/v1/publish'](
+      context({ topicID: secondTopic, payload: toB64(root.publicKey) }),
+    )
+    await f.handlers['hub/v1/publish'](
+      context({ topicID: 'unbound', payload: toB64(root.publicKey) }),
+    )
+    const beforeTeardown = channel.written.length
+    channel.abort.abort()
+    await channel.done
+    expect(f.registry.isOnline(WITNESS)).toBe(false)
+    expect(channel.written).toHaveLength(beforeTeardown)
+  })
+
+  test('teardown during a view read prevents subsequent proof reads and writes', async () => {
+    const base = createMemoryStore()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let proofReads = 0
+    const store: HubStore = {
+      ...base,
+      async getChainView(params) {
+        const view = await base.getChainView(params)
+        entered.resolve()
+        await resume.promise
+        return view
+      },
+      async getProof(params) {
+        proofReads++
+        return base.getProof(params)
+      },
+    }
+    const f = await fixture({ store })
+    await f.send()
+    const before = proofReads
+    const channel = f.open()
+    await entered.promise
+    channel.abort.abort()
+    await channel.done
+    resume.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(proofReads).toBe(before)
+    expect(channel.written).toEqual([])
+  })
+
+  test('a prove during startup triggers before pending-chain enumeration completes', async () => {
+    const base = createMemoryStore()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const store: HubStore = {
+      ...base,
+      async listPendingChains(params) {
+        entered.resolve()
+        await resume.promise
+        return base.listPendingChains(params)
+      },
+    }
+    const f = await fixture({ store })
+    await f.rotate()
+    const ids = await f.send(2)
+    const channel = f.open()
+    await entered.promise
+    await f.advance()
+    await until(() => channel.written.length === 2)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual(ids)
+    resume.resolve()
+  })
+
+  test.each([undefined, null, 'unknown-node'])(
+    'missing or unknown member tag %s fails closed and reports',
+    async (nodeID) => {
+      const base = createMemoryStore()
+      const reports: Array<unknown> = []
+      let views = 0
+      const store: HubStore = {
+        ...base,
+        async fetchPending(params) {
+          const page = await base.fetchPending(params)
+          return { ...page, messages: page.messages.map((message) => ({ ...message, nodeID })) }
+        },
+        async getChainView(params) {
+          views++
+          return base.getChainView(params)
+        },
+      }
+      const f = await fixture({ store, onStoreError: (event) => reports.push(event) })
+      await f.send()
+      const channel = f.open()
+      await until(() => reports.length === 1)
+      expect(channel.written).toEqual([])
+      expect(views).toBe(nodeID === 'unknown-node' ? 2 : 1)
+      expect(
+        (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages,
+      ).toHaveLength(1)
+    },
+  )
+
+  test('reconnect ignores after for held frames proved while disconnected', async () => {
+    const f = await fixture()
+    const previous = f.open()
+    await until(() => f.registry.isOnline(WITNESS))
+    await f.rotate()
+    const ids = await f.send(3)
+    previous.abort.abort()
+    await previous.done
+    expect(previous.written).toEqual([])
+    await f.advance()
+    const channel = f.open(ids[2])
+    await until(() => channel.written.length === 3)
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual(ids)
+  })
+})
+
+describe('channel receive credit', () => {
+  test('timeout re-arms while credit is reserved before any frame becomes in flight', async () => {
+    vi.useFakeTimers()
+    let timeouts = 0
+    const credit = new ReceiveCredit({
+      frames: 1,
+      bytes: 10,
+      timeout: 20,
+      onTimeout() {
+        timeouts++
+        if (timeouts === 2) credit.release(1)
+      },
+    })
+    onTestFinished(() => {
+      credit.close()
+      vi.useRealTimers()
+    })
+    expect(await credit.acquire(1)).toBe(true)
+    let acquired = false
+    const waiter = credit.acquire(1).then((ok) => {
+      acquired = ok
+    })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(timeouts).toBe(1)
+    expect(acquired).toBe(false)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(timeouts).toBe(2)
+    await waiter
+    expect(acquired).toBe(true)
+  })
+
+  test('reserves atomically and wakes byte-limited waiters in FIFO order', async () => {
+    const credit = new ReceiveCredit({ frames: 3, bytes: 10, timeout: 15000, onTimeout: () => {} })
+    onTestFinished(() => credit.close())
+    expect(await credit.acquire(6)).toBe(true)
+    const order: Array<string> = []
+    const large = credit.acquire(8).then((ok) => {
+      if (ok) order.push('large')
+      return ok
+    })
+    const small = credit.acquire(1).then((ok) => {
+      if (ok) order.push('small')
+      return ok
+    })
+    await Promise.resolve()
+    expect(order).toEqual([])
+    credit.release(6)
+    expect(await large).toBe(true)
+    expect(await small).toBe(true)
+    expect(order).toEqual(['large', 'small'])
+  })
+
+  test('teardown releases all queued waiters and rejects later acquisitions', async () => {
+    const credit = new ReceiveCredit({ frames: 1, bytes: 1, timeout: 15000, onTimeout: () => {} })
+    expect(await credit.acquire(500)).toBe(true)
+    const waiters = [credit.acquire(1), credit.acquire(1), credit.acquire(500)]
+    credit.close()
+    expect(await Promise.all(waiters)).toEqual([false, false, false])
+    expect(await credit.acquire(1)).toBe(false)
+    credit.release(500)
+  })
+})

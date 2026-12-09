@@ -16,6 +16,7 @@ import type {
   FetchKeyPackagesParams,
   FetchLastResortKeyPackageParams,
   FetchParams,
+  FetchPendingParams,
   FetchResult,
   FetchTopicParams,
   FetchTopicResult,
@@ -46,8 +47,10 @@ import {
   ControllerStaleError,
   HeadMismatchError,
   InvalidStatementError,
+  isFrameVisible,
   isWitness,
   KeyPackageQuotaExceededError,
+  liveTip,
   NodeUnknownError,
   NotSubscribedError,
   ProofRequiredError,
@@ -68,6 +71,7 @@ import type { HubTables } from './tables.js'
 
 export type HubStoreOptions = {
   now?: Now
+  tombstoneRetention?: number
   defaultRetention?: number
   maxRetention?: number
   maxDepth?: number
@@ -109,6 +113,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   const topicLockNamespace = sql`${sql.table('hub_topics')}`.compile(db).sql
   const wallNow = options.now ?? (() => Date.now())
   const nowSeconds = (): number => Math.floor(wallNow() / 1000)
+  const tombstoneRetention = options.tombstoneRetention ?? 2_592_000
   const defaultRetention = options.defaultRetention ?? 0
   const maxRetention = options.maxRetention ?? 30 * 24 * 60 * 60
   const maxDepth = options.maxDepth ?? 1000
@@ -131,6 +136,36 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       const chunk = sequenceIDs.slice(index, index + DELETE_CHUNK_SIZE)
       await executor.deleteFrom('hub_deliveries').where('sequence_id', 'in', chunk).execute()
       await executor.deleteFrom('hub_messages').where('sequence_id', 'in', chunk).execute()
+    }
+  }
+
+  type RecordRemovalsParams = {
+    executor: Kysely<HubTables>
+    rows: Array<{
+      topic_id: string
+      node_id: string | null
+      sequence_id: string
+      stored_at: number
+    }>
+  }
+
+  async function recordRemovals({ executor, rows }: RecordRemovalsParams): Promise<void> {
+    const tagged = rows.flatMap((row) => {
+      if (row.node_id == null) return []
+      return [
+        {
+          topic_id: row.topic_id,
+          node_id: row.node_id,
+          sequence_id: row.sequence_id,
+          stored_at: row.stored_at,
+        },
+      ]
+    })
+    for (let index = 0; index < tagged.length; index += DELETE_CHUNK_SIZE) {
+      await executor
+        .insertInto('hub_removed_frames')
+        .values(tagged.slice(index, index + DELETE_CHUNK_SIZE))
+        .execute()
     }
   }
 
@@ -538,6 +573,18 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     return row == null ? null : { chainID: row.chain_id, kind: row.kind }
   }
 
+  async function getChainView({ chainID }: GetChainParams): Promise<ChainView | null> {
+    return await readSnapshot(async (trx) => {
+      const row = await trx
+        .selectFrom('hub_chains')
+        .selectAll()
+        .where('chain_id', '=', chainID)
+        .executeTakeFirst()
+
+      return row == null ? null : await chainView(trx, asChain(row))
+    })
+  }
+
   async function getChain({ chainID }: GetChainParams): Promise<ChainInfo | null> {
     return await withStoreTransaction(db, async (trx) => {
       const chain = await lockChain(trx, chainID)
@@ -652,13 +699,15 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     if (maxDepth === Number.POSITIVE_INFINITY) return
     const logRows = await trx
       .selectFrom('hub_messages')
-      .select('sequence_id')
+      .select(['topic_id', 'node_id', 'sequence_id', 'stored_at'])
       .where('topic_id', '=', topicID)
       .where('retain', '=', 'log')
       .orderBy('sequence_id', 'asc')
       .execute()
     if (logRows.length <= maxDepth) return
-    const evict = logRows.slice(0, logRows.length - maxDepth).map((r) => r.sequence_id)
+    const removedRows = logRows.slice(0, logRows.length - maxDepth)
+    const evict = removedRows.map((r) => r.sequence_id)
+    await recordRemovals({ executor: trx, rows: removedRows })
     await deleteFrames(trx, evict)
     await advanceRemovedThrough({
       executor: trx,
@@ -697,6 +746,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
               throw new InvalidStatementError('Missing accepted sequence')
             return {
               sequenceID: accepted.acceptedSeq,
+              nodeID: accepted.parentID,
               deduped: true,
               outcome: 'deduplicated',
               storedBytes: 0,
@@ -762,6 +812,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
             topic_id: topicID,
             publish_id: publishParams.publishID,
             sequence_id: null,
+            node_id: nodeID,
             recorded_at: wallNow(),
           })
           .onConflict((oc) => oc.columns(['topic_id', 'publish_id']).doNothing())
@@ -769,13 +820,14 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         if (Number(claimed.numInsertedOrUpdatedRows ?? 0n) === 0) {
           const existing = await trx
             .selectFrom('hub_publish_ids')
-            .select('sequence_id')
+            .select(['sequence_id', 'node_id'])
             .where('topic_id', '=', topicID)
             .where('publish_id', '=', publishParams.publishID)
             .executeTakeFirstOrThrow()
           if (existing.sequence_id == null) throw new Error('Incomplete publish-id record')
           return {
             sequenceID: existing.sequence_id,
+            nodeID: existing.node_id,
             deduped: true,
             outcome: 'deduplicated',
             storedBytes: 0,
@@ -898,9 +950,66 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         sequenceID,
         deduped: false,
         outcome: inserted ? 'inserted' : 'no-recipients',
+        nodeID,
         storedBytes,
       }
     })
+  }
+
+  async function listPendingChains({
+    recipientDID,
+  }: {
+    recipientDID: string
+  }): Promise<Array<string>> {
+    const rows = await db
+      .selectFrom('hub_deliveries')
+      .innerJoin('hub_messages', 'hub_messages.sequence_id', 'hub_deliveries.sequence_id')
+      .innerJoin('hub_chain_bindings', 'hub_chain_bindings.topic_id', 'hub_messages.topic_id')
+      .select('hub_chain_bindings.chain_id')
+      .distinct()
+      .where('hub_deliveries.recipient_did', '=', recipientDID)
+      .execute()
+
+    return rows.map((row) => row.chain_id)
+  }
+
+  async function fetchPending(fetchParams: FetchPendingParams): Promise<FetchResult> {
+    let query = db
+      .selectFrom('hub_deliveries')
+      .innerJoin('hub_messages', 'hub_messages.sequence_id', 'hub_deliveries.sequence_id')
+      .innerJoin('hub_chain_bindings', 'hub_chain_bindings.topic_id', 'hub_messages.topic_id')
+      .select([
+        'hub_messages.sequence_id',
+        'hub_messages.sender_did',
+        'hub_messages.topic_id',
+        'hub_messages.payload',
+        'hub_messages.retain',
+        'hub_messages.node_id',
+      ])
+      .where('hub_deliveries.recipient_did', '=', fetchParams.recipientDID)
+      .where('hub_chain_bindings.chain_id', '=', fetchParams.chainID)
+      .orderBy('hub_messages.sequence_id', 'asc')
+
+    if (fetchParams.from != null) {
+      query = query.where('hub_messages.sequence_id', '>=', fetchParams.from)
+    }
+
+    const rows = await query.limit(fetchParams.limit + 1).execute()
+    const hasMore = rows.length > fetchParams.limit
+    const resultRows = rows.slice(0, fetchParams.limit)
+
+    const messages: Array<StoredMessage> = resultRows.map((row) => ({
+      sequenceID: row.sequence_id,
+      nodeID: row.node_id,
+      senderDID: row.sender_did,
+      topicID: row.topic_id,
+      payload: toBytes(row.payload),
+      ...(row.retain === 'log' ? { logPosition: row.sequence_id } : {}),
+    }))
+
+    const cursor = messages.at(-1)?.sequenceID ?? null
+
+    return { messages, cursor, hasMore }
   }
 
   async function fetch(fetchParams: FetchParams): Promise<FetchResult> {
@@ -917,6 +1026,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         'hub_messages.topic_id',
         'hub_messages.payload',
         'hub_messages.retain',
+        'hub_messages.node_id',
       ])
       .where('hub_deliveries.recipient_did', '=', fetchParams.recipientDID)
       .orderBy('hub_messages.sequence_id', 'asc')
@@ -941,6 +1051,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
     const messages: Array<StoredMessage> = resultRows.map((row) => ({
       sequenceID: row.sequence_id,
+      nodeID: row.node_id,
       senderDID: row.sender_did,
       topicID: row.topic_id,
       payload: toBytes(row.payload),
@@ -956,6 +1067,21 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const { subscriberDID, topicID, after } = fetchParams
 
     return await readSnapshot(async (trx) => {
+      const chainID = fetchParams.liveHead?.chainID ?? fetchParams.scope?.chainID
+      let view: ChainView | null = null
+      if (chainID != null) {
+        const row = await trx
+          .selectFrom('hub_chains')
+          .selectAll()
+          .where('chain_id', '=', chainID)
+          .executeTakeFirst()
+        if (row == null) throw new NodeUnknownError(chainID)
+        view = await chainView(trx, asChain(row))
+      }
+      if (fetchParams.liveHead != null && view != null) {
+        return { messages: [], head: pathHead(view, liveTip(view)), oldest: null, gap: false }
+      }
+
       const subscription = await trx
         .selectFrom('hub_subscriptions')
         .select('subscriber_did')
@@ -973,6 +1099,102 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         .executeTakeFirst()
       const head = topicRow?.head ?? null
       const removedThrough = topicRow?.removed_through ?? null
+
+      const scope = fetchParams.scope
+      if (scope != null && view != null) {
+        const scopedView = view
+        const visible = (row: { node_id: string | null; sequence_id: string }) => {
+          if (row.node_id == null) throw new NodeUnknownError('Missing frame node')
+          return isFrameVisible({
+            view: scopedView,
+            scope,
+            frame: { nodeID: row.node_id, sequenceID: row.sequence_id },
+          })
+        }
+        type ScanParams = {
+          removed?: boolean
+          direction: 'asc' | 'desc'
+          after?: string
+          limit?: number
+        }
+        async function scanTags(params: ScanParams) {
+          const found: Array<{ node_id: string | null; sequence_id: string }> = []
+          let cursor: string | undefined
+          while (params.limit == null || found.length < params.limit) {
+            const pageSize = 256
+            let query = trx
+              .selectFrom(params.removed ? 'hub_removed_frames' : 'hub_messages')
+              .select(['node_id', 'sequence_id'])
+              .where('topic_id', '=', topicID)
+              .orderBy('sequence_id', params.direction)
+              .limit(pageSize)
+            if (!params.removed) query = query.where('retain', '=', 'log')
+            if (params.after != null) query = query.where('sequence_id', '>', params.after)
+            if (cursor != null)
+              query = query.where('sequence_id', params.direction === 'asc' ? '>' : '<', cursor)
+            const rows = await query.execute()
+            for (const row of rows) {
+              if (visible(row)) found.push(row)
+              if (params.limit != null && found.length >= params.limit) return found
+            }
+            if (rows.length < pageSize) break
+            cursor = rows.at(-1)?.sequence_id
+          }
+          return found
+        }
+        const floorRow = await trx
+          .selectFrom('hub_topics')
+          .select('tombstone_floor')
+          .where('topic_id', '=', topicID)
+          .executeTakeFirst()
+        const floor = floorRow?.tombstone_floor
+        const gap =
+          floor == null || (after != null && after >= floor)
+            ? (await scanTags({ removed: true, direction: 'asc', after, limit: 1 })).length > 0
+            : removedThrough != null && (after == null || removedThrough > after)
+        const oldest = (await scanTags({ direction: 'asc', limit: 1 }))[0]?.sequence_id ?? null
+        let visibleHead: string | null = null
+        if (topicID !== view.chain.commitTopicID) {
+          const retainedHead =
+            (await scanTags({ direction: 'desc', limit: 1 }))[0]?.sequence_id ?? null
+          const removedHead =
+            (await scanTags({ removed: true, direction: 'desc', limit: 1 }))[0]?.sequence_id ?? null
+          visibleHead =
+            retainedHead == null
+              ? removedHead
+              : removedHead == null || retainedHead > removedHead
+                ? retainedHead
+                : removedHead
+        }
+        const selected = await scanTags({ direction: 'asc', after, limit: fetchParams.limit })
+        const messages: Array<StoredMessage> = []
+        for (let offset = 0; offset < selected.length; offset += 256) {
+          const ids = selected.slice(offset, offset + 256).map((row) => row.sequence_id)
+          const rows = await trx
+            .selectFrom('hub_messages')
+            .select(['sequence_id', 'sender_did', 'topic_id', 'payload', 'node_id'])
+            .where('topic_id', '=', topicID)
+            .where('sequence_id', 'in', ids)
+            .orderBy('sequence_id', 'asc')
+            .execute()
+          for (const row of rows) {
+            messages.push({
+              sequenceID: row.sequence_id,
+              senderDID: row.sender_did,
+              topicID: row.topic_id,
+              payload: toBytes(row.payload),
+              nodeID: row.node_id,
+              logPosition: row.sequence_id,
+            })
+          }
+        }
+        return {
+          messages,
+          head: topicID === view.chain.commitTopicID ? pathHead(view, scope.node) : visibleHead,
+          oldest,
+          gap,
+        }
+      }
 
       const oldestRow = await trx
         .selectFrom('hub_messages')
@@ -1042,7 +1264,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       await lockTopic(trx, trimParams.topicID)
       const logRows = await trx
         .selectFrom('hub_messages')
-        .select('sequence_id')
+        .select(['topic_id', 'node_id', 'sequence_id', 'stored_at'])
         .where('topic_id', '=', trimParams.topicID)
         .where('retain', '=', 'log')
         .where('sequence_id', '<', trimParams.before)
@@ -1052,6 +1274,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       const sequenceIDs = logRows.map((r) => r.sequence_id)
       if (sequenceIDs.length === 0) return
 
+      await recordRemovals({ executor: trx, rows: logRows })
       await deleteFrames(trx, sequenceIDs)
       await advanceRemovedThrough({
         executor: trx,
@@ -1106,7 +1329,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
         const frames = await trx
           .selectFrom('hub_messages')
-          .select(['sequence_id', 'retain'])
+          .select(['topic_id', 'node_id', 'sequence_id', 'stored_at', 'retain'])
           .where('topic_id', '=', topic_id)
           .where((eb) => {
             const mailbox = eb.and([eb('retain', '=', 'mailbox'), eb('stored_at', '<=', threshold)])
@@ -1120,6 +1343,10 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         if (frames.length === 0) return []
 
         const frameIDs = frames.map((frame) => frame.sequence_id)
+        await recordRemovals({
+          executor: trx,
+          rows: frames.filter((frame) => frame.retain === 'log'),
+        })
         await deleteFrames(trx, frameIDs)
         const lastLog = frames.findLast((frame) => frame.retain === 'log')
         if (lastLog != null) {
@@ -1132,6 +1359,36 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         return frameIDs
       })
       removed.push(...ids)
+    }
+    const tombstoneTopics = await db
+      .selectFrom('hub_removed_frames')
+      .select('topic_id')
+      .distinct()
+      .orderBy('topic_id', 'asc')
+      .execute()
+    for (const { topic_id } of tombstoneTopics) {
+      await withStoreTransaction(db, async (trx) => {
+        await lockTopic(trx, topic_id)
+        const pruned = await trx
+          .deleteFrom('hub_removed_frames')
+          .where('topic_id', '=', topic_id)
+          .where('stored_at', '<', now - tombstoneRetention * 1000)
+          .returning('sequence_id')
+          .execute()
+        const floor = pruned
+          .map((row) => row.sequence_id)
+          .sort()
+          .at(-1)
+        if (floor == null) return
+        await trx
+          .updateTable('hub_topics')
+          .set({ tombstone_floor: floor })
+          .where('topic_id', '=', topic_id)
+          .where((eb) => {
+            return eb.or([eb('tombstone_floor', 'is', null), eb('tombstone_floor', '<', floor)])
+          })
+          .execute()
+      })
     }
     removed.sort()
 
@@ -1400,6 +1657,9 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     bindTopics,
     getTopicBinding,
     getChain,
+    getChainView,
+    fetchPending,
+    listPendingChains,
     getNode,
     recordProof,
     recordRendezvousProof,

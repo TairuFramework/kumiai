@@ -1,5 +1,6 @@
 import { HozonDB, type Kysely, type Migration, sql } from '@hozon/db'
 import { NodeSQLiteAdapter } from '@hozon/node-sqlite'
+import { readScope } from '@kumiai/hub-protocol'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore } from '../src/index.js'
@@ -29,6 +30,7 @@ describe('hub migrations', () => {
       '1-attribution',
       '2-subscription-generation',
       '3-hub-chain',
+      '4-hub-path-reads',
     ])
   })
 
@@ -62,6 +64,7 @@ describe('hub migrations', () => {
         ['hozon_hub_chain_nodes_parent', ['chain_id', 'parent_id']],
         ['hozon_hub_chain_nodes_publish', ['chain_id', 'publish_id']],
         ['hozon_hub_messages_node', ['topic_id', 'node_id', 'sequence_id']],
+        ['hozon_hub_removed_frames_node', ['topic_id', 'node_id', 'sequence_id']],
       ] as const
       for (const [name, columns] of indexes) {
         const result = await sql<{ name: string }>`PRAGMA index_info(${sql.lit(name)})`.execute(
@@ -102,6 +105,7 @@ describe.each(backends())('subscription migration ($name)', (backend) => {
         const migrations = hubStoreMigrations(ctx)
         delete migrations['2-subscription-generation']
         delete migrations['3-hub-chain']
+        delete migrations['4-hub-path-reads']
         return migrations
       },
     })
@@ -157,6 +161,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
         delete migrations['3-hub-chain']
+        delete migrations['4-hub-path-reads']
         return migrations
       },
     })
@@ -353,6 +358,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
         delete migrations['3-hub-chain']
+        delete migrations['4-hub-path-reads']
         return migrations
       },
     })
@@ -416,11 +422,143 @@ describe.each(backends())('chain migration ($name)', (backend) => {
       deduped: true,
       outcome: 'deduplicated',
       storedBytes: 0,
+      nodeID: null,
     })
     const tables = await hubTables(db)
     expect(await tables.selectFrom('hub_messages').select('node_id').execute()).toEqual([
       { node_id: null },
     ])
+  })
+})
+
+describe.each(backends())('path reads migration ($name)', (backend) => {
+  afterEach(() => backend.cleanup())
+
+  test('upgrading a removed bound frame preserves conservative gaps around the historical floor', async () => {
+    const reopen = await backend.createReopenable()
+    const legacy = reopen()
+    legacy.register({
+      ...createHubStoreDefinition(),
+      migrations(ctx) {
+        const migrations = hubStoreMigrations(ctx)
+        delete migrations['4-hub-path-reads']
+        return migrations
+      },
+    })
+    const store = await getHubStore(legacy)
+    const data = chainFixture()
+    await store.registerChain(data)
+    await store.recordProof({ chainID: data.chain.chainID, did: DID, nodeID: data.root.nodeID })
+    const topicID = data.chain.commitTopicID
+    await store.subscribe({
+      topicID,
+      subscriberDID: DID,
+      chain: { chainID: data.chain.chainID, kind: 'commit' },
+    })
+    const tables = await hubTables(legacy)
+    const sequenceID = '000000000002'
+    await tables
+      .insertInto('hub_messages')
+      .values({
+        sequence_id: sequenceID,
+        topic_id: topicID,
+        sender_did: DID,
+        payload: backend.name === 'postgres' ? Buffer.from([1]) : new Uint8Array([1]),
+        payload_size: 1,
+        stored_at: Date.now(),
+        retain: 'log',
+        node_id: data.root.nodeID,
+      })
+      .execute()
+    await tables.insertInto('hub_topics').values({ topic_id: topicID, head: sequenceID }).execute()
+    await tables.deleteFrom('hub_messages').where('sequence_id', '=', sequenceID).execute()
+    await tables
+      .updateTable('hub_topics')
+      .set({ removed_through: sequenceID })
+      .where('topic_id', '=', topicID)
+      .execute()
+    await legacy.close()
+    const db = reopen()
+    db.register(createHubStoreDefinition())
+    const upgraded = await getHubStore(db)
+    const view = await upgraded.getChainView({ chainID: data.chain.chainID })
+    const proof = await upgraded.getProof({ chainID: data.chain.chainID, did: DID })
+    if (view == null || proof == null) throw new Error('Missing upgraded authority')
+    const scope = readScope(view, proof)
+    if (scope == null) throw new Error('Missing upgraded scope')
+    for (const after of [undefined, '000000000001', sequenceID, '000000000003']) {
+      const result = await upgraded.fetchTopic({ topicID, subscriberDID: DID, scope, after })
+      expect(result.messages).toEqual([])
+      expect(result.gap).toBe(after == null || after < sequenceID)
+    }
+  })
+
+  test('round-trips receipt tags and tombstones and removes path read schema on downgrade', async () => {
+    const db = await backend.open()
+    let migration: Migration | undefined
+    db.register({
+      ...createHubStoreDefinition(),
+      migrations(ctx) {
+        const migrations = hubStoreMigrations(ctx)
+        migration = migrations['4-hub-path-reads']
+        return migrations
+      },
+    })
+    await getHubStore(db)
+    const tables = await hubTables(db)
+    await tables
+      .insertInto('hub_publish_ids')
+      .values([
+        {
+          topic_id: 'topic',
+          publish_id: 'tagged',
+          sequence_id: '1',
+          recorded_at: 1,
+          node_id: 'root',
+        },
+        {
+          topic_id: 'topic',
+          publish_id: 'untagged',
+          sequence_id: '2',
+          recorded_at: 1,
+          node_id: null,
+        },
+      ])
+      .execute()
+    expect(
+      await tables.selectFrom('hub_publish_ids').select('node_id').orderBy('publish_id').execute(),
+    ).toEqual([{ node_id: 'root' }, { node_id: null }])
+    await tables.insertInto('hub_topics').values({ topic_id: 'topic', head: '2' }).execute()
+    expect(await tables.selectFrom('hub_topics').select('tombstone_floor').execute()).toEqual([
+      { tombstone_floor: null },
+    ])
+    const removed = { topic_id: 'topic', node_id: 'root', sequence_id: '1', stored_at: 42 }
+    await tables.insertInto('hub_removed_frames').values(removed).execute()
+    expect(await tables.selectFrom('hub_removed_frames').selectAll().execute()).toEqual([removed])
+    await expect(
+      tables
+        .insertInto('hub_removed_frames')
+        .values({ ...removed, node_id: 'other' })
+        .execute(),
+    ).rejects.toThrow()
+    if (migration?.down == null) throw new Error('Missing path reads down migration')
+    await migration.down(tables)
+    await expect(tables.selectFrom('hub_removed_frames').selectAll().execute()).rejects.toThrow()
+    await expect(
+      tables.selectFrom('hub_topics').select('tombstone_floor').execute(),
+    ).rejects.toThrow()
+    expect(
+      await tables
+        .selectFrom('hub_publish_ids')
+        .select('sequence_id')
+        .orderBy('publish_id')
+        .execute(),
+    ).toEqual([{ sequence_id: '1' }, { sequence_id: '2' }])
+    await expect(tables.selectFrom('hub_publish_ids').select('node_id').execute()).rejects.toThrow()
+    await migration.up(tables)
+    expect(
+      await tables.selectFrom('hub_publish_ids').select('node_id').orderBy('publish_id').execute(),
+    ).toEqual([{ node_id: null }, { node_id: null }])
   })
 })
 

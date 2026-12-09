@@ -28,6 +28,7 @@ describe('createMemoryStore pub/sub', () => {
         deduped: true,
         outcome: 'deduplicated',
         storedBytes: 0,
+        nodeID: null,
       })
     },
   )

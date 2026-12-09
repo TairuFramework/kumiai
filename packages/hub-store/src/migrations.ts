@@ -7,6 +7,35 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
   const t = ctx.types
   const p = ctx.tablePrefix
   return {
+    '4-hub-path-reads': {
+      async up(db) {
+        await db.schema.alterTable('hub_publish_ids').addColumn('node_id', t.text).execute()
+        await db.schema.alterTable('hub_topics').addColumn('tombstone_floor', t.text).execute()
+        await db
+          .updateTable('hub_topics')
+          .set((eb) => ({ tombstone_floor: eb.ref('removed_through') }))
+          .where('removed_through', 'is not', null)
+          .execute()
+        await db.schema
+          .createTable('hub_removed_frames')
+          .addColumn('topic_id', t.text, (col) => col.notNull())
+          .addColumn('node_id', t.text, (col) => col.notNull())
+          .addColumn('sequence_id', t.text, (col) => col.notNull())
+          .addColumn('stored_at', t.bigint, (col) => col.notNull())
+          .addPrimaryKeyConstraint(`${p}_hub_removed_frames_pk`, ['topic_id', 'sequence_id'])
+          .execute()
+        await db.schema
+          .createIndex(`${p}_hub_removed_frames_node`)
+          .on('hub_removed_frames')
+          .columns(['topic_id', 'node_id', 'sequence_id'])
+          .execute()
+      },
+      async down(db) {
+        await db.schema.dropTable('hub_removed_frames').execute()
+        await db.schema.alterTable('hub_topics').dropColumn('tombstone_floor').execute()
+        await db.schema.alterTable('hub_publish_ids').dropColumn('node_id').execute()
+      },
+    },
     '3-hub-chain': {
       async up(db) {
         await db.schema

@@ -94,7 +94,7 @@ describe.each(backends())('$name', (backend) => {
     await backend.cleanup()
   })
 
-  testHubChainConformance({ createStore: () => storeFor(backend, {}) })
+  testHubChainConformance({ createStore: (options) => storeFor(backend, options ?? {}) })
 
   testHubStoreConformance({
     setTime: (milliseconds) => vi.setSystemTime(milliseconds),

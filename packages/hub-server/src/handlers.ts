@@ -9,7 +9,6 @@ import type {
   HubProtocol,
   HubStore,
   StoredMessage,
-  TopicBinding,
   WakeRegistry,
 } from '@kumiai/hub-protocol'
 import {
@@ -27,9 +26,15 @@ import { fromB64, toB64 } from '@sozai/codec'
 import { getLogger, getReporter } from '@sozai/log'
 import type { Now } from '@sozai/runtime'
 
-import { createChainLayer, type PublishAuthorization } from './chain.js'
+import {
+  createChainLayer,
+  type PublishAuthorization,
+  type ReadAction,
+  type ReadAuthorization,
+} from './chain.js'
 import { createRateLimiter, type RateLimitConfig } from './rateLimit.js'
-import type { HubClientRegistry } from './registry.js'
+import { ReceiveCredit, ReceivePump } from './receive-pump.js'
+import type { HubClientRegistry, LiveMessage } from './registry.js'
 import type { WakeDispatcher } from './wake.js'
 
 export type AuthorizeRequest =
@@ -69,6 +74,7 @@ function normalizeAuthorizeDecision(decision: AuthorizeDecision): {
 export type HubStoreErrorEvent =
   | { method: 'purge'; error: unknown }
   | { method: 'purgeSubscriptions'; error: unknown }
+  | { method: 'receive'; did: string; error: unknown }
   | { method: 'ack'; did: string; error: unknown }
   | { method: 'fetchLastResortKeyPackage'; did: string; error: unknown }
   | { method: 'getSubscribers'; topicID: string; error: unknown }
@@ -81,6 +87,7 @@ const STORE_ERROR_CONSEQUENCE: Record<HubStoreErrorEvent['method'], string> = {
     'The fetch returned what the pool could serve, without the last-resort top-up. A read that ' +
     'keeps failing means the availability floor the last-resort slot exists to provide is absent, ' +
     'and joins fail downstream at the inviter with no signal here.',
+  receive: 'The bound frame was not delivered. Reconnect retries pending frames.',
   ack:
     'The frame stays pending and the client re-acks on the next round. An ack that keeps failing ' +
     'redelivers every frame forever.',
@@ -108,6 +115,7 @@ function subjectOf(event: HubStoreErrorEvent): string {
       return ''
     case 'getSubscribers':
       return ` on topic ${event.topicID}`
+    case 'receive':
     case 'ack':
     case 'fetchLastResortKeyPackage':
     case 'wake':
@@ -251,6 +259,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
   const chain = createChainLayer({
     store,
     serverDID: params.serverDID,
+    onProved: ({ did, chainID }) => registry.onProved(did, chainID),
     now: params.now ?? (() => Math.floor(Date.now() / 1000)),
   })
   const monotonicNow = params.monotonicNow ?? (() => performance.now())
@@ -322,17 +331,19 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
   }
 
   async function authorizeRead(params: {
+    action: ReadAction
     did: string
     topicID: string
     proof?: string
     rateLimitMessage?: string
-  }): Promise<TopicBinding | false | 'unbound'> {
+  }): Promise<ReadAuthorization> {
     try {
       const binding = await store.getTopicBinding({ topicID: params.topicID })
       if (binding !== null && params.rateLimitMessage)
         consumeDID(params.did, params.rateLimitMessage)
       return await chain.authorizeRead({
         binding,
+        action: params.action,
         did: params.did,
         topicID: params.topicID,
         get proof() {
@@ -484,6 +495,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           })
       }
       let sequenceID: string
+      let nodeID: string | null
       let deduped: boolean
       try {
         const attribution = (await params.resolveAttribution?.({
@@ -505,6 +517,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           publishID: ctx.param.publishID,
         })
         sequenceID = result.sequenceID
+        nodeID = result.nodeID
         deduped = result.deduped
       } catch (error) {
         rethrowAsHandlerError(error)
@@ -528,6 +541,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
               senderDID,
               topicID,
               payload: payloadBytes,
+              nodeID,
+              ...(authorization.bound ? { chainID: authorization.chain.chainID } : {}),
               ...logPosition,
             })
           } else {
@@ -546,14 +561,16 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const { topicID, retention } = ctx.param
       const clientDID = getClientDID(ctx)
       const allowed = await authorizeRead({
+        action: 'subscribe',
         did: clientDID,
         topicID,
         proof: ctx.param.proof,
         rateLimitMessage: 'Subscribe rate limit exceeded for DID',
       })
-      if (allowed === false) rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
+      if (allowed.kind === 'denied')
+        rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
       const decision = normalizeAuthorizeDecision(
-        allowed === 'unbound'
+        allowed.kind === 'unbound'
           ? await authorize({ action: 'subscribe', did: clientDID, topicID, retention })
           : true,
       )
@@ -563,13 +580,13 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           message: decision.reason ?? 'Not authorized to subscribe to topic',
         })
       }
-      if (allowed === 'unbound') consumeDID(clientDID, 'Subscribe rate limit exceeded for DID')
+      if (allowed.kind === 'unbound') consumeDID(clientDID, 'Subscribe rate limit exceeded for DID')
       try {
         const generation = await store.subscribe({
           subscriberDID: clientDID,
           topicID,
           retention,
-          ...(allowed !== 'unbound' ? { chain: allowed } : {}),
+          ...('binding' in allowed ? { chain: allowed.binding } : {}),
         })
         return { subscribed: true, generation }
       } catch (error) {
@@ -580,14 +597,16 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       const subscriberDID = getClientDID(ctx)
       const allowed = await authorizeRead({
+        action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
         did: subscriberDID,
         topicID,
         proof: ctx.param.proof,
         rateLimitMessage: 'Fetch rate limit exceeded for DID',
       })
-      if (allowed === false) rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
+      if (allowed.kind === 'denied')
+        rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
       const decision = normalizeAuthorizeDecision(
-        allowed === 'unbound'
+        allowed.kind === 'unbound'
           ? await authorize({ action: 'topic/fetch', did: subscriberDID, topicID })
           : true,
       )
@@ -598,7 +617,16 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         })
       }
       try {
-        const result = await store.fetchTopic({ subscriberDID, topicID, after, limit })
+        const result = await store.fetchTopic({
+          subscriberDID,
+          topicID,
+          after,
+          limit,
+          ...(allowed.kind === 'scoped' ? { scope: allowed.scope } : {}),
+          ...(allowed.kind === 'liveHead'
+            ? { liveHead: { chainID: allowed.binding.chainID } }
+            : {}),
+        })
         return {
           messages: result.messages.map((message) => ({
             sequenceID: message.sequenceID,
@@ -652,8 +680,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
 
       const authCache = new Map<string, { allow: boolean; expiresAt: number }>()
       const gate = async (topicID: string): Promise<boolean> => {
-        const allowed = await authorizeRead({ did: clientDID, topicID })
-        if (allowed !== 'unbound') return allowed !== false
+        const allowed = await authorizeRead({ action: 'receive/deliver', did: clientDID, topicID })
+        if (allowed.kind !== 'unbound') return allowed.kind !== 'denied'
         const key = `${clientDID} ${topicID}`
         const now = monotonicNow()
         const cached = authCache.get(key)
@@ -673,10 +701,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const writer = ctx.writable.getWriter()
       const reader = ctx.readable.getReader()
 
-      let endEvicted: (() => void) | undefined
-      const evictedHere = new Promise<void>((resolve) => {
-        endEvicted = resolve
-      })
       let receiveToken: symbol | undefined
 
       let phase: 'draining' | 'live' = 'draining'
@@ -687,54 +711,22 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       let writeChain: Promise<void> = Promise.resolve()
 
       const inFlight = new Map<string, number>()
-      let inFlightBytes = 0
-      let onWindowChange: (() => void) | null = null
-      const hasRoom = (bytes: number): boolean =>
-        inFlight.size === 0 ||
-        (inFlight.size < receiveWindow && inFlightBytes + bytes <= receiveWindowBytes)
-      function releaseAll(): void {
-        inFlight.clear()
-        inFlightBytes = 0
-      }
-      function waitForRoom(bytes: number): Promise<void> {
-        if (tornDown || hasRoom(bytes)) return Promise.resolve()
-        receiveLogger.debug(
-          'receive window full for {recipientDID}: paused with {frames} frames ({bytes} bytes) unacked',
-          { recipientDID: clientDID, frames: inFlight.size, bytes: inFlightBytes },
-        )
-        return new Promise<void>((resolve) => {
-          let timer: ReturnType<typeof setTimeout> | undefined
-          const arm = (): void => {
-            clearTimeout(timer)
-            timer = setTimeout(() => {
-              receiveLogger.warn(
-                'receive ack timeout for {recipientDID}: released {frames} frames ({bytes} bytes) after {timeoutMs} ms',
-                {
-                  recipientDID: clientDID,
-                  frames: inFlight.size,
-                  bytes: inFlightBytes,
-                  timeoutMs: receiveAckTimeout,
-                },
-              )
-              releaseAll()
-              notifyWindow()
-            }, receiveAckTimeout)
-          }
-          onWindowChange = () => {
-            if (tornDown || hasRoom(bytes)) {
-              clearTimeout(timer)
-              onWindowChange = null
-              resolve()
-            } else {
-              arm()
-            }
-          }
-          arm()
-        })
-      }
-      function notifyWindow(): void {
-        onWindowChange?.()
-      }
+      const delivered = new Set<string>()
+      const credit = new ReceiveCredit({
+        frames: receiveWindow,
+        bytes: receiveWindowBytes,
+        timeout: receiveAckTimeout,
+        onTimeout: () => {
+          const bytes = [...inFlight.values()].reduce((sum, value) => sum + value, 0)
+          receiveLogger.warn(
+            'receive ack timeout for {recipientDID}: released {frames} frames ({bytes} bytes) after {timeoutMs} ms',
+            { recipientDID: clientDID, frames: inFlight.size, bytes, timeoutMs: receiveAckTimeout },
+          )
+          const reservations = [...inFlight.values()]
+          inFlight.clear()
+          for (const bytes of reservations) credit.release(bytes)
+        },
+      })
       function release(sequenceIDs: Array<string>): void {
         const acked = new Set(sequenceIDs)
         let last: string | undefined
@@ -744,10 +736,39 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         if (last === undefined) return
         for (const [id, bytes] of inFlight) {
           inFlight.delete(id)
-          inFlightBytes -= bytes
+          credit.release(bytes)
           if (id === last) break
         }
-        notifyWindow()
+      }
+      const pumps = new Map<string, ReceivePump>()
+      function pumpFor(chainID: string): ReceivePump {
+        let pump = pumps.get(chainID)
+        if (pump == null) {
+          pump = new ReceivePump({
+            store,
+            did: clientDID,
+            chainID,
+            credit,
+            finish,
+            active: () => !tornDown,
+            bytes: (message) => frameBytes(toReceiveFrame(message)),
+            write: async (message, bytes) => {
+              if (tornDown) return
+              inFlight.set(message.sequenceID, bytes)
+              try {
+                await writer.write(toReceiveFrame(message))
+              } catch {
+                finish()
+              }
+            },
+            report: (error) => storeErrorReporter({ method: 'receive', did: clientDID, error }),
+          })
+          pumps.set(chainID, pump)
+        }
+        return pump
+      }
+      function frameBytes(frame: ReceiveFrame): number {
+        return frame.payload.length + frame.senderDID.length + frame.topicID.length + 256
       }
 
       let resolveDone: () => void = () => {}
@@ -759,7 +780,11 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         if (inFlight.size === 0) return
         receiveLogger.debug(
           'receive stream ended for {recipientDID} with {frames} frames ({bytes} bytes) unacked',
-          { recipientDID: clientDID, frames: inFlight.size, bytes: inFlightBytes },
+          {
+            recipientDID: clientDID,
+            frames: inFlight.size,
+            bytes: [...inFlight.values()].reduce((sum, bytes) => sum + bytes, 0),
+          },
         )
       }
 
@@ -767,7 +792,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         if (tornDown) return
         logUnackedFrames()
         tornDown = true
-        notifyWindow()
+        inFlight.clear()
+        credit.close()
         if (receiveToken != null)
           registry.releaseReceiveWriter({ did: clientDID, token: receiveToken })
         registry.unregisterIfIdle(clientDID)
@@ -786,14 +812,17 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         writeChain = writeChain.then(async () => {
           if (tornDown) return
           try {
-            const bytes = frame.payload.length + frame.senderDID.length + frame.topicID.length + 256
-            await waitForRoom(bytes)
+            const bytes = frameBytes(frame)
+            if (!(await credit.acquire(bytes))) return
             if (tornDown) return
             await writer.ready
-            if (!(await gate(frame.topicID))) return
+            if (!(await gate(frame.topicID))) {
+              credit.release(bytes)
+              return
+            }
             if (tornDown) return
             inFlight.set(frame.sequenceID, bytes)
-            inFlightBytes += bytes
+            delivered.add(frame.sequenceID)
             await writer.write(frame)
             if (frame.sequenceID > lastServed) lastServed = frame.sequenceID
           } catch {
@@ -804,7 +833,12 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         })
       }
 
-      const onLive = (message: StoredMessage): void => {
+      const onLive = (message: LiveMessage): void => {
+        if (tornDown) return
+        if (message.chainID != null) {
+          pumpFor(message.chainID).trigger()
+          return
+        }
         const frame = toReceiveFrame(message)
         if (phase === 'draining') {
           if (liveBuffer.length >= receiveBufferLimit) {
@@ -831,9 +865,11 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             release(ack)
             try {
               await store.ack({ recipientDID: clientDID, sequenceIDs: ack })
+              for (const pump of pumps.values()) pump.acknowledged(ack)
             } catch (error) {
               storeErrorReporter({ method: 'ack', did: clientDID, error })
             }
+            for (const id of ack) delivered.delete(id)
           }
         }
       })()
@@ -842,7 +878,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         const { token, evicted } = registry.bindReceiveWriter({
           did: clientDID,
           writer: onLive,
-          endReceive: () => endEvicted?.(),
+          endReceive: finish,
+          onProved: (chainID) => pumpFor(chainID).proved(),
         })
         receiveToken = token
         evicted?.()
@@ -851,8 +888,11 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         if (ctx.signal.aborted) {
           finish()
         } else {
-          void evictedHere.then(finish)
           ctx.signal.addEventListener('abort', finish, { once: true })
+        }
+
+        for (const chainID of await store.listPendingChains({ recipientDID: clientDID })) {
+          if (!tornDown) pumpFor(chainID).trigger()
         }
 
         let cursor: string | null | undefined = after
@@ -863,7 +903,10 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             limit: 50,
           })
           for (const msg of result.messages) {
+            if (tornDown) break
+            if ((await store.getTopicBinding({ topicID: msg.topicID })) != null) continue
             pushWrite(toReceiveFrame(msg))
+            await writeChain
           }
           await writeChain
           cursor = result.cursor
@@ -884,7 +927,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       } catch (error) {
         if (!tornDown) logUnackedFrames()
         tornDown = true
-        notifyWindow()
+        inFlight.clear()
+        credit.close()
         if (receiveToken != null)
           registry.releaseReceiveWriter({ did: clientDID, token: receiveToken })
         registry.unregisterIfIdle(clientDID)

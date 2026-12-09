@@ -44,6 +44,14 @@ describe('hubProtocol', () => {
     expect(publish.param.required).toEqual(['topicID', 'payload'])
   })
 
+  test('topic fetch accepts an optional live head request', () => {
+    expect(hubProtocol['hub/v1/topic/fetch'].param.properties).toHaveProperty('liveHead', {
+      type: 'boolean',
+      const: true,
+    })
+    expect(hubProtocol['hub/v1/topic/fetch'].param.required).not.toContain('liveHead')
+  })
+
   test('hub/v1/subscribe carries the requested retention', () => {
     expect(hubProtocol['hub/v1/subscribe'].param.properties).toHaveProperty('retention')
   })

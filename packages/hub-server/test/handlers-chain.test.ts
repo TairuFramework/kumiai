@@ -12,6 +12,7 @@ import type { HubStore } from '@kumiai/hub-protocol'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
+import { createChainLayer } from '../src/chain.js'
 import type { CreateHandlersParams } from '../src/handlers.js'
 import { createHandlers } from '../src/handlers.js'
 import { createMemoryStore } from '../src/memoryStore.js'
@@ -865,26 +866,267 @@ describe('chain handlers', () => {
     ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
   })
 
-  test('inline proofs authorise member publishes and interim reads', async () => {
-    const { handlers, prove } = await setup()
+  test('removed members fetch only their path through the removing commit after adoption', async () => {
+    const { handlers, prove, publish } = await setup()
     await prove()
     await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
-    await handlers['hub/v1/subscribe'](
-      context({ topicID: memberTopic, proof: toB64(proof({ requesterDID: WITNESS })) }, WITNESS),
+    for (const topicID of [memberTopic, commitTopic]) {
+      await handlers['hub/v1/subscribe'](
+        context({ topicID, proof: toB64(proof({ requesterDID: WITNESS })) }, WITNESS),
+      )
+    }
+    const before = await handlers['hub/v1/publish'](
+      context({
+        topicID: memberTopic,
+        payload: toB64(root.publicKey),
+        retain: 'log',
+        proof: toB64(proof()),
+      }),
     )
+    const removing = await publish()
+    await prove(proof({ node: fromB64U(childID) }, child))
+    await handlers['hub/v1/chain/control'](
+      context({
+        statement: toB64(
+          signed(
+            {
+              kind: 'controllerAdoption',
+              chainID: chainBytes,
+              parent: rootBytes,
+              child: fromB64U(childID),
+              seq: 1,
+            },
+            controller,
+          ),
+        ),
+      }),
+    )
+    await handlers['hub/v1/publish'](
+      context({ topicID: memberTopic, payload: toB64(child.publicKey), retain: 'log' }),
+    )
+    const memberPage = await handlers['hub/v1/topic/fetch'](
+      context({ topicID: memberTopic }, WITNESS),
+    )
+    expect(memberPage.messages.map((message) => message.sequenceID)).toEqual([before.sequenceID])
+    const commitPage = await handlers['hub/v1/topic/fetch'](
+      context({ topicID: commitTopic }, WITNESS),
+    )
+    expect(commitPage.messages.map((message) => message.sequenceID)).toEqual([removing.sequenceID])
+    expect(commitPage.head).toBe(removing.sequenceID)
+  })
+
+  test('fetch cuts ancestor frames at the accepted sequence of the proven child', async () => {
+    const { handlers, prove, publish } = await setup()
+    await prove()
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    await prove(proof({ requesterDID: WITNESS }), WITNESS)
+    await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }, WITNESS))
+    const before = await handlers['hub/v1/publish'](
+      context({
+        topicID: memberTopic,
+        payload: toB64(root.publicKey),
+        retain: 'log',
+      }),
+    )
+    await publish()
     await handlers['hub/v1/publish'](
       context({
         topicID: memberTopic,
         payload: toB64(root.publicKey),
-        proof: toB64(proof()),
         retain: 'log',
       }),
     )
     const page = await handlers['hub/v1/topic/fetch'](
-      context({ topicID: memberTopic, proof: toB64(proof({ requesterDID: WITNESS })) }, WITNESS),
+      context(
+        {
+          topicID: memberTopic,
+          proof: toB64(proof({ requesterDID: WITNESS, node: fromB64U(childID) }, child)),
+        },
+        WITNESS,
+      ),
     )
-    expect(page.messages).toHaveLength(1)
+    expect(page.messages.map((message) => message.sequenceID)).toEqual([before.sequenceID])
+    expect(page.head).toBe(before.sequenceID)
   })
+
+  test('a sibling-branch member cannot fetch frames from the adopted branch', async () => {
+    const { handlers, prove, publish } = await setup()
+    await prove()
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    const first = await publish()
+    const sibling = key(12)
+    const siblingNode = deriveNodeID({ chainID: chainBytes, publicKey: sibling.publicKey })
+    await publish({
+      publishID: 'sibling',
+      expectedHead: first.sequenceID,
+      rotation: toB64(
+        rotation({
+          publishID: 'sibling',
+          expectedHead: first.sequenceID,
+          childKey: sibling.publicKey,
+        }),
+      ),
+    })
+    await prove(proof({ requesterDID: WITNESS, node: siblingNode }, sibling), WITNESS)
+    await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }, WITNESS))
+    await prove(proof({ node: fromB64U(childID) }, child))
+    await handlers['hub/v1/chain/control'](
+      context({
+        statement: toB64(
+          signed(
+            {
+              kind: 'controllerAdoption',
+              chainID: chainBytes,
+              parent: rootBytes,
+              child: fromB64U(childID),
+              seq: 1,
+            },
+            controller,
+          ),
+        ),
+      }),
+    )
+    await handlers['hub/v1/publish'](
+      context({
+        topicID: memberTopic,
+        payload: toB64(child.publicKey),
+        retain: 'log',
+      }),
+    )
+    const page = await handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic }, WITNESS))
+    expect(page.messages).toEqual([])
+    expect(page.head).toBeNull()
+  })
+
+  test.each(['rendezvous', 'stale node'] as const)(
+    'liveHead permits a %s proof without a subscription',
+    async (kind) => {
+      const { handlers, prove, publish } = await setup()
+      await prove()
+      const bytes =
+        kind === 'rendezvous'
+          ? signed(
+              {
+                kind: 'rendezvousProof',
+                chainID: chainBytes,
+                audience: SERVER,
+                requesterDID: WITNESS,
+                issuedAt: NOW,
+              },
+              rendezvous,
+            )
+          : proof({ requesterDID: WITNESS })
+      const first = await publish()
+      await prove(proof({ node: fromB64U(childID) }, child))
+      await handlers['hub/v1/chain/control'](
+        context({
+          statement: toB64(
+            signed(
+              {
+                kind: 'controllerAdoption',
+                chainID: chainBytes,
+                parent: rootBytes,
+                child: fromB64U(childID),
+                seq: 1,
+              },
+              controller,
+            ),
+          ),
+        }),
+      )
+      const next = key(13)
+      const second = await publish({
+        publishID: 'next',
+        expectedHead: first.sequenceID,
+        rotation: toB64(
+          rotation(
+            {
+              parent: fromB64U(childID),
+              epoch: 9,
+              childKey: next.publicKey,
+              publishID: 'next',
+              expectedHead: first.sequenceID,
+            },
+            child,
+          ),
+        ),
+      })
+      const page = await handlers['hub/v1/topic/fetch'](
+        context(
+          {
+            topicID: commitTopic,
+            liveHead: true,
+            proof: toB64(bytes),
+          },
+          WITNESS,
+        ),
+      )
+      expect(page).toEqual({ messages: [], head: second.sequenceID, oldest: null, gap: false })
+    },
+  )
+
+  test.each([memberTopic, rendezvousTopic])(
+    'liveHead refuses non-commit topic %s',
+    async (topicID) => {
+      const { handlers, prove } = await setup()
+      await prove()
+      await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+      await expect(
+        handlers['hub/v1/topic/fetch'](context({ topicID, liveHead: true })),
+      ).rejects.toMatchObject({ code: 'HUB_INVALID_PAYLOAD' })
+    },
+  )
+
+  test.each(['node', 'rendezvous'] as const)(
+    'proof callbacks fire after every successful explicit and inline %s proof',
+    async (kind) => {
+      const { store, handlers } = await setup()
+      const events: Array<{ did: string; chainID: string }> = []
+      const chain = createChainLayer({
+        store,
+        serverDID: SERVER,
+        now: () => NOW,
+        onProved: (event) => events.push(event),
+      })
+      await store.recordProof({ chainID, did: DID, nodeID: rootID })
+      await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+      const bytes =
+        kind === 'node'
+          ? proof()
+          : signed(
+              {
+                kind: 'rendezvousProof',
+                chainID: chainBytes,
+                audience: SERVER,
+                requesterDID: DID,
+                issuedAt: NOW,
+              },
+              rendezvous,
+            )
+      await chain.prove({ did: DID, proof: bytes })
+      await chain.authorizePublish({
+        did: DID,
+        topicID: memberTopic,
+        binding: { chainID, kind: 'member' },
+        proof: bytes,
+      })
+      await chain.authorizePublish({
+        did: DID,
+        topicID: commitTopic,
+        binding: { chainID, kind: 'commit' },
+        proof: bytes,
+        publishID: 'rotation-1',
+        expectedHead: null,
+        rotation: rotation(),
+      })
+      for (const action of ['subscribe', 'topic/fetch'] as const) {
+        await chain.authorizeRead({ did: DID, topicID: memberTopic, action, proof: bytes })
+      }
+      expect(events).toEqual(Array.from({ length: 5 }, () => ({ did: DID, chainID })))
+      await expect(chain.prove({ did: DID, proof: proof({ audience: WITNESS }) })).rejects.toThrow()
+      expect(events).toHaveLength(5)
+    },
+  )
 
   test('proofs reject another requester and accept the skew boundaries', async () => {
     const { prove } = await setup()
@@ -999,7 +1241,7 @@ describe('chain handlers', () => {
         async fetch(params) {
           const result = await base.fetch({ ...params, limit: 1 })
           fetches++
-          if (fetches === 2) abort.abort()
+          if (!hasProof && fetches === 2) abort.abort()
           return result
         },
       }
@@ -1035,6 +1277,7 @@ describe('chain handlers', () => {
         writable: new WritableStream({
           write(frame) {
             frames.push(frame)
+            abort.abort()
           },
         }),
       } as never)

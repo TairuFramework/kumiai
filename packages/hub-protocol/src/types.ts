@@ -1,10 +1,13 @@
 import type { EventEmitter } from '@sozai/event'
 
+import type { ChainView, ReadScope } from './chain-rules.js'
+
 export type StoredMessage = {
   sequenceID: string
   senderDID: string
   topicID: string
   payload: Uint8Array
+  nodeID?: string | null
   logPosition?: string
 }
 
@@ -30,6 +33,7 @@ export type PublishParams = {
 }
 
 export type PublishResult = {
+  nodeID: string | null
   sequenceID: string
   deduped: boolean
   outcome: PublishOutcome
@@ -44,6 +48,8 @@ export type SubscribeParams = {
 }
 
 export type FetchTopicParams = {
+  scope?: ReadScope
+  liveHead?: { chainID: string }
   subscriberDID: string
   topicID: string
   after?: string
@@ -62,6 +68,13 @@ export type FetchParams = {
   after?: string
   limit?: number
   ack?: Array<string>
+}
+
+export type FetchPendingParams = {
+  recipientDID: string
+  chainID: string
+  from?: string
+  limit: number
 }
 
 export type FetchResult = {
@@ -128,6 +141,7 @@ export type HubStore = {
   registerChain(params: RegisterChainParams): Promise<'registered' | 'existing'>
   bindTopics(params: BindTopicsParams): Promise<void>
   getTopicBinding(params: GetTopicBindingParams): Promise<TopicBinding | null>
+  getChainView(params: GetChainParams): Promise<ChainView | null>
   getChain(params: GetChainParams): Promise<ChainInfo | null>
   getNode(params: GetNodeParams): Promise<ChainNodeRecord | null>
   recordProof(params: RecordProofParams): Promise<RecordedProof>
@@ -137,6 +151,8 @@ export type HubStore = {
   storeID?(): Promise<string>
   events: EventEmitter<HubStoreEvents>
   publish(params: PublishParams): Promise<PublishResult>
+  fetchPending(params: FetchPendingParams): Promise<FetchResult>
+  listPendingChains(params: { recipientDID: string }): Promise<Array<string>>
   fetch(params: FetchParams): Promise<FetchResult>
   fetchTopic(params: FetchTopicParams): Promise<FetchTopicResult>
   ack(params: AckParams): Promise<void>

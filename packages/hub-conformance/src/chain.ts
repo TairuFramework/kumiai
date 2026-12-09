@@ -16,6 +16,7 @@ import {
   InvalidStatementError,
   NodeUnknownError,
   ProofRequiredError,
+  readScope,
   StaleEpochError,
   SupersededError,
   TopicInUseError,
@@ -23,8 +24,14 @@ import {
 import { fromB64U, toB64U } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
+export type ChainConformanceStoreOptions = {
+  now?: () => number
+  maxDepth?: number
+  tombstoneRetention?: number
+}
+
 export type HubChainConformanceParams = {
-  createStore(): HubStore | Promise<HubStore>
+  createStore(options?: ChainConformanceStoreOptions): HubStore | Promise<HubStore>
 }
 
 function fixture(seed = 1): {
@@ -212,8 +219,8 @@ type AdoptFixtureParams = {
 
 export function testHubChainConformance({ createStore }: HubChainConformanceParams): void {
   describe('HubStore chain conformance', () => {
-    async function setup() {
-      const store = await createStore()
+    async function setup(options?: ChainConformanceStoreOptions) {
+      const store = await createStore(options)
       const data = fixture()
       await store.registerChain(data)
       const proof = { chainID: data.chain.chainID, did: DID, nodeID: data.root.nodeID }
@@ -236,6 +243,489 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const node = (nodeID: string) => store.getNode({ chainID: data.chain.chainID, nodeID })
       return { store, ...data, proof, rotation, adopt, node }
     }
+
+    async function scopedSetup(options?: ChainConformanceStoreOptions) {
+      const data = await setup(options)
+      const { store, chain, root, topicIDs } = data
+      const topicID = topicIDs[2]
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicID] })
+      for (const topic of [topicID, chain.commitTopicID]) {
+        await store.subscribe({
+          subscriberDID: DID,
+          topicID: topic,
+          chain: { chainID: chain.chainID, kind: topic === topicID ? 'member' : 'commit' },
+        })
+      }
+      const publish = async (nodeID: string) => {
+        await store.recordProof({ chainID: chain.chainID, did: DID, nodeID })
+        return await store.publish({
+          senderDID: DID,
+          topicID,
+          payload: new Uint8Array([1]),
+          retain: 'log',
+          chain: { chainID: chain.chainID, kind: 'member' },
+        })
+      }
+      const scope = async (nodeID = root.nodeID, firstNode = root.nodeID) => {
+        const view = await store.getChainView({ chainID: chain.chainID })
+        if (view == null) throw new Error('Missing chain view')
+        const result = readScope(view, {
+          chainID: chain.chainID,
+          did: DID,
+          firstNode,
+          latestNode: nodeID,
+          rendezvous: false,
+        })
+        if (result == null) throw new Error('Missing read scope')
+        return result
+      }
+      return { ...data, topicID, publish, scope }
+    }
+
+    test('scoped fetch fills pages across sibling and late ancestor frames and honours the floor', async () => {
+      const { store, chain, root, rotation, topicID, publish, scope } = await scopedSetup()
+      const early = await publish(root.nodeID)
+      const accepted = await store.publish(rotation)
+      const child = rotation.chain.child.nodeID
+      const sibling = rotationFixture({
+        chain,
+        parent: root,
+        seed: 21,
+        expectedHead: accepted.sequenceID,
+      })
+      await store.publish(sibling)
+      await publish(sibling.chain.child.nodeID)
+      await publish(root.nodeID)
+      const first = await publish(child)
+      await publish(sibling.chain.child.nodeID)
+      const second = await publish(child)
+      await publish(root.nodeID)
+      const params = { subscriberDID: DID, topicID, scope: await scope(child), limit: 2 }
+      const result = await store.fetchTopic(params)
+      expect(result.messages.map((message) => message.sequenceID)).toEqual([
+        early.sequenceID,
+        first.sequenceID,
+      ])
+      expect(result).toMatchObject({
+        head: second.sequenceID,
+        oldest: early.sequenceID,
+        gap: false,
+      })
+      expect(
+        (await store.fetchTopic({ ...params, after: early.sequenceID })).messages.map(
+          (message) => message.sequenceID,
+        ),
+      ).toEqual([first.sequenceID, second.sequenceID])
+      const floored = await store.fetchTopic({ ...params, scope: await scope(child, child) })
+      expect(floored.messages.map((message) => message.sequenceID)).toEqual([
+        first.sequenceID,
+        second.sequenceID,
+      ])
+      expect(floored).toMatchObject({
+        head: second.sequenceID,
+        oldest: first.sequenceID,
+        gap: false,
+      })
+      const hidden = await store.fetchTopic({ ...params, scope: await scope(root.nodeID, child) })
+      expect(hidden).toEqual({ messages: [], head: null, oldest: null, gap: false })
+    })
+
+    test('scoped fetch fills its limit across multiple internal pages of hidden frames', async () => {
+      const { store, chain, root, rotation, topicID, publish, scope } = await scopedSetup()
+      const accepted = await store.publish(rotation)
+      const sibling = rotationFixture({
+        chain,
+        parent: root,
+        seed: 21,
+        expectedHead: accepted.sequenceID,
+      })
+      await store.publish(sibling)
+      await publish(sibling.chain.child.nodeID)
+      for (let index = 0; index < 260; index += 1) {
+        await store.publish({
+          senderDID: DID,
+          topicID,
+          payload: new Uint8Array([2]),
+          retain: 'log',
+          chain: { chainID: chain.chainID, kind: 'member' },
+        })
+      }
+      const first = await publish(rotation.chain.child.nodeID)
+      await publish(sibling.chain.child.nodeID)
+      const second = await publish(rotation.chain.child.nodeID)
+      const result = await store.fetchTopic({
+        subscriberDID: DID,
+        topicID,
+        scope: await scope(rotation.chain.child.nodeID),
+        limit: 2,
+      })
+      expect(result.messages.map((message) => message.sequenceID)).toEqual([
+        first.sequenceID,
+        second.sequenceID,
+      ])
+      expect(result).toMatchObject({
+        head: second.sequenceID,
+        oldest: first.sequenceID,
+        gap: false,
+      })
+    }, 60_000)
+
+    test('a removed ancestor frame at 120 above cutoff 100 does not create a gap after 90', async () => {
+      const { store, root, rotation, topicID, publish, scope } = await scopedSetup()
+      for (let index = 1; index < 100; index += 1) {
+        await store.publish({
+          senderDID: DID,
+          topicID: 'padding',
+          payload: new Uint8Array([1]),
+          retain: 'log',
+        })
+      }
+      const accepted = await store.publish(rotation)
+      expect(accepted.sequenceID).toBe('000000000100')
+      for (let index = 101; index < 120; index += 1) {
+        await store.publish({
+          senderDID: DID,
+          topicID: 'padding',
+          payload: new Uint8Array([1]),
+          retain: 'log',
+        })
+      }
+      const removed = await publish(root.nodeID)
+      expect(removed.sequenceID).toBe('000000000120')
+      await store.trim({ topicID, before: '000000000121' })
+      const result = await store.fetchTopic({
+        subscriberDID: DID,
+        topicID,
+        scope: await scope(rotation.chain.child.nodeID),
+        after: '000000000090',
+      })
+      expect(result.gap).toBe(false)
+      const floored = await store.fetchTopic({
+        subscriberDID: DID,
+        topicID,
+        scope: await scope(rotation.chain.child.nodeID, rotation.chain.child.nodeID),
+        after: '000000000090',
+      })
+      expect(floored.gap).toBe(false)
+    })
+
+    test.each(['trim', 'eviction', 'purge'] as const)(
+      '%s gaps and member heads follow visible tombstones, including without after',
+      async (removal) => {
+        const { store, chain, root, rotation, topicID, publish, scope } = await scopedSetup({
+          maxDepth: 1,
+        })
+        const accepted = await store.publish(rotation)
+        const sibling = rotationFixture({
+          chain,
+          parent: root,
+          seed: 21,
+          expectedHead: accepted.sequenceID,
+        })
+        await store.publish(sibling)
+        const hidden = await publish(sibling.chain.child.nodeID)
+        const childScope = await scope(rotation.chain.child.nodeID)
+        if (removal === 'trim') await store.trim({ topicID, before: '999999999999' })
+        if (removal === 'purge') await store.purge({ olderThan: 0 })
+        expect(await store.fetchTopic({ subscriberDID: DID, topicID, scope: childScope })).toEqual({
+          messages: [],
+          head: null,
+          oldest: null,
+          gap: false,
+        })
+        const visible = await publish(rotation.chain.child.nodeID)
+        const params = {
+          subscriberDID: DID,
+          topicID,
+          scope: await scope(rotation.chain.child.nodeID),
+        }
+        expect(await store.fetchTopic(params)).toMatchObject({
+          gap: false,
+          head: visible.sequenceID,
+          oldest: visible.sequenceID,
+        })
+        if (removal === 'trim') await store.trim({ topicID, before: '999999999999' })
+        if (removal === 'eviction') await publish(sibling.chain.child.nodeID)
+        if (removal === 'purge') await store.purge({ olderThan: 0 })
+        expect(await store.fetchTopic(params)).toEqual({
+          messages: [],
+          head: visible.sequenceID,
+          oldest: null,
+          gap: true,
+        })
+        expect((await store.fetchTopic({ ...params, after: hidden.sequenceID })).gap).toBe(true)
+        expect((await store.fetchTopic({ ...params, after: visible.sequenceID })).gap).toBe(false)
+        expect((await store.fetchTopic({ ...params, scope: await scope(root.nodeID) })).gap).toBe(
+          false,
+        )
+      },
+    )
+
+    test('full commit trim preserves the scoped durable head and rotation CAS', async () => {
+      const { store, chain, rotation, scope } = await scopedSetup()
+      const accepted = await store.publish(rotation)
+      const root = fixture().root
+      await store.publish(
+        rotationFixture({ chain, parent: root, seed: 21, expectedHead: accepted.sequenceID }),
+      )
+      await store.trim({ topicID: chain.commitTopicID, before: '999999999999' })
+      const result = await store.fetchTopic({
+        subscriberDID: DID,
+        topicID: chain.commitTopicID,
+        scope: await scope(rotation.chain.child.nodeID),
+      })
+      expect(result).toEqual({ messages: [], head: accepted.sequenceID, oldest: null, gap: true })
+      const parent = await store.getNode({
+        chainID: chain.chainID,
+        nodeID: rotation.chain.child.nodeID,
+      })
+      if (parent == null) throw new Error('Missing child')
+      await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: parent.nodeID })
+      await expect(
+        store.publish(rotationFixture({ chain, parent, seed: 23, expectedHead: result.head })),
+      ).resolves.toMatchObject({ outcome: 'inserted' })
+    })
+
+    test('live head follows adoption without requiring a subscription', async () => {
+      const { store, chain, root, rotation, adopt } = await setup()
+      const first = await store.publish(rotation)
+      const sibling = rotationFixture({
+        chain,
+        parent: root,
+        seed: 21,
+        expectedHead: first.sequenceID,
+      })
+      await store.publish(sibling)
+      await adopt()
+      await store.trim({ topicID: chain.commitTopicID, before: '999999999999' })
+      expect(
+        await store.fetchTopic({
+          subscriberDID: 'did:key:unsubscribed',
+          topicID: chain.commitTopicID,
+          liveHead: { chainID: chain.chainID },
+        }),
+      ).toEqual({ messages: [], head: first.sequenceID, oldest: null, gap: false })
+    })
+
+    test('pruned tombstones use conservative gaps below the floor and exact gaps at or above it', async () => {
+      let now = 1_800_000_000_000
+      const { store, root, rotation, topicID, publish, scope } = await scopedSetup({
+        now: () => now,
+        tombstoneRetention: 10,
+      })
+      const before = await publish(root.nodeID)
+      await store.publish(rotation)
+      const floor = await publish(root.nodeID)
+      await store.trim({ topicID, before: '999999999999' })
+      now += 11_000
+      await store.purge({ olderThan: 0 })
+      const params = {
+        subscriberDID: DID,
+        topicID,
+        scope: await scope(rotation.chain.child.nodeID, rotation.chain.child.nodeID),
+      }
+      expect((await store.fetchTopic(params)).gap).toBe(true)
+      expect((await store.fetchTopic({ ...params, after: before.sequenceID })).gap).toBe(true)
+      expect((await store.fetchTopic({ ...params, after: floor.sequenceID })).gap).toBe(false)
+      const hidden = await publish(root.nodeID)
+      await store.trim({ topicID, before: '999999999999' })
+      expect((await store.fetchTopic({ ...params, after: floor.sequenceID })).gap).toBe(false)
+      expect((await store.fetchTopic({ ...params, after: hidden.sequenceID })).gap).toBe(false)
+      const visible = await publish(rotation.chain.child.nodeID)
+      await store.trim({ topicID, before: '999999999999' })
+      expect((await store.fetchTopic({ ...params, after: floor.sequenceID })).gap).toBe(true)
+      expect((await store.fetchTopic({ ...params, after: hidden.sequenceID })).gap).toBe(true)
+      expect((await store.fetchTopic({ ...params, after: visible.sequenceID })).gap).toBe(false)
+    })
+
+    test('reads a complete chain view after rotation without changing it', async () => {
+      const { store, chain, root, rotation, node } = await setup()
+      expect(await store.getChainView({ chainID: fixture(10).chain.chainID })).toBeNull()
+      const accepted = await store.publish(rotation)
+      const info = await store.getChain({ chainID: chain.chainID })
+      const expected = {
+        chain: info?.chain,
+        nodes: new Map([
+          [root.nodeID, await node(root.nodeID)],
+          [rotation.chain.child.nodeID, await node(rotation.chain.child.nodeID)],
+        ]),
+        commitHeadByNode: new Map([[root.nodeID, accepted.sequenceID]]),
+      }
+      expect(await store.getChainView({ chainID: chain.chainID })).toEqual(expected)
+      expect(await store.getChainView({ chainID: chain.chainID })).toEqual(expected)
+    })
+
+    test('returns the stored publish tag for members, rotations and rendezvous frames', async () => {
+      const { store, chain, root, rotation, topicIDs, proof } = await setup()
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] })
+      const member = {
+        senderDID: DID,
+        topicID: topicIDs[2],
+        payload: new Uint8Array([1]),
+        retain: 'log' as const,
+        publishID: crypto.randomUUID(),
+        chain: { kind: 'member' as const, chainID: chain.chainID },
+      }
+      const first = await store.publish(member)
+      expect(first.nodeID).toBe(root.nodeID)
+      const accepted = await store.publish(rotation)
+      expect(accepted.nodeID).toBe(root.nodeID)
+      await store.recordProof({ ...proof, nodeID: rotation.chain.child.nodeID })
+      expect((await store.publish(member)).nodeID).toBe(root.nodeID)
+      expect((await store.publish({ ...member, publishID: crypto.randomUUID() })).nodeID).toBe(
+        rotation.chain.child.nodeID,
+      )
+      expect((await store.publish(rotation)).nodeID).toBe(root.nodeID)
+      expect(
+        (
+          await store.publish({
+            ...member,
+            topicID: chain.rendezvousTopicID,
+            publishID: crypto.randomUUID(),
+            chain: { kind: 'rendezvous', chainID: chain.chainID },
+          })
+        ).nodeID,
+      ).toBeNull()
+      expect(
+        (
+          await store.publish({
+            senderDID: DID,
+            topicID: 'unbound',
+            payload: new Uint8Array([2]),
+          })
+        ).nodeID,
+      ).toBeNull()
+    })
+
+    test.each(['final mailbox acknowledgement', 'log trim', 'log purge'] as const)(
+      'preserves the original member publish tag after %s',
+      async (removal) => {
+        const { store, chain, root, rotation, topicIDs, proof } = await setup()
+        const topicID = topicIDs[2]
+        const recipientDID = 'did:key:bob'
+        await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicID] })
+        await store.subscribe({
+          subscriberDID: recipientDID,
+          topicID,
+          chain: { chainID: chain.chainID, kind: 'member' },
+        })
+        const member = {
+          senderDID: DID,
+          topicID,
+          payload: new Uint8Array([1]),
+          retain:
+            removal === 'final mailbox acknowledgement' ? ('mailbox' as const) : ('log' as const),
+          publishID: crypto.randomUUID(),
+          chain: { kind: 'member' as const, chainID: chain.chainID },
+        }
+        const first = await store.publish(member)
+        expect(first.nodeID).toBe(root.nodeID)
+        expect((await store.fetch({ recipientDID })).messages).toHaveLength(1)
+        if (removal === 'final mailbox acknowledgement') {
+          await store.ack({ recipientDID, sequenceIDs: [first.sequenceID] })
+        } else if (removal === 'log trim') {
+          await store.trim({ topicID, before: '999999999999' })
+        } else {
+          await store.purge({ olderThan: 0 })
+        }
+        expect((await store.fetch({ recipientDID })).messages).toEqual([])
+        expect((await store.fetchTopic({ topicID, subscriberDID: recipientDID })).messages).toEqual(
+          [],
+        )
+        const replay = {
+          sequenceID: first.sequenceID,
+          nodeID: root.nodeID,
+          deduped: true,
+          outcome: 'deduplicated',
+          storedBytes: 0,
+        }
+        expect(await store.publish(member)).toEqual(replay)
+        await store.publish(rotation)
+        await store.recordProof({ ...proof, nodeID: rotation.chain.child.nodeID })
+        expect(await store.publish(member)).toEqual(replay)
+        expect((await store.fetch({ recipientDID })).messages).toEqual([])
+      },
+    )
+
+    test('pages pending chain deliveries inclusively and lists only chains with unacked rows', async () => {
+      const { store, chain, root, topicIDs, rotation } = await setup()
+      const recipientDID = 'did:key:bob'
+      const other = fixture(10)
+      await store.registerChain(other)
+      await store.recordProof({ chainID: other.chain.chainID, did: DID, nodeID: other.root.nodeID })
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] })
+      for (const topicID of [
+        chain.commitTopicID,
+        chain.rendezvousTopicID,
+        topicIDs[2],
+        other.chain.rendezvousTopicID,
+        'unbound',
+      ]) {
+        await store.subscribe({
+          subscriberDID: recipientDID,
+          topicID,
+          chain: (await store.getTopicBinding({ topicID })) ?? undefined,
+        })
+      }
+      const publish = (topicID: string) => {
+        return store.publish({
+          senderDID: DID,
+          topicID,
+          payload: new Uint8Array([3]),
+          chain:
+            topicID === 'unbound'
+              ? undefined
+              : {
+                  kind: topicID === topicIDs[2] ? 'member' : 'rendezvous',
+                  chainID:
+                    topicID === other.chain.rendezvousTopicID ? other.chain.chainID : chain.chainID,
+                },
+        })
+      }
+
+      const acked = await publish(topicIDs[2])
+      const first = await publish(topicIDs[2])
+      await publish('unbound')
+      const otherFrame = await publish(other.chain.rendezvousTopicID)
+      const second = await publish(chain.rendezvousTopicID)
+      const third = await store.publish(rotation)
+      await store.ack({ recipientDID, sequenceIDs: [acked.sequenceID] })
+      const params = { recipientDID, chainID: chain.chainID, limit: 2 }
+      const page = await store.fetchPending(params)
+      expect(page.messages.map((message) => [message.sequenceID, message.nodeID])).toEqual([
+        [first.sequenceID, root.nodeID],
+        [second.sequenceID, null],
+      ])
+      expect(page.cursor).toBe(second.sequenceID)
+      expect(page.hasMore).toBe(true)
+      const inclusive = await store.fetchPending({ ...params, from: second.sequenceID })
+      expect(inclusive.messages.map((message) => message.sequenceID)).toEqual([
+        second.sequenceID,
+        third.sequenceID,
+      ])
+      expect(inclusive.cursor).toBe(third.sequenceID)
+      expect(inclusive.hasMore ?? false).toBe(false)
+      expect(
+        (await store.fetch({ recipientDID })).messages.find(
+          (message) => message.sequenceID === first.sequenceID,
+        )?.nodeID,
+      ).toBe(root.nodeID)
+      expect(await store.listPendingChains({ recipientDID })).toEqual(
+        expect.arrayContaining([chain.chainID, other.chain.chainID]),
+      )
+      expect(await store.listPendingChains({ recipientDID })).toHaveLength(2)
+      expect(await store.listPendingChains({ recipientDID: DID })).toEqual([])
+      expect((await store.fetchPending({ ...params, recipientDID: DID })).messages).toEqual([])
+      expect(
+        (await store.fetchPending({ ...params, chainID: fixture(30).chain.chainID })).messages,
+      ).toEqual([])
+      await store.ack({
+        recipientDID,
+        sequenceIDs: [first.sequenceID, second.sequenceID, third.sequenceID, otherFrame.sequenceID],
+      })
+      expect(await store.listPendingChains({ recipientDID })).toEqual([])
+      expect(await store.fetchPending(params)).toMatchObject({ messages: [], cursor: null })
+    })
 
     test('accepts a rotation at the path head and creates a live child', async () => {
       const { store, rotation, node } = await setup()
@@ -344,6 +834,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         deduped: true,
         outcome: 'deduplicated',
         storedBytes: 0,
+        nodeID: rotation.chain.parentID,
       })
     })
 

@@ -1,13 +1,17 @@
 import { describe, expect, test } from 'vitest'
 
-import type { ChainNodeRecord, ChainView } from '../src/index.js'
+import type { ChainNodeRecord, ChainProofRecord, ChainView, ReadScope } from '../src/index.js'
 import {
+  classifyFrame,
+  isFrameVisible,
   isWitness,
+  liveTip,
   NodeUnknownError,
   pathController,
   pathHead,
   pathTo,
   planAdoption,
+  readScope,
   SupersededError,
 } from '../src/index.js'
 
@@ -195,5 +199,198 @@ describe('isWitness', () => {
   test('rejects the root, which has no parent to witness', () => {
     const child = getNode(createView(), 'r')
     expect(isWitness({ provenNodes: new Set(['r']), child, did: 'did:key:witness' })).toBe(false)
+  })
+})
+
+function createReadView(): ChainView {
+  const view = createView()
+  const b = getNode(view, 'b')
+  b.parentID = 'a'
+  b.epoch = 2
+  getNode(view, 'b1').epoch = 3
+  getNode(view, 'b2').epoch = 5
+  getNode(view, 'a').acceptedSeq = '00010'
+  b.acceptedSeq = '00020'
+  getNode(view, 'c').state = 'dead'
+
+  return view
+}
+
+function createProof(overrides: Partial<ChainProofRecord> = {}): ChainProofRecord {
+  return {
+    chainID: 'chain',
+    did: 'did:key:reader',
+    firstNode: 'r',
+    latestNode: 'b',
+    rendezvous: false,
+    ...overrides,
+  }
+}
+
+function requireScope(view: ChainView, proof = createProof()): ReadScope {
+  const scope = readScope(view, proof)
+  if (scope === null) throw new Error('Expected a node read scope')
+
+  return scope
+}
+
+describe('readScope', () => {
+  test('returns no scope without a latest node', () => {
+    expect(
+      readScope(createReadView(), createProof({ firstNode: null, latestNode: null })),
+    ).toBeNull()
+  })
+
+  test('reads a root-only chain without a sequence cutoff', () => {
+    const view = createReadView()
+    const root = getNode(view, 'r')
+    view.nodes = new Map([['r', root]])
+    const scope = requireScope(view, createProof({ latestNode: 'r' }))
+
+    expect(scope).toEqual({
+      chainID: 'chain',
+      node: 'r',
+      floorEpoch: 0,
+      path: [{ nodeID: 'r', through: null }],
+    })
+    expect(classifyFrame({ view, scope, frame: { nodeID: 'r', sequenceID: '99999' } })).toBe(
+      'write',
+    )
+    expect(liveTip(view)).toBe('r')
+  })
+
+  test('builds root-first cutoffs from the next node accepted sequence', () => {
+    const view = createReadView()
+    const before = structuredClone(view)
+
+    expect(readScope(view, createProof())).toEqual({
+      chainID: 'chain',
+      node: 'b',
+      floorEpoch: 0,
+      path: [
+        { nodeID: 'r', through: '00010' },
+        { nodeID: 'a', through: '00020' },
+        { nodeID: 'b', through: null },
+      ],
+    })
+    expect(view).toEqual(before)
+  })
+
+  test.each([null, 'unknown'])('rejects a missing first node: %s', (firstNode) => {
+    expect(() => readScope(createReadView(), createProof({ firstNode }))).toThrow(NodeUnknownError)
+  })
+
+  test('rejects an unknown latest node', () => {
+    expect(() => readScope(createReadView(), createProof({ latestNode: 'unknown' }))).toThrow(
+      NodeUnknownError,
+    )
+  })
+})
+
+describe('classifyFrame', () => {
+  test.each([
+    ['r', '00009', 'write'],
+    ['r', '00010', 'write'],
+    ['r', '00011', 'drop'],
+    ['a', '00020', 'write'],
+    ['a', '00021', 'drop'],
+    ['b', '99999', 'write'],
+    ['c', '00001', 'drop'],
+  ] as const)('classifies %s at %s as %s', (nodeID, sequenceID, expected) => {
+    const view = createReadView()
+    const scope = requireScope(view)
+    const params = { view, scope, frame: { nodeID, sequenceID } }
+
+    expect(classifyFrame(params)).toBe(expected)
+    expect(isFrameVisible(params)).toBe(expected === 'write')
+  })
+
+  test('holds descendants of the latest proven node', () => {
+    const view = createReadView()
+    const scope = requireScope(view, createProof({ latestNode: 'a' }))
+    const params = { view, scope, frame: { nodeID: 'b', sequenceID: '00030' } }
+
+    expect(classifyFrame(params)).toBe('hold')
+    expect(isFrameVisible(params)).toBe(false)
+  })
+
+  test('drops ancestors below the first proven epoch', () => {
+    const view = createReadView()
+    const scope = requireScope(view, createProof({ firstNode: 'a' }))
+
+    expect(scope.path).toEqual([
+      { nodeID: 'a', through: '00020' },
+      { nodeID: 'b', through: null },
+    ])
+    expect(classifyFrame({ view, scope, frame: { nodeID: 'r', sequenceID: '00001' } })).toBe('drop')
+  })
+
+  test('uses the floor epoch when the first proven node is on a dead branch', () => {
+    const view = createReadView()
+    getNode(view, 'a').state = 'superseded'
+    const scope = requireScope(view, createProof({ firstNode: 'c' }))
+
+    expect(scope.floorEpoch).toBe(1)
+    expect(scope.path).toEqual([
+      { nodeID: 'a', through: '00020' },
+      { nodeID: 'b', through: null },
+    ])
+    expect(classifyFrame({ view, scope, frame: { nodeID: 'a', sequenceID: '00015' } })).toBe(
+      'write',
+    )
+    expect(classifyFrame({ view, scope, frame: { nodeID: 'b', sequenceID: '00030' } })).toBe(
+      'write',
+    )
+  })
+
+  test('drops pre-floor descendants after the latest proof moves to an older epoch', () => {
+    const view = createReadView()
+    const scope = requireScope(view, createProof({ firstNode: 'b2', latestNode: 'b' }))
+
+    expect(scope.floorEpoch).toBe(5)
+    expect(scope.path).toEqual([])
+    expect(classifyFrame({ view, scope, frame: { nodeID: 'b1', sequenceID: '00030' } })).toBe(
+      'drop',
+    )
+    expect(classifyFrame({ view, scope, frame: { nodeID: 'b2', sequenceID: '00040' } })).toBe(
+      'hold',
+    )
+  })
+
+  test('restores later ancestor frames when the latest proof moves back', () => {
+    const view = createReadView()
+    const frame = { nodeID: 'a', sequenceID: '00021' }
+    const before = requireScope(view)
+    const after = requireScope(view, createProof({ latestNode: 'a' }))
+
+    expect(classifyFrame({ view, scope: before, frame })).toBe('drop')
+    expect(classifyFrame({ view, scope: after, frame })).toBe('write')
+  })
+
+  test('rejects unknown tags even when the scope path is empty', () => {
+    const view = createReadView()
+    const scope = requireScope(view, createProof({ firstNode: 'b2', latestNode: 'b' }))
+    const params = { view, scope, frame: { nodeID: 'unknown', sequenceID: '00001' } }
+
+    expect(() => classifyFrame(params)).toThrow(NodeUnknownError)
+    expect(() => isFrameVisible(params)).toThrow(NodeUnknownError)
+  })
+})
+
+describe('liveTip', () => {
+  test('follows adopted children rather than the deepest node', () => {
+    const view = createReadView()
+    getNode(view, 'r').adoptedChild = 'a'
+    getNode(view, 'a').adoptedChild = 'b'
+
+    expect(liveTip(view)).toBe('b')
+  })
+
+  test.each(['r', 'b'])('rejects a missing node on the adopted path: %s', (nodeID) => {
+    const view = createReadView()
+    getNode(view, 'r').adoptedChild = 'b'
+    view.nodes.delete(nodeID)
+
+    expect(() => liveTip(view)).toThrow(NodeUnknownError)
   })
 })

@@ -1,5 +1,5 @@
 import { NodeUnknownError, SupersededError } from './errors.js'
-import type { ChainNodeRecord, ChainRecord } from './types.js'
+import type { ChainNodeRecord, ChainProofRecord, ChainRecord } from './types.js'
 
 export type ChainView = {
   chain: ChainRecord
@@ -88,4 +88,77 @@ export type IsWitnessParams = {
 
 export function isWitness({ provenNodes, child, did }: IsWitnessParams): boolean {
   return child.parentID !== null && child.committerDID !== did && provenNodes.has(child.parentID)
+}
+
+export type ReadScopeNode = { nodeID: string; through: string | null }
+
+export type ReadScope = {
+  chainID: string
+  node: string
+  floorEpoch: number
+  path: Array<ReadScopeNode>
+}
+
+export type FrameClass = 'write' | 'hold' | 'drop'
+
+export type ClassifyFrameParams = {
+  view: ChainView
+  scope: ReadScope
+  frame: { nodeID: string; sequenceID: string }
+}
+
+export function readScope(view: ChainView, proof: ChainProofRecord): ReadScope | null {
+  if (proof.latestNode === null) return null
+
+  const first = proof.firstNode === null ? undefined : view.nodes.get(proof.firstNode)
+  if (first == null) throw new NodeUnknownError(`Unknown node: ${proof.firstNode}`)
+
+  const path = pathTo(view, proof.latestNode).filter((node) => node.epoch >= first.epoch)
+
+  return {
+    chainID: proof.chainID,
+    node: proof.latestNode,
+    floorEpoch: first.epoch,
+    path: path.map((node, index) => ({
+      nodeID: node.nodeID,
+      through: path[index + 1]?.acceptedSeq ?? null,
+    })),
+  }
+}
+
+export function classifyFrame({ view, scope, frame }: ClassifyFrameParams): FrameClass {
+  const node = view.nodes.get(frame.nodeID)
+  if (node == null) throw new NodeUnknownError(`Unknown node: ${frame.nodeID}`)
+  if (node.epoch < scope.floorEpoch) return 'drop'
+
+  const pathNode = scope.path.find((entry) => entry.nodeID === frame.nodeID)
+  if (pathNode != null && (pathNode.through === null || frame.sequenceID <= pathNode.through)) {
+    return 'write'
+  }
+
+  if (
+    pathTo(view, frame.nodeID).some(
+      (entry) => entry.nodeID === scope.node && entry.nodeID !== frame.nodeID,
+    )
+  ) {
+    return 'hold'
+  }
+
+  return 'drop'
+}
+
+export function isFrameVisible(params: ClassifyFrameParams): boolean {
+  return classifyFrame(params) === 'write'
+}
+
+export function liveTip(view: ChainView): string {
+  let nodeID = view.chain.rootID
+
+  while (true) {
+    const node = view.nodes.get(nodeID)
+    if (node == null) throw new NodeUnknownError(`Unknown node: ${nodeID}`)
+    if (node.adoptedChild === null) return nodeID
+
+    nodeID = node.adoptedChild
+  }
 }

@@ -12,6 +12,7 @@ import type {
   FetchKeyPackagesParams,
   FetchLastResortKeyPackageParams,
   FetchParams,
+  FetchPendingParams,
   FetchResult,
   FetchTopicParams,
   FetchTopicResult,
@@ -41,8 +42,10 @@ import {
   ControllerStaleError,
   HeadMismatchError,
   InvalidStatementError,
+  isFrameVisible,
   isWitness,
   KeyPackageQuotaExceededError,
+  liveTip,
   NodeUnknownError,
   NotSubscribedError,
   ProofRequiredError,
@@ -79,6 +82,7 @@ export type MemoryStoreRetention = {
 
 export type MemoryStoreOptions = {
   now?: Now
+  tombstoneRetention?: number
   maxDepth?: number
   retention?: MemoryStoreRetention
   maxKeyPackagesPerDID?: number
@@ -104,12 +108,14 @@ function asStoredMessage(entry: LogEntry): StoredMessage {
     senderDID: entry.senderDID,
     topicID: entry.topicID,
     payload: entry.payload,
+    nodeID: entry.nodeID,
     ...(entry.retain === 'log' ? { logPosition: entry.sequenceID } : {}),
   }
 }
 
 export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   const wallNow = options.now ?? (() => Date.now())
+  const tombstoneRetention = options.tombstoneRetention ?? 2_592_000
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
   const defaultRetention = options.retention?.default ?? 0
   const maxRetention = options.retention?.max ?? DEFAULT_MAX_RETENTION
@@ -119,9 +125,14 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   const entries = new Map<string, LogEntry>()
   const topicLogs = new Map<string, Array<string>>()
   const heads = new Map<string, string>()
+  const removedFrames = new Map<
+    string,
+    { topicID: string; nodeID: string; sequenceID: string; storedAt: number }
+  >()
+  const tombstoneFloors = new Map<string, string>()
   const removedThrough = new Map<string, string>()
   const deliveries = new Map<string, Array<string>>()
-  const publishRecords = new Map<string, string>()
+  const publishRecords = new Map<string, { sequenceID: string; nodeID: string | null }>()
   const subscriptions = new Map<string, Map<string, { retention: number; generation: string }>>()
   let subscriptionCounter = 0n
   const subsByDID = new Map<string, Set<string>>()
@@ -209,6 +220,14 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     const entry = entries.get(sequenceID)
     if (entry == null) return
     if (entry.retain === 'log') {
+      if (entry.nodeID != null) {
+        removedFrames.set(sequenceID, {
+          topicID: entry.topicID,
+          nodeID: entry.nodeID,
+          sequenceID,
+          storedAt: entry.storedAt,
+        })
+      }
       const removed = removedThrough.get(entry.topicID)
       if (removed == null || sequenceID > removed) removedThrough.set(entry.topicID, sequenceID)
     }
@@ -280,6 +299,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
 
     async getTopicBinding({ topicID }: GetTopicBindingParams): Promise<TopicBinding | null> {
       return structuredClone(bindings.get(topicID) ?? null)
+    },
+
+    async getChainView({ chainID }: GetChainParams): Promise<ChainView | null> {
+      return chains.has(chainID) ? structuredClone(chainView(chainID)) : null
     },
 
     async getChain({ chainID }: GetChainParams): Promise<ChainInfo | null> {
@@ -403,6 +426,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
               throw new InvalidStatementError('Missing accepted sequence')
             return {
               sequenceID: accepted.acceptedSeq,
+              nodeID: accepted.parentID,
               deduped: true,
               outcome: 'deduplicated',
               storedBytes: 0,
@@ -451,7 +475,13 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       if (rotation == null && params.publishID != null) {
         const accepted = publishRecords.get(params.publishID)
         if (accepted !== undefined) {
-          return { sequenceID: accepted, deduped: true, outcome: 'deduplicated', storedBytes: 0 }
+          return {
+            sequenceID: accepted.sequenceID,
+            nodeID: accepted.nodeID,
+            deduped: true,
+            outcome: 'deduplicated',
+            storedBytes: 0,
+          }
         }
       }
 
@@ -467,7 +497,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       counter++
       const sequenceID = formatSequenceID(counter)
       if (rotation == null && params.publishID != null) {
-        publishRecords.set(params.publishID, sequenceID)
+        publishRecords.set(params.publishID, { sequenceID, nodeID })
       }
 
       if (rotation != null && view != null) {
@@ -491,7 +521,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
 
       if (retain === 'mailbox' && recipients.size === 0) {
-        return { sequenceID, deduped: false, outcome: 'no-recipients', storedBytes: 0 }
+        return { sequenceID, nodeID, deduped: false, outcome: 'no-recipients', storedBytes: 0 }
       }
 
       if (view != null && nodeID != null && params.topicID === view.chain.commitTopicID) {
@@ -551,8 +581,39 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
         sequenceID,
         deduped: false,
         outcome: 'inserted',
+        nodeID,
         storedBytes: params.payload.byteLength,
       }
+    },
+
+    async fetchPending(params: FetchPendingParams): Promise<FetchResult> {
+      const available = (deliveries.get(params.recipientDID) ?? []).filter((sequenceID) => {
+        const entry = entries.get(sequenceID)
+        return (
+          entry != null &&
+          bindings.get(entry.topicID)?.chainID === params.chainID &&
+          (params.from == null || sequenceID >= params.from)
+        )
+      })
+      const messages = available.slice(0, params.limit).flatMap((sequenceID) => {
+        const entry = entries.get(sequenceID)
+        return entry == null ? [] : [asStoredMessage(entry)]
+      })
+      return {
+        messages,
+        cursor: messages.at(-1)?.sequenceID ?? null,
+        ...(available.length > params.limit ? { hasMore: true } : {}),
+      }
+    },
+
+    async listPendingChains({ recipientDID }: { recipientDID: string }): Promise<Array<string>> {
+      const chainIDs = new Set<string>()
+      for (const sequenceID of deliveries.get(recipientDID) ?? []) {
+        const entry = entries.get(sequenceID)
+        const binding = entry == null ? null : bindings.get(entry.topicID)
+        if (binding != null) chainIDs.add(binding.chainID)
+      }
+      return Array.from(chainIDs)
     },
 
     async fetch(params: FetchParams): Promise<FetchResult> {
@@ -603,15 +664,34 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     },
 
     async fetchTopic(params: FetchTopicParams): Promise<FetchTopicResult> {
+      if (params.liveHead != null) {
+        const view = chainView(params.liveHead.chainID)
+        return { messages: [], head: pathHead(view, liveTip(view)), oldest: null, gap: false }
+      }
+
       if (!subscriptions.get(params.topicID)?.has(params.subscriberDID)) {
         throw new NotSubscribedError(
           `${params.subscriberDID} is not a subscriber of ${params.topicID}`,
         )
       }
 
-      const log = (topicLogs.get(params.topicID) ?? []).filter(
-        (sequenceID) => entries.get(sequenceID)?.retain === 'log',
-      )
+      const scope = params.scope
+      const view = scope == null ? null : chainView(scope.chainID)
+      const visible = (frame: { nodeID: string | null; sequenceID: string }) => {
+        if (scope == null || view == null) return true
+        if (frame.nodeID == null) throw new NodeUnknownError('Missing frame node')
+        return isFrameVisible({ view, scope, frame: { ...frame, nodeID: frame.nodeID } })
+      }
+      const log = (topicLogs.get(params.topicID) ?? []).filter((sequenceID) => {
+        const entry = entries.get(sequenceID)
+        return entry?.retain === 'log' && visible(entry)
+      })
+      const removed =
+        scope == null
+          ? []
+          : [...removedFrames.values()].filter((frame) => {
+              return frame.topicID === params.topicID && visible(frame)
+            })
       const after = params.after
       const selected = after == null ? log : log.filter((sequenceID) => sequenceID > after)
       const limited = params.limit == null ? selected : selected.slice(0, params.limit)
@@ -624,14 +704,21 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
         }
       }
 
-      return {
-        messages,
-        head: heads.get(params.topicID) ?? null,
-        oldest: log[0] ?? null,
-        gap:
-          removedThrough.has(params.topicID) &&
-          (after == null || (removedThrough.get(params.topicID) as string) > after),
+      let head = heads.get(params.topicID) ?? null
+      if (scope != null && view != null) {
+        head =
+          view.chain.commitTopicID === params.topicID
+            ? pathHead(view, scope.node)
+            : ([...log, ...removed.map((frame) => frame.sequenceID)].sort().at(-1) ?? null)
       }
+      const floor = tombstoneFloors.get(params.topicID)
+      const gap =
+        scope != null && (floor == null || (after != null && after >= floor))
+          ? removed.some((frame) => after == null || frame.sequenceID > after)
+          : removedThrough.has(params.topicID) &&
+            (after == null || (removedThrough.get(params.topicID) as string) > after)
+
+      return { messages, head, oldest: log[0] ?? null, gap }
     },
 
     async trim(params: TrimParams): Promise<void> {
@@ -665,6 +752,12 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
       for (const sequenceID of purgedIDs) {
         removeEntry(sequenceID)
+      }
+      for (const [sequenceID, frame] of removedFrames) {
+        if (frame.storedAt >= now - tombstoneRetention * 1000) continue
+        const floor = tombstoneFloors.get(frame.topicID)
+        if (floor == null || sequenceID > floor) tombstoneFloors.set(frame.topicID, sequenceID)
+        removedFrames.delete(sequenceID)
       }
       if (purgedIDs.length > 0) {
         await events.emit('purge', { sequenceIDs: purgedIDs })

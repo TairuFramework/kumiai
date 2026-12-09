@@ -95,6 +95,7 @@ export type FetchTopicParams = {
   after?: string
   limit?: number
   proof?: string
+  liveHead?: true
 }
 
 export type FetchTopicResult = {
@@ -210,6 +211,7 @@ export class HubClient {
         after: params.after,
         limit: params.limit,
         proof: params.proof,
+        liveHead: params.liveHead,
       },
     })
     return validateCall(call)

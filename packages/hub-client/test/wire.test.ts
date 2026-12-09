@@ -15,6 +15,30 @@ function reply(init: RequestInit | undefined, value: unknown): string {
   return JSON.stringify({ payload: { typ: 'result', rid: request.payload.rid, val: value } })
 }
 
+describe('HubClient topic fetch requests', () => {
+  test.each([{ topicID, liveHead: true as const }, { topicID }])(
+    'serialises topic fetch options %j',
+    async (params) => {
+      const page = { messages: [], head: '1', oldest: null, gap: false }
+      let requestParams: unknown
+      const client = new HubClient({
+        url: 'https://hub.example/rpc',
+        fetch: async (_input, init) => {
+          const request = JSON.parse(String(init?.body)) as { payload: { prm: unknown } }
+          requestParams = request.payload.prm
+          return new Response(reply(init, page))
+        },
+      })
+      try {
+        await expect(client.fetchTopic(params)).resolves.toEqual(page)
+        expect(requestParams).toEqual(params)
+      } finally {
+        await client.dispose()
+      }
+    },
+  )
+})
+
 describe('HubClient HTTP response validation', () => {
   test.each([500, 501])('validates a topic page with %s messages', async (count) => {
     const page = { messages: Array(count).fill(message), head: '1', oldest: '1', gap: false }

@@ -14,18 +14,27 @@ import type {
   ChainInfo,
   ChainNodeRecord,
   ChainPublish,
+  ChainView,
   HubStore,
+  ReadScope,
   TopicBinding,
 } from '@kumiai/hub-protocol'
 import {
   EpochKeyMismatchError,
+  InvalidPayloadError,
   InvalidStatementError,
   NodeUnknownError,
+  readScope,
 } from '@kumiai/hub-protocol'
 import { equalBytes } from '@sozai/bytes'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 
-export type CreateChainLayerParams = { store: HubStore; serverDID: string; now(): number }
+export type CreateChainLayerParams = {
+  store: HubStore
+  serverDID: string
+  now(): number
+  onProved(params: { did: string; chainID: string }): void
+}
 export type RegisterParams = { did: string; genesisKey: Uint8Array; genesis: Uint8Array }
 export type BindParams = { did: string; chainID: string; tags: Array<string> }
 export type ProveParams = { did: string; proof: Uint8Array }
@@ -50,7 +59,15 @@ export type AuthorizePublishParams = {
   proof?: Uint8Array
 }
 export type PublishAuthorization = { bound: false } | { bound: true; chain: ChainPublish }
+export type ReadAction = 'subscribe' | 'topic/fetch' | 'liveHead' | 'receive/deliver'
+export type ReadAuthorization =
+  | { kind: 'unbound' }
+  | { kind: 'denied' }
+  | { kind: 'rendezvous'; binding: TopicBinding }
+  | { kind: 'liveHead'; binding: TopicBinding }
+  | { kind: 'scoped'; binding: TopicBinding; scope: ReadScope; view: ChainView }
 export type AuthorizeReadParams = {
+  action: ReadAction
   did: string
   topicID: string
   binding?: TopicBinding | null
@@ -63,7 +80,7 @@ export type ChainLayer = {
   info(params: { chainID: string }): Promise<ChainInfoResult>
   control(params: ControlParams): Promise<{ adopted: true }>
   authorizePublish(params: AuthorizePublishParams): Promise<PublishAuthorization>
-  authorizeRead(params: AuthorizeReadParams): Promise<TopicBinding | false | 'unbound'>
+  authorizeRead(params: AuthorizeReadParams): Promise<ReadAuthorization>
   findReplay(params: AuthorizePublishParams): Promise<string | null>
 }
 
@@ -85,7 +102,12 @@ function decode(bytes: Uint8Array): { signed: SignedHubStatement; statement: Hub
   })
 }
 
-export function createChainLayer({ store, serverDID, now }: CreateChainLayerParams): ChainLayer {
+export function createChainLayer({
+  store,
+  serverDID,
+  now,
+  onProved,
+}: CreateChainLayerParams): ChainLayer {
   async function getChain(chainID: string): Promise<ChainInfo> {
     const info = await store.getChain({ chainID })
     if (info === null) throw new NodeUnknownError(`Unknown chain ${chainID}`)
@@ -134,6 +156,7 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
         }),
       )
       await store.recordRendezvousProof({ chainID, did })
+      onProved({ did, chainID })
       return { node: null, live: true, adoptedChild: null }
     }
     const nodeID = toB64U(statement.node)
@@ -144,7 +167,9 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
       if (cause instanceof HubStatementError) throw new EpochKeyMismatchError(nodeID, { cause })
       throw cause
     }
-    return store.recordProof({ chainID, did, nodeID })
+    const result = await store.recordProof({ chainID, did, nodeID })
+    onProved({ did, chainID })
+    return result
   }
 
   async function findReplay(params: AuthorizePublishParams): Promise<string | null> {
@@ -404,16 +429,28 @@ export function createChainLayer({ store, serverDID, now }: CreateChainLayerPara
     },
     authorizePublish,
     async authorizeRead(params) {
-      const { did } = params
+      const { did, action } = params
       const binding = await resolveBinding(params)
-      if (binding === null) return 'unbound'
+      if (action === 'liveHead' && binding?.kind !== 'commit') {
+        throw new InvalidPayloadError('Live head requires the commit topic')
+      }
+      if (binding === null) return { kind: 'unbound' }
       const proof = params.proof
       if (proof !== undefined) await prove({ did, proof })
       const recorded = await store.getProof({ chainID: binding.chainID, did })
-      return recorded !== null &&
-        (recorded.latestNode !== null || (binding.kind === 'rendezvous' && recorded.rendezvous))
-        ? binding
-        : false
+      if (recorded === null) return { kind: 'denied' }
+      const hasProof = recorded.latestNode !== null || recorded.rendezvous
+      if (action === 'liveHead') {
+        return hasProof ? { kind: 'liveHead', binding } : { kind: 'denied' }
+      }
+      if (binding.kind === 'rendezvous') {
+        return hasProof ? { kind: 'rendezvous', binding } : { kind: 'denied' }
+      }
+      if (recorded.latestNode === null) return { kind: 'denied' }
+      const view = await store.getChainView({ chainID: binding.chainID })
+      if (view === null) return { kind: 'denied' }
+      const scope = readScope(view, recorded)
+      return scope === null ? { kind: 'denied' } : { kind: 'scoped', binding, scope, view }
     },
   }
 }

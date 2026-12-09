@@ -4,10 +4,11 @@ Date: 2026-12-07. Base: kumiai main at `58b22e94` (PR #137). Code claims below w
 that commit, unless marked "(recon)". A "(recon)" claim comes from an earlier survey and was not
 re-read. Paths are relative to the kumiai root, and line numbers may have drifted since then.
 
-Status, 2026-12-08: slice 1 (chain primitives) shipped in PR #141. Slices 2-4 remain. Read
-`docs/agents/plans/completed/2026-12-08-spec-h-chain-primitives.partial.md` for what shipped and how
-it differs from this design. Read `docs/agents/plans/next/2026-12-08-spec-h-follow-ups.md` for the
-requirements that slice 1 handed to the later slices.
+Status, 2026-12-09: slice 1 shipped in PR #141. Hub enforcement slices 2a and 2b have shipped.
+Slice 2b provides path-scoped reads, held frames, live-head reads and removal tombstones. Slices 3 and 4 remain.
+The [app lane reference](../../../reference/app-lane.md#bound-path-reads-and-held-frames) describes read and delivery behaviour.
+Read `docs/agents/plans/completed/2026-12-08-spec-h-chain-primitives.partial.md` for slice 1 details and differences from this design.
+Read `docs/agents/plans/next/2026-12-08-spec-h-follow-ups.md` for requirements handed to later slices.
 
 ## Intent and why
 
@@ -662,8 +663,10 @@ no suite case still runs both suites.
    mls-rpc and rpc ports, `signRotation`, the hub-controller extension with its policy rule and
    join check, new rpc-conformance cases. No
    behaviour change for groups without hub fields.
-2. **Hub enforcement.** Wire, store, server layer with check order, held frames and controller
-   statements, new hub-conformance cases. Nothing is bound yet, so nothing breaks.
+2. **Hub enforcement (slices 2a and 2b shipped).** Wire, store and server authority enforce chain proofs and controller statements.
+   Slice 2b adds path-scoped reads, read floors, held delivery rows, channel-wide credit and live-head requests.
+   Removal tombstones provide exact scoped gaps within their retention horizon, with conservative fallback afterwards.
+   Hub-conformance covers the extended store contract. Peer binding remains in slice 3.
 3. **Peer integration.** Bound topic IDs, register, bind, prove, signed rotation in the journal,
    recovery delegation, lone-witness controller adoption. Integration tests cover:
    - removal on every lane

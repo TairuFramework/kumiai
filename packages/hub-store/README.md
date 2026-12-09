@@ -32,6 +32,7 @@ definition. Close the `HozonDB` when the host shuts down.
 | ------------------------ | ------------------- | -------------------------------------------------------------------------------- |
 | `defaultRetention`       | `0`                 | Floor, in seconds, on how long a topic's frames are kept.                        |
 | `maxRetention`           | `2592000` (30 days) | Ceiling, in seconds, a subscribe may request. Above it the subscribe is refused. |
+| `tombstoneRetention`    | `2592000` (30 days) | Removal history horizon in seconds, measured from each removed frame's original storage time. |
 | `maxDepth`               | `1000`              | Retained log frames per topic. The oldest log frames are evicted first.          |
 | `maxKeyPackagesPerDID`   | `100`               | Ordinary key packages one DID may hold. An upload past it is refused.            |
 | `maxSubscriptionsPerDID` | `1000`              | Distinct topics one DID may subscribe to.                                        |
@@ -53,14 +54,32 @@ Concurrent retries of one publish ID wait for the accepting transaction and retu
 ## Chain storage and migration
 
 `getHubStore` returns a `SQLHubStore` supporting every required chain method on `HubStore`.
-These include registration, topic binding, node and proof reads, proof recording, accepted-rotation lookup and controller adoption.
+These include registration, topic binding, chain views, node and proof reads, proof recording, pending deliveries, rotation lookup and controller adoption.
 The [store contract](../hub-protocol/README.md#chain-store-contract) lists their inputs and results.
 Hosts implementing `HubStore` must add these methods when upgrading.
 
 Migration `3-hub-chain` adds chain, node, path-head, handover, nonce, binding, proof and proof-history tables.
-It also adds a nullable internal node tag to stored messages.
-Public message and wire frame shapes remain unchanged. Existing unbound messages survive the upgrade.
+Stored messages carry nullable node tags. `PublishResult.nodeID` returns the accepted tag, including on deduplicated retries.
+`fetch` and `fetchPending` populate `StoredMessage.nodeID`. Wire receive frames do not expose these tags.
+Existing unbound messages survive the upgrade.
 The database applies this migration through the registered store definition.
+
+`getChainView({ chainID })` returns the chain, nodes and durable commit heads, or null.
+`fetchPending({ recipientDID, chainID, from?, limit })` pages unacked chain deliveries in ascending sequence order, with inclusive `from`.
+`listPendingChains({ recipientDID })` lists distinct chains with pending deliveries.
+Held frames remain unacked delivery rows and survive reopening the store.
+
+`fetchTopic({ ..., scope })` returns path-visible messages, head, oldest retained sequence and removal gap.
+`fetchTopic({ ..., liveHead: { chainID } })` returns only the live-path commit head without requiring subscription.
+The host must authorise these parameters before calling the store.
+The [path-scoped fetch contract](../hub-protocol/README.md#path-scoped-topic-fetch) defines cutoffs, pagination and gap fallback.
+
+Migration `4-hub-path-reads` adds `hub_publish_ids.node_id`, `hub_removed_frames` and `hub_topics.tombstone_floor`.
+Migration 4 initialises the floor from existing `removed_through` markers because earlier removals have no node attribution.
+Those removals use conservative gap detection. Historical member-topic heads cannot be reconstructed exactly from deleted attribution.
+Removal tombstones cover tagged log frames deleted by trim, depth eviction and purge.
+Purge prunes tombstones using `tombstoneRetention` and advances the floor. Older reads use conservative topic-level gap detection.
+Spec H is unreleased. Existing chain-bound data written under migration 3 has no supported upgrade path.
 
 Chain state, proof history, spent delegation nonces and accepted-rotation identities persist across reopen.
 Trim and purge preserve chain authority and rotation replay, including the original accepted sequence.
