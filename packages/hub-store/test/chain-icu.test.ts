@@ -13,10 +13,10 @@ describe.skipIf(backend == null)('chain authority with ICU English collation', (
   })
 
   testHubChainConformance({
-    createStore: async () => {
+    createStore: async (options) => {
       if (backend == null) throw new Error('ICU database is unavailable')
       const db = await backend.open()
-      db.register(createHubStoreDefinition())
+      db.register(createHubStoreDefinition(options))
       return await getHubStore(db)
     },
   })

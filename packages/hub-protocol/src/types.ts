@@ -1,6 +1,6 @@
 import type { EventEmitter } from '@sozai/event'
 
-import type { ChainView } from './chain-rules.js'
+import type { ChainView, ReadScope } from './chain-rules.js'
 
 export type StoredMessage = {
   sequenceID: string
@@ -48,6 +48,8 @@ export type SubscribeParams = {
 }
 
 export type FetchTopicParams = {
+  scope?: ReadScope
+  liveHead?: { chainID: string }
   subscriberDID: string
   topicID: string
   after?: string

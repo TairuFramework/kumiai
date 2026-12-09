@@ -47,8 +47,10 @@ import {
   ControllerStaleError,
   HeadMismatchError,
   InvalidStatementError,
+  isFrameVisible,
   isWitness,
   KeyPackageQuotaExceededError,
+  liveTip,
   NodeUnknownError,
   NotSubscribedError,
   ProofRequiredError,
@@ -1065,6 +1067,21 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const { subscriberDID, topicID, after } = fetchParams
 
     return await readSnapshot(async (trx) => {
+      const chainID = fetchParams.liveHead?.chainID ?? fetchParams.scope?.chainID
+      let view: ChainView | null = null
+      if (chainID != null) {
+        const row = await trx
+          .selectFrom('hub_chains')
+          .selectAll()
+          .where('chain_id', '=', chainID)
+          .executeTakeFirst()
+        if (row == null) throw new NodeUnknownError(chainID)
+        view = await chainView(trx, asChain(row))
+      }
+      if (fetchParams.liveHead != null && view != null) {
+        return { messages: [], head: pathHead(view, liveTip(view)), oldest: null, gap: false }
+      }
+
       const subscription = await trx
         .selectFrom('hub_subscriptions')
         .select('subscriber_did')
@@ -1082,6 +1099,80 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         .executeTakeFirst()
       const head = topicRow?.head ?? null
       const removedThrough = topicRow?.removed_through ?? null
+
+      const scope = fetchParams.scope
+      if (scope != null && view != null) {
+        const scopedView = view
+        const visible = (row: { node_id: string | null; sequence_id: string }) => {
+          if (row.node_id == null) throw new NodeUnknownError('Missing frame node')
+          return isFrameVisible({
+            view: scopedView,
+            scope,
+            frame: { nodeID: row.node_id, sequenceID: row.sequence_id },
+          })
+        }
+        const removed = (
+          await trx
+            .selectFrom('hub_removed_frames')
+            .select(['node_id', 'sequence_id'])
+            .where('topic_id', '=', topicID)
+            .execute()
+        ).filter(visible)
+        let visibleHead = removed.reduce<string | null>((head, row) => {
+          return head == null || row.sequence_id > head ? row.sequence_id : head
+        }, null)
+        let oldest: string | null = null
+        let cursor: string | null = null
+        const messages: Array<StoredMessage> = []
+        const pageSize = 256
+        while (true) {
+          let query = trx
+            .selectFrom('hub_messages')
+            .select(['sequence_id', 'sender_did', 'topic_id', 'payload', 'node_id'])
+            .where('topic_id', '=', topicID)
+            .where('retain', '=', 'log')
+            .orderBy('sequence_id', 'asc')
+            .limit(pageSize)
+          if (cursor != null) query = query.where('sequence_id', '>', cursor)
+          const rows = await query.execute()
+          for (const row of rows) {
+            if (!visible(row)) continue
+            oldest ??= row.sequence_id
+            if (visibleHead == null || row.sequence_id > visibleHead) visibleHead = row.sequence_id
+            if (
+              (after == null || row.sequence_id > after) &&
+              (fetchParams.limit == null || messages.length < fetchParams.limit)
+            ) {
+              messages.push({
+                sequenceID: row.sequence_id,
+                senderDID: row.sender_did,
+                topicID: row.topic_id,
+                payload: toBytes(row.payload),
+                nodeID: row.node_id,
+                logPosition: row.sequence_id,
+              })
+            }
+          }
+          if (rows.length < pageSize) break
+          cursor = rows.at(-1)?.sequence_id ?? null
+        }
+        const floorRow = await trx
+          .selectFrom('hub_topics')
+          .select('tombstone_floor')
+          .where('topic_id', '=', topicID)
+          .executeTakeFirst()
+        const floor = floorRow?.tombstone_floor
+        const gap =
+          floor == null || (after != null && after >= floor)
+            ? removed.some((row) => after == null || row.sequence_id > after)
+            : removedThrough != null && (after == null || removedThrough > after)
+        return {
+          messages,
+          head: topicID === view.chain.commitTopicID ? pathHead(view, scope.node) : visibleHead,
+          oldest,
+          gap,
+        }
+      }
 
       const oldestRow = await trx
         .selectFrom('hub_messages')

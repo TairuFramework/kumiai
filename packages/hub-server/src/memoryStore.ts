@@ -42,8 +42,10 @@ import {
   ControllerStaleError,
   HeadMismatchError,
   InvalidStatementError,
+  isFrameVisible,
   isWitness,
   KeyPackageQuotaExceededError,
+  liveTip,
   NodeUnknownError,
   NotSubscribedError,
   ProofRequiredError,
@@ -662,15 +664,34 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     },
 
     async fetchTopic(params: FetchTopicParams): Promise<FetchTopicResult> {
+      if (params.liveHead != null) {
+        const view = chainView(params.liveHead.chainID)
+        return { messages: [], head: pathHead(view, liveTip(view)), oldest: null, gap: false }
+      }
+
       if (!subscriptions.get(params.topicID)?.has(params.subscriberDID)) {
         throw new NotSubscribedError(
           `${params.subscriberDID} is not a subscriber of ${params.topicID}`,
         )
       }
 
-      const log = (topicLogs.get(params.topicID) ?? []).filter(
-        (sequenceID) => entries.get(sequenceID)?.retain === 'log',
-      )
+      const scope = params.scope
+      const view = scope == null ? null : chainView(scope.chainID)
+      const visible = (frame: { nodeID: string | null; sequenceID: string }) => {
+        if (scope == null || view == null) return true
+        if (frame.nodeID == null) throw new NodeUnknownError('Missing frame node')
+        return isFrameVisible({ view, scope, frame: { ...frame, nodeID: frame.nodeID } })
+      }
+      const log = (topicLogs.get(params.topicID) ?? []).filter((sequenceID) => {
+        const entry = entries.get(sequenceID)
+        return entry?.retain === 'log' && visible(entry)
+      })
+      const removed =
+        scope == null
+          ? []
+          : [...removedFrames.values()].filter((frame) => {
+              return frame.topicID === params.topicID && visible(frame)
+            })
       const after = params.after
       const selected = after == null ? log : log.filter((sequenceID) => sequenceID > after)
       const limited = params.limit == null ? selected : selected.slice(0, params.limit)
@@ -683,14 +704,21 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
         }
       }
 
-      return {
-        messages,
-        head: heads.get(params.topicID) ?? null,
-        oldest: log[0] ?? null,
-        gap:
-          removedThrough.has(params.topicID) &&
-          (after == null || (removedThrough.get(params.topicID) as string) > after),
+      let head = heads.get(params.topicID) ?? null
+      if (scope != null && view != null) {
+        head =
+          view.chain.commitTopicID === params.topicID
+            ? pathHead(view, scope.node)
+            : ([...log, ...removed.map((frame) => frame.sequenceID)].sort().at(-1) ?? null)
       }
+      const floor = tombstoneFloors.get(params.topicID)
+      const gap =
+        scope != null && (floor == null || (after != null && after >= floor))
+          ? removed.some((frame) => after == null || frame.sequenceID > after)
+          : removedThrough.has(params.topicID) &&
+            (after == null || (removedThrough.get(params.topicID) as string) > after)
+
+      return { messages, head, oldest: log[0] ?? null, gap }
     },
 
     async trim(params: TrimParams): Promise<void> {

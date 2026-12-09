@@ -14,8 +14,8 @@ afterEach(() => vi.useRealTimers())
 
 describe.each([false, true])('store conformance (decorated: %s)', (decorate) => {
   testHubChainConformance({
-    createStore: () => {
-      const store = createMemoryStore()
+    createStore: (options) => {
+      const store = createMemoryStore(options)
       return decorate ? createReapingStore({ store: Object.freeze(store) }) : store
     },
   })
