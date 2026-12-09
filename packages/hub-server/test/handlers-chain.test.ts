@@ -169,6 +169,59 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
 const invalid = { code: 'HUB_INVALID_STATEMENT' }
 
 describe('chain handlers', () => {
+  test('reuses chain views across bound subscribes, scoped fetches and receive gates', async () => {
+    const base = createMemoryStore()
+    const registry = new HubClientRegistry()
+    let viewReads = 0
+    const store: HubStore = {
+      ...base,
+      async fetch(params) {
+        for (let index = 0; index < 2; index++) {
+          registry.getClient(WITNESS)?.sendMessage?.({
+            sequenceID: `live-${index}`,
+            senderDID: DID,
+            topicID: memberTopic,
+            payload: root.publicKey,
+            nodeID: rootID,
+          })
+        }
+        return base.fetch(params)
+      },
+      async getChainView(params) {
+        viewReads++
+        return base.getChainView(params)
+      },
+    }
+    const { handlers, prove } = await setup({ store, registry, receiveAuthCacheTTL: 0 })
+    await prove()
+    await prove(proof({ requesterDID: WITNESS }), WITNESS)
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    for (let index = 0; index < 2; index++) {
+      await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }, WITNESS))
+      await handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic }, WITNESS))
+    }
+    const abort = new AbortController()
+    const frames: Array<unknown> = []
+    await handlers['hub/v1/receive']({
+      message: { payload: { iss: WITNESS } },
+      param: {},
+      signal: abort.signal,
+      readable: new ReadableStream({
+        start(controller) {
+          controller.close()
+        },
+      }),
+      writable: new WritableStream({
+        write(frame) {
+          frames.push(frame)
+          if (frames.length === 2) abort.abort()
+        },
+      }),
+    } as never)
+    expect(frames).toHaveLength(2)
+    expect(viewReads).toBe(1)
+  })
+
   test.each([
     ['unbound', undefined],
     ['rotation', 'log'],
@@ -315,7 +368,7 @@ describe('chain handlers', () => {
       context({ topicID: memberTopic, payload: toB64(root.publicKey), publishID: 'member' }),
     )
     expect(bindingReads).toBe(1)
-    expect(chainReads).toBe(1)
+    expect(chainReads).toBe(0)
   })
 
   test.each(['register', 'prove', 'bind', 'control', 'info'] as const)(
@@ -825,7 +878,7 @@ describe('chain handlers', () => {
 
   test('a binding with no chain row fails closed', async () => {
     const base = createMemoryStore()
-    const store: HubStore = { ...base, getChain: async () => null }
+    const store: HubStore = { ...base, getChainVersion: async () => null }
     const seen: Array<string> = []
     const { handlers } = await setup({
       store,

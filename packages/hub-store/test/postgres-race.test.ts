@@ -47,6 +47,36 @@ describe.skipIf(postgres == null)('HubStore CAS atomicity (separate Postgres con
     return stores
   }
 
+  test('getChain reads a snapshot while another transaction holds the chain row for update', async () => {
+    if (postgres == null) throw new Error('Postgres is unavailable')
+    const open = await postgres.createReopenable()
+    const writerDB = open()
+    const readerDB = open()
+    for (const db of [writerDB, readerDB]) db.register(createHubStoreDefinition())
+    const writer = await hubTables(writerDB)
+    const reader = await hubTables(readerDB)
+    const store = createHubStore({ db: writer, adapter: writerDB.adapter })
+    const data = chainFixture()
+    await store.registerChain(data)
+    const expected = await store.getChain({ chainID: data.chain.chainID })
+    await writer.transaction().execute(async (trx) => {
+      await trx
+        .selectFrom('hub_chains')
+        .selectAll()
+        .where('chain_id', '=', data.chain.chainID)
+        .forUpdate()
+        .executeTakeFirstOrThrow()
+      await reader
+        .transaction()
+        .setIsolationLevel('repeatable read')
+        .execute(async (snapshot) => {
+          await sql`SET LOCAL lock_timeout = '500ms'`.execute(snapshot)
+          const reading = createHubStore({ db: snapshot, adapter: readerDB.adapter })
+          expect(await reading.getChain({ chainID: data.chain.chainID })).toEqual(expected)
+        })
+    })
+  })
+
   test('equal topics in separate table prefixes do not share topic fences', async () => {
     if (postgres == null) throw new Error('Postgres is unavailable')
     const firstDB = await postgres.open()

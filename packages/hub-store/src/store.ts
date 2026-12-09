@@ -620,9 +620,14 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   }
 
   async function getChain({ chainID }: GetChainParams): Promise<ChainInfo | null> {
-    return await withStoreTransaction(db, async (trx) => {
-      const chain = await lockChain(trx, chainID)
-      if (chain == null) return null
+    return await readSnapshot(async (trx) => {
+      const row = await trx
+        .selectFrom('hub_chains')
+        .selectAll()
+        .where('chain_id', '=', chainID)
+        .executeTakeFirst()
+      if (row == null) return null
+      const chain = asChain(row)
       const rows = await trx
         .selectFrom('hub_chain_handovers')
         .select('handover')

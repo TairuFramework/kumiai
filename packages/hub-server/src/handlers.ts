@@ -32,6 +32,7 @@ import {
   type ReadAction,
   type ReadAuthorization,
 } from './chain.js'
+import { createChainCache } from './chain-cache.js'
 import { createRateLimiter, type RateLimitConfig } from './rateLimit.js'
 import { ReceiveCredit, ReceivePump } from './receive-pump.js'
 import type { HubClientRegistry, LiveMessage } from './registry.js'
@@ -256,8 +257,10 @@ function toReceiveFrame(message: StoredMessage): ReceiveFrame {
 
 export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<HubProtocol> {
   const { store, registry } = params
+  const cache = createChainCache({ store })
   const chain = createChainLayer({
     store,
+    cache,
     serverDID: params.serverDID,
     onProved: ({ did, chainID }) => registry.onProved(did, chainID),
     now: params.now ?? (() => Math.floor(Date.now() / 1000)),
@@ -338,7 +341,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     rateLimitMessage?: string
   }): Promise<ReadAuthorization> {
     try {
-      const binding = await store.getTopicBinding({ topicID: params.topicID })
+      const binding = await cache.binding(params.topicID)
       if (binding !== null && params.rateLimitMessage)
         consumeDID(params.did, params.rateLimitMessage)
       return await chain.authorizeRead({
@@ -416,7 +419,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const senderDID = getClientDID(ctx)
       let authorization: PublishAuthorization
       try {
-        const binding = await store.getTopicBinding({ topicID })
+        const binding = await cache.binding(topicID)
         const replay = await chain.findReplay({
           binding,
           did: senderDID,
@@ -904,7 +907,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           })
           for (const msg of result.messages) {
             if (tornDown) break
-            if ((await store.getTopicBinding({ topicID: msg.topicID })) != null) continue
+            if ((await cache.binding(msg.topicID)) != null) continue
             pushWrite(toReceiveFrame(msg))
             await writeChain
           }

@@ -29,8 +29,11 @@ import {
 import { equalBytes } from '@sozai/bytes'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 
+import { type ChainCache, createChainCache } from './chain-cache.js'
+
 export type CreateChainLayerParams = {
   store: HubStore
+  cache?: ChainCache
   serverDID: string
   now(): number
   onProved(params: { did: string; chainID: string }): void
@@ -104,6 +107,7 @@ function decode(bytes: Uint8Array): { signed: SignedHubStatement; statement: Hub
 
 export function createChainLayer({
   store,
+  cache = createChainCache({ store }),
   serverDID,
   now,
   onProved,
@@ -119,9 +123,8 @@ export function createChainLayer({
     binding?: TopicBinding | null
   }): Promise<TopicBinding | null> {
     const { topicID } = params
-    const binding =
-      params.binding === undefined ? await store.getTopicBinding({ topicID }) : params.binding
-    if (binding !== null && (await store.getChain({ chainID: binding.chainID })) === null) {
+    const binding = params.binding === undefined ? await cache.binding(topicID) : params.binding
+    if (binding !== null && (await store.getChainVersion({ chainID: binding.chainID })) === null) {
       throw new Error(`Missing chain row for bound topic ${topicID}`)
     }
     return binding
@@ -448,8 +451,7 @@ export function createChainLayer({
         return hasProof ? { kind: 'rendezvous', binding } : { kind: 'denied' }
       }
       if (recorded.latestNode === null) return { kind: 'denied' }
-      const view = await store.getChainView({ chainID: binding.chainID })
-      if (view === null) return { kind: 'denied' }
+      const view = await cache.view(binding.chainID)
       const scope = readScope(view, recorded)
       return scope === null ? { kind: 'denied' } : { kind: 'scoped', binding, scope, view }
     },
