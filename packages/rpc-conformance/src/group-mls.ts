@@ -1,4 +1,9 @@
-import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
+import {
+  deriveChainID,
+  hubKeyPairFromSeed,
+  type SignedHubStatement,
+  signHubStatement,
+} from '@kumiai/hub-chain'
 import { describe, expect, test } from 'vitest'
 
 export type ConformanceCommitHeader = {
@@ -124,7 +129,14 @@ export type ConformanceHubAnchorKeys = {
   initialControllerKey: Uint8Array | null
 }
 
+export type ConformanceHubController = {
+  key: Uint8Array
+  index: number
+  history: Array<Uint8Array>
+}
+
 export type ConformanceGroupMLS = {
+  hubController: () => Promise<ConformanceHubController | null>
   hubAnchor: () => Promise<ConformanceHubAnchorKeys | null>
   verifyRecoveryRequest: (request: Uint8Array) => Promise<ConformanceVerifiedRecoveryRequest | null>
   confirmationKey: (
@@ -183,6 +195,7 @@ export type ConformanceMLSGroup = {
   members: Array<ConformanceMLSMember>
   setEpochHintOffset: (offset: number) => void
   committerDID: string
+  buildHubHandover: (handover: SignedHubStatement) => Promise<ConformanceCommit>
   buildCommit: (options?: { removes?: number; adds?: boolean }) => Promise<ConformanceCommit>
   buildExternalCommit?: (params: {
     rejoining: number
@@ -243,6 +256,78 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
   }
 
   describe(`GroupMLS conformance — ${label}`, () => {
+    describe('hubController', () => {
+      const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1)).publicKey
+      const c0 = hubKeyPairFromSeed(new Uint8Array(32).fill(5))
+      const c1 = hubKeyPairFromSeed(new Uint8Array(32).fill(6)).publicKey
+
+      test('an unanchored group returns null', async () => {
+        for (const hub of [undefined, { genesisKey, initialControllerKey: null }]) {
+          const group = await createGroup({ size: 2, id: 'controller-absent', hub })
+          try {
+            for (const { mls } of group.members) expect(await mls.hubController()).toBeNull()
+          } finally {
+            await group.dispose?.()
+          }
+        }
+      })
+
+      test('an anchored group returns the initial controller', async () => {
+        const group = await createGroup({
+          size: 2,
+          id: 'controller-initial',
+          hub: { genesisKey, initialControllerKey: c0.publicKey },
+        })
+        try {
+          for (const { mls } of group.members) {
+            expect(await mls.hubController()).toEqual({
+              key: c0.publicKey,
+              index: 0,
+              history: [c0.publicKey],
+            })
+          }
+        } finally {
+          await group.dispose?.()
+        }
+      })
+
+      test('an adopted handover returns the next controller and history', async () => {
+        const group = await createGroup({
+          size: 2,
+          id: 'controller-handover',
+          hub: { genesisKey, initialControllerKey: c0.publicKey },
+        })
+        try {
+          const mls = memberAt(group.members, 0).mls
+          const next = await group.buildHubHandover(
+            signHubStatement({
+              secretKey: c0.secretKey,
+              statement: {
+                kind: 'controllerHandover',
+                chainID: deriveChainID(genesisKey),
+                epoch: await mls.readEpoch(),
+                index: 1,
+                controllerKey: c1,
+              },
+            }),
+          )
+          for (const { mls } of group.members) {
+            expect(await mls.hubController()).toEqual({
+              key: c0.publicKey,
+              index: 0,
+              history: [c0.publicKey],
+            })
+            expect(await mls.processCommit(next)).toMatchObject({ advanced: true })
+            const controller = await mls.hubController()
+            expect(controller).toEqual({ key: c1, index: 1, history: [c0.publicKey, c1] })
+            expect(controller?.key).toBe(controller?.history[controller.index])
+          }
+        } finally {
+          await group.dispose?.()
+        }
+      })
+    })
+
     describe('hubAnchor', () => {
       const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1)).publicKey
       const initialControllerKey = hubKeyPairFromSeed(new Uint8Array(32).fill(5)).publicKey

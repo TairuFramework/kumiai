@@ -77,6 +77,7 @@ export type {
   GroupMLSProcessCommitParams,
   GroupMLSSealRecoveryVerdictParams,
   HubAnchorKeys,
+  HubController,
   HubEpochKey,
   HubEpochSignature,
   PendingRecoveryConfirmationKeyParams,

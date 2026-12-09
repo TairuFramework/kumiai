@@ -1,5 +1,5 @@
 import { createIdentity } from '@kokuin/token'
-import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
+import { encodeSignedHubStatement, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import {
   type ConformanceAppOutbox,
   type ConformanceCryptoMember,
@@ -11,6 +11,7 @@ import {
   testGroupMLSConformance,
   testPendingGroupCryptoConformance,
 } from '@kumiai/rpc-conformance'
+import { toB64U } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
 import type { AppOutbox } from '../src/app-outbox.js'
@@ -429,6 +430,15 @@ testGroupMLSConformance({
         hintOffset = offset
       },
       committerDID: COMMITTER_DID,
+      buildHubHandover: async (handover) => {
+        const commit = encodeMemoryCommit({
+          epoch: committerEpoch,
+          committerDID: COMMITTER_DID,
+          options: { hubHandover: toB64U(encodeSignedHubStatement(handover)) },
+        })
+        committerEpoch += 1
+        return { commit, context: { senderDID: COMMITTER_DID } }
+      },
       buildCommit: async (options) => {
         const removes = options?.removes == null ? undefined : [didAt(options.removes)]
         const adds =

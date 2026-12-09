@@ -223,7 +223,14 @@ export type HubAnchorKeys = {
   initialControllerKey: Uint8Array | null
 }
 
+export type HubController = {
+  key: Uint8Array
+  index: number
+  history: Array<Uint8Array>
+}
+
 export type GroupMLS = {
+  hubController(): Promise<HubController | null>
   hubAnchor(): Promise<HubAnchorKeys | null>
   verifyRecoveryRequest(request: Uint8Array): Promise<VerifiedRecoveryRequest | null>
   confirmationKey(params: GroupMLSConfirmationKeyParams): Promise<RecoveryConfirmationKey>

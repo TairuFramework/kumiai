@@ -11,6 +11,7 @@ import {
   type RecoveryGroupInfo,
   readCommitEntryIDs,
   readHubAnchorKeys,
+  readHubControllerHistory,
   readMessageEpoch,
   recoverySignerEligible,
   sealGroupInfo,
@@ -161,6 +162,12 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
 
   const port: GroupMLS = {
     hubAnchor: () => access.read((group) => readHubAnchorKeys(group.anchor)),
+    hubController: () =>
+      access.read((group) => {
+        const history = readHubControllerHistory(group)
+        const key = history?.at(-1)
+        return history == null || key == null ? null : { key, index: history.length - 1, history }
+      }),
     async verifyRecoveryRequest(request: Uint8Array) {
       try {
         const crypto = await access.read((group) => group.crypto)

@@ -1,5 +1,5 @@
 import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
-import { serializeGroupState } from '@kumiai/mls'
+import { commitHubHandover, serializeGroupState } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import {
   buildRealCommit,
@@ -240,6 +240,11 @@ testGroupMLSConformance({
           }),
         }
       }),
+      buildHubHandover: async (handover) => {
+        const result = await commitHubHandover({ group: group.committer.handle, handover })
+        group.committer.handle = result.newGroup
+        return { commit: result.commitMessage, context: { senderDID: group.committer.identity.id } }
+      },
       buildCommit: async (options) => ({
         commit: await buildRealCommit(group, options ?? {}),
         context: {

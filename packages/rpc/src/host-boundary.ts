@@ -64,6 +64,7 @@ export const pendingFrameHostMembers = {
 
 export const mlsHostMembers = {
   hubAnchor: 'host',
+  hubController: 'host',
   verifyRecoveryRequest: 'host',
   confirmationKey: 'host',
   sealRecoveryVerdict: 'host',

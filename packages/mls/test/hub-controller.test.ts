@@ -30,6 +30,7 @@ import {
   joinGroupExternal,
   processWelcome,
   readGroupAnchorExtension,
+  readHubControllerHistory,
   readHubControllerKey,
   verifyHubControllerChain,
 } from '../src/index.js'
@@ -176,6 +177,54 @@ async function rawHandover(params: {
     authenticatedData: encodeControlEnvelope({ v: 1, entries: entryIDs }),
   })
 }
+
+test('controller history lists the initial key then each handover in order', async () => {
+  let { group } = await fixture(false)
+  expect(readHubControllerHistory(group)).toEqual([c0.publicKey])
+
+  for (const [index, signer, next] of [
+    [1, c0, c1],
+    [2, c1, c2],
+  ] as const) {
+    const result = await commitHubHandover({
+      group,
+      handover: handover({ epoch: group.epoch, index, signer, next }),
+    })
+    group = result.newGroup
+  }
+
+  const history = readHubControllerHistory(group)
+  expect(history).toEqual([c0.publicKey, c1.publicKey, c2.publicKey])
+})
+
+test('controller history is null without a controller anchor', async () => {
+  for (const hub of [undefined, { genesisKey: genesis, initialControllerKey: null }]) {
+    const { group } = await createGroup(
+      fixtureOptions({
+        now: Date.now,
+        identity: agent(41),
+        groupID: 'no-controller-history',
+        hub,
+      }),
+    )
+    expect(readHubControllerHistory(group)).toBeNull()
+  }
+})
+
+test('controller history rejects a handover at the wrong position', async () => {
+  const { group } = await fixture(false)
+  expect(() =>
+    readHubControllerHistory({
+      anchor: group.anchor,
+      extensions: () => [
+        {
+          type: HUB_CONTROLLER_EXTENSION_TYPE,
+          data: encodeHubControllerChain([handover({ epoch: group.epoch, index: 2 })]),
+        },
+      ],
+    }),
+  ).toThrow(HubStatementError)
+})
 
 test('a handover commit moves the controller key for every member and leaves the anchor alone', async () => {
   const initial = await fixture()

@@ -1,5 +1,5 @@
 import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
-import { serializeGroupState } from '@kumiai/mls'
+import { commitHubHandover, serializeGroupState } from '@kumiai/mls'
 import {
   createGroupCrypto,
   createGroupMLS,
@@ -291,6 +291,14 @@ testGroupMLSConformance({
         const member = group.real.members[index]
         if (member == null) throw new Error('missing real member')
         return sealRealRecoveryVerdict({ member, request, verdict })
+      },
+      buildHubHandover: async (handover) => {
+        const result = await commitHubHandover({ group: group.real.committer.handle, handover })
+        group.real.committer.handle = result.newGroup
+        return {
+          commit: result.commitMessage,
+          context: { senderDID: group.real.committer.identity.id },
+        }
       },
       buildCommit: async (options) => ({
         commit: await buildRealCommit(group.real, options ?? {}),
