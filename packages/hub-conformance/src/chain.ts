@@ -237,6 +237,145 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       return { store, ...data, proof, rotation, adopt, node }
     }
 
+    test('reads a complete chain view after rotation without changing it', async () => {
+      const { store, chain, root, rotation, node } = await setup()
+      expect(await store.getChainView({ chainID: fixture(10).chain.chainID })).toBeNull()
+      const accepted = await store.publish(rotation)
+      const info = await store.getChain({ chainID: chain.chainID })
+      const expected = {
+        chain: info?.chain,
+        nodes: new Map([
+          [root.nodeID, await node(root.nodeID)],
+          [rotation.chain.child.nodeID, await node(rotation.chain.child.nodeID)],
+        ]),
+        commitHeadByNode: new Map([[root.nodeID, accepted.sequenceID]]),
+      }
+      expect(await store.getChainView({ chainID: chain.chainID })).toEqual(expected)
+      expect(await store.getChainView({ chainID: chain.chainID })).toEqual(expected)
+    })
+
+    test('returns the stored publish tag for members, rotations and rendezvous frames', async () => {
+      const { store, chain, root, rotation, topicIDs, proof } = await setup()
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] })
+      const member = {
+        senderDID: DID,
+        topicID: topicIDs[2],
+        payload: new Uint8Array([1]),
+        retain: 'log' as const,
+        publishID: crypto.randomUUID(),
+        chain: { kind: 'member' as const, chainID: chain.chainID },
+      }
+      const first = await store.publish(member)
+      expect(first.nodeID).toBe(root.nodeID)
+      const accepted = await store.publish(rotation)
+      expect(accepted.nodeID).toBe(root.nodeID)
+      await store.recordProof({ ...proof, nodeID: rotation.chain.child.nodeID })
+      expect((await store.publish(member)).nodeID).toBe(root.nodeID)
+      expect((await store.publish({ ...member, publishID: crypto.randomUUID() })).nodeID).toBe(
+        rotation.chain.child.nodeID,
+      )
+      expect((await store.publish(rotation)).nodeID).toBe(root.nodeID)
+      expect(
+        (
+          await store.publish({
+            ...member,
+            topicID: chain.rendezvousTopicID,
+            publishID: crypto.randomUUID(),
+            chain: { kind: 'rendezvous', chainID: chain.chainID },
+          })
+        ).nodeID,
+      ).toBeNull()
+      expect(
+        (
+          await store.publish({
+            senderDID: DID,
+            topicID: 'unbound',
+            payload: new Uint8Array([2]),
+          })
+        ).nodeID,
+      ).toBeNull()
+    })
+
+    test('pages pending chain deliveries inclusively and lists only chains with unacked rows', async () => {
+      const { store, chain, root, topicIDs, rotation } = await setup()
+      const recipientDID = 'did:key:bob'
+      const other = fixture(10)
+      await store.registerChain(other)
+      await store.recordProof({ chainID: other.chain.chainID, did: DID, nodeID: other.root.nodeID })
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] })
+      for (const topicID of [
+        chain.commitTopicID,
+        chain.rendezvousTopicID,
+        topicIDs[2],
+        other.chain.rendezvousTopicID,
+        'unbound',
+      ]) {
+        await store.subscribe({
+          subscriberDID: recipientDID,
+          topicID,
+          chain: (await store.getTopicBinding({ topicID })) ?? undefined,
+        })
+      }
+      const publish = (topicID: string) => {
+        return store.publish({
+          senderDID: DID,
+          topicID,
+          payload: new Uint8Array([3]),
+          chain:
+            topicID === 'unbound'
+              ? undefined
+              : {
+                  kind: topicID === topicIDs[2] ? 'member' : 'rendezvous',
+                  chainID:
+                    topicID === other.chain.rendezvousTopicID ? other.chain.chainID : chain.chainID,
+                },
+        })
+      }
+
+      const acked = await publish(topicIDs[2])
+      const first = await publish(topicIDs[2])
+      await publish('unbound')
+      const otherFrame = await publish(other.chain.rendezvousTopicID)
+      const second = await publish(chain.rendezvousTopicID)
+      const third = await store.publish(rotation)
+      await store.ack({ recipientDID, sequenceIDs: [acked.sequenceID] })
+      const params = { recipientDID, chainID: chain.chainID, limit: 2 }
+      const page = await store.fetchPending(params)
+      expect(page.messages.map((message) => [message.sequenceID, message.nodeID])).toEqual([
+        [first.sequenceID, root.nodeID],
+        [second.sequenceID, null],
+      ])
+      expect(page.cursor).toBe(second.sequenceID)
+      expect(page.hasMore).toBe(true)
+      const inclusive = await store.fetchPending({ ...params, from: second.sequenceID })
+      expect(inclusive.messages.map((message) => message.sequenceID)).toEqual([
+        second.sequenceID,
+        third.sequenceID,
+      ])
+      expect(inclusive.cursor).toBe(third.sequenceID)
+      expect(inclusive.hasMore ?? false).toBe(false)
+      expect(
+        (await store.fetch({ recipientDID })).messages.find(
+          (message) => message.sequenceID === first.sequenceID,
+        )?.nodeID,
+      ).toBe(root.nodeID)
+      expect(await store.listPendingChains({ recipientDID })).toEqual(
+        expect.arrayContaining([chain.chainID, other.chain.chainID]),
+      )
+      expect(await store.listPendingChains({ recipientDID })).toHaveLength(2)
+      expect(await store.listPendingChains({ recipientDID: DID })).toEqual([])
+      expect((await store.fetchPending({ ...params, recipientDID: DID })).messages).toEqual([])
+      expect(
+        (await store.fetchPending({ ...params, chainID: fixture(30).chain.chainID })).messages,
+      ).toEqual([])
+      await store.ack({
+        recipientDID,
+        sequenceIDs: [first.sequenceID, second.sequenceID, third.sequenceID, otherFrame.sequenceID],
+      })
+      expect(await store.listPendingChains({ recipientDID })).toEqual([])
+      expect(await store.fetchPending(params)).toMatchObject({ messages: [], cursor: null })
+    })
+
     test('accepts a rotation at the path head and creates a live child', async () => {
       const { store, rotation, node } = await setup()
       const result = await store.publish(rotation)
@@ -344,6 +483,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         deduped: true,
         outcome: 'deduplicated',
         storedBytes: 0,
+        nodeID: rotation.chain.parentID,
       })
     })
 

@@ -64,6 +64,7 @@ export type {
   FetchKeyPackagesParams,
   FetchLastResortKeyPackageParams,
   FetchParams,
+  FetchPendingParams,
   FetchResult,
   FetchTopicParams,
   FetchTopicResult,

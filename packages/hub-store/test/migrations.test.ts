@@ -416,6 +416,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
       deduped: true,
       outcome: 'deduplicated',
       storedBytes: 0,
+      nodeID: null,
     })
     const tables = await hubTables(db)
     expect(await tables.selectFrom('hub_messages').select('node_id').execute()).toEqual([

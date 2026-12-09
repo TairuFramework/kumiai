@@ -16,6 +16,7 @@ import type {
   FetchKeyPackagesParams,
   FetchLastResortKeyPackageParams,
   FetchParams,
+  FetchPendingParams,
   FetchResult,
   FetchTopicParams,
   FetchTopicResult,
@@ -538,6 +539,18 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     return row == null ? null : { chainID: row.chain_id, kind: row.kind }
   }
 
+  async function getChainView({ chainID }: GetChainParams): Promise<ChainView | null> {
+    return await readSnapshot(async (trx) => {
+      const row = await trx
+        .selectFrom('hub_chains')
+        .selectAll()
+        .where('chain_id', '=', chainID)
+        .executeTakeFirst()
+
+      return row == null ? null : await chainView(trx, asChain(row))
+    })
+  }
+
   async function getChain({ chainID }: GetChainParams): Promise<ChainInfo | null> {
     return await withStoreTransaction(db, async (trx) => {
       const chain = await lockChain(trx, chainID)
@@ -697,6 +710,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
               throw new InvalidStatementError('Missing accepted sequence')
             return {
               sequenceID: accepted.acceptedSeq,
+              nodeID: accepted.parentID,
               deduped: true,
               outcome: 'deduplicated',
               storedBytes: 0,
@@ -774,8 +788,14 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
             .where('publish_id', '=', publishParams.publishID)
             .executeTakeFirstOrThrow()
           if (existing.sequence_id == null) throw new Error('Incomplete publish-id record')
+          const message = await trx
+            .selectFrom('hub_messages')
+            .select('node_id')
+            .where('sequence_id', '=', existing.sequence_id)
+            .executeTakeFirst()
           return {
             sequenceID: existing.sequence_id,
+            nodeID: message?.node_id ?? null,
             deduped: true,
             outcome: 'deduplicated',
             storedBytes: 0,
@@ -898,9 +918,66 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         sequenceID,
         deduped: false,
         outcome: inserted ? 'inserted' : 'no-recipients',
+        nodeID,
         storedBytes,
       }
     })
+  }
+
+  async function listPendingChains({
+    recipientDID,
+  }: {
+    recipientDID: string
+  }): Promise<Array<string>> {
+    const rows = await db
+      .selectFrom('hub_deliveries')
+      .innerJoin('hub_messages', 'hub_messages.sequence_id', 'hub_deliveries.sequence_id')
+      .innerJoin('hub_chain_bindings', 'hub_chain_bindings.topic_id', 'hub_messages.topic_id')
+      .select('hub_chain_bindings.chain_id')
+      .distinct()
+      .where('hub_deliveries.recipient_did', '=', recipientDID)
+      .execute()
+
+    return rows.map((row) => row.chain_id)
+  }
+
+  async function fetchPending(fetchParams: FetchPendingParams): Promise<FetchResult> {
+    let query = db
+      .selectFrom('hub_deliveries')
+      .innerJoin('hub_messages', 'hub_messages.sequence_id', 'hub_deliveries.sequence_id')
+      .innerJoin('hub_chain_bindings', 'hub_chain_bindings.topic_id', 'hub_messages.topic_id')
+      .select([
+        'hub_messages.sequence_id',
+        'hub_messages.sender_did',
+        'hub_messages.topic_id',
+        'hub_messages.payload',
+        'hub_messages.retain',
+        'hub_messages.node_id',
+      ])
+      .where('hub_deliveries.recipient_did', '=', fetchParams.recipientDID)
+      .where('hub_chain_bindings.chain_id', '=', fetchParams.chainID)
+      .orderBy('hub_messages.sequence_id', 'asc')
+
+    if (fetchParams.from != null) {
+      query = query.where('hub_messages.sequence_id', '>=', fetchParams.from)
+    }
+
+    const rows = await query.limit(fetchParams.limit + 1).execute()
+    const hasMore = rows.length > fetchParams.limit
+    const resultRows = rows.slice(0, fetchParams.limit)
+
+    const messages: Array<StoredMessage> = resultRows.map((row) => ({
+      sequenceID: row.sequence_id,
+      nodeID: row.node_id,
+      senderDID: row.sender_did,
+      topicID: row.topic_id,
+      payload: toBytes(row.payload),
+      ...(row.retain === 'log' ? { logPosition: row.sequence_id } : {}),
+    }))
+
+    const cursor = messages.at(-1)?.sequenceID ?? null
+
+    return { messages, cursor, hasMore }
   }
 
   async function fetch(fetchParams: FetchParams): Promise<FetchResult> {
@@ -917,6 +994,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         'hub_messages.topic_id',
         'hub_messages.payload',
         'hub_messages.retain',
+        'hub_messages.node_id',
       ])
       .where('hub_deliveries.recipient_did', '=', fetchParams.recipientDID)
       .orderBy('hub_messages.sequence_id', 'asc')
@@ -941,6 +1019,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
     const messages: Array<StoredMessage> = resultRows.map((row) => ({
       sequenceID: row.sequence_id,
+      nodeID: row.node_id,
       senderDID: row.sender_did,
       topicID: row.topic_id,
       payload: toBytes(row.payload),
@@ -1400,6 +1479,9 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     bindTopics,
     getTopicBinding,
     getChain,
+    getChainView,
+    fetchPending,
+    listPendingChains,
     getNode,
     recordProof,
     recordRendezvousProof,

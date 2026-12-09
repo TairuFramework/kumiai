@@ -49,6 +49,7 @@ describe.each(backends())('hub attribution ($name)', (backend) => {
       deduped: true,
       outcome: 'deduplicated',
       storedBytes: 0,
+      nodeID: null,
     })
     await store.trim({ topicID: 'topic', before: `${first.sequenceID}0` })
     expect(await store.publish(params)).toMatchObject({ outcome: 'deduplicated', storedBytes: 0 })

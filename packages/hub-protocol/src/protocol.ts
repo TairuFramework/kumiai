@@ -177,6 +177,7 @@ export const hubProtocol = {
         after: { type: 'string', maxLength: 64 },
         limit: { type: 'integer', minimum: 1, maximum: MAX_TOPIC_PAGE_SIZE },
         proof: statementSchema,
+        liveHead: { type: 'boolean', const: true },
       },
       required: ['topicID'],
       additionalProperties: false,

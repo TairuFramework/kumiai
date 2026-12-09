@@ -12,6 +12,7 @@ import type {
   FetchKeyPackagesParams,
   FetchLastResortKeyPackageParams,
   FetchParams,
+  FetchPendingParams,
   FetchResult,
   FetchTopicParams,
   FetchTopicResult,
@@ -104,6 +105,7 @@ function asStoredMessage(entry: LogEntry): StoredMessage {
     senderDID: entry.senderDID,
     topicID: entry.topicID,
     payload: entry.payload,
+    nodeID: entry.nodeID,
     ...(entry.retain === 'log' ? { logPosition: entry.sequenceID } : {}),
   }
 }
@@ -282,6 +284,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       return structuredClone(bindings.get(topicID) ?? null)
     },
 
+    async getChainView({ chainID }: GetChainParams): Promise<ChainView | null> {
+      return chains.has(chainID) ? structuredClone(chainView(chainID)) : null
+    },
+
     async getChain({ chainID }: GetChainParams): Promise<ChainInfo | null> {
       const chain = chains.get(chainID)
       return chain == null
@@ -403,6 +409,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
               throw new InvalidStatementError('Missing accepted sequence')
             return {
               sequenceID: accepted.acceptedSeq,
+              nodeID: accepted.parentID,
               deduped: true,
               outcome: 'deduplicated',
               storedBytes: 0,
@@ -451,7 +458,13 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       if (rotation == null && params.publishID != null) {
         const accepted = publishRecords.get(params.publishID)
         if (accepted !== undefined) {
-          return { sequenceID: accepted, deduped: true, outcome: 'deduplicated', storedBytes: 0 }
+          return {
+            sequenceID: accepted,
+            nodeID: entries.get(accepted)?.nodeID ?? null,
+            deduped: true,
+            outcome: 'deduplicated',
+            storedBytes: 0,
+          }
         }
       }
 
@@ -491,7 +504,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
 
       if (retain === 'mailbox' && recipients.size === 0) {
-        return { sequenceID, deduped: false, outcome: 'no-recipients', storedBytes: 0 }
+        return { sequenceID, nodeID, deduped: false, outcome: 'no-recipients', storedBytes: 0 }
       }
 
       if (view != null && nodeID != null && params.topicID === view.chain.commitTopicID) {
@@ -551,8 +564,39 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
         sequenceID,
         deduped: false,
         outcome: 'inserted',
+        nodeID,
         storedBytes: params.payload.byteLength,
       }
+    },
+
+    async fetchPending(params: FetchPendingParams): Promise<FetchResult> {
+      const available = (deliveries.get(params.recipientDID) ?? []).filter((sequenceID) => {
+        const entry = entries.get(sequenceID)
+        return (
+          entry != null &&
+          bindings.get(entry.topicID)?.chainID === params.chainID &&
+          (params.from == null || sequenceID >= params.from)
+        )
+      })
+      const messages = available.slice(0, params.limit).flatMap((sequenceID) => {
+        const entry = entries.get(sequenceID)
+        return entry == null ? [] : [asStoredMessage(entry)]
+      })
+      return {
+        messages,
+        cursor: messages.at(-1)?.sequenceID ?? null,
+        ...(available.length > params.limit ? { hasMore: true } : {}),
+      }
+    },
+
+    async listPendingChains({ recipientDID }: { recipientDID: string }): Promise<Array<string>> {
+      const chainIDs = new Set<string>()
+      for (const sequenceID of deliveries.get(recipientDID) ?? []) {
+        const entry = entries.get(sequenceID)
+        const binding = entry == null ? null : bindings.get(entry.topicID)
+        if (binding != null) chainIDs.add(binding.chainID)
+      }
+      return Array.from(chainIDs)
     },
 
     async fetch(params: FetchParams): Promise<FetchResult> {
