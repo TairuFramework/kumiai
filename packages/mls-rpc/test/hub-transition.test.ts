@@ -5,11 +5,15 @@ import {
   type HubStatement,
   hubKeyPairFromSeed,
   signHubStatement,
+  verifyHubStatement,
 } from '@kumiai/hub-chain'
 import {
   commitHubHandover,
   commitLedgerEntries,
   deriveHubEpochKey,
+  type GroupHandle,
+  type SerializedGroupState,
+  serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
 import { createRealGroupFactory } from '@kumiai/mls-rpc-testing'
@@ -33,6 +37,9 @@ async function fixture(withHandover = false) {
   const parent = real.committer.handle
   const bob = real.members[0]
   if (bob == null) throw new Error('Missing Bob')
+  await parent.encrypt({ plaintext: new Uint8Array([1]) })
+  const message = await parent.encrypt({ plaintext: new Uint8Array([2]) })
+  await bob.handle.processMessage({ message })
   const handover = signHubStatement({
     secretKey: controller.secretKey,
     statement: {
@@ -69,7 +76,10 @@ async function fixture(withHandover = false) {
     handover: rotation.handover == null ? null : encodeSignedHubStatement(rotation.handover),
     delegation: null,
   }
-  const persist = vi.fn(async () => {})
+  const journal: Array<SerializedGroupState> = [serializeGroupState(bob.handle)]
+  const persist = vi.fn(async (current: GroupHandle) => {
+    journal.push(serializeGroupState(current))
+  })
   const apply = (persistCandidate = true, metadata = true) =>
     applyCommit({
       handle: bob.handle,
@@ -92,7 +102,14 @@ async function fixture(withHandover = false) {
   }
   const refuse = async (persistCandidate = true) => {
     const before = bob.handle.epoch
-    expect(await apply(persistCandidate)).toMatchObject({
+    const ledgerBefore = structuredClone(bob.handle.ledger)
+    const stateBefore = serializeGroupState(bob.handle)
+    const journalBefore = structuredClone(journal)
+    const result = await apply(persistCandidate)
+    expect(bob.handle.ledger).toEqual(ledgerBefore)
+    expect(serializeGroupState(bob.handle)).toEqual(stateBefore)
+    expect(journal).toEqual(journalBefore)
+    expect(result).toMatchObject({
       refusal: 'transition',
       advanced: false,
       epochBefore: Number(before),
@@ -101,7 +118,7 @@ async function fixture(withHandover = false) {
     expect(persist).not.toHaveBeenCalled()
     expect(bob.handle.epoch).toBe(before)
   }
-  return { parent, bob, statement, transition, handover, persist, apply, resign, refuse }
+  return { parent, bob, statement, transition, handover, persist, journal, apply, resign, refuse }
 }
 
 test('a matching rotation is accepted', async () => {
@@ -119,6 +136,41 @@ test('a handover digest mismatch is refused before persistence', async () => {
   const f = await fixture(true)
   await f.resign({ ...f.statement, handover: new Uint8Array(32).fill(5) })
   await f.refuse()
+})
+
+test('a different valid frame handover is refused before persistence', async () => {
+  const f = await fixture(true)
+  const appended = verifyHubStatement({
+    signed: f.handover,
+    publicKey: controller.publicKey,
+    kind: 'controllerHandover',
+  })
+  const different = signHubStatement({
+    secretKey: controller.secretKey,
+    statement: {
+      ...appended,
+      controllerKey: hubKeyPairFromSeed(new Uint8Array(32).fill(10)).publicKey,
+    },
+  })
+  verifyHubStatement({
+    signed: different,
+    publicKey: controller.publicKey,
+    kind: 'controllerHandover',
+  })
+  f.transition.handover = encodeSignedHubStatement(different)
+  await f.refuse()
+})
+
+test('a valid rotation for another parent rolls back and allows the correct transition', async () => {
+  const f = await fixture()
+  const correct = f.transition.rotation.slice()
+  await f.resign({ ...f.statement, parent: new Uint8Array(32).fill(11) })
+  await f.refuse()
+  f.transition.rotation = correct
+  expect(await f.apply()).toMatchObject({ advanced: true })
+  expect(f.bob.handle.epoch).toBe(f.parent.epoch + 1n)
+  expect(f.journal).toEqual([f.journal[0], serializeGroupState(f.bob.handle)])
+  expect(f.persist).toHaveBeenCalledOnce()
 })
 
 test('a frame handover that the commit did not append is refused', async () => {
