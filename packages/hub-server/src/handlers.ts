@@ -9,7 +9,6 @@ import type {
   HubProtocol,
   HubStore,
   StoredMessage,
-  TopicBinding,
   WakeRegistry,
 } from '@kumiai/hub-protocol'
 import {
@@ -27,7 +26,12 @@ import { fromB64, toB64 } from '@sozai/codec'
 import { getLogger, getReporter } from '@sozai/log'
 import type { Now } from '@sozai/runtime'
 
-import { createChainLayer, type PublishAuthorization } from './chain.js'
+import {
+  createChainLayer,
+  type PublishAuthorization,
+  type ReadAction,
+  type ReadAuthorization,
+} from './chain.js'
 import { createRateLimiter, type RateLimitConfig } from './rateLimit.js'
 import type { HubClientRegistry } from './registry.js'
 import type { WakeDispatcher } from './wake.js'
@@ -251,6 +255,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
   const chain = createChainLayer({
     store,
     serverDID: params.serverDID,
+    onProved: () => {},
     now: params.now ?? (() => Math.floor(Date.now() / 1000)),
   })
   const monotonicNow = params.monotonicNow ?? (() => performance.now())
@@ -322,17 +327,19 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
   }
 
   async function authorizeRead(params: {
+    action: ReadAction
     did: string
     topicID: string
     proof?: string
     rateLimitMessage?: string
-  }): Promise<TopicBinding | false | 'unbound'> {
+  }): Promise<ReadAuthorization> {
     try {
       const binding = await store.getTopicBinding({ topicID: params.topicID })
       if (binding !== null && params.rateLimitMessage)
         consumeDID(params.did, params.rateLimitMessage)
       return await chain.authorizeRead({
         binding,
+        action: params.action,
         did: params.did,
         topicID: params.topicID,
         get proof() {
@@ -546,14 +553,16 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const { topicID, retention } = ctx.param
       const clientDID = getClientDID(ctx)
       const allowed = await authorizeRead({
+        action: 'subscribe',
         did: clientDID,
         topicID,
         proof: ctx.param.proof,
         rateLimitMessage: 'Subscribe rate limit exceeded for DID',
       })
-      if (allowed === false) rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
+      if (allowed.kind === 'denied')
+        rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
       const decision = normalizeAuthorizeDecision(
-        allowed === 'unbound'
+        allowed.kind === 'unbound'
           ? await authorize({ action: 'subscribe', did: clientDID, topicID, retention })
           : true,
       )
@@ -563,13 +572,13 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           message: decision.reason ?? 'Not authorized to subscribe to topic',
         })
       }
-      if (allowed === 'unbound') consumeDID(clientDID, 'Subscribe rate limit exceeded for DID')
+      if (allowed.kind === 'unbound') consumeDID(clientDID, 'Subscribe rate limit exceeded for DID')
       try {
         const generation = await store.subscribe({
           subscriberDID: clientDID,
           topicID,
           retention,
-          ...(allowed !== 'unbound' ? { chain: allowed } : {}),
+          ...('binding' in allowed ? { chain: allowed.binding } : {}),
         })
         return { subscribed: true, generation }
       } catch (error) {
@@ -580,14 +589,16 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       const subscriberDID = getClientDID(ctx)
       const allowed = await authorizeRead({
+        action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
         did: subscriberDID,
         topicID,
         proof: ctx.param.proof,
         rateLimitMessage: 'Fetch rate limit exceeded for DID',
       })
-      if (allowed === false) rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
+      if (allowed.kind === 'denied')
+        rethrowAsHandlerError(new ProofRequiredError('Chain proof required'))
       const decision = normalizeAuthorizeDecision(
-        allowed === 'unbound'
+        allowed.kind === 'unbound'
           ? await authorize({ action: 'topic/fetch', did: subscriberDID, topicID })
           : true,
       )
@@ -598,7 +609,16 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         })
       }
       try {
-        const result = await store.fetchTopic({ subscriberDID, topicID, after, limit })
+        const result = await store.fetchTopic({
+          subscriberDID,
+          topicID,
+          after,
+          limit,
+          ...(allowed.kind === 'scoped' ? { scope: allowed.scope } : {}),
+          ...(allowed.kind === 'liveHead'
+            ? { liveHead: { chainID: allowed.binding.chainID } }
+            : {}),
+        })
         return {
           messages: result.messages.map((message) => ({
             sequenceID: message.sequenceID,
@@ -652,8 +672,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
 
       const authCache = new Map<string, { allow: boolean; expiresAt: number }>()
       const gate = async (topicID: string): Promise<boolean> => {
-        const allowed = await authorizeRead({ did: clientDID, topicID })
-        if (allowed !== 'unbound') return allowed !== false
+        const allowed = await authorizeRead({ action: 'receive/deliver', did: clientDID, topicID })
+        if (allowed.kind !== 'unbound') return allowed.kind !== 'denied'
         const key = `${clientDID} ${topicID}`
         const now = monotonicNow()
         const cached = authCache.get(key)
