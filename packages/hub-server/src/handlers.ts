@@ -783,6 +783,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         if (pump == null) {
           pump = new ReceivePump({
             store,
+            cache,
             did: clientDID,
             chainID,
             credit,
