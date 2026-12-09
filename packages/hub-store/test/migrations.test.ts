@@ -462,6 +462,13 @@ describe.each(backends())('path reads migration ($name)', (backend) => {
       ${chain.initialControllerKey}, ${chain.rootID}, ${chain.commitTopicID},
       ${chain.rendezvousTopicID}, 0, ${chain.controllerKey}, 0)`.execute(tables)
     await tables
+      .insertInto('hub_chain_bindings')
+      .values([
+        { topic_id: chain.commitTopicID, chain_id: chain.chainID, kind: 'commit' },
+        { topic_id: chain.rendezvousTopicID, chain_id: chain.chainID, kind: 'rendezvous' },
+      ])
+      .execute()
+    await tables
       .insertInto('hub_chain_nodes')
       .values({
         chain_id: chain.chainID,

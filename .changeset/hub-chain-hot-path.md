@@ -9,6 +9,7 @@ Bound chain-authority reads on member publishes and cache chain views in the ser
 
 Add `ChainRecord.version` and `getChainVersion`. Require `FetchTopicParams` expectations
 for scoped and live-head reads, including the chain version and exact reader proof tuple.
+Add optional `FetchTopicParams.expectedBinding`, including explicit null for unbound reads, validated inside the read snapshot.
 Reject stale expectations with `StaleViewError` and retry authorisation once in the server.
 Return `StoredMessage.binding` from fetch and pending reads in the same snapshot.
 

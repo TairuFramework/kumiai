@@ -405,6 +405,42 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       expect(await store.getChainVersion({ chainID: fixture().chain.chainID })).toBeNull()
     })
 
+    test('fetch refuses an unbound expectation after a topic becomes bound', async () => {
+      const { store, chain, topicIDs } = await setup()
+      const topicID = topicIDs[2]
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicID] })
+      await store.subscribe({
+        subscriberDID: DID,
+        topicID,
+        chain: { chainID: chain.chainID, kind: 'member' },
+      })
+      await store.publish({
+        senderDID: DID,
+        topicID,
+        payload: new Uint8Array([1]),
+        retain: 'log',
+        chain: { chainID: chain.chainID, kind: 'member' },
+      })
+      await expect(
+        store.fetchTopic({ subscriberDID: DID, topicID, expectedBinding: null }),
+      ).rejects.toThrow(StaleViewError)
+    })
+
+    test('publish dedup is scoped to the topic before checking its head', async () => {
+      const store = await createStore()
+      const input = {
+        senderDID: DID,
+        topicID: 'first',
+        payload: new Uint8Array([1]),
+        publishID: 'same',
+        retain: 'log' as const,
+      }
+      const first = await store.publish(input)
+      await expect(
+        store.publish({ ...input, topicID: 'second', expectedHead: first.sequenceID }),
+      ).rejects.toThrow(HeadMismatchError)
+    })
+
     test('scoped fetch refuses a stale chain version', async () => {
       const { store, rotation, topicID, scope } = await scopedSetup()
       const reader = await scope()

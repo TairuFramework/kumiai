@@ -13,8 +13,13 @@ import { createChainLayer } from '../src/chain.js'
 import { createChainCache } from '../src/chain-cache.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 
-async function setup() {
-  const base = createMemoryStore()
+async function setup({
+  seed = 1,
+  base = createMemoryStore(),
+}: {
+  seed?: number
+  base?: HubStore
+} = {}) {
   const calls = { view: 0, version: 0, binding: 0 }
   const store: HubStore = {
     ...base,
@@ -31,9 +36,9 @@ async function setup() {
       return base.getTopicBinding(params)
     },
   }
-  const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1))
-  const root = hubKeyPairFromSeed(new Uint8Array(32).fill(2))
-  const child = hubKeyPairFromSeed(new Uint8Array(32).fill(3))
+  const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(seed))
+  const root = hubKeyPairFromSeed(new Uint8Array(32).fill(seed + 1))
+  const child = hubKeyPairFromSeed(new Uint8Array(32).fill(seed + 2))
   const chainBytes = deriveChainID(genesisKey.publicKey)
   const chainID = toB64U(chainBytes)
   const layer = createChainLayer({ store, serverDID: 'did:key:hub', now: () => 0, onProved() {} })
@@ -49,8 +54,8 @@ async function setup() {
           rootKey: root.publicKey,
           rendezvousKey: child.publicKey,
           initialControllerKey: null,
-          commitTag: toB64U(new Uint8Array(32).fill(4)),
-          rendezvousTag: toB64U(new Uint8Array(32).fill(5)),
+          commitTag: toB64U(new Uint8Array(32).fill(seed + 3)),
+          rendezvousTag: toB64U(new Uint8Array(32).fill(seed + 4)),
         },
         secretKey: genesisKey.secretKey,
       }),
@@ -69,6 +74,28 @@ describe('chain cache', () => {
     const first = await cache.view(chainID)
     expect(await cache.view(chainID)).toBe(first)
     expect(calls).toMatchObject({ view: 1, version: 2 })
+  })
+
+  test('shares an in-flight view load for the same chain and version', async () => {
+    const { store, calls, chainID } = await setup()
+    const cache = createChainCache({ store })
+    const results = await Promise.all(Array.from({ length: 10 }, () => cache.view(chainID)))
+    expect(calls.view).toBe(1)
+    expect(results.every((view) => view === results[0])).toBe(true)
+  })
+
+  test('evicts the least recently used chain view', async () => {
+    const { store, calls, chainID } = await setup()
+    const second = await setup({ base: store, seed: 11 })
+    const third = await setup({ base: store, seed: 21 })
+    const cache = createChainCache({ store, maxViews: 2 })
+    const first = await cache.view(chainID)
+    await cache.view(second.chainID)
+    expect(await cache.view(chainID)).toBe(first)
+    await cache.view(third.chainID)
+    expect(await cache.view(chainID)).toBe(first)
+    await cache.view(second.chainID)
+    expect(calls.view).toBe(4)
   })
 
   test('reloads the view after an accepted rotation', async () => {

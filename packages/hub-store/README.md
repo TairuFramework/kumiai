@@ -137,6 +137,11 @@ This creates repeatable-read write conflicts even when an operation waits for an
 An advisory lock or `INSERT ... DO NOTHING` alone cannot provide that guarantee.
 Lock order remains chain, sorted topics, then sequence counters.
 
+
+`FetchTopicParams.expectedBinding` optionally supplies the server's assumed binding.
+Explicit `null` requires an unbound topic. The store checks it inside the frame-read snapshot and throws internal `StaleViewError` on mismatch.
+Publish deduplication is scoped to `(topicID, publishID)` in both SQL and memory implementations.
+
 `FetchTopicParams.scope` includes `expect: { version, proof: { did, firstNode, latestNode } }`.
 `liveHead` includes the chain ID, live node and the same expectation.
 The store validates both the chain version and proof tuple inside its read snapshot.

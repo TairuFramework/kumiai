@@ -181,7 +181,7 @@ export class ReceivePump {
     if (message.nodeID === null) {
       const binding =
         message.binding === undefined
-          ? await this.#params.store.getTopicBinding({ topicID: message.topicID })
+          ? await this.#params.cache.binding(message.topicID)
           : message.binding
       if (binding?.kind !== 'rendezvous') throw new NodeUnknownError('Missing bound frame node')
       return 'write'
@@ -246,6 +246,21 @@ export class ReceivePump {
           if (generation !== this.#generation) break scan
           if (classification === 'hold') continue
           if (classification === 'drop') {
+            const proof = this.#proof
+            const current = await params.store.getProof({
+              chainID: params.chainID,
+              did: params.did,
+            })
+            if (!params.active()) return
+            if (
+              generation !== this.#generation ||
+              current?.firstNode !== proof?.firstNode ||
+              current?.latestNode !== proof?.latestNode ||
+              current?.rendezvous !== proof?.rendezvous
+            ) {
+              this.#rerun = true
+              break scan
+            }
             await params.store.ack({
               recipientDID: params.did,
               sequenceIDs: [message.sequenceID],

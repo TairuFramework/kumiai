@@ -170,6 +170,52 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
 const invalid = { code: 'HUB_INVALID_STATEMENT' }
 
 describe('chain handlers', () => {
+  test('an in-flight unbound fetch reauthorises after binding before its snapshot', async () => {
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const f = await setup({
+      authorize: async ({ action }) => {
+        if (action === 'topic/fetch') {
+          entered.resolve()
+          await resume.promise
+        }
+        return { allow: true }
+      },
+    })
+    await f.prove(proof({ requesterDID: WITNESS }), WITNESS)
+    const pending = f.handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic }))
+    await entered.promise
+    await f.store.bindTopics({ chainID, did: WITNESS, topicIDs: [memberTopic] })
+    await f.store.publish({
+      senderDID: WITNESS,
+      topicID: memberTopic,
+      payload: root.publicKey,
+      retain: 'log',
+      chain: { chainID, kind: 'member' },
+    })
+    await f.handlers['hub/v1/publish'](
+      context(
+        {
+          topicID: commitTopic,
+          payload: toB64(child.publicKey),
+          rotation: toB64(rotation({ committerDID: WITNESS })),
+          publishID: 'rotation-1',
+          expectedHead: null,
+        },
+        WITNESS,
+      ),
+    )
+    await f.prove(proof({ node: fromB64U(childID) }, child))
+    await f.store.subscribe({
+      subscriberDID: DID,
+      topicID: memberTopic,
+      chain: { chainID, kind: 'member' },
+    })
+    resume.resolve()
+    const result = await pending
+    expect(result.messages).toEqual([])
+  })
+
   test('a stale scoped fetch recomputes scope after a proof moves through another chain layer', async () => {
     const base = createMemoryStore()
     const other = createChainLayer({

@@ -54,6 +54,7 @@ export type ViewExpectation = {
 }
 
 export type FetchTopicParams = {
+  expectedBinding?: TopicBinding | null
   scope?: ReadScope & { expect: ViewExpectation }
   liveHead?: { chainID: string; node: string; expect: ViewExpectation }
   subscriberDID: string

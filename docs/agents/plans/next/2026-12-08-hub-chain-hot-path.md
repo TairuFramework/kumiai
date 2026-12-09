@@ -1,6 +1,6 @@
 # Hub chain hot-path cost
 
-Status: implemented on the hub-chain-hot-path branch. Baseline benchmark and controller gates remain pending before Spec H slice 3.
+Status: implemented on the hub-chain-hot-path branch. Baseline benchmark and controller gates are complete before Spec H slice 3.
 
 ## Problem
 

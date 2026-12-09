@@ -259,17 +259,23 @@ Handlers pass their resolved binding into chain authorisation to avoid duplicate
 Fetch and pending rows carry `StoredMessage.binding` from the store snapshot, including explicit rendezvous bindings for null-node frames.
 
 Chain views are cached by chain ID and `ChainRecord.version`.
+`createChainCache({ store, maxViews })` retains at most 256 chain views by default, evicting the least recently used chain.
+Concurrent loads for the same chain and version share one in-flight request.
 Every hot-path view read checks `getChainVersion` and reloads the full view when the version changes.
 Registration, accepted rotations and effective adoptions advance the version. Proof changes do not.
 The server therefore reads the current reader proof separately on every scoped action and pump run.
 Caches need no cross-instance notifications because version and proof reads observe stored authority.
+
+
+Fetch passes its assumed topic binding, including an explicit unbound expectation, into the store snapshot.
+A changed binding triggers the same bounded reauthorisation as a changed view.
 
 Scoped fetch and live-head fetch pass their computed scope or live node with the version and exact reader proof tuple.
 The store validates these expectations inside its snapshot and returns no data on `StaleViewError`.
 The handler recomputes authorisation and retries once. A second stale result fails closed with authorisation denied.
 
 The receive pump reloads when a frame references an unknown node and never writes or acknowledges that frame using stale state.
-Before writing after a credit wait, it rechecks the reader proof tuple.
+Before writing after a credit wait, or dropping and acknowledging a frame, it rechecks the reader proof tuple.
 A moved proof triggers another authorisation pass. Frames outside the reader's path remain filtered.
 
 SQL stores use persistent per-topic fences for publish, subscribe, register and bind, preserving repeatable-read write-conflict safety.

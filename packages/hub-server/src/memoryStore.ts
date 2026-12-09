@@ -476,7 +476,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       }
 
       if (rotation == null && params.publishID != null) {
-        const accepted = publishRecords.get(params.publishID)
+        const accepted = publishRecords.get(JSON.stringify([params.topicID, params.publishID]))
         if (accepted !== undefined) {
           return {
             sequenceID: accepted.sequenceID,
@@ -500,7 +500,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       counter++
       const sequenceID = formatSequenceID(counter)
       if (rotation == null && params.publishID != null) {
-        publishRecords.set(params.publishID, { sequenceID, nodeID })
+        publishRecords.set(JSON.stringify([params.topicID, params.publishID]), {
+          sequenceID,
+          nodeID,
+        })
       }
 
       if (rotation != null && view != null) {
@@ -686,6 +689,14 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     },
 
     async fetchTopic(params: FetchTopicParams): Promise<FetchTopicResult> {
+      if (params.expectedBinding !== undefined) {
+        const binding = bindings.get(params.topicID) ?? null
+        if (
+          binding?.chainID !== params.expectedBinding?.chainID ||
+          binding?.kind !== params.expectedBinding?.kind
+        )
+          throw new StaleViewError('Topic binding changed')
+      }
       const state = params.liveHead ?? params.scope
       const chain = state == null ? null : chains.get(state.chainID)
       if (state != null) {

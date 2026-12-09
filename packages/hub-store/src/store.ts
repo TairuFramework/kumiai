@@ -1122,6 +1122,18 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const { subscriberDID, topicID, after } = fetchParams
 
     return await readSnapshot(async (trx) => {
+      if (fetchParams.expectedBinding !== undefined) {
+        const binding = await trx
+          .selectFrom('hub_chain_bindings')
+          .select(['chain_id', 'kind'])
+          .where('topic_id', '=', topicID)
+          .executeTakeFirst()
+        if (
+          binding?.chain_id !== fetchParams.expectedBinding?.chainID ||
+          binding?.kind !== fetchParams.expectedBinding?.kind
+        )
+          throw new StaleViewError('Topic binding changed')
+      }
       const state = fetchParams.liveHead ?? fetchParams.scope
       let commitTopicID: string | null = null
       if (state != null) {

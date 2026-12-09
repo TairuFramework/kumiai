@@ -627,6 +627,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       for (let attempt = 0; ; attempt++) {
         try {
           const result = await store.fetchTopic({
+            expectedBinding: allowed.kind === 'unbound' ? null : allowed.binding,
             subscriberDID,
             topicID,
             after,

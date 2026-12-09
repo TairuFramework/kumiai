@@ -278,6 +278,98 @@ describe('chain receive pump', () => {
     ).toEqual(ids)
   })
 
+  test('a sibling proof moved through another layer rescans without acknowledging the frame', async () => {
+    const base = createMemoryStore()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let pause = true
+    const store: HubStore = {
+      ...base,
+      async fetchPending(params) {
+        const page = await base.fetchPending(params)
+        if (pause) {
+          pause = false
+          entered.resolve()
+          await resume.promise
+        }
+        return page
+      },
+    }
+    const f = await setup({ store })
+    await f.prove()
+    await store.bindTopics({ chainID, did: DID, topicIDs: [memberTopic] })
+    const first = await f.publish()
+    const sibling = key(5)
+    const siblingBytes = deriveNodeID({ chainID: chainBytes, publicKey: sibling.publicKey })
+    await f.publish({
+      expectedHead: first.sequenceID,
+      publishID: 'sibling',
+      rotation: toB64(
+        rotation({
+          childKey: sibling.publicKey,
+          expectedHead: first.sequenceID,
+          publishID: 'sibling',
+        }),
+      ),
+    })
+    await f.prove(proof({ requesterDID: WITNESS, node: fromB64U(childID) }, child), WITNESS)
+    await f.prove(proof({ node: siblingBytes }, sibling))
+    await store.subscribe({
+      subscriberDID: WITNESS,
+      topicID: memberTopic,
+      chain: { chainID, kind: 'member' },
+    })
+    const sent = await store.publish({
+      senderDID: DID,
+      topicID: memberTopic,
+      payload: root.publicKey,
+      chain: { chainID, kind: 'member' },
+    })
+    const version = await store.getChainVersion({ chainID })
+    const credit = new ReceiveCredit({ frames: 1, bytes: 100, timeout: 60000, onTimeout() {} })
+    onTestFinished(() => credit.close())
+    const written: Array<string> = []
+    const errors: Array<unknown> = []
+    const ack = vi.spyOn(store, 'ack')
+    const pump = new ReceivePump({
+      store,
+      cache: createChainCache({ store }),
+      chainID,
+      did: WITNESS,
+      credit,
+      bytes: () => 1,
+      write: async (message) => {
+        written.push(message.sequenceID)
+      },
+      report: (error) => errors.push(error),
+      finish() {},
+      active: () => true,
+    })
+    pump.trigger()
+    await entered.promise
+    const other = createChainLayer({ store, serverDID: SERVER, now: () => NOW, onProved() {} })
+    await other.prove({
+      did: WITNESS,
+      proof: proof({ requesterDID: WITNESS, node: siblingBytes }, sibling),
+    })
+    expect(await store.getChainVersion({ chainID })).toBe(version)
+    expect(
+      (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages.map(
+        (message) => message.sequenceID,
+      ),
+    ).toEqual([sent.sequenceID])
+    resume.resolve()
+    await until(() => written.length === 1 || ack.mock.calls.length > 0)
+    expect(ack).not.toHaveBeenCalled()
+    expect(written).toEqual([sent.sequenceID])
+    expect(errors).toEqual([])
+    expect(
+      (await base.fetchPending({ recipientDID: WITNESS, chainID, limit: 50 })).messages.map(
+        (message) => message.sequenceID,
+      ),
+    ).toEqual([sent.sequenceID])
+  })
+
   test('a proof moved back by another chain layer while the pump waits for credit stops the write', async () => {
     const f = await fixture()
     await f.rotate()
@@ -361,11 +453,17 @@ describe('chain receive pump', () => {
         payload: root.publicKey,
         chain: { chainID, kind: 'rendezvous' },
       })
+      await f.store.publish({
+        senderDID: DID,
+        topicID: rendezvousTopic,
+        payload: child.publicKey,
+        chain: { chainID, kind: 'rendezvous' },
+      })
       const lookup = vi.spyOn(f.store, 'getTopicBinding')
       const channel = f.open()
-      await until(() => channel.written.length === 1)
+      await until(() => channel.written.length === 2)
       expect(channel.written[0]?.sequenceID).toBe(sent.sequenceID)
-      if (unknown) expect(lookup).toHaveBeenCalledWith({ topicID: rendezvousTopic })
+      if (unknown) expect(lookup).toHaveBeenCalledTimes(1)
       else expect(lookup).not.toHaveBeenCalled()
     },
   )
