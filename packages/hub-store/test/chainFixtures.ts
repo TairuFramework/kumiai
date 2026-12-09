@@ -1,3 +1,4 @@
+import type { Kysely } from '@hozon/db'
 import {
   decodeSignedHubStatement,
   deriveBoundTopicID,
@@ -10,6 +11,8 @@ import {
 } from '@kumiai/hub-chain'
 import type { ChainNodeRecord, ChainRecord, HubStore, PublishParams } from '@kumiai/hub-protocol'
 import { fromB64U, toB64U } from '@sozai/codec'
+
+import type { HubTables } from '../src/tables.js'
 
 export function chainFixture(seed = 1): {
   chain: ChainRecord & { controllerKey: Uint8Array }
@@ -190,19 +193,78 @@ export function rotationFixture({
   }
 }
 
-export async function* chainRotationsFixture(store: HubStore) {
+type ChainRotationsFixtureParams = {
+  store: HubStore
+  tables: Kysely<HubTables>
+}
+
+export async function* chainRotationsFixture({ store, tables }: ChainRotationsFixtureParams) {
   const { chain, root, topicIDs } = chainFixture()
   await store.registerChain({ chain, root })
   await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: root.nodeID })
   await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: topicIDs.slice(2) })
   let parent = root
-  for (let index = 1; index <= 1000; index++) {
+  for (const nodeCount of [10, 100, 1000]) {
+    const { counter } = await tables
+      .selectFrom('hub_sequence')
+      .select('counter')
+      .where('id', '=', 0)
+      .executeTakeFirstOrThrow()
+    const nodes: Array<HubTables['hub_chain_nodes']> = []
+    const heads: Array<HubTables['hub_chain_heads']> = []
+    let sequence = counter
+    while (parent.epoch < nodeCount - 2) {
+      const keySeed = new Uint8Array(32)
+      new DataView(keySeed.buffer).setUint32(0, parent.epoch + 1)
+      const rotation = rotationFixture({ chain, parent, keySeed })
+      const child = rotation.chain.child
+      const acceptedSeq = String(++sequence).padStart(12, '0')
+      nodes.push({
+        chain_id: child.chainID,
+        node_id: child.nodeID,
+        parent_id: child.parentID,
+        epoch: child.epoch,
+        key: child.key,
+        committer_did: child.committerDID,
+        publish_id: child.publishID,
+        accepted_seq: acceptedSeq,
+        delegation: child.delegation,
+        rotation: child.rotation,
+        handover: child.handover,
+        handover_key: child.handoverKey,
+        state: child.state,
+        adopted_child: child.adoptedChild,
+      })
+      heads.push({ chain_id: chain.chainID, node_id: parent.nodeID, seq: acceptedSeq })
+      parent = { ...child, acceptedSeq }
+    }
+    await tables.transaction().execute(async (trx) => {
+      await trx.insertInto('hub_chain_nodes').values(nodes).execute()
+      await trx.insertInto('hub_chain_heads').values(heads).execute()
+      await trx
+        .insertInto('hub_chain_proof_nodes')
+        .values(
+          nodes.map((node) => ({
+            chain_id: chain.chainID,
+            did: DID,
+            node_id: node.node_id,
+          })),
+        )
+        .execute()
+      await trx.updateTable('hub_sequence').set({ counter: sequence }).where('id', '=', 0).execute()
+      await trx
+        .updateTable('hub_chains')
+        .set((eb) => ({ version: eb('version', '+', nodes.length) }))
+        .where('chain_id', '=', chain.chainID)
+        .execute()
+    })
+    await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: parent.nodeID })
     const keySeed = new Uint8Array(32)
-    new DataView(keySeed.buffer).setUint32(0, index)
+    new DataView(keySeed.buffer).setUint32(0, parent.epoch + 1)
     const rotation = rotationFixture({ chain, parent, keySeed })
     const result = await store.publish(rotation)
     parent = { ...rotation.chain.child, acceptedSeq: result.sequenceID }
     await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: parent.nodeID })
-    yield { chain, topicIDs, rotation, result, nodeCount: index + 1 }
+    yield { chain, topicIDs, rotation, result, nodeCount }
   }
 }

@@ -1,4 +1,5 @@
 import type { Kysely } from '@hozon/db'
+import { toB64U } from '@sozai/codec'
 import { afterEach, describe, expect, inject, test } from 'vitest'
 
 import { createHubStoreDefinition } from '../src/index.js'
@@ -52,9 +53,19 @@ describe.each(databases)('bounded chain reads ($name)', ({ backend }) => {
     const setup = createHubStore({ db: tables, adapter: db.adapter })
     const store = createHubStore({ db: tables.withPlugin(counter.plugin), adapter: db.adapter })
     let checked = 0
-    for await (const fixture of chainRotationsFixture(setup)) {
+    for await (const fixture of chainRotationsFixture({ store: setup, tables })) {
       const { chain, topicIDs, nodeCount, rotation, result } = fixture
       if ([10, 100, 1000].includes(nodeCount)) {
+        const nodes = await tables
+          .selectFrom('hub_chain_nodes')
+          .select(['key', 'node_id'])
+          .where('chain_id', '=', chain.chainID)
+          .execute()
+        expect(nodes).toHaveLength(nodeCount)
+        expect(new Set(nodes.map((node) => toB64U(node.key))).size).toBe(nodeCount)
+        expect((await setup.getProof({ chainID: chain.chainID, did: DID }))?.latestNode).toBe(
+          rotation.chain.child.nodeID,
+        )
         counter.counts.clear()
         await store.publish({
           senderDID: DID,
