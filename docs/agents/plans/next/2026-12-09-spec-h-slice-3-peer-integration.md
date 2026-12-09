@@ -1,0 +1,187 @@
+# Spec H slice 3: peer integration - design
+
+Date: 2026-12-09. Base: kumiai main `0ae64632`. Parent design: `docs/agents/plans/next/2026-12-08-spec-h-hub-authorization.md` (Spec H). Section numbers below refer to Spec H. This document decides what Spec H left open for slice 3 and fixes the PR split. Spec H stays authoritative for everything this document does not change.
+
+## Intent
+
+Slices 1, 2a, 2b and the hot-path pass gave the hub chain authority: chains, nodes, proofs, bound topics, path-scoped reads and controller adoption. No peer uses it yet. Every group still runs on unbound topics, which the hub authorises only through the host hook.
+
+Slice 3 makes a group created with hub anchor fields run entirely on bound topics. Its members register, prove, bind, sign rotations, recover and adopt through the chain, and every failure mode in section 10 has a tested path. Slice 4 (wake, discovery, defaults) and the Kubun relay wiring follow.
+
+## Goals
+
+- A hub-anchored group uses bound topic IDs on the commit, rendezvous, protocol and inbox lanes, including historical anchors.
+- The creator registers the chain before first topic use, and the registration survives a crash.
+- Members prove after every adopted rotation, and on reconnect.
+- Members bind new protocol and inbox topics before retaining them.
+- Every bound commit carries a signed rotation. Crash replay republishes the exact signed bytes.
+- A commit that no non-committer can witness is adopted by the controller. The obligation survives restart, for local and external controllers.
+- Recovery publishes a delegated rotation, durably, and survives restart.
+- Chain conditions (stale epoch, unknown node, stale controller, superseded, fork, mismatch) have bounded retry or a host notice. None loops indefinitely, and none strands a group silently.
+- All nine section 10 integration scenarios pass through real peers.
+
+## Non-goals
+
+- Wake gate, discovery quotas, key-package counters and the unbound default (slice 4).
+- Kubun relay wiring, and the Kubun hub store's chain methods (Kubun, after this slice).
+- Retrofitting hub anchors into existing groups. Anchor fields are immutable (Spec H constraint 16), so only new groups become hub-anchored.
+- Expiring subscriptions whose proof is older than retention. Current behaviour stays, documented (decision 11).
+- Post-quantum signatures for chain statements (ruling 8).
+
+## Anti-goals
+
+- A bound group that can run but cannot remove its last witness, restart with a pending obligation, or recover. Activation waits until all of these work (PR split).
+- Any change in behaviour for groups without hub anchor fields, apart from the required recovery journal (decision 4).
+- Secret material crossing into kumiai that the host could keep (decision 3).
+- Classifying ordinary propagation lag as an insider attack.
+
+## Constraints
+
+- Both contract suites run against every implementation and every double in every PR, including both mls-rpc crypto paths (section 10 gate).
+- Doubles may be stricter than their port, never more permissive.
+- No internal-access hacks, no module mocking, no `/testing` subpath exports. Prefer `@sozai` utilities.
+- Dev mode until 0.14: breaking changes are allowed. Kubun adopts each PR through the "Kumiai milestone sync" session, which is told every port shape before code fixes it.
+- Each PR leaves main green, with groups without hub anchors unchanged. One deliberate exception: PR 4 makes `RecoveryJournal` required for every group (ruling 4), so hosts and fixtures that omit it migrate in that PR.
+
+## Approaches to the split
+
+Three splits were considered (user ruling 2026-12-09):
+
+- **Five PRs, activation last (chosen).** Four foundation PRs, then one activation PR. Each diff stays reviewable, and no bound group runs half-supported. The cost is that end-to-end feedback comes only at activation. PR 2 mitigates this with a test that drives a real bound commit through the transport.
+- **Three PRs.** Fewer cycles, but each diff mixes mls, mls-rpc, rpc, hub-protocol and hub-client.
+- **Vertical slices behind an opt-in flag.** Earlier end-to-end feedback, but main could create bound groups that strand, and the flag is temporary code.
+
+## User rulings (2026-12-09)
+
+1. **Five-PR split**, as above.
+2. **Genesis is signed at creation.** The genesis statement has no timestamp, audience or nonce, and registration is idempotent for identical bytes. The creator signs it once at group creation and zeroes `G` immediately. This amends section "Keys and statements", which deleted `G` only after acknowledgement. Kumiai owns the registration retry, backed by a host storage port that holds only the signed public bytes. Creation ordering is fixed below ("Group creation").
+3. **Controller key custody is a host signer port.** The controller secret never enters kumiai. The host signs locally or relays to another device or user. Kumiai re-asks from its durable obligation until the adoption settles.
+4. **`RecoveryJournal` is required for every group.** The no-journal path is deleted. This lands in PR 4, with the delegation fields, and kumiai-owned record content becomes opaque bytes so hosts implement the port once.
+
+## Decisions (controller calls, open to review)
+
+1. **Node status.** `hub/v1/chain/info` gains an optional `nodes` param (at most 2 node IDs). Its reply adds, per requested node, `{ state: ChainNodeState | null, adoptedChild: string | null }`, using the existing states `live | superseded | dead`; `null` means the hub has no such node. Adoption marks the parent `superseded` with `adoptedChild` set, so the winner is read from the parent. Chosen over a new procedure because it reuses the rate-limited, authenticated chain/info path. Chosen over a prove-based query because prove needs a live proof and answers only for the caller's own position.
+2. **Obligation durability and reconciliation.** Write-ahead: the obligation record is written before the commit journal entry, in the same pre-publication step. This avoids requiring hosts to write two stores atomically. Restart reconciles each obligation `(p, c)` with one `chain/info` call for `[p, c]`:
+
+   | Parent `p` | Child `c` | Journal entry | Action |
+   |---|---|---|---|
+   | `superseded`, `adoptedChild = c` | any | any | Adopted. Verify the hub controller against the record (decision 3), then clear. |
+   | `superseded`, other child, or `dead` | any | any | `c` lost. Clear. The journal path handles the commit itself. |
+   | `live` | `live` | any | Adoption owed. Sign or re-ask (decision 12). |
+   | `live` | `superseded` or `dead` | any | Adoption still owed: a descendant of `c` moving on does not adopt `p -> c` (witness adoption checks only the immediate parent). Sign or re-ask. |
+   | `live` | `null` | present | Not yet accepted. Journal replay publishes first, then adoption is owed. |
+   | `live` | `null` | absent | Never published. Clear. |
+   | `null`, or the chain is unknown (an error today, folded into this row) | any | any | Chain or parent unknown to this hub. Keep the obligation, raise `rollbackSuspected` if this peer proved at `p` (decision 7), else retry with the `nodeUnknown` bound. |
+
+   Only the committer writes obligations, so the "never published" row is safe: no other peer holds one for that publish ID. A lookup that fails (network, rate limit) never discharges an obligation. Before every signature, the coordinator reads the hub's current controller key and `controllerSeq` and signs only if that key is one the host holds. `HeadMismatch` on publish clears the obligation with its journal entry.
+3. **Controller consistency.** The hub and MLS both track the controller as an ordered handover list. `chain/info` already returns the hub's current controller key; slice 3 adds its handover index. The peer compares by index, never by key alone, using `hubController()` history (decision 9):
+   - hub index equal to the local index: keys must match.
+   - hub index below the local index: legitimate lag (a handover applied in MLS, not yet adopted on the hub). The hub key must equal local history at the hub's index.
+   - hub index above the local index: this peer is behind. It catches up through authenticated commits, then compares again.
+
+   Catch-up is bounded (3 rounds). If the peer stays behind because it authenticatedly refused the handover commit, or was removed, that is not a mismatch: it is the existing strand outcome (`onStrand`, recovery or group replacement), raised once. Any other result fails closed: keys that differ at the same index, or history that does not contain the hub's key. The peer stops bound publication for the group and raises `controllerMismatch` (decision 6). During reconciliation the peer blocks new bound publication but keeps catching up. The MLS controller key is never replaced by the hub's value.
+4. **Lone-witness classification.** `PendingCommit` exposes `hubWitness: { needsController: boolean }`, computed by mls-rpc from the candidate tree (section 3: every leaf in the child is the committer's own or added by this commit, counted by DID, not by leaf). Only mls-rpc sees the candidate tree, so it decides. The peer only reads the flag. A double must compute it the same way, or be stricter (always true).
+5. **Recovery delegation exchange.** Two schema changes in mls, both inside existing authentication:
+   - The signed `RecoveryRequest` token payload gains an optional `delegateKey` (`J_pub`, multibase). The requester's DID signature binds `J` to the requester, the group and the request ID. Requests without it keep today's behaviour (unanchored groups).
+   - The sealed reply keeps its attested payload and recovery ledger unchanged in role. `delegation` and `pathHead` become fields of the signed attestation, so the same signature that authenticates the responder (verified against the GroupInfo signer) covers them. The seal only encrypts to the requester's ephemeral key. The responder issues the delegation only after the existing requester checks pass, with `delegateKey` from the verified request.
+
+   `J`'s secret lives only until the rotation is signed. The recovery journal keeps the signed rotation bytes, never `J`. A restart before signing discards `J` and starts a fresh request.
+6. **Host notices.** Chain conditions surface as typed errors (for callers) and one `onSecurityNotice` callback (for the host), with a discriminated `kind`: `forkDetected`, `superseded`, `controllerMismatch`, `epochKeyMismatch`, `rollbackSuspected`, `controllerAdoptionPending`. Notices are not durable. Restart reconciliation regenerates every actionable condition from durable state.
+7. **Retry bounds.** `staleEpoch`: catch up, prove, retry, at most 3 rounds per operation, then a typed error. `nodeUnknown` on a node at or after this peer's last proved position: `rollbackSuspected` notice, no retry. Any other `nodeUnknown` (Welcome timing): bounded backoff, default 5 attempts over about 30 s. `controllerStale`: refetch `controllerSeq`, re-sign, at most 3 rounds. `superseded`: no retry, notice.
+
+   "Proved at" is a new `AnchorSlot` field `proved: { audience: string; chainID: string; nodeID: string; epoch: number } | null`. The peer writes it after a successful prove reply and before relying on that proof. Every slot save carries it forward, so restart keeps it. Rollback detection compares epochs on the same audience and chain.
+8. **Incoming transition metadata.** Spec H's on-frame contract stands. Fetch and receive results carry `rotation`, `handover` and `delegation` bytes for commit frames. `StoredMessage` gains them, projected from the node record in the same snapshot. `GroupMLS.processCommit` gains an optional `transition` param carrying those bytes. mls-rpc verifies them against the candidate transition before it persists anything: the rotation names the parent and child exporter keys, and its handover digest matches the handover the commit appended (or both are absent). For a hub-anchored group the metadata is mandatory: a commit frame without it is refused. A mismatch refuses the commit with a typed refusal and an `epochKeyMismatch` notice (Spec H: "a mismatch is refused by the hub, and by members"). The member then neither applies nor proves at that child.
+9. **`GroupMLS.hubController()`** returns `{ key: Uint8Array; index: number; history: Array<Uint8Array> } | null`. `index` is the handover count (0 means `C_0`), so the next handover's position is `index + 1`, matching the hub's 1-based handover positions. `history[i]` is the verified key at index `i`. Null means the group has no hub anchor.
+10. **Remove with handover.** The caller decides whether a removal needs a handover. `C` possession is not a roster fact, so the host's custody policy decides. `RemoveMemberParams` and the prepared remove builder accept an optional signed handover, the same shape as `commitHubHandover`.
+11. **Expired proofs.** Out of scope, as stated in non-goals. The hub-protocol README documents current behaviour.
+12. **Controller signing lifecycle.** One port for local and external controllers. `ControllerSigner.signController(request)` returns a signature, or `null` for deferred. Kumiai fills the request with the current `controllerSeq` and the key that must sign (the old key during a handover). A local controller signs and kumiai submits. An external controller returns `null`: the host relays the request, and the controller device fetches `controllerSeq`, signs and submits through `chain/control` itself (any DID may relay). Kumiai re-asks on each reconciliation trigger: startup, reconnect, adopted rotation, and a backoff timer (default 1 min, doubling to 1 h). It stops when reconciliation clears the obligation. A duplicate submission after its own adoption succeeds as a no-op, but one signed by an old key after a handover fails verification. Every `chain/control` failure therefore re-runs reconciliation before any new signature, and never re-signs with a key the hub no longer holds as current. An external controller checks the commit against its own copy of the group before signing (Spec H section 3). A host without a controller omits the port, and kumiai raises `controllerAdoptionPending` on each trigger instead.
+13. **Recovery delegation expiry.** A journalled recovery attempt may outlive its delegation's `notAfter`. On restart, accepted-operation replay runs first with the exact signed bytes, so an accepted attempt completes. If the hub refuses the expired delegation and `chain/info` shows no child, the attempt was never accepted and has no sequence position. The peer clears the record (`clear`, not `markAbandoned`, which needs a position), keeps the intent (`putIntent`), and starts a fresh request, delegation and commit. A failed lookup retains the attempt.
+
+## Ports and host surface
+
+All names are proposals until the PR that introduces them.
+
+- **`PendingCommit`** (rpc): `onDiscarded()`, called on definite rejection or abandon, which closes the rotation signer. `hubWitness` (decision 4). `signRotation` result gains the separate signed handover bytes, because hub publication takes the handover as its own field.
+- **`GroupMLS`** (rpc): `hubController()` (decision 9). `processCommit` gains the optional `transition` param (decision 8).
+- **`AnchorSlot`** (rpc): `proved` field (decision 7).
+- **`JournalEntry`** (rpc): exact signed rotation and handover bytes, and the node IDs needed for replay. Kumiai-owned parts become opaque bytes, as for the recovery record.
+- **`RegistrationStore`** (rpc, new, per group): `get()`, `put(signedGenesis)`, `clear()`. A stored record on startup means this peer created the group and registration is pending.
+- **`AdoptionObligations`** (rpc, new, per group): `put(record)`, `list()`, `clear(publishID)`. The record holds publish ID, parent and child node IDs, the public key that must sign, and, when the commit hands over, the handover evidence `{ index, successorKey }`. After the journal clears, that evidence is what decision 3 checks the hub against.
+- **`ControllerSigner`** (rpc, new, host-wide, optional): `controllerKey({ genesisKey })` returns the public key for group creation. `signController({ genesisKey, controllerKey, statement })` returns a signature, or `null` when deferred to an external controller (decision 12). Keys and signatures are algorithm-tagged (`{ alg: 'Ed25519'; bytes: Uint8Array }`) from the start, so a later post-quantum controller needs no port change. The union has one member for now. Kumiai rejects any other `alg`, because chain statements carry raw Ed25519 keys until a chain wire change adds another algorithm (Spec H ruling 8).
+- **`RecoveryJournal`** (rpc): required (ruling 4). The record gains delegation and exact rotation bytes inside opaque kumiai-owned content.
+- **`LogHub`** (hub-tunnel transport) and the hub mux: an optional chain capability (register, bind, prove, info, control, `liveHead`), the authenticated server DID used as proof audience, publish fields (rotation, handover, delegation, proof), fetch `proof`, and incoming transition metadata. An endpoint URL cannot supply the audience, so the capability carries it. Recovery reads the commit head through `liveHead`, because rendezvous-only authority grants the live-head view, not commit-frame reads.
+- **Host callback:** `onSecurityNotice` (decision 6).
+
+## Group creation
+
+A new kumiai creation function in mls-rpc owns the hub-anchored sequence. It takes the `ControllerSigner` and the group's `RegistrationStore`:
+
+1. Generate `G`. Ask `controllerKey({ genesisKey })` for `C_0`.
+2. Create the MLS group in memory with the hub anchor fields.
+3. Derive `K_0`, the rendezvous key and the lane tags. Assemble and sign the genesis statement.
+4. `RegistrationStore.put(signedGenesis)`.
+5. Zero `G`.
+6. Persist the MLS group state and return the group.
+
+A failure before step 4 rejects creation with nothing persisted. A crash between steps 4 and 6 leaves an orphan record of public bytes and no group. It is harmless, and the host may discard records whose group does not exist. After step 6, the registration coordinator registers before first topic use, retries on restart, and clears the record on acknowledgement. The group sends no invite or Welcome before registration succeeds, so its bound topics stay undistributed while the chain is unregistered.
+
+The milestone sync session receives each shape before the PR that fixes it.
+
+## The five PRs
+
+### PR 1: commit lifecycle gaps
+
+mls, mls-rpc, rpc, rpc-conformance. No peer behaviour change.
+
+- `PendingCommit.onDiscarded`. The peer calls it on `HeadMismatch` and on abandon. `withRotationSigner` closes the signer on discard as well as acceptance.
+- Remove commit carrying a handover (decision 10), including revoke and lapse-removal routes.
+- `GroupMLS.hubController()` (decision 9), `hubWitness` (decision 4), and the `processCommit` transition check (decision 8).
+- Tests: a retained rejected pending commit whose `signRotation` refuses; a real MLS removal carrying a handover that the controller then adopts through the direct `HubClient`; contract cases for `hubController` and `hubWitness`, including two leaves sharing a DID and a Welcome addition; a commit whose frame handover digest does not match is refused before persistence.
+
+### PR 2: chain transport
+
+hub-protocol, hub-store, hub-server, hub-client, hub-tunnel, rpc mux.
+
+- The `LogHub` chain capability (including `liveHead`) and authenticated audience. Publish and fetch fields. Proof refresh on reconnect, re-signing timestamped proofs.
+- `JournalEntry` signed rotation and handover bytes, with exact-byte replay at the transport level.
+- Bound fetch takes one pacer token. Unbound fetch stays at zero.
+- Incoming transition metadata on fetch and receive (decision 8).
+- `chain/info` node status (decision 1) and controller handover index (decision 3).
+- Retryable codes exposed, and `superseded` surfaced.
+- Tests: a real bound commit published and received through the wire fixtures, with metadata verified; Welcome admission proof and subscription over the wire; crash replay after another member adopted the child, with a journal-backed harness.
+
+### PR 3: durable controller adoption
+
+rpc, mls-rpc.
+
+An adoption coordinator, tested on its own with real MLS handles and a real hub; the peer wires it in PR 5.
+
+- `AdoptionObligations`, `ControllerSigner`, the `onSecurityNotice` contract and its notice kinds.
+- Write-ahead ordering and the reconciliation table (decision 2), controller consistency (decision 3), signing lifecycle (decision 12), `controllerStale` retry, and old-key signing during a handover.
+- Tests: two-member removal adopted by the controller; every row of the reconciliation table; local and deferred external controllers; a crash after the journal clear; a returning member behind a legitimate handover is not flagged.
+
+### PR 4: delegated recovery
+
+mls, rpc, mls-rpc, rpc-conformance.
+
+- Recovery delegation exchange (decision 5), target hub key, the `J`-signed rotation, a fresh delegation on `HeadMismatch` retry, and expiry handling (decision 13).
+- `RecoveryJournal` required, opaque record, no-journal path deleted (ruling 4).
+- Tests: recovery restart from the journal, including restart after `notAfter`; a refused rejoin that does not strand the group; real-handle restore with bound authority and accepted-operation replay.
+
+### PR 5: activation
+
+mls-rpc, rpc, integration tests.
+
+- The creation function ("Group creation"), `RegistrationStore` and the registration coordinator (ruling 2). Genesis verification for joiners.
+- Bound topic IDs on four lanes and historical anchors. Bind before retaining a topic.
+- Sign before journal and before `slot.put`, with exact-byte replay.
+- Prove after adoption and on restart, with the `proved` slot field. Retry bounds (decision 7). Security notices (decision 6).
+- PRs 3 and 4 wired into normal and restart execution.
+- Tests: all nine section 10 scenarios through `createGroupPeer`: removal on every lane; two-member removal adopted by the controller; restart with a pending obligation, local and external; insider fork reported to the host; recovery restart; refused rejoin; Welcome admission; crash replay after another member adopted the child; the returning-member walk.
+
+## Left to the planner
+
+- Exact field names, error class names and wire encodings for the new fields.
+- The `nodeUnknown` backoff schedule within the bound in decision 7.
+- Test fixture shape for the external controller (a host double that queues requests).
+- Docs: `reserved-namespaces.md`, `mls-standards-mapping.md`, `app-lane.md`, `wake-notifications.md` (Spec H "Left to the planner"), and the `G` lifetime amendment in Spec H.
