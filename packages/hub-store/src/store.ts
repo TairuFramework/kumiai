@@ -110,7 +110,6 @@ export type SQLHubStore = HubStore &
 
 export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   const { db, adapter, options = {} } = params
-  const topicLockNamespace = sql`${sql.table('hub_topics')}`.compile(db).sql
   const wallNow = options.now ?? (() => Date.now())
   const nowSeconds = (): number => Math.floor(wallNow() / 1000)
   const tombstoneRetention = options.tombstoneRetention ?? 2_592_000
@@ -200,26 +199,18 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     return row?.head ?? null
   }
 
-  async function lockTopicOccupancy(trx: Kysely<HubTables>, topicID: string): Promise<void> {
-    if (adapter.kind === 'postgres') {
-      await sql`select pg_advisory_xact_lock(hashtextextended(${`topic-lock:${topicLockNamespace}:${topicID}`}, 0))`.execute(
-        trx,
-      )
+  async function fenceTopics(trx: Kysely<HubTables>, topicIDs: Array<string>): Promise<void> {
+    for (const topicID of [...new Set(topicIDs)].sort()) {
+      await trx
+        .insertInto('hub_topic_fences')
+        .values({ topic_id: topicID, touched: 0 })
+        .onConflict((oc) =>
+          oc
+            .column('topic_id')
+            .doUpdateSet({ touched: sql<number>`1 - ${sql.ref('hub_topic_fences.touched')}` }),
+        )
+        .execute()
     }
-  }
-
-  async function fenceBindingSnapshot(trx: Kysely<HubTables>): Promise<void> {
-    if (adapter.kind !== 'postgres') return
-    await trx
-      .updateTable('hub_sequence')
-      .set((eb) => ({ counter: eb.ref('counter') }))
-      .where('id', '=', 0)
-      .execute()
-    await trx
-      .updateTable('hub_subscription_sequence')
-      .set((eb) => ({ counter: eb.ref('counter') }))
-      .where('id', '=', 0)
-      .execute()
   }
 
   type AssertBindingParams = {
@@ -512,8 +503,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         throw new ChainExistsError(chain.chainID)
       }
       const topicIDs = [...new Set([chain.commitTopicID, chain.rendezvousTopicID])].sort()
-      for (const topicID of topicIDs) await lockTopicOccupancy(trx, topicID)
-      await fenceBindingSnapshot(trx)
+      await fenceTopics(trx, topicIDs)
       for (const topicID of topicIDs) await assertTopicUnused(trx, topicID)
       await insertBinding({
         trx,
@@ -536,8 +526,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     await withStoreTransaction(db, async (trx) => {
       await lockChain(trx, chainID)
       const sortedTopicIDs = [...new Set(topicIDs)].sort()
-      for (const topicID of sortedTopicIDs) await lockTopicOccupancy(trx, topicID)
-      await fenceBindingSnapshot(trx)
+      await fenceTopics(trx, sortedTopicIDs)
       const proof = await trx
         .selectFrom('hub_chain_proofs')
         .select('latest_node')
@@ -736,7 +725,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
     return await withStoreTransaction(db, async (trx) => {
       const chain = input == null ? null : await lockChain(trx, input.chainID)
-      await lockTopicOccupancy(trx, topicID)
+      await fenceTopics(trx, [topicID])
       await assertBinding({ trx, topicID, input })
       if (input != null && chain == null) throw new NodeUnknownError(input.chainID)
       const view = chain == null ? null : await chainView(trx, chain)
@@ -1533,7 +1522,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
     return await withStoreTransaction(db, async (trx) => {
       if (subscribeParams.chain != null) await lockChain(trx, subscribeParams.chain.chainID)
-      await lockTopicOccupancy(trx, topicID)
+      await fenceTopics(trx, [topicID])
       await assertBinding({ trx, topicID, input: subscribeParams.chain })
       const row = await trx
         .updateTable('hub_subscription_sequence')

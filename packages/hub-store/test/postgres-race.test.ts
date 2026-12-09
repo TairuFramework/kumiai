@@ -47,7 +47,7 @@ describe.skipIf(postgres == null)('HubStore CAS atomicity (separate Postgres con
     return stores
   }
 
-  test('equal topics in separate table prefixes do not share advisory locks', async () => {
+  test('equal topics in separate table prefixes do not share topic fences', async () => {
     if (postgres == null) throw new Error('Postgres is unavailable')
     const firstDB = await postgres.open()
     const secondDB = await postgres.open()
@@ -240,6 +240,97 @@ describe.skipIf(postgres == null)('topic binding atomicity (separate Postgres co
     }
   }
 
+  test.each(['no fence row', 'an existing fence row and no occupancy'])(
+    'a subscription racing a bind on a topic with %s is never missed',
+    async (fence) => {
+      if (postgres == null) throw new Error('Postgres is unavailable')
+      const open = await postgres.createReopenable()
+      const bindingDB = open()
+      const writerDB = open()
+      for (const db of [bindingDB, writerDB]) db.register(createHubStoreDefinition())
+      const bindingTables = await hubTables(bindingDB)
+      const writerTables = await hubTables(writerDB)
+      const input = fixture()
+      const topicID = 'topic:member'
+      const setup = createHubStore({ db: bindingTables, adapter: bindingDB.adapter })
+      await setup.registerChain(input)
+      await setup.recordProof({ chainID: input.chain.chainID, did: 'did:member', nodeID: 'root' })
+      if (fence !== 'no fence row') {
+        await bindingTables
+          .insertInto('hub_topic_fences')
+          .values({ topic_id: topicID, touched: 0 })
+          .execute()
+      }
+      const cut = queryBarrier({ table: 'hub_chains', kind: 'SelectQueryNode' })
+      const binding = bindingTables
+        .withPlugin(cut.plugin)
+        .transaction()
+        .setIsolationLevel('repeatable read')
+        .execute(async (db) => {
+          await createHubStore({ db, adapter: bindingDB.adapter }).bindTopics({
+            chainID: input.chain.chainID,
+            did: 'did:member',
+            topicIDs: [topicID],
+          })
+        })
+        .then(
+          () => null,
+          (error: unknown) => error,
+        )
+      void binding.then((error) => {
+        if (error != null) cut.reached.reject(error)
+      })
+      try {
+        await cut.reached.promise
+        await createHubStore({ db: writerTables, adapter: writerDB.adapter }).subscribe({
+          topicID,
+          subscriberDID: 'did:writer',
+        })
+        cut.released.resolve()
+        const error = await binding
+        expect(error).not.toBeNull()
+        if (!(error instanceof TopicInUseError)) expect(error).toMatchObject({ code: '40001' })
+        expect(await setup.getTopicBinding({ topicID })).toBeNull()
+        expect(await setup.getSubscribers({ topicID })).toEqual(['did:writer'])
+      } finally {
+        cut.released.resolve()
+        await binding
+      }
+    },
+  )
+
+  test('binds on different topics do not block a publish on a third topic', async () => {
+    if (postgres == null) throw new Error('Postgres is unavailable')
+    const open = await postgres.createReopenable()
+    const bindingDB = open()
+    const writerDB = open()
+    for (const db of [bindingDB, writerDB]) db.register(createHubStoreDefinition())
+    const bindingTables = await hubTables(bindingDB)
+    const writerTables = await hubTables(writerDB)
+    const input = fixture()
+    const setup = createHubStore({ db: bindingTables, adapter: bindingDB.adapter })
+    await setup.registerChain(input)
+    await setup.recordProof({ chainID: input.chain.chainID, did: 'did:member', nodeID: 'root' })
+    await bindingTables.transaction().execute(async (db) => {
+      await createHubStore({ db, adapter: bindingDB.adapter }).bindTopics({
+        chainID: input.chain.chainID,
+        did: 'did:member',
+        topicIDs: ['topic:A', 'topic:B'],
+      })
+      await writerTables.transaction().execute(async (writer) => {
+        await sql`SET LOCAL lock_timeout = '1s'`.execute(writer)
+        await expect(
+          createHubStore({ db: writer, adapter: writerDB.adapter }).publish({
+            topicID: 'topic:C',
+            senderDID: 'did:writer',
+            payload: new Uint8Array([1]),
+            retain: 'log',
+          }),
+        ).resolves.toMatchObject({ outcome: 'inserted' })
+      })
+    })
+  })
+
   test.each(['publish', 'subscribe'] as const)(
     '%s cannot commit between the occupancy check and binding insert',
     async (writer) => {
@@ -336,19 +427,23 @@ describe.skipIf(postgres == null)('topic binding atomicity (separate Postgres co
             committed = true
             return error
           })
+        let waitingQuery: string | undefined
         await expect
           .poll(
             async () => {
               if (committed) return true
-              const result = await sql<{ blocked: boolean }>`select exists (
-            select 1 from pg_stat_activity where pid = ${pid} and wait_event_type = 'Lock'
+              const result = await sql<{
+                query: string
+              }>`select query from pg_stat_activity where pid = ${pid} and wait_event_type = 'Lock'
             and cardinality(pg_blocking_pids(pid)) > 0
-          ) as blocked`.execute(observerTables)
-              return result.rows[0]?.blocked === true
+          `.execute(observerTables)
+              waitingQuery = result.rows[0]?.query
+              return waitingQuery != null
             },
             { timeout: 5000 },
           )
           .toBe(true)
+        expect(waitingQuery).toContain('hub_topic_fences')
         released.resolve()
         const result = await binding.catch((error: unknown) => error)
         const writeError = await writing
