@@ -1,10 +1,24 @@
 export type {
   ChainView,
+  ClassifyFrameParams,
+  FrameClass,
   IsWitnessParams,
   PathControllerResult,
   PlanAdoptionResult,
+  ReadScope,
+  ReadScopeNode,
 } from './chain-rules.js'
-export { isWitness, pathController, pathHead, pathTo, planAdoption } from './chain-rules.js'
+export {
+  classifyFrame,
+  isFrameVisible,
+  isWitness,
+  liveTip,
+  pathController,
+  pathHead,
+  pathTo,
+  planAdoption,
+  readScope,
+} from './chain-rules.js'
 export { keyPackageDigest } from './digest.js'
 export type { HubErrorFromCodeParams } from './errors.js'
 export {
