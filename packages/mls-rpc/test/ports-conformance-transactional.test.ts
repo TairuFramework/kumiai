@@ -25,7 +25,10 @@ import {
   createConformanceCommitter,
   createConformanceTransition,
 } from './fixtures/commit-transition.js'
-import { createHubHandoverBuilder } from './fixtures/hub-handover-builder.js'
+import {
+  createHubHandoverBuilder,
+  createOverCapHandoverBuilder,
+} from './fixtures/hub-handover-builder.js'
 import {
   createTransactionalAccess,
   createTransactionalStore,
@@ -190,6 +193,7 @@ testPendingGroupCryptoConformance({
 })
 
 testGroupMLSConformance({
+  overCapHandover: true,
   createBoundAdmission: (binding) =>
     createRealBoundAdmission(async (member) => {
       const host = await createTransactionalAccess({
@@ -247,6 +251,7 @@ testGroupMLSConformance({
         }
       }),
       buildHubHandover: createHubHandoverBuilder(group),
+      buildOverCapHandover: createOverCapHandoverBuilder(group),
       buildCommit: async (options) => {
         const parent = group.committer.handle
         const commit = await buildRealCommit(group, options ?? {})

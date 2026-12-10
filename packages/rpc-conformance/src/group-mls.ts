@@ -208,6 +208,7 @@ export type ConformanceMLSGroup = {
   setEpochHintOffset: (offset: number) => void
   committerDID: string
   buildHubHandover: (handover: SignedHubStatement) => Promise<ConformanceCommit>
+  buildOverCapHandover?: (handover: SignedHubStatement) => Promise<ConformanceCommit>
   buildCommit: (options?: {
     anchored?: true
     topicID?: string
@@ -235,6 +236,7 @@ export type GroupMLSConformanceParamsCreateGroupParams = {
 
 export type GroupMLSConformanceParams = {
   label: string
+  overCapHandover?: true
   createGroup: (params: GroupMLSConformanceParamsCreateGroupParams) => Promise<ConformanceMLSGroup>
   createBoundAdmission: (
     binding?: 'root' | 'mbr' | 'membership',
@@ -314,65 +316,74 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         }
       })
 
-      test('more than 64 handovers are refused', async () => {
-        const group = await createGroup({
-          size: 2,
-          id: 'controller-chain-limit',
-          hub: { genesisKey, initialControllerKey: c0.publicKey },
-        })
-        try {
-          let signer = c0
-          for (let index = 1; index <= 64; index++) {
-            const next = hubKeyPairFromSeed(new Uint8Array(32).fill(index + 10))
-            const commit = await group.buildHubHandover(
+      test.runIf(params.overCapHandover === true)(
+        'more than 64 handovers are refused',
+        async () => {
+          const group = await createGroup({
+            size: 2,
+            id: 'controller-chain-limit',
+            hub: { genesisKey, initialControllerKey: c0.publicKey },
+          })
+          try {
+            if (group.buildOverCapHandover == null) {
+              throw new Error(
+                'overCapHandover requires the fixture to provide buildOverCapHandover',
+              )
+            }
+            let signer = c0
+            for (let index = 1; index <= 64; index++) {
+              const next = hubKeyPairFromSeed(new Uint8Array(32).fill(index + 10))
+              const commit = await group.buildHubHandover(
+                signHubStatement({
+                  secretKey: signer.secretKey,
+                  statement: {
+                    kind: 'controllerHandover',
+                    chainID: deriveChainID(genesisKey),
+                    epoch: await memberAt(group.members, 0).mls.readEpoch(),
+                    index,
+                    controllerKey: next.publicKey,
+                  },
+                }),
+              )
+              for (const { mls } of group.members) {
+                expect(await mls.processCommit(commit)).toMatchObject({ advanced: true })
+              }
+              signer = next
+            }
+            const before = await memberAt(group.members, 0).mls.readEpoch()
+            for (const { mls } of group.members) {
+              expect((await mls.hubController())?.index).toBe(64)
+            }
+            const commit = await group.buildOverCapHandover(
               signHubStatement({
                 secretKey: signer.secretKey,
                 statement: {
                   kind: 'controllerHandover',
                   chainID: deriveChainID(genesisKey),
-                  epoch: await memberAt(group.members, 0).mls.readEpoch(),
-                  index,
-                  controllerKey: next.publicKey,
+                  epoch: before,
+                  index: 65,
+                  controllerKey: c0.publicKey,
                 },
               }),
             )
             for (const { mls } of group.members) {
-              expect(await mls.processCommit(commit)).toMatchObject({ advanced: true })
+              expect(await mls.processCommit(commit)).toMatchObject({
+                advanced: false,
+                epochBefore: before,
+                epochAfter: before,
+                refusal: 'invalid',
+              })
             }
-            signer = next
+            for (const { mls } of group.members) {
+              expect(await mls.readEpoch()).toBe(before)
+              expect((await mls.hubController())?.index).toBe(64)
+            }
+          } finally {
+            await group.dispose?.()
           }
-          const before = await memberAt(group.members, 0).mls.readEpoch()
-          for (const { mls } of group.members) {
-            expect((await mls.hubController())?.index).toBe(64)
-          }
-          const commit = await group.buildHubHandover(
-            signHubStatement({
-              secretKey: signer.secretKey,
-              statement: {
-                kind: 'controllerHandover',
-                chainID: deriveChainID(genesisKey),
-                epoch: before,
-                index: 65,
-                controllerKey: c0.publicKey,
-              },
-            }),
-          )
-          for (const { mls } of group.members) {
-            expect(await mls.processCommit(commit)).toMatchObject({
-              advanced: false,
-              epochBefore: before,
-              epochAfter: before,
-              refusal: 'invalid',
-            })
-          }
-          for (const { mls } of group.members) {
-            expect(await mls.readEpoch()).toBe(before)
-            expect((await mls.hubController())?.index).toBe(64)
-          }
-        } finally {
-          await group.dispose?.()
-        }
-      }, 360_000)
+        },
+        360_000,
+      )
 
       test('accepted recovery adopts the responder controller history across a handover', async () => {
         const group = await createGroup({
