@@ -26,7 +26,10 @@ import { createGroupCrypto } from '../src/crypto.js'
 import { createRotationSigner, withRotationSigner } from '../src/hub-signing.js'
 import { createGroupMLS } from '../src/mls.js'
 import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
-import { createHubHandoverBuilder } from './fixtures/hub-handover-builder.js'
+import {
+  createHubHandoverBuilder,
+  createOverCapHandoverBuilder,
+} from './fixtures/hub-handover-builder.js'
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
@@ -188,6 +191,7 @@ testPendingGroupCryptoConformance({
 })
 
 testGroupMLSConformance({
+  overCapHandover: true,
   label: 'createGroupMLS over a real GroupHandle',
   createBoundAdmission: (binding) => createRealBoundAdmission(undefined, binding),
   createBoundRecovery: (binding) => createRealBoundRecovery({ options: {}, bindingKind: binding }),
@@ -225,6 +229,7 @@ testGroupMLSConformance({
         }),
       })),
       buildHubHandover: createHubHandoverBuilder(group),
+      buildOverCapHandover: createOverCapHandoverBuilder(group),
       buildCommit: async (options) => {
         const parent = group.committer.handle
         const commit = await buildRealCommit(group, options ?? {})
