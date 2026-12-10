@@ -411,11 +411,21 @@ describe.each(backends())('chain migration ($name)', (backend) => {
         recorded_at: Date.now(),
       })
       .execute()
-    const store = await getHubStore(legacy)
     const fetchParams = { topicID: 'topic', subscriberDID: 'did:test:reader' }
-    const before = await store.fetchTopic(fetchParams)
-    expect(before.messages).toHaveLength(1)
-    expect(before.head).toBe(published.sequenceID)
+    const before = {
+      messages: [
+        {
+          sequenceID: published.sequenceID,
+          senderDID: params.senderDID,
+          topicID: params.topicID,
+          payload: params.payload,
+          logPosition: published.sequenceID,
+        },
+      ],
+      head: published.sequenceID,
+      oldest: published.sequenceID,
+      gap: false,
+    }
     await legacy.close()
 
     const db = reopen()

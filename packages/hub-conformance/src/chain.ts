@@ -304,6 +304,206 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       return { ...data, topicID, publish, scope }
     }
 
+    test('fetchTopic projects each child’s transition onto its own rotation frame', async () => {
+      const { store, chain, root, rotation, scope } = await scopedSetup()
+      const first = await store.publish(rotation)
+      const sibling = rotationFixture({
+        chain,
+        parent: root,
+        seed: 21,
+        expectedHead: first.sequenceID,
+      })
+      await store.publish(sibling)
+      const child = rotationFixture({
+        chain,
+        parent: { ...rotation.chain.child, acceptedSeq: first.sequenceID },
+        seed: 22,
+        delegationNonce: crypto.randomUUID(),
+      })
+      await store.publish(child)
+      const params = { subscriberDID: DID, topicID: chain.commitTopicID }
+      const frames = (await store.fetchTopic(params)).messages
+      expect(frames.map((frame) => frame.transition)).toEqual(
+        [rotation, sibling, child].map((frame) => ({
+          rotation: frame.chain.child.rotation,
+          handover: frame.chain.child.handover,
+          delegation: frame.chain.child.delegation,
+        })),
+      )
+      expect(frames[0]?.transition?.rotation).not.toEqual(frames[1]?.transition?.rotation)
+      expect(frames[2]?.transition?.rotation).not.toEqual(frames[0]?.transition?.rotation)
+      const scoped = await store.fetchTopic({
+        topicID: chain.commitTopicID,
+        ...(await scope(child.chain.child.nodeID)),
+      })
+      expect(scoped.messages.map((frame) => frame.transition?.rotation)).toEqual([
+        rotation.chain.child.rotation,
+        child.chain.child.rotation,
+      ])
+    })
+
+    test('transition survives supersession', async () => {
+      const { store, chain, root, rotation, proof } = await setup()
+      const recipientDID = 'did:key:bob'
+      await store.recordProof({ ...proof, did: recipientDID })
+      await store.subscribe({
+        subscriberDID: recipientDID,
+        topicID: chain.commitTopicID,
+        chain: { chainID: chain.chainID, kind: 'commit' },
+      })
+      const first = await store.publish(rotation)
+      const sibling = rotationFixture({
+        chain,
+        parent: root,
+        seed: 21,
+        expectedHead: first.sequenceID,
+      })
+      const second = await store.publish(sibling)
+      await store.recordProof({ ...proof, did: recipientDID, nodeID: rotation.chain.child.nodeID })
+      const result = await store.fetchPending({ recipientDID, chainID: chain.chainID, limit: 10 })
+      expect(
+        result.messages.find((frame) => frame.sequenceID === second.sequenceID)?.transition,
+      ).toEqual({
+        rotation: sibling.chain.child.rotation,
+        handover: null,
+        delegation: null,
+      })
+    })
+
+    test.each(['fetch', 'fetchPending', 'fetchTopic', 'scoped fetchTopic'] as const)(
+      '%s returns transition buffers as copies',
+      async (method) => {
+        const { store, chain, root, scope } = await scopedSetup()
+        const rotation = rotationFixture({
+          chain,
+          parent: root,
+          delegationNonce: crypto.randomUUID(),
+          handoverKey: hubKeyPairFromSeed(new Uint8Array(32).fill(40)).publicKey,
+        })
+        await store.recordProof({ chainID: chain.chainID, did: 'did:key:bob', nodeID: root.nodeID })
+        await store.subscribe({
+          subscriberDID: 'did:key:bob',
+          topicID: chain.commitTopicID,
+          chain: { chainID: chain.chainID, kind: 'commit' },
+        })
+        await store.publish(rotation)
+        const read = async () => {
+          if (method === 'fetch') return await store.fetch({ recipientDID: 'did:key:bob' })
+          if (method === 'fetchPending')
+            return await store.fetchPending({
+              recipientDID: 'did:key:bob',
+              chainID: chain.chainID,
+              limit: 10,
+            })
+          return await store.fetchTopic({
+            subscriberDID: DID,
+            topicID: chain.commitTopicID,
+            ...(method === 'scoped fetchTopic' ? await scope() : {}),
+          })
+        }
+        const expected = {
+          rotation: rotation.chain.child.rotation,
+          handover: rotation.chain.child.handover,
+          delegation: rotation.chain.child.delegation,
+        }
+        const result = await read()
+        expect(result.messages[0]?.transition).toEqual(expected)
+        const transition = result.messages[0]?.transition
+        if (transition == null) throw new Error('Missing transition')
+        transition.rotation.fill(0)
+        transition.handover?.fill(0)
+        transition.delegation?.fill(0)
+        expect((await read()).messages[0]?.transition).toEqual(expected)
+      },
+    )
+
+    test('member, inbox, rendezvous frames, tombstones and an empty liveHead carry no transition', async () => {
+      const { store, chain, root, rotation, topicID, publish, scope } = await scopedSetup()
+      await store.publish(rotation)
+      await store.recordProof({
+        chainID: chain.chainID,
+        did: DID,
+        nodeID: rotation.chain.child.nodeID,
+      })
+      await publish(rotation.chain.child.nodeID)
+      await store.recordProof({
+        chainID: chain.chainID,
+        did: 'did:key:bob',
+        nodeID: rotation.chain.child.nodeID,
+      })
+      for (const topic of ['inbox-transition-test', chain.rendezvousTopicID]) {
+        const bound = topic === chain.rendezvousTopicID
+        await store.subscribe({
+          subscriberDID: DID,
+          topicID: topic,
+          ...(bound ? { chain: { chainID: chain.chainID, kind: 'rendezvous' as const } } : {}),
+        })
+        await store.publish({
+          senderDID: 'did:key:bob',
+          topicID: topic,
+          payload: new Uint8Array([1]),
+          ...(bound ? { chain: { chainID: chain.chainID, kind: 'rendezvous' as const } } : {}),
+        })
+      }
+      const pending = await store.fetch({ recipientDID: DID })
+      const ordinary = pending.messages.filter((frame) => frame.topicID !== chain.commitTopicID)
+      expect(ordinary).toHaveLength(3)
+      for (const frame of ordinary) expect(frame).not.toHaveProperty('transition')
+      const member = await store.fetchTopic({
+        topicID,
+        ...(await scope(rotation.chain.child.nodeID)),
+      })
+      expect(member.messages).toHaveLength(1)
+      expect(member.messages[0]).not.toHaveProperty('transition')
+      const reader = await scope(root.nodeID)
+      const empty = await store.fetchTopic({
+        subscriberDID: DID,
+        topicID: chain.commitTopicID,
+        liveHead: reader.scope,
+      })
+      expect(empty.messages).toEqual([])
+      expect(empty).not.toHaveProperty('transition')
+      await store.trim({ topicID: chain.commitTopicID, before: '999999999999' })
+      const removed = await store.fetchTopic({ topicID: chain.commitTopicID, ...reader })
+      expect(removed.messages).toEqual([])
+      expect(removed.gap).toBe(true)
+      expect(removed).not.toHaveProperty('transition')
+    })
+
+    test('getChain reports node status in request order', async () => {
+      const { store, chain, root, rotation, proof } = await setup()
+      const first = await store.publish(rotation)
+      const sibling = rotationFixture({
+        chain,
+        parent: root,
+        seed: 21,
+        expectedHead: first.sequenceID,
+      })
+      await store.publish(sibling)
+      await store.recordProof({ ...proof, did: 'did:key:bob' })
+      await store.recordProof({ ...proof, did: 'did:key:bob', nodeID: rotation.chain.child.nodeID })
+      const nodes = [
+        rotation.chain.child.nodeID,
+        root.nodeID,
+        sibling.chain.child.nodeID,
+        'unknown-node',
+        root.nodeID,
+      ]
+      expect((await store.getChain({ chainID: chain.chainID, nodes }))?.nodes).toEqual([
+        { nodeID: rotation.chain.child.nodeID, state: 'live', adoptedChild: null },
+        { nodeID: root.nodeID, state: 'superseded', adoptedChild: rotation.chain.child.nodeID },
+        { nodeID: sibling.chain.child.nodeID, state: 'dead', adoptedChild: null },
+        { nodeID: 'unknown-node', state: null, adoptedChild: null },
+        { nodeID: root.nodeID, state: 'superseded', adoptedChild: rotation.chain.child.nodeID },
+      ])
+      expect((await store.getChain({ chainID: chain.chainID, nodes: [] }))?.nodes).toEqual([])
+    })
+
+    test('getChain without nodes omits nodes', async () => {
+      const { store, chain } = await setup()
+      expect(await store.getChain({ chainID: chain.chainID })).not.toHaveProperty('nodes')
+    })
+
     test.each(['fetch', 'fetchPending'] as const)('%s reports bindings', async (method) => {
       const { store, chain, root, topicIDs } = await setup()
       const memberTopic = topicIDs[2]
