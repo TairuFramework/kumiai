@@ -78,6 +78,9 @@ contract is about, and the one the memory double got wrong. `buildExternalCommit
 implementation with no way to build a rejoin says so by omitting it, and the two external clauses
 are skipped rather than faked.
 
+`buildHubHandover` is required for indices up to 64. Opt into the index-65 refusal test with
+`overCapHandover: true` and `buildOverCapHandover` - otherwise vitest reports it as skipped.
+
 The MLS factory takes `GroupMLSConformanceParamsCreateGroupParams`: `{ size, id, hub? }`.
 When `hub` is supplied, anchor its `ConformanceHubAnchorKeys` at group creation. Each member's
 `ConformanceGroupMLS.hubAnchor()` returns a promise of those keys, or `null` when `hub` is absent,

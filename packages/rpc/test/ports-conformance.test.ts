@@ -3,6 +3,7 @@ import { encodeSignedHubStatement, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import {
   type ConformanceAppOutbox,
   type ConformanceCryptoMember,
+  type ConformanceMLSGroup,
   type ConformanceMLSMember,
   testAnchorStoreConformance,
   testAppOutboxConformance,
@@ -376,6 +377,7 @@ async function createBoundRecovery(kind: 'root' | 'mbr' | 'membership' = 'root')
 }
 
 testGroupMLSConformance({
+  overCapHandover: true,
   label: 'createMemoryGroupMLS',
   createBoundRecovery,
   createBoundAdmission: createBoundRecovery,
@@ -415,6 +417,16 @@ testGroupMLSConformance({
       })
     }
 
+    const buildHubHandover: ConformanceMLSGroup['buildHubHandover'] = async (handover) => {
+      const commit = encodeMemoryCommit({
+        epoch: committerEpoch,
+        committerDID: COMMITTER_DID,
+        options: { hubHandover: toB64U(encodeSignedHubStatement(handover)) },
+      })
+      committerEpoch += 1
+      return { commit, context: { senderDID: COMMITTER_DID } }
+    }
+
     return {
       groupID: id,
       sealVerdictPayload: async ({ member: index, request, verdict }) => {
@@ -430,15 +442,8 @@ testGroupMLSConformance({
         hintOffset = offset
       },
       committerDID: COMMITTER_DID,
-      buildHubHandover: async (handover) => {
-        const commit = encodeMemoryCommit({
-          epoch: committerEpoch,
-          committerDID: COMMITTER_DID,
-          options: { hubHandover: toB64U(encodeSignedHubStatement(handover)) },
-        })
-        committerEpoch += 1
-        return { commit, context: { senderDID: COMMITTER_DID } }
-      },
+      buildHubHandover,
+      buildOverCapHandover: buildHubHandover,
       buildCommit: async (options) => {
         const removes = options?.removes == null ? undefined : [didAt(options.removes)]
         const adds =

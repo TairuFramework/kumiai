@@ -1,4 +1,4 @@
-import { decodeHubStatement, encodeSignedHubStatement } from '@kumiai/hub-chain'
+import { encodeSignedHubStatement } from '@kumiai/hub-chain'
 import {
   commitHubHandover,
   encodeControlEnvelope,
@@ -22,14 +22,20 @@ export function createHubHandoverBuilder(
     const member = group.members[0]
     const peer = member?.peer
     if (peer == null || member == null) throw new Error('Missing independent member')
-    const statement = decodeHubStatement(handover.statement)
-    if (statement.kind !== 'controllerHandover') throw new Error('Expected handover')
-    if (statement.index <= 64) {
-      const result = await commitHubHandover({ group: group.committer.handle, handover })
-      group.committer.handle = result.newGroup
-      await peer.process(result.commitMessage)
-      return { commit: result.commitMessage, context: { senderDID: group.committer.identity.id } }
-    }
+    const result = await commitHubHandover({ group: group.committer.handle, handover })
+    group.committer.handle = result.newGroup
+    await peer.process(result.commitMessage)
+    return { commit: result.commitMessage, context: { senderDID: group.committer.identity.id } }
+  }
+}
+
+export function createOverCapHandoverBuilder(
+  group: RealGroup,
+): ConformanceMLSGroup['buildOverCapHandover'] {
+  return async (handover) => {
+    const member = group.members[0]
+    const peer = member?.peer
+    if (peer == null || member == null) throw new Error('Missing independent member')
     const extensions = group.committer.handle.extensions().map(({ type, data }) => {
       return makeCustomExtension({
         extensionType: type,

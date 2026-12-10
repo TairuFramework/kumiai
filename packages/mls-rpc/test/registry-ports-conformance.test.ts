@@ -28,7 +28,10 @@ import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
 import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
-import { createHubHandoverBuilder } from './fixtures/hub-handover-builder.js'
+import {
+  createHubHandoverBuilder,
+  createOverCapHandoverBuilder,
+} from './fixtures/hub-handover-builder.js'
 import { createManualScheduler, createRegistryGroup } from './fixtures/registry-world.js'
 
 const runtime = createRuntime()
@@ -258,6 +261,7 @@ async function boundAccess(member: RealMember) {
 }
 
 testGroupMLSConformance({
+  overCapHandover: true,
   label: 'createGroupMLS over registry HandleAccess',
   createBoundAdmission: (binding) => createRealBoundAdmission(boundAccess, binding),
   createBoundRecovery: (binding) =>
@@ -295,6 +299,7 @@ testGroupMLSConformance({
         return sealRealRecoveryVerdict({ member, request, verdict })
       },
       buildHubHandover: createHubHandoverBuilder(group.real),
+      buildOverCapHandover: createOverCapHandoverBuilder(group.real),
       buildCommit: async (options) => {
         const parent = group.real.committer.handle
         const commit = await buildRealCommit(group.real, options ?? {})
