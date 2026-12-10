@@ -51,6 +51,7 @@ export type RegistryMember = {
 export type RegistryOverrides = Partial<Omit<GroupHandleRegistryParams<MemoryScope>, 'scopes'>>
 export type CreateRegistryGroupParams = {
   hub?: HubAnchorKeys
+  committerIdentity?: OwnIdentity
   id: string
   size: number
   registry?: RegistryOverrides
@@ -150,6 +151,7 @@ export async function createRegistryGroup(
   const real = await createRealGroupFactory(createLedgerEntrySlot, {
     yield: params.yield,
     hub: params.hub,
+    committerIdentity: params.committerIdentity,
   })(params.size, params.id)
   const members: Array<RegistryMember> = []
   const participants = params.includeCommitter ? [real.committer, ...real.members] : real.members

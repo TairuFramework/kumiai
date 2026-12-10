@@ -1,3 +1,4 @@
+import { normalizeDID } from '@kokuin/token'
 import {
   decodeSignedHubStatement,
   deriveChainID,
@@ -43,6 +44,8 @@ export type VerifyCommitTransitionParams = {
   candidate: GroupHandle
   transition: CommitTransition
   candidateExtensions: Array<GroupExtension>
+  committerDID: string | null
+  senderDID: string | undefined
 }
 
 export async function verifyCommitTransition({
@@ -50,6 +53,8 @@ export async function verifyCommitTransition({
   candidate,
   transition,
   candidateExtensions,
+  committerDID,
+  senderDID,
 }: VerifyCommitTransitionParams): Promise<void> {
   try {
     const signed = decodeSignedHubStatement(transition.rotation)
@@ -83,12 +88,18 @@ export async function verifyCommitTransition({
       ? await readHubEpochKey(candidate)
       : null
     if (
+      senderDID == null ||
+      committerDID == null ||
+      normalizeDID(rotation.committerDID) !== normalizeDID(senderDID) ||
+      normalizeDID(rotation.committerDID) !== normalizeDID(committerDID) ||
+      normalizeDID(rotation.commitTopic) !== normalizeDID(transition.topicID) ||
       !equalBytes(rotation.parent, parentNode) ||
       (childKey != null && rotation.epoch !== childKey.epoch) ||
       rotation.epoch !== parentKey.epoch + 1 ||
       (childKey != null && !equalBytes(rotation.childKey, childKey.publicKey)) ||
       !equalBytes(rotation.chainID, chainID) ||
-      (delegation != null && delegation.requesterDID !== rotation.committerDID)
+      (delegation != null &&
+        normalizeDID(delegation.requesterDID) !== normalizeDID(rotation.committerDID))
     ) {
       throw new Error('Rotation bindings mismatch')
     }
