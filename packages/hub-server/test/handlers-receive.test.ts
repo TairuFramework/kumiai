@@ -8,6 +8,7 @@ import type {
   StoredMessage,
 } from '@kumiai/hub-protocol'
 import { HUB_ERROR_CODES } from '@kumiai/hub-protocol'
+import { toB64 } from '@sozai/codec'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { type AuthorizeRequest, createHandlers } from '../src/handlers.js'
@@ -421,6 +422,49 @@ async function runReceive(handlers: ProcedureHandlers<HubProtocol>, written: Arr
 }
 
 describe('hub/v1/receive per-frame gate', () => {
+  test.each(['rotation', 'handover', 'delegation'] as const)(
+    'receive pushes transition on a rotation frame: %s',
+    async (metadata) => {
+      const rotation = new Uint8Array([251, 255, 1])
+      const handover = metadata === 'handover' ? new Uint8Array([2, 3]) : null
+      const delegation = metadata === 'delegation' ? new Uint8Array([4, 5]) : null
+      const message = {
+        ...msg('000000000001', 'commit'),
+        transition: { rotation, handover, delegation },
+        binding: null,
+      }
+      const registry = new HubClientRegistry()
+      const handlers = createHandlers({
+        serverDID: 'did:key:hub',
+        registry,
+        store: backlogStore([message]),
+      })
+      const written: Array<unknown> = []
+      const controller = new AbortController()
+      const done = handlers['hub/v1/receive'](
+        receiveCtx({
+          acks: ackStream([]),
+          signal: controller.signal,
+          writable: collectingWritable(written),
+        }),
+      )
+      onTestFinished(async () => {
+        controller.abort()
+        await done
+      })
+      const expected = {
+        rotation: toB64(rotation),
+        ...(handover === null ? {} : { handover: toB64(handover) }),
+        ...(delegation === null ? {} : { delegation: toB64(delegation) }),
+      }
+      await vi.waitFor(() => expect(written).toHaveLength(1))
+      expect(written[0]).toHaveProperty('transition', expected)
+      registry.getClient(DID)?.sendMessage?.({ ...message, sequenceID: '000000000002' })
+      await vi.waitFor(() => expect(written).toHaveLength(2))
+      expect(written[1]).toHaveProperty('transition', expected)
+    },
+  )
+
   test('the drain delivers 20 unbound frames without binding lookups or wire metadata', async () => {
     const messages = Array.from({ length: 20 }, (_, index) => ({
       ...msg(String(index).padStart(12, '0'), `topic:${index}`),
@@ -439,6 +483,7 @@ describe('hub/v1/receive per-frame gate', () => {
     await done
     expect(written).toHaveLength(20)
     expect(written.every((frame) => !Object.hasOwn(frame, 'binding'))).toBe(true)
+    expect(written.every((frame) => !Object.hasOwn(frame, 'transition'))).toBe(true)
     expect(lookup).not.toHaveBeenCalled()
   })
 

@@ -1,3 +1,4 @@
+import { normalizeDID } from '@kokuin/token'
 import type { HubStatement, SignedHubStatement } from '@kumiai/hub-chain'
 import {
   assertHubPublicKey,
@@ -13,8 +14,10 @@ import {
 import type {
   ChainInfo,
   ChainNodeRecord,
+  ChainNodeStatus,
   ChainPublish,
   ChainView,
+  GetChainParams,
   HubStore,
   ReadScope,
   TopicBinding,
@@ -51,6 +54,7 @@ export type ChainInfoResult = {
   controllerSeq: number
   controllerIndex: number
   handovers: Array<string>
+  nodes?: Array<ChainNodeStatus>
 }
 export type AuthorizePublishParams = {
   did: string
@@ -88,7 +92,7 @@ export type ChainLayer = {
   register(params: RegisterParams): Promise<{ chainID: string }>
   bind(params: BindParams): Promise<{ topicIDs: Array<string> }>
   prove(params: ProveParams): Promise<ProofResult>
-  info(params: { chainID: string }): Promise<ChainInfoResult>
+  info(params: GetChainParams): Promise<ChainInfoResult>
   control(params: ControlParams): Promise<{ adopted: true }>
   authorizePublish(params: AuthorizePublishParams): Promise<PublishAuthorization>
   authorizeRead(params: AuthorizeReadParams): Promise<ReadAuthorization>
@@ -120,8 +124,8 @@ export function createChainLayer({
   now,
   onProved,
 }: CreateChainLayerParams): ChainLayer {
-  async function getChain(chainID: string): Promise<ChainInfo> {
-    const info = await store.getChain({ chainID })
+  async function getChain(chainID: string, nodes?: Array<string>): Promise<ChainInfo> {
+    const info = await store.getChain({ chainID, ...(nodes === undefined ? {} : { nodes }) })
     if (info === null) throw new NodeUnknownError(`Unknown chain ${chainID}`)
     return info
   }
@@ -166,7 +170,7 @@ export function createChainLayer({
       throw new InvalidStatementError('Expected a proof statement')
     }
     if (
-      statement.audience !== serverDID ||
+      normalizeDID(statement.audience) !== normalizeDID(serverDID) ||
       statement.requesterDID !== did ||
       Math.abs(statement.issuedAt - now()) > 300
     ) {
@@ -426,14 +430,15 @@ export function createChainLayer({
       return { topicIDs }
     },
     prove,
-    async info({ chainID }) {
-      const info = await getChain(chainID)
+    async info({ chainID, nodes }) {
+      const info = await getChain(chainID, nodes)
       return {
         genesis: toB64(info.chain.genesis),
         controllerKey: info.controllerKey === null ? null : toB64(info.controllerKey),
         controllerSeq: info.chain.controllerSeq,
         controllerIndex: info.handovers.length,
         handovers: info.handovers.map((bytes) => toB64(bytes)),
+        ...(nodes === undefined ? {} : { nodes: info.nodes }),
       }
     },
     async control({ statement: bytes }) {

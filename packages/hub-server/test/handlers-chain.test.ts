@@ -1,3 +1,4 @@
+import { encodePeer4 } from '@kokuin/token'
 import type { HubKeyPair, HubStatement } from '@kumiai/hub-chain'
 import {
   deriveBoundTopicID,
@@ -170,6 +171,161 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
 const invalid = { code: 'HUB_INVALID_STATEMENT' }
 
 describe('chain handlers', () => {
+  test.each([
+    ['controllerIndex stays 0 with an unadopted handover', 0],
+    ['controllerIndex is 1 after a handover is adopted', 1],
+    ['controllerIndex stays 1 after further adoptions without a handover', 2],
+  ])('%s', async (_, adoptions) => {
+    const { handlers, publish, prove } = await setup()
+    await prove()
+    const h = handover()
+    const first = await publish({
+      rotation: toB64(rotation({ handover: digestSignedHubStatement(h) })),
+      handover: toB64(encodeSignedHubStatement(h)),
+    })
+    if (adoptions >= 1) {
+      await handlers['hub/v1/chain/control'](
+        context({
+          statement: toB64(
+            signed(
+              {
+                kind: 'controllerAdoption',
+                chainID: chainBytes,
+                parent: rootBytes,
+                child: fromB64U(childID),
+                seq: 1,
+              },
+              controller,
+            ),
+          ),
+        }),
+      )
+    }
+    if (adoptions === 2) {
+      const grandchild = key(12)
+      const grandchildBytes = deriveNodeID({ chainID: chainBytes, publicKey: grandchild.publicKey })
+      await prove(proof({ node: fromB64U(childID) }, child))
+      await publish({
+        rotation: toB64(
+          rotation(
+            {
+              parent: fromB64U(childID),
+              epoch: 9,
+              childKey: grandchild.publicKey,
+              expectedHead: first.sequenceID,
+              publishID: 'rotation-2',
+            },
+            child,
+          ),
+        ),
+        publishID: 'rotation-2',
+        expectedHead: first.sequenceID,
+      })
+      await handlers['hub/v1/chain/control'](
+        context({
+          statement: toB64(
+            signed(
+              {
+                kind: 'controllerAdoption',
+                chainID: chainBytes,
+                parent: fromB64U(childID),
+                child: grandchildBytes,
+                seq: 2,
+              },
+              nextController,
+            ),
+          ),
+        }),
+      )
+    }
+    await expect(handlers['hub/v1/chain/info'](context({ chainID }))).resolves.toMatchObject({
+      controllerIndex: adoptions === 0 ? 0 : 1,
+    })
+  })
+
+  test('chain/info returns requested node states', async () => {
+    const { handlers, publish, prove } = await setup()
+    await prove()
+    await publish()
+    const unknownID = toB64U(key(12).publicKey)
+    await expect(
+      handlers['hub/v1/chain/info'](context({ chainID, nodes: [childID, rootID] })),
+    ).resolves.toMatchObject({
+      nodes: [
+        { nodeID: childID, state: 'live', adoptedChild: null },
+        { nodeID: rootID, state: 'live', adoptedChild: null },
+      ],
+    })
+    await expect(
+      handlers['hub/v1/chain/info'](context({ chainID, nodes: [unknownID] })),
+    ).resolves.toMatchObject({ nodes: [{ nodeID: unknownID, state: null, adoptedChild: null }] })
+    await expect(
+      handlers['hub/v1/chain/info'](context({ chainID, nodes: [] })),
+    ).resolves.toMatchObject({ nodes: [] })
+    const withoutNodes = await handlers['hub/v1/chain/info'](context({ chainID }))
+    expect(Object.hasOwn(withoutNodes, 'nodes')).toBe(false)
+  })
+
+  test.each(['rotation', 'handover', 'delegation'] as const)(
+    'topic fetch returns base64 transition for a rotation frame and none for a member frame: %s',
+    async (metadata) => {
+      const { handlers, publish, prove } = await setup()
+      await prove()
+      await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+      for (const topicID of [commitTopic, memberTopic]) {
+        await handlers['hub/v1/subscribe'](context({ topicID }))
+      }
+      await handlers['hub/v1/publish'](
+        context({
+          topicID: memberTopic,
+          payload: toB64(root.publicKey),
+          retain: 'log',
+        }),
+      )
+      const h = metadata === 'handover' ? handover() : undefined
+      const rotationBytes = rotation(
+        { handover: h === undefined ? null : digestSignedHubStatement(h) },
+        metadata === 'delegation' ? delegate : root,
+      )
+      const extra = {
+        ...(h === undefined ? {} : { handover: toB64(encodeSignedHubStatement(h)) }),
+        ...(metadata === 'delegation' ? { delegation: toB64(delegation()) } : {}),
+      }
+      await publish({ rotation: toB64(rotationBytes), ...extra })
+      const commits = await handlers['hub/v1/topic/fetch'](context({ topicID: commitTopic }))
+      expect(commits.messages).toHaveLength(1)
+      expect(commits.messages[0]?.transition).toEqual({ rotation: toB64(rotationBytes), ...extra })
+      const members = await handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic }))
+      expect(members.messages).toHaveLength(1)
+      expect(members.messages[0]).not.toHaveProperty('transition')
+    },
+  )
+
+  test.each(['short', 'long'] as const)(
+    'a proof whose audience is an alias DID form of the hub is accepted: %s server',
+    async (serverForm) => {
+      const { shortForm, longForm } = encodePeer4({
+        verificationMethod: [
+          {
+            id: '#hub',
+            type: 'Multikey',
+            publicKeyMultibase: 'z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN5rGKuVQMK',
+          },
+        ],
+        authentication: ['#hub'],
+      })
+      const { prove } = await setup({ serverDID: serverForm === 'short' ? shortForm : longForm })
+      await expect(
+        prove(proof({ audience: serverForm === 'short' ? longForm : shortForm })),
+      ).resolves.toEqual({ node: rootID, live: true, adoptedChild: null })
+    },
+  )
+
+  test('a proof for another DID is refused', async () => {
+    const { prove } = await setup()
+    await expect(prove(proof({ audience: WITNESS }))).rejects.toMatchObject(invalid)
+  })
+
   test('chain/info reports controllerIndex 0 at genesis', async () => {
     const { handlers } = await setup()
     await expect(handlers['hub/v1/chain/info'](context({ chainID }))).resolves.toMatchObject({
