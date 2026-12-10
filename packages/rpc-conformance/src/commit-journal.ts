@@ -4,6 +4,11 @@ export type ConformanceJournalEntry = {
   publishID: string
   expectedHead: string | null
   epoch: number
+  transition?: {
+    rotation: Uint8Array
+    handover: Uint8Array | null
+    delegation: Uint8Array | null
+  }
   acceptedAs?: string
   holdsLogSends?: true
   commit: Uint8Array
@@ -31,6 +36,60 @@ export type CommitJournalConformanceParams = {
 
 export function testCommitJournalConformance(params: CommitJournalConformanceParams): void {
   describe(`CommitJournal conformance — ${params.label}`, () => {
+    test.each([true, false])(
+      'regression guard: stores and returns transition bytes exactly, including after markAccepted (optional bytes: %s)',
+      async (withOptionalBytes) => {
+        const journal = params.createJournal()
+        const entry: ConformanceJournalEntry = {
+          publishID: 'transition-publish',
+          expectedHead: 'previous-head',
+          epoch: 3,
+          commit: new Uint8Array([11, 0, 255]),
+          tokens: ['capability'],
+          bodies: ['entry'],
+          kind: 'ledger',
+          journal: new Uint8Array([12, 255, 0]),
+          transition: {
+            rotation: new Uint8Array([0, 128, 255, 1]),
+            handover: withOptionalBytes ? new Uint8Array([255, 0, 129]) : null,
+            delegation: withOptionalBytes ? new Uint8Array([128, 1, 0, 255]) : null,
+          },
+        }
+        const expected = {
+          ...entry,
+          transition: {
+            rotation: new Uint8Array([0, 128, 255, 1]),
+            handover: withOptionalBytes ? new Uint8Array([255, 0, 129]) : null,
+            delegation: withOptionalBytes ? new Uint8Array([128, 1, 0, 255]) : null,
+          },
+        }
+        await journal.put(entry)
+        expect(await journal.get()).toStrictEqual(expected)
+        await journal.markAccepted({ publishID: entry.publishID, sequenceID: 'accepted' })
+        expect(await journal.get()).toStrictEqual({ ...expected, acceptedAs: 'accepted' })
+      },
+    )
+
+    test('regression guard: an entry without transition reads back without it', async () => {
+      const journal = params.createJournal()
+      const entry: ConformanceJournalEntry = {
+        publishID: 'legacy-publish',
+        expectedHead: null,
+        epoch: 1,
+        commit: new Uint8Array([1]),
+        tokens: [],
+        bodies: [],
+        kind: 'invite',
+        journal: new Uint8Array([2]),
+      }
+      await journal.put(entry)
+      expect(await journal.get()).toStrictEqual(entry)
+      expect(await journal.get()).not.toHaveProperty('transition')
+      await journal.markAccepted({ publishID: entry.publishID, sequenceID: 'accepted' })
+      expect(await journal.get()).toStrictEqual({ ...entry, acceptedAs: 'accepted' })
+      expect(await journal.get()).not.toHaveProperty('transition')
+    })
+
     test('a flagged entry retains its hold through acceptance and unrelated clears', async () => {
       const journal = params.createJournal()
       const entry: ConformanceJournalEntry = {

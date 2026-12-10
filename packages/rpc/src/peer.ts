@@ -1650,6 +1650,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           retain: 'log',
           expectedHead: entry.expectedHead,
           publishID: entry.publishID,
+          ...(entry.transition != null ? { transition: entry.transition } : {}),
         })
       ).sequenceID
       if (disposed) return false

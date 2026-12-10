@@ -58,6 +58,108 @@ async function journalledButNeverPublished(
 }
 
 describe('restart replay closes the crash window', () => {
+  test.each([true, false])(
+    'replay republishes the journalled transition bytes and publish identity unchanged (optional bytes: %s)',
+    async (withOptionalBytes) => {
+      const hub = new FakeHub()
+      const recoverySecret = new Uint8Array(32).fill(0x41)
+      const { sequenceID: expectedHead } = await publishCommit({
+        hub,
+        senderDID: 'zoe',
+        recoverySecret,
+        epoch: 1,
+      })
+      const seed = makeMLSPeer({
+        hub,
+        localDID: 'alice',
+        recoverySecret,
+        options: { epoch: 2 },
+      })
+      await seed.peer.dispose()
+      const baseJournal = await journalledButNeverPublished(seed, {
+        expectedHead,
+        kind: 'ledger',
+        tokens: [],
+        bodies: [],
+      })
+      const baseEntry = await baseJournal.get()
+      if (baseEntry == null) throw new Error('missing journal entry')
+      const entry = {
+        ...baseEntry,
+        transition: {
+          rotation: new Uint8Array([0, 128, 255, 1]),
+          handover: withOptionalBytes ? new Uint8Array([255, 0, 129]) : null,
+          delegation: withOptionalBytes ? new Uint8Array([128, 1, 0, 255]) : null,
+        },
+      }
+      const journal = createMemoryCommitJournal({ slot: entry })
+      const publishes: Array<HubPublishParams> = []
+      const alice = makeMLSPeer({
+        hub: faultyHub(hub, (params) => {
+          if (params.publishID != null) publishes.push(params)
+          return false
+        }),
+        localDID: 'alice',
+        recoverySecret,
+        options: { restartOf: seed, journal },
+      })
+      try {
+        expect(await alice.peer.replay()).toEqual({})
+        expect(publishes).toHaveLength(1)
+        expect(publishes[0]).toMatchObject({
+          publishID: 'publish-that-never-landed',
+          expectedHead,
+          transition: {
+            rotation: new Uint8Array([0, 128, 255, 1]),
+            handover: withOptionalBytes ? new Uint8Array([255, 0, 129]) : null,
+            delegation: withOptionalBytes ? new Uint8Array([128, 1, 0, 255]) : null,
+          },
+        })
+        expect(publishes[0]).not.toHaveProperty('proof')
+        expect(journal.slot()).toBeNull()
+        expect(alice.mls.epoch()).toBe(3)
+      } finally {
+        await alice.peer.dispose()
+      }
+    },
+  )
+
+  test('regression guard: replay of an entry without transition publishes no chain fields', async () => {
+    const hub = new FakeHub()
+    const recoverySecret = new Uint8Array(32).fill(0x42)
+    const seed = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
+    const journal = await journalledButNeverPublished(seed, {
+      expectedHead: null,
+      kind: 'ledger',
+      tokens: [],
+      bodies: [],
+    })
+    await seed.peer.dispose()
+    const publishes: Array<HubPublishParams> = []
+    const alice = makeMLSPeer({
+      hub: faultyHub(hub, (params) => {
+        if (params.publishID != null) publishes.push(params)
+        return false
+      }),
+      localDID: 'alice',
+      recoverySecret,
+      options: { restartOf: seed, journal },
+    })
+    try {
+      expect(await alice.peer.replay()).toEqual({})
+      expect(publishes).toHaveLength(1)
+      expect(publishes[0]).toMatchObject({
+        publishID: 'publish-that-never-landed',
+        expectedHead: null,
+      })
+      expect(publishes[0]).not.toHaveProperty('transition')
+      expect(publishes[0]).not.toHaveProperty('proof')
+      expect(journal.slot()).toBeNull()
+    } finally {
+      await alice.peer.dispose()
+    }
+  })
+
   test('accepted, then the process died before it recorded the outcome: the peer adopts and is whole', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x31)
