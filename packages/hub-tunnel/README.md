@@ -2,6 +2,34 @@
 
 Peer-to-peer transport tunneled through a hub relay. Carries any `@enkaku` protocol over a pluggable `Encryptor` (BYO key exchange).
 
+## Log hub surface
+
+`LogHub` extends `HubBase` with `publish`, `fetchTopic` and optional `chain: HubChainCapability`.
+`HubBase` supplies subscribe, optional unsubscribe, receive and optional status events.
+`MailboxHubEvent` includes `{ type: 'subscriptionFailed', topicID, error }`.
+
+| Type | Fields |
+| --- | --- |
+| `HubPublishParams` | `senderDID`, `topicID`, byte `payload`, optional `retain`, `expectedHead`, `publishID`, `transition` and `proof` |
+| `HubSubscribeOptions` | Optional `retention` and `proof` |
+| `HubFetchTopicParams` | `subscriberDID`, `topicID`, optional `after`, `limit`, `proof`, `liveHead: true` and `bound: true` |
+| `HubPublishTransition` | Byte `rotation`, nullable byte `handover` and `delegation` |
+| `HubProofFactory` | `() => Promise<string>`, returning a base64 proof statement |
+
+`HubBaseSubscribeParams` combines `subscriberDID` and `topicID` with `HubSubscribeOptions`.
+Publish, subscribe and fetch proofs use factories. `bound` is a local pacing hint.
+`liveHead` selects a bound commit topic's live head.
+`HubFetchTopicResult.messages` contains `StoredMessage` values, including optional byte-valued transitions.
+
+`HubChainCapability` exposes the hub DID as `audience` and methods `register`, `bind`, `prove`,
+`info` and `control`. Each method takes its exported `HubChain*Params` object and returns a promise.
+Register accepts byte `genesisKey` and `genesis`. Prove accepts byte `proof`. Control accepts byte `statement`.
+Bind uses string `chainID` and `tags`. Info uses `chainID` and optional `nodes` with at most two identifiers.
+
+`HubChainInfo` returns byte `genesis`, nullable byte `controllerKey`, `controllerSeq`, `controllerIndex`,
+byte `handovers` and optional node statuses. Node statuses contain `nodeID`, nullable `state` and nullable `adoptedChild`.
+The controller index identifies the current key in the controller history.
+
 ## Sharing a host receive lane
 
 A hub server binds one receive writer per DID. A reconnect replaces that writer.

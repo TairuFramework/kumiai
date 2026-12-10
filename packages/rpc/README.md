@@ -214,6 +214,20 @@ The MLS removal builders accept optional `hubHandover`, including lapse removal 
 revocation, and carry its digest in the rotation. A removal with a handover still requires an admin.
 
 
+## Hub mux and commit transitions
+
+The hub mux forwards `MuxPublishParams.transition` and `MuxPublishParams.proof` to its `LogHub`.
+Publish parameters also include `topicID`, byte `payload`, optional `retain`, `expectedHead` and `publishID`.
+`MuxFetchTopicParams` accepts `topicID`, optional `after`, `limit`, `proof`, `liveHead: true` and `bound: true`.
+The mux supplies the local DID for publishing and fetching.
+
+`HubMux.chain` exposes the underlying hub's `HubChainCapability`, or undefined when absent, through a getter.
+`retainTopic(topicID, options?)` and `OnInboundParams.options` accept `HubSubscribeOptions`, including a proof factory.
+The mux passes these options to subscription attempts.
+
+`JournalEntry.transition?: HubPublishTransition` stores byte `rotation` and nullable byte `handover` and `delegation`.
+Commit journals must preserve this optional field through `put` and `get` for publication replay.
+
 ## What a host must supply for the commit lane
 
 `mls`, `journal`, `anchorStore`, `appCursorStore` and `adoptJournalled` arrive **together or not at
