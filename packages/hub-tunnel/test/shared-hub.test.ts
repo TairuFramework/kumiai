@@ -2,16 +2,23 @@ import type { StoredMessage } from '@kumiai/hub-protocol'
 import { expect, test, vi } from 'vitest'
 
 import { createSharedHub } from '../src/shared-hub.js'
-import type { MailboxHub } from '../src/transport.js'
+import type {
+  HubChainCapability,
+  HubFetchTopicParams,
+  HubPublishParams,
+  LogHub,
+} from '../src/transport.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 
-function fixture(options: { inboxCapacity?: number } = {}) {
+function fixture(options: { inboxCapacity?: number; chain?: HubChainCapability } = {}) {
   let source: ReadableStreamDefaultController<StoredMessage> | undefined
   const ack = vi.fn()
   const close = vi.fn(() => source?.close())
-  const upstream: MailboxHub = {
+  const upstream: LogHub = {
+    chain: options.chain,
     subscribe: vi.fn(),
     publish: vi.fn(),
+    fetchTopic: vi.fn(async () => ({ messages: [], head: null, oldest: null, gap: false })),
     receive: vi.fn(() => {
       const stream = new ReadableStream<StoredMessage>({
         start: (controller) => {
@@ -35,6 +42,65 @@ function fixture(options: { inboxCapacity?: number } = {}) {
   }
   return { ...shared, upstream, ack, close, push, fail: (error: Error) => source?.error(error) }
 }
+
+test('forwards the chain capability', () => {
+  const chain: HubChainCapability = {
+    audience: 'https://hub.example',
+    register: vi.fn(),
+    bind: vi.fn(),
+    prove: vi.fn(),
+    info: vi.fn(),
+    control: vi.fn(),
+  }
+  const f = fixture({ chain })
+  try {
+    expect(f.hub.chain).toBe(chain)
+    expect(f.createView().chain).toBe(chain)
+    expect(f.createView().chain).toBe(chain)
+  } finally {
+    f.dispose()
+  }
+})
+
+test('forwards new publish and fetch fields (regression guard)', async () => {
+  const f = fixture()
+  const proof = vi.fn(async () => 'chain-proof')
+  const publication: HubPublishParams = {
+    senderDID: 'did:key:sender',
+    topicID: 'topic:control',
+    payload: new Uint8Array([1]),
+    transition: {
+      rotation: new Uint8Array([2]),
+      handover: new Uint8Array([3]),
+      delegation: null,
+    },
+    proof,
+  }
+  const fetch: HubFetchTopicParams = {
+    subscriberDID: 'did:key:member',
+    topicID: 'topic:control',
+    proof,
+    liveHead: true,
+    bound: true,
+  }
+  try {
+    for (const hub of [f.hub, f.createView()]) {
+      await hub.publish(publication)
+      expect(vi.mocked(f.upstream.publish).mock.lastCall?.[0]).toBe(publication)
+      await hub.fetchTopic(fetch)
+      expect(vi.mocked(f.upstream.fetchTopic).mock.lastCall?.[0]).toBe(fetch)
+      await hub.subscribe({ subscriberDID: 'did:key:member', topicID: 'topic:control', proof })
+      expect(f.upstream.subscribe).toHaveBeenLastCalledWith({
+        subscriberDID: 'did:key:member',
+        topicID: 'topic:control',
+        proof,
+      })
+    }
+    expect(proof).not.toHaveBeenCalled()
+  } finally {
+    f.dispose()
+  }
+})
 
 test('one receive per DID fans out by topic and waits for all matching acknowledgements', async () => {
   const f = fixture()

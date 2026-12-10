@@ -140,7 +140,7 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
           },
         }
       },
-    },
+    } satisfies ConformanceLogHub,
   })
   wireDisposals.push(async () => shared.dispose())
   const active = new Map<ConformanceReceiveSubscription, string>()

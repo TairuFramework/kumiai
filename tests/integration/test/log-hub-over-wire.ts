@@ -105,8 +105,8 @@ export function createWireHub(options: { retentionSeconds?: number } = {}): Wire
     })
 
     return {
-      subscribe: async ({ subscriberDID: _subscriberDID, topicID, ...subscribeOptions }) => {
-        await client.subscribe({ topicID, ...subscribeOptions })
+      subscribe: async ({ topicID, retention }) => {
+        await client.subscribe({ topicID, retention })
       },
       unsubscribe: async ({ subscriberDID: _subscriberDID, topicID }) => {
         await client.unsubscribe({ topicID })

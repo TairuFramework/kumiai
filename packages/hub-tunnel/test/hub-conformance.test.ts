@@ -36,7 +36,9 @@ type ConformanceSubscribeOptions = Omit<
   'subscriberDID' | 'topicID'
 >
 type SubscribeOptionsKeysExact =
-  KeysExact<HubSubscribeOptions, ConformanceSubscribeOptions> extends true ? true : never
+  KeysExact<Omit<HubSubscribeOptions, 'proof'>, ConformanceSubscribeOptions> extends true
+    ? true
+    : never
 const _subscribeOptionsKeysMatch: SubscribeOptionsKeysExact = true
 
 type ConformanceReceiveSubscription = ReturnType<ConformanceMailboxHub['receive']>
