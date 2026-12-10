@@ -37,7 +37,7 @@ export type CommitJournalConformanceParams = {
 export function testCommitJournalConformance(params: CommitJournalConformanceParams): void {
   describe(`CommitJournal conformance — ${params.label}`, () => {
     test.each([true, false])(
-      'regression guard: stores and returns transition bytes exactly, including after markAccepted (optional bytes: %s)',
+      'stores isolated transition bytes, including after markAccepted (optional bytes: %s)',
       async (withOptionalBytes) => {
         const journal = params.createJournal()
         const entry: ConformanceJournalEntry = {
@@ -56,7 +56,7 @@ export function testCommitJournalConformance(params: CommitJournalConformancePar
           },
         }
         const expected = {
-          ...entry,
+          ...structuredClone(entry),
           transition: {
             rotation: new Uint8Array([0, 128, 255, 1]),
             handover: withOptionalBytes ? new Uint8Array([255, 0, 129]) : null,
@@ -64,6 +64,18 @@ export function testCommitJournalConformance(params: CommitJournalConformancePar
           },
         }
         await journal.put(entry)
+        entry.commit.fill(7)
+        entry.journal.fill(7)
+        entry.transition?.rotation.fill(7)
+        entry.transition?.handover?.fill(7)
+        entry.transition?.delegation?.fill(7)
+        expect(await journal.get()).toStrictEqual(expected)
+        const retrieved = await journal.get()
+        retrieved?.commit.fill(8)
+        retrieved?.journal.fill(8)
+        retrieved?.transition?.rotation.fill(8)
+        retrieved?.transition?.handover?.fill(8)
+        retrieved?.transition?.delegation?.fill(8)
         expect(await journal.get()).toStrictEqual(expected)
         await journal.markAccepted({ publishID: entry.publishID, sequenceID: 'accepted' })
         expect(await journal.get()).toStrictEqual({ ...expected, acceptedAs: 'accepted' })

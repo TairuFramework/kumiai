@@ -190,7 +190,7 @@ class HubLikeAdapter {
     try {
       channel?.close()
     } catch {}
-    await this.#emit({ type: 'disconnected', error })
+    void this.#emit({ type: 'disconnected', error })
     if (this.#onAccessDenied != null) {
       try {
         await this.#onAccessDenied()
@@ -218,7 +218,7 @@ class HubLikeAdapter {
       .then(async () => {
         this.#assertActive()
         this.#opened = true
-        await this.#emit({ type: 'connected' })
+        void this.#emit({ type: 'connected' })
         this.#topics.flushRemovals()
         this.#replayPendingReconnect()
       })
@@ -328,9 +328,14 @@ class HubLikeAdapter {
         (result) => result.status === 'rejected' && isSubscriptionProofFailure(result.reason),
       )
     ) {
-      const [first] = results as Array<PromiseRejectedResult>
+      const first = results.find(
+        (result) => result.status === 'rejected' && !isSubscriptionProofFailure(result.reason),
+      )
       this.#logger?.debug('hub-like open reached no hub', { topics: topics.length })
-      throw first?.reason ?? new Error('hub did not answer any subscribe')
+      const reason = first?.status === 'rejected' ? first.reason : undefined
+      throw reason instanceof Error
+        ? reason
+        : new Error('hub did not answer any subscribe', { cause: reason })
     }
     if (results.some((result) => result.status === 'fulfilled')) {
       this.#proven = true
@@ -364,7 +369,7 @@ class HubLikeAdapter {
 
   async #subscriptionFailed(topicID: string, reason: unknown): Promise<void> {
     this.#failedTopics.add(topicID)
-    await this.#emit({
+    void this.#emit({
       type: 'subscriptionFailed',
       topicID,
       error: isSubscriptionProofFailure(reason) ? reason.error : asHubError(reason),
@@ -480,7 +485,7 @@ class HubLikeAdapter {
     const reason =
       refusal instanceof Error && refusal.message ? refusal.message : 'receive loop ended'
     this.#logger?.debug('hub-like receive loop ended, scheduling reconnect', { reason })
-    await this.#emit({ type: 'disconnected' })
+    void this.#emit({ type: 'disconnected' })
   }
 
   #scheduleReconnect(): void {
@@ -522,7 +527,7 @@ class HubLikeAdapter {
         if (this.#disposed) {
           return
         }
-        await this.#emit({ type: 'reconnecting' })
+        void this.#emit({ type: 'reconnecting' })
         try {
           this.#acks.detach()
           this.#channel = null
@@ -532,7 +537,7 @@ class HubLikeAdapter {
           if (this.#proven) {
             this.#reconnectAttempt = 0
           }
-          await this.#emit({ type: 'connected' })
+          void this.#emit({ type: 'connected' })
           return
         } catch (error) {
           if (await this.#terminateIfDenied(error)) return
@@ -711,12 +716,9 @@ class HubLikeAdapter {
     ...options
   }: HubBaseSubscribeParams): Promise<void> => {
     this.#assertActive()
-    if (this.#reconnectGate != null && this.#recoveryClient == null && options.proof == null) {
+    if (this.#reconnectGate != null && this.#recoveryClient == null) {
       this.#topics.retain(topicID, options)
       return
-    }
-    while (this.#reconnectGate != null && this.#recoveryClient == null) {
-      await this.#reconnectGate
     }
     if (this.#recoveryClient == null) await this.#ready()
     for (;;) {

@@ -152,3 +152,8 @@ Adapt this client's channel to a `LogHub` or `MailboxHub`, then wrap that adapte
 [`createSharedHub` from `@kumiai/hub-tunnel`](../hub-tunnel/README.md#sharing-a-host-receive-lane).
 Give each peer a separate `shared.createView()` and external tunnels `shared.hub`.
 The wrapper handles local fan-out, topic filtering, acknowledgement ownership and consumer teardown.
+
+
+For each retained topic, the first supplied proof factory remains authoritative.
+Later proof-less subscriptions retain that factory. Conflicting factories keep the first, in both the adapter and RPC mux.
+A later subscriber can supply a factory when earlier subscribers supplied none.

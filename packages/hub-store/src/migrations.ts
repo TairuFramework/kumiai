@@ -7,6 +7,24 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
   const t = ctx.types
   const p = ctx.tablePrefix
   return {
+    '6-hub-transition-reads': {
+      async up(db) {
+        await db.schema
+          .createIndex(`${p}_hub_chains_commit_topic`)
+          .on('hub_chains')
+          .column('commit_topic_id')
+          .execute()
+        await db.schema
+          .createIndex(`${p}_hub_chain_nodes_accepted`)
+          .on('hub_chain_nodes')
+          .columns(['chain_id', 'accepted_seq'])
+          .execute()
+      },
+      async down(db) {
+        await db.schema.dropIndex(`${p}_hub_chain_nodes_accepted`).execute()
+        await db.schema.dropIndex(`${p}_hub_chains_commit_topic`).execute()
+      },
+    },
     '5-hub-hot-path': {
       async up(db) {
         await db.schema

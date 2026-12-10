@@ -823,7 +823,15 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         return pump
       }
       function frameBytes(frame: ReceiveFrame): number {
-        return frame.payload.length + frame.senderDID.length + frame.topicID.length + 256
+        return (
+          frame.payload.length +
+          frame.senderDID.length +
+          frame.topicID.length +
+          256 +
+          (frame.transition?.rotation.length ?? 0) +
+          (frame.transition?.handover?.length ?? 0) +
+          (frame.transition?.delegation?.length ?? 0)
+        )
       }
 
       let resolveDone: () => void = () => {}

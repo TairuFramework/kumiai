@@ -131,6 +131,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
 
   const chains = new Map<string, ChainRecord>()
   const nodes = new Map<string, Map<string, ChainNodeRecord>>()
+  const nodesByAcceptedSeq = new Map<string, ChainNodeRecord>()
   const acceptedRotations = new Map<string, Map<string, ChainNodeRecord>>()
   const bindings = new Map<string, TopicBinding>()
   const proofs = new Map<string, Map<string, ChainProofRecord>>()
@@ -256,11 +257,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     const binding = bindings.get(entry.topicID)
     const chain = binding == null ? null : chains.get(binding.chainID)
     const child =
-      chain?.commitTopicID === entry.topicID
-        ? [...(nodes.get(chain.chainID)?.values() ?? [])].find(
-            (node) => node.acceptedSeq === entry.sequenceID,
-          )
-        : null
+      chain?.commitTopicID === entry.topicID ? nodesByAcceptedSeq.get(entry.sequenceID) : null
     return {
       sequenceID: entry.sequenceID,
       senderDID: entry.senderDID,
@@ -584,6 +581,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
           acceptedSeq: sequenceID,
         })
         view.nodes.set(rotation.child.nodeID, node)
+        nodesByAcceptedSeq.set(sequenceID, node)
         if (node.publishID != null) {
           const byPublishID =
             acceptedRotations.get(node.chainID) ?? new Map<string, ChainNodeRecord>()

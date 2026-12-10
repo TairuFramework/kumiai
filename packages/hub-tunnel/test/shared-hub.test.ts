@@ -55,8 +55,13 @@ test('forwards the chain capability', () => {
   const f = fixture({ chain })
   try {
     expect(f.hub.chain).toBe(chain)
-    expect(f.createView().chain).toBe(chain)
-    expect(f.createView().chain).toBe(chain)
+    const view = f.createView()
+    expect(view.chain).toBe(chain)
+    f.upstream.chain = undefined
+    expect(f.hub.chain).toBeUndefined()
+    expect(view.chain).toBeUndefined()
+    f.upstream.chain = chain
+    expect(view.chain).toBe(chain)
   } finally {
     f.dispose()
   }

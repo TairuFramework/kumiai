@@ -250,7 +250,9 @@ export function createSharedHub({
     ...(hub.unsubscribe == null ? {} : { unsubscribe: hub.unsubscribe.bind(hub) }),
     publish: (publication: HubPublishParams) => hub.publish(publication),
     ...('fetchTopic' in hub ? { fetchTopic: hub.fetchTopic.bind(hub) } : {}),
-    ...('chain' in hub && hub.chain != null ? { chain: hub.chain } : {}),
+    get chain() {
+      return 'fetchTopic' in hub ? hub.chain : undefined
+    },
     events: hub.events,
     receive: (subscription) => receive({ subscription }),
   }
@@ -259,6 +261,9 @@ export function createSharedHub({
     const topics = new Map<string, Map<string, Topic>>()
     return {
       ...shared,
+      get chain() {
+        return 'fetchTopic' in hub ? hub.chain : undefined
+      },
       subscribe: async (subscription) => {
         const { subscriberDID, topicID } = subscription
         let member = topics.get(subscriberDID)

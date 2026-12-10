@@ -386,3 +386,50 @@ describe('hub/v1/receive ack window', () => {
     await done
   })
 })
+
+test('transition bytes consume the receive window', async () => {
+  const store = createMemoryStore()
+  await store.subscribe({ subscriberDID: DID, topicID: TOPIC })
+  const registry = new HubClientRegistry()
+  const written: Array<Frame> = []
+  const feed = ackFeed()
+  const run = open({
+    handlers: createHandlers({
+      serverDID: 'did:key:hub',
+      registry,
+      store,
+      receiveWindowBytes: 5000,
+    }),
+    acks: feed.readable,
+    written,
+  })
+  try {
+    await until(() => registry.isWriterBound(DID))
+    for (let i = 1; i <= 3; i++) {
+      const message: StoredMessage = {
+        sequenceID: String(i).padStart(12, '0'),
+        senderDID: 'did:key:sender',
+        topicID: TOPIC,
+        payload: new Uint8Array([1]),
+        transition: {
+          rotation: new Uint8Array(1200),
+          handover: new Uint8Array(1200),
+          delegation: new Uint8Array(1200),
+        },
+      }
+      registry.getClient(DID)?.sendMessage?.(message as never)
+    }
+    await until(() => written.length > 0)
+    await settle()
+    expect(written).toHaveLength(1)
+    const first = written[0]
+    if (first == null) throw new Error('Missing frame')
+    feed.ack([first.sequenceID])
+    await until(() => written.length >= 2)
+    await settle()
+    expect(written).toHaveLength(2)
+  } finally {
+    run.controller.abort()
+    await run.done
+  }
+})

@@ -382,3 +382,10 @@ test('regression guard: long-form sender and MLS committer match a short-form ro
   f.context.senderDID = f.committer.longForm
   expect(await f.apply()).toMatchObject({ advanced: true })
 })
+
+test('regression guard: a DID-shaped commit topic is rejected by statement encoding', async () => {
+  const f = await fixture()
+  await expect(f.resign({ ...f.statement, commitTopic: f.committer.longForm })).rejects.toThrow(
+    'Invalid topic ID',
+  )
+})

@@ -87,14 +87,14 @@ export class TopicSubscriptions {
       this.#pendingRemovals.delete(topicID)
       await this.#topicOperations.run(topicID, async () => {
         const previousOptions = this.#topicOptions.get(topicID)
-        this.#topicOptions.set(topicID, options)
+        const retainedOptions = this.#retainOptions(topicID, options)
         try {
           await pacedRequest({
             pacer: this.#pacer,
             signal: this.#signal,
             request: async () => {
               if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
-                await this.#subscribeTopic(topicID, options)
+                await this.#subscribeTopic(topicID, retainedOptions)
               }
             },
           })
@@ -102,7 +102,7 @@ export class TopicSubscriptions {
           if (
             (isSubscriptionProofFailure(error) ||
               (error instanceof RequestError && isPermanentSubscribeFailure(asHubError(error)))) &&
-            this.#topicOptions.get(topicID) === options
+            this.#topicOptions.get(topicID) === retainedOptions
           ) {
             this.#topicOptions.set(topicID, previousOptions)
           }
@@ -204,9 +204,16 @@ export class TopicSubscriptions {
   }
 
   retain(topicID: string, options?: HubSubscribeOptions): void {
-    this.#topicOptions.set(topicID, options)
+    this.#retainOptions(topicID, options)
     this.#pendingRemovals.delete(topicID)
     this.#activeTopics.set(topicID, (this.#activeTopics.get(topicID) ?? 0) + 1)
+  }
+
+  #retainOptions(topicID: string, options?: HubSubscribeOptions): HubSubscribeOptions | undefined {
+    const previous = this.#topicOptions.get(topicID)
+    const retained = previous?.proof == null ? options : { ...options, proof: previous.proof }
+    this.#topicOptions.set(topicID, retained)
+    return retained
   }
 
   clear(): void {

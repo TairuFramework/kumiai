@@ -92,9 +92,9 @@ function toBytes(value: Uint8Array): Uint8Array {
 }
 
 function transitionFields(row: {
-  rotation: Uint8Array | null
-  handover: Uint8Array | null
-  delegation: Uint8Array | null
+  rotation?: Uint8Array | null
+  handover?: Uint8Array | null
+  delegation?: Uint8Array | null
 }): { transition?: StoredTransition } {
   return row.rotation == null
     ? {}
@@ -1064,10 +1064,10 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       .selectFrom('hub_deliveries')
       .innerJoin('hub_messages', 'hub_messages.sequence_id', 'hub_deliveries.sequence_id')
       .innerJoin('hub_chain_bindings', 'hub_chain_bindings.topic_id', 'hub_messages.topic_id')
-      .leftJoin(
-        'hub_chains as message_chain',
-        'message_chain.commit_topic_id',
-        'hub_messages.topic_id',
+      .leftJoin('hub_chains as message_chain', (join) =>
+        join
+          .onRef('message_chain.commit_topic_id', '=', 'hub_messages.topic_id')
+          .on('hub_messages.node_id', 'is not', null),
       )
       .leftJoin('hub_chain_nodes as transition_node', (join) =>
         join
@@ -1125,10 +1125,10 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       .selectFrom('hub_deliveries')
       .innerJoin('hub_messages', 'hub_messages.sequence_id', 'hub_deliveries.sequence_id')
       .leftJoin('hub_chain_bindings', 'hub_chain_bindings.topic_id', 'hub_messages.topic_id')
-      .leftJoin(
-        'hub_chains as message_chain',
-        'message_chain.commit_topic_id',
-        'hub_messages.topic_id',
+      .leftJoin('hub_chains as message_chain', (join) =>
+        join
+          .onRef('message_chain.commit_topic_id', '=', 'hub_messages.topic_id')
+          .on('hub_messages.node_id', 'is not', null),
       )
       .leftJoin('hub_chain_nodes as transition_node', (join) =>
         join
@@ -1386,6 +1386,11 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         }
       }
 
+      const commitChain = await trx
+        .selectFrom('hub_chains')
+        .select('chain_id')
+        .where('commit_topic_id', '=', topicID)
+        .executeTakeFirst()
       const oldestRow = await trx
         .selectFrom('hub_messages')
         .select((eb) => eb.fn.min('sequence_id').as('oldest'))
@@ -1396,25 +1401,26 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
       let query = trx
         .selectFrom('hub_messages')
-        .leftJoin(
-          'hub_chains as message_chain',
-          'message_chain.commit_topic_id',
-          'hub_messages.topic_id',
-        )
-        .leftJoin('hub_chain_nodes as transition_node', (join) =>
-          join
-            .onRef('transition_node.chain_id', '=', 'message_chain.chain_id')
-            .onRef('transition_node.accepted_seq', '=', 'hub_messages.sequence_id'),
-        )
         .select([
           'hub_messages.sequence_id',
           'hub_messages.sender_did',
           'hub_messages.topic_id',
           'hub_messages.payload',
-          'transition_node.rotation',
-          'transition_node.handover',
-          'transition_node.delegation',
         ])
+        .$if(commitChain != null, (query) => {
+          if (commitChain == null) throw new Error('Missing commit chain')
+          return query
+            .leftJoin('hub_chain_nodes as transition_node', (join) =>
+              join
+                .on('transition_node.chain_id', '=', commitChain.chain_id)
+                .onRef('transition_node.accepted_seq', '=', 'hub_messages.sequence_id'),
+            )
+            .select([
+              'transition_node.rotation',
+              'transition_node.handover',
+              'transition_node.delegation',
+            ])
+        })
         .where('hub_messages.topic_id', '=', topicID)
         .where('retain', '=', 'log')
         .orderBy('hub_messages.sequence_id', 'asc')
