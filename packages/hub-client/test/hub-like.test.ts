@@ -2225,6 +2225,105 @@ describe('subscription proof factories', () => {
     5000,
   )
 
+  test.each(['dial', 'replay'] as const)(
+    'an initial subscription during reconnect %s waits for its factory and rejects without retention',
+    async (phase) => {
+      const fakes: Array<FakeClient> = []
+      const events: Array<HubLikeEvent> = []
+      const error = new RequestError({
+        code: ErrorCodes.ACCESS_DENIED,
+        message: 'local signer unavailable',
+      })
+      let release: () => void = () => {}
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let dialing = false
+      let calls = 0
+      let denied = 0
+      let outcome: unknown = 'pending'
+      const adapter = createHubLike({
+        runtime: createClockRuntime(),
+        localDID: 'did:test:device',
+        createClient: async () => {
+          const index = fakes.length
+          if (index === 1 && phase === 'dial') {
+            dialing = true
+            await gate
+          }
+          const fake = createFakeClient(
+            index === 1 && phase === 'replay' ? { subscribeGate: gate } : {},
+          )
+          fakes.push(fake)
+          return fake.client
+        },
+        onAccessDenied: async () => {
+          denied++
+        },
+        backoffBaseMs: 5,
+        backoffMaxMs: 20,
+        backoffJitter: 0,
+      })
+      adapter.events?.on('status', (event) => {
+        events.push(event)
+      })
+      try {
+        await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'healthy' })
+        req(fakes[0]).endChannel()
+        await pollUntil({
+          predicate: () =>
+            phase === 'dial'
+              ? dialing
+              : (fakes[1]?.requests ?? []).some((r) => r.procedure === 'hub/v1/subscribe'),
+          timeoutMs: 2000,
+        })
+        const pending = adapter.subscribe({
+          subscriberDID: 'did:test:device',
+          topicID: 'failed',
+          proof: async () => {
+            calls++
+            throw error
+          },
+        })
+        void Promise.resolve(pending).then(
+          () => {
+            outcome = 'resolved'
+          },
+          (reason: unknown) => {
+            outcome = reason
+          },
+        )
+        await delay(20)
+        expect(outcome).toBe('pending')
+        expect(calls).toBe(0)
+        release()
+        await expect(pending).rejects.toBe(error)
+        expect(calls).toBe(1)
+        expect(denied).toBe(0)
+        expect(await adapter.retryNow()).toBe(true)
+        req(fakes[1]).endChannel()
+        await pollUntil({
+          predicate: () => events.filter((event) => event.type === 'connected').length === 3,
+          timeoutMs: 2000,
+        })
+        expect(calls).toBe(1)
+        expect(req(fakes[2]).requests.filter((r) => r.procedure === 'hub/v1/subscribe')).toEqual([
+          { procedure: 'hub/v1/subscribe', param: { topicID: 'healthy', retention: undefined } },
+        ])
+        expect(events.filter((event) => event.type === 'subscriptionFailed')).toEqual([])
+        await adapter.publish({
+          senderDID: 'did:test:device',
+          topicID: 'healthy',
+          payload: new Uint8Array([1]),
+        })
+      } finally {
+        release()
+        await adapter.dispose()
+      }
+    },
+    5000,
+  )
+
   test.each(['reconnect', 'retryNow', 'all fail'] as const)(
     'a replayed factory failure is isolated and recovers on %s',
     async (recovery) => {
@@ -2370,6 +2469,7 @@ describe('subscription proof factories', () => {
 test('a local proof failure does not hide an interrupted remote replay', async () => {
   const fakes: Array<FakeClient> = []
   const events: Array<HubLikeEvent> = []
+  const error = new Error('signer unavailable')
   let interrupted = false
   const adapter = createHubLike({
     runtime: createClockRuntime(),
@@ -2393,7 +2493,7 @@ test('a local proof failure does not hide an interrupted remote replay', async (
       subscriberDID: 'did:test:device',
       topicID: 'local',
       proof: async () => {
-        if (interrupted) throw new Error('signer unavailable')
+        if (interrupted) throw error
         return 'proof'
       },
     })
@@ -2402,6 +2502,11 @@ test('a local proof failure does not hide an interrupted remote replay', async (
     req(fakes[0]).endChannel()
     await pollUntil({ predicate: () => fakes.length >= 3, timeoutMs: 500 })
     expect(events.filter((event) => event.type === 'connected')).toHaveLength(1)
+    const failure = events.find(
+      (event) => event.type === 'subscriptionFailed' && event.topicID === 'local',
+    )
+    expect(failure).toEqual({ type: 'subscriptionFailed', topicID: 'local', error })
+    if (failure?.type === 'subscriptionFailed') expect(failure.error).toBe(error)
     interrupted = false
     await pollUntil({
       predicate: () => events.filter((event) => event.type === 'connected').length === 2,

@@ -290,6 +290,16 @@ class HubLikeAdapter {
       ...(await Promise.allSettled(declared.map((topicID) => this.#topics.resubscribe(topicID)))),
     )
     this.#assertActive()
+    for (const [i, result] of results.entries()) {
+      const topicID = topics[i]
+      if (
+        topicID != null &&
+        result.status === 'rejected' &&
+        isSubscriptionProofFailure(result.reason)
+      ) {
+        await this.#subscriptionFailed(topicID, result.reason)
+      }
+    }
     const denied = results.find(
       (result) =>
         result.status === 'rejected' &&
@@ -319,8 +329,8 @@ class HubLikeAdapter {
         this.#failedTopics.delete(topicID)
         continue
       }
-      await this.#subscriptionFailed(topicID, result.reason)
       if (isSubscriptionProofFailure(result.reason)) continue
+      await this.#subscriptionFailed(topicID, result.reason)
       const error = asHubError(result.reason)
       this.#logger?.warn('hub-like re-subscribe failed', {
         topicID,
@@ -687,9 +697,12 @@ class HubLikeAdapter {
     ...options
   }: HubBaseSubscribeParams): Promise<void> => {
     this.#assertActive()
-    if (this.#reconnectGate != null && this.#recoveryClient == null) {
+    if (this.#reconnectGate != null && this.#recoveryClient == null && options.proof == null) {
       this.#topics.retain(topicID, options)
       return
+    }
+    while (this.#reconnectGate != null && this.#recoveryClient == null) {
+      await this.#reconnectGate
     }
     if (this.#recoveryClient == null) await this.#ready()
     for (;;) {
