@@ -60,7 +60,7 @@ hub-protocol, hub-store, hub-server, hub-client, hub-tunnel (including `shared-h
      - `audience: string`, the authenticated hub DID.
      - `register`, `bind`, `prove`, `info` and `control`, with byte-typed parameters (`Uint8Array`). The adapter encodes base64.
    - `fetchTopic` gains `liveHead?: true`, so recovery can read the commit head with rendezvous-only authority.
-   - The planner verifies that Enkaku's client enforces `serverID` against the authenticated server identity. If it does not, PR 2 adds that check.
+   - Planning confirmed that Enkaku's client does not authenticate the server: `serverID` only sets `aud` on the client's signed requests. User ruling 2026-12-10: add server authentication in Enkaku. The chain capability lands after that Enkaku release, as the last PR 2 task, and the rest of PR 2 does not depend on it. The hub compares proof audiences after DID normalisation.
 
 3. **Publish fields.** `HubPublishParams` and `MuxPublishParams` gain `transition?: { rotation: Uint8Array; handover: Uint8Array | null; delegation: Uint8Array | null }` and `proof?` (the factory). The adapter maps them to the existing wire fields, omitting null handover and delegation (the wire takes strings, not null).
 
