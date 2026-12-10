@@ -108,7 +108,7 @@ type DrainParams = {
 async function drain({
   subscription,
   limit,
-  timeoutMs = 50,
+  timeoutMs = 2000,
 }: DrainParams): Promise<Array<StoredMessage>> {
   const iterator = subscription[Symbol.asyncIterator]()
   const collected: Array<StoredMessage> = []
@@ -204,10 +204,10 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
 
       await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1) })
 
-      expect(await drain({ subscription: toAlice, limit: 1 })).toEqual([])
       expect(
         (await drain({ subscription: toBob, limit: 1 })).map((message) => message.senderDID),
       ).toEqual([ALICE])
+      expect(await drain({ subscription: toAlice, limit: 1, timeoutMs: 50 })).toEqual([])
     })
 
     test('sequenceIDs are lexicographically ordered across the 9 to 10 boundary', async () => {

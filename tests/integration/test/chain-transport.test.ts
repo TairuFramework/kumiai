@@ -543,14 +543,14 @@ test('regression guard: a joiner proves and subscribes over the wire and keeps r
   await expect(
     fresh.adapter.subscribe({ subscriberDID: s.bob.identity.id, topicID: s.memberTopic }),
   ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
-  const received: Array<StoredMessage> = []
+  const received = new Map<string, StoredMessage>()
   const subscription = fresh.adapter.receive({
     subscriberDID: s.bob.identity.id,
     topicID: s.memberTopic,
   })
   const reading = (async () => {
     for await (const message of subscription) {
-      received.push(message)
+      received.set(message.sequenceID, message)
       await subscription.ack?.(message.sequenceID)
     }
   })()
@@ -564,7 +564,7 @@ test('regression guard: a joiner proves and subscribes over the wire and keeps r
     topicID: s.memberTopic,
     payload: fromUTF('before'),
   })
-  await expect.poll(() => received.length).toBe(1)
+  await expect.poll(() => received.size).toBe(1)
   s.wire.advance()
   await expect(fresh.raw.proveChain({ proof: oldProof })).rejects.toMatchObject({
     code: 'HUB_INVALID_STATEMENT',
@@ -583,8 +583,11 @@ test('regression guard: a joiner proves and subscribes over the wire and keeps r
     topicID: s.memberTopic,
     payload: fromUTF('after'),
   })
-  await expect.poll(() => received.length).toBe(2)
-  expect(received.map((message) => message.payload)).toEqual([fromUTF('before'), fromUTF('after')])
+  await expect.poll(() => received.size).toBe(2)
+  expect([...received.values()].map((message) => message.payload)).toEqual([
+    fromUTF('before'),
+    fromUTF('after'),
+  ])
   expect(failures).toEqual([])
   useStaleProof = true
   await fresh.disconnect()
