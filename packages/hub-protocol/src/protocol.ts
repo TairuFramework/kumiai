@@ -8,6 +8,17 @@ const sequenceIDSchema = { type: 'string', pattern: '^[0-9]+$', maxLength: 64 } 
 
 const statementSchema = { type: 'string', contentEncoding: 'base64', maxLength: 4096 } as const
 
+const transitionSchema = {
+  type: 'object',
+  properties: {
+    rotation: statementSchema,
+    handover: statementSchema,
+    delegation: statementSchema,
+  },
+  required: ['rotation'],
+  additionalProperties: false,
+} as const
+
 export const hubProtocol = {
   'hub/v1/chain/register': {
     type: 'request',
@@ -65,7 +76,10 @@ export const hubProtocol = {
     type: 'request',
     param: {
       type: 'object',
-      properties: { chainID: topicIDSchema },
+      properties: {
+        chainID: topicIDSchema,
+        nodes: { type: 'array', items: topicIDSchema, maxItems: 2 },
+      },
       required: ['chainID'],
       additionalProperties: false,
     },
@@ -75,9 +89,23 @@ export const hubProtocol = {
         genesis: statementSchema,
         controllerKey: { type: ['string', 'null'], contentEncoding: 'base64', maxLength: 4096 },
         controllerSeq: { type: 'integer' },
+        controllerIndex: { type: 'integer', minimum: 0 },
+        nodes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              nodeID: topicIDSchema,
+              state: { type: ['string', 'null'], enum: ['live', 'superseded', 'dead', null] },
+              adoptedChild: { type: ['string', 'null'] },
+            },
+            required: ['nodeID', 'state', 'adoptedChild'],
+            additionalProperties: false,
+          },
+        },
         handovers: { type: 'array', items: { type: 'string', contentEncoding: 'base64' } },
       },
-      required: ['genesis', 'controllerKey', 'controllerSeq', 'handovers'],
+      required: ['genesis', 'controllerKey', 'controllerSeq', 'controllerIndex', 'handovers'],
       additionalProperties: false,
     },
   },
@@ -197,6 +225,7 @@ export const hubProtocol = {
               senderDID: { type: 'string' },
               topicID: topicIDSchema,
               payload: { type: 'string', contentEncoding: 'base64' },
+              transition: transitionSchema,
             },
             required: ['sequenceID', 'senderDID', 'topicID', 'payload'],
             additionalProperties: false,
@@ -240,6 +269,7 @@ export const hubProtocol = {
         senderDID: { type: 'string' },
         topicID: topicIDSchema,
         payload: { type: 'string', contentEncoding: 'base64' },
+        transition: transitionSchema,
         logPosition: { type: 'string', maxLength: 64 },
       },
       required: ['sequenceID', 'senderDID', 'topicID', 'payload'],

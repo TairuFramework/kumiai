@@ -207,6 +207,7 @@ test('witness and controller adoptions enforce chain authority over the wire', a
       genesis,
       controllerKey: toB64(nextController.publicKey),
       controllerSeq: 0,
+      controllerIndex: 1,
       handovers: [handoverWire],
     })
     const second = await b.client.publish({
@@ -249,6 +250,7 @@ test('witness and controller adoptions enforce chain authority over the wire', a
       genesis,
       controllerKey: toB64(nextController.publicKey),
       controllerSeq: 1,
+      controllerIndex: 1,
       handovers: [handoverWire],
     })
     await expect(

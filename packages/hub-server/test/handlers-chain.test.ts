@@ -170,6 +170,13 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
 const invalid = { code: 'HUB_INVALID_STATEMENT' }
 
 describe('chain handlers', () => {
+  test('chain/info reports controllerIndex 0 at genesis', async () => {
+    const { handlers } = await setup()
+    await expect(handlers['hub/v1/chain/info'](context({ chainID }))).resolves.toMatchObject({
+      controllerIndex: 0,
+    })
+  })
+
   test('an in-flight unbound fetch reauthorises after binding before its snapshot', async () => {
     const entered = Promise.withResolvers<void>()
     const resume = Promise.withResolvers<void>()
@@ -395,6 +402,7 @@ describe('chain handlers', () => {
       genesis: toB64(genesis()),
       controllerKey: toB64(controller.publicKey),
       controllerSeq: 0,
+      controllerIndex: 0,
       handovers: [],
     })
   })

@@ -49,6 +49,7 @@ export type ChainInfoResult = {
   genesis: string
   controllerKey: string | null
   controllerSeq: number
+  controllerIndex: number
   handovers: Array<string>
 }
 export type AuthorizePublishParams = {
@@ -431,6 +432,7 @@ export function createChainLayer({
         genesis: toB64(info.chain.genesis),
         controllerKey: info.controllerKey === null ? null : toB64(info.controllerKey),
         controllerSeq: info.chain.controllerSeq,
+        controllerIndex: info.handovers.length,
         handovers: info.handovers.map((bytes) => toB64(bytes)),
       }
     },

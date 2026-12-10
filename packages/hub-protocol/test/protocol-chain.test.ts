@@ -75,24 +75,71 @@ const cases = [
   {
     name: 'info',
     param: { chainID: ID },
-    result: { genesis: GENESIS, controllerKey: null, controllerSeq: 0, handovers: [] },
+    result: {
+      genesis: GENESIS,
+      controllerKey: null,
+      controllerSeq: 0,
+      controllerIndex: 0,
+      handovers: [],
+    },
     invalidParams: [{ chainID: false }, { chainID: ID.slice(1) }],
     invalidResults: [
-      { genesis: GENESIS, controllerKey: null, controllerSeq: '0', handovers: [] },
-      { genesis: GENESIS, controllerKey: null, controllerSeq: 0.5, handovers: [] },
-      { genesis: false, controllerKey: null, controllerSeq: 0, handovers: [] },
-      { genesis: GENESIS, controllerKey: false, controllerSeq: 0, handovers: [] },
-      { genesis: GENESIS, controllerKey: null, controllerSeq: 0, handovers: [false] },
+      {
+        genesis: GENESIS,
+        controllerKey: null,
+        controllerIndex: 0,
+        controllerSeq: '0',
+        handovers: [],
+      },
+      {
+        genesis: GENESIS,
+        controllerKey: null,
+        controllerIndex: 0,
+        controllerSeq: 0.5,
+        handovers: [],
+      },
+      { genesis: false, controllerKey: null, controllerIndex: 0, controllerSeq: 0, handovers: [] },
+      {
+        genesis: GENESIS,
+        controllerKey: false,
+        controllerIndex: 0,
+        controllerSeq: 0,
+        handovers: [],
+      },
+      {
+        genesis: GENESIS,
+        controllerKey: null,
+        controllerIndex: 0,
+        controllerSeq: 0,
+        handovers: [false],
+      },
     ],
-    paramSchema: { properties: { chainID: id }, required: ['chainID'] },
+    paramSchema: {
+      properties: { chainID: id, nodes: { type: 'array', items: id, maxItems: 2 } },
+      required: ['chainID'],
+    },
     resultSchema: {
       properties: {
         genesis: statement,
         controllerKey: { type: ['string', 'null'], contentEncoding: 'base64', maxLength: 4096 },
         controllerSeq: { type: 'integer' },
+        controllerIndex: { type: 'integer', minimum: 0 },
+        nodes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              nodeID: id,
+              state: { type: ['string', 'null'], enum: ['live', 'superseded', 'dead', null] },
+              adoptedChild: { type: ['string', 'null'] },
+            },
+            required: ['nodeID', 'state', 'adoptedChild'],
+            additionalProperties: false,
+          },
+        },
         handovers: { type: 'array', items: { type: 'string', contentEncoding: 'base64' } },
       },
-      required: ['genesis', 'controllerKey', 'controllerSeq', 'handovers'],
+      required: ['genesis', 'controllerKey', 'controllerSeq', 'controllerIndex', 'handovers'],
     },
   },
   {
@@ -186,6 +233,70 @@ describe('chain procedure schemas', () => {
     for (const procedure of ['hub/v1/subscribe', 'hub/v1/topic/fetch'] as const) {
       expect(hubProtocol[procedure].param.properties.proof).toEqual(statement)
       expect(hubProtocol[procedure].param.additionalProperties).toBe(false)
+    }
+  })
+})
+
+describe('chain transport fields', () => {
+  test.each([
+    hubProtocol['hub/v1/topic/fetch'].result.properties.messages.items,
+    hubProtocol['hub/v1/receive'].receive,
+  ])('message transitions require rotation and omit absent statements', (schema) => {
+    const validate = createValidator(schema)
+    const message = { sequenceID: '1', senderDID: 'did:key:sender', topicID: ID, payload: GENESIS }
+    for (const transition of [
+      { rotation: GENESIS },
+      { rotation: GENESIS, handover: GENESIS, delegation: GENESIS },
+    ]) {
+      expect(validate({ ...message, transition }).issues).toBeUndefined()
+    }
+    for (const transition of [
+      { rotation: GENESIS, handover: null },
+      { rotation: GENESIS, delegation: null },
+      { handover: GENESIS },
+      { rotation: GENESIS, unknown: true },
+    ]) {
+      expect(validate({ ...message, transition }).issues).toBeDefined()
+    }
+  })
+
+  test('chain/info limits requested nodes to two', () => {
+    const validate = createValidator(hubProtocol['hub/v1/chain/info'].param)
+    expect(validate({ chainID: ID, nodes: [ID, ID] }).issues).toBeUndefined()
+    expect(validate({ chainID: ID, nodes: [ID, ID, ID] }).issues).toBeDefined()
+    expect(validate({ chainID: ID, nodes: ['invalid'] }).issues).toBeDefined()
+  })
+
+  test('chain/info requires a nonnegative integer controller index', () => {
+    const validate = createValidator(hubProtocol['hub/v1/chain/info'].result)
+    const result = { genesis: GENESIS, controllerKey: null, controllerSeq: 0, handovers: [] }
+    expect(validate(result).issues).toBeDefined()
+    expect(validate({ ...result, controllerIndex: 0 }).issues).toBeUndefined()
+    for (const controllerIndex of [-1, 0.5]) {
+      expect(validate({ ...result, controllerIndex }).issues).toBeDefined()
+    }
+  })
+
+  test('chain/info describes known and unknown node states', () => {
+    const validate = createValidator(hubProtocol['hub/v1/chain/info'].result)
+    const result = {
+      genesis: GENESIS,
+      controllerKey: null,
+      controllerSeq: 0,
+      controllerIndex: 0,
+      handovers: [],
+    }
+    for (const state of ['live', 'superseded', 'dead', null]) {
+      expect(
+        validate({ ...result, nodes: [{ nodeID: ID, state, adoptedChild: null }] }).issues,
+      ).toBeUndefined()
+    }
+    for (const node of [
+      { nodeID: ID, state: 'unknown', adoptedChild: null },
+      { nodeID: ID, state: 'live' },
+      { nodeID: ID, state: null, adoptedChild: null, unknown: true },
+    ]) {
+      expect(validate({ ...result, nodes: [node] }).issues).toBeDefined()
     }
   })
 })

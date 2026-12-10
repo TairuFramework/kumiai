@@ -2,6 +2,12 @@ import type { EventEmitter } from '@sozai/event'
 
 import type { ChainView, ReadScope } from './chain-rules.js'
 
+export type StoredTransition = {
+  rotation: Uint8Array
+  handover: Uint8Array | null
+  delegation: Uint8Array | null
+}
+
 export type StoredMessage = {
   sequenceID: string
   senderDID: string
@@ -9,6 +15,7 @@ export type StoredMessage = {
   payload: Uint8Array
   nodeID?: string | null
   binding?: TopicBinding | null
+  transition?: StoredTransition
   logPosition?: string
 }
 
@@ -223,14 +230,20 @@ export type ChainProofRecord = {
 export type RegisterChainParams = { chain: ChainRecord; root: ChainNodeRecord }
 export type BindTopicsParams = { chainID: string; did: string; topicIDs: Array<string> }
 export type GetTopicBindingParams = { topicID: string }
-export type GetChainParams = { chainID: string }
+export type GetChainParams = { chainID: string; nodes?: Array<string> }
 export type GetNodeParams = { chainID: string; nodeID: string }
 export type RecordProofParams = { chainID: string; did: string; nodeID: string }
 export type ChainProofParams = { chainID: string; did: string }
 export type TopicBinding = { chainID: string; kind: ChainTopicKind }
+export type ChainNodeStatus = {
+  nodeID: string
+  state: ChainNodeState | null
+  adoptedChild: string | null
+}
 export type ChainInfo = {
   chain: ChainRecord
   handovers: Array<Uint8Array>
+  nodes?: Array<ChainNodeStatus>
   controllerKey: Uint8Array | null
 }
 export type RecordedProof = { node: string; live: boolean; adoptedChild: string | null }
