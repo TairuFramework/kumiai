@@ -1,4 +1,4 @@
-import type { MailboxHub } from '@kumiai/hub-tunnel'
+import type { HubFetchTopicParams, HubFetchTopicResult, MailboxHub } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
@@ -24,6 +24,55 @@ function recoveryRequests(hub: FakeHub, recoverySecret: Uint8Array): Array<unkno
 }
 
 describe('the commit lane is pull-driven', () => {
+  test('a commit frame with transition metadata reaches processCommit with its arrival topic', async () => {
+    const transition = {
+      rotation: new Uint8Array([1, 2]),
+      handover: new Uint8Array([3, 4]),
+      delegation: new Uint8Array([5, 6]),
+    }
+    class TransitionHub extends FakeHub {
+      async fetchTopic(params: HubFetchTopicParams): Promise<HubFetchTopicResult> {
+        const result = await super.fetchTopic(params)
+        return {
+          ...result,
+          messages: result.messages.map((message) => ({ ...message, transition })),
+        }
+      }
+    }
+    const hub = new TransitionHub()
+    const recoverySecret = new Uint8Array(32).fill(0x16)
+    await publishCommit({ hub, senderDID: 'alice', recoverySecret, epoch: 1 })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
+    try {
+      await expect.poll(() => bob.mls.seen()).toBe(1)
+      expect(bob.mls.lastTransition()).toEqual({
+        ...transition,
+        topicID: commitTopic(recoverySecret),
+      })
+      expect(bob.mls.lastSender()).toBe('alice')
+      expect(bob.mls.commits()).toBe(0)
+      expect(bob.mls.epoch()).toBe(1)
+    } finally {
+      await bob.peer.dispose()
+    }
+  })
+
+  test('regression guard: a frame without metadata reaches processCommit without transition', async () => {
+    const hub = new FakeHub()
+    const recoverySecret = new Uint8Array(32).fill(0x17)
+    await publishCommit({ hub, senderDID: 'alice', recoverySecret, epoch: 1 })
+    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
+    try {
+      await expect.poll(() => bob.mls.seen()).toBe(1)
+      expect(bob.mls.lastTransition()).toBeUndefined()
+      expect(bob.mls.lastSender()).toBe('alice')
+      expect(bob.mls.commits()).toBe(1)
+      expect(bob.mls.epoch()).toBe(2)
+    } finally {
+      await bob.peer.dispose()
+    }
+  })
+
   test('a member that subscribes after commits have landed converges by pulling them', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x11)

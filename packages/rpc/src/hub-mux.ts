@@ -5,7 +5,10 @@ import {
   type StoredMessage,
 } from '@kumiai/hub-protocol'
 import type {
+  HubChainCapability,
   HubFetchTopicResult,
+  HubProofFactory,
+  HubPublishTransition,
   HubReceiveSubscription,
   HubSubscribeOptions,
   LogHub,
@@ -71,12 +74,17 @@ export type MuxPublishParams = {
   retain?: 'log' | 'mailbox'
   expectedHead?: string | null
   publishID?: string
+  transition?: HubPublishTransition
+  proof?: HubProofFactory
 }
 
 export type MuxFetchTopicParams = {
   topicID: string
   after?: string
   limit?: number
+  proof?: HubProofFactory
+  liveHead?: true
+  bound?: true
 }
 
 export type OnInboundParams = {
@@ -86,6 +94,7 @@ export type OnInboundParams = {
 }
 
 export type HubMux = {
+  chain: HubChainCapability | undefined
   readonly bus: BroadcastBus
   readonly mailbox: MailboxHub
   publish: (params: MuxPublishParams) => Promise<{ sequenceID: string }>
@@ -485,6 +494,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
         ...(params.retain != null ? { retain: params.retain } : {}),
         ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
         ...(params.publishID != null ? { publishID: params.publishID } : {}),
+        ...(params.transition != null ? { transition: params.transition } : {}),
+        ...(params.proof != null ? { proof: params.proof } : {}),
       }),
     )
   }
@@ -499,11 +510,17 @@ export function createHubMux(params: HubMuxParams): HubMux {
         topicID: params.topicID,
         ...(params.after != null ? { after: params.after } : {}),
         ...(params.limit != null ? { limit: params.limit } : {}),
+        ...(params.proof != null ? { proof: params.proof } : {}),
+        ...(params.liveHead === true ? { liveHead: params.liveHead } : {}),
+        ...(params.bound === true ? { bound: params.bound } : {}),
       }),
     )
   }
 
   return {
+    get chain() {
+      return hub.chain
+    },
     bus,
     mailbox,
     publish,

@@ -1353,6 +1353,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
                 }
                 const result = await port.processCommit({
                   commit: commitFrame.commit,
+                  ...(message.transition != null
+                    ? { transition: { ...message.transition, topicID: message.topicID } }
+                    : {}),
                   context: {
                     senderDID: message.senderDID,
                     ...resolvers,

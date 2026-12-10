@@ -16,6 +16,7 @@ import { createRuntime } from '@sozai/runtime'
 
 import type {
   CommitHeader,
+  CommitTransition,
   GroupMLS,
   HubAnchorKeys,
   OpenedRecoveryVerdict,
@@ -31,6 +32,7 @@ export type MemoryGroupMLS = GroupMLS & {
   commits: () => number
   seen: () => number
   lastSender: () => string | undefined
+  lastTransition: () => CommitTransition | undefined
   ledgerIDs: () => Array<string>
   fold: () => Map<string, string>
   leaves: () => Array<string>
@@ -463,6 +465,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
   let commits = restored?.commits ?? 0
   let seen = restored?.seen ?? 0
   let lastSender: string | undefined
+  let lastTransition: CommitTransition | undefined
   let ledger: Array<string> = restored?.ledger ?? []
   let ledgerHead = restored?.ledgerHead ?? memoryLedgerHead([])
   const bodies = new Map<string, string>(restored?.bodies)
@@ -816,6 +819,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     commits: () => commits,
     seen: () => seen,
     lastSender: () => lastSender,
+    lastTransition: () => lastTransition,
     ledgerIDs: () => [...ledger],
     leaves: () => occupiedDIDs(),
     async rosterEntries() {
@@ -903,6 +907,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     },
     async processCommit({ commit, context, transition }) {
       lastSender = context.senderDID
+      lastTransition = transition
       seen += 1
       const parsed = decodeMemoryCommit(commit)
       if (parsed == null) {
