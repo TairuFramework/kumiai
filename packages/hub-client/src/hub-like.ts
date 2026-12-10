@@ -28,6 +28,7 @@ import type {
   DeviceHubReceiveParams,
   HubLikeEvent,
   HubLikeEvents,
+  HubReceiveMessage,
   ReceiveChannel,
   ReconnectingDeviceHub,
 } from './hub-like-types.js'
@@ -55,6 +56,16 @@ const DEFAULT_BACKOFF_JITTER = 0.25
 const INTERRUPTED_SUBSCRIBE_WAIT_MS = DEFAULT_BACKOFF_BASE_MS
 
 const DISPOSED_SENTINEL = Symbol('disposed')
+
+function decodeTransition(
+  transition: NonNullable<HubReceiveMessage['transition']>,
+): NonNullable<StoredMessage['transition']> {
+  return {
+    rotation: fromB64(transition.rotation),
+    handover: transition.handover != null ? fromB64(transition.handover) : null,
+    delegation: transition.delegation != null ? fromB64(transition.delegation) : null,
+  }
+}
 
 class HubLikeAdapter {
   #createClient: (signal: AbortSignal) => Client<HubProtocol> | Promise<Client<HubProtocol>>
@@ -382,6 +393,7 @@ class HubLikeAdapter {
           senderDID: value.senderDID,
           topicID: value.topicID,
           payload: fromB64(value.payload),
+          ...(value.transition != null ? { transition: decodeTransition(value.transition) } : {}),
           ...(value.logPosition != null ? { logPosition: value.logPosition } : {}),
         })
         this.#proven = true
@@ -548,6 +560,8 @@ class HubLikeAdapter {
     retain,
     expectedHead,
     publishID,
+    transition,
+    proof,
   }: HubPublishParams): Promise<{ sequenceID: string }> => {
     if (senderDID !== this.#localDID) {
       this.#logger?.warn('hub-like publish senderDID does not match localDID', {
@@ -559,31 +573,64 @@ class HubLikeAdapter {
     const result = await pacedRequest({
       pacer: this.#pacer,
       signal: this.#controller.signal,
-      request: () =>
-        client.request('hub/v1/publish', {
-          param: { topicID, payload: toB64(payload), retain, expectedHead, publishID },
-        }),
-    }).catch(rethrowHubError)
+      request: async () => {
+        const signedProof = await proof?.()
+        return await client
+          .request('hub/v1/publish', {
+            param: {
+              topicID,
+              payload: toB64(payload),
+              retain,
+              expectedHead,
+              publishID,
+              ...(transition != null ? { rotation: toB64(transition.rotation) } : {}),
+              ...(transition?.handover != null ? { handover: toB64(transition.handover) } : {}),
+              ...(transition?.delegation != null
+                ? { delegation: toB64(transition.delegation) }
+                : {}),
+              ...(signedProof != null ? { proof: signedProof } : {}),
+            },
+          })
+          .catch(rethrowHubError)
+      },
+    })
     return { sequenceID: result.sequenceID }
   }
   fetchTopic = async ({
     topicID,
     after,
     limit,
+    proof,
+    liveHead,
+    bound,
   }: HubFetchTopicParams): Promise<HubFetchTopicResult> => {
     const client = await this.#ready()
     const result = await pacedRequest({
       pacer: this.#pacer,
       signal: this.#controller.signal,
-      request: () => client.request('hub/v1/topic/fetch', { param: { topicID, after, limit } }),
-      tokens: 0,
-    }).catch(rethrowHubError)
+      request: async () => {
+        const signedProof = await proof?.()
+        return await client
+          .request('hub/v1/topic/fetch', {
+            param: {
+              topicID,
+              after,
+              limit,
+              ...(liveHead != null ? { liveHead } : {}),
+              ...(signedProof != null ? { proof: signedProof } : {}),
+            },
+          })
+          .catch(rethrowHubError)
+      },
+      tokens: bound === true ? 1 : 0,
+    })
     return {
       messages: result.messages.map((message) => ({
         sequenceID: message.sequenceID,
         senderDID: message.senderDID,
         topicID: message.topicID,
         payload: fromB64(message.payload),
+        ...(message.transition != null ? { transition: decodeTransition(message.transition) } : {}),
         logPosition: message.sequenceID,
       })),
       head: result.head,

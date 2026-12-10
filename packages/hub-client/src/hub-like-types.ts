@@ -32,6 +32,11 @@ export type HubReceiveMessage = {
   topicID: string
   payload: string
   logPosition?: string
+  transition?: {
+    rotation: string
+    handover?: string
+    delegation?: string
+  }
 }
 
 export type ReceiveChannel = ChannelCall<
