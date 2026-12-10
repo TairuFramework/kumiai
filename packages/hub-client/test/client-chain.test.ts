@@ -3,6 +3,8 @@ import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
 import {
+  decodeHubStatement,
+  decodeSignedHubStatement,
   deriveBoundTopicID,
   deriveChainID,
   deriveNodeID,
@@ -30,13 +32,13 @@ import {
 } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { defer } from '@sozai/async'
-import { fromUTF, toB64, toB64U } from '@sozai/codec'
+import { fromB64, fromUTF, toB64, toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { HubClient } from '../src/client.js'
 import { asHubError } from '../src/hub-errors.js'
-import { createHubLike } from '../src/hub-like.js'
+import { createHubLike, type HubLikeEvent } from '../src/hub-like.js'
 import { createRequestPacer, type RequestPacer } from '../src/request-pacer.js'
 
 const chainErrors = [
@@ -110,7 +112,7 @@ function signed(statement: HubStatement, signer: HubKeyPair) {
 }
 
 async function chainFixture(
-  options: { pacer?: RequestPacer; store?: HubStore; metadata?: boolean } = {},
+  options: { pacer?: RequestPacer; store?: HubStore; metadata?: boolean; now?: () => number } = {},
 ) {
   const transports = new DirectTransports<
     AnyServerMessageOf<HubProtocol>,
@@ -124,6 +126,7 @@ async function chainFixture(
     store,
     transport: transports.server,
     purge: false,
+    now: options.now,
   })
   const client = new Client<HubProtocol>({
     identity,
@@ -166,7 +169,7 @@ async function chainFixture(
           node,
           audience: serverIdentity.id,
           requesterDID,
-          issuedAt: Math.floor(Date.now() / 1000),
+          issuedAt: options.now?.() ?? Math.floor(Date.now() / 1000),
         },
         root,
       ),
@@ -240,10 +243,33 @@ async function chainFixture(
     transport: receiverTransports.client,
   })
   const receiverAPI = new HubClient({ client: receiverClient })
+  const receiverClients: Array<Client<HubProtocol>> = []
+  const receiverConnections = [receiverTransports]
   const receiver = createHubLike({
     runtime: createRuntime(),
     localDID: receiverIdentity.id,
-    createClient: () => receiverClient,
+    backoffBaseMs: 5,
+    backoffMaxMs: 20,
+    backoffJitter: 0,
+    createClient: () => {
+      if (receiverClients.length === 0) {
+        receiverClients.push(receiverClient)
+        return receiverClient
+      }
+      const next = new DirectTransports<
+        AnyServerMessageOf<HubProtocol>,
+        AnyClientMessageOf<HubProtocol>
+      >()
+      receiverConnections.push(next)
+      hub.server.handle(next.server)
+      const nextClient = new Client<HubProtocol>({
+        identity: receiverIdentity,
+        serverID: serverIdentity.id,
+        transport: next.client,
+      })
+      receiverClients.push(nextClient)
+      return nextClient
+    },
   })
   return {
     adapter,
@@ -256,6 +282,9 @@ async function chainFixture(
     receiver,
     receiverIdentity,
     receiverAPI,
+    reconnectReceiver: async () => {
+      await receiverClients.at(-1)?.dispose()
+    },
     chainID,
     rendezvousProof: () => {
       return toB64(
@@ -265,7 +294,7 @@ async function chainFixture(
             chainID,
             audience: serverIdentity.id,
             requesterDID: identity.id,
-            issuedAt: Math.floor(Date.now() / 1000),
+            issuedAt: options.now?.() ?? Math.floor(Date.now() / 1000),
           },
           rendezvous,
         ),
@@ -275,7 +304,7 @@ async function chainFixture(
       await receiver.dispose()
       await adapter.dispose()
       await hub.dispose()
-      await receiverTransports.dispose()
+      await Promise.all(receiverConnections.map((connection) => connection.dispose()))
       await transports.dispose()
     },
   }
@@ -499,4 +528,60 @@ test.each(['publish', 'fetch'] as const)(
       await f.dispose()
     }
   },
+)
+
+test.each([false, true])(
+  'a bound subscription replays after 300 s (stale proof: %s)',
+  async (stale) => {
+    let now = Math.floor(Date.now() / 1000)
+    const f = await chainFixture({ now: () => now })
+    const events: Array<HubLikeEvent> = []
+    const proofs: Array<string> = []
+    const first = f.proof(f.receiverIdentity.id)
+    f.receiver.events?.on('status', (event) => {
+      events.push(event)
+    })
+    const subscription = f.receiver.receive({
+      subscriberDID: f.receiverIdentity.id,
+      topicID: f.topicID,
+    })
+    try {
+      await f.receiver.subscribe({
+        subscriberDID: f.receiverIdentity.id,
+        topicID: f.topicID,
+        proof: async () => {
+          const proof = stale ? first : f.proof(f.receiverIdentity.id)
+          proofs.push(proof)
+          return proof
+        },
+      })
+      now += 301
+      await f.reconnectReceiver()
+      if (stale) {
+        await vi.waitFor(() => {
+          expect(events.find((event) => event.type === 'subscriptionFailed')).toMatchObject({
+            type: 'subscriptionFailed',
+            topicID: f.topicID,
+            error: expect.any(InvalidStatementError),
+          })
+        })
+      } else {
+        await vi.waitFor(() => {
+          expect(events.filter((event) => event.type === 'connected')).toHaveLength(2)
+        })
+        const replay = proofs[1]
+        if (replay == null) throw new Error('missing replay proof')
+        expect(
+          decodeHubStatement(decodeSignedHubStatement(fromB64(replay)).statement),
+        ).toMatchObject({ kind: 'proof', issuedAt: now })
+        const next = subscription[Symbol.asyncIterator]().next()
+        const published = await f.adapter.publish(f.params)
+        expect((await next).value).toMatchObject({ sequenceID: published.sequenceID })
+      }
+    } finally {
+      subscription.return?.()
+      await f.dispose()
+    }
+  },
+  5000,
 )

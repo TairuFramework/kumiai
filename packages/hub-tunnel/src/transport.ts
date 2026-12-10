@@ -27,6 +27,7 @@ export type MailboxHubEvent =
   | { type: 'reconnecting' }
   | { type: 'connected' }
   | { type: 'disconnected' }
+  | { type: 'subscriptionFailed'; topicID: string; error: unknown }
 
 export type MailboxHubEvents = EventEmitter<{ status: MailboxHubEvent }>
 

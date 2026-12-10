@@ -18,7 +18,12 @@ import { toB64 } from '@sozai/codec'
 import { createRuntime as createClockRuntime, type Fetch } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { type CreateHubLikeParams, createHubLike, isAccessDenied } from '../src/hub-like.js'
+import {
+  type CreateHubLikeParams,
+  createHubLike,
+  type HubLikeEvent,
+  isAccessDenied,
+} from '../src/hub-like.js'
 import { createRequestPacer, HUB_REQUEST_PACE, type RequestPacer } from '../src/request-pacer.js'
 import { startTestRelay, type TestRelay } from './support/relay.js'
 
@@ -2162,3 +2167,247 @@ describe('createHubLike — reconnect backoff', () => {
     expect(() => createHubLike({ ...params, backoffMaxMs: -1 })).toThrow(RangeError)
   })
 })
+
+describe('subscription proof factories', () => {
+  test.each([
+    new Error('signing failed'),
+    new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'local signing denied' }),
+    new RequestError({ code: 'HUB_RATE_LIMITED', message: 'local signing busy' }),
+  ])(
+    'subscribe rejects with the factory error while the connection stays healthy (%s)',
+    async (error) => {
+      const fakes: Array<FakeClient> = []
+      let denied = 0
+      let calls = 0
+      const adapter = createHubLike({
+        runtime: createClockRuntime(),
+        localDID: 'did:test:device',
+        createClient: () => {
+          const fake = createFakeClient()
+          fakes.push(fake)
+          return fake.client
+        },
+        onAccessDenied: async () => {
+          denied++
+        },
+        backoffBaseMs: 5,
+        backoffMaxMs: 20,
+        backoffJitter: 0,
+      })
+      try {
+        await expect(
+          adapter.subscribe({
+            subscriberDID: 'did:test:device',
+            topicID: 'failed',
+            proof: async () => {
+              calls++
+              throw error
+            },
+          }),
+        ).rejects.toBe(error)
+        expect(calls).toBe(1)
+        await adapter.publish({
+          senderDID: 'did:test:device',
+          topicID: 'healthy',
+          payload: new Uint8Array([1]),
+        })
+        expect(denied).toBe(0)
+        expect(fakes).toHaveLength(1)
+        req(fakes[0]).endChannel()
+        await pollUntil({ predicate: () => fakes.length === 2, timeoutMs: 2000 })
+        await adapter.retryNow()
+        expect(calls).toBe(1)
+        expect(req(fakes[1]).requests.filter((r) => r.procedure === 'hub/v1/subscribe')).toEqual([])
+      } finally {
+        await adapter.dispose()
+      }
+    },
+    5000,
+  )
+
+  test.each(['reconnect', 'retryNow', 'all fail'] as const)(
+    'a replayed factory failure is isolated and recovers on %s',
+    async (recovery) => {
+      const fakes: Array<FakeClient> = []
+      const events: Array<HubLikeEvent> = []
+      const error = new RequestError({
+        code: ErrorCodes.ACCESS_DENIED,
+        message: 'local signer unavailable',
+      })
+      let fail = false
+      let denied = 0
+      let calls = 0
+      const adapter = createHubLike({
+        runtime: createClockRuntime(),
+        localDID: 'did:test:device',
+        createClient: () => {
+          const fake = createFakeClient()
+          fakes.push(fake)
+          return fake.client
+        },
+        onAccessDenied: async () => {
+          denied++
+        },
+        backoffBaseMs: 5,
+        backoffMaxMs: 20,
+        backoffJitter: 0,
+      })
+      adapter.events?.on('status', (event) => {
+        events.push(event)
+      })
+      try {
+        await adapter.subscribe({
+          subscriberDID: 'did:test:device',
+          topicID: 'signed',
+          proof: async () => {
+            calls++
+            if (fail) throw error
+            return 'fresh-proof'
+          },
+        })
+        if (recovery !== 'all fail') {
+          await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'healthy' })
+        }
+        fail = true
+        req(fakes[0]).endChannel()
+        await pollUntil({
+          predicate: () => events.some((event) => event.type === 'subscriptionFailed'),
+          timeoutMs: 2000,
+        })
+        await pollUntil({
+          predicate: () => events.filter((event) => event.type === 'connected').length === 2,
+          timeoutMs: 2000,
+        })
+        expect(events.find((event) => event.type === 'subscriptionFailed')).toEqual({
+          type: 'subscriptionFailed',
+          topicID: 'signed',
+          error,
+        })
+        expect(
+          req(fakes[1])
+            .requests.filter((r) => r.procedure === 'hub/v1/subscribe')
+            .map((r) => r.param),
+        ).toEqual(recovery === 'all fail' ? [] : [{ topicID: 'healthy', retention: undefined }])
+        await delay(80)
+        expect(calls).toBe(2)
+        expect(fakes).toHaveLength(2)
+        expect(denied).toBe(0)
+        await adapter.publish({
+          senderDID: 'did:test:device',
+          topicID: 'healthy',
+          payload: new Uint8Array([1]),
+        })
+        fail = false
+        if (recovery === 'reconnect') req(fakes[1]).endChannel()
+        else expect(await adapter.retryNow()).toBe(true)
+        await pollUntil({ predicate: () => calls === 3, timeoutMs: 2000 })
+        await pollUntil({
+          predicate: () =>
+            req(fakes.at(-1)).requests.some(
+              (r) =>
+                r.procedure === 'hub/v1/subscribe' &&
+                (r.param as { topicID: string }).topicID === 'signed',
+            ),
+          timeoutMs: 2000,
+        })
+        await adapter.retryNow()
+        expect(calls).toBe(3)
+      } finally {
+        await adapter.dispose()
+      }
+    },
+    5000,
+  )
+
+  test('a queued subscription calls its factory after its turn and pacer admission', async () => {
+    const grants: Array<() => void> = []
+    const calls: Array<string> = []
+    const fake = createFakeClient()
+    const adapter = createHubLike({
+      runtime: createClockRuntime(),
+      localDID: 'did:test:device',
+      createClient: () => fake.client,
+      pacer: { acquire: () => new Promise<void>((resolve) => grants.push(resolve)) },
+    })
+    const first = adapter.subscribe({
+      subscriberDID: 'did:test:device',
+      topicID: 'queued',
+      proof: async () => {
+        calls.push('first')
+        return 'first'
+      },
+    })
+    const second = adapter.subscribe({
+      subscriberDID: 'did:test:device',
+      topicID: 'queued',
+      proof: async () => {
+        calls.push('second')
+        return 'second'
+      },
+    })
+    void Promise.resolve(second).catch(() => {})
+    try {
+      await pollUntil({ predicate: () => grants.length === 1, timeoutMs: 2000 })
+      expect(calls).toEqual([])
+      grants.shift()?.()
+      await first
+      await pollUntil({ predicate: () => grants.length === 1, timeoutMs: 2000 })
+      expect(calls).toEqual(['first'])
+      grants.shift()?.()
+      await second
+      expect(calls).toEqual(['first', 'second'])
+      expect(fake.requests.map((r) => r.param)).toEqual([
+        { topicID: 'queued', retention: undefined, proof: 'first' },
+        { topicID: 'queued', retention: undefined, proof: 'second' },
+      ])
+    } finally {
+      grants.shift()?.()
+      await adapter.dispose()
+    }
+  }, 5000)
+})
+
+test('a local proof failure does not hide an interrupted remote replay', async () => {
+  const fakes: Array<FakeClient> = []
+  const events: Array<HubLikeEvent> = []
+  let interrupted = false
+  const adapter = createHubLike({
+    runtime: createClockRuntime(),
+    localDID: 'did:test:device',
+    createClient: () => {
+      const fake = createFakeClient({
+        subscribeError: () => (interrupted ? new Error('connection lost') : undefined),
+      })
+      fakes.push(fake)
+      return fake.client
+    },
+    backoffBaseMs: 5,
+    backoffMaxMs: 20,
+    backoffJitter: 0,
+  })
+  adapter.events?.on('status', (event) => {
+    events.push(event)
+  })
+  try {
+    await adapter.subscribe({
+      subscriberDID: 'did:test:device',
+      topicID: 'local',
+      proof: async () => {
+        if (interrupted) throw new Error('signer unavailable')
+        return 'proof'
+      },
+    })
+    await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'remote' })
+    interrupted = true
+    req(fakes[0]).endChannel()
+    await pollUntil({ predicate: () => fakes.length >= 3, timeoutMs: 500 })
+    expect(events.filter((event) => event.type === 'connected')).toHaveLength(1)
+    interrupted = false
+    await pollUntil({
+      predicate: () => events.filter((event) => event.type === 'connected').length === 2,
+      timeoutMs: 2000,
+    })
+  } finally {
+    await adapter.dispose()
+  }
+}, 5000)

@@ -57,8 +57,9 @@ export type DeviceHub = MailboxHub & {
 }
 
 export type HubLikeEvent =
-  | Exclude<MailboxHubEvent, { type: 'disconnected' }>
+  | Exclude<MailboxHubEvent, { type: 'disconnected' | 'subscriptionFailed' }>
   | { type: 'disconnected'; error?: unknown }
+  | { type: 'subscriptionFailed'; topicID: string; error: unknown }
 
 export type HubLikeEvents = EventEmitter<{ status: HubLikeEvent }>
 

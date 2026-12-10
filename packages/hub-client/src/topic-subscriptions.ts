@@ -8,6 +8,19 @@ import { asHubError, isPermanentSubscribeFailure } from './hub-errors.js'
 import { pacedRequest } from './paced-request.js'
 import type { RequestPacer } from './request-pacer.js'
 
+const PROOF_FAILURE = Symbol('subscription proof failure')
+
+type SubscriptionProofFailure = {
+  type: typeof PROOF_FAILURE
+  error: unknown
+}
+
+export function isSubscriptionProofFailure(error: unknown): error is SubscriptionProofFailure {
+  return (
+    typeof error === 'object' && error != null && 'type' in error && error.type === PROOF_FAILURE
+  )
+}
+
 export type TopicSubscriptionsParams = {
   pacer: RequestPacer
   signal: AbortSignal
@@ -87,8 +100,8 @@ export class TopicSubscriptions {
           })
         } catch (error) {
           if (
-            error instanceof RequestError &&
-            isPermanentSubscribeFailure(asHubError(error)) &&
+            (isSubscriptionProofFailure(error) ||
+              (error instanceof RequestError && isPermanentSubscribeFailure(asHubError(error)))) &&
             this.#topicOptions.get(topicID) === options
           ) {
             this.#topicOptions.set(topicID, previousOptions)
@@ -99,6 +112,7 @@ export class TopicSubscriptions {
       this.retain(topicID, options)
       return true
     } catch (error) {
+      if (isSubscriptionProofFailure(error)) throw error.error
       const hubError = asHubError(error)
       if (!(error instanceof RequestError)) {
         this.#armTopic(topicID)
@@ -229,8 +243,14 @@ export class TopicSubscriptions {
   async #subscribeTopic(topicID: string, options?: HubSubscribeOptions): Promise<void> {
     const client = this.#topicClient()
     const before = this.#pendingRemovals.get(topicID)
+    let proof: string | undefined
+    try {
+      proof = await options?.proof?.()
+    } catch (error) {
+      throw { type: PROOF_FAILURE, error } satisfies SubscriptionProofFailure
+    }
     const { generation } = await client.request('hub/v1/subscribe', {
-      param: { topicID, retention: options?.retention },
+      param: { topicID, retention: options?.retention, ...(proof != null ? { proof } : {}) },
     })
     this.#topicGenerations.set(topicID, generation)
     const removal = this.#pendingRemovals.get(topicID)
