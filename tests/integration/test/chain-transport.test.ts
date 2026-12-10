@@ -172,7 +172,7 @@ type Setup = {
   proof: (member: RealMember) => Promise<string>
 }
 
-async function setup(promoteBob = false): Promise<Setup> {
+async function setup({ promoteBob = false, proveBob = true } = {}): Promise<Setup> {
   const genesisKey = key(1)
   const controller = key(2)
   const real = await createRealGroupFactory(createLedgerEntrySlot, {
@@ -241,6 +241,7 @@ async function setup(promoteBob = false): Promise<Setup> {
     [b, bob],
     [c, carol],
   ] as const) {
+    if (member === bob && !proveBob) continue
     await connection.raw.proveChain({ proof: await proof(member) })
   }
   await a.raw.bindChain({ chainID: toB64U(chainID), tags: [memberTag] })
@@ -528,15 +529,18 @@ test('regression guard: a bound commit published through one peer mux is receive
 })
 
 test('regression guard: a joiner proves and subscribes over the wire and keeps receiving after a reconnect past 300 s', async () => {
-  const s = await setup()
+  const s = await setup({ proveBob: false })
   const fresh = s.wire.connect(s.bob.identity)
   const issued: Array<number> = []
+  const oldProof = await s.proof(s.bob)
+  let useStaleProof = false
   const proof = async () => {
     issued.push(s.wire.now())
-    return s.proof(s.bob)
+    return useStaleProof ? oldProof : s.proof(s.bob)
   }
-  const oldProof = await s.proof(s.bob)
-  await fresh.raw.proveChain({ proof: oldProof })
+  await expect(
+    fresh.adapter.subscribe({ subscriberDID: s.bob.identity.id, topicID: s.memberTopic }),
+  ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
   const received: Array<StoredMessage> = []
   const subscription = fresh.adapter.receive({
     subscriberDID: s.bob.identity.id,
@@ -580,6 +584,10 @@ test('regression guard: a joiner proves and subscribes over the wire and keeps r
   await expect.poll(() => received.length).toBe(2)
   expect(received.map((message) => message.payload)).toEqual([fromUTF('before'), fromUTF('after')])
   expect(failures).toEqual([])
+  useStaleProof = true
+  await fresh.disconnect()
+  await expect.poll(() => failures[0]).toMatchObject({ code: 'HUB_INVALID_STATEMENT' })
+  expect(issued.slice(0, 3)).toEqual([NOW, NOW + 301, NOW + 301])
 })
 
 async function seedAccepted(s: Setup) {
@@ -680,7 +688,7 @@ for (const mismatch of ['rotation', 'sender'] as const) {
 
 for (const parentState of ['live', 'superseded', 'dead'] as const) {
   test(`regression guard: never accepted replay from a ${parentState} parent ${parentState === 'live' ? 'clears a head mismatch' : 'rejects as superseded'}`, async () => {
-    const s = await setup(true)
+    const s = await setup({ promoteBob: true })
     const { pending, rotation, transition } = await removal({ s })
     const journal = createMemoryCommitJournal()
     const entry = entryFor({ pending, transition, epoch: Number(s.alice.handle.epoch) })
