@@ -366,8 +366,9 @@ async function peerFixture({
   const realMLS = port(member)
   const localTopic = commitTopic(await realMLS.exportRecoverySecret())
   const outbound = (topicID: string) => (topicID === localTopic ? s.topicID : topicID)
-  const inbound = (message: StoredMessage): StoredMessage =>
-    message.topicID === s.topicID ? { ...message, topicID: localTopic } : message
+  const inbound = (message: StoredMessage): StoredMessage => {
+    return message.topicID === s.topicID ? { ...message, topicID: localTopic } : message
+  }
   const live: Array<StoredMessage> = []
   const fetched: Array<StoredMessage> = []
   const published: Array<{ sequenceID: string }> = []
@@ -378,8 +379,9 @@ async function peerFixture({
     events: adapter.events,
     chain: adapter.chain,
     subscribe: (params) => adapter.subscribe({ ...params, topicID: outbound(params.topicID) }),
-    unsubscribe: (params) =>
-      adapter.unsubscribe?.({ ...params, topicID: outbound(params.topicID) }),
+    unsubscribe: (params) => {
+      return adapter.unsubscribe?.({ ...params, topicID: outbound(params.topicID) })
+    },
     publish: async (params) => {
       try {
         const result = await adapter.publish({ ...params, topicID: outbound(params.topicID) })

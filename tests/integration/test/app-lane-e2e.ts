@@ -112,18 +112,18 @@ export function createMemoryCommitJournal(): MemoryCommitJournal {
   let entry: JournalEntry | null = null
   return {
     put: async (next: JournalEntry) => {
-      entry = next
+      entry = structuredClone(next)
     },
     markAccepted: async ({ publishID, sequenceID }) => {
       if (entry?.publishID !== publishID) return
       entry = { ...entry, acceptedAs: sequenceID }
     },
-    get: async () => entry,
+    get: async () => structuredClone(entry),
     clear: async (publishID: string) => {
       if (entry?.publishID !== publishID) return
       entry = null
     },
-    slot: () => entry,
+    slot: () => structuredClone(entry),
   }
 }
 

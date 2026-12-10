@@ -85,15 +85,16 @@ function logHubOver(store: HubStore): ConformanceLogHub {
       await chain(() => store.unsubscribe({ subscriberDID, topicID }))
     },
     receive,
-    publish: (publishParams) =>
-      chain(async () => {
+    publish: (publishParams) => {
+      return chain(async () => {
         if (publishParams.proof != null) await publishParams.proof()
         if (publishParams.proof != null || publishParams.transition != null)
           throw new Error('Store adapter does not support chain publishes')
         return await store.publish(publishParams)
-      }),
-    fetchTopic: (fetchParams) =>
-      chain(async () => {
+      })
+    },
+    fetchTopic: (fetchParams) => {
+      return chain(async () => {
         if (fetchParams.proof != null) await fetchParams.proof()
         if (
           fetchParams.proof != null ||
@@ -107,7 +108,8 @@ function logHubOver(store: HubStore): ConformanceLogHub {
           after: fetchParams.after,
           limit: fetchParams.limit,
         })
-      }),
+      })
+    },
   }
 }
 

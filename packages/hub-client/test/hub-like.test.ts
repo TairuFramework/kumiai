@@ -407,7 +407,7 @@ describe('createHubLike — round-trip against a real relay', () => {
   }, 20000)
 })
 
-type FakeRequest = { procedure: string; param: unknown }
+type FakeRequest = { procedure: string; param: { topicID: string } | undefined }
 
 type FakeClient = {
   client: Client<HubProtocol>
@@ -488,7 +488,7 @@ function createFakeClient(options: FakeClientOptions = {}): FakeClient {
 
   const client = {
     createChannel: () => channel,
-    request: async (procedure: string, config?: { param?: unknown }) => {
+    request: async (procedure: string, config?: { param?: { topicID: string } }) => {
       requests.push({ procedure, param: config?.param })
       if (procedure === 'hub/v1/publish') {
         const error = options.publishError?.(publishes++)
@@ -496,7 +496,7 @@ function createFakeClient(options: FakeClientOptions = {}): FakeClient {
         return { sequenceID: `seq-${seq++}` }
       }
       if (procedure === 'hub/v1/subscribe') {
-        const param = config?.param as { topicID: string } | undefined
+        const param = config?.param
         const error = param == null ? undefined : options.subscribeError?.(param.topicID)
         if (error != null) throw error
         const gate = options.subscribeGate
@@ -2358,12 +2358,11 @@ describe('subscription proof factories', () => {
         else expect(await adapter.retryNow()).toBe(true)
         await pollUntil({ predicate: () => calls === 3, timeoutMs: 2000 })
         await pollUntil({
-          predicate: () =>
-            req(fakes.at(-1)).requests.some(
-              (r) =>
-                r.procedure === 'hub/v1/subscribe' &&
-                (r.param as { topicID: string }).topicID === 'signed',
-            ),
+          predicate: () => {
+            return req(fakes.at(-1)).requests.some((r) => {
+              return r.procedure === 'hub/v1/subscribe' && r.param?.topicID === 'signed'
+            })
+          },
           timeoutMs: 2000,
         })
         await adapter.retryNow()

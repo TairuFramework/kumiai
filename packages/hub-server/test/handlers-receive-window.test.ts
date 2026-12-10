@@ -352,7 +352,7 @@ describe('hub/v1/receive ack window', () => {
         payload: new Uint8Array([1]),
       }
       live.push(message.sequenceID)
-      registry.getClient(DID)?.sendMessage?.(message as never)
+      registry.getClient(DID)?.sendMessage?.(message)
     }
     await settle()
     expect(written).toHaveLength(4)
@@ -417,7 +417,7 @@ test('transition bytes consume the receive window', async () => {
           delegation: new Uint8Array(1200),
         },
       }
-      registry.getClient(DID)?.sendMessage?.(message as never)
+      registry.getClient(DID)?.sendMessage?.(message)
     }
     await until(() => written.length > 0)
     await settle()

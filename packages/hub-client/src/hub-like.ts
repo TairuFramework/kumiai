@@ -314,12 +314,13 @@ class HubLikeAdapter {
         await this.#subscriptionFailed(topicID, result.reason)
       }
     }
-    const denied = results.find(
-      (result) =>
+    const denied = results.find((result) => {
+      return (
         result.status === 'rejected' &&
         !isSubscriptionProofFailure(result.reason) &&
-        isAccessDenied(result.reason),
-    )
+        isAccessDenied(result.reason)
+      )
+    })
     if (denied?.status === 'rejected') throw denied.reason
     if (topics.length === 0) return
     if (
