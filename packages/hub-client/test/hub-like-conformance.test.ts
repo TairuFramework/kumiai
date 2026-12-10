@@ -177,6 +177,8 @@ function hubLikeOverRelay(limits: HubLimits): ConformanceLogHub {
           senderDID: identityFor(params.senderDID).id,
           topicID: toWireTopic(params.topicID),
           payload: params.payload,
+          proof: params.proof,
+          transition: params.transition,
           ...(params.retain != null ? { retain: params.retain } : {}),
           ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
           ...(params.publishID != null ? { publishID: params.publishID } : {}),
@@ -187,6 +189,9 @@ function hubLikeOverRelay(limits: HubLimits): ConformanceLogHub {
         const result = await deviceFor(params.subscriberDID).fetchTopic({
           subscriberDID: identityFor(params.subscriberDID).id,
           topicID: toWireTopic(params.topicID),
+          proof: params.proof,
+          liveHead: params.liveHead,
+          bound: params.bound,
           ...(params.after != null ? { after: params.after } : {}),
           ...(params.limit != null ? { limit: params.limit } : {}),
         })

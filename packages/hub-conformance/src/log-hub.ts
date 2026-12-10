@@ -14,12 +14,19 @@ export type ConformancePublishParams = {
   retain?: 'log' | 'mailbox'
   expectedHead?: string | null
   publishID?: string
+  transition?: {
+    rotation: Uint8Array
+    handover: Uint8Array | null
+    delegation: Uint8Array | null
+  }
+  proof?: () => Promise<string>
 }
 
 export type ConformanceMailboxHubSubscribeParams = {
   subscriberDID: string
   topicID: string
   retention?: number
+  proof?: () => Promise<string>
 }
 
 export type ConformanceMailboxHubUnsubscribeParams = {
@@ -44,6 +51,9 @@ export type ConformanceFetchTopicParams = {
   topicID: string
   after?: string
   limit?: number
+  proof?: () => Promise<string>
+  liveHead?: true
+  bound?: true
 }
 
 export type ConformanceFetchTopicResult = {
@@ -62,6 +72,7 @@ export type MailboxHubConformanceParams<Hub extends ConformanceMailboxHub> = {
   maxRetention: number
   maxDepth: number
   label: string
+  unsupportedChain?: true
 }
 
 const ALICE = 'did:key:alice'
@@ -123,6 +134,67 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
   const { createHub, maxRetention, maxDepth, label } = params
 
   describe(`${label}: MailboxHub conformance`, () => {
+    test.each(['subscribe', 'publish'] as const)(
+      '%s propagates a rejecting proof factory',
+      async (operation) => {
+        const hub = await createHub({ maxRetention, maxDepth })
+        const error = new Error('signer unavailable')
+        let calls = 0
+        const proof = async () => {
+          calls++
+          throw error
+        }
+        await expect(
+          Promise.resolve().then(async () => {
+            if (operation === 'subscribe') {
+              await hub.subscribe({ subscriberDID: BOB, topicID: TOPIC, proof })
+            } else {
+              await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1), proof })
+            }
+          }),
+        ).rejects.toBe(error)
+        expect(calls).toBe(1)
+      },
+    )
+
+    test.runIf(params.unsupportedChain === true).each(['subscribe', 'publish'] as const)(
+      '%s refuses unsupported proofs after signing',
+      async (operation) => {
+        const hub = await createHub({ maxRetention, maxDepth })
+        let calls = 0
+        const proof = async () => {
+          calls++
+          return 'signed-proof'
+        }
+        await expect(
+          Promise.resolve().then(async () => {
+            if (operation === 'subscribe') {
+              await hub.subscribe({ subscriberDID: BOB, topicID: TOPIC, proof })
+            } else {
+              await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1), proof })
+            }
+          }),
+        ).rejects.toBeInstanceOf(Error)
+        expect(calls).toBe(1)
+      },
+    )
+
+    test.runIf(params.unsupportedChain === true)(
+      'refuses unsupported transition metadata',
+      async () => {
+        const hub = await createHub({ maxRetention, maxDepth })
+        await expect(
+          hub.publish({
+            senderDID: ALICE,
+            topicID: TOPIC,
+            payload: payload(1),
+            retain: 'log',
+            transition: { rotation: payload(2), handover: null, delegation: null },
+          }),
+        ).rejects.toBeInstanceOf(Error)
+      },
+    )
+
     test('a publish is not echoed to its sender', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
       await subscribing({ hub, subscriberDID: ALICE, topicID: TOPIC })
@@ -202,6 +274,49 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
   testMailboxHubConformance(params)
 
   describe(`${label}: LogHub conformance`, () => {
+    test('fetch propagates a rejecting proof factory', async () => {
+      const hub = await createHub({ maxRetention, maxDepth })
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
+      const error = new Error('fetch signer unavailable')
+      let calls = 0
+      await expect(
+        hub.fetchTopic({
+          subscriberDID: BOB,
+          topicID: TOPIC,
+          proof: async () => {
+            calls++
+            throw error
+          },
+        }),
+      ).rejects.toBe(error)
+      expect(calls).toBe(1)
+    })
+
+    test
+      .runIf(params.unsupportedChain === true)
+      .each([{ proof: async () => 'signed-proof' }, { bound: true as const }])(
+      'refuses unsupported chain fetch %s',
+      async (options) => {
+        const hub = await createHub({ maxRetention, maxDepth })
+        await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
+        await expect(
+          hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC, ...options }),
+        ).rejects.toBeInstanceOf(Error)
+      },
+    )
+
+    test('refuses liveHead on an unbound topic instead of returning history', async () => {
+      const hub = await createHub({ maxRetention, maxDepth })
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
+      await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1), retain: 'log' })
+      await expect(
+        hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC, liveHead: true }),
+      ).rejects.toBeInstanceOf(Error)
+      expect((await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).messages).toHaveLength(
+        1,
+      )
+    })
+
     test('publishes become visible across topics before acknowledgement returns', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
       const other = `${TOPIC}:other`

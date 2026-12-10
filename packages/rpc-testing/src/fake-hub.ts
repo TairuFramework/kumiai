@@ -100,7 +100,12 @@ export class FakeHub implements LogHub {
     this.#permanentRefusals.set(topicID, error)
   }
 
-  subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void {
+  subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void | Promise<void> {
+    if (options.proof != null) {
+      return options.proof().then(() => {
+        throw new Error('This double does not support chain proofs')
+      })
+    }
     this.#subscribeAttempts.set(topicID, (this.#subscribeAttempts.get(topicID) ?? 0) + 1)
     const pending = this.#transientFailures.get(topicID) ?? 0
     if (pending > 0) {
@@ -134,6 +139,10 @@ export class FakeHub implements LogHub {
   }
 
   async publish(params: HubPublishParams): Promise<{ sequenceID: string }> {
+    if (params.proof != null) await params.proof()
+    if (params.proof != null || params.transition != null) {
+      throw new Error('This double does not support chain publishes')
+    }
     if (params.publishID != null) {
       const accepted = this.#publishRecords.get(params.publishID)
       if (accepted !== undefined) return { sequenceID: accepted }
@@ -194,6 +203,10 @@ export class FakeHub implements LogHub {
   }
 
   async fetchTopic(params: HubFetchTopicParams): Promise<HubFetchTopicResult> {
+    if (params.proof != null) await params.proof()
+    if (params.proof != null || params.liveHead === true || params.bound === true) {
+      throw new Error('This double does not support chain fetches')
+    }
     if (!this.#topics.get(params.topicID)?.has(params.subscriberDID)) {
       throw new NotSubscribedError(
         `${params.subscriberDID} is not a subscriber of ${params.topicID}`,

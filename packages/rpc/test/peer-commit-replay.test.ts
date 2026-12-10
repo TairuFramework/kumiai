@@ -59,7 +59,7 @@ async function journalledButNeverPublished(
 
 describe('restart replay closes the crash window', () => {
   test.each([true, false])(
-    'replay republishes the journalled transition bytes and publish identity unchanged (optional bytes: %s)',
+    'replay retains exact journalled transition bytes after chain publication is refused (optional bytes: %s)',
     async (withOptionalBytes) => {
       const hub = new FakeHub()
       const recoverySecret = new Uint8Array(32).fill(0x41)
@@ -104,20 +104,24 @@ describe('restart replay closes the crash window', () => {
         options: { restartOf: seed, journal },
       })
       try {
-        expect(await alice.peer.replay()).toEqual({})
-        expect(publishes).toHaveLength(1)
-        expect(publishes[0]).toMatchObject({
-          publishID: 'publish-that-never-landed',
-          expectedHead,
-          transition: {
-            rotation: new Uint8Array([0, 128, 255, 1]),
-            handover: withOptionalBytes ? new Uint8Array([255, 0, 129]) : null,
-            delegation: withOptionalBytes ? new Uint8Array([128, 1, 0, 255]) : null,
-          },
-        })
-        expect(publishes[0]).not.toHaveProperty('proof')
-        expect(journal.slot()).toBeNull()
-        expect(alice.mls.epoch()).toBe(3)
+        await expect(alice.peer.replay()).rejects.toThrow(
+          'This double does not support chain publishes',
+        )
+        expect(publishes.length).toBeGreaterThan(0)
+        for (const published of publishes) {
+          expect(published).toMatchObject({
+            publishID: 'publish-that-never-landed',
+            expectedHead,
+            transition: {
+              rotation: new Uint8Array([0, 128, 255, 1]),
+              handover: withOptionalBytes ? new Uint8Array([255, 0, 129]) : null,
+              delegation: withOptionalBytes ? new Uint8Array([128, 1, 0, 255]) : null,
+            },
+          })
+          expect(published).not.toHaveProperty('proof')
+        }
+        expect(journal.slot()).toEqual(entry)
+        expect(alice.mls.epoch()).toBe(2)
       } finally {
         await alice.peer.dispose()
       }

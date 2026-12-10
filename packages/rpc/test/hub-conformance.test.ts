@@ -15,6 +15,7 @@ const MAX_DEPTH = 6
 
 testLogHubConformance({
   label: 'FakeHub',
+  unsupportedChain: true,
   createHub: (options) => new FakeHub(options),
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
@@ -22,6 +23,7 @@ testLogHubConformance({
 
 testLogHubConformance({
   label: 'DurableFakeHub',
+  unsupportedChain: true,
   createHub: (options) => new DurableFakeHub(options),
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,

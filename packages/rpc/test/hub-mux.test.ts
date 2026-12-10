@@ -65,14 +65,16 @@ describe('createHubMux', () => {
       })
       expect(published?.transition).toBe(transition)
       expect(published?.proof).toBe(proof)
-      await mux.fetchTopic({
-        topicID: 'topic:chain',
-        after: '0000000000000001',
-        limit: 2,
-        proof,
-        liveHead: true,
-        bound: true,
-      })
+      await expect(
+        mux.fetchTopic({
+          topicID: 'topic:chain',
+          after: '0000000000000001',
+          limit: 2,
+          proof,
+          liveHead: true,
+          bound: true,
+        }),
+      ).rejects.toThrow('This double does not support chain fetches')
       expect(fetched).toEqual({
         subscriberDID: 'bob',
         topicID: 'topic:chain',

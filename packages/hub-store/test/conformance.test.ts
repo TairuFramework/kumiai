@@ -75,14 +75,39 @@ function logHubOver(store: HubStore): ConformanceLogHub {
 
   return {
     subscribe: async ({ subscriberDID, topicID, ...options }) => {
+      if (options.proof != null) {
+        await options.proof()
+        throw new Error('Store adapter does not support chain proofs')
+      }
       await chain(() => store.subscribe({ subscriberDID, topicID, retention: options?.retention }))
     },
     unsubscribe: async ({ subscriberDID, topicID }) => {
       await chain(() => store.unsubscribe({ subscriberDID, topicID }))
     },
     receive,
-    publish: (publishParams) => chain(() => store.publish(publishParams)),
-    fetchTopic: (fetchParams) => chain(() => store.fetchTopic(fetchParams)),
+    publish: (publishParams) =>
+      chain(async () => {
+        if (publishParams.proof != null) await publishParams.proof()
+        if (publishParams.proof != null || publishParams.transition != null)
+          throw new Error('Store adapter does not support chain publishes')
+        return await store.publish(publishParams)
+      }),
+    fetchTopic: (fetchParams) =>
+      chain(async () => {
+        if (fetchParams.proof != null) await fetchParams.proof()
+        if (
+          fetchParams.proof != null ||
+          fetchParams.liveHead === true ||
+          fetchParams.bound === true
+        )
+          throw new Error('Store adapter does not support chain fetches')
+        return await store.fetchTopic({
+          subscriberDID: fetchParams.subscriberDID,
+          topicID: fetchParams.topicID,
+          after: fetchParams.after,
+          limit: fetchParams.limit,
+        })
+      }),
   }
 }
 
@@ -114,6 +139,7 @@ describe.each(backends())('$name', (backend) => {
 
   testLogHubConformance({
     label: backend.name,
+    unsupportedChain: true,
     createHub: async (limits) => logHubOver(await storeFor(backend, limits)),
     maxRetention: MAX_RETENTION,
     maxDepth: MAX_DEPTH,

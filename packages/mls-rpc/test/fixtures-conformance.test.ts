@@ -7,6 +7,7 @@ import { createMemoryCommitJournal } from './fixtures/journal.js'
 
 testLogHubConformance({
   label: 'CAS fixture hub',
+  unsupportedChain: true,
   createHub: (options) => new FakeHub(options),
   maxRetention: DEFAULT_MAX_RETENTION,
   maxDepth: DEFAULT_MAX_DEPTH,

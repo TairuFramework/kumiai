@@ -155,7 +155,7 @@ export type HubChainCapability = {
 export type LogHub = HubBase & {
   publish: (params: HubPublishParams) => Promise<{ sequenceID: string }>
   fetchTopic: (params: HubFetchTopicParams) => Promise<HubFetchTopicResult>
-  readonly chain?: HubChainCapability
+  chain?: HubChainCapability
 }
 
 export type HubTunnelSessionID = string | { auto: true }

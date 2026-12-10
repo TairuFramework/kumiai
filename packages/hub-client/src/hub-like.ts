@@ -57,6 +57,20 @@ const INTERRUPTED_SUBSCRIBE_WAIT_MS = DEFAULT_BACKOFF_BASE_MS
 
 const DISPOSED_SENTINEL = Symbol('disposed')
 
+class RequestProofFailure extends Error {}
+
+async function requestProof(proof?: () => Promise<string>): Promise<string | undefined> {
+  try {
+    return await proof?.()
+  } catch (error) {
+    throw new RequestProofFailure('Request proof factory failed', { cause: error })
+  }
+}
+
+function rethrowRequestProofFailure(error: unknown): never {
+  throw error instanceof RequestProofFailure ? error.cause : error
+}
+
 function decodeTransition(
   transition: NonNullable<HubReceiveMessage['transition']>,
 ): NonNullable<StoredMessage['transition']> {
@@ -627,7 +641,7 @@ class HubLikeAdapter {
       pacer: this.#pacer,
       signal: this.#controller.signal,
       request: async () => {
-        const signedProof = await proof?.()
+        const signedProof = await requestProof(proof)
         return await client
           .request('hub/v1/publish', {
             param: {
@@ -646,7 +660,7 @@ class HubLikeAdapter {
           })
           .catch(rethrowHubError)
       },
-    })
+    }).catch(rethrowRequestProofFailure)
     return { sequenceID: result.sequenceID }
   }
   fetchTopic = async ({
@@ -662,7 +676,7 @@ class HubLikeAdapter {
       pacer: this.#pacer,
       signal: this.#controller.signal,
       request: async () => {
-        const signedProof = await proof?.()
+        const signedProof = await requestProof(proof)
         return await client
           .request('hub/v1/topic/fetch', {
             param: {
@@ -676,7 +690,7 @@ class HubLikeAdapter {
           .catch(rethrowHubError)
       },
       tokens: bound === true ? 1 : 0,
-    })
+    }).catch(rethrowRequestProofFailure)
     return {
       messages: result.messages.map((message) => ({
         sequenceID: message.sequenceID,

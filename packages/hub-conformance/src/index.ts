@@ -1095,6 +1095,8 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
 export type { HubChainConformanceParams } from './chain.js'
 export { testHubChainConformance } from './chain.js'
 export type {
+  ConformanceFetchTopicParams,
+  ConformanceFetchTopicResult,
   ConformanceMailboxHubReceiveParams,
   ConformanceMailboxHubSubscribeParams,
   ConformanceMailboxHubUnsubscribeParams,

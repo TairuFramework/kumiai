@@ -510,6 +510,8 @@ function createFakeClient(options: FakeClientOptions = {}): FakeClient {
         }
         return { subscribed: true, generation: String(++generation) }
       }
+      if (procedure === 'hub/v1/topic/fetch')
+        return { messages: [], head: null, oldest: null, gap: false }
       if (procedure === 'hub/v1/unsubscribe') return { unsubscribed: true }
       return {}
     },
@@ -2516,3 +2518,46 @@ test('a local proof failure does not hide an interrupted remote replay', async (
     await adapter.dispose()
   }
 }, 5000)
+
+describe('request proof factory failures', () => {
+  describe.each(['publish', 'fetch'] as const)('%s', (operation) => {
+    test.each([
+      new RateLimitedError('local signer busy'),
+      new RequestError({ code: 'HUB_RATE_LIMITED', message: 'local signer busy' }),
+    ])('preserves local rate-limit failure %s', async (error) => {
+      const fake = createFakeClient()
+      let calls = 0
+      const adapter = createHubLike({
+        runtime: createClockRuntime(),
+        localDID: 'did:test:device',
+        createClient: () => fake.client,
+      })
+      const proof = async () => {
+        calls++
+        if (calls === 1) throw error
+        return 'unexpected-retry'
+      }
+      try {
+        const result =
+          operation === 'publish'
+            ? adapter.publish({
+                senderDID: 'did:test:device',
+                topicID: 'local-failure',
+                payload: new Uint8Array([1]),
+                proof,
+              })
+            : adapter.fetchTopic({
+                subscriberDID: 'did:test:device',
+                topicID: 'local-failure',
+                proof,
+                bound: true,
+              })
+        await expect(result).rejects.toBe(error)
+        expect(calls).toBe(1)
+        expect(fake.requests).toEqual([])
+      } finally {
+        await adapter.dispose()
+      }
+    })
+  })
+})

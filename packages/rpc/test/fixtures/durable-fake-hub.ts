@@ -45,7 +45,12 @@ export class DurableFakeHub implements LogHub {
     this.#maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
   }
 
-  subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void {
+  subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void | Promise<void> {
+    if (options.proof != null) {
+      return options.proof().then(() => {
+        throw new Error('This double does not support chain proofs')
+      })
+    }
     if (options?.retention != null && options.retention > this.#maxRetention) {
       throw new RetentionExceededError(
         `Requested retention of ${options.retention}s exceeds the maximum of ${this.#maxRetention}s`,
@@ -67,6 +72,10 @@ export class DurableFakeHub implements LogHub {
   }
 
   async publish(params: HubPublishParams): Promise<{ sequenceID: string }> {
+    if (params.proof != null) await params.proof()
+    if (params.proof != null || params.transition != null) {
+      throw new Error('This double does not support chain publishes')
+    }
     if (params.publishID != null) {
       const accepted = this.#publishRecords.get(params.publishID)
       if (accepted !== undefined) return { sequenceID: accepted }
@@ -111,6 +120,10 @@ export class DurableFakeHub implements LogHub {
   }
 
   async fetchTopic(params: HubFetchTopicParams): Promise<HubFetchTopicResult> {
+    if (params.proof != null) await params.proof()
+    if (params.proof != null || params.liveHead === true || params.bound === true) {
+      throw new Error('This double does not support chain fetches')
+    }
     if (!this.#topics.get(params.topicID)?.has(params.subscriberDID)) {
       throw new NotSubscribedError(
         `${params.subscriberDID} is not a subscriber of ${params.topicID}`,

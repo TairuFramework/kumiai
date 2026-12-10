@@ -70,7 +70,12 @@ export class FakeHub {
     this.#events.fire('status', { type: 'disconnected' })
   }
 
-  subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void {
+  subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void | Promise<void> {
+    if (options.proof != null) {
+      return options.proof().then(() => {
+        throw new Error('This double does not support chain proofs')
+      })
+    }
     if (options?.retention != null && options.retention > this.#maxRetention) {
       throw new RetentionExceededError(
         `Requested retention of ${options.retention}s exceeds the maximum of ${this.#maxRetention}s`,
@@ -94,6 +99,10 @@ export class FakeHub {
   }
 
   async publish(params: FakeHubPublishParams): Promise<{ sequenceID: string }> {
+    if (params.proof != null) await params.proof()
+    if (params.proof != null || params.transition != null) {
+      throw new Error('This double does not support chain publishes')
+    }
     const sequenceID = String(++this.#sequence).padStart(12, '0')
     const message: FakeHubMessage = {
       sequenceID,
