@@ -21,11 +21,11 @@ catalog:
   '@hpke/core': 1.10.1
   'yaml': ^2.9.1
   'vitest': ^5.1.2
-  '@enkaku/client': ^0.23.11
+  '@enkaku/client': ^0.23.12
   '@enkaku/http-fetch': ^0.23.5
   '@enkaku/http-serve': ^0.23.5
   '@enkaku/protocol': ^0.23.7
-  '@enkaku/server': ^0.23.8
+  '@enkaku/server': ^0.23.9
   '@enkaku/transport': ^0.23.3
   '@kokuin/capability': ^0.9.0
   '@kokuin/controller': ^0.9.0
@@ -34,7 +34,7 @@ catalog:
   '@kokuin/token': ^0.9.0
   '@sozai/async': ^0.4.6
   '@sozai/bytes': ^0.1.0
-  '@sozai/codec': ^0.5.0
+  '@sozai/codec': ^0.5.1
   '@sozai/event': ^0.1.7
   '@sozai/http-server': ^0.2.3
   '@sozai/json': ^0.4.0
