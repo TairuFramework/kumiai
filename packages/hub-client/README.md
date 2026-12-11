@@ -157,3 +157,28 @@ The wrapper handles local fan-out, topic filtering, acknowledgement ownership an
 For each retained topic, the first supplied proof factory remains authoritative.
 Later proof-less subscriptions retain that factory. Conflicting factories keep the first, in both the adapter and RPC mux.
 A later subscriber can supply a factory when earlier subscribers supplied none.
+
+## Recovering from access denial
+
+`createHubLike` accepts `onAccessDenied?: () => Promise<boolean>`.
+The handler runs before the adapter tears down the refused connection.
+The handler must not await calls on the same adapter, such as `publish()` or `retryNow()`, because those calls wait for the handler.
+Return `true` only after changing the credentials or audience used by `createClient`.
+The adapter then reconnects through its normal backoff, retaining topics, subscription options, proof factories and open receive subscriptions.
+Repeated denials retain the growing backoff until the usual successful-connection or received-message reset.
+
+While the handler waits, callers follow the usual reconnect behaviour.
+The adapter queues acknowledgements and subscription changes, and honours unsubscriptions.
+`retryNow()` called during the handler waits for the next attempt without starting another connection during the handler.
+A call waiting before an attempt returns `false` if that attempt is denied, even when the handler repairs access.
+Each call waits for at most one further attempt and reports that attempt's result.
+Disposal completes independently of the handler, and ignores its eventual result.
+Concurrent denials share one handler decision. Denials from replaced connections are ignored.
+Unacknowledged deliveries follow the ordinary reconnect behaviour.
+
+Returning `false`, returning `undefined` at runtime, throwing, or omitting the handler makes the denial terminal.
+Terminal denial closes receive subscriptions and emits `{ type: 'disconnected', error }` with the original denial.
+Recovery emits `{ type: 'disconnected' }`, followed by `reconnecting` and `connected` as connection attempts progress.
+The caller whose open failed still receives the original denial. Later calls can succeed after recovery.
+
+This changes the handler return type from `Promise<void>` to `Promise<boolean>`.

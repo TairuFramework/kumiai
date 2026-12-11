@@ -8,9 +8,11 @@ import { HozonDB } from '@hozon/db'
 import { NodeSQLiteAdapter } from '@hozon/node-sqlite'
 import { PostgresAdapter } from '@hozon/postgres'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { createHubLike } from '@kumiai/hub-client'
 import { composeHubServer, type HubServerComposition } from '@kumiai/hub-http'
 import type { HubProtocol } from '@kumiai/hub-protocol'
-import { afterEach, beforeEach, describe, expect, inject, test } from 'vitest'
+import { createRuntime } from '@sozai/runtime'
+import { afterEach, beforeEach, describe, expect, inject, test, vi } from 'vitest'
 
 const TOPIC_ID = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE'
 const PAYLOAD = 'aGVsbG8='
@@ -177,6 +179,63 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
     })
     await reconnectedRecipient.request('hub/v1/subscribe', { param: { topicID: TOPIC_ID } })
     await expect(fetchMessage(reconnectedRecipient)).resolves.toMatchObject({ payload: PAYLOAD })
+  })
+
+  test('the same adapter receives after a restart changes the hub DID', async () => {
+    const db = open()
+    const { server: first, identity } = await start(db)
+    const url = first.url
+    const replacement = randomIdentity()
+    const device = randomIdentity()
+    let audience = identity.id
+    let repaired = 0
+    let connections = 0
+    const adapter = createHubLike({
+      runtime: createRuntime(),
+      localDID: device.id,
+      createClient: () => connect({ url, serverID: audience, identity: device }),
+      onAccessDenied: async () => {
+        audience = replacement.id
+        repaired++
+        return true
+      },
+      backoffBaseMs: 10,
+      backoffMaxMs: 100,
+      backoffJitter: 0,
+    })
+    adapter.events?.on('status', (event) => {
+      if (event.type === 'connected') connections++
+    })
+    try {
+      const stream = adapter.receive({ subscriberDID: device.id })
+      await adapter.subscribe({ subscriberDID: device.id, topicID: TOPIC_ID })
+      await first.dispose()
+      await db.close()
+      const { server: second } = await composeHubServer({
+        db: open(),
+        identity: replacement,
+        port: Number(new URL(url).port),
+        hostname: '127.0.0.1',
+        purge: false,
+      })
+      running.push({ server: second })
+      await second.listen()
+      await vi.waitFor(
+        () => {
+          expect(repaired).toBe(1)
+          expect(connections).toBeGreaterThanOrEqual(2)
+        },
+        { timeout: 5000 },
+      )
+      const sender = connect({ url, serverID: replacement.id })
+      const next = stream[Symbol.asyncIterator]().next()
+      const { sequenceID } = await sender.request('hub/v1/publish', {
+        param: { topicID: TOPIC_ID, payload: PAYLOAD },
+      })
+      await expect(next).resolves.toMatchObject({ done: false, value: { sequenceID } })
+    } finally {
+      await adapter.dispose()
+    }
   })
 
   test('reconnects fail fast during shutdown', async () => {
