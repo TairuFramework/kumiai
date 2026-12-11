@@ -162,6 +162,7 @@ A later subscriber can supply a factory when earlier subscribers supplied none.
 
 `createHubLike` accepts `onAccessDenied?: () => Promise<boolean>`.
 The handler runs before the adapter tears down the refused connection.
+The handler must not await calls on the same adapter, such as `publish()` or `retryNow()`, because those calls wait for the handler.
 Return `true` only after changing the credentials or audience used by `createClient`.
 The adapter then reconnects through its normal backoff, retaining topics, subscription options, proof factories and open receive subscriptions.
 Repeated denials retain the growing backoff until the usual successful-connection or received-message reset.

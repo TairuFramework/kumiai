@@ -108,7 +108,8 @@ class HubLikeAdapter {
   #backoffMaxMs: number
   #backoffJitter: number
   #connection = 0
-  #denial: { connection: number; error: unknown; task: Promise<boolean> } | null = null
+  #denial: { connection: number; error: unknown; task: Promise<boolean>; pending: boolean } | null =
+    null
   #client: Client<HubProtocol> | null = null
   #channel: ReceiveChannel | null = null
   #channelFailure: unknown = null
@@ -189,14 +190,16 @@ class HubLikeAdapter {
     if (this.#disposed) throw new Error('hub-like adapter disposed')
   }
 
-  #terminateIfDenied(error: unknown, connection: number): Promise<boolean> {
+  #settleDenial(error: unknown, connection: number): Promise<boolean> {
     if (!isAccessDenied(error)) return Promise.resolve(false)
     if (connection !== this.#connection || this.#terminalError != null || this.#disposed) {
       return Promise.resolve(true)
     }
     if (this.#denial?.connection === connection) return this.#denial.task
-    const task = this.#decideDenial(error)
-    this.#denial = { connection, error, task }
+    const task = this.#decideDenial(error).finally(() => {
+      if (this.#denial?.connection === connection) this.#denial.pending = false
+    })
+    this.#denial = { connection, error, task, pending: true }
     return task
   }
 
@@ -261,7 +264,6 @@ class HubLikeAdapter {
 
   #ensureOpen(): Promise<void> {
     this.#assertActive()
-    if (this.#reconnectGate != null) return this.#reconnectGate
     if (this.#opened) {
       return Promise.resolve()
     }
@@ -280,7 +282,7 @@ class HubLikeAdapter {
       })
       .catch(async (error) => {
         this.#openPromise = null
-        if (!(await this.#terminateIfDenied(error, connection))) this.#scheduleReconnect()
+        if (!(await this.#settleDenial(error, connection))) this.#scheduleReconnect()
         throw error
       })
     this.#openPromise = promise
@@ -480,7 +482,7 @@ class HubLikeAdapter {
         }
         await this.#subscriptionFailed(topicID, result.reason)
         if (isSubscriptionProofFailure(result.reason)) continue
-        if (await this.#terminateIfDenied(result.reason, connection)) return
+        if (await this.#settleDenial(result.reason, connection)) return
         if (isPermanentSubscribeFailure(asHubError(result.reason))) {
           this.#topics.forget(topicID)
           this.#failedTopics.delete(topicID)
@@ -540,7 +542,7 @@ class HubLikeAdapter {
       } finally {
         if (hold != null && this.#reconnectGate === hold.promise) this.#reconnectGate = null
         hold?.resolve()
-        this.#scheduleReconnect()
+        if (connection === this.#connection) this.#scheduleReconnect()
       }
     }
   }
@@ -550,10 +552,8 @@ class HubLikeAdapter {
       await channel.catch(() => {})
     }
     const refusal = caughtError ?? this.#channelFailure
-    if (isAccessDenied(refusal)) {
-      await this.#terminateIfDenied(refusal, connection)
-      return
-    }
+    if (await this.#settleDenial(refusal, connection)) return
+    if (isAccessDenied(refusal)) return
     if (connection !== this.#connection) return
     const reason =
       refusal instanceof Error && refusal.message ? refusal.message : 'receive loop ended'
@@ -597,7 +597,7 @@ class HubLikeAdapter {
         } finally {
           this.#wakeReconnect = null
         }
-        if (this.#denial?.connection === this.#connection && (await this.#denial.task)) return
+        if (this.#denial?.pending && (await this.#denial.task)) return
         if (this.#disposed) {
           return
         }
@@ -615,7 +615,8 @@ class HubLikeAdapter {
           void this.#emit({ type: 'connected' })
           return
         } catch (error) {
-          if (await this.#terminateIfDenied(error, connection)) return
+          if (await this.#settleDenial(error, connection)) return
+          if (isAccessDenied(error)) continue
           this.#recoveryClient = null
           const context = { attempt: this.#reconnectAttempt, error }
           if (this.#reconnectAttempt === 1) {
@@ -627,6 +628,7 @@ class HubLikeAdapter {
         }
       }
     } finally {
+      if (this.#denial?.pending) await this.#denial.task
       this.#recoveryClient = null
       this.#reconnectGate = null
       gate.resolve()
@@ -671,7 +673,7 @@ class HubLikeAdapter {
   retryNow = async (): Promise<boolean> => {
     this.#assertActive()
     const connection = this.#connection
-    if (this.#denial?.connection === connection && this.#client == null) {
+    if (this.#denial?.pending) {
       const attempt = defer<boolean>()
       this.#attemptWaiters.push(attempt.resolve)
       return attempt.promise
@@ -690,7 +692,7 @@ class HubLikeAdapter {
         } else {
           await this.#subscriptionFailed(topicID, result.reason)
           if (!isSubscriptionProofFailure(result.reason) && isAccessDenied(result.reason)) {
-            await this.#terminateIfDenied(result.reason, connection)
+            await this.#settleDenial(result.reason, connection)
             return false
           }
         }
