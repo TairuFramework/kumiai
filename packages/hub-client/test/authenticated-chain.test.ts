@@ -2,7 +2,7 @@ import { Client, ServerAuthenticationError } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { normalizeDID, randomIdentity } from '@kokuin/token'
-import type { HubProtocol } from '@kumiai/hub-protocol'
+import { type HubProtocol, NodeUnknownError } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
 import { createRuntime } from '@sozai/runtime'
@@ -72,6 +72,7 @@ test('the authenticated capability exists before opening and pins each connectio
   await expect(chain.info({ chainID: 'A'.repeat(43) })).rejects.toMatchObject({
     code: 'HUB_NODE_UNKNOWN',
   })
+  await expect(chain.info({ chainID: 'A'.repeat(43) })).rejects.toBeInstanceOf(NodeUnknownError)
   expect(f.reads()).toBe(reads + 1)
   expect(chain.audience).toBe(normalizeDID(f.identity.id))
   expect(f.reads()).toBe(reads + 1)
@@ -260,6 +261,9 @@ test('a failed first candidate does not establish an identity baseline', async (
   const replacement = f.change()
   await expect.poll(() => f.adapter.retryNow()).toBe(true)
   expect(chainOf(f.adapter).audience).toBe(replacement)
+  await expect(chainOf(f.adapter).info({ chainID: 'A'.repeat(43) })).rejects.toBeInstanceOf(
+    NodeUnknownError,
+  )
   f.change()
   await f.disconnect()
   await expect

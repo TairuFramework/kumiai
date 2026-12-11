@@ -105,3 +105,64 @@ for (const form of ['unsigned', 'other signer', 'other request'] as const) {
     )
   }
 }
+
+for (const operation of ['publish', 'fetchTopic', 'unsubscribe'] as const) {
+  test(`${operation} refuses an unsigned reply after a verified subscription`, async () => {
+    const wire = new DirectTransports<
+      AnyServerMessageOf<HubProtocol>,
+      AnyClientMessageOf<HubProtocol>
+    >()
+    const identity = randomIdentity()
+    const device = randomIdentity()
+    const adapter = createHubLike({
+      runtime: createRuntime(),
+      localDID: device.id,
+      authenticatedHub: {
+        identity: device,
+        getHubDID: () => identity.id,
+        createTransport: () => wire.client,
+      },
+    })
+    const responding = (async () => {
+      for (;;) {
+        const message = (await wire.server.read()).value
+        if (message == null) return
+        if (message.payload.typ !== 'request') continue
+        if (!isSignedToken(message) || typeof message.payload.jti !== 'string')
+          throw new Error('Expected signed request')
+        const subscribing = message.payload.prc === 'hub/v1/subscribe'
+        const payload = {
+          typ: 'result' as const,
+          rid: message.payload.rid,
+          req: message.payload.jti,
+          val: subscribing
+            ? { subscribed: true, generation: '1' }
+            : operation === 'publish'
+              ? { sequenceID: '1' }
+              : operation === 'unsubscribe'
+                ? { subscribed: false }
+                : { messages: [], head: null, oldest: null, gap: false },
+        }
+        await wire.server.write(
+          subscribing ? await identity.signToken({ payload }) : createUnsignedToken({ payload }),
+        )
+      }
+    })().catch(() => {})
+    try {
+      const topicID = 'A'.repeat(43)
+      await adapter.subscribe({ subscriberDID: device.id, topicID })
+      if (adapter.unsubscribe == null) throw new Error('Missing unsubscribe')
+      const request =
+        operation === 'publish'
+          ? adapter.publish({ senderDID: device.id, topicID, payload: new Uint8Array([1]) })
+          : operation === 'unsubscribe'
+            ? adapter.unsubscribe({ subscriberDID: device.id, topicID })
+            : adapter.fetchTopic({ subscriberDID: device.id, topicID })
+      await expect(request).rejects.toBeInstanceOf(ServerAuthenticationError)
+    } finally {
+      await adapter.dispose()
+      await wire.dispose()
+      await responding
+    }
+  })
+}

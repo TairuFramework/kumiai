@@ -23,7 +23,7 @@ export type AuthenticatedHubParams = {
   requestTimeoutMs?: number
 }
 
-export type CreateHubLikeParams = {
+type HubLikeBaseParams = {
   runtime: Runtime
   localDID: string
   onAccessDenied?: () => Promise<boolean>
@@ -34,13 +34,17 @@ export type CreateHubLikeParams = {
   backoffMaxMs?: number
   backoffJitter?: number
   pacer?: RequestPacer
-} & (
-  | {
-      createClient: (signal: AbortSignal) => Client<HubProtocol> | Promise<Client<HubProtocol>>
-      authenticatedHub?: never
-    }
-  | { authenticatedHub: AuthenticatedHubParams; createClient?: never }
-)
+}
+
+export type CreateHubLikeParams = HubLikeBaseParams & {
+  createClient: (signal: AbortSignal) => Client<HubProtocol> | Promise<Client<HubProtocol>>
+  authenticatedHub?: never
+}
+
+export type CreateAuthenticatedHubLikeParams = HubLikeBaseParams & {
+  authenticatedHub: AuthenticatedHubParams
+  createClient?: never
+}
 
 export type HubReceiveMessage = {
   sequenceID: string

@@ -172,3 +172,16 @@ for (const path of ['open', 'topic retry', 'retryNow'] as const) {
     expect(repairs).toBe(1)
   })
 }
+
+for (const reconnect of [false, true]) {
+  test(`a direct authentication failure retains its topic for ${reconnect ? 'reconnect' : 'retryNow'}`, async () => {
+    const f = scriptedHub()
+    f.setUnsigned(true)
+    await expect(f.subscribe('A'.repeat(43))).rejects.toBeInstanceOf(ServerAuthenticationError)
+    const attempts = f.subscribes()
+    f.setUnsigned(false)
+    if (reconnect) await f.disconnect()
+    await expect.poll(() => f.adapter.retryNow()).toBe(true)
+    expect(f.subscribes()).toBeGreaterThan(attempts)
+  })
+}

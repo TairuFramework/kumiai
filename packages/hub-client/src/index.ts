@@ -45,6 +45,7 @@ export {
 export { type FetchHubInfoParams, fetchHubInfo, type HubInfo } from './hub-info.js'
 export {
   type AuthenticatedHubParams,
+  type CreateAuthenticatedHubLikeParams,
   type CreateHubLikeParams,
   createHubLike,
   type DeviceHub,

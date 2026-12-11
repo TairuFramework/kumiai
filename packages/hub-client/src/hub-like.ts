@@ -29,6 +29,7 @@ import {
   rethrowHubError,
 } from './hub-errors.js'
 import type {
+  CreateAuthenticatedHubLikeParams,
   CreateHubLikeParams,
   DeviceHubReceiveParams,
   HubLikeEvent,
@@ -45,6 +46,7 @@ import { isSubscriptionProofFailure, TopicSubscriptions } from './topic-subscrip
 export { isAccessDenied } from './hub-errors.js'
 export type {
   AuthenticatedHubParams,
+  CreateAuthenticatedHubLikeParams,
   CreateHubLikeParams,
   DeviceHub,
   DeviceHubReceiveOptions,
@@ -146,7 +148,7 @@ class HubLikeAdapter {
   #pacer: RequestPacer
   #runtime: Runtime
 
-  constructor(params: CreateHubLikeParams) {
+  constructor(params: CreateHubLikeParams | CreateAuthenticatedHubLikeParams) {
     this.#runtime = params.runtime
     this.#createClient =
       params.authenticatedHub != null
@@ -270,10 +272,10 @@ class HubLikeAdapter {
     const hold = this.#reconnectGate == null ? defer<void>() : null
     if (hold != null) this.#reconnectGate = hold.promise
     this.#recoveryClient = null
-    this.#audience = null
     this.#acks.detach()
     const channel = this.#channel
     const client = this.#client
+    this.#recordVerifiedClient(client)
     this.#client = null
     this.#channel = null
     let recover = false
@@ -368,20 +370,22 @@ class HubLikeAdapter {
         throw this.#denial.error
       }
       this.#assertActive()
-      this.#lastAudience = this.#audience
-      this.#identityChangeApproved = false
-    } catch (error) {
-      this.#audience = null
-      throw error
     } finally {
       this.#opening = false
+    }
+  }
+
+  #recordVerifiedClient(client: Client<HubProtocol> | null): void {
+    if (this.#chain != null && client?.verifiedServerID != null) {
+      this.#lastAudience = normalizeDID(client.verifiedServerID)
+      this.#identityChangeApproved = false
     }
   }
 
   async #openConnection(): Promise<void> {
     const connection = this.#connection
     const previous = this.#client
-    this.#audience = null
+    this.#recordVerifiedClient(previous)
     this.#client = null
     this.#recoveryClient = null
     this.#proven = false
@@ -892,6 +896,9 @@ class HubLikeAdapter {
       let accepted: boolean
       try {
         accepted = await pending
+      } catch (error) {
+        if (error instanceof ServerAuthenticationError) this.#failedTopics.add(topicID)
+        throw error
       } finally {
         this.#pendingSubscribes.delete(settled)
       }
@@ -985,6 +992,8 @@ class HubLikeAdapter {
   }
 }
 
-export function createHubLike(params: CreateHubLikeParams): ReconnectingDeviceHub {
+export function createHubLike(
+  params: CreateHubLikeParams | CreateAuthenticatedHubLikeParams,
+): ReconnectingDeviceHub {
   return new HubLikeAdapter(params)
 }

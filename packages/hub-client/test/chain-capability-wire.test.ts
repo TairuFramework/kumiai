@@ -1,6 +1,6 @@
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
-import { createIdentity, normalizeDID, randomIdentity } from '@kokuin/token'
+import { createIdentity, normalizeDID } from '@kokuin/token'
 import {
   deriveBoundTopicID,
   deriveChainID,
@@ -25,7 +25,10 @@ for (const controller of [false, true]) {
       keys: [{ purpose: 'sig', alg: 'EdDSA' }],
       didMethod: 'peer:4',
     })
-    const device = randomIdentity()
+    const device = await createIdentity({
+      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
+      didMethod: 'peer:4',
+    })
     let now = Math.floor(Date.now() / 1000)
     const wire = new DirectTransports<
       AnyServerMessageOf<HubProtocol>,
@@ -41,7 +44,8 @@ for (const controller of [false, true]) {
     })
     const connections = [wire]
     let latest = wire
-    let pin: string = identity.id
+    if (identity.longForm == null) throw new Error('Missing long-form DID')
+    let pin: string = controller ? identity.longForm : identity.id
     const adapter = createHubLike({
       runtime: createRuntime(),
       localDID: device.id,
@@ -136,7 +140,7 @@ for (const controller of [false, true]) {
         },
       })
       now += 301
-      pin = normalizeDID(identity.id)
+      pin = controller ? identity.id : identity.longForm
       await latest.dispose()
       await expect.poll(() => issued.length).toBe(2)
       expect(issued[1]).toBe((issued[0] ?? 0) + 301)
