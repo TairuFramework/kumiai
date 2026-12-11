@@ -311,7 +311,7 @@ test('re-revoke after reset is proved at gen 2', async () => {
     merged: log,
     genFloor: 2,
   })
-  expect(claims).toEqual([{ kind: 'deny', did: target, ref: { chainIndex: 3 } }])
+  expect(claims).toEqual([{ kind: 'deny', did: target, ref: { chainIndex: 2 } }])
   for (const claim of claims)
     await expect(
       api.effectOf({ controller: f.did, log, claim, genFloor: 2 }),
@@ -324,7 +324,7 @@ test('re-revoke after reset is proved at gen 2', async () => {
         claim: { kind: 'deny', did: target, ref: { chainIndex: 1 } },
         genFloor: 2,
       }),
-  ).rejects.toThrow(expect.objectContaining({ reason: 'generation-floor' }))
+  ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
 })
 
 test('claimsFor output passes effectOf for every claim', async () => {
@@ -417,7 +417,7 @@ test('claimsFor proves a carried denial at the reset that introduces its generat
   const log = { chain: [f.inception, rev, reset], events: [] }
   expect(
     await api.claimsFor({ controller: f.did, recorded: undefined, merged: log, genFloor: 0 }),
-  ).toEqual([{ kind: 'deny', did: target, ref: { snapshot: 2 } }])
+  ).toEqual([{ kind: 'deny', did: target, ref: { snapshot: 1 } }])
 })
 
 test('memberDropIndices ignores resets and refuses unauthenticated snapshots', async () => {

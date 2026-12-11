@@ -271,7 +271,10 @@ testGroupMLSConformance({
   createBoundRecovery: (binding) =>
     createRealBoundRecovery({ makeAccess: boundAccess, options: {}, bindingKind: binding }),
   createGroup: async ({ size, id, hub }) => {
-    const committerIdentity = hub == null ? undefined : await createConformanceCommitter()
+    const committerIdentity =
+      hub == null
+        ? undefined
+        : await createConformanceCommitter(id.endsWith('delegated requester alias'))
     const group = await createRegistryGroup({
       size,
       id: `registry-mls-${id}`,

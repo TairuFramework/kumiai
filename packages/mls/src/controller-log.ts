@@ -17,6 +17,11 @@ export function asControllerLog(chain: ReadonlyArray<SignedEvent>): ControllerLo
   return { chain: [...chain], events: [] }
 }
 
+export function currentChainSegment(chain: ReadonlyArray<SignedEvent>): Array<SignedEvent> {
+  const generation = chain.at(-1)?.event.g
+  return chain.filter(({ event }, index) => index === 0 || event.g === generation)
+}
+
 export function hasChainRevoke(chain: ReadonlyArray<unknown>): boolean {
   return chain.some((signed) => {
     if (signed == null || typeof signed !== 'object' || !('event' in signed)) return false
@@ -162,7 +167,7 @@ export async function closureOf({
     events.push(signed)
     for (const parent of signed.event.p) needed.add(parent)
   }
-  return structuredClone({ chain: log.chain, events: events.reverse() })
+  return structuredClone({ chain: currentChainSegment(log.chain), events: events.reverse() })
 }
 
 export function isDetachedFoldReason(reason: string): boolean {

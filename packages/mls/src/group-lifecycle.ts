@@ -108,18 +108,19 @@ export async function controllerLogDelta({
     ...options,
   })
   const reset = incoming.after.head.gen > previous.after.head.gen
-  const merged = incoming.log
-  const common = reset ? 1 : Math.min(recorded.chain.length, merged.chain.length)
+  const priorSegment = previous.log.chain
+  const nextSegment = incoming.log.chain
+  const common = reset ? 1 : Math.min(priorSegment.length, nextSegment.length)
   for (let index = 0; index < common; index++) {
-    const prior = recorded.chain[index]
-    const next = merged.chain[index]
+    const prior = priorSegment[index]
+    const next = nextSegment[index]
     if (prior == null || next == null || digestOf(prior.event) !== digestOf(next.event))
       throw new RevokeProofError('detached')
   }
   const seen = new Set(recorded.events.map(({ event }) => digestOf(event)))
   const delta = {
-    chain: reset ? merged.chain : merged.chain.slice(recorded.chain.length),
-    events: merged.events.filter(({ event }) => !seen.has(digestOf(event))),
+    chain: reset ? nextSegment : nextSegment.slice(priorSegment.length),
+    events: incoming.log.events.filter(({ event }) => !seen.has(digestOf(event))),
   }
   if (delta.chain.length === 0 && delta.events.length === 0) return null
   await ingestControllerLog({ controller, recorded, proof: delta, ...options })

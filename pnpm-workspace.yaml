@@ -21,17 +21,17 @@ catalog:
   '@hpke/core': 1.10.1
   'yaml': ^2.9.1
   'vitest': ^5.1.2
-  '@enkaku/client': ^0.23.8
-  '@enkaku/http-fetch': ^0.23.4
-  '@enkaku/http-serve': ^0.23.4
-  '@enkaku/protocol': ^0.23.5
-  '@enkaku/server': ^0.23.6
+  '@enkaku/client': ^0.23.11
+  '@enkaku/http-fetch': ^0.23.5
+  '@enkaku/http-serve': ^0.23.5
+  '@enkaku/protocol': ^0.23.7
+  '@enkaku/server': ^0.23.8
   '@enkaku/transport': ^0.23.3
-  '@kokuin/capability': ^0.7.6
-  '@kokuin/controller': ^0.7.4
-  '@kokuin/crypto': ^0.7.3
-  '@kokuin/crypto-napi': ^0.7.5
-  '@kokuin/token': ^0.8.2
+  '@kokuin/capability': ^0.9.0
+  '@kokuin/controller': ^0.9.0
+  '@kokuin/crypto': ^0.9.0
+  '@kokuin/crypto-napi': ^0.9.0
+  '@kokuin/token': ^0.9.0
   '@sozai/async': ^0.4.6
   '@sozai/bytes': ^0.1.0
   '@sozai/codec': ^0.5.0
@@ -43,7 +43,7 @@ catalog:
   '@sozai/runtime': ^0.1.1
   '@sozai/schema': ^0.1.6
   '@sozai/stream': ^0.2.2
-  '@kokuin/expo': ^0.7.1
+  '@kokuin/expo': ^0.9.0
   '@sozai/runtime-expo': ^0.3.1
   'expo': ^58.0.16
   'expo-status-bar': ^58.0.3
@@ -56,8 +56,8 @@ catalog:
   '@hozon/node-sqlite': ^0.3.2
   '@hozon/postgres': ^0.3.0
   '@hozon/provider': ^0.3.2
-  '@teikyo/access': ^0.6.1
-  '@teikyo/enkaku': ^0.6.1
+  '@teikyo/access': ^0.6.2
+  '@teikyo/enkaku': ^0.6.2
   '@teikyo/hozon': ^0.4.0
   '@teikyo/rate-limit': ^0.3.1
   '@testcontainers/postgresql': ^12.2.2
@@ -69,6 +69,7 @@ minimumReleaseAgeExclude:
   - '@kigu/*'
   - '@kokuin/*'
   - '@sozai/*'
+  - '@teikyo/*'
   - '@expo/cli@57.0.2 || 58.1.14'
   - '@expo/fingerprint@0.20.1 || 0.21.6'
   - '@expo/inline-modules@0.1.1 || 0.2.7'
@@ -81,10 +82,6 @@ minimumReleaseAgeExclude:
   - expo-constants@57.0.2 || 58.0.13
   - expo-modules-autolinking@57.0.2 || 58.0.14
   - expo@57.0.0 || 58.0.17
-  - '@teikyo/access@0.1.0 || 0.2.0 || 0.3.0 || 0.4.0 || 0.5.0 || 0.6.0 || 0.6.1'
-  - '@teikyo/enkaku@0.1.0 || 0.2.0 || 0.3.0 || 0.4.0 || 0.5.0 || 0.6.0 || 0.6.1'
-  - '@teikyo/hozon@0.1.0 || 0.2.0 || 0.3.0 || 0.4.0'
-  - '@teikyo/rate-limit@0.1.0 || 0.2.0'
   - '@expo/config-plugins@58.0.10'
   - '@expo/config@58.0.7'
   - '@expo/env@2.5.3'

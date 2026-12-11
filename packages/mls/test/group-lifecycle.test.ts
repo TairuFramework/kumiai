@@ -342,7 +342,12 @@ test('renewal and proof growth fail one byte above the exact history horizon, wh
   })
   const entries = group.ledger.map(({ verified }) => verified)
   const base = historySize({ tree: group.members(), entries })
-  const room = 2_048
+  const probeRotation = await rotation([inception])
+  const proofTarget = agent(51).id
+  const room = controllerLogSize([
+    probeRotation,
+    await revoke([inception, probeRotation], proofTarget),
+  ])
   const large = [inception, await rotation([inception], HISTORY_HORIZON - room - base)]
   const near = await renewLeaf(
     fixtureOptions({
@@ -373,7 +378,7 @@ test('renewal and proof growth fail one byte above the exact history horizon, wh
   ).rejects.toMatchObject({ reason: 'history-horizon' })
   const target = agent(51).id
   const proofLog = async (bytes: number): Promise<Array<SignedEvent>> => {
-    const probe = [inception, await rotation([inception], 1_024)]
+    const probe = [inception, await rotation([inception])]
     const revBytes = controllerLogSize([await revoke(probe, target)])
     const log: Array<SignedEvent> = [inception, await rotation([inception], bytes - revBytes)]
     log.push(await revoke(log, target))
@@ -637,8 +642,11 @@ test('exact-size Add and external replacement growth reject on author and receiv
     identity: peer,
     binding: await timedBinding({ identity: peer, iat: 100, exp: 200 }),
   })
-  const base = historySize({ tree: fixture.author.members(), entries: [] })
-  const prefix = [inception, await rotation([inception], HISTORY_HORIZON - 1_024 - base)]
+  const entries = fixture.author.ledger.map(({ verified }) => verified)
+  const base = historySize({ tree: fixture.author.members(), entries })
+  const replacementRotation = await rotation([inception])
+  const room = controllerLogSize([replacementRotation]) - 1
+  const prefix = [inception, await rotation([inception], HISTORY_HORIZON - room - base)]
   const near = (
     await renewLeaf(
       fixtureOptions({
@@ -649,10 +657,8 @@ test('exact-size Add and external replacement growth reject on author and receiv
     )
   ).newGroup
   const newDevice = agent(61)
-  const small = [
-    inception,
-    await rotation([inception], 2_048 - historySize({ tree: group.members(), entries: [] })),
-  ]
+  expect(historySize({ tree: near.members(), entries })).toBe(HISTORY_HORIZON - room)
+  const small = [inception, replacementRotation]
   const bundle = await rawBundle({
     group: near,
     identity: newDevice,
@@ -678,7 +684,7 @@ test('exact-size Add and external replacement growth reject on author and receiv
       message: encode(mlsMessageEncoder, hostile.commit),
     }),
   ).rejects.toMatchObject({ reason: 'binding' })
-  const longer = [...prefix, await rotation(prefix, 2_048)]
+  const longer = [...prefix, await rotation(prefix, room + 1)]
   const external = await lowLevelExternal({
     group: near,
     identity,

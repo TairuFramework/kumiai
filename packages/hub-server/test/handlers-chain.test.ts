@@ -1,4 +1,4 @@
-import { encodePeer4 } from '@kokuin/token'
+import { createIdentity, encodePeer4 } from '@kokuin/token'
 import type { HubKeyPair, HubStatement } from '@kumiai/hub-chain'
 import {
   deriveBoundTopicID,
@@ -1649,4 +1649,49 @@ describe('chain handlers', () => {
     ).rejects.toMatchObject({ code: 'EK02' })
     expect(seen).toEqual(['publish'])
   })
+})
+
+test('chain statements compare requester and committer aliases canonically', async () => {
+  const identity = await createIdentity({
+    didMethod: 'peer:4',
+    keys: [{ purpose: 'sig', alg: 'EdDSA' }],
+  })
+  if (identity.longForm == null) throw new Error('Missing long form')
+  const { handlers } = await setup()
+  await handlers['hub/v1/chain/prove'](
+    context({ proof: toB64(proof({ requesterDID: identity.longForm })) }, identity.id),
+  )
+  await expect(
+    handlers['hub/v1/publish'](
+      context(
+        {
+          topicID: commitTopic,
+          payload: toB64(child.publicKey),
+          publishID: 'rotation-1',
+          expectedHead: null,
+          rotation: toB64(rotation({ committerDID: identity.longForm }, delegate)),
+          delegation: toB64(delegation({ requesterDID: identity.longForm })),
+        },
+        identity.id,
+      ),
+    ),
+  ).resolves.toMatchObject({ sequenceID: expect.any(String) })
+})
+
+test('key-package lookup uses the canonical owner for a long-form target', async () => {
+  const identity = await createIdentity({
+    didMethod: 'peer:4',
+    keys: [
+      { purpose: 'sig', alg: 'EdDSA' },
+      { purpose: 'kem', alg: 'X-Wing' },
+    ],
+  })
+  if (identity.longForm == null) throw new Error('Missing long form')
+  const { handlers } = await setup()
+  await handlers['hub/v1/keypackage/upload'](
+    context({ keyPackages: ['aGVsbG8='] }, identity.longForm),
+  )
+  await expect(
+    handlers['hub/v1/keypackage/fetch'](context({ did: identity.longForm }, identity.id)),
+  ).resolves.toMatchObject({ keyPackages: ['aGVsbG8='] })
 })

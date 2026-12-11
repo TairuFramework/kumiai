@@ -971,13 +971,36 @@ describe('lifetime and admission boundaries', () => {
 describe('consensus history and composition', () => {
   test('a lifecycle Add crossing the horizon is rejected before a removed receiver can leave', async () => {
     const { group } = await pipelineGroup()
+    const emptyRotation = await createRotate({
+      seed: controllerSeed,
+      profile: 0,
+      did: controllerID,
+      prior: inception.event,
+      snapshot: await snapshotForChain(controllerID, [inception]),
+      seal: '',
+    })
+    const entries = group.ledger.map(({ verified }) => verified)
+    const baseline = historySize({ tree: group.members(), entries })
+    const probeIdentity = agent(80)
+    const probe = await lowLevelWelcome({
+      group,
+      identity: probeIdentity,
+      binding: await timedBinding({
+        identity: probeIdentity,
+        iat: 100,
+        exp: 200,
+        prefix: [inception, emptyRotation],
+      }),
+    })
+    const leafSize = historySize({ tree: probe.author.members(), entries }) - baseline
+    const padding = Math.floor((HISTORY_HORIZON - baseline) / 11) - leafSize - 1
     const rotation = await createRotate({
       seed: controllerSeed,
       profile: 0,
       did: controllerID,
       prior: inception.event,
       snapshot: await snapshotForChain(controllerID, [inception]),
-      seal: 'h'.repeat(34000),
+      seal: 'h'.repeat(padding),
     })
     const prefix = [inception, rotation]
     let current = group
@@ -992,7 +1015,7 @@ describe('consensus history and composition', () => {
       current = fixture.author
       removedReceiver = fixture.joined
     }
-    const beforeSize = historySize({ tree: current.members(), entries: [] })
+    const beforeSize = historySize({ tree: current.members(), entries })
     expect(beforeSize).toBeLessThan(HISTORY_HORIZON)
     const identity = agent(111)
     const add = await rawAdd({
@@ -1013,7 +1036,7 @@ describe('consensus history and composition', () => {
       group: current,
       state: add.result.newState as EngineState,
     })
-    expect(historySize({ tree: oversized.members(), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
+    expect(historySize({ tree: oversized.members(), entries })).toBeGreaterThan(HISTORY_HORIZON)
     const target = oversized.findMemberLeafIndex(agent(90).id)
     if (target == null) throw new Error('Missing target')
     const longerRotation = await createRotate({
@@ -1022,7 +1045,7 @@ describe('consensus history and composition', () => {
       did: controllerID,
       prior: inception.event,
       snapshot: await snapshotForChain(controllerID, [inception]),
-      seal: 'h'.repeat(40000),
+      seal: 'h'.repeat(padding + leafSize),
     })
     const extra = await rawAdd({
       group: oversized,

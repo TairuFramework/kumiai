@@ -4,6 +4,7 @@ import {
   type ProcedureHandlers,
   type RequestHandler,
 } from '@enkaku/server'
+import { normalizeDID } from '@kokuin/token'
 import type {
   HubAttribution,
   HubProtocol,
@@ -206,7 +207,7 @@ function getClientDID(ctx: { message: { payload: Record<string, unknown> } }): s
   if (typeof iss !== 'string' || iss.length === 0) {
     throw new Error('Unauthenticated message: missing verified issuer DID')
   }
-  return iss
+  return normalizeDID(iss)
 }
 
 function rethrowAsHandlerError(error: unknown): never {
@@ -1070,7 +1071,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     }) as RequestHandler<HubProtocol, 'hub/v1/keypackage/upload'>,
     'hub/v1/keypackage/fetch': (async (ctx) => {
       const requesterDID = getClientDID(ctx)
-      const { did: targetDID, count } = ctx.param
+      const { did, count } = ctx.param
+      const targetDID = normalizeDID(did)
       const cappedCount = Math.min(Math.max(count ?? 1, 1), fetchLimits.maxCount)
       const decision = normalizeAuthorizeDecision(
         await authorize({

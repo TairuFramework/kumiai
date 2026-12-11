@@ -42,7 +42,7 @@ async function peer4() {
     didMethod: 'peer:4',
     keys: [
       { purpose: 'sig', alg: 'EdDSA' },
-      { purpose: 'kem', alg: 'X25519' },
+      { purpose: 'kem', alg: 'X-Wing' },
     ],
   })
 }
@@ -135,7 +135,7 @@ describe('createPeerScopedHubView', () => {
     await iterator.return?.()
   })
 
-  test('peer-scoped view matches a long-form attested sender against a short-form peerDID', async () => {
+  test('peer-scoped view receives the canonical sender from a long-form authenticated issuer', async () => {
     const hub = startHub()
     const receiver = randomIdentity()
     const peer = await peer4()
@@ -164,8 +164,8 @@ describe('createPeerScopedHubView', () => {
 
     const first = await iterator.next()
     expect(first.done).toBe(false)
-    expect(first.value?.senderDID).toBe(peer.longForm)
-    expect(first.value?.senderDID).not.toBe(normalizeDID(peer.id))
+    expect(first.value?.senderDID).toBe(normalizeDID(peer.id))
+    expect(first.value?.senderDID).not.toBe(peer.longForm)
     expect(text(first.value)).toBe('from-peer')
     await iterator.return?.()
   })

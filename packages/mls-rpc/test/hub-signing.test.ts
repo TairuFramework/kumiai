@@ -83,6 +83,41 @@ async function rotationFixture(hub = true) {
   return { parent, child, member }
 }
 
+const requesterStatementKinds: Array<'proof' | 'delegation'> = ['proof', 'delegation']
+
+for (const kind of requesterStatementKinds) {
+  test(`${kind} signing normalises an X-Wing long-form requester`, async () => {
+    const requester = await createIdentity({
+      didMethod: 'peer:4',
+      keys: [
+        { purpose: 'sig', alg: 'EdDSA' },
+        { purpose: 'kem', alg: 'X-Wing' },
+      ],
+    })
+    if (requester.longForm == null) throw new Error('Missing long-form requester')
+    expect(new TextEncoder().encode(requester.longForm).length).toBeGreaterThan(1024)
+
+    const { member } = await rotationFixture()
+    const handle = member.handle
+    const key = await readHubEpochKey(handle)
+    const input = { handle, chainID, requesterDID: requester.longForm }
+    const result =
+      kind === 'proof'
+        ? await signHubProofForHandle({ ...input, audience: 'https://hub.example', issuedAt: 123 })
+        : await signHubDelegationForHandle({
+            ...input,
+            delegateKey: hubKeyPairFromSeed(new Uint8Array(32).fill(8)).publicKey,
+            notAfter: 456,
+            nonce: new Uint8Array(32).fill(7),
+          })
+
+    expect(
+      verifyHubStatement({ signed: result.signed, publicKey: key.publicKey, kind }).requesterDID,
+    ).toBe(requester.id)
+    expect(decodeHubStatement(result.signed.statement).kind).toBe(kind)
+  })
+}
+
 test("proof and delegation signatures verify under the handle's epoch key", async () => {
   const { member } = await rotationFixture()
   const handle = member.handle

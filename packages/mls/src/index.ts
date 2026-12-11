@@ -40,7 +40,7 @@ export {
 export type { EffectDeltaParams, IngestControllerLogParams } from './controller-ingest.js'
 export { effectDelta, type FoldOk, ingestControllerLog } from './controller-ingest.js'
 export type { MemberDropIndicesParams } from './controller-log.js'
-export { memberDropIndices } from './controller-log.js'
+export { currentChainSegment, memberDropIndices } from './controller-log.js'
 export {
   type ControllerBinding,
   didFromCredential,

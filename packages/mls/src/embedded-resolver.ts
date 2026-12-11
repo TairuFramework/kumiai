@@ -12,7 +12,7 @@ import {
   normalizeDID,
 } from '@kokuin/token'
 
-import { asControllerLog, hasChainRevoke } from './controller-log.js'
+import { asControllerLog, currentChainSegment, hasChainRevoke } from './controller-log.js'
 import { type DeviceRegistry, denySetOf, recordedLogOf } from './registry.js'
 import type { YieldOptions } from './types.js'
 
@@ -31,9 +31,14 @@ export function prefixRelation({
   const carried = prefix.at(-1)
   if (recorded == null || held == null || carried == null) return 'none'
   const carriedDigest = digestOf(carried.event)
-  if (recorded.chain.some((signed) => digestOf(signed.event) === carriedDigest)) return 'contained'
+  if (
+    currentChainSegment(recorded.chain).some((signed) => digestOf(signed.event) === carriedDigest)
+  )
+    return 'contained'
   const heldDigest = digestOf(held.event)
-  return prefix.some((signed) => digestOf(signed.event) === heldDigest) ? 'ahead' : 'forked'
+  return currentChainSegment(prefix).some((signed) => digestOf(signed.event) === heldDigest)
+    ? 'ahead'
+    : 'forked'
 }
 
 export function createRegistryControllerResolver(

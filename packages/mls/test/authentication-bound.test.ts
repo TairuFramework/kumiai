@@ -230,6 +230,10 @@ describe('offline leaf credential verification', () => {
 
   test('refuses a member-issued grant without a lifecycle judging context', async () => {
     const f = await leafCapabilityFixture()
+    const trusted = await createIdentity({
+      didMethod: 'peer:4',
+      keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(61) }],
+    })
     const initial = await foldLog({
       did: f.controller.id,
       input: { chain: [f.inception], events: [] },
@@ -242,8 +246,8 @@ describe('offline leaf credential verification', () => {
       head: initial.head,
       parents: [initial.head.epoch],
       member: {
-        did: f.trusted.id,
-        key: encodeKey({ publicKey: f.trusted.publicKey, alg: 'EdDSA' }),
+        did: trusted.longForm,
+        key: encodeKey({ publicKey: trusted.publicKey, alg: 'EdDSA' }),
         lease: 10000,
       },
     })
@@ -252,6 +256,7 @@ describe('offline leaf credential verification', () => {
       input: { chain: [f.inception], events: [add] },
     })
     if (!epoch.ok) throw new Error(epoch.reason)
+    expect(epoch.applied).toContain(digestOf(add.event))
     const rotate = await createRotate({
       seed: new Uint8Array(32).fill(31),
       profile: 0,
@@ -264,15 +269,15 @@ describe('offline leaf credential verification', () => {
     if (!folded.ok) throw new Error(folded.reason)
     expect(rotate.event.m).toEqual([
       {
-        did: f.trusted.id,
-        key: encodeKey({ publicKey: f.trusted.publicKey, alg: 'EdDSA' }),
+        did: trusted.longForm,
+        key: encodeKey({ publicKey: trusted.publicKey, alg: 'EdDSA' }),
         add: digestOf(add.event),
         lease: 10000,
       },
     ])
     expect(folded.head.members.get(digestOf(add.event))?.effective).toBe(true)
     const capability = stringifyToken(
-      await f.trusted.signToken({
+      await trusted.signToken({
         payload: {
           ...f.childPayload,
           capDigest: undefined,

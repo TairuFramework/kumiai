@@ -38,10 +38,7 @@ const chainID = deriveChainID(genesisKey)
 
 async function fixture(withHandover = false, selfRemoval = false) {
   const committer = await createIdentity({
-    keys: [
-      { purpose: 'sig', alg: 'EdDSA' },
-      { purpose: 'kem', alg: 'X25519' },
-    ],
+    keys: [{ purpose: 'sig', alg: 'EdDSA' }],
     didMethod: 'peer:4',
   })
   const real = await createRealGroupFactory(createLedgerEntrySlot, {
