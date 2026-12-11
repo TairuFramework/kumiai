@@ -217,6 +217,18 @@ for (const candidate of [
   })
 }
 
+test('an unverified reconnect keeps the last verified identity as the baseline', async () => {
+  const f = fixture()
+  await f.verify()
+  await f.disconnect()
+  await expect(f.adapter.retryNow()).resolves.toBe(true)
+  f.change()
+  await f.disconnect()
+  await expect(f.adapter.retryNow()).resolves.toBe(false)
+  await expect(f.adapter.retryNow()).rejects.toBeInstanceOf(HubIdentityChangedError)
+  expect(f.requests()).toBe(1)
+})
+
 test('an unapproved change closes iterators, aborts the transport signal and emits its typed error', async () => {
   const f = fixture()
   await f.verify()

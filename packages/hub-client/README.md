@@ -218,6 +218,7 @@ Denied chain calls reject to their caller without invoking the repair handler.
 
 `audience` follows the connection being opened or in use. Before opening, it reads the configured pin.
 After a drop, it retains the last connection's DID until another connection starts.
+After approving a DID change, wait for the `connected` event before signing prove bytes. An earlier proof names the old hub, and the new hub refuses it.
 Sign prove bytes for that audience. Success means the pinned hub accepted those bytes; a different
 hub refuses proofs addressed to an earlier audience. Publish, subscribe and fetch proof factories
 run at dispatch and replay, so they can read the current audience and refresh their timestamps.
@@ -234,7 +235,8 @@ Approval accepts a new audience, without asserting continuity of its stored chai
 Local `ServerAuthenticationError` EK13 is an access denial. EK11, EK12 and EK14 are connection
 failures and retained subscriptions retry with backoff. A direct subscribe rejects its original
 authentication error even while receive remains open. Its topic is retained and retried on reconnect or `retryNow()`.
-Call `unsubscribe` to drop the retained topic.
+Call `unsubscribe` to drop the retained topic, but only when no other subscriber on the adapter holds it.
+A rejected subscribe is not counted, so that call would release the other subscription.
 These authentication-error rules also apply to hosts supplying their own `createClient` with `verifyReply` enabled.
 A remote `RequestError` with an EK13 code
 does not count as local authentication evidence.

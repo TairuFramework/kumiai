@@ -13,7 +13,7 @@ Document live audience forwarding and the unsigned receive channel.
 `createHubLike` accepts either `CreateHubLikeParams`, which keeps its `createClient` form, or the new `CreateAuthenticatedHubLikeParams`.
 Hosts supplying their own client with `verifyReply` enabled also get the new authentication-error handling.
 Local EK13 errors count as access denials. Direct subscribe rejects authentication errors immediately, retaining the topic for reconnect or `retryNow()`.
-Call `unsubscribe` to drop a retained topic.
+Call `unsubscribe` to drop a retained topic when no other subscriber holds it.
 
 Only a connection with a verified reply establishes the identity baseline and consumes its earlier approval.
 An approval granted after that connection's denial survives. Failed and unverified candidates preserve approval.
