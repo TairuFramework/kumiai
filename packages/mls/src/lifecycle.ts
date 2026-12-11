@@ -645,8 +645,14 @@ export async function validateWelcomeTree(
 ): Promise<void> {
   const tokens = group.tokenLookup()
   for (const { leafIndex, leaf } of stateLeaves(engineStateFor(group))) {
-    await validateBoundLeaf({ group, leaf, welcome: true, judging })
-    if (judging.stage === 'full' && leafIndex === group.ownLeafIndex)
+    const own = leafIndex === group.ownLeafIndex
+    await validateBoundLeaf({
+      group,
+      leaf,
+      welcome: !own,
+      judging: own ? { ...judging, mode: 'admit' } : judging,
+    })
+    if (judging.stage === 'full' && own)
       await checkAdmissionExpiry({
         group,
         leaf: leafFacts(leaf),

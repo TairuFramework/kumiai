@@ -128,6 +128,9 @@ An evidenced child keeps T as its issuer until it renews:
   If that leaf later leaves without a ledger revocation, its record returns to reset-revoked on every member and after reconstruction.
   Until accepted re-entry, the removed device confers no authority.
 
+Welcome and external joins identify the joining leaf by its tree index and refuse grants signed by controller keys denied in the recorded log.
+Other received leaves retain the exemption because the joiner has no authenticated record of their admission.
+
 This projection cannot distinguish a legitimately re-admitted leaf that later lapsed from a leaf inserted after its post-reset capability expired.
 A malicious member holding D's genuine post-reset key package can therefore present an expired D as active to a device that adopts that member's tree: a Welcome joiner, or an existing member that externally rejoins from the malicious member's GroupInfo.
 That device is on a fork the existing members reject. Ordinary Add/commit paths still enforce admission expiry.

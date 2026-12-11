@@ -9,12 +9,15 @@ import {
   commitInvite,
   createInvite,
   createKeyPackageBundle,
+  exportGroupInfo,
+  joinGroupExternal,
   processWelcome,
   publishControllerLog,
   renewLeaf,
   revokeWithProof,
 } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import { validateWelcomeTree } from '../src/lifecycle.js'
 import { registryForLog } from '../src/registry.js'
 import { fixtureLookup, fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
 import { rotateChain } from './fixtures/controller-chain.js'
@@ -195,6 +198,32 @@ test('a group that already holds such a leaf still commits', async () => {
     resolveCarriedTokens: async () => renewed.carriedTokens,
   })
   expect(f.joined.listMembers()).toHaveLength(2)
+})
+
+test('Welcome receiver validation refuses its own leaf when the recorded log denies its grant key', async () => {
+  const f = await recordedGroup()
+  await expect(validateWelcomeTree(f.joined)).rejects.toMatchObject({
+    name: 'LeafBindingError',
+    reason: 'denied-issuer',
+  })
+})
+
+test('external rejoin refuses its own grant signed by a denied controller key', async () => {
+  const f = await recordedGroup()
+  const { groupInfo } = await exportGroupInfo({ group: f.group })
+  await expect(
+    joinGroupExternal(
+      fixtureOptions({
+        now: Date.now,
+        identity: f.device,
+        groupInfo,
+        credential: { id: f.device.id, groupID: f.group.groupID },
+        resync: true,
+        ledgerEntries: f.group.ledgerTokens,
+        controller: f.binding,
+      }),
+    ),
+  ).rejects.toMatchObject({ name: 'LeafBindingError', reason: 'denied-issuer' })
 })
 
 test('a new device joins by Welcome while such a leaf is in the group', async () => {
