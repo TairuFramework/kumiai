@@ -2,7 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 import { encodeSignedHubStatement, verifyHubStatement } from '@kumiai/hub-chain'
 
 import type { AdoptionCandidate, AdoptionCheckResult } from './adoption-check.js'
-import { AdoptionSignerError } from './adoption-errors.js'
+import { AdoptionProtocolError, AdoptionSignerError } from './adoption-errors.js'
 import type {
   ControllerKey,
   ControllerSignRequest,
@@ -156,7 +156,17 @@ export async function signAdoption({
         if (signal.aborted) return
         if (reply?.adopted !== true) protocol('Malformed adoption control reply')
       } catch (error) {
-        if (!signal.aborted) await recheck()
+        if (!signal.aborted) {
+          try {
+            await recheck()
+          } catch (cause) {
+            if (error instanceof AdoptionProtocolError) {
+              error.cause = cause
+              throw error
+            }
+            throw cause
+          }
+        }
         throw error
       }
       if (!signal.aborted) await recheck()

@@ -1,11 +1,13 @@
 export { createAdoptionCoordinator } from './adoption.js'
 export type {
   AdoptionProtocolErrorParams,
+  AdoptionSignerErrorParams,
   ControllerMismatchErrorParams,
   RollbackSuspectedErrorParams,
 } from './adoption-errors.js'
 export {
   AdoptionProtocolError,
+  AdoptionSignerError,
   ControllerMismatchError,
   RollbackSuspectedError,
 } from './adoption-errors.js'

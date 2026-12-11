@@ -333,7 +333,12 @@ Startup, reconnect and adoptedRotation checks can recover security blocks. Ordin
 Signer faults report failed without blocking publication. A lifecycle trigger, hostRequest or changed statement or key permits another request.
 After approval following null, call `reconcile({ trigger: 'hostRequest' })` to check normally and request fresh statement bytes.
 Requests during a signing pass or open request coalesce into one further pass. Disposal drops that pass.
-A transient hostRequest failure restores the preceding state, rejects to the caller and keeps retry armed. It never lifts a security block.
+A transient hostRequest failure restores the preceding state, rejects to the caller and keeps retry armed.
+Before any successful initial check, it leaves publication blocked until a retry succeeds. It never lifts a security block.
+A check that finds a changed statement or key aborts the open request and queues one replacement after it closes.
+Each observed change permits at most one replacement. A changing hub cannot cause an automatic signing loop.
+Malformed control replies block and reach onError even when the following recheck fails, with that failure as the cause.
+`AdoptionSignerError` identifies unusable signer results through the public entry point.
 
 For a malformed stored record, repair or remove the row in the host's own storage, then restart or run a lifecycle check (startup, reconnect or adoptedRotation).
 Kumiai never calls clear for a malformed row. Store decoding errors cannot reliably be separated from other protocol failures, so recovery uses the same lifecycle triggers as other security blocks; hostRequest cannot reopen the group.

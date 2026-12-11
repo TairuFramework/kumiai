@@ -4,12 +4,12 @@ import { adoptionChain } from './fixtures/adoption-chain.js'
 import { deferred } from './fixtures/single-connection-host.js'
 
 test.each(['gone', 'sequence', 'key'] as const)(
-  'a check aborts an open request whose %s changed and starts the next duty',
+  'a check aborts an open request whose %s changed, refreshes it if owed and starts the next duty',
   async (change) => {
     const { f } = await adoptionChain(2)
     const entered = deferred<void>()
     f.sign(async (request) => {
-      if (request.publishID === 'p0') {
+      if (request.publishID === 'p0' && f.requests.length === 1) {
         entered.resolve()
         return new Promise(() => {})
       }
@@ -29,7 +29,9 @@ test.each(['gone', 'sequence', 'key'] as const)(
     await c.reconcile({ trigger: 'reconnect' })
     expect(first.signal?.aborted).toBe(true)
     await c.drained()
-    expect(f.requests.map((request) => request.publishID)).toEqual(['p0', 'p1'])
+    expect(f.requests.map((request) => request.publishID)).toEqual(
+      change === 'gone' ? ['p0', 'p1'] : ['p0', 'p0', 'p1'],
+    )
   },
 )
 

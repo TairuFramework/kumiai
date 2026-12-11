@@ -1,3 +1,4 @@
+import { normalizeDID } from '@kokuin/token'
 import { deriveChainID } from '@kumiai/hub-chain'
 import { HUB_ERROR_CODES, hubErrorCodeOf, NodeUnknownError } from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
@@ -219,7 +220,7 @@ export function createAdoptionCoordinator(
     } catch (error) {
       if (abort.signal.aborted) return disposed
       if (!block(error)) {
-        state = publishID != null || !lifecycle ? before : 'blocked'
+        state = (publishID != null || !lifecycle) && before !== 'reconciling' ? before : 'blocked'
         retry = true
         if (publishID == null && lifecycle) recoveryPending = true
       }
@@ -258,7 +259,7 @@ export function createAdoptionCoordinator(
             abort.signal.aborted ||
             !records.some((record) => sameRecord(record, candidate.record)) ||
             params.chain() !== candidate.chain ||
-            candidate.chain.audience !== candidate.record.audience
+            normalizeDID(candidate.chain.audience) !== candidate.record.audience
           )
             return
           const result = await check(current, id)
@@ -313,7 +314,7 @@ export function createAdoptionCoordinator(
                   report(error, 'hostRequest')
                 }),
             )
-          }
+          } else if (pass?.owed.length) start()
         }),
     )
   }
@@ -326,9 +327,9 @@ export function createAdoptionCoordinator(
       const candidate = result.owed.find(
         (value) => value.record.publishID === open?.candidate.record.publishID,
       )
-      current.attempted.add(open.candidate.record.publishID)
       if (candidate == null || !sameCandidate(candidate, open.candidate)) open.abort.abort()
-      else
+      else {
+        current.attempted.add(open.candidate.record.publishID)
         track(
           params
             .runInLane(async () => {})
@@ -336,6 +337,7 @@ export function createAdoptionCoordinator(
               pending(pendingAdoption({ candidate, params, chainID, reason: 'deferred' }), current)
             }),
         )
+      }
     }
     if (result.state === 'ready' && (request.trigger !== 'hostRequest' || !working)) {
       current.owed = result.owed.sort(
