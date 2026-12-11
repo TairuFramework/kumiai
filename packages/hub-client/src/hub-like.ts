@@ -196,6 +196,7 @@ class HubLikeAdapter {
       return Promise.resolve(true)
     }
     if (this.#denial?.connection === connection) return this.#denial.task
+    this.#settleAttempt(false)
     const task = this.#decideDenial(error).finally(() => {
       if (this.#denial?.connection === connection) this.#denial.pending = false
     })
@@ -264,6 +265,7 @@ class HubLikeAdapter {
 
   #ensureOpen(): Promise<void> {
     this.#assertActive()
+    if (this.#reconnectGate != null) return this.#reconnectGate
     if (this.#opened) {
       return Promise.resolve()
     }
@@ -282,7 +284,9 @@ class HubLikeAdapter {
       })
       .catch(async (error) => {
         this.#openPromise = null
-        if (!(await this.#settleDenial(error, connection))) this.#scheduleReconnect()
+        if (!(await this.#settleDenial(error, connection)) && connection === this.#connection) {
+          this.#scheduleReconnect()
+        }
         throw error
       })
     this.#openPromise = promise

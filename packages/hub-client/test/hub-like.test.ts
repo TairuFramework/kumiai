@@ -3209,7 +3209,7 @@ describe('denial and reconnect scheduling', () => {
   )
 
   test.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])(
-    'traffic waits for a denial just after reconnect opens (%s microtasks)',
+    'traffic waits for a denial during or just after reconnect opens (%s microtasks)',
     async (ticks) => {
       vi.useFakeTimers()
       const decision = defer<boolean>()
@@ -3821,6 +3821,190 @@ test('a denial late in a topic retry batch cannot terminate its replacement', as
     await vi.advanceTimersByTimeAsync(1000)
     expect(createClient).toHaveBeenCalledTimes(3)
   } finally {
+    await adapter.dispose()
+    vi.useRealTimers()
+  }
+})
+
+describe('first-open recovery gate', () => {
+  test.each(['repair pending', 'terminal pending', 'repair backoff', 'ordinary backoff'])(
+    'receive shares recovery during %s',
+    async (when) => {
+      vi.useFakeTimers()
+      const decision = defer<boolean>()
+      const denial = new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+      const failure = when === 'ordinary backoff' ? new Error('Offline') : denial
+      const healthy = createFakeClient()
+      const createClient = vi
+        .fn(() => healthy.client)
+        .mockImplementationOnce(() => {
+          throw failure
+        })
+      const adapter = createHubLike({
+        runtime: createClockRuntime(),
+        createClient,
+        localDID: 'device',
+        onAccessDenied: () => decision.promise,
+        backoffBaseMs: 100,
+        backoffMaxMs: 1000,
+        backoffJitter: 0,
+      })
+      const events: Array<HubLikeEvent> = []
+      req(adapter.events).on('status', (event) => {
+        events.push(event)
+      })
+      try {
+        adapter.receive({ subscriberDID: 'device' })
+        await vi.advanceTimersByTimeAsync(0)
+        if (when === 'repair backoff') {
+          decision.resolve(true)
+          await vi.advanceTimersByTimeAsync(0)
+        }
+        await vi.advanceTimersByTimeAsync(30)
+        const stream = adapter.receive({ subscriberDID: 'device' })
+        const next = stream[Symbol.asyncIterator]().next()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(createClient).toHaveBeenCalledTimes(1)
+        expect(events).toEqual(when === 'repair backoff' ? [{ type: 'disconnected' }] : [])
+        if (when === 'terminal pending') {
+          decision.resolve(false)
+          await vi.advanceTimersByTimeAsync(1000)
+          expect(createClient).toHaveBeenCalledTimes(1)
+          expect(events).toEqual([{ type: 'disconnected', error: denial }])
+          await expect(next).resolves.toEqual({ done: true, value: undefined })
+        } else {
+          decision.resolve(true)
+          await vi.advanceTimersByTimeAsync(1000)
+          expect(createClient).toHaveBeenCalledTimes(2)
+          expect(events).toEqual([
+            ...(when === 'ordinary backoff' ? [] : [{ type: 'disconnected' }]),
+            { type: 'reconnecting' },
+            { type: 'connected' },
+          ])
+          healthy.pushMessage({
+            sequenceID: 'recovered',
+            senderDID: 'sender',
+            topicID: 't',
+            payload: 'AQ',
+          })
+          await expect(next).resolves.toEqual({
+            done: false,
+            value: {
+              sequenceID: 'recovered',
+              senderDID: 'sender',
+              topicID: 't',
+              payload: new Uint8Array([1]),
+            },
+          })
+          await vi.advanceTimersByTimeAsync(1000)
+          expect(createClient).toHaveBeenCalledTimes(2)
+        }
+      } finally {
+        decision.resolve(false)
+        await adapter.dispose()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  test.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])(
+    'retryNow after first-open repair has one successor (%s microtasks)',
+    async (ticks) => {
+      vi.useFakeTimers()
+      const decision = defer<boolean>()
+      const healthy = createFakeClient()
+      const createClient = vi
+        .fn(() => healthy.client)
+        .mockImplementationOnce(() => {
+          throw new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+        })
+      const adapter = createHubLike({
+        runtime: createClockRuntime(),
+        createClient,
+        localDID: 'device',
+        onAccessDenied: () => decision.promise,
+        backoffBaseMs: 100,
+        backoffMaxMs: 1000,
+        backoffJitter: 0,
+      })
+      const events: Array<string> = []
+      req(adapter.events).on('status', (event) => {
+        events.push(event.type)
+      })
+      try {
+        adapter.receive({ subscriberDID: 'device' })
+        await vi.advanceTimersByTimeAsync(0)
+        decision.resolve(true)
+        for (let i = 0; i < ticks; i++) await Promise.resolve()
+        const retry = adapter.retryNow()
+        await vi.advanceTimersByTimeAsync(1000)
+        await expect(retry).resolves.toBe(true)
+        expect(createClient).toHaveBeenCalledTimes(2)
+        expect(events).toEqual(['disconnected', 'reconnecting', 'connected'])
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(createClient).toHaveBeenCalledTimes(2)
+      } finally {
+        decision.resolve(false)
+        await adapter.dispose()
+        vi.useRealTimers()
+      }
+    },
+  )
+})
+
+test('retryNow waiters settle with one denied attempt across repeated repairs', async () => {
+  vi.useFakeTimers()
+  const firstDecision = defer<boolean>()
+  const secondDecision = defer<boolean>()
+  const initial = createFakeClient()
+  const denial = new RequestError({ code: ErrorCodes.ACCESS_DENIED, message: 'Denied' })
+  const createClient = vi
+    .fn((): Client<HubProtocol> => {
+      throw denial
+    })
+    .mockImplementationOnce(() => initial.client)
+  const handler = vi
+    .fn(() => secondDecision.promise)
+    .mockImplementationOnce(() => firstDecision.promise)
+  const adapter = createHubLike({
+    runtime: createClockRuntime(),
+    createClient,
+    localDID: 'device',
+    onAccessDenied: handler,
+    backoffBaseMs: 100,
+    backoffMaxMs: 1000,
+    backoffJitter: 0,
+  })
+  try {
+    await adapter.subscribe({ subscriberDID: 'device', topicID: 'kept' })
+    initial.endChannel()
+    await vi.advanceTimersByTimeAsync(0)
+    const before: Array<boolean> = []
+    const during: Array<boolean> = []
+    const beforeRetry = adapter.retryNow().then((value) => {
+      before.push(value)
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(handler).toHaveBeenCalledTimes(1)
+    const duringRetry = adapter.retryNow().then((value) => {
+      during.push(value)
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(during).toEqual([])
+    firstDecision.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(before).toEqual([false])
+    expect(during).toEqual([])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(createClient).toHaveBeenCalledTimes(3)
+    expect(handler).toHaveBeenCalledTimes(2)
+    secondDecision.resolve(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(during).toEqual([false])
+    await Promise.all([beforeRetry, duringRetry])
+  } finally {
+    firstDecision.resolve(true)
+    secondDecision.resolve(true)
     await adapter.dispose()
     vi.useRealTimers()
   }

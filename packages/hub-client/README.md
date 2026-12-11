@@ -169,7 +169,9 @@ Repeated denials retain the growing backoff until the usual successful-connectio
 
 While the handler waits, callers follow the usual reconnect behaviour.
 The adapter queues acknowledgements and subscription changes, and honours unsubscriptions.
-`retryNow()` waits for the next attempt without starting another connection during the handler.
+`retryNow()` called during the handler waits for the next attempt without starting another connection during the handler.
+A call waiting before an attempt returns `false` if that attempt is denied, even when the handler repairs access.
+Each call waits for at most one further attempt and reports that attempt's result.
 Disposal completes independently of the handler, and ignores its eventual result.
 Concurrent denials share one handler decision. Denials from replaced connections are ignored.
 Unacknowledged deliveries follow the ordinary reconnect behaviour.
