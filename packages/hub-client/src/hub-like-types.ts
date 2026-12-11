@@ -16,7 +16,7 @@ export type CreateHubLikeParams = {
   runtime: Runtime
   createClient: (signal: AbortSignal) => Client<HubProtocol> | Promise<Client<HubProtocol>>
   localDID: string
-  onAccessDenied?: () => Promise<void>
+  onAccessDenied?: () => Promise<boolean>
   logger?: Logger
   ackFlushMs?: number
   ackFlushMax?: number

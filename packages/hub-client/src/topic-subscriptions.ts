@@ -256,6 +256,8 @@ export class TopicSubscriptions {
     } catch (error) {
       throw { type: PROOF_FAILURE, error } satisfies SubscriptionProofFailure
     }
+    if (this.#getClient() !== client)
+      throw new Error('hub-like connection replaced during subscribe')
     const { generation } = await client.request('hub/v1/subscribe', {
       param: { topicID, retention: options?.retention, ...(proof != null ? { proof } : {}) },
     })
