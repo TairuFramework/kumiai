@@ -6,6 +6,7 @@ import {
   type ControllerBinding,
   confirmationKey,
   confirmationTag,
+  currentChainSegment,
   type DeviceRegistry,
   type GroupHandle,
   joinGroupExternal,
@@ -75,7 +76,7 @@ export function createRecoveryBindingState({
   const bindingID = (value: ControllerBinding): string =>
     JSON.stringify([
       value.id,
-      value.prefix,
+      currentChainSegment(value.prefix),
       value.capabilityDigest,
       value.holderGrantDigest,
       value.member,

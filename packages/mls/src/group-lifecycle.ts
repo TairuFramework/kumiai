@@ -12,7 +12,12 @@ import type { Now } from '@sozai/runtime'
 
 import { type TokenLookup, tokenSetOf } from './capability-tokens.js'
 import { effectDelta, ingestControllerLog } from './controller-ingest.js'
-import { closureOf, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
+import {
+  closureOf,
+  currentControllerBinding,
+  foldControllerLog,
+  isDetachedFoldReason,
+} from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
 import {
   type EngineProposal,
@@ -356,9 +361,11 @@ export type RenewLeafParams = YieldOptions & {
 export async function renewLeaf({
   now,
   group,
-  binding,
+  binding: suppliedBinding,
   ...options
 }: RenewLeafParams): Promise<DeviceWriteResult> {
+  const binding = currentControllerBinding(suppliedBinding)
+
   return mutexFor(group).run(async () => {
     assertBindingAuthorTime({
       tokens: { held: group.capabilityTokens, carried: tokenSetOf(options.capabilityTokens) },

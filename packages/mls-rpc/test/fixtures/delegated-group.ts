@@ -1,4 +1,5 @@
 import { capabilityDigest } from '@kokuin/capability'
+import type { ControllerLog } from '@kokuin/controller'
 import type { OwnIdentity } from '@kokuin/token'
 import type { ControllerBinding, GroupHandle } from '@kumiai/mls'
 import {
@@ -26,18 +27,19 @@ export type DelegatedGroup = {
   replacement: () => Promise<BoundIdentity>
 }
 
-export async function createDelegatedGroup(): Promise<DelegatedGroup> {
+export async function createDelegatedGroup(controllerLog?: ControllerLog): Promise<DelegatedGroup> {
   const creator = agent(41)
   const identity = agent(61)
   const epoch = await buildEpoch({ members: 0 })
-  const parent = await trustedGrant(creator, epoch.log.chain)
+  const log = controllerLog ?? epoch.log
+  const parent = await trustedGrant(creator, log.chain)
   const root = {
     id: epoch.did,
-    prefix: epoch.log.chain,
+    prefix: log.chain,
     capabilityDigest: capabilityDigest(parent),
   }
   const replacement = async (): Promise<BoundIdentity> => {
-    const holder = await trustedGrant(identity, epoch.log.chain)
+    const holder = await trustedGrant(identity, log.chain)
     const capability = await mintLeafCapability({
       now: Date.now,
       signer: creator,
@@ -50,7 +52,7 @@ export async function createDelegatedGroup(): Promise<DelegatedGroup> {
     return {
       binding: {
         id: epoch.did,
-        prefix: epoch.log.chain,
+        prefix: log.chain,
         capabilityDigest: capabilityDigest(capability),
         holderGrantDigest: capabilityDigest(holder),
       },
@@ -64,7 +66,7 @@ export async function createDelegatedGroup(): Promise<DelegatedGroup> {
     groupID: 'delegated-transport',
     controller: root,
     capabilityTokens: [parent],
-    controllerLog: epoch.log,
+    controllerLog: log,
   })
   const bundle = await createKeyPackageBundle({
     now: Date.now,

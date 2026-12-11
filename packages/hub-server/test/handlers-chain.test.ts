@@ -1678,20 +1678,23 @@ test('chain statements compare requester and committer aliases canonically', asy
   ).resolves.toMatchObject({ sequenceID: expect.any(String) })
 })
 
-test('key-package lookup uses the canonical owner for a long-form target', async () => {
-  const identity = await createIdentity({
-    didMethod: 'peer:4',
-    keys: [
-      { purpose: 'sig', alg: 'EdDSA' },
-      { purpose: 'kem', alg: 'X-Wing' },
-    ],
-  })
-  if (identity.longForm == null) throw new Error('Missing long form')
-  const { handlers } = await setup()
-  await handlers['hub/v1/keypackage/upload'](
-    context({ keyPackages: ['aGVsbG8='] }, identity.longForm),
-  )
-  await expect(
-    handlers['hub/v1/keypackage/fetch'](context({ did: identity.longForm }, identity.id)),
-  ).resolves.toMatchObject({ keyPackages: ['aGVsbG8='] })
-})
+test.each(['long-to-short', 'short-to-long'] as const)(
+  'key-package lookup uses the canonical owner for %s DIDs',
+  async (direction) => {
+    const identity = await createIdentity({
+      didMethod: 'peer:4',
+      keys: [
+        { purpose: 'sig', alg: 'EdDSA' },
+        { purpose: 'kem', alg: 'X-Wing' },
+      ],
+    })
+    if (identity.longForm == null) throw new Error('Missing long form')
+    const { handlers } = await setup()
+    const owner = direction === 'long-to-short' ? identity.longForm : identity.id
+    const target = direction === 'long-to-short' ? identity.id : identity.longForm
+    await handlers['hub/v1/keypackage/upload'](context({ keyPackages: ['aGVsbG8='] }, owner))
+    await expect(
+      handlers['hub/v1/keypackage/fetch'](context({ did: target }, identity.id)),
+    ).resolves.toMatchObject({ keyPackages: ['aGVsbG8='] })
+  },
+)

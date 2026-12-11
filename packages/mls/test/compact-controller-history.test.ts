@@ -22,6 +22,7 @@ import {
   foldControl,
   historySize,
   makeMLSCredential,
+  memberDropIndices,
   parseMLSCredentialIdentity,
   prefixRelation,
   proofSize,
@@ -401,4 +402,61 @@ test('reset ingestion never replaces a removal event reference with a retired ch
     registries.push(registry)
   }
   expect(registries[0]).toEqual(registries[1])
+})
+
+for (const retiredBytes of [32, 390_000]) {
+  test(`renewal discards a retained prefix with ${retiredBytes} retired bytes`, async () => {
+    const old = await createRotate({
+      seed: controllerSeed,
+      profile: 0,
+      did: controllerID,
+      prior: inception.event,
+      snapshot: { members: [], deny: [] },
+      seal: 's'.repeat(retiredBytes),
+    })
+    const reset = await createReset({ seed: controllerSeed, profile: 0, gen: 1 })
+    const compact = [inception, reset]
+    const retained = [inception, old, reset]
+    const { group, identity } = await pipelineGroup({
+      controllerLog: { chain: compact, events: [] },
+    })
+    const binding = await timedBinding({ identity, iat: 150, exp: 250, prefix: compact })
+    const expected = await renewLeaf(fixtureOptions({ now: Date.now, group, binding }))
+    const renewed = await renewLeaf(
+      fixtureOptions({ now: Date.now, group, binding: { ...binding, prefix: retained } }),
+    )
+    expect(renewed.newGroup.bindingOfDID(identity.id)).toEqual(
+      expected.newGroup.bindingOfDID(identity.id),
+    )
+    expect(renewed.newGroup.bindingOfDID(identity.id)?.prefix).toEqual(compact)
+    const size = historySize({
+      tree: renewed.newGroup.members(),
+      entries: renewed.newGroup.ledger.map(({ verified }) => verified),
+    })
+    expect(size).toBe(
+      historySize({
+        tree: expected.newGroup.members(),
+        entries: expected.newGroup.ledger.map(({ verified }) => verified),
+      }),
+    )
+    expect(size).toBeLessThan(10_000)
+  })
+}
+
+test('member drop indices use current segment positions for retained and compact logs', async () => {
+  const f = await restoredMember()
+  const member = f.members[0]
+  if (member == null) throw new Error('Missing member')
+  const drop = await createRotate({
+    seed: f.seed,
+    profile: 0,
+    did: f.did,
+    prior: f.reset.event,
+    snapshot: { members: [], deny: [] },
+  })
+  for (const prefix of [f.retained.chain, f.compact.chain]) {
+    expect(
+      await memberDropIndices({ did: f.did, chain: [...prefix, drop], add: member.add }),
+    ).toEqual([2])
+  }
 })
