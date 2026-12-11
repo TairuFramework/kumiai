@@ -15,7 +15,7 @@ import { capabilityKey, readCapability } from './capability.js'
 import { resolveToken, type TokenLookup } from './capability-tokens.js'
 import type { FoldOk } from './controller-ingest.js'
 import { effectDelta } from './controller-ingest.js'
-import { foldControllerLog } from './controller-log.js'
+import { currentChainSegment, foldControllerLog } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
 import { LeafBindingError, RevokeProofError } from './errors.js'
 import type { ControllerProjection, DeviceRegistry, RevokedEffect } from './registry.js'
@@ -264,12 +264,7 @@ export async function effectOf({
   genFloor,
   ...options
 }: EffectOfParams): Promise<void> {
-  await checkEffect({
-    log,
-    claim,
-    genFloor,
-    proofs: await effectProofs({ did: normalizeDID(controller), log, options }),
-  })
+  await (await effectProofContext({ controller, log, options })).effectOf(claim, genFloor)
 }
 
 export type EffectProofContextParams = {
@@ -280,6 +275,7 @@ export type EffectProofContextParams = {
 
 export async function effectProofContext({ controller, log, options }: EffectProofContextParams) {
   const did = normalizeDID(controller)
+  log = { ...log, chain: currentChainSegment(log.chain) }
   const proofs = await effectProofs({ did, log, options })
   return {
     effectOf: async (claim: EffectClaim, genFloor: number) =>
@@ -569,10 +565,11 @@ export async function effectiveAuthorityOf({
     ...options,
   })
   const projection = registry.controllers.get(did)
-  const chain = projection?.recordedLog?.chain
+  const chain =
+    projection?.recordedLog == null ? undefined : currentChainSegment(projection.recordedLog.chain)
   if (
     chain != null &&
-    leaf.binding.prefix.some((signed, index) => {
+    currentChainSegment(leaf.binding.prefix).some((signed, index) => {
       const recorded = chain[index]
       return recorded == null || digestOf(recorded.event) !== digestOf(signed.event)
     })

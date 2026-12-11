@@ -200,7 +200,10 @@ testGroupMLSConformance({
   createBoundAdmission: (binding) => createRealBoundAdmission(undefined, binding),
   createBoundRecovery: (binding) => createRealBoundRecovery({ options: {}, bindingKind: binding }),
   createGroup: async ({ size, id, hub }) => {
-    const committerIdentity = hub == null ? undefined : await createConformanceCommitter()
+    const committerIdentity =
+      hub == null
+        ? undefined
+        : await createConformanceCommitter(id.endsWith('delegated requester alias'))
     const group = await createRealGroupFactory(createLedgerEntrySlot, { hub, committerIdentity })(
       size,
       `mls-conformance-${id}`,

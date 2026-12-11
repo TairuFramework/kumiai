@@ -171,7 +171,7 @@ export function createChainLayer({
     }
     if (
       normalizeDID(statement.audience) !== normalizeDID(serverDID) ||
-      statement.requesterDID !== did ||
+      normalizeDID(statement.requesterDID) !== normalizeDID(did) ||
       Math.abs(statement.issuedAt - now()) > 300
     ) {
       throw new InvalidStatementError('Invalid proof audience, requester or time')
@@ -278,7 +278,7 @@ export function createChainLayer({
     if (delegated !== undefined) {
       const time = now()
       if (
-        delegated.requesterDID !== did ||
+        normalizeDID(delegated.requesterDID) !== normalizeDID(did) ||
         delegated.notAfter < time ||
         delegated.notAfter > time + 900 ||
         !equalBytes(delegated.chainID, statement.chainID) ||
@@ -292,7 +292,7 @@ export function createChainLayer({
       deriveNodeID({ chainID: statement.chainID, publicKey: statement.childKey }),
     )
     if (
-      statement.committerDID !== did ||
+      normalizeDID(statement.committerDID) !== normalizeDID(did) ||
       toB64U(statement.chainID) !== chainID ||
       statement.commitTopic !== topicID ||
       statement.epoch !== parent.epoch + 1

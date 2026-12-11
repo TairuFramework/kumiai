@@ -56,7 +56,14 @@ export async function signHubProofForHandle({
     const node = deriveNodeID({ chainID, publicKey: key.publicKey })
     const signed = signHubStatement({
       secretKey: key.secretKey,
-      statement: { kind: 'proof', audience, requesterDID, chainID, node, issuedAt },
+      statement: {
+        kind: 'proof',
+        audience,
+        requesterDID: normalizeDID(requesterDID),
+        chainID,
+        node,
+        issuedAt,
+      },
     })
     return { epoch: key.epoch, node, signed }
   } finally {
@@ -87,7 +94,7 @@ export async function signHubDelegationForHandle({
         chainID,
         parent: node,
         delegateKey,
-        requesterDID,
+        requesterDID: normalizeDID(requesterDID),
         notAfter,
         nonce,
       },
@@ -169,7 +176,7 @@ export function createRotationSigner({
               parent: parentNode,
               epoch: childKey.epoch,
               childKey: childKey.publicKey,
-              committerDID: transcript.committerDID,
+              committerDID: normalizeDID(transcript.committerDID),
               commitTopic: transcript.commitTopic,
               expectedHead: transcript.expectedHead,
               publishID: transcript.publishID,

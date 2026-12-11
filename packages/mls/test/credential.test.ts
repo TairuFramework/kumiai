@@ -112,7 +112,6 @@ describe('makeMLSCredential', () => {
       publicKey: generated.publicKey,
       privateKey: generated.privateKey,
       signToken: (params) => generated.signToken(params),
-      agreeKey: (params) => generated.agreeKey(params),
     }
     expect(() => makeMLSCredential({ identity })).toThrow(/longForm/i)
   })

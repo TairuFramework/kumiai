@@ -14,7 +14,7 @@ import {
 import type { CryptoProvider } from '@kokuin/crypto'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
-import { foldControllerLog, isDetachedFoldReason } from './controller-log.js'
+import { currentChainSegment, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
 import { RevokeProofError } from './errors.js'
 import type { ControllerProjection } from './registry.js'
 import type { YieldOptions } from './types.js'
@@ -115,7 +115,19 @@ export async function ingestControllerLog({
     error.cause = cause
     throw error
   }
-  const { log, result: after } = authoritative
+  const segment = currentChainSegment(authoritative.log.chain)
+  const compacted = segment.length !== authoritative.log.chain.length
+  const log = compacted ? { ...authoritative.log, chain: segment } : authoritative.log
+  let after = authoritative.result
+  if (compacted) {
+    const folded = await foldControllerLog({ did, log: { chain: segment, events: [] }, options })
+    if (!folded.ok) throw new RevokeProofError('not-authority-signed')
+    after = {
+      ...after,
+      states: folded.states,
+      head: { ...after.head, agreementHistory: folded.head.agreementHistory },
+    }
+  }
   const applied = new Set(before?.applied)
   const introduced = after.applied.filter((digest) => !applied.has(digest))
   const newlyApplied = new Set(introduced)

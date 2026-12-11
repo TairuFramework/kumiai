@@ -27,6 +27,7 @@ import { makeEngineCredential as makeMLSCredential } from '../src/engine/credent
 import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { foldEnvelope } from '../src/envelope-fold.js'
 import { LeafBindingError, RevokeProofError } from '../src/errors.js'
+import { HISTORY_HORIZON, historySize, proofSize } from '../src/history.js'
 import { signLedgerEntry, type VerifiedLedgerEntry } from '../src/ledger.js'
 import { authenticateLifecycleProof, verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { effectOf } from '../src/member-root.js'
@@ -1300,15 +1301,30 @@ describe('lifecycle ledger pipeline', () => {
 
   test('proof growth includes all previously recorded ledger history', async () => {
     const { group, identity } = await lifecycleGroup()
+    const emptyRotation = await createRotate({
+      seed: controllerSeed,
+      profile: 0,
+      did: controllerID,
+      prior: inception.event,
+      snapshot: await snapshotForChain(controllerID, [inception]),
+      seal: '',
+    })
+    const probe = [inception, emptyRotation, await revoke([inception, emptyRotation], otherTarget)]
+    const before = historySize({
+      tree: group.members(),
+      entries: group.ledger.map(({ verified }) => verified),
+    })
+    const padding = HISTORY_HORIZON - before - proofSize(asControllerLog(probe.slice(1)))
     const rotation = await createRotate({
       seed: controllerSeed,
       profile: 0,
       did: controllerID,
       prior: inception.event,
       snapshot: await snapshotForChain(controllerID, [inception]),
-      seal: 'a'.repeat(389120),
+      seal: 'a'.repeat(padding),
     })
     const log = [inception, rotation, await revoke([inception, rotation], otherTarget)]
+    expect(before + proofSize(asControllerLog(log.slice(1)))).toBe(HISTORY_HORIZON)
     const token = await signLedgerEntry({
       identity,
       entry: proofEntry({
@@ -1324,6 +1340,12 @@ describe('lifecycle ledger pipeline', () => {
       }).entry,
     })
     const recorded = await enact(group, [token])
+    expect(
+      historySize({
+        tree: recorded.group.members(),
+        entries: recorded.group.ledger.map(({ verified }) => verified),
+      }),
+    ).toBe(HISTORY_HORIZON)
     const prior = log.at(-1)
     if (prior == null) throw new Error('Missing controller head')
     const next = await createRotate({
@@ -1332,9 +1354,15 @@ describe('lifecycle ledger pipeline', () => {
       did: controllerID,
       prior: prior.event,
       snapshot: await snapshotForChain(controllerID, log),
-      seal: 'a'.repeat(3072),
+      seal: '',
     })
     const suffix = [next, await revoke([...log, next], target)]
+    expect(
+      historySize({
+        tree: recorded.group.members(),
+        entries: recorded.group.ledger.map(({ verified }) => verified),
+      }) + proofSize(asControllerLog(suffix)),
+    ).toBeGreaterThan(HISTORY_HORIZON)
     await expect(
       verifyLifecycleProof({
         group: recorded.group,

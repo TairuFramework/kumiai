@@ -100,7 +100,7 @@ test('names one leaf key algorithm for every shipped suite', () => {
 })
 
 test('refuses a confirmation key outside the leaf key policy', () => {
-  const kid = encodeKey({ alg: 'X25519', publicKey: new Uint8Array(32).fill(1) })
+  const kid = encodeKey({ alg: 'X-Wing', publicKey: new Uint8Array(1216).fill(1) })
   expect(() =>
     capabilityKey({
       iss: 'issuer',

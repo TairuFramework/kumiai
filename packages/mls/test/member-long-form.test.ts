@@ -13,7 +13,7 @@ async function peer4Identity() {
   return await createIdentity({
     keys: [
       { purpose: 'sig', alg: 'EdDSA' },
-      { purpose: 'kem', alg: 'X25519' },
+      { purpose: 'kem', alg: 'X-Wing' },
     ],
     didMethod: 'peer:4',
   })

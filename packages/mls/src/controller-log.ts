@@ -9,12 +9,22 @@ import {
 } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
+import type { ControllerBinding } from './credential.js'
 import type { YieldOptions } from './types.js'
 
 export const CHAIN_REVOKE_REFUSED = 'chain revoke refused'
 
 export function asControllerLog(chain: ReadonlyArray<SignedEvent>): ControllerLog {
   return { chain: [...chain], events: [] }
+}
+
+export function currentChainSegment(chain: ReadonlyArray<SignedEvent>): Array<SignedEvent> {
+  const generation = chain.at(-1)?.event.g
+  return chain.filter(({ event }, index) => index === 0 || event.g === generation)
+}
+
+export function currentControllerBinding(binding: ControllerBinding): ControllerBinding {
+  return { ...binding, prefix: currentChainSegment(binding.prefix) }
 }
 
 export function hasChainRevoke(chain: ReadonlyArray<unknown>): boolean {
@@ -82,6 +92,7 @@ export async function memberDropIndices({
   add,
   ...options
 }: MemberDropIndicesParams): Promise<Array<number>> {
+  chain = currentChainSegment(chain)
   const folded = await foldChain({ did, chain, options })
   if (!folded.ok) return []
   const indices: Array<number> = []
@@ -162,7 +173,7 @@ export async function closureOf({
     events.push(signed)
     for (const parent of signed.event.p) needed.add(parent)
   }
-  return structuredClone({ chain: log.chain, events: events.reverse() })
+  return structuredClone({ chain: currentChainSegment(log.chain), events: events.reverse() })
 }
 
 export function isDetachedFoldReason(reason: string): boolean {

@@ -161,7 +161,7 @@ describe('createDIDAuthenticationService — peer4', () => {
     const identity = await createIdentity({
       keys: [
         { purpose: 'sig', alg: 'EdDSA' },
-        { purpose: 'kem', alg: 'X25519' },
+        { purpose: 'kem', alg: 'X-Wing' },
       ],
       didMethod: 'peer:4',
     })

@@ -236,3 +236,9 @@ Positional APIs accept a second options argument: `handle.readCommitHeader(commi
 
 The policy also reaches token signing, verification and lifecycle authentication, including cold caches.
 `signLedgerEntry` and `verifyLedgerEntry` accept the same top-level option.
+
+Controller chains recorded in MLS contain the inception and the current generation.
+A reset releases earlier generations from new proofs and credentials.
+Hosts building controller bindings can use `currentChainSegment(log.chain)` from `@kumiai/mls` for the same representation.
+Binding verification also accepts authenticated prefixes carrying retained history.
+Keep the complete controller log separately when historic agreement keys are needed outside MLS.

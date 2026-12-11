@@ -1,4 +1,3 @@
-import { pruneLog } from '@kokuin/controller'
 import { normalizeDID, type OwnIdentity } from '@kokuin/token'
 import { toB64U } from '@sozai/codec'
 import type { Now } from '@sozai/runtime'
@@ -160,6 +159,8 @@ export async function createGroup({
         })
   const tokens: Array<string> = []
   if (anchor.controller != null && options?.controllerLog != null) {
+    const proof = registry?.controllers.get(normalizeDID(anchor.controller))?.recordedLog
+    if (proof == null) throw new LeafBindingError('member-unavailable')
     tokens.push(
       await signLedgerEntry({
         yield: options.yield,
@@ -170,11 +171,7 @@ export async function createGroup({
           subject: anchor.controller,
           value: {
             op: 'seed',
-            proof: await pruneLog({
-              crypto: options.crypto,
-              did: anchor.controller,
-              input: options.controllerLog,
-            }),
+            proof,
           },
         },
       }),

@@ -1,5 +1,5 @@
 import { createAdd, digestOf, encodeKey, foldLog } from '@kokuin/controller'
-import { normalizeDID, type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { createIdentity, normalizeDID, type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
   type DefaultProposal,
   defaultProposalTypes,
@@ -82,9 +82,8 @@ test('assertNewerBinding orders a membership binding against a capability bindin
   )
 })
 
-async function staleGroup(bobIssuedAt = 100) {
+async function staleGroup(bobIssuedAt = 100, bob = agent(51)) {
   const setup = await pipelineGroup()
-  const bob = agent(51)
   const carol = agent(52)
   const bobBinding = await timedBinding({ identity: bob, iat: bobIssuedAt, exp: 200 })
   const withBob = await lowLevelWelcome({ group: setup.group, identity: bob, binding: bobBinding })
@@ -544,7 +543,11 @@ test('two leaves for the admitted DID are refused as ambiguous', async () => {
 })
 
 async function staleMembership() {
-  const f = await staleGroup()
+  const bob = await createIdentity({
+    didMethod: 'peer:4',
+    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(51) }],
+  })
+  const f = await staleGroup(100, bob)
   const folded = await foldLog({ did: controllerID, input: { chain: [inception], events: [] } })
   if (!folded.ok) throw new Error(folded.reason)
   const add = await createAdd({
@@ -554,11 +557,17 @@ async function staleMembership() {
     head: folded.head,
     parents: [folded.head.epoch],
     member: {
-      did: f.bob.id,
+      did: bob.longForm,
       key: encodeKey({ publicKey: f.bob.publicKey, alg: 'EdDSA' }),
       lease: 1000,
     },
   })
+  const membership = await foldLog({
+    did: controllerID,
+    input: { chain: [inception], events: [add] },
+  })
+  if (!membership.ok) throw new Error(membership.reason)
+  expect(membership.applied).toContain(digestOf(add.event))
   await f.author.applyLedgerEntries([
     await signLedgerEntry({
       identity: f.identity,

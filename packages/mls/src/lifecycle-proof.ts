@@ -16,7 +16,7 @@ import {
   type IngestedControllerLog,
   ingestControllerLog,
 } from './controller-ingest.js'
-import { foldChain, foldControllerLog } from './controller-log.js'
+import { currentChainSegment, foldChain, foldControllerLog } from './controller-log.js'
 import { type MLSCredentialIdentity, parseMLSCredentialIdentity } from './credential.js'
 import { createRegistryControllerResolver } from './embedded-resolver.js'
 import { hasHolderEvidence } from './engine/authentication.js'
@@ -78,7 +78,8 @@ export async function mergeLifecycleProofLogs({
   options,
 }: MergeLifecycleProofLogsParams): Promise<ControllerLog> {
   try {
-    return await mergeLogs({ ...options, did: controller, left: first, right: second })
+    const merged = await mergeLogs({ ...options, did: controller, left: first, right: second })
+    return { ...merged, chain: currentChainSegment(merged.chain) }
   } catch (cause) {
     if (!(cause instanceof Error) || !cause.message.startsWith(LOG_TOO_LARGE)) throw cause
     const error = new RevokeProofError('too-large')
