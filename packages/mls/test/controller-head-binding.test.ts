@@ -96,7 +96,7 @@ import {
 import { createRegistryControllerResolver } from '../src/embedded-resolver.js'
 import { verifyLeafCredential, verifyManagementCapability } from '../src/engine/authentication.js'
 import { makeEngineCredential } from '../src/engine/credential.js'
-import { commitInvite, createInvite } from '../src/group-commit.js'
+import { commitInvite, commitWithEntries, createInvite } from '../src/group-commit.js'
 import { createGroup } from '../src/group-create.js'
 import { createKeyPackageBundle } from '../src/group-credential.js'
 import { renewLeaf, revokeWithProof } from '../src/group-lifecycle.js'
@@ -604,4 +604,227 @@ test('a later event cannot supply the key for a committed older head', async () 
       },
     }),
   ).rejects.toThrow()
+})
+
+import * as lifecycle from '../src/lifecycle.js'
+
+async function aheadReceiver() {
+  const f = await inviteFixture()
+  const { group: joined } = await processWelcome({
+    identity: f.bob,
+    invite: f.invite,
+    welcome: f.committed.welcomeMessage,
+    keyPackageBundle: f.bundle,
+    options: { resolveControllerChain: f.resolveControllerChain },
+  })
+  const rotation = await rotateChain({
+    seed: new Uint8Array(32).fill(122),
+    profile: 0,
+    did: f.controllerID,
+    chain: f.admissionChain,
+  })
+  const chain = [...f.admissionChain, rotation]
+  f.answers.set(f.controllerID, chain)
+  const renewed = await renewLeaf({
+    now: Date.now,
+    group: joined,
+    binding: await f.binding(f.bob, chain),
+    capabilityTokens: f.tokens.slice(-1),
+  })
+  const author = f.committed.newGroup
+  const authorBefore = author.clone()
+  await author.processMessage({
+    message: renewed.commitMessage,
+    resolveCarriedTokens: async () => renewed.carriedTokens,
+  })
+  const committed = await commitWithEntries({
+    group: author,
+    proposals: [],
+    enacted: [],
+    requireAdmin: false,
+  })
+  return { ...f, chain, receiver: renewed.newGroup, committed, authorBefore, renewed }
+}
+
+test('late head unavailability rolls back receiver acceptance and preserves the original error', async () => {
+  const f = await aheadReceiver()
+  const epoch = f.receiver.epoch
+  const receiver = f.receiver.clone({
+    resolveControllerChain: async () => (receiver.epoch === epoch ? f.chain : null),
+  })
+  const before = serializeGroupState(receiver)
+  const registry = structuredClone(receiver.registry)
+  const admission = receiver.sendAdmission()
+  const isLapsed = lifecycle.isLapsed
+  let original: unknown
+  // Force a cold acceptance lookup to exercise rollback independently of verified-head caching.
+  const recomputation = vi.spyOn(lifecycle, 'isLapsed').mockImplementation(async (params) => {
+    try {
+      return await isLapsed({
+        ...params,
+        options: { ...params.options, controllerHeadCache: undefined },
+      })
+    } catch (error) {
+      original = error
+      throw error
+    }
+  })
+  try {
+    const error = await receiver
+      .processMessage({
+        message: f.committed.commit,
+        resolveCarriedTokens: async () => f.committed.carriedTokens,
+      })
+      .catch((error: unknown) => error)
+    expect(error).toMatchObject({ reason: 'controller-head-unavailable' })
+    expect(error).toBe(original)
+    expect(serializeGroupState(receiver)).toEqual(before)
+    expect(receiver.registry).toEqual(registry)
+    expect(receiver.sendAdmission()).toEqual(admission)
+  } finally {
+    recomputation.mockRestore()
+  }
+})
+
+test('receiving a renewal resolves an ahead head once across admission checks', async () => {
+  const f = await aheadReceiver()
+  const resolveControllerChain = vi.fn(f.resolveControllerChain)
+  const receiver = f.authorBefore.clone({ resolveControllerChain })
+  await receiver.processMessage({
+    message: f.renewed.commitMessage,
+    resolveCarriedTokens: async () => f.renewed.carriedTokens,
+  })
+  expect(receiver.epoch).toBe(f.renewed.newGroup.epoch)
+  expect(resolveControllerChain).toHaveBeenCalledTimes(1)
+})
+
+test('receiving commits shares one head cache with acceptance and starts fresh next operation', async () => {
+  const f = await aheadReceiver()
+  const resolveControllerChain = vi.fn(f.resolveControllerChain)
+  const receiver = f.receiver.clone({ resolveControllerChain })
+  await receiver.processMessage({
+    message: f.committed.commit,
+    resolveCarriedTokens: async () => f.committed.carriedTokens,
+  })
+  expect(receiver.epoch).toBe(f.receiver.epoch + 1n)
+  expect(resolveControllerChain).toHaveBeenCalledTimes(1)
+  await receiver.applyLedgerEntries([])
+  expect(resolveControllerChain).toHaveBeenCalledTimes(2)
+})
+
+import { asControllerLog } from '../src/controller-log.js'
+import { deriveGroup, engineStateFor } from '../src/group-handle.js'
+import { fixtureLookup, fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { bundleBytes, publicPackageBytes } from './fixtures/engine.js'
+import { controllerSeed } from './fixtures/lifecycle-ledger.js'
+import {
+  agent,
+  controllerID,
+  inception,
+  lowLevelWelcome,
+  pipelineGroup,
+  rawBundle,
+  timedBinding,
+} from './fixtures/lifecycle-pipeline.js'
+
+test('restores and derives a reset-readmitted leaf renewed beyond the recorded head', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(150_000)
+  try {
+    const setup = await pipelineGroup()
+    const target = agent(51)
+    const old = await timedBinding({ identity: target, iat: 100, exp: 200 })
+    const admitted = await lowLevelWelcome({ group: setup.group, identity: target, binding: old })
+    const log = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
+    const survivor = await renewLeaf(
+      fixtureOptions({
+        now: Date.now,
+        group: admitted.author,
+        binding: await timedBinding({ identity: setup.identity, iat: 150, exp: 250, prefix: log }),
+      }),
+    )
+    const reset = await revokeWithProof({
+      group: survivor.newGroup,
+      reset: true,
+      log: asControllerLog(log),
+    })
+    if (reset.status !== 'built') throw new Error('Missing reset')
+    const group = reset.result.newGroup
+    const binding = await timedBinding({ identity: target, iat: 150, exp: 250, prefix: log })
+    const bundle = await rawBundle({ group, identity: target, binding })
+    const { invite } = await createInvite({
+      group,
+      identity: setup.identity,
+      recipientDID: target.id,
+    })
+    const added = await commitInvite({
+      now: Date.now,
+      group,
+      keyPackage: publicPackageBytes(bundle.publicPackage),
+      invite,
+    })
+    const { group: joined } = await processWelcome({
+      identity: target,
+      invite,
+      welcome: added.welcomeMessage,
+      keyPackageBundle: bundleBytes({ ...bundle, ownerDID: target.id }),
+      options: { resolveControllerChain: fixtureResolveControllerChain },
+    })
+    const ahead = [
+      ...log,
+      await rotateChain({ seed: controllerSeed, profile: 0, did: controllerID, chain: log }),
+    ]
+    clock.mockReturnValue(151_000)
+    const renewed = await renewLeaf(
+      fixtureOptions({
+        now: Date.now,
+        group: joined,
+        binding: await timedBinding({ identity: target, iat: 151, exp: 251, prefix: ahead }),
+      }),
+    )
+    const restored = await restoreGroupState({
+      serialized: serializeGroupState(renewed.newGroup),
+      resolveControllerChain: fixtureResolveControllerChain,
+    })
+    const derived = await deriveGroup({
+      group: joined,
+      state: engineStateFor(renewed.newGroup),
+      capabilityTokens: [...fixtureLookup().held.values()],
+    })
+    for (const handle of [renewed.newGroup, restored, derived]) {
+      expect(handle.registry).toEqual(renewed.newGroup.registry)
+      expect(handle.registry.devices.get(target.id)?.status).toBe('active')
+      expect(handle.bindingOfDID(target.id)?.head).toEqual({
+        sequence: required(ahead.at(-1)).event.s,
+        digest: digestOf(required(ahead.at(-1)).event),
+      })
+      expect(handle.registry.controllers.get(controllerID)?.recordedLog?.chain).toEqual(log)
+    }
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+test('renewing a leaf shares one ahead-head resolution through validation and handle derivation', async () => {
+  const f = await groups()
+  const chain = [
+    ...f.chain,
+    await rotateChain({
+      seed: new Uint8Array(32).fill(122),
+      profile: 0,
+      did: f.controllerID,
+      chain: f.chain,
+    }),
+  ]
+  f.answers.set(f.controllerID, chain)
+  const binding = await f.binding(f.alice, chain)
+  const before = f.calls()
+  const renewed = await renewLeaf({
+    now: Date.now,
+    group: f.own,
+    binding,
+    capabilityTokens: f.tokens.slice(-1),
+  })
+  expect(renewed.newGroup.bindingOfDID(f.alice.id)?.head).toEqual(binding.head)
+  expect(f.calls() - before).toBe(1)
 })

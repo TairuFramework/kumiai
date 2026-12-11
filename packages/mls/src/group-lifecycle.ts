@@ -20,6 +20,10 @@ import {
 } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
 import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+} from './embedded-resolver.js'
+import {
   type EngineProposal,
   pendingSelfRemovals,
   removeProposal,
@@ -313,19 +317,21 @@ export async function attestTreeTime({
   })
 }
 
-type BuildResultParams = YieldOptions & {
-  group: GroupHandle
-  proposals: Array<EngineProposal>
-  tokens: Array<string>
-  hubHandover?: SignedHubStatement
-  requireAdmin?: boolean
-  commitState?: EngineState
-  capabilityTokens?: Array<string>
-}
+type BuildResultParams = YieldOptions &
+  ControllerHeadResolutionOptions & {
+    group: GroupHandle
+    proposals: Array<EngineProposal>
+    tokens: Array<string>
+    hubHandover?: SignedHubStatement
+    requireAdmin?: boolean
+    commitState?: EngineState
+    capabilityTokens?: Array<string>
+  }
 
 async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult> {
   const { group, proposals, tokens, commitState } = params
   const result = await commitWithEntries({
+    controllerHeadCache: params.controllerHeadCache,
     yield: params.yield,
     group,
     proposals: proposals,
@@ -370,6 +376,7 @@ export async function renewLeaf({
   ...options
 }: RenewLeafParams): Promise<DeviceWriteResult> {
   const binding = currentControllerBinding(suppliedBinding)
+  const controllerHeadCache = createControllerHeadCache()
 
   return mutexFor(group).run(async () => {
     assertBindingAuthorTime({
@@ -429,6 +436,7 @@ export async function renewLeaf({
       leaf: own,
       previous: original,
       judging: {
+        controllerHeadCache,
         tokens: { held: group.capabilityTokens, carried: tokenSetOf(options.capabilityTokens) },
         yield: options.yield,
         registry: candidate,
@@ -446,6 +454,7 @@ export async function renewLeaf({
       if (after > HISTORY_HORIZON && after > before) throw new LeafBindingError('history-horizon')
     }
     return buildResult({
+      controllerHeadCache,
       group,
       proposals: [],
       tokens,

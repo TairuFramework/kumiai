@@ -179,6 +179,7 @@ export async function treeTime({
     tree: group.members(),
     registry: group.anchor.controller == null ? { ...registry, controllers: new Map() } : registry,
     controllerID,
+    controllerHeadCache: options?.controllerHeadCache,
     resolveControllerChain: group.resolveControllerChain,
     crypto: group.crypto,
     yield: options?.yield,
@@ -211,6 +212,7 @@ export async function isLapsed({
           binding,
           registry,
           controller,
+          controllerHeadCache: options?.controllerHeadCache,
           resolveControllerChain: group.resolveControllerChain,
           crypto: group.crypto,
           yield: options?.yield,
@@ -378,6 +380,7 @@ async function checkBinding({
       registry: registry ?? group.registry,
       parsed,
       options: {
+        controllerHeadCache: judging.controllerHeadCache,
         resolveControllerChain: group.resolveControllerChain,
         crypto: group.crypto,
         yield: judging.yield,
@@ -485,6 +488,7 @@ async function checkAdmissionExpiry({
     binding,
     registry,
     controller: binding.id,
+    controllerHeadCache: options?.controllerHeadCache,
     resolveControllerChain: group.resolveControllerChain,
     crypto: group.crypto,
     yield: options?.yield,
@@ -762,7 +766,7 @@ export async function prepareLifecycleGate(
             group,
             controllerID: binding.controller,
             registry: candidateRegistry,
-            options: params,
+            options,
           }))
       )
         throw new LeafLapsedError('lapsed')
@@ -785,7 +789,7 @@ export async function prepareLifecycleGate(
           group,
           controllerID: controller,
           registry: group.registry,
-          options: params,
+          options,
         })
   const lapsed = new Set<number>()
   if (controller != null) {
@@ -1138,7 +1142,7 @@ export async function prepareLifecycleGate(
               group,
               controllerID: controller,
               registry: candidateRegistry,
-              options: params,
+              options,
             })))
       )
         throw new LeafLapsedError('lapsed')
@@ -1157,13 +1161,14 @@ export async function prepareLifecycleGate(
   return { check, postApply }
 }
 
-export type AssertSenderNotLapsedParams = YieldOptions & {
-  tokens?: TokenLookup
-  group: GroupHandle
-  tree: OwnedTree
-  leafIndex: number | null | undefined
-  extensions: Array<GroupExtension>
-}
+export type AssertSenderNotLapsedParams = YieldOptions &
+  ControllerHeadResolutionOptions & {
+    tokens?: TokenLookup
+    group: GroupHandle
+    tree: OwnedTree
+    leafIndex: number | null | undefined
+    extensions: Array<GroupExtension>
+  }
 
 export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams): Promise<void> {
   const { group, tree, leafIndex, extensions } = params
@@ -1177,6 +1182,7 @@ export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams)
   const registry = await registryAt({ group, head: expected.head, yield: params.yield })
   const tokens = params.tokens ?? group.tokenLookup()
   const options = {
+    controllerHeadCache: params.controllerHeadCache ?? createControllerHeadCache(),
     resolveControllerChain: group.resolveControllerChain,
     crypto: group.crypto,
     yield: params.yield,

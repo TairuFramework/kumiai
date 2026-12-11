@@ -495,6 +495,7 @@ async function foldLedgerControl({
 }
 
 export type GroupHandleParams = CryptoOptions &
+  ControllerHeadResolutionOptions &
   YieldOptions & {
     resolveControllerChain?: ResolveControllerChain
     capabilityTokenHistory?: ReadonlyMap<bigint, TokenSet>
@@ -928,8 +929,9 @@ export class GroupHandle {
 
   async applyLedgerEntries(
     tokens: Array<string>,
-    options?: YieldOptions,
+    options?: YieldOptions & ControllerHeadResolutionOptions,
   ): Promise<Array<VerifiedLedgerEntry>> {
+    const controllerHeadCache = options?.controllerHeadCache ?? createControllerHeadCache()
     return mutexFor(this).run(async () => {
       const appended: Array<VerifiedLedgerEntry> = []
       const candidates: Array<LedgerLogEntry> = []
@@ -977,12 +979,14 @@ export class GroupHandle {
         tree: stateLeafTree(this.#checkpoint.state),
         anchor: this.#anchor,
         options: {
+          controllerHeadCache,
           resolveControllerChain: this.#resolveControllerChain,
           crypto: this.#crypto,
           yield: options?.yield,
         },
       })
       const admission = await computeAdmission({
+        controllerHeadCache,
         resolveControllerChain: this.#resolveControllerChain,
         state: this.#checkpoint.state,
         tokenLookup: () => this.tokenLookup(),
@@ -1050,6 +1054,7 @@ export class GroupHandle {
     { tokens, ...opts }: GroupHandleBootstrapLedgerParams,
     sharedFold?: FoldedLedgerControl,
   ): Promise<FoldedLedgerControl> {
+    const controllerHeadCache = createControllerHeadCache()
     return mutexFor(this).run(async () => {
       const authenticated = readLedgerHead(this)
       if (authenticated == null) {
@@ -1118,12 +1123,14 @@ export class GroupHandle {
         tree: stateLeafTree(this.#checkpoint.state),
         anchor: this.#anchor,
         options: {
+          controllerHeadCache,
           resolveControllerChain: this.#resolveControllerChain,
           crypto: this.#crypto,
           yield: opts?.yield,
         },
       })
       const admission = await computeAdmission({
+        controllerHeadCache,
         resolveControllerChain: this.#resolveControllerChain,
         state: this.#checkpoint.state,
         tokenLookup: () => this.tokenLookup(),
@@ -1667,12 +1674,14 @@ export class GroupHandle {
         tree: stateLeafTree(this.#checkpoint.state),
         anchor: this.#anchor,
         options: {
+          controllerHeadCache: opts?.controllerHeadCache,
           resolveControllerChain: this.#resolveControllerChain,
           crypto: this.#crypto,
           yield: opts?.yield,
         },
       })
       const admission = await computeAdmission({
+        controllerHeadCache: opts?.controllerHeadCache,
         resolveControllerChain: this.#resolveControllerChain,
         state: this.#checkpoint.state,
         tokenLookup: () => tokens,
@@ -1818,6 +1827,7 @@ export class GroupHandle {
           application,
         })
         await assertSenderNotLapsed({
+          controllerHeadCache,
           group: this,
           tokens: this.tokenLookup(application.epoch),
           yield: opts.yield,
@@ -1904,8 +1914,8 @@ export class GroupHandle {
         try {
           await postApply(result.newState, verifiedBindings)
         } catch (error) {
-          if (error instanceof ControllerHeadUnavailableError) throw error
           zeroFreshSecrets(previousState, result.newState)
+          if (error instanceof ControllerHeadUnavailableError) throw error
           const rejection = new CommitRejectedError({
             proposals: capture.rejected?.proposals ?? [],
             senderLeafIndex: capture.rejected?.senderLeafIndex,
@@ -1945,7 +1955,6 @@ export class GroupHandle {
         })
         await opts.persist?.(this)
       } catch (error) {
-        if (error instanceof ControllerHeadUnavailableError) throw error
         zeroFreshSecrets(previousState, this.#checkpoint.state)
         this.#checkpoint = previousCheckpoint
         this.#capabilityTokenHistory = previousTokenHistory
@@ -2006,7 +2015,7 @@ export type DeriveGroupParams = {
   group: GroupHandle
   state: EngineState
   capabilityTokens?: Array<string>
-  options?: YieldOptions
+  options?: YieldOptions & ControllerHeadResolutionOptions
 }
 
 export async function deriveGroup({
@@ -2017,6 +2026,7 @@ export async function deriveGroup({
 }: DeriveGroupParams): Promise<GroupHandle> {
   if (stateEpoch(state) <= group.epoch) throw new Error('Derived group epoch must advance')
   return await createGroupHandle({
+    controllerHeadCache: options?.controllerHeadCache,
     state: structuredClone(state),
     capabilityTokenHistory: tokenHistoryFor({
       group,
@@ -2058,22 +2068,25 @@ export async function createGroupHandle(params: InternalHandleParams): Promise<G
   }
   readHubControllerKey({ anchor, extensions: () => fromEngineExtensions(params.state) })
   const crypto = params.crypto ?? deviceDenyHolderFor(params.context)?.crypto
+  const resolveControllerChain =
+    params.resolveControllerChain ?? deviceDenyHolderFor(params.context)?.resolveControllerChain
+  const controllerHeadCache = params.controllerHeadCache ?? createControllerHeadCache()
+  const options = { crypto, yield: params.yield, resolveControllerChain, controllerHeadCache }
   const folded = await foldLedgerControl({
     ledger: [...(params.ledger ?? [])],
     anchor,
     groupID: params.credential.groupID,
     tokens: { held: params.capabilityTokens ?? new Map(), carried: new Map() },
-    options: { crypto, yield: params.yield },
+    options,
   })
   const registry = await registryWithTreeBindings({
     registry: folded.registry,
     tree: stateLeafTree(params.state),
     anchor,
-    options: { crypto, yield: params.yield },
+    options,
   })
   const admission = await computeAdmission({
-    resolveControllerChain:
-      params.resolveControllerChain ?? deviceDenyHolderFor(params.context)?.resolveControllerChain,
+    ...options,
     state: params.state,
     tokenLookup: () => ({ held: params.capabilityTokens ?? new Map(), carried: new Map() }),
     anchor,

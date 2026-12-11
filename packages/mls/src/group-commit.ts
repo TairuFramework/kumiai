@@ -13,6 +13,7 @@ import {
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
 import {
+  type ControllerHeadResolutionOptions,
   createControllerHeadCache,
   prefixRelation,
   resolveControllerHead,
@@ -212,18 +213,19 @@ function extensionsWithHead(group: GroupHandle, entryIDs: Array<string>): Array<
 
 export { proposedTree } from './engine/incoming.js'
 
-export type CommitWithEntriesParams = YieldOptions & {
-  group: GroupHandle
-  proposals: Array<EngineProposal>
-  pendingState?: EngineState
-  enacted: Array<string>
-  hubHandover?: SignedHubStatement
-  capabilityTokens?: Array<string>
-  ratchetTreeExtension?: boolean
-  requireAdmin?: boolean
-  commitState?: EngineState
-  now?: Now
-}
+export type CommitWithEntriesParams = YieldOptions &
+  ControllerHeadResolutionOptions & {
+    group: GroupHandle
+    proposals: Array<EngineProposal>
+    pendingState?: EngineState
+    enacted: Array<string>
+    hubHandover?: SignedHubStatement
+    capabilityTokens?: Array<string>
+    ratchetTreeExtension?: boolean
+    requireAdmin?: boolean
+    commitState?: EngineState
+    now?: Now
+  }
 
 export async function commitWithEntries(params: CommitWithEntriesParams): Promise<
   EngineCommit & {
@@ -232,7 +234,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     capabilityTokens: Array<string>
   }
 > {
-  const controllerHeadCache = createControllerHeadCache()
+  const controllerHeadCache = params.controllerHeadCache ?? createControllerHeadCache()
   const { group, proposals: extraProposals } = params
   for (const proposal of extraProposals) {
     if (isAddProposal(proposal)) assertKeyPackageCiphersuite(proposal.keyPackage)
