@@ -35,7 +35,7 @@ export {
   type UploadLastResortKeyPackageParams,
   type WireTransition,
 } from './client.js'
-export { HubProtocolError, type HubProtocolErrorParams } from './errors.js'
+export { HubIdentityChangedError, HubProtocolError, type HubProtocolErrorParams } from './errors.js'
 export {
   type CreateHTTPHubClientParams,
   type CreateHubClient,
@@ -44,6 +44,8 @@ export {
 } from './http-client.js'
 export { type FetchHubInfoParams, fetchHubInfo, type HubInfo } from './hub-info.js'
 export {
+  type AuthenticatedHubParams,
+  type CreateAuthenticatedHubLikeParams,
   type CreateHubLikeParams,
   createHubLike,
   type DeviceHub,

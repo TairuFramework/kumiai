@@ -5,6 +5,7 @@ import type {
   ReplayOptions,
   ResourceLimits,
   Server,
+  ServerParams,
 } from '@enkaku/server'
 import { serve } from '@enkaku/server'
 import type { VerifyTokenHook } from '@kokuin/capability'
@@ -46,6 +47,7 @@ export type CreateHubParams = CryptoOptions & {
   transport: ServerTransportOf<HubProtocol>
   store: HubStore
   identity: Identity
+  signReply?: ServerParams<HubProtocol>['signReply']
   accessRules?: AccessRules
   replay?: HubReplayOptions
   authorize?: AuthorizeHook
@@ -112,6 +114,7 @@ export function createHub(params: CreateHubParams): HubInstance {
     transport: params.transport,
     identity: params.identity,
     crypto: params.crypto,
+    signReply: params.signReply,
     accessRules: params.accessRules ?? DEFAULT_HUB_ACCESS_RULES,
     verifyToken: params.verifyToken,
     onInvocation: params.onInvocation,

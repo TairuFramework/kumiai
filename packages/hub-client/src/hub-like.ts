@@ -1,8 +1,11 @@
-import type { Client } from '@enkaku/client'
+import { Client, ServerAuthenticationError } from '@enkaku/client'
+import { normalizeDID } from '@kokuin/token'
 import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
+import { isVerifiableHubProcedure } from '@kumiai/hub-protocol'
 import type {
   HubBaseSubscribeParams,
   HubBaseUnsubscribeParams,
+  HubChainCapability,
   HubFetchTopicParams,
   HubFetchTopicResult,
   HubPublishParams,
@@ -16,6 +19,8 @@ import type { Runtime } from '@sozai/runtime'
 
 import { computeBackoff } from './ack-backoff.js'
 import { AckLedger } from './ack-ledger.js'
+import { createChain } from './chain.js'
+import { HubIdentityChangedError } from './errors.js'
 import {
   asHubError,
   hubAnswered,
@@ -24,6 +29,7 @@ import {
   rethrowHubError,
 } from './hub-errors.js'
 import type {
+  CreateAuthenticatedHubLikeParams,
   CreateHubLikeParams,
   DeviceHubReceiveParams,
   HubLikeEvent,
@@ -39,6 +45,8 @@ import { isSubscriptionProofFailure, TopicSubscriptions } from './topic-subscrip
 
 export { isAccessDenied } from './hub-errors.js'
 export type {
+  AuthenticatedHubParams,
+  CreateAuthenticatedHubLikeParams,
   CreateHubLikeParams,
   DeviceHub,
   DeviceHubReceiveOptions,
@@ -101,6 +109,10 @@ type ChannelEndParams = {
 
 class HubLikeAdapter {
   #createClient: (signal: AbortSignal) => Client<HubProtocol> | Promise<Client<HubProtocol>>
+  #audience: string | null = null
+  #lastAudience: string | null = null
+  #identityChangeApproved = false
+  #chain?: HubChainCapability
   #localDID: string
   #onAccessDenied?: () => Promise<boolean>
   #logger?: Logger
@@ -136,9 +148,43 @@ class HubLikeAdapter {
   #pacer: RequestPacer
   #runtime: Runtime
 
-  constructor(params: CreateHubLikeParams) {
+  constructor(params: CreateHubLikeParams | CreateAuthenticatedHubLikeParams) {
     this.#runtime = params.runtime
-    this.#createClient = params.createClient
+    this.#createClient =
+      params.authenticatedHub != null
+        ? async (signal) => {
+            const authenticatedHub = params.authenticatedHub
+            const serverID = authenticatedHub.getHubDID()
+            const audience = normalizeDID(serverID)
+            if (
+              this.#lastAudience != null &&
+              this.#lastAudience !== audience &&
+              !this.#identityChangeApproved
+            ) {
+              const error = new HubIdentityChangedError({
+                expected: this.#lastAudience,
+                actual: audience,
+              })
+              this.#terminalError = error
+              this.#opened = false
+              this.#controller.abort(error)
+              this.#fanout.close()
+              this.#settleAttempt(false)
+              void this.#emit({ type: 'disconnected', error })
+              throw error
+            }
+            this.#audience = audience
+            const transport = await authenticatedHub.createTransport(signal)
+            return new Client<HubProtocol>({
+              identity: authenticatedHub.identity,
+              serverID,
+              transport,
+              embedLongForm: true,
+              verifyReply: isVerifiableHubProcedure,
+              requestTimeoutMs: authenticatedHub.requestTimeoutMs,
+            })
+          }
+        : params.createClient
     this.#localDID = params.localDID
     this.#onAccessDenied = params.onAccessDenied
     this.#logger = params.logger
@@ -153,6 +199,20 @@ class HubLikeAdapter {
     this.#pacer =
       params.pacer ??
       createRequestPacer({ ...HUB_REQUEST_PACE, monotonicNow: params.runtime.monotonicNow })
+    if (params.authenticatedHub != null) {
+      const authenticatedHub = params.authenticatedHub
+      this.#chain = createChain({
+        ready: () => this.#ready(),
+        assertCurrent: (client) => {
+          if (this.#disposed || this.#terminalError != null || this.#client !== client) {
+            throw new Error('hub-like connection replaced during request')
+          }
+        },
+        getAudience: () => this.#audience ?? normalizeDID(authenticatedHub.getHubDID()),
+        pacer: this.#pacer,
+        signal: this.#controller.signal,
+      })
+    }
     this.#acks = new AckLedger({
       flushMs: params.ackFlushMs ?? DEFAULT_ACK_FLUSH_MS,
       flushMax: params.ackFlushMax ?? DEFAULT_ACK_FLUSH_MAX,
@@ -169,6 +229,10 @@ class HubLikeAdapter {
   }
 
   #events = new EventEmitter<{ status: HubLikeEvent }>()
+
+  get chain(): HubChainCapability | undefined {
+    return this.#chain
+  }
 
   get events(): HubLikeEvents {
     return this.#events
@@ -211,6 +275,7 @@ class HubLikeAdapter {
     this.#acks.detach()
     const channel = this.#channel
     const client = this.#client
+    this.#recordVerifiedClient(client)
     this.#client = null
     this.#channel = null
     let recover = false
@@ -233,6 +298,7 @@ class HubLikeAdapter {
     }
     if (!this.#disposed) {
       if (recover) {
+        this.#identityChangeApproved = true
         void this.#emit({ type: 'disconnected' })
       } else {
         this.#terminalError = error
@@ -309,9 +375,17 @@ class HubLikeAdapter {
     }
   }
 
+  #recordVerifiedClient(client: Client<HubProtocol> | null): void {
+    if (this.#chain != null && client?.verifiedServerID != null) {
+      this.#lastAudience = normalizeDID(client.verifiedServerID)
+      this.#identityChangeApproved = false
+    }
+  }
+
   async #openConnection(): Promise<void> {
     const connection = this.#connection
     const previous = this.#client
+    this.#recordVerifiedClient(previous)
     this.#client = null
     this.#recoveryClient = null
     this.#proven = false
@@ -699,6 +773,7 @@ class HubLikeAdapter {
             await this.#settleDenial(result.reason, connection)
             return false
           }
+          if (result.reason instanceof ServerAuthenticationError) return false
         }
       }
       return true
@@ -821,6 +896,9 @@ class HubLikeAdapter {
       let accepted: boolean
       try {
         accepted = await pending
+      } catch (error) {
+        if (error instanceof ServerAuthenticationError) this.#failedTopics.add(topicID)
+        throw error
       } finally {
         this.#pendingSubscribes.delete(settled)
       }
@@ -869,6 +947,7 @@ class HubLikeAdapter {
       return
     }
     this.#disposed = true
+    this.#audience = null
     this.#settleAttempt(false)
     clearTimeout(this.#reconnectTimer)
     this.#reconnectTimer = undefined
@@ -913,6 +992,8 @@ class HubLikeAdapter {
   }
 }
 
-export function createHubLike(params: CreateHubLikeParams): ReconnectingDeviceHub {
+export function createHubLike(
+  params: CreateHubLikeParams | CreateAuthenticatedHubLikeParams,
+): ReconnectingDeviceHub {
   return new HubLikeAdapter(params)
 }

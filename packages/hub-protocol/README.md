@@ -293,3 +293,10 @@ Bound subscriptions pass `SubscribeParams.chain` with the authorised chain ID an
 Stores recheck publish and subscribe bindings atomically before writing. Missing chain authority on a bound topic raises `ProofRequiredError`.
 Mismatched chain IDs or topic kinds raise `InvalidStatementError`. Rotations require a commit binding.
 Node records retain nullable `delegation` bytes so delegated rotations remain verifiable from genesis.
+
+## Request reply authentication
+
+`isVerifiableHubProcedure(procedure: string): boolean` derives its selection from `hubProtocol`.
+It returns true for every request, including all five chain operations, and false for
+`hub/v1/receive` and unknown procedure names. Pass it as the server's `signReply` and the client's
+`verifyReply` selector. Enkaku signs request results and errors, but cannot verify channel replies.

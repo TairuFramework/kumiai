@@ -282,3 +282,11 @@ SQL stores use persistent per-topic fences for publish, subscribe, register and 
 Member publishes take shared chain locks. Rotation and adoption retain exclusive locks.
 Sequence allocation happens late, but the global publish sequence remains a hub-wide throughput ceiling.
 The [store benchmark](../hub-store/README.md#hot-path-benchmark) records the workload and paired measurements.
+
+## Signed request replies
+
+`createHub` forwards Enkaku's `signReply: boolean | ((procedure: string) => boolean)`, disabled
+by default. Use `signReply: isVerifiableHubProcedure` from `@kumiai/hub-protocol` or `true` to
+sign every request result and refusal. Signing requires a signing identity and authenticated
+requests. Receive channels remain unsigned. Clients must independently enable `verifyReply`
+and pin the hub DID; signing alone does not require clients to verify replies.

@@ -140,7 +140,7 @@ mls, mls-rpc, rpc, rpc-conformance. No peer behaviour change.
 
 ### PR 2: chain transport
 
-Status (2026-12-10): built except the adapter chain capability and authenticated audience, which wait for the Enkaku signed-replies release (enkaku#83). See `docs/agents/plans/completed/2026-12-10-spec-h-slice-3-chain-transport.partial.md`.
+Status (2026-12-11): complete. See `docs/agents/plans/completed/2026-12-10-spec-h-slice-3-chain-transport.complete.md`.
 
 hub-protocol, hub-store, hub-server, hub-client, hub-tunnel, rpc mux.
 

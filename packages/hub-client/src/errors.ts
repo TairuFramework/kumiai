@@ -28,3 +28,23 @@ export class HubProtocolError extends Error {
     return this.#issues
   }
 }
+
+export class HubIdentityChangedError extends Error {
+  #expected: string
+  #actual: string
+
+  constructor(params: { expected: string; actual: string }) {
+    super(`Hub identity changed from ${params.expected} to ${params.actual}`)
+    this.name = 'HubIdentityChangedError'
+    this.#expected = params.expected
+    this.#actual = params.actual
+  }
+
+  get expected(): string {
+    return this.#expected
+  }
+
+  get actual(): string {
+    return this.#actual
+  }
+}

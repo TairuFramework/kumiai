@@ -1,4 +1,6 @@
 import type { ChannelCall, Client } from '@enkaku/client'
+import type { ClientTransportOf } from '@enkaku/protocol'
+import type { SigningIdentity } from '@kokuin/token'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import type {
   HubReceiveSubscription,
@@ -12,9 +14,17 @@ import type { Runtime } from '@sozai/runtime'
 
 import type { RequestPacer } from './request-pacer.js'
 
-export type CreateHubLikeParams = {
+export type AuthenticatedHubParams = {
+  identity: SigningIdentity
+  getHubDID: () => string
+  createTransport: (
+    signal: AbortSignal,
+  ) => ClientTransportOf<HubProtocol> | Promise<ClientTransportOf<HubProtocol>>
+  requestTimeoutMs?: number
+}
+
+type HubLikeBaseParams = {
   runtime: Runtime
-  createClient: (signal: AbortSignal) => Client<HubProtocol> | Promise<Client<HubProtocol>>
   localDID: string
   onAccessDenied?: () => Promise<boolean>
   logger?: Logger
@@ -24,6 +34,16 @@ export type CreateHubLikeParams = {
   backoffMaxMs?: number
   backoffJitter?: number
   pacer?: RequestPacer
+}
+
+export type CreateHubLikeParams = HubLikeBaseParams & {
+  createClient: (signal: AbortSignal) => Client<HubProtocol> | Promise<Client<HubProtocol>>
+  authenticatedHub?: never
+}
+
+export type CreateAuthenticatedHubLikeParams = HubLikeBaseParams & {
+  authenticatedHub: AuthenticatedHubParams
+  createClient?: never
 }
 
 export type HubReceiveMessage = {

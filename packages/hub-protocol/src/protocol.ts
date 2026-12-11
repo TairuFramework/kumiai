@@ -391,3 +391,13 @@ export const hubProtocol = {
 } as const satisfies ProtocolDefinition
 
 export type HubProtocol = typeof hubProtocol
+
+const verifiableHubProcedures = new Set(
+  Object.entries(hubProtocol)
+    .filter(([, definition]) => definition.type === 'request')
+    .map(([procedure]) => procedure),
+)
+
+export function isVerifiableHubProcedure(procedure: string): boolean {
+  return verifiableHubProcedures.has(procedure)
+}

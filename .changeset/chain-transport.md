@@ -14,6 +14,6 @@ Add chain transport fields across hub and group RPC surfaces.
 
 Carry signed rotation, handover and delegation transitions through storage, delivery and commit journals.
 Add proof factories for adapter publish, subscribe and fetch requests, including retries and subscription restoration.
-Define optional chain capability types in hub-tunnel. Adapter capability exposure awaits authenticated server support.
+Define optional chain capability types in hub-tunnel. The hub-client adapter exposes the capability through its authenticatedHub parameter.
 Expose controller indexes and node status queries.
 Add hub error retry classification, subscription failure events and bound-fetch pacing hints.
