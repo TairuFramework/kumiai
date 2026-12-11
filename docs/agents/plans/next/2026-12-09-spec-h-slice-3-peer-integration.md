@@ -106,11 +106,11 @@ All names are proposals until the PR that introduces them.
 - **`AnchorSlot`** (rpc): `proved` field (decision 7).
 - **`JournalEntry`** (rpc): exact signed rotation and handover bytes, and the node IDs needed for replay. Kumiai-owned parts become opaque bytes, as for the recovery record.
 - **`RegistrationStore`** (rpc, new, per group): `get()`, `put(signedGenesis)`, `clear()`. A stored record on startup means this peer created the group and registration is pending.
-- **`AdoptionObligations`** (rpc, new, per group): `put(record)`, `list()`, `clear(publishID)`. The record holds publish ID, parent and child node IDs, the public key that must sign, and, when the commit hands over, the handover evidence `{ index, successorKey }`. After the journal clears, that evidence is what decision 3 checks the hub against.
-- **`ControllerSigner`** (rpc, new, host-wide, optional): `controllerKey({ genesisKey })` returns the public key for group creation. `signController({ genesisKey, controllerKey, statement })` returns a signature, or `null` when deferred to an external controller (decision 12). Keys and signatures are algorithm-tagged (`{ alg: 'Ed25519'; bytes: Uint8Array }`) from the start, so a later post-quantum controller needs no port change. The union has one member for now. Kumiai rejects any other `alg`, because chain statements carry raw Ed25519 keys until a chain wire change adds another algorithm (Spec H ruling 8).
+- **`AdoptionObligations`** (rpc, new, per group): `put(record)`, `list()`, `clear(publishID)`. The record holds `publishID`, normalised hub `audience`, parent and child node IDs, `parentEpoch`, verified parent `signerKey` and `signerIndex`. Optional handover evidence holds `{ index, successorKey }`. The recorded signer proves transition history. Current verified hub authority chooses the signing key. After the journal clears, that evidence is what decision 3 checks the hub against.
+- **`ControllerSigner`** (rpc, new, host-wide, optional): `controllerKey({ genesisKey })` durably persists its secret before returning the public key for group creation. Repeated calls return the same key, including after restart. The host keeps every controller key for the group lifetime. `signController({ groupID, publishID, genesisKey, controllerKey, statement, signal })` returns a signature, or `null` when deferred to an external controller (decision 12). Keys and signatures are algorithm-tagged (`{ alg: 'Ed25519'; bytes: Uint8Array }`) from the start, so a later post-quantum controller needs no port change. The union has one member for now. Kumiai rejects any other `alg`, because chain statements carry raw Ed25519 keys until a chain wire change adds another algorithm (Spec H ruling 8).
 - **`RecoveryJournal`** (rpc): required (ruling 4). The record gains delegation and exact rotation bytes inside opaque kumiai-owned content.
 - **`LogHub`** (hub-tunnel transport) and the hub mux: an optional chain capability (register, bind, prove, info, control, `liveHead`), the authenticated server DID used as proof audience, publish fields (rotation, handover, delegation, proof), fetch `proof`, and incoming transition metadata. An endpoint URL cannot supply the audience, so the capability carries it. Recovery reads the commit head through `liveHead`, because rendezvous-only authority grants the live-head view, not commit-frame reads.
-- **Host callback:** `onSecurityNotice` (decision 6).
+- **Host callback:** `onSecurityNotice` (decision 6). Pending adoption notices carry the requested `controllerKey`, or null. `otherHub` reports retained duties belonging to another audience. Other-hub duties do not affect state, lookups, clearance or timers. Statement bytes may change between requests for the same `publishID`.
 
 ## Group creation
 
@@ -179,7 +179,15 @@ mls-rpc, rpc, integration tests.
 - Bound topic IDs on four lanes and historical anchors. Bind before retaining a topic.
 - Sign before journal and before `slot.put`, with exact-byte replay.
 - Prove after adoption and on restart, with the `proved` slot field. Retry bounds (decision 7). Security notices (decision 6).
-- PRs 3 and 4 wired into normal and restart execution.
+- Wire PRs 3 and 4 into normal and restart execution.
+- Supply the existing whole `runSerial` operation as `runInLane`. Replay and catch-up share that operation and its replay marker.
+- Call `checkInLane` when already in that operation. Await the check before releasing foreground publication.
+- Start background signing after a no-op lane barrier. Foreground operations never await that barrier or a signer.
+- Run the startup check before `initControlLanes` or `buildEpoch` opens bound publication. Check coordinator state inside later publication operations.
+- Persist `AnchorSlot.proved` after successful proof and before relying on it. Carry it through every slot save and restart.
+- Write obligations before the journal, publication and anchor adoption. A rejected journal write retains the duty until reconciliation proves non-publication.
+- On definite `HeadMismatch`, clear the journal before its obligation and call `onDiscarded`. Apply this ordering during replay too.
+- Preserve unknown publication outcomes. Disposal aborts signer requests, ignores late signatures and drains started lane, store, replay, catch-up and hub work.
 - `CommitTransition` becomes mandatory for anchored groups: refuse an anchored commit frame that arrives without one (decision 8).
 - Journal replay on a hub refusal other than a head mismatch, such as `SupersededError`: clear or recover the entry using `hubRetryKind`. Today the entry is kept and replay repeats the refusal.
 - Tests: all nine section 10 scenarios through `createGroupPeer`: removal on every lane; two-member removal adopted by the controller; restart with a pending obligation, local and external; insider fork reported to the host; recovery restart; refused rejoin; Welcome admission; crash replay after another member adopted the child; the returning-member walk.
