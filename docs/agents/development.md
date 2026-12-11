@@ -6,7 +6,7 @@ workflow and the `docs/agents/plans/` lifecycle.
 
 ## Repo-specific
 
-Fifteen packages sharing one version band - the same minor while pre-1.0 (`0.X`), the same major from
+Sixteen packages sharing one version band - the same minor while pre-1.0 (`0.X`), the same major from
 1.0 (`X`). Trailing segments diverge freely, so a package taking a patch release on its own churns
 nobody. Raising the band is a group act: every package takes that bump, in one release.
 `pnpm run check:versions` enforces it, and runs as part of `pnpm test` and `pnpm release`.
@@ -17,6 +17,8 @@ nobody. Raising the band is a group act: every package takes that bump, in one r
   MLS handle
 - **Provisioning** - `mls-hub`, which owns when a peer's key packages are generated, uploaded,
   retained, and pruned between `mls` and a hub
+- **Test fixtures** - `mls-rpc-testing`, real MLS groups and in-memory group state stores for testing
+  `mls-rpc` consumers. A development dependency only
 - **Contract suites** - `rpc-conformance`, `hub-conformance`. Both run against every implementation
   AND every double; changing a port means running them against both sides, not just the real one.
 
