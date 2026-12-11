@@ -1,4 +1,4 @@
-import { Client } from '@enkaku/client'
+import { Client, type ClientParams } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
 import type { Identity } from '@kokuin/token'
 import type { HubProtocol } from '@kumiai/hub-protocol'
@@ -14,6 +14,7 @@ export type CreateHubClient = (
 ) => Promise<Client<HubProtocol>>
 
 export type CreateHTTPHubClientParams = {
+  verifyReply?: ClientParams<HubProtocol>['verifyReply']
   identity: Identity
   fetch?: Fetch
   serverID?: string
@@ -27,6 +28,7 @@ export function createHTTPHubClient(params: CreateHTTPHubClientParams): CreateHu
       identity: params.identity,
       serverID: opts?.serverID ?? params.serverID,
       embedLongForm: true,
+      verifyReply: params.verifyReply,
     })
   }
 }

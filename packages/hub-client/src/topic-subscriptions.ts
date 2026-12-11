@@ -1,4 +1,4 @@
-import { type Client, RequestError } from '@enkaku/client'
+import { type Client, RequestError, ServerAuthenticationError } from '@enkaku/client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import type { HubSubscribeOptions } from '@kumiai/hub-tunnel'
 import { createKeyedQueue } from '@sozai/async'
@@ -114,6 +114,10 @@ export class TopicSubscriptions {
     } catch (error) {
       if (isSubscriptionProofFailure(error)) throw error.error
       const hubError = asHubError(error)
+      if (error instanceof ServerAuthenticationError) {
+        this.#armTopic(topicID)
+        throw error
+      }
       if (!(error instanceof RequestError)) {
         this.#armTopic(topicID)
         this.#logger?.debug('hub-like subscribe deferred to the next connection', {

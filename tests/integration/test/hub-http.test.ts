@@ -238,6 +238,85 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
     }
   })
 
+  for (const recover of [false, true]) {
+    test(`authenticated adapter handles a signed restart (recover: ${recover})`, async () => {
+      const identity = randomIdentity()
+      const replacement = randomIdentity()
+      const device = randomIdentity()
+      const db = open()
+      const { server: first } = await composeHubServer({
+        db,
+        identity,
+        signReply: true,
+        port: 0,
+        hostname: '127.0.0.1',
+        purge: false,
+      })
+      running.push({ server: first })
+      await first.listen()
+      const url = first.url
+      let pin = identity.id
+      let repairs = 0
+      let connections = 0
+      let terminal: unknown
+      const adapter = createHubLike({
+        runtime: createRuntime(),
+        localDID: device.id,
+        authenticatedHub: {
+          identity: device,
+          getHubDID: () => pin,
+          createTransport: () => new ClientTransport<HubProtocol>({ url: `${url}/hub` }),
+        },
+        onAccessDenied: async () => {
+          repairs++
+          pin = replacement.id
+          return recover
+        },
+        backoffBaseMs: 10,
+        backoffMaxMs: 100,
+        backoffJitter: 0,
+      })
+      adapter.events?.on('status', (event) => {
+        if (event.type === 'connected') connections++
+        if (event.type === 'disconnected' && event.error != null) terminal = event.error
+      })
+      try {
+        const stream = adapter.receive({ subscriberDID: device.id })
+        await adapter.subscribe({ subscriberDID: device.id, topicID: TOPIC_ID })
+        await first.dispose()
+        await db.close()
+        const { server: second } = await composeHubServer({
+          db: open(),
+          identity: replacement,
+          signReply: true,
+          port: Number(new URL(url).port),
+          hostname: '127.0.0.1',
+          purge: false,
+        })
+        running.push({ server: second })
+        await second.listen()
+        await vi.waitFor(() => expect(repairs).toBe(1), { timeout: 5000 })
+        if (recover) {
+          await vi.waitFor(() => expect(connections).toBeGreaterThanOrEqual(2), { timeout: 5000 })
+          expect(adapter.chain?.audience).toBe(replacement.id)
+          const sender = connect({ url, serverID: replacement.id })
+          const next = stream[Symbol.asyncIterator]().next()
+          const { sequenceID } = await sender.request('hub/v1/publish', {
+            param: { topicID: TOPIC_ID, payload: PAYLOAD },
+          })
+          await expect(next).resolves.toMatchObject({ done: false, value: { sequenceID } })
+        } else {
+          await vi.waitFor(() => expect(terminal).toBeInstanceOf(Error))
+          await expect(adapter.retryNow()).rejects.toBe(terminal)
+          await expect(stream[Symbol.asyncIterator]().next()).resolves.toMatchObject({ done: true })
+        }
+        expect(repairs).toBe(1)
+      } finally {
+        await adapter.dispose()
+      }
+    })
+  }
+
   test('reconnects fail fast during shutdown', async () => {
     const db = open()
     const { server, identity } = await start(db)

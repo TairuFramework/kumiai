@@ -44,13 +44,14 @@ type HubTransports = DirectTransports<
 
 type DeviceHub = LogHub & MailboxHub & { dispose: () => Promise<void> }
 
-function hubLikeOverRelay(limits: HubLimits): ConformanceLogHub {
+function hubLikeOverRelay(limits: HubLimits & { authenticated?: boolean }): ConformanceLogHub {
   const hubIdentity = randomIdentity()
   const serverTransports: HubTransports = new DirectTransports()
   const hub = createHub({
     transport: serverTransports.server,
     store: storeFor(limits),
     identity: hubIdentity,
+    signReply: limits.authenticated === true,
     purge: false,
   })
 
@@ -88,18 +89,24 @@ function hubLikeOverRelay(limits: HubLimits): ConformanceLogHub {
       return existing
     }
     const identity = identityFor(alias)
+    const createTransport = () => {
+      const clientTransports: HubTransports = new DirectTransports()
+      transports.push(clientTransports)
+      hub.server.handle(clientTransports.server)
+      return clientTransports.client
+    }
     const device = createHubLike({
       runtime: createClockRuntime(),
-      createClient: () => {
-        const clientTransports: HubTransports = new DirectTransports()
-        transports.push(clientTransports)
-        hub.server.handle(clientTransports.server)
-        return new Client<HubProtocol>({
-          transport: clientTransports.client,
-          identity,
-          serverID: hubIdentity.id,
-        })
-      },
+      ...(limits.authenticated === true
+        ? { authenticatedHub: { identity, getHubDID: () => hubIdentity.id, createTransport } }
+        : {
+            createClient: () =>
+              new Client<HubProtocol>({
+                transport: createTransport(),
+                identity,
+                serverID: hubIdentity.id,
+              }),
+          }),
       localDID: identity.id,
       ackFlushMs: 10,
       ackFlushMax: 1,
@@ -234,4 +241,11 @@ describe('hub-like over a relay', () => {
       second.sequenceID,
     ])
   })
+})
+
+testLogHubConformance({
+  createHub: (limits) => hubLikeOverRelay({ ...limits, authenticated: true }),
+  maxRetention: MAX_RETENTION,
+  maxDepth: MAX_DEPTH,
+  label: 'authenticated hub-like over a relay',
 })

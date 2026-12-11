@@ -182,3 +182,61 @@ Recovery emits `{ type: 'disconnected' }`, followed by `reconnecting` and `conne
 The caller whose open failed still receives the original denial. Later calls can succeed after recovery.
 
 This changes the handler return type from `Promise<void>` to `Promise<boolean>`.
+
+## Authenticated chain capability
+
+Pass `authenticatedHub` instead of `createClient` to expose `adapter.chain`:
+
+```ts
+const adapter = createHubLike({
+  runtime,
+  localDID: identity.id,
+  authenticatedHub: {
+    identity,
+    getHubDID: () => pinnedHubDID,
+    createTransport: (signal) => transportForConnection(signal),
+    requestTimeoutMs: 30_000,
+  },
+  onAccessDenied: repairHubConnection,
+})
+```
+
+The identity must be a resolved `SigningIdentity`. The adapter builds a client per connection,
+embeds the requester's long-form DID and verifies every request reply against the configured pin.
+`getHubDID()` is read once before transport creation. Keep a did:peer:4 long form in the pin so
+Enkaku can resolve its signing key; `chain.audience` always exposes the normalised short form.
+The capability exists before opening, so a creator can call `register` before subscribing.
+Legacy `createClient` adapters have no chain capability.
+
+`register`, `bind`, `prove`, `info` and `control` use the shared request pacer and hub error mapping.
+Keys, statements, proofs, genesis and handovers are `Uint8Array`; the adapter converts wire base64.
+`info` preserves nullable controller keys and optional node status queries.
+A request interrupted by replacement or disposal rejects with the connection-replaced error,
+including when its reply has already settled. It is never replayed onto another connection.
+Denied chain calls reject to their caller without invoking the repair handler.
+
+`audience` follows the connection being opened or in use, otherwise the current configured pin.
+Sign prove bytes for that audience. Success means the pinned hub accepted those bytes; a different
+hub refuses proofs addressed to an earlier audience. Publish, subscribe and fetch proof factories
+run at dispatch and replay, so they can read the current audience and refresh their timestamps.
+A proof factory must not await another call on the same adapter while replay opens the connection.
+
+A DID change since the last successful connection closes the adapter with `HubIdentityChangedError`
+unless `onAccessDenied` has returned `true` since that connection. That approval is consumed by the
+next successful open; failed candidates do not change the identity baseline. Long and short forms
+of the same did:peer:4 compare as one identity. Approval accepts a new audience, without asserting
+continuity of its stored chain state.
+
+Local `ServerAuthenticationError` EK13 is an access denial. EK11, EK12 and EK14 are connection
+failures and retained subscriptions retry with backoff. A direct subscribe rejects its original
+authentication error even while receive remains open. A remote `RequestError` with an EK13 code
+does not count as local authentication evidence.
+
+The receive channel is unsigned - MLS and chain transition checks authenticate its content.
+Requests containing proofs are sent before the first reply authenticates the hub. A wrong endpoint
+can learn participation information or relay a request to the pinned hub; reply verification
+provides no confidentiality or prevention of that first execution.
+
+Both `HubClient` HTTP parameters and `createHTTPHubClient` accept Enkaku's `verifyReply` selector,
+disabled by default. Use `isVerifiableHubProcedure` from `@kumiai/hub-protocol` to select requests
+without selecting the receive channel. The server must enable `signReply` separately.

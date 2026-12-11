@@ -1,4 +1,4 @@
-import { RequestError } from '@enkaku/client'
+import { RequestError, ServerAuthenticationError } from '@enkaku/client'
 import { ErrorCodes } from '@enkaku/protocol'
 import {
   AuthorizationDeniedError,
@@ -30,6 +30,8 @@ export function isPermanentSubscribeFailure(error: unknown): boolean {
 }
 
 export function isAccessDenied(error: unknown): boolean {
+  if (error instanceof ServerAuthenticationError)
+    return error.code === ErrorCodes.REPLY_IDENTITY_MISMATCH
   if (error instanceof AuthorizationDeniedError) return true
   if (typeof error !== 'object' || error == null || !('code' in error)) return false
   return (

@@ -68,3 +68,15 @@ The host owns reconnection. `dispose()` closes all lanes without unsubscribing d
 `inboxCapacity` defaults to 1024 queued or unacknowledged frames per consumer.
 The same bound applies to unmatched frames. Past it, the lane drops the oldest local copy without acknowledging it, so a reconnect can redeliver that durable frame. The lane and its consumers stay live.
 An overflowing consumer fails with `BackpressureError`, leaving other consumers live and lost frames unacknowledged.
+
+## Authenticated chain adapters
+
+`LogHub.chain` is optional. `@kumiai/hub-client` exposes it when `createHubLike` receives
+`authenticatedHub`; the legacy `createClient` form leaves it undefined. Its `audience` is a live,
+normalised hub DID, including before the first connection. Shared hubs and views forward the
+capability live, so proof factories see the audience of the connection used for replay.
+
+The five operations use byte statements and proofs. Sign `prove` bytes for the audience read by
+the caller; requests invalidated by connection replacement reject without replay. An approved
+hub identity change is a new proof audience. Hosts must account for that change in durable state.
+Receive channels remain unsigned; MLS and signed transition checks authenticate delivered content.

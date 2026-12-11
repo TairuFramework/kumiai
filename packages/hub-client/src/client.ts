@@ -51,7 +51,7 @@ export type HubHTTPClientParams = Pick<
   ClientTransportParams,
   'fetch' | 'maxResponseBytes' | 'maxEventBytes'
 > &
-  Pick<ClientParams<HubProtocol>, 'identity' | 'serverID' | 'requestTimeoutMs'> & {
+  Pick<ClientParams<HubProtocol>, 'identity' | 'serverID' | 'requestTimeoutMs' | 'verifyReply'> & {
     url: string
   }
 
@@ -130,6 +130,7 @@ export class HubClient {
         : new Client<HubProtocol>({
             identity: params.identity,
             serverID: params.serverID,
+            verifyReply: params.verifyReply,
             requestTimeoutMs: params.requestTimeoutMs,
             transport: new ClientTransport<HubProtocol>({
               url: params.url,
