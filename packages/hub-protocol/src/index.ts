@@ -52,7 +52,14 @@ export {
   WakeNotSupportedError,
 } from './errors.js'
 export type { HubProtocol } from './protocol.js'
-export { hubProtocol, isVerifiableHubProcedure, MAX_TOPIC_PAGE_SIZE } from './protocol.js'
+export {
+  hubProtocol,
+  isVerifiableHubProcedure,
+  MAX_KEY_PACKAGE_LENGTH,
+  MAX_KEY_PACKAGES_PER_UPLOAD,
+  MAX_PAYLOAD_LENGTH,
+  MAX_TOPIC_PAGE_SIZE,
+} from './protocol.js'
 export type {
   AckParams,
   AdoptByControllerParams,

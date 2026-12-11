@@ -274,6 +274,41 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
   testMailboxHubConformance(params)
 
   describe(`${label}: LogHub conformance`, () => {
+    test('unbound pages are ascending and exclusive, respect limit and end at head when complete', async () => {
+      const hub = await params.createHub({
+        maxRetention: params.maxRetention,
+        maxDepth: params.maxDepth,
+      })
+      await hub.subscribe({ subscriberDID: BOB, topicID: TOPIC })
+      const ids: Array<string> = []
+      for (let index = 0; index < 3; index++) {
+        ids.push(
+          (
+            await hub.publish({
+              senderDID: ALICE,
+              topicID: TOPIC,
+              payload: payload(index),
+              retain: 'log',
+            })
+          ).sequenceID,
+        )
+      }
+      const first = await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC, limit: 2 })
+      expect(first.messages.map((message) => message.sequenceID)).toEqual(ids.slice(0, 2))
+      const last = await hub.fetchTopic({
+        subscriberDID: BOB,
+        topicID: TOPIC,
+        after: ids[1],
+        limit: 2,
+      })
+      expect(last.messages.map((message) => message.sequenceID)).toEqual(ids.slice(2))
+      expect(last.messages.at(-1)?.sequenceID).toBe(last.head)
+      expect(
+        (await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC, after: ids[2], limit: 2 }))
+          .messages,
+      ).toEqual([])
+    })
+
     test('fetch propagates a rejecting proof factory', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
       await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
