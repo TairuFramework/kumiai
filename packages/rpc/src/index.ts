@@ -1,3 +1,33 @@
+export { createAdoptionCoordinator } from './adoption.js'
+export type {
+  AdoptionProtocolErrorParams,
+  AdoptionSignerErrorParams,
+  ControllerMismatchErrorParams,
+  RollbackSuspectedErrorParams,
+} from './adoption-errors.js'
+export {
+  AdoptionProtocolError,
+  AdoptionSignerError,
+  ControllerMismatchError,
+  RollbackSuspectedError,
+} from './adoption-errors.js'
+export type {
+  AdoptionCoordinator,
+  AdoptionObligations,
+  AdoptionRecord,
+  AdoptionResult,
+  AdoptionState,
+  AdoptionTrigger,
+  ControllerKey,
+  ControllerSignature,
+  ControllerSigner,
+  ControllerSignRequest,
+  CreateAdoptionCoordinatorParams,
+  OnSecurityNotice,
+  ProvedPosition,
+  SecurityNotice,
+  SecurityNoticeContext,
+} from './adoption-types.js'
 export type { Anchor, AnchorSlot, AnchorStore } from './anchor.js'
 export { type AppAAD, decodeAppAAD, encodeAppAAD } from './app-aad.js'
 export type { AppCursorStore, AppCursorStoreSaveParams, AppWindowPruned } from './app-cursor.js'

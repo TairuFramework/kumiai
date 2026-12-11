@@ -6,6 +6,7 @@ import {
 } from '@enkaku/server'
 import { normalizeDID } from '@kokuin/token'
 import type {
+  FetchTopicResult,
   HubAttribution,
   HubProtocol,
   HubStore,
@@ -19,9 +20,11 @@ import {
   hubErrorCodeOf,
   InvalidPayloadError,
   InvalidStatementError,
+  isFrameVisible,
   KeyPackageFetchLimitError,
   keyPackageDigest,
   MAX_TOPIC_PAGE_SIZE,
+  NotSubscribedError,
   ProofRequiredError,
   StaleViewError,
   wakeRecipientKeyProblem,
@@ -86,6 +89,10 @@ export type HubStoreErrorEvent =
   | { method: 'wake'; did: string; error: unknown }
 
 export type HubStoreErrorHook = (event: HubStoreErrorEvent) => void
+
+const TOPIC_BATCH_SIZE = 16
+const TOPIC_PAGE_BYTES = Math.floor(((16 * 1024 * 1024 - 64 * 1024) * 3) / 7)
+const topicPageEncoder = new TextEncoder()
 
 const STORE_ERROR_CONSEQUENCE: Record<HubStoreErrorEvent['method'], string> = {
   fetchLastResortKeyPackage:
@@ -640,37 +647,114 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       }
       for (let attempt = 0; ; attempt++) {
         try {
-          const result = await store.fetchTopic({
-            expectedBinding: allowed.kind === 'unbound' ? null : allowed.binding,
-            subscriberDID,
-            topicID,
-            after,
-            limit,
-            ...(allowed.kind === 'scoped' ? { scope: allowed.scope } : {}),
-            ...(allowed.kind === 'liveHead'
-              ? {
-                  liveHead: {
-                    chainID: allowed.binding.chainID,
-                    node: allowed.node,
-                    expect: allowed.expect,
-                  },
+          const messages: Array<{
+            sequenceID: string
+            senderDID: string
+            topicID: string
+            payload: string
+            transition?: { rotation: string; handover?: string; delegation?: string }
+          }> = []
+          const used: Array<StoredMessage> = []
+          let metadata: FetchTopicResult | undefined
+          let gap = false
+          let bytes = 0
+          let cursor = after
+          while (messages.length < limit) {
+            const batchLimit = Math.min(TOPIC_BATCH_SIZE, limit - messages.length)
+            let result: FetchTopicResult
+            try {
+              result = await store.fetchTopic({
+                expectedBinding: allowed.kind === 'unbound' ? null : allowed.binding,
+                subscriberDID,
+                topicID,
+                after: cursor,
+                limit: batchLimit,
+                ...(allowed.kind === 'scoped' ? { scope: allowed.scope } : {}),
+                ...(allowed.kind === 'liveHead'
+                  ? {
+                      liveHead: {
+                        chainID: allowed.binding.chainID,
+                        node: allowed.node,
+                        expect: allowed.expect,
+                      },
+                    }
+                  : {}),
+              })
+            } catch (error) {
+              if (
+                messages.length === 0 ||
+                !(error instanceof StaleViewError || error instanceof NotSubscribedError)
+              )
+                throw error
+              if (error instanceof StaleViewError) {
+                const binding = await store.getTopicBinding({ topicID })
+                const refreshed = await authorizeRead({
+                  action: 'topic/fetch',
+                  did: subscriberDID,
+                  topicID,
+                  binding,
+                })
+                const sameBinding =
+                  allowed.kind === 'unbound'
+                    ? binding === null
+                    : binding?.chainID === allowed.binding.chainID &&
+                      binding?.kind === allowed.binding.kind
+                const visible =
+                  refreshed.kind === 'unbound' ||
+                  (refreshed.kind === 'scoped' &&
+                    used.every((message) => {
+                      return (
+                        message.nodeID != null &&
+                        isFrameVisible({
+                          scope: refreshed.scope,
+                          frame: { nodeID: message.nodeID, sequenceID: message.sequenceID },
+                        })
+                      )
+                    }))
+                if (!sameBinding || !visible)
+                  throw new AuthorizationDeniedError('Chain read no longer authorised', {
+                    cause: error,
+                  })
+              }
+              break
+            }
+            if (metadata == null) gap = result.gap
+            else if (result.gap) break
+            if (result.messages.length === 0) {
+              metadata ??= result
+              break
+            }
+            const envelopeBytes = topicPageEncoder.encode(
+              JSON.stringify({ messages: [], head: result.head, oldest: result.oldest, gap }),
+            ).byteLength
+            for (const message of result.messages) {
+              const encoded = {
+                sequenceID: message.sequenceID,
+                senderDID: message.senderDID,
+                topicID: message.topicID,
+                payload: toB64(message.payload),
+                ...(message.transition === undefined
+                  ? {}
+                  : { transition: encodeTransition(message.transition) }),
+              }
+              const size = topicPageEncoder.encode(JSON.stringify(encoded)).byteLength + 1
+              if (messages.length > 0 && bytes + size + envelopeBytes > TOPIC_PAGE_BYTES) {
+                return {
+                  messages,
+                  head: metadata?.head ?? result.head,
+                  oldest: metadata?.oldest ?? result.oldest,
+                  gap,
                 }
-              : {}),
-          })
-          return {
-            messages: result.messages.map((message) => ({
-              sequenceID: message.sequenceID,
-              senderDID: message.senderDID,
-              topicID: message.topicID,
-              payload: toB64(message.payload),
-              ...(message.transition === undefined
-                ? {}
-                : { transition: encodeTransition(message.transition) }),
-            })),
-            head: result.head,
-            oldest: result.oldest,
-            gap: result.gap,
+              }
+              messages.push(encoded)
+              used.push(message)
+              bytes += size
+              cursor = message.sequenceID
+              metadata = result
+            }
+            if (cursor === result.head || result.messages.length < batchLimit) break
           }
+          return { messages, head: metadata?.head ?? null, oldest: metadata?.oldest ?? null, gap }
         } catch (error) {
           if (error instanceof StaleViewError) {
             if (attempt === 1)

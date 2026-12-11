@@ -1,18 +1,34 @@
 {
   "name": "@kumiai/mls-rpc-testing",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.13.0",
+  "description": "Real and in-memory MLS group fixtures for testing @kumiai/mls-rpc consumers",
+  "keywords": [
+    "mls",
+    "rpc",
+    "testing"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TairuFramework/kumiai",
+    "directory": "packages/mls-rpc-testing"
+  },
+  "license": "MIT",
+  "sideEffects": false,
   "type": "module",
   "exports": {
     ".": "./lib/index.js"
   },
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
+  "files": [
+    "lib/*"
+  ],
   "scripts": {
     "build": "pnpm run build:clean && pnpm run build:js && pnpm run build:types",
     "build:clean": "del lib",
     "build:js": "del 'lib/**/*.js' && swc src -d ./lib --config-file ../../node_modules/@kigu/dev/swc.json --strip-leading-paths",
     "build:types": "del 'lib/**/*.d.ts' 'lib/**/*.d.ts.map' && tsc --emitDeclarationOnly --skipLibCheck",
+    "prepublishOnly": "pnpm run build",
     "test": "pnpm run test:types",
     "test:types": "tsc --noEmit --skipLibCheck -p tsconfig.test.json"
   },
@@ -27,5 +43,14 @@
     "@sozai/async": "catalog:",
     "@sozai/bytes": "catalog:",
     "ts-mls": "catalog:"
+  },
+  "devDependencies": {
+    "vitest": "catalog:"
+  },
+  "peerDependencies": {
+    "vitest": "catalog:"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

@@ -425,6 +425,124 @@ describe('chain handlers', () => {
     expect((await base.getProof({ chainID, did: DID }))?.latestNode).toBe(childID)
   })
 
+  test.each([true, false])(
+    'a later view change returns prior frames only when still visible: %s',
+    async (visible) => {
+      const base = createMemoryStore()
+      const other = createChainLayer({
+        store: base,
+        serverDID: SERVER,
+        now: () => NOW,
+        onProved() {},
+      })
+      let reads = 0
+      const store: HubStore = {
+        ...base,
+        async fetchTopic(params) {
+          if (++reads === 2) {
+            await base.adoptByController({
+              chainID,
+              parentID: rootID,
+              childID,
+              seq: 1,
+              controllerKey: controller.publicKey,
+            })
+            await other.prove({ did: DID, proof: proof({ node: fromB64U(childID) }, child) })
+          }
+          return await base.fetchTopic(params)
+        },
+      }
+      const { handlers, prove, publish } = await setup({ store })
+      await prove()
+      await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+      await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }))
+      for (let index = 0; index < (visible ? 20 : 1); index++) {
+        await base.publish({
+          senderDID: DID,
+          topicID: memberTopic,
+          payload: root.publicKey,
+          retain: 'log',
+          chain: { chainID, kind: 'member' },
+        })
+      }
+      await publish()
+      for (let index = 0; index < 20; index++) {
+        await base.publish({
+          senderDID: DID,
+          topicID: memberTopic,
+          payload: root.publicKey,
+          retain: 'log',
+          chain: { chainID, kind: 'member' },
+        })
+      }
+      const previous = await base.fetchTopic({
+        subscriberDID: DID,
+        topicID: memberTopic,
+        limit: 16,
+      })
+      const fetching = handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic }))
+      if (visible) {
+        await expect(fetching).resolves.toMatchObject({
+          head: previous.head,
+          oldest: previous.oldest,
+          gap: false,
+        })
+        expect((await fetching).messages.map((message) => message.sequenceID)).toEqual(
+          previous.messages.map((message) => message.sequenceID),
+        )
+      } else {
+        await expect(fetching).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
+      }
+      expect(reads).toBe(2)
+    },
+  )
+
+  test('an attempted rebind between batches is refused while the topic is in use', async () => {
+    const base = createMemoryStore()
+    let reads = 0
+    const store: HubStore = {
+      ...base,
+      async fetchTopic(params) {
+        if (++reads === 2) await base.bindTopics({ chainID, did: DID, topicIDs: [memberTopic] })
+        return await base.fetchTopic(params)
+      },
+    }
+    const { handlers, prove } = await setup({ store })
+    await prove()
+    await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }))
+    for (let index = 0; index < 20; index++) {
+      await base.publish({
+        senderDID: DID,
+        topicID: memberTopic,
+        payload: root.publicKey,
+        retain: 'log',
+      })
+    }
+    await expect(
+      handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic })),
+    ).rejects.toMatchObject({ code: 'HUB_TOPIC_IN_USE' })
+  })
+
+  test('live head uses one store fetch regardless of its non-null head', async () => {
+    const base = createMemoryStore()
+    let reads = 0
+    const { handlers, prove, publish } = await setup({
+      store: {
+        ...base,
+        async fetchTopic(params) {
+          reads++
+          return await base.fetchTopic(params)
+        },
+      },
+    })
+    await prove()
+    const committed = await publish()
+    await expect(
+      handlers['hub/v1/topic/fetch'](context({ topicID: commitTopic, liveHead: true })),
+    ).resolves.toMatchObject({ messages: [], head: committed.sequenceID })
+    expect(reads).toBe(1)
+  })
+
   test('two consecutive stale fetches fail closed with AuthorizationDeniedError', async () => {
     const base = createMemoryStore()
     let attempts = 0

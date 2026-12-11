@@ -11,8 +11,10 @@ nothing decided anything.
   `client` (`uploadKeyPackages` and `keyPackageStatus`), `store`, and optional `target` (default 20,
   integer `> 0`), `lowWater` (default 10, integer in `[1, target]`), and `retainAfterExpiryDays`
   (default 7, `>= 0`). `ensureStocked()` tops the hub's reported depth back up to `target` once it
-  falls below `lowWater`, minting and storing each package before uploading the batch, and prunes
-  retained records past their lifetime plus the grace. A record whose upload is interrupted is
+  falls below `lowWater`, minting and storing each package before uploading, and prunes
+  retained records past their lifetime plus the grace. A large top-up is sent as sequential uploads,
+  each within 50 packages and the hub's payload cap. When one fails, earlier uploads stay on the hub
+  and the next call counts them. A record whose upload is interrupted is
   abandoned, not resumed — the pool appends, so resuming a possibly-landed upload would risk two
   copies of one init key both being served. `ensureStocked()` returns an `AsyncResult` — see
   _Retryable and refused_ below. Pruning runs on every path, including the failure paths.
@@ -104,9 +106,9 @@ correct response is to carry on and try later. `HubRefusedError` carries `code` 
 host that disagrees can catch and downgrade deliberately.
 
 Refused today: `HUB_AUTHORIZATION_DENIED`, `HUB_INVALID_PAYLOAD`, and enkaku's `EK02`, `EK06`, and
-`EK08`. `EK08` is how an oversized batch fails — the upload schema caps `keyPackages` at 50 entries,
-so a `target` above that never succeeds. Everything else, including `HUB_KEYPACKAGE_QUOTA` and every
-transport failure, is retryable: a cap clears as packages are consumed or expire.
+`EK08`. `EK08` is how a package longer than the upload schema allows fails. Everything else,
+including `HUB_KEYPACKAGE_QUOTA` and every transport failure, is retryable: a cap clears as packages
+are consumed or expire.
 
 **Call these on a cadence, not only at startup.** The self-healing depends on it. Nothing is written
 on a failure path that would suppress a later check, so a hub outage costs nothing as long as a

@@ -31,6 +31,37 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
     params
 
   describe('HubStore conformance', () => {
+    test('unbound pages respect the exclusive cursor and count and finish at the retained head', async () => {
+      const store = await createStore()
+      const subscription = { subscriberDID: BOB, topicID: TOPIC }
+      await store.subscribe(subscription)
+      const ids: Array<string> = []
+      for (let index = 0; index < 3; index++) {
+        ids.push(
+          (
+            await store.publish({
+              senderDID: ALICE,
+              topicID: TOPIC,
+              payload: payload(index),
+              retain: 'log',
+            })
+          ).sequenceID,
+        )
+      }
+      const first = await store.fetchTopic({ ...subscription, limit: 2 })
+      expect(first.messages.map((message) => message.sequenceID)).toEqual(ids.slice(0, 2))
+      const last = await store.fetchTopic({ ...subscription, after: ids[1], limit: 2 })
+      expect(last.messages.map((message) => message.sequenceID)).toEqual(ids.slice(2))
+      expect(last.messages.at(-1)?.sequenceID).toBe(last.head)
+      const empty = await store.fetchTopic({ ...subscription, after: ids[2], limit: 2 })
+      expect(empty).toMatchObject({ messages: [], head: ids[2], gap: false })
+      await store.trim({ topicID: TOPIC, before: `${ids[2]}~` })
+      const pruned = await store.fetchTopic({ ...subscription, after: ids[1], limit: 2 })
+      expect(pruned).toMatchObject({ messages: [], head: ids[2], gap: true })
+      const reached = await store.fetchTopic({ ...subscription, after: ids[2], limit: 2 })
+      expect(reached).toMatchObject({ messages: [], head: ids[2], gap: false })
+    })
+
     test('stale unsubscribe preserves a refreshed subscription and its deliveries', async () => {
       const store = await createStore()
       const subscription = { subscriberDID: BOB, topicID: TOPIC }

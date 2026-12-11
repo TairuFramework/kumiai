@@ -290,3 +290,26 @@ by default. Use `signReply: isVerifiableHubProcedure` from `@kumiai/hub-protocol
 sign every request result and refusal. Signing requires a signing identity and authenticated
 requests. Receive channels remain unsigned. Clients must independently enable `verifyReply`
 and pin the hub DID; signing alone does not require clients to verify replies.
+
+## Topic page exhaustion
+
+Topic pages obey both the requested count limit and a response byte budget.
+The handler budgets encoded payloads, transitions and JSON envelopes for signed replies below the HTTP client's default 16 MiB limit.
+The JSON page allowance is `floor((16 MiB - 64 KiB) * 3 / 7)` bytes, reserving signing expansion and metadata.
+One available frame always fits at the current and planned protocol caps.
+Unusually large signing identities or delegation chains may require caller transport limits.
+
+The handler reads at most 16 frames per store batch, through exclusive cursors.
+At the planned payload cap, a batch loads at most 24 MiB of raw payloads, plus transition and message metadata.
+Five hundred small frames require 32 store calls. A live-head read uses one call.
+The first batch supplies `gap`. The last batch contributing messages supplies `head` and `oldest`.
+Later pruning or subscription loss returns the accumulated page with its previous metadata.
+A stale view returns accumulated frames only after fresh authorisation confirms that each remains visible under the same binding.
+Otherwise the handler refuses the response. The next request observes the updated condition.
+
+After a non-empty page, stop only when the final sequence equals `head`.
+Otherwise fetch again after that sequence. An empty page always ends the walk.
+Page length and the requested count limit do not establish exhaustion.
+A complete scoped commit page can end below `head` without retention loss, particularly with a first proof at a child.
+Bound-topic readers must trust explicit `gap` for retention decisions.
+The current unbound RPC peer retains its existing empty-page retention inference until bound-topic integration.

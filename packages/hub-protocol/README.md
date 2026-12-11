@@ -19,6 +19,7 @@ that cross the wire. Types, schemas and pure chain rules - no client, no server,
   retained last-resort record against `hub/v1/keypackage/status`'s `lastResort` field.
 
 Payloads are base64 on the wire and `Uint8Array` in the store.
+`MAX_PAYLOAD_LENGTH`, `MAX_KEY_PACKAGE_LENGTH` and `MAX_KEY_PACKAGES_PER_UPLOAD` expose the schema caps.
 Unbound topic IDs are opaque. Chain registration and binding derive bound topic IDs from signed genesis data and tags.
 
 ## Chain calls
@@ -300,3 +301,17 @@ Node records retain nullable `delegation` bytes so delegated rotations remain ve
 It returns true for every request, including all five chain operations, and false for
 `hub/v1/receive` and unknown procedure names. Pass it as the server's `signReply` and the client's
 `verifyReply` selector. Enkaku signs request results and errors, but cannot verify channel replies.
+
+## Fetch port exhaustion
+
+`HubStore.fetchTopic` returns retained visible frames in ascending sequence order, after the exclusive `after` cursor.
+The store respects `limit`. A complete, non-empty unbound page ends at `head`.
+An empty unbound page below `head` reports `gap: true`, because retained history was removed.
+The handler may shorten pages further to bound response bytes.
+
+After a non-empty wire page, stop only when its final sequence equals `head`.
+Otherwise fetch again after that final sequence, regardless of page length or the count limit.
+An empty page always ends the walk. `liveHead` returns no messages and never requires a continuation fetch.
+Scoped heads can exceed visible history, including when a reader's first proof starts at a child.
+Such readers may receive an empty page below `head` with `gap: false`.
+Bound-topic retention decisions must trust the explicit `gap` value.

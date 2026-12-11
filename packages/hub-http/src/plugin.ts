@@ -1,6 +1,11 @@
 import type { ServerTransportOptions } from '@enkaku/http-serve'
 import type { Server } from '@enkaku/server'
-import type { HubProtocol } from '@kumiai/hub-protocol'
+import {
+  type HubProtocol,
+  MAX_KEY_PACKAGE_LENGTH,
+  MAX_KEY_PACKAGES_PER_UPLOAD,
+  MAX_PAYLOAD_LENGTH,
+} from '@kumiai/hub-protocol'
 import { type CreateHubParams, createHub, type HubClientRegistry } from '@kumiai/hub-server'
 import { createHubStoreDefinition, getHubStore, type HubStoreOptions } from '@kumiai/hub-store'
 import type { AnyHTTPPlugin, AnyPluginName, PluginName } from '@sozai/http-server'
@@ -15,6 +20,14 @@ import {
 } from '@teikyo/access'
 import { buildAccessRules, mountTransport } from '@teikyo/enkaku'
 import { HOZON_DB } from '@teikyo/hozon'
+
+const TRANSPORT_ENVELOPE_MARGIN = 64 * 1024
+const MAX_SIGNED_FRAME_BYTES = Math.ceil((MAX_PAYLOAD_LENGTH * 7) / 3) + TRANSPORT_ENVELOPE_MARGIN
+const MAX_REQUEST_BODY_SIZE =
+  Math.ceil(
+    (Math.max(MAX_PAYLOAD_LENGTH, MAX_KEY_PACKAGE_LENGTH * MAX_KEY_PACKAGES_PER_UPLOAD) * 7) / 3,
+  ) + TRANSPORT_ENVELOPE_MARGIN
+const MAX_SESSION_BUFFER_BYTES = Math.max(MAX_REQUEST_BODY_SIZE, MAX_SIGNED_FRAME_BYTES * 5)
 
 export type KumiaiHub = {
   grants?: AccessGrants
@@ -77,7 +90,11 @@ export function hubPlugin(params: HubPluginParams): AnyHTTPPlugin {
               allow: ctx.use(ACCESS_GRANTS).allow(),
             })
       const verifyToken = revocation?.verifyToken
-      const transport = mountTransport<HubProtocol>(ctx, path, transportOptions)
+      const transport = mountTransport<HubProtocol>(ctx, path, {
+        ...transportOptions,
+        maxRequestBodySize: transportOptions?.maxRequestBodySize ?? MAX_REQUEST_BODY_SIZE,
+        maxSessionBufferBytes: transportOptions?.maxSessionBufferBytes ?? MAX_SESSION_BUFFER_BYTES,
+      })
       const hub = hubFactory({ ...hubParams, store, transport, accessRules, verifyToken })
       let disposing: Promise<void> | undefined
       ctx.onShutdown(async () => {

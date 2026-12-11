@@ -1,4 +1,9 @@
 import type { UploadKeyPackagesParams } from '@kumiai/hub-client'
+import {
+  MAX_KEY_PACKAGE_LENGTH,
+  MAX_KEY_PACKAGES_PER_UPLOAD,
+  MAX_PAYLOAD_LENGTH,
+} from '@kumiai/hub-protocol'
 import { ORDINARY_KEY_PACKAGE_LIFETIME_DAYS, readKeyPackageInfo } from '@kumiai/mls'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -279,6 +284,76 @@ describe('ensureStocked', () => {
     }
   })
 
+  test('splits a large top-up into sequential uploads within the size and count caps', async () => {
+    const store = createMemoryKeyPackagePoolStore()
+    const realUpload = hub.client.uploadKeyPackages.bind(hub.client)
+    let active = 0
+    let maxActive = 0
+    const upload = vi.spyOn(hub.client, 'uploadKeyPackages').mockImplementation((params) => {
+      active++
+      maxActive = Math.max(maxActive, active)
+      const call = realUpload(params)
+      void call.finally(() => {
+        active--
+      })
+      return call
+    })
+    const target = MAX_KEY_PACKAGES_PER_UPLOAD + 10
+    const pool = createKeyPackagePool({
+      now: Date.now,
+      identity: hub.identity,
+      client: hub.client,
+      store,
+      target,
+    })
+
+    expect(await pool.ensureStocked().value).toEqual({ minted: target, depth: target })
+
+    const batches = upload.mock.calls.map(([params]) => params)
+    expect(batches.length).toBeGreaterThan(1)
+    expect(maxActive).toBe(1)
+    for (const { keyPackages } of batches) {
+      expect(keyPackages.length).toBeLessThanOrEqual(MAX_KEY_PACKAGES_PER_UPLOAD)
+      expect(keyPackages.join('').length).toBeLessThanOrEqual(MAX_PAYLOAD_LENGTH)
+    }
+    const records = await store.list(hub.identity.id)
+    expect(batches.flatMap(({ keyPackages }) => keyPackages).sort()).toEqual(
+      records.map((record) => record.keyPackage).sort(),
+    )
+    expect(await hub.hubStore.countKeyPackages({ ownerDID: hub.identity.id })).toBe(target)
+  })
+
+  test('a failed later upload keeps every record and the next call tops up the landed depth', async () => {
+    const store = createMemoryKeyPackagePoolStore()
+    const target = MAX_KEY_PACKAGES_PER_UPLOAD + 10
+    const realUpload = hub.client.uploadKeyPackages.bind(hub.client)
+    let calls = 0
+    const upload = vi.spyOn(hub.client, 'uploadKeyPackages').mockImplementation((params) => {
+      calls++
+      if (calls === 2) throw new Error('socket closed')
+      return realUpload(params)
+    })
+    const pool = createKeyPackagePool({
+      now: Date.now,
+      identity: hub.identity,
+      client: hub.client,
+      store,
+      target,
+      lowWater: target,
+    })
+
+    const failed = await pool.ensureStocked()
+
+    expect(failed.isError()).toBe(true)
+    expect(upload).toHaveBeenCalledTimes(2)
+    const landed = upload.mock.calls[0]?.[0].keyPackages.length as number
+    expect(await hub.hubStore.countKeyPackages({ ownerDID: hub.identity.id })).toBe(landed)
+    expect(await store.list(hub.identity.id)).toHaveLength(target)
+
+    expect(await pool.ensureStocked().value).toEqual({ minted: target - landed, depth: target })
+    expect(await hub.hubStore.countKeyPackages({ ownerDID: hub.identity.id })).toBe(target)
+  })
+
   test('is single-flight', async () => {
     const store = createMemoryKeyPackagePoolStore()
     const upload = vi.spyOn(hub.client, 'uploadKeyPackages')
@@ -499,15 +574,19 @@ describe('ensureStocked failure paths', () => {
     }
   })
 
-  test('a batch over the wire schema limit is refused', async () => {
+  test('a package over the wire schema limit is refused', async () => {
     const store = createMemoryKeyPackagePoolStore()
+    const realUpload = hub.client.uploadKeyPackages.bind(hub.client)
+    vi.spyOn(hub.client, 'uploadKeyPackages').mockImplementation(() => {
+      return realUpload({ keyPackages: ['A'.repeat(MAX_KEY_PACKAGE_LENGTH + 1)] })
+    })
     const pool = createKeyPackagePool({
       now: Date.now,
       identity: hub.identity,
       client: hub.client,
       store,
-      target: 51,
-      lowWater: 51,
+      target: 1,
+      lowWater: 1,
     })
 
     try {

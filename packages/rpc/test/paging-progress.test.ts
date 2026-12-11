@@ -32,7 +32,7 @@ describe('hub log paging', () => {
           if (++fetches > 2) throw new Error('fixture cutoff')
           return {
             messages: repeated,
-            head: repeated.at(-1)?.sequenceID,
+            head: String(repeated.length + 1).padStart(12, '0'),
             oldest: repeated[0]?.sequenceID,
           }
         },
@@ -50,29 +50,34 @@ describe('hub log paging', () => {
     lane.dispose()
   })
 
-  test('the commit walk rejects a repeated full page after its cursor', async () => {
-    class RepeatingHub extends DurableFakeHub {
-      fetches = 0
-      armed = false
-      override async fetchTopic(params: HubFetchTopicParams): Promise<HubFetchTopicResult> {
-        if (!this.armed || params.topicID !== commitTopic(secret)) return super.fetchTopic(params)
-        if (++this.fetches > 2) throw new Error('fixture cutoff')
-        return {
-          messages: repeated as HubFetchTopicResult['messages'],
-          head: repeated.at(-1)?.sequenceID ?? null,
-          oldest: repeated[0]?.sequenceID ?? null,
-          ...{ gap: false },
+  test.each([1, 100])(
+    'the commit walk rejects a repeated page of %s frames after its cursor',
+    async (pageSize) => {
+      class RepeatingHub extends DurableFakeHub {
+        fetches = 0
+        armed = false
+        override async fetchTopic(params: HubFetchTopicParams): Promise<HubFetchTopicResult> {
+          if (!this.armed || params.topicID !== commitTopic(secret)) return super.fetchTopic(params)
+          if (++this.fetches > 2) throw new Error('fixture cutoff')
+          return {
+            messages: repeated
+              .slice(0, pageSize)
+              .map((message) => ({ ...message, senderDID: 'alice', topicID: params.topicID })),
+            head: repeated.at(-1)?.sequenceID ?? null,
+            oldest: repeated[0]?.sequenceID ?? null,
+            ...{ gap: false },
+          }
         }
       }
-    }
-    const hub = new RepeatingHub()
-    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret: secret })
-    await bob.peer.protocol('chat').to('alice')
-    hub.armed = true
-    await expect(
-      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
-    ).rejects.toThrow(/non-increasing log positions/)
-    expect(hub.fetches).toBe(2)
-    await bob.peer.dispose()
-  })
+      const hub = new RepeatingHub()
+      const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret: secret })
+      await bob.peer.protocol('chat').to('alice')
+      hub.armed = true
+      await expect(
+        bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [] }) }),
+      ).rejects.toThrow(/non-increasing log positions/)
+      expect(hub.fetches).toBe(2)
+      await bob.peer.dispose()
+    },
+  )
 })

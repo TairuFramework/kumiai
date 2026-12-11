@@ -336,7 +336,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
           after = position
         }
         cursor.fetched = after
-        if (result.messages.length < APP_FETCH_LIMIT) break
+        if (result.messages.length === 0 || after === result.head) break
       }
     }
     const results = await Promise.allSettled(Object.keys(protocols).map(loadOne))

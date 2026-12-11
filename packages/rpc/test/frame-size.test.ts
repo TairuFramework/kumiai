@@ -1,3 +1,4 @@
+import { MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
 import { FakeHub } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
@@ -8,8 +9,10 @@ import { assertFrameFits, FrameTooLargeError } from '../src/index.js'
 import { encodeRecoveryReply } from '../src/recovery.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 
+const MAX_RAW_BYTES = Math.floor(MAX_PAYLOAD_LENGTH / 4) * 3
+
 test('measures final base64 at the hub boundary', () => {
-  const rows = [786431, 786432, 786433].map((rawBytes) => {
+  const rows = [MAX_RAW_BYTES - 1, MAX_RAW_BYTES, MAX_RAW_BYTES + 1].map((rawBytes) => {
     const frame = encodeHandshakeFrame({
       kind: HANDSHAKE_KIND.commit,
       payload: encodeCommitFrame({
@@ -20,7 +23,7 @@ test('measures final base64 at the hub boundary', () => {
     return {
       rawBytes: frame.length,
       base64Chars: Buffer.from(frame).toString('base64').length,
-      fits: Buffer.from(frame).toString('base64').length <= 1048576,
+      fits: Buffer.from(frame).toString('base64').length <= MAX_PAYLOAD_LENGTH,
     }
   })
   if (process.env.KUMIAI_PROBE_REPORT === '1')
@@ -31,7 +34,7 @@ test('measures final base64 at the hub boundary', () => {
 })
 
 test('frameCapBeforeSideEffects', async () => {
-  for (const rawFrameBytes of [786_432, 786_433]) {
+  for (const rawFrameBytes of [MAX_RAW_BYTES, MAX_RAW_BYTES + 1]) {
     const hub = new FakeHub()
     const member = makeMLSPeer({
       hub,
@@ -50,10 +53,10 @@ test('frameCapBeforeSideEffects', async () => {
         () => null,
         (reason: unknown) => reason,
       )
-      if (rawFrameBytes === 786_432) {
+      if (rawFrameBytes === MAX_RAW_BYTES) {
         expect(error).toBeNull()
         expect(member.journal.puts()).toBe(1)
-        expect(hub.published.at(-1)?.payload.length).toBe(786_432)
+        expect(hub.published.at(-1)?.payload.length).toBe(MAX_RAW_BYTES)
       } else {
         expect(member.journal.puts()).toBe(0)
         expect(hub.published.length - before).toBe(0)
@@ -70,7 +73,7 @@ test('all publishing routes reject oversized final payloads', async () => {
   const mux = createHubMux({ hub, localDID: 'alice' })
   mux.retainTopic('topic:frames')
   try {
-    const payload = new Uint8Array(786_433)
+    const payload = new Uint8Array(MAX_RAW_BYTES + 1)
     for (const publish of [
       () => mux.bus.publish({ topicID: 'topic:frames', payload }),
       () => mux.mailbox.publish({ senderDID: 'alice', topicID: 'topic:frames', payload }),
@@ -93,7 +96,9 @@ test('app sizing uses the sealed payload', async () => {
   })
   try {
     await member.peer.replay()
-    const wrap = vi.spyOn(member.crypto, 'wrap').mockResolvedValue(new Uint8Array(786_433))
+    const wrap = vi
+      .spyOn(member.crypto, 'wrap')
+      .mockResolvedValue(new Uint8Array(MAX_RAW_BYTES + 1))
     const before = hub.published.length
     await member.peer.protocol('chat').dispatch('chat/posted', { data: { label: '組合' } })
     await vi.waitFor(() => expect(wrap).toHaveBeenCalled())
@@ -106,8 +111,8 @@ test('app sizing uses the sealed payload', async () => {
 })
 
 test('public frame guard checks the payload view at the base64 boundary', () => {
-  const backing = new Uint8Array(786_433)
-  expect(() => assertFrameFits(backing.subarray(0, 786_432))).not.toThrow()
+  const backing = new Uint8Array(MAX_RAW_BYTES + 1)
+  expect(() => assertFrameFits(backing.subarray(0, MAX_RAW_BYTES))).not.toThrow()
   expect(() => assertFrameFits(new Uint8Array())).not.toThrow()
   expect(() => assertFrameFits(backing)).toThrow(FrameTooLargeError)
 })
@@ -119,12 +124,12 @@ test('control reply limits include handshake and request framing', async () => {
   try {
     const requestID = 'reply-request'
     for (const kind of [HANDSHAKE_KIND.recoveryReply, HANDSHAKE_KIND.ledgerReply]) {
-      const sealed = new Uint8Array(786_432 - 6 - requestID.length)
+      const sealed = new Uint8Array(MAX_RAW_BYTES - 6 - requestID.length)
       const payload = encodeHandshakeFrame({
         kind,
         payload: encodeRecoveryReply({ requestID, groupInfo: sealed }),
       })
-      expect(payload.length).toBe(786_432)
+      expect(payload.length).toBe(MAX_RAW_BYTES)
       await mux.publish({ topicID: 'topic:replies', payload })
       const before = hub.published.length
       const oversized = encodeHandshakeFrame({

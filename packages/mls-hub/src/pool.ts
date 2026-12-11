@@ -1,5 +1,6 @@
 import type { OwnIdentity } from '@kokuin/token'
 import type { HubClient } from '@kumiai/hub-client'
+import { MAX_KEY_PACKAGES_PER_UPLOAD, MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
 import {
   createKeyPackageBundle,
   type GroupOptions,
@@ -14,6 +15,7 @@ import type { Now } from '@sozai/runtime'
 import { attempt, type HubRetryableError } from './errors.js'
 import type { KeyPackagePoolStore, KeyPackageRecord } from './pool-store.js'
 import { assertKind, toBundles } from './records.js'
+import { toUploadBatches } from './upload-batches.js'
 
 const DAY_SECONDS = 86_400
 const DEFAULT_TARGET = 20
@@ -113,18 +115,24 @@ export function createKeyPackagePool(params: KeyPackagePoolParams): KeyPackagePo
     if (count < lowWater) {
       const wanted = target - count
       const records = await Promise.all(Array.from({ length: wanted }, () => mint()))
-      const notAfter = Math.min(...records.map((record) => record.notAfter))
       const keepRefs = new Set(records.map((record) => record.ref))
-      const uploaded = await attempt({
-        stage: 'upload',
-        call: () =>
-          client.uploadKeyPackages({
-            keyPackages: records.map((record) => record.keyPackage),
-            notAfter,
-          }),
-        pruneNow: async () => prune(await listRecords(), keepRefs),
-      })
-      if (uploaded.isError()) return Result.error(uploaded.error)
+      for (const batch of toUploadBatches({
+        records,
+        maxCount: MAX_KEY_PACKAGES_PER_UPLOAD,
+        maxLength: MAX_PAYLOAD_LENGTH,
+      })) {
+        const uploaded = await attempt({
+          stage: 'upload',
+          call: () => {
+            return client.uploadKeyPackages({
+              keyPackages: batch.map((record) => record.keyPackage),
+              notAfter: Math.min(...batch.map((record) => record.notAfter)),
+            })
+          },
+          pruneNow: async () => prune(await listRecords(), keepRefs),
+        })
+        if (uploaded.isError()) return Result.error(uploaded.error)
+      }
       minted = records
     }
     await prune(await listRecords(), new Set(minted.map((record) => record.ref)))

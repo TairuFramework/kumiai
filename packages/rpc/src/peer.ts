@@ -1408,10 +1408,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           break
         }
       }
-      if (result.messages.length < COMMIT_FETCH_LIMIT) {
+      if (result.messages.at(-1)?.sequenceID === result.head) {
         takeHead(result.head)
         return advancedEpoch
       }
+      assertForwardPage(pageAfter, result.messages)
     }
   }
 

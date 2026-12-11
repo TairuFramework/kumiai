@@ -1,4 +1,11 @@
 export {
+  type AdoptionObligationsConformanceParams,
+  type ConformanceAdoptionObligations,
+  type ConformanceAdoptionRecord,
+  type ConformanceControllerKey,
+  testAdoptionObligationsConformance,
+} from './adoption-obligations.js'
+export {
   type AnchorStoreConformanceParams,
   type ConformanceAnchorSlot,
   type ConformanceAnchorStore,
@@ -17,6 +24,13 @@ export {
   type ConformanceJournalEntry,
   testCommitJournalConformance,
 } from './commit-journal.js'
+export {
+  type ConformanceControllerSignature,
+  type ConformanceControllerSigner,
+  type ConformanceControllerSignRequest,
+  type ControllerSignerConformanceParams,
+  testControllerSignerConformance,
+} from './controller-signer.js'
 export type {
   ConformanceGroupCryptoExportSecretParams,
   ConformanceGroupCryptoUnwrapParams,
