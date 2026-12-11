@@ -1,5 +1,6 @@
 import { randomIdentity } from '@kokuin/token'
-import { commitLedgerEntries, createGroup, signLedgerEntry } from '@kumiai/mls'
+import { MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
+import { commitLedgerEntries, createGroup, HISTORY_HORIZON, signLedgerEntry } from '@kumiai/mls'
 import {
   createGroupCrypto,
   createGroupMLS,
@@ -81,9 +82,9 @@ test('ceiling exploration reports transport ceilings beyond the history horizon 
         (row: { ceiling: string }) => row.ceiling === 'unreachable within the valid history range',
       ),
     ).toHaveLength(16)
-    expect(report.rows.every((row: { historyBytes: number }) => row.historyBytes === 393216)).toBe(
-      true,
-    )
+    expect(
+      report.rows.every((row: { historyBytes: number }) => row.historyBytes === HISTORY_HORIZON),
+    ).toBe(true)
   } finally {
     write.mockRestore()
     vi.unstubAllEnvs()
@@ -139,7 +140,9 @@ test('a final frame one byte above the hub cap is rejected before journalling or
     })
     const built = await commitLedgerEntries({ group, tokens: [token] })
     vi.spyOn(crypto, 'sealEntries').mockResolvedValue({
-      sealed: new Uint8Array(786433 - built.commitMessage.length - 9),
+      sealed: new Uint8Array(
+        Math.floor((MAX_PAYLOAD_LENGTH * 3) / 4) + 1 - built.commitMessage.length - 9,
+      ),
       epoch: Number(group.epoch),
     })
     const before = publish.mock.calls.length

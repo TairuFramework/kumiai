@@ -12,6 +12,7 @@ import {
   type ControllerBinding,
   exportGroupInfo,
   type GroupHandle,
+  HISTORY_HORIZON,
   mintTrustedGrant,
 } from '@kumiai/mls'
 import { independentPeer } from '@kumiai/mls-rpc-testing'
@@ -87,7 +88,7 @@ export async function oversizedBinding({ identity, iat, exp }: OversizedBindingP
     did: controllerID,
     prior: inception.event,
     snapshot: await snapshotForChain(controllerID, [inception]),
-    seal: 's'.repeat(393216),
+    seal: 's'.repeat(HISTORY_HORIZON),
   })
   return timedBinding({ identity, iat, exp, prefix: [inception, rotation] })
 }

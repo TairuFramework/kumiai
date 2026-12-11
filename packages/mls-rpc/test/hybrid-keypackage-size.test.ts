@@ -1,4 +1,5 @@
 import { createRotate, snapshotOf } from '@kokuin/controller'
+import { MAX_KEY_PACKAGE_LENGTH } from '@kumiai/hub-protocol'
 import { createKeyPackageBundle } from '@kumiai/mls'
 import { toB64 } from '@sozai/codec'
 import { expect, test } from 'vitest'
@@ -6,7 +7,7 @@ import { expect, test } from 'vitest'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { agent, bindingFor, buildEpoch, trustedGrant } from './fixtures/controller.js'
 
-test('measures holder-grant KeyPackage uploads against the unchanged limit', async () => {
+test('measures holder-grant KeyPackage uploads against the upload limit', async () => {
   const epoch = await buildEpoch({
     members: 10,
     renewEvery: Math.floor(Date.now() / 1000) + 10_000,
@@ -47,10 +48,10 @@ test('measures holder-grant KeyPackage uploads against the unchanged limit', asy
           (total, entry) => total + new TextEncoder().encode(JSON.stringify(entry)).length,
           0,
         ),
-        limit: 16_384,
-        fits: item.length <= 16_384,
+        limit: MAX_KEY_PACKAGE_LENGTH,
+        fits: item.length <= MAX_KEY_PACKAGE_LENGTH,
       }),
     )
-    expect(item.length).toBeGreaterThan(16_384)
+    expect(item.length <= MAX_KEY_PACKAGE_LENGTH).toBe(count === 1)
   }
 }, 120_000)

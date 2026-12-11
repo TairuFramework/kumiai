@@ -25,13 +25,19 @@ async function start(
 ) {
   const identity = randomIdentity()
   const sessions: Array<string> = []
+  const sizes: Array<{ kind: string; bytes: number }> = []
   const server = await createHubServer({
     db: ':memory:',
     identity,
     signReply: true,
     port: 0,
     hostname: '127.0.0.1',
-    transport: transportOptions,
+    transport: {
+      ...transportOptions,
+      onFrameWritten: ({ kind, bytes }) => {
+        sizes.push({ kind, bytes })
+      },
+    },
   })
   cleanups.push(() => server.dispose())
   await server.listen()
@@ -39,7 +45,13 @@ async function start(
     const transport = new ClientTransport<HubProtocol>({
       url: `${server.url}/hub`,
       fetch: async (input, init) => {
+        if (typeof init?.body === 'string') {
+          sizes.push({ kind: 'request', bytes: Buffer.byteLength(init.body) })
+        }
         const response = await fetch(input, init)
+        if (!response.headers.get('content-type')?.includes('text/event-stream')) {
+          sizes.push({ kind: 'response', bytes: (await response.clone().arrayBuffer()).byteLength })
+        }
         const sessionID = response.headers.get('enkaku-session-id')
         if (sessionID != null) sessions.push(sessionID)
         if (slow && response.body != null && sessionID != null) {
@@ -70,11 +82,11 @@ async function start(
     })
     return { client, identity: caller }
   }
-  return { connect, sessions }
+  return { connect, sessions, sizes }
 }
 
 test('publishes, pushes and fetches a maximum payload with signed HTTP messages', async () => {
-  const { connect, sessions } = await start()
+  const { connect, sessions, sizes } = await start()
   const { client: receiver } = connect()
   const { client: publisher, identity: publisherIdentity } = connect()
   await receiver.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
@@ -98,12 +110,13 @@ test('publishes, pushes and fetches a maximum payload with signed HTTP messages'
     },
   ])
   expect(sessions).toHaveLength(1)
+  console.info('maximum publish and push', sizes)
 }, 20_000)
 
 test.each(['A'])(
   'uploads a full maximum KeyPackage batch containing %j',
   async (character) => {
-    const { connect } = await start()
+    const { connect, sizes } = await start()
     const { client } = connect()
     const keyPackages = Array.from({ length: MAX_KEY_PACKAGES_PER_UPLOAD }, (_, index) => {
       const prefix = String(index)
@@ -112,6 +125,7 @@ test.each(['A'])(
     await expect(
       client.request('hub/v1/keypackage/upload', { param: { keyPackages } }),
     ).resolves.toEqual({ stored: MAX_KEY_PACKAGES_PER_UPLOAD })
+    console.info('maximum KeyPackage upload', sizes)
   },
   20_000,
 )
@@ -233,7 +247,7 @@ test('buffers a signed maximum frame before the receive body starts draining', a
 }, 20_000)
 
 test('reads twenty maximum frames completely in order at default HTTP limits', async () => {
-  const { connect } = await start()
+  const { connect, sizes } = await start()
   const { client } = connect()
   await client.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
   const expected: Array<string> = []
@@ -247,6 +261,13 @@ test('reads twenty maximum frames completely in order at default HTTP limits', a
   let after: string | undefined
   while (true) {
     const page = await client.request('hub/v1/topic/fetch', { param: { topicID: TOPIC, after } })
+    if (after == null) {
+      expect(page.messages).toHaveLength(3)
+      const bytes = sizes.at(-1)?.bytes
+      expect(bytes).toBeDefined()
+      expect(bytes).toBeLessThanOrEqual(16 * 1024 * 1024)
+      console.info('three maximum frames', { responseBytes: bytes, clientLimit: 16 * 1024 * 1024 })
+    }
     for (const message of page.messages) {
       expect(message.payload).toBe(PAYLOAD)
       received.push(message.sequenceID)

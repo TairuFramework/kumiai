@@ -162,7 +162,7 @@ The send hold and durable handover contract are in [the app lane](./app-lane.md)
 
 ## History and frames
 
-`HISTORY_HORIZON = 1,048,576` bytes is fixed, with no per-group override.
+`HISTORY_HORIZON = 786,432` bytes is fixed, with no per-group override.
 History counts signed-event JSON bytes across every leaf prefix and every ledger proof, including repeated chain and epoch-event copies.
 A commit passes when `post <= horizon` or `post <= pre`, so shrinking remains possible above the horizon.
 Welcome/external revalidation has no absolute horizon check. Only that comparative commit gate authorises history growth.
@@ -176,7 +176,7 @@ Settlement clears the current epoch count.
 
 Consumer entries have only the whole-frame bound, not the history horizon.
 Every RPC-owned frame passes `assertFrameFits` before journalling or publishing.
-For n bytes, `4 * ceil(n / 3) <= 1,048,576` must hold.
+For n bytes, `4 * ceil(n / 3) <= 2,097,152` must hold.
 An oversized frame throws `FrameTooLargeError` without a journal or publish.
 A host publishing a Welcome through a hub checks its final framed bytes inside `build()`, before returning `PendingCommit`.
 Large consumer ledgers can therefore block invites, Welcomes and GroupInfo replies, ending recovery as `no-responder`.
