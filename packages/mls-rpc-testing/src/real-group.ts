@@ -37,6 +37,7 @@ export type RealGroup = {
 
 export type CreateRealGroupFactoryParams = {
   hub?: HubAnchorKeys
+  committerIdentity?: OwnIdentity
   yield?: false
 }
 
@@ -60,7 +61,7 @@ export function createRealGroupFactory(
       return slot
     }
 
-    const committerIdentity = randomIdentity()
+    const committerIdentity = params.committerIdentity ?? randomIdentity()
     const committerSlot = makeSlot()
     const { group } = await createGroup({
       now: Date.now,

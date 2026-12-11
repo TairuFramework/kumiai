@@ -2,7 +2,20 @@ import { Client, RequestError } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
-import type { PublishParams } from '@kumiai/hub-protocol'
+import {
+  decodeHubStatement,
+  decodeSignedHubStatement,
+  deriveBoundTopicID,
+  deriveChainID,
+  deriveNodeID,
+  digestSignedHubStatement,
+  encodeSignedHubStatement,
+  type HubKeyPair,
+  type HubStatement,
+  hubKeyPairFromSeed,
+  signHubStatement,
+} from '@kumiai/hub-chain'
+import type { HubStore, PublishParams } from '@kumiai/hub-protocol'
 import {
   ChainExistsError,
   ControllerStaleError,
@@ -12,17 +25,21 @@ import {
   InvalidStatementError,
   NodeUnknownError,
   ProofRequiredError,
+  RateLimitedError,
   StaleEpochError,
   SupersededError,
   TopicInUseError,
 } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
-import { fromUTF, toB64U } from '@sozai/codec'
+import { defer } from '@sozai/async'
+import { fromB64, fromUTF, toB64, toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
+import { HubClient } from '../src/client.js'
 import { asHubError } from '../src/hub-errors.js'
-import { createHubLike } from '../src/hub-like.js'
+import { createHubLike, type HubLikeEvent } from '../src/hub-like.js'
+import { createRequestPacer, type RequestPacer } from '../src/request-pacer.js'
 
 const chainErrors = [
   [HUB_ERROR_CODES.chainExists, ChainExistsError],
@@ -89,3 +106,482 @@ test.each(chainErrors)('%s leaves the hub-like adapter usable', async (_code, Er
     await transports.dispose()
   }
 })
+
+function signed(statement: HubStatement, signer: HubKeyPair) {
+  return encodeSignedHubStatement(signHubStatement({ statement, secretKey: signer.secretKey }))
+}
+
+async function chainFixture(
+  options: { pacer?: RequestPacer; store?: HubStore; metadata?: boolean; now?: () => number } = {},
+) {
+  const transports = new DirectTransports<
+    AnyServerMessageOf<HubProtocol>,
+    AnyClientMessageOf<HubProtocol>
+  >()
+  const serverIdentity = randomIdentity()
+  const identity = randomIdentity()
+  const store = options.store ?? createMemoryStore()
+  const hub = createHub({
+    identity: serverIdentity,
+    store,
+    transport: transports.server,
+    purge: false,
+    now: options.now,
+  })
+  const client = new Client<HubProtocol>({
+    identity,
+    serverID: serverIdentity.id,
+    transport: transports.client,
+  })
+  const api = new HubClient({ client })
+  const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1))
+  const root = hubKeyPairFromSeed(new Uint8Array(32).fill(2))
+  const child = hubKeyPairFromSeed(new Uint8Array(32).fill(3))
+  const rendezvous = hubKeyPairFromSeed(new Uint8Array(32).fill(4))
+  const chainID = deriveChainID(genesisKey.publicKey)
+  const node = deriveNodeID({ chainID, publicKey: root.publicKey })
+  const commitTag = toB64U(new Uint8Array(32).fill(5))
+  const topicID = deriveBoundTopicID({ chainID, tag: commitTag })
+  await api.registerChain({
+    genesisKey: toB64(genesisKey.publicKey),
+    genesis: toB64(
+      signed(
+        {
+          kind: 'genesis',
+          chainID,
+          rootEpoch: 0,
+          rootKey: root.publicKey,
+          rendezvousKey: rendezvous.publicKey,
+          initialControllerKey: options.metadata ? root.publicKey : null,
+          commitTag,
+          rendezvousTag: toB64U(new Uint8Array(32).fill(6)),
+        },
+        genesisKey,
+      ),
+    ),
+  })
+  const proof = (requesterDID = identity.id) => {
+    return toB64(
+      signed(
+        {
+          kind: 'proof',
+          chainID,
+          node,
+          audience: serverIdentity.id,
+          requesterDID,
+          issuedAt: options.now?.() ?? Math.floor(Date.now() / 1000),
+        },
+        root,
+      ),
+    )
+  }
+  const handoverStatement = signHubStatement({
+    statement: {
+      kind: 'controllerHandover',
+      chainID,
+      epoch: 0,
+      controllerKey: child.publicKey,
+      index: 1,
+    },
+    secretKey: root.secretKey,
+  })
+  const handover = options.metadata ? encodeSignedHubStatement(handoverStatement) : null
+  const delegation = options.metadata
+    ? signed(
+        {
+          kind: 'delegation',
+          chainID,
+          parent: node,
+          delegateKey: root.publicKey,
+          requesterDID: identity.id,
+          notAfter: Math.floor(Date.now() / 1000) + 60,
+          nonce: new Uint8Array(32).fill(7),
+        },
+        root,
+      )
+    : null
+  const rotation = signed(
+    {
+      kind: 'rotation',
+      chainID,
+      parent: node,
+      epoch: 1,
+      childKey: child.publicKey,
+      committerDID: identity.id,
+      commitTopic: topicID,
+      expectedHead: null,
+      publishID: 'rotation-1',
+      handover: options.metadata ? digestSignedHubStatement(handoverStatement) : null,
+    },
+    root,
+  )
+  const adapter = createHubLike({
+    runtime: createRuntime(),
+    localDID: identity.id,
+    createClient: () => client,
+    pacer: options.pacer,
+  })
+  const params = {
+    senderDID: identity.id,
+    topicID,
+    payload: fromUTF('rotation'),
+    retain: 'log' as const,
+    expectedHead: null,
+    publishID: 'rotation-1',
+    transition: { rotation, handover, delegation },
+    proof: async () => proof(),
+  }
+  const receiverIdentity = randomIdentity()
+  const receiverTransports = new DirectTransports<
+    AnyServerMessageOf<HubProtocol>,
+    AnyClientMessageOf<HubProtocol>
+  >()
+  hub.server.handle(receiverTransports.server)
+  const receiverClient = new Client<HubProtocol>({
+    identity: receiverIdentity,
+    serverID: serverIdentity.id,
+    transport: receiverTransports.client,
+  })
+  const receiverAPI = new HubClient({ client: receiverClient })
+  const receiverClients: Array<Client<HubProtocol>> = []
+  const receiverConnections = [receiverTransports]
+  const receiver = createHubLike({
+    runtime: createRuntime(),
+    localDID: receiverIdentity.id,
+    backoffBaseMs: 5,
+    backoffMaxMs: 20,
+    backoffJitter: 0,
+    createClient: () => {
+      if (receiverClients.length === 0) {
+        receiverClients.push(receiverClient)
+        return receiverClient
+      }
+      const next = new DirectTransports<
+        AnyServerMessageOf<HubProtocol>,
+        AnyClientMessageOf<HubProtocol>
+      >()
+      receiverConnections.push(next)
+      hub.server.handle(next.server)
+      const nextClient = new Client<HubProtocol>({
+        identity: receiverIdentity,
+        serverID: serverIdentity.id,
+        transport: next.client,
+      })
+      receiverClients.push(nextClient)
+      return nextClient
+    },
+  })
+  return {
+    adapter,
+    api,
+    proof,
+    params,
+    identity,
+    store,
+    topicID,
+    receiver,
+    receiverIdentity,
+    receiverAPI,
+    reconnectReceiver: async () => {
+      await receiverClients.at(-1)?.dispose()
+    },
+    chainID,
+    rendezvousProof: () => {
+      return toB64(
+        signed(
+          {
+            kind: 'rendezvousProof',
+            chainID,
+            audience: serverIdentity.id,
+            requesterDID: identity.id,
+            issuedAt: options.now?.() ?? Math.floor(Date.now() / 1000),
+          },
+          rendezvous,
+        ),
+      )
+    },
+    dispose: async () => {
+      await receiver.dispose()
+      await adapter.dispose()
+      await hub.dispose()
+      await Promise.all(receiverConnections.map((connection) => connection.dispose()))
+      await transports.dispose()
+    },
+  }
+}
+
+test.each([false, true])(
+  'publish carries a signed rotation and fetch returns it as transition (metadata: %s)',
+  async (metadata) => {
+    const f = await chainFixture({ metadata })
+    try {
+      await f.api.proveChain({ proof: f.proof() })
+      await f.adapter.subscribe({ subscriberDID: f.identity.id, topicID: f.topicID })
+      const published = await f.adapter.publish(f.params)
+      const page = await f.adapter.fetchTopic({
+        subscriberDID: f.identity.id,
+        topicID: f.topicID,
+        bound: true,
+        proof: async () => f.proof(),
+      })
+      expect(page.messages).toEqual([
+        expect.objectContaining({
+          sequenceID: published.sequenceID,
+          payload: f.params.payload,
+          transition: f.params.transition,
+        }),
+      ])
+    } finally {
+      await f.dispose()
+    }
+  },
+)
+
+test.each([false, true])(
+  'receive delivers transition on a rotation frame (metadata: %s)',
+  async (metadata) => {
+    const f = await chainFixture({ metadata })
+    const subscription = f.receiver.receive({
+      subscriberDID: f.receiverIdentity.id,
+      topicID: f.topicID,
+    })
+    try {
+      await f.receiverAPI.proveChain({ proof: f.proof(f.receiverIdentity.id) })
+      await f.receiver.subscribe({
+        subscriberDID: f.receiverIdentity.id,
+        topicID: f.topicID,
+        proof: async () => f.proof(f.receiverIdentity.id),
+      })
+      const next = subscription[Symbol.asyncIterator]().next()
+      await f.adapter.publish(f.params)
+      expect((await next).value).toMatchObject({ transition: f.params.transition })
+    } finally {
+      subscription.return?.()
+      await f.dispose()
+    }
+  },
+)
+
+test('the proof factory is called once per attempt, including a rate-limit retry', async () => {
+  const base = createMemoryStore()
+  let attempts = 0
+  const f = await chainFixture({
+    store: {
+      ...base,
+      publish: async (params: PublishParams) => {
+        attempts++
+        if (attempts === 1) throw new RateLimitedError('retry')
+        return await base.publish(params)
+      },
+    },
+  })
+  let calls = 0
+  try {
+    await f.adapter.publish({
+      ...f.params,
+      proof: async () => {
+        calls++
+        return calls === 1 ? f.proof() : f.rendezvousProof()
+      },
+    })
+    expect(
+      await f.store.getProof({ chainID: toB64U(f.chainID), did: f.identity.id }),
+    ).toMatchObject({ rendezvous: true })
+    expect(calls).toBe(2)
+    expect(attempts).toBe(2)
+  } finally {
+    await f.dispose()
+  }
+})
+
+test.each([
+  { name: 'bound without proof', bound: true as const, liveHead: undefined, cost: 1 },
+  { name: 'bound liveHead', bound: true as const, liveHead: true as const, cost: 1 },
+  { name: 'unbound regression guard', bound: undefined, liveHead: undefined, cost: 0 },
+])('$name fetch consumes $cost pacer tokens', async ({ bound, liveHead, cost }) => {
+  let at = 0
+  const sleeps: Array<number> = []
+  const pacer = createRequestPacer({
+    rate: 1,
+    burst: 1,
+    monotonicNow: () => at,
+    sleep: async (ms) => {
+      sleeps.push(ms)
+      at += ms
+    },
+  })
+  const f = await chainFixture({ pacer })
+  try {
+    await f.api.proveChain({ proof: f.proof() })
+    await f.adapter.subscribe({ subscriberDID: f.identity.id, topicID: f.topicID })
+    sleeps.length = 0
+    await f.adapter.fetchTopic({
+      subscriberDID: f.identity.id,
+      topicID: f.topicID,
+      bound,
+      liveHead,
+    })
+    expect(sleeps).toEqual(cost === 1 ? [1000] : [])
+  } finally {
+    await f.dispose()
+  }
+})
+
+test.each(['publish', 'fetch'] as const)(
+  'the %s proof factory runs after pacer admission',
+  async (operation) => {
+    let at = 0
+    const waiting = defer<void>()
+    const grant = defer<void>()
+    const pacer = createRequestPacer({
+      rate: 1,
+      burst: 1,
+      monotonicNow: () => at,
+      sleep: async (ms) => {
+        waiting.resolve()
+        await grant.promise
+        at += ms
+      },
+    })
+    const f = await chainFixture({ pacer })
+    let calls = 0
+    try {
+      await pacer.acquire()
+      const proof = async () => {
+        calls++
+        return f.proof()
+      }
+      const published =
+        operation === 'publish'
+          ? f.adapter.publish({ ...f.params, proof })
+          : f.adapter.fetchTopic({
+              subscriberDID: f.identity.id,
+              topicID: f.topicID,
+              bound: true,
+              liveHead: true,
+              proof,
+            })
+      await expect(
+        Promise.race([waiting.promise.then(() => 'waiting'), published.then(() => 'completed')]),
+      ).resolves.toBe('waiting')
+      expect(calls).toBe(0)
+      grant.resolve()
+      await published
+      expect(calls).toBe(1)
+    } finally {
+      grant.resolve()
+      await f.dispose()
+    }
+  },
+)
+
+test('liveHead fetch sends a proof without requiring a subscription', async () => {
+  const f = await chainFixture()
+  let calls = 0
+  try {
+    await expect(
+      f.adapter.fetchTopic({
+        subscriberDID: f.identity.id,
+        topicID: f.topicID,
+        bound: true,
+        liveHead: true,
+        proof: async () => {
+          calls++
+          return f.proof()
+        },
+      }),
+    ).resolves.toEqual({
+      messages: [],
+      head: null,
+      oldest: null,
+      gap: false,
+    })
+    expect(calls).toBe(1)
+  } finally {
+    await f.dispose()
+  }
+})
+
+test.each(['publish', 'fetch'] as const)(
+  '%s propagates proof factory errors unchanged',
+  async (operation) => {
+    const f = await chainFixture()
+    const error = new RequestError({
+      code: HUB_ERROR_CODES.invalidStatement,
+      message: 'proof signing failed',
+    })
+    const proof = async () => {
+      throw error
+    }
+    try {
+      const request =
+        operation === 'publish'
+          ? f.adapter.publish({ ...f.params, proof })
+          : f.adapter.fetchTopic({
+              subscriberDID: f.identity.id,
+              topicID: f.topicID,
+              bound: true,
+              proof,
+            })
+      await expect(request).rejects.toBe(error)
+    } finally {
+      await f.dispose()
+    }
+  },
+)
+
+test.each([false, true])(
+  'a bound subscription replays after 300 s (stale proof: %s)',
+  async (stale) => {
+    let now = Math.floor(Date.now() / 1000)
+    const f = await chainFixture({ now: () => now })
+    const events: Array<HubLikeEvent> = []
+    const proofs: Array<string> = []
+    const first = f.proof(f.receiverIdentity.id)
+    f.receiver.events?.on('status', (event) => {
+      events.push(event)
+    })
+    const subscription = f.receiver.receive({
+      subscriberDID: f.receiverIdentity.id,
+      topicID: f.topicID,
+    })
+    try {
+      await f.receiver.subscribe({
+        subscriberDID: f.receiverIdentity.id,
+        topicID: f.topicID,
+        proof: async () => {
+          const proof = stale ? first : f.proof(f.receiverIdentity.id)
+          proofs.push(proof)
+          return proof
+        },
+      })
+      now += 301
+      await f.reconnectReceiver()
+      if (stale) {
+        await vi.waitFor(() => {
+          expect(events.find((event) => event.type === 'subscriptionFailed')).toMatchObject({
+            type: 'subscriptionFailed',
+            topicID: f.topicID,
+            error: expect.any(InvalidStatementError),
+          })
+        })
+      } else {
+        await vi.waitFor(() => {
+          expect(events.filter((event) => event.type === 'connected')).toHaveLength(2)
+        })
+        const replay = proofs[1]
+        if (replay == null) throw new Error('missing replay proof')
+        expect(
+          decodeHubStatement(decodeSignedHubStatement(fromB64(replay)).statement),
+        ).toMatchObject({ kind: 'proof', issuedAt: now })
+        const next = subscription[Symbol.asyncIterator]().next()
+        const published = await f.adapter.publish(f.params)
+        expect((await next).value).toMatchObject({ sequenceID: published.sequenceID })
+      }
+    } finally {
+      subscription.return?.()
+      await f.dispose()
+    }
+  },
+  5000,
+)

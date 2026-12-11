@@ -16,7 +16,7 @@ export function createMemoryCommitJournal(
   options: MemoryCommitJournalOptions = {},
 ): MemoryCommitJournal {
   const trace = options.trace
-  let entry: JournalEntry | null = options.slot ?? null
+  let entry: JournalEntry | null = structuredClone(options.slot ?? null)
   let puts = 0
   let putWhileOccupied = 0
 
@@ -25,7 +25,7 @@ export function createMemoryCommitJournal(
       trace?.push(`journal.put:${next.publishID}`)
       puts += 1
       if (entry != null) putWhileOccupied += 1
-      entry = next
+      entry = structuredClone(next)
     },
     async markAccepted({ publishID, sequenceID }) {
       options.onMarkAccepted?.()
@@ -34,14 +34,14 @@ export function createMemoryCommitJournal(
       entry = { ...entry, acceptedAs: sequenceID }
     },
     async get() {
-      return entry
+      return structuredClone(entry)
     },
     async clear(publishID: string) {
       if (entry?.publishID !== publishID) return
       trace?.push(`journal.clear:${publishID}`)
       entry = null
     },
-    slot: () => entry,
+    slot: () => structuredClone(entry),
     puts: () => puts,
     putWhileOccupied: () => putWhileOccupied,
   }

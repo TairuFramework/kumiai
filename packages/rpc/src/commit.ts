@@ -1,5 +1,6 @@
 import type { SignedHubStatement } from '@kumiai/hub-chain'
 import { HeadMismatchError } from '@kumiai/hub-protocol'
+import type { HubPublishTransition } from '@kumiai/hub-tunnel'
 
 export type CommitKind = 'ledger' | 'invite' | 'remove'
 
@@ -18,6 +19,7 @@ export type PendingCommit = {
 export type JournalEntry = {
   publishID: string
   expectedHead: string | null
+  transition?: HubPublishTransition
   epoch: number
   holdsLogSends?: true
   acceptedAs?: string

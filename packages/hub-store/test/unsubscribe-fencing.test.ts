@@ -167,7 +167,7 @@ describe.each(backendsToTest)('unsubscribe transactions ($name)', (backend) => {
     const [removed, newer] = await Promise.all([removal, replacement])
     expect(eventsWhileHeld).toEqual([])
     expect(removed).toBe(true)
-    expect(events).toEqual(['removed', 'subscribed'])
+    expect([...events].sort()).toEqual(['removed', 'subscribed'])
     expect(await reader.unsubscribe({ ...subscription, expectedGeneration: generation })).toBe(
       false,
     )

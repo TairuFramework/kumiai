@@ -102,17 +102,6 @@ function isLive(entry: StoredKeyPackage, nowSeconds: number): boolean {
   return entry.notAfter == null || entry.notAfter > nowSeconds
 }
 
-function asStoredMessage(entry: LogEntry): StoredMessage {
-  return {
-    sequenceID: entry.sequenceID,
-    senderDID: entry.senderDID,
-    topicID: entry.topicID,
-    payload: entry.payload,
-    nodeID: entry.nodeID,
-    ...(entry.retain === 'log' ? { logPosition: entry.sequenceID } : {}),
-  }
-}
-
 export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   const wallNow = options.now ?? (() => Date.now())
   const tombstoneRetention = options.tombstoneRetention ?? 2_592_000
@@ -142,6 +131,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
 
   const chains = new Map<string, ChainRecord>()
   const nodes = new Map<string, Map<string, ChainNodeRecord>>()
+  const nodesByAcceptedSeq = new Map<string, ChainNodeRecord>()
   const acceptedRotations = new Map<string, Map<string, ChainNodeRecord>>()
   const bindings = new Map<string, TopicBinding>()
   const proofs = new Map<string, Map<string, ChainProofRecord>>()
@@ -263,6 +253,30 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     }
   }
 
+  function asStoredMessage(entry: LogEntry): StoredMessage {
+    const binding = bindings.get(entry.topicID)
+    const chain = binding == null ? null : chains.get(binding.chainID)
+    const child =
+      chain?.commitTopicID === entry.topicID ? nodesByAcceptedSeq.get(entry.sequenceID) : null
+    return {
+      sequenceID: entry.sequenceID,
+      senderDID: entry.senderDID,
+      topicID: entry.topicID,
+      payload: entry.payload,
+      nodeID: entry.nodeID,
+      ...(entry.retain === 'log' ? { logPosition: entry.sequenceID } : {}),
+      ...(child?.rotation == null
+        ? {}
+        : {
+            transition: {
+              rotation: new Uint8Array(child.rotation),
+              handover: child.handover == null ? null : new Uint8Array(child.handover),
+              delegation: child.delegation == null ? null : new Uint8Array(child.delegation),
+            },
+          }),
+    }
+  }
+
   return {
     async registerChain({ chain, root }: RegisterChainParams): Promise<'registered' | 'existing'> {
       const existing = chains.get(chain.chainID)
@@ -311,7 +325,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       return chains.has(chainID) ? structuredClone(chainView(chainID)) : null
     },
 
-    async getChain({ chainID }: GetChainParams): Promise<ChainInfo | null> {
+    async getChain({ chainID, nodes: requestedNodes }: GetChainParams): Promise<ChainInfo | null> {
       const chain = chains.get(chainID)
       return chain == null
         ? null
@@ -319,6 +333,18 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
             chain,
             handovers: handovers.get(chainID) ?? [],
             controllerKey: chain.controllerKey,
+            ...(requestedNodes == null
+              ? {}
+              : {
+                  nodes: requestedNodes.map((nodeID) => {
+                    const node = nodes.get(chainID)?.get(nodeID)
+                    return {
+                      nodeID,
+                      state: node?.state ?? null,
+                      adoptedChild: node?.adoptedChild ?? null,
+                    }
+                  }),
+                }),
           })
     },
 
@@ -555,6 +581,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
           acceptedSeq: sequenceID,
         })
         view.nodes.set(rotation.child.nodeID, node)
+        nodesByAcceptedSeq.set(sequenceID, node)
         if (node.publishID != null) {
           const byPublishID =
             acceptedRotations.get(node.chainID) ?? new Map<string, ChainNodeRecord>()

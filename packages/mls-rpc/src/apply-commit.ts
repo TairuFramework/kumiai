@@ -139,6 +139,8 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
               candidate: current,
               candidateExtensions,
               transition: params.transition,
+              committerDID: committerDID ?? null,
+              senderDID: params.senderDID,
             })
           }
           if (persist == null) return

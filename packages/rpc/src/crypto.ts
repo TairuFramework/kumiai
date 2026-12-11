@@ -205,6 +205,7 @@ export type GroupMLSOpenRecoveryVerdictParams = {
 }
 
 export type CommitTransition = {
+  topicID: string
   rotation: Uint8Array
   handover: Uint8Array | null
   delegation: Uint8Array | null

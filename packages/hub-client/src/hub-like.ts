@@ -28,13 +28,14 @@ import type {
   DeviceHubReceiveParams,
   HubLikeEvent,
   HubLikeEvents,
+  HubReceiveMessage,
   ReceiveChannel,
   ReconnectingDeviceHub,
 } from './hub-like-types.js'
 import { pacedRequest } from './paced-request.js'
 import { ReceiveFanout } from './receive-fanout.js'
 import { createRequestPacer, HUB_REQUEST_PACE, type RequestPacer } from './request-pacer.js'
-import { TopicSubscriptions } from './topic-subscriptions.js'
+import { isSubscriptionProofFailure, TopicSubscriptions } from './topic-subscriptions.js'
 
 export { isAccessDenied } from './hub-errors.js'
 export type {
@@ -56,6 +57,30 @@ const INTERRUPTED_SUBSCRIBE_WAIT_MS = DEFAULT_BACKOFF_BASE_MS
 
 const DISPOSED_SENTINEL = Symbol('disposed')
 
+class RequestProofFailure extends Error {}
+
+async function requestProof(proof?: () => Promise<string>): Promise<string | undefined> {
+  try {
+    return await proof?.()
+  } catch (error) {
+    throw new RequestProofFailure('Request proof factory failed', { cause: error })
+  }
+}
+
+function rethrowRequestProofFailure(error: unknown): never {
+  throw error instanceof RequestProofFailure ? error.cause : error
+}
+
+function decodeTransition(
+  transition: NonNullable<HubReceiveMessage['transition']>,
+): NonNullable<StoredMessage['transition']> {
+  return {
+    rotation: fromB64(transition.rotation),
+    handover: transition.handover != null ? fromB64(transition.handover) : null,
+    delegation: transition.delegation != null ? fromB64(transition.delegation) : null,
+  }
+}
+
 class HubLikeAdapter {
   #createClient: (signal: AbortSignal) => Client<HubProtocol> | Promise<Client<HubProtocol>>
   #localDID: string
@@ -70,6 +95,7 @@ class HubLikeAdapter {
   #receiveTask: Promise<void> | null = null
   #controller = new AbortController()
   #topics: TopicSubscriptions
+  #failedTopics = new Set<string>()
   #pendingSubscribes = new Set<Promise<void>>()
   #reconnectAttempt = 0
   #reconnectGate: Promise<void> | null = null
@@ -164,7 +190,7 @@ class HubLikeAdapter {
     try {
       channel?.close()
     } catch {}
-    await this.#emit({ type: 'disconnected', error })
+    void this.#emit({ type: 'disconnected', error })
     if (this.#onAccessDenied != null) {
       try {
         await this.#onAccessDenied()
@@ -192,7 +218,7 @@ class HubLikeAdapter {
       .then(async () => {
         this.#assertActive()
         this.#opened = true
-        await this.#emit({ type: 'connected' })
+        void this.#emit({ type: 'connected' })
         this.#topics.flushRemovals()
         this.#replayPendingReconnect()
       })
@@ -278,28 +304,53 @@ class HubLikeAdapter {
       ...(await Promise.allSettled(declared.map((topicID) => this.#topics.resubscribe(topicID)))),
     )
     this.#assertActive()
-    const denied = results.find(
-      (result) => result.status === 'rejected' && isAccessDenied(result.reason),
-    )
+    for (const [i, result] of results.entries()) {
+      const topicID = topics[i]
+      if (
+        topicID != null &&
+        result.status === 'rejected' &&
+        isSubscriptionProofFailure(result.reason)
+      ) {
+        await this.#subscriptionFailed(topicID, result.reason)
+      }
+    }
+    const denied = results.find((result) => {
+      return (
+        result.status === 'rejected' &&
+        !isSubscriptionProofFailure(result.reason) &&
+        isAccessDenied(result.reason)
+      )
+    })
     if (denied?.status === 'rejected') throw denied.reason
     if (topics.length === 0) return
-    if (!results.some(hubAnswered)) {
-      const [first] = results as Array<PromiseRejectedResult>
+    if (
+      !results.some(hubAnswered) &&
+      !results.every(
+        (result) => result.status === 'rejected' && isSubscriptionProofFailure(result.reason),
+      )
+    ) {
+      const first = results.find(
+        (result) => result.status === 'rejected' && !isSubscriptionProofFailure(result.reason),
+      )
       this.#logger?.debug('hub-like open reached no hub', { topics: topics.length })
-      throw first?.reason ?? new Error('hub did not answer any subscribe')
+      const reason = first?.status === 'rejected' ? first.reason : undefined
+      throw reason instanceof Error
+        ? reason
+        : new Error('hub did not answer any subscribe', { cause: reason })
     }
     if (results.some((result) => result.status === 'fulfilled')) {
       this.#proven = true
     }
     const failed: Array<string> = []
     for (const [i, result] of results.entries()) {
-      if (result.status !== 'rejected') {
-        continue
-      }
       const topicID = topics[i]
-      if (topicID == null) {
+      if (topicID == null) continue
+      if (result.status !== 'rejected') {
+        this.#failedTopics.delete(topicID)
         continue
       }
+      if (isSubscriptionProofFailure(result.reason)) continue
+      await this.#subscriptionFailed(topicID, result.reason)
       const error = asHubError(result.reason)
       this.#logger?.warn('hub-like re-subscribe failed', {
         topicID,
@@ -307,6 +358,7 @@ class HubLikeAdapter {
       })
       if (isPermanentSubscribeFailure(error)) {
         this.#topics.forget(topicID)
+        this.#failedTopics.delete(topicID)
       } else {
         failed.push(topicID)
       }
@@ -314,6 +366,15 @@ class HubLikeAdapter {
     if (failed.length > 0) {
       void this.#retryTopics(client, failed)
     }
+  }
+
+  async #subscriptionFailed(topicID: string, reason: unknown): Promise<void> {
+    this.#failedTopics.add(topicID)
+    void this.#emit({
+      type: 'subscriptionFailed',
+      topicID,
+      error: isSubscriptionProofFailure(reason) ? reason.error : asHubError(reason),
+    })
   }
 
   #backoff(attempt: number): number {
@@ -345,12 +406,17 @@ class HubLikeAdapter {
       const stillFailing: Array<string> = []
       for (const [i, result] of results.entries()) {
         const topicID = pending[i]
-        if (topicID == null || result.status !== 'rejected') {
+        if (topicID == null) continue
+        if (result.status !== 'rejected') {
+          this.#failedTopics.delete(topicID)
           continue
         }
+        await this.#subscriptionFailed(topicID, result.reason)
+        if (isSubscriptionProofFailure(result.reason)) continue
         if (await this.#terminateIfDenied(result.reason)) return
         if (isPermanentSubscribeFailure(asHubError(result.reason))) {
           this.#topics.forget(topicID)
+          this.#failedTopics.delete(topicID)
         } else if (this.#topics.has(topicID)) {
           stillFailing.push(topicID)
         }
@@ -382,6 +448,7 @@ class HubLikeAdapter {
           senderDID: value.senderDID,
           topicID: value.topicID,
           payload: fromB64(value.payload),
+          ...(value.transition != null ? { transition: decodeTransition(value.transition) } : {}),
           ...(value.logPosition != null ? { logPosition: value.logPosition } : {}),
         })
         this.#proven = true
@@ -419,7 +486,7 @@ class HubLikeAdapter {
     const reason =
       refusal instanceof Error && refusal.message ? refusal.message : 'receive loop ended'
     this.#logger?.debug('hub-like receive loop ended, scheduling reconnect', { reason })
-    await this.#emit({ type: 'disconnected' })
+    void this.#emit({ type: 'disconnected' })
   }
 
   #scheduleReconnect(): void {
@@ -461,7 +528,7 @@ class HubLikeAdapter {
         if (this.#disposed) {
           return
         }
-        await this.#emit({ type: 'reconnecting' })
+        void this.#emit({ type: 'reconnecting' })
         try {
           this.#acks.detach()
           this.#channel = null
@@ -471,7 +538,7 @@ class HubLikeAdapter {
           if (this.#proven) {
             this.#reconnectAttempt = 0
           }
-          await this.#emit({ type: 'connected' })
+          void this.#emit({ type: 'connected' })
           return
         } catch (error) {
           if (await this.#terminateIfDenied(error)) return
@@ -530,6 +597,24 @@ class HubLikeAdapter {
   retryNow = async (): Promise<boolean> => {
     this.#assertActive()
     if (this.#reconnectGate == null && this.#opened && this.#client != null) {
+      const topics = [...this.#failedTopics].filter((topicID) => this.#topics.has(topicID))
+      const results = await Promise.allSettled(
+        topics.map((topicID) => this.#topics.resubscribe(topicID)),
+      )
+      for (const [i, result] of results.entries()) {
+        const topicID = topics[i]
+        if (topicID == null) continue
+        if (result.status === 'fulfilled') {
+          this.#failedTopics.delete(topicID)
+        } else {
+          await this.#subscriptionFailed(topicID, result.reason)
+          if (
+            !isSubscriptionProofFailure(result.reason) &&
+            (await this.#terminateIfDenied(result.reason))
+          )
+            return false
+        }
+      }
       return true
     }
     const attempt = defer<boolean>()
@@ -548,6 +633,8 @@ class HubLikeAdapter {
     retain,
     expectedHead,
     publishID,
+    transition,
+    proof,
   }: HubPublishParams): Promise<{ sequenceID: string }> => {
     if (senderDID !== this.#localDID) {
       this.#logger?.warn('hub-like publish senderDID does not match localDID', {
@@ -559,31 +646,64 @@ class HubLikeAdapter {
     const result = await pacedRequest({
       pacer: this.#pacer,
       signal: this.#controller.signal,
-      request: () =>
-        client.request('hub/v1/publish', {
-          param: { topicID, payload: toB64(payload), retain, expectedHead, publishID },
-        }),
-    }).catch(rethrowHubError)
+      request: async () => {
+        const signedProof = await requestProof(proof)
+        return await client
+          .request('hub/v1/publish', {
+            param: {
+              topicID,
+              payload: toB64(payload),
+              retain,
+              expectedHead,
+              publishID,
+              ...(transition != null ? { rotation: toB64(transition.rotation) } : {}),
+              ...(transition?.handover != null ? { handover: toB64(transition.handover) } : {}),
+              ...(transition?.delegation != null
+                ? { delegation: toB64(transition.delegation) }
+                : {}),
+              ...(signedProof != null ? { proof: signedProof } : {}),
+            },
+          })
+          .catch(rethrowHubError)
+      },
+    }).catch(rethrowRequestProofFailure)
     return { sequenceID: result.sequenceID }
   }
   fetchTopic = async ({
     topicID,
     after,
     limit,
+    proof,
+    liveHead,
+    bound,
   }: HubFetchTopicParams): Promise<HubFetchTopicResult> => {
     const client = await this.#ready()
     const result = await pacedRequest({
       pacer: this.#pacer,
       signal: this.#controller.signal,
-      request: () => client.request('hub/v1/topic/fetch', { param: { topicID, after, limit } }),
-      tokens: 0,
-    }).catch(rethrowHubError)
+      request: async () => {
+        const signedProof = await requestProof(proof)
+        return await client
+          .request('hub/v1/topic/fetch', {
+            param: {
+              topicID,
+              after,
+              limit,
+              ...(liveHead != null ? { liveHead } : {}),
+              ...(signedProof != null ? { proof: signedProof } : {}),
+            },
+          })
+          .catch(rethrowHubError)
+      },
+      tokens: bound === true ? 1 : 0,
+    }).catch(rethrowRequestProofFailure)
     return {
       messages: result.messages.map((message) => ({
         sequenceID: message.sequenceID,
         senderDID: message.senderDID,
         topicID: message.topicID,
         payload: fromB64(message.payload),
+        ...(message.transition != null ? { transition: decodeTransition(message.transition) } : {}),
         logPosition: message.sequenceID,
       })),
       head: result.head,
@@ -616,7 +736,10 @@ class HubLikeAdapter {
       } finally {
         this.#pendingSubscribes.delete(settled)
       }
-      if (accepted) return
+      if (accepted) {
+        this.#failedTopics.delete(topicID)
+        return
+      }
       await connectionEnded
       await this.#ready()
     }
@@ -627,6 +750,7 @@ class HubLikeAdapter {
   }: HubBaseUnsubscribeParams): Promise<void> => {
     this.#assertActive()
     if (!this.#topics.release(topicID)) return
+    this.#failedTopics.delete(topicID)
     if (this.#reconnectGate != null) return
     await this.#ready()
     await this.#topics.remove(topicID).catch(rethrowHubError)

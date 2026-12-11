@@ -22,80 +22,178 @@ export const HUB_ERROR_CODES = {
 
 export type HubErrorCode = (typeof HUB_ERROR_CODES)[keyof typeof HUB_ERROR_CODES]
 
-export class HeadMismatchError extends Error {
+export type HubRetryKind = 'same' | 'refresh' | 'rebuild' | 'conditional'
+
+export function hubRetryKind(code: HubErrorCode): HubRetryKind | null {
+  switch (code) {
+    case HUB_ERROR_CODES.rateLimited:
+      return 'same'
+    case HUB_ERROR_CODES.staleEpoch:
+    case HUB_ERROR_CODES.controllerStale:
+      return 'refresh'
+    case HUB_ERROR_CODES.headMismatch:
+      return 'rebuild'
+    case HUB_ERROR_CODES.nodeUnknown:
+      return 'conditional'
+    default:
+      return null
+  }
+}
+
+export abstract class HubError extends Error {
+  abstract get code(): HubErrorCode
+}
+
+export class HeadMismatchError extends HubError {
   override name = 'HeadMismatchError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.headMismatch
+  }
 }
 
-export class NotSubscribedError extends Error {
+export class NotSubscribedError extends HubError {
   override name = 'NotSubscribedError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.notSubscribed
+  }
 }
 
-export class RetentionExceededError extends Error {
+export class RetentionExceededError extends HubError {
   override name = 'RetentionExceededError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.retentionExceeded
+  }
 }
 
-export class InvalidPayloadError extends Error {
+export class InvalidPayloadError extends HubError {
   override name = 'InvalidPayloadError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.invalidPayload
+  }
 }
 
-export class AuthorizationDeniedError extends Error {
+export class AuthorizationDeniedError extends HubError {
   override name = 'AuthorizationDeniedError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.authorizationDenied
+  }
 }
 
-export class KeyPackageQuotaExceededError extends Error {
+export class KeyPackageQuotaExceededError extends HubError {
   override name = 'KeyPackageQuotaExceededError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.keyPackageQuota
+  }
 }
 
-export class SubscriptionQuotaExceededError extends Error {
+export class SubscriptionQuotaExceededError extends HubError {
   override name = 'SubscriptionQuotaExceededError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.subscriptionQuota
+  }
 }
 
-export class KeyPackageFetchLimitError extends Error {
+export class KeyPackageFetchLimitError extends HubError {
   override name = 'KeyPackageFetchLimitError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.keyPackageFetchLimit
+  }
 }
 
-export class WakeNotSupportedError extends Error {
+export class WakeNotSupportedError extends HubError {
   override name = 'WakeNotSupportedError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.wakeNotSupported
+  }
 }
 
-export class RateLimitedError extends Error {
+export class RateLimitedError extends HubError {
   override name = 'RateLimitedError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.rateLimited
+  }
 }
 
-export class ChainExistsError extends Error {
+export class ChainExistsError extends HubError {
   override name = 'ChainExistsError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.chainExists
+  }
 }
 
-export class TopicInUseError extends Error {
+export class TopicInUseError extends HubError {
   override name = 'TopicInUseError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.topicInUse
+  }
 }
 
-export class StaleEpochError extends Error {
+export class StaleEpochError extends HubError {
   override name = 'StaleEpochError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.staleEpoch
+  }
 }
 
-export class SupersededError extends Error {
+export class SupersededError extends HubError {
   override name = 'SupersededError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.superseded
+  }
 }
 
-export class NodeUnknownError extends Error {
+export class NodeUnknownError extends HubError {
   override name = 'NodeUnknownError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.nodeUnknown
+  }
 }
 
-export class ControllerStaleError extends Error {
+export class ControllerStaleError extends HubError {
   override name = 'ControllerStaleError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.controllerStale
+  }
 }
 
-export class EpochKeyMismatchError extends Error {
+export class EpochKeyMismatchError extends HubError {
   override name = 'EpochKeyMismatchError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.epochKeyMismatch
+  }
 }
 
-export class ProofRequiredError extends Error {
+export class ProofRequiredError extends HubError {
   override name = 'ProofRequiredError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.proofRequired
+  }
 }
 
-export class InvalidStatementError extends Error {
+export class InvalidStatementError extends HubError {
   override name = 'InvalidStatementError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.invalidStatement
+  }
 }
 
 export function hubErrorCodeOf(error: unknown): HubErrorCode | null {
@@ -126,7 +224,7 @@ export type HubErrorFromCodeParams = {
   message: string
 }
 
-export function hubErrorFromCode({ code, message }: HubErrorFromCodeParams): Error | null {
+export function hubErrorFromCode({ code, message }: HubErrorFromCodeParams): HubError | null {
   switch (code) {
     case HUB_ERROR_CODES.headMismatch:
       return new HeadMismatchError(message)

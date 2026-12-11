@@ -214,6 +214,12 @@ The MLS removal builders accept optional `hubHandover`, including lapse removal 
 revocation, and carry its digest in the rotation. A removal with a handover still requires an admin.
 
 
+## Commit transitions
+
+`JournalEntry.transition?: HubPublishTransition` stores byte `rotation` and nullable byte `handover` and `delegation`.
+Commit journals must preserve this optional field through `put` and `get` for publication replay.
+Commit replay republishes the journalled transition bytes unchanged.
+
 ## What a host must supply for the commit lane
 
 `mls`, `journal`, `anchorStore`, `appCursorStore` and `adoptJournalled` arrive **together or not at

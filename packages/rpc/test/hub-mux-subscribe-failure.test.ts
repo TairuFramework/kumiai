@@ -541,3 +541,58 @@ describe('a subscribe failure with no handler wired', () => {
     }
   })
 })
+
+test('a local subscription signer failure is attempted exactly once', async () => {
+  const hub = new FakeHub()
+  const error = new Error('signer unavailable')
+  let calls = 0
+  hub.subscribe = async ({ proof }) => {
+    await proof?.()
+  }
+  const failures: Array<SubscribeFailure> = []
+  const mux = createHubMux({
+    hub,
+    localDID: 'bob',
+    subscribeRetryDelaysMs: FAST_RETRIES,
+    onSubscribeFailed: (failure) => failures.push(failure),
+  })
+  try {
+    mux.retainTopic('signed', {
+      proof: async () => {
+        calls++
+        throw error
+      },
+    })
+    await flush()
+    expect(calls).toBe(1)
+    expect(failures).toHaveLength(1)
+    expect(failures[0]?.error).toBe(error)
+    mux.rearmRefusedTopics()
+    await flush()
+    expect(calls).toBe(1)
+    await expect(mux.fetchTopic({ topicID: 'signed' })).rejects.toBe(error)
+  } finally {
+    await mux.dispose()
+  }
+})
+
+test('a later proof factory upgrades a retained mux topic and keeps the first factory', async () => {
+  const hub = new FakeHub()
+  const proofs: Array<string | undefined> = []
+  hub.subscribe = async ({ proof }) => {
+    proofs.push(await proof?.())
+  }
+  const mux = createHubMux({ hub, localDID: 'bob' })
+  try {
+    mux.retainTopic('signed')
+    await flush()
+    mux.retainTopic('signed', { proof: async () => 'first' })
+    await flush()
+    mux.retainTopic('signed')
+    mux.retainTopic('signed', { proof: async () => 'second' })
+    await flush()
+    expect(proofs).toEqual([undefined, 'first'])
+  } finally {
+    await mux.dispose()
+  }
+})

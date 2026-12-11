@@ -40,19 +40,39 @@ function createStoreAsLogHub(options: {
   })
   return {
     subscribe: async ({ subscriberDID, topicID, ...subscribeOptions }) => {
+      if (subscribeOptions.proof != null) {
+        await subscribeOptions.proof()
+        throw new Error('Store adapter does not support chain proofs')
+      }
       await store.subscribe({ subscriberDID, topicID, retention: subscribeOptions?.retention })
     },
     unsubscribe: async ({ subscriberDID, topicID }) => {
       await store.unsubscribe({ subscriberDID, topicID })
     },
-    publish: (params) => store.publish(params),
-    fetchTopic: (params) => store.fetchTopic(params),
+    publish: async (params) => {
+      if (params.proof != null) await params.proof()
+      if (params.proof != null || params.transition != null)
+        throw new Error('Store adapter does not support chain publishes')
+      return await store.publish(params)
+    },
+    fetchTopic: async (params) => {
+      if (params.proof != null) await params.proof()
+      if (params.proof != null || params.liveHead === true || params.bound === true)
+        throw new Error('Store adapter does not support chain fetches')
+      return await store.fetchTopic({
+        subscriberDID: params.subscriberDID,
+        topicID: params.topicID,
+        after: params.after,
+        limit: params.limit,
+      })
+    },
     receive: ({ subscriberDID }) => pollingReceive(store, subscriberDID),
   }
 }
 
 testLogHubConformance({
   label: 'createMemoryStore',
+  unsupportedChain: true,
   createHub: createStoreAsLogHub,
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,

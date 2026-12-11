@@ -140,6 +140,8 @@ mls, mls-rpc, rpc, rpc-conformance. No peer behaviour change.
 
 ### PR 2: chain transport
 
+Status (2026-12-10): built except the adapter chain capability and authenticated audience, which wait for the Enkaku signed-replies release (enkaku#83). See `docs/agents/plans/completed/2026-12-10-spec-h-slice-3-chain-transport.partial.md`.
+
 hub-protocol, hub-store, hub-server, hub-client, hub-tunnel, rpc mux.
 
 - The `LogHub` chain capability (including `liveHead`) and authenticated audience. Publish and fetch fields. Proof refresh on reconnect, re-signing timestamped proofs.
@@ -179,6 +181,7 @@ mls-rpc, rpc, integration tests.
 - Prove after adoption and on restart, with the `proved` slot field. Retry bounds (decision 7). Security notices (decision 6).
 - PRs 3 and 4 wired into normal and restart execution.
 - `CommitTransition` becomes mandatory for anchored groups: refuse an anchored commit frame that arrives without one (decision 8).
+- Journal replay on a hub refusal other than a head mismatch, such as `SupersededError`: clear or recover the entry using `hubRetryKind`. Today the entry is kept and replay repeats the refusal.
 - Tests: all nine section 10 scenarios through `createGroupPeer`: removal on every lane; two-member removal adopted by the controller; restart with a pending obligation, local and external; insider fork reported to the host; recovery restart; refused rejoin; Welcome admission; crash replay after another member adopted the child; the returning-member walk.
 
 ## Left to the planner

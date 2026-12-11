@@ -29,6 +29,10 @@ import { expect, test, vi } from 'vitest'
 
 import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
 import {
+  createConformanceCommitter,
+  createConformanceTransition,
+} from './fixtures/commit-transition.js'
+import {
   createHubHandoverBuilder,
   createOverCapHandoverBuilder,
 } from './fixtures/hub-handover-builder.js'
@@ -267,7 +271,13 @@ testGroupMLSConformance({
   createBoundRecovery: (binding) =>
     createRealBoundRecovery({ makeAccess: boundAccess, options: {}, bindingKind: binding }),
   createGroup: async ({ size, id, hub }) => {
-    const group = await createRegistryGroup({ size, id: `registry-mls-${id}`, hub })
+    const committerIdentity = hub == null ? undefined : await createConformanceCommitter()
+    const group = await createRegistryGroup({
+      size,
+      id: `registry-mls-${id}`,
+      hub,
+      committerIdentity,
+    })
     let hintOffset = 0
     return {
       groupID: group.groupID,
@@ -317,6 +327,17 @@ testGroupMLSConformance({
         })
         return {
           ...pending,
+          ...(options?.anchored === true && {
+            transition: await createConformanceTransition({
+              parent,
+              pending,
+              committerDID: group.real.committer.identity.id,
+              ...(options.topicID == null ? {} : { topicID: options.topicID }),
+              ...(options.delegated === true
+                ? { delegatedRequesterDID: committerIdentity?.longForm }
+                : {}),
+            }),
+          }),
           context: {
             senderDID: group.real.committer.identity.id,
             resolveLedgerEntries: group.real.resolveLedgerEntries,

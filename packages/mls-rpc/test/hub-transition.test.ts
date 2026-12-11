@@ -1,3 +1,4 @@
+import { createIdentity, normalizeDID } from '@kokuin/token'
 import {
   decodeHubStatement,
   deriveChainID,
@@ -24,17 +25,29 @@ import { expect, test, vi } from 'vitest'
 
 import { applyCommit } from '../src/apply-commit.js'
 import { createRotationSigner } from '../src/hub-signing.js'
+import {
+  HubTransitionError,
+  readCommitTransitionParent,
+  verifyCommitTransition,
+} from '../src/hub-transition.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
 
 const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(1))
 const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(2)).publicKey
 const chainID = deriveChainID(genesisKey)
-const createRealGroup = createRealGroupFactory(createLedgerEntrySlot, {
-  hub: { genesisKey, initialControllerKey: controller.publicKey },
-})
 
 async function fixture(withHandover = false, selfRemoval = false) {
-  const real = await createRealGroup(1, 'incoming-transition')
+  const committer = await createIdentity({
+    keys: [
+      { purpose: 'sig', alg: 'EdDSA' },
+      { purpose: 'kem', alg: 'X25519' },
+    ],
+    didMethod: 'peer:4',
+  })
+  const real = await createRealGroupFactory(createLedgerEntrySlot, {
+    hub: { genesisKey, initialControllerKey: controller.publicKey },
+    committerIdentity: committer,
+  })(1, 'incoming-transition')
   const parent = real.committer.handle
   const bob = real.members[0]
   if (bob == null) throw new Error('Missing Bob')
@@ -82,13 +95,24 @@ async function fixture(withHandover = false, selfRemoval = false) {
     rotation: encodeSignedHubStatement(rotation.signed),
     handover: rotation.handover == null ? null : encodeSignedHubStatement(rotation.handover),
     delegation: null,
+    topicID: statement.commitTopic,
   }
   const journal: Array<SerializedGroupState> = [serializeGroupState(bob.handle)]
   const persist = vi.fn(async (current: GroupHandle) => {
     journal.push(serializeGroupState(current))
   })
+  const context: { senderDID?: string } = { senderDID: real.committer.identity.id }
+  const verification = {
+    parent: await readCommitTransitionParent(parent),
+    candidate: authored.newGroup,
+    candidateExtensions: authored.newGroup.extensions(),
+    transition,
+    committerDID: real.committer.identity.id,
+    senderDID: real.committer.identity.id,
+  }
   const apply = (persistCandidate = true, metadata = true) =>
     applyCommit({
+      ...context,
       handle: bob.handle,
       commit: authored.commitMessage,
       entrySlot: bob.slot,
@@ -125,7 +149,21 @@ async function fixture(withHandover = false, selfRemoval = false) {
     expect(persist).not.toHaveBeenCalled()
     expect(bob.handle.epoch).toBe(before)
   }
-  return { parent, bob, statement, transition, handover, persist, journal, apply, resign, refuse }
+  return {
+    parent,
+    bob,
+    statement,
+    transition,
+    handover,
+    persist,
+    journal,
+    apply,
+    resign,
+    refuse,
+    context,
+    verification,
+    committer,
+  }
 }
 
 test('a matching rotation is accepted', async () => {
@@ -200,11 +238,12 @@ test('a rotation signed by the wrong epoch key is refused', async () => {
   await f.refuse()
 })
 
-for (const otherParent of [false, true]) {
+for (const variant of ['matching', 'other parent', 'requester alias'] as const) {
+  const otherParent = variant === 'other parent'
   test(
     otherParent
       ? 'a delegation for another parent is refused'
-      : 'a delegated rotation verifies through its delegation',
+      : `a delegated rotation verifies through its delegation with ${variant}`,
     async () => {
       const f = await fixture()
       const delegate = hubKeyPairFromSeed(new Uint8Array(32).fill(6))
@@ -218,7 +257,8 @@ for (const otherParent of [false, true]) {
               chainID,
               parent: otherParent ? new Uint8Array(32).fill(7) : f.statement.parent,
               delegateKey: delegate.publicKey,
-              requesterDID: f.statement.committerDID,
+              requesterDID:
+                variant === 'requester alias' ? f.committer.longForm : f.statement.committerDID,
               notAfter: Math.floor(Date.now() / 1000) + 60,
               nonce: new Uint8Array(32).fill(8),
             },
@@ -236,8 +276,9 @@ for (const otherParent of [false, true]) {
   )
 }
 
-test('without transition metadata the commit applies as before', async () => {
+test('regression guard: without transition metadata or sender the commit applies as before', async () => {
   const f = await fixture()
+  delete f.context.senderDID
   f.transition.rotation = new Uint8Array([0])
   expect(await f.apply(true, false)).toMatchObject({ advanced: true })
 })
@@ -303,4 +344,48 @@ test('transition verification does not clone the parent handle', async () => {
   const clone = vi.spyOn(f.bob.handle, 'clone')
   expect(await f.apply()).toMatchObject({ advanced: true })
   expect(clone).not.toHaveBeenCalled()
+})
+
+for (const binding of ['missing sender', 'sender', 'MLS committer', 'topic'] as const) {
+  test(`a mismatched ${binding} is refused before persistence`, async () => {
+    const f = await fixture()
+    if (binding === 'missing sender') delete f.context.senderDID
+    if (binding === 'sender') f.context.senderDID = f.bob.identity.id
+    if (binding === 'MLS committer') {
+      await f.resign({ ...f.statement, committerDID: f.bob.identity.id })
+      f.context.senderDID = f.bob.identity.id
+    }
+    if (binding === 'topic') f.transition.topicID = toB64U(new Uint8Array(32).fill(12))
+    await f.refuse()
+  })
+}
+
+test('a null authenticated MLS committer is refused', async () => {
+  const f = await fixture()
+  await expect(
+    verifyCommitTransition({ ...f.verification, committerDID: null }),
+  ).rejects.toBeInstanceOf(HubTransitionError)
+})
+
+test('regression guard: long-form sender and MLS committer match a short-form rotation', async () => {
+  const f = await fixture()
+  expect(f.committer.longForm).not.toBe(f.committer.id)
+  expect(normalizeDID(f.committer.longForm)).toBe(f.committer.id)
+  await f.resign({ ...f.statement, committerDID: normalizeDID(f.committer.id) })
+  await expect(
+    verifyCommitTransition({
+      ...f.verification,
+      committerDID: f.committer.longForm,
+      senderDID: f.committer.longForm,
+    }),
+  ).resolves.toBeUndefined()
+  f.context.senderDID = f.committer.longForm
+  expect(await f.apply()).toMatchObject({ advanced: true })
+})
+
+test('regression guard: a DID-shaped commit topic is rejected by statement encoding', async () => {
+  const f = await fixture()
+  await expect(f.resign({ ...f.statement, commitTopic: f.committer.longForm })).rejects.toThrow(
+    'Invalid topic ID',
+  )
 })

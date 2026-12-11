@@ -1,8 +1,9 @@
 import { Transport, type TransportType } from '@enkaku/transport'
-import type { StoredMessage } from '@kumiai/hub-protocol'
+import type { ChainNodeStatus, HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
 import { AbortInterruption, TimeoutInterruption } from '@sozai/async'
 import type { EventEmitter } from '@sozai/event'
 import type { Now } from '@sozai/runtime'
+import type { FromSchema } from '@sozai/schema'
 
 import {
   BackpressureError,
@@ -26,6 +27,7 @@ export type MailboxHubEvent =
   | { type: 'reconnecting' }
   | { type: 'connected' }
   | { type: 'disconnected' }
+  | { type: 'subscriptionFailed'; topicID: string; error: unknown }
 
 export type MailboxHubEvents = EventEmitter<{ status: MailboxHubEvent }>
 
@@ -35,14 +37,25 @@ export type MailboxPublishParams = {
   payload: Uint8Array
 }
 
+export type HubProofFactory = () => Promise<string>
+
+export type HubPublishTransition = {
+  rotation: Uint8Array
+  handover: Uint8Array | null
+  delegation: Uint8Array | null
+}
+
 export type HubPublishParams = MailboxPublishParams & {
   retain?: 'log' | 'mailbox'
   expectedHead?: string | null
   publishID?: string
+  transition?: HubPublishTransition
+  proof?: HubProofFactory
 }
 
 export type HubSubscribeOptions = {
   retention?: number
+  proof?: HubProofFactory
 }
 
 export type HubFetchTopicParams = {
@@ -50,6 +63,9 @@ export type HubFetchTopicParams = {
   topicID: string
   after?: string
   limit?: number
+  proof?: HubProofFactory
+  liveHead?: true
+  bound?: true
 }
 
 export type HubFetchTopicResult = {
@@ -84,9 +100,62 @@ export type MailboxHub = HubBase & {
   publish: (params: MailboxPublishParams) => Promise<{ sequenceID: string }>
 }
 
+export type HubChainRegisterParams = Omit<
+  FromSchema<HubProtocol['hub/v1/chain/register']['param']>,
+  'genesisKey' | 'genesis'
+> & {
+  genesisKey: Uint8Array
+  genesis: Uint8Array
+}
+
+export type HubChainRegisterResult = FromSchema<HubProtocol['hub/v1/chain/register']['result']>
+
+export type HubChainBindParams = FromSchema<HubProtocol['hub/v1/chain/bind']['param']>
+
+export type HubChainBindResult = FromSchema<HubProtocol['hub/v1/chain/bind']['result']>
+
+export type HubChainProveParams = Omit<
+  FromSchema<HubProtocol['hub/v1/chain/prove']['param']>,
+  'proof'
+> & {
+  proof: Uint8Array
+}
+
+export type HubChainProveResult = FromSchema<HubProtocol['hub/v1/chain/prove']['result']>
+
+export type HubChainInfoParams = FromSchema<HubProtocol['hub/v1/chain/info']['param']>
+
+export type HubChainInfo = {
+  genesis: Uint8Array
+  controllerKey: Uint8Array | null
+  controllerSeq: number
+  controllerIndex: number
+  handovers: Array<Uint8Array>
+  nodes?: Array<ChainNodeStatus>
+}
+
+export type HubChainControlParams = Omit<
+  FromSchema<HubProtocol['hub/v1/chain/control']['param']>,
+  'statement'
+> & {
+  statement: Uint8Array
+}
+
+export type HubChainControlResult = FromSchema<HubProtocol['hub/v1/chain/control']['result']>
+
+export type HubChainCapability = {
+  audience: string
+  register: (params: HubChainRegisterParams) => Promise<HubChainRegisterResult>
+  bind: (params: HubChainBindParams) => Promise<HubChainBindResult>
+  prove: (params: HubChainProveParams) => Promise<HubChainProveResult>
+  info: (params: HubChainInfoParams) => Promise<HubChainInfo>
+  control: (params: HubChainControlParams) => Promise<HubChainControlResult>
+}
+
 export type LogHub = HubBase & {
   publish: (params: HubPublishParams) => Promise<{ sequenceID: string }>
   fetchTopic: (params: HubFetchTopicParams) => Promise<HubFetchTopicResult>
+  chain?: HubChainCapability
 }
 
 export type HubTunnelSessionID = string | { auto: true }

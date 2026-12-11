@@ -1,20 +1,26 @@
 import { describe, expect, test } from 'vitest'
 
+import type { HubErrorCode } from '../src/errors.js'
 import {
   AuthorizationDeniedError,
   ChainExistsError,
   ControllerStaleError,
   EpochKeyMismatchError,
+  HeadMismatchError,
   HUB_ERROR_CODES,
+  HubError,
   hubErrorCodeOf,
   hubErrorFromCode,
+  hubRetryKind,
   InvalidPayloadError,
   InvalidStatementError,
   KeyPackageFetchLimitError,
   KeyPackageQuotaExceededError,
   NodeUnknownError,
+  NotSubscribedError,
   ProofRequiredError,
   RateLimitedError,
+  RetentionExceededError,
   StaleEpochError,
   SubscriptionQuotaExceededError,
   SupersededError,
@@ -119,5 +125,58 @@ describe('Chain errors', () => {
     expect(rebuilt).toBeInstanceOf(ErrorClass)
     expect(rebuilt?.message).toBe(error.message)
     expect(hubErrorCodeOf(rebuilt)).toBe(wireCode)
+  })
+})
+
+describe('hub retry classification and typed errors', () => {
+  const classes = {
+    HUB_HEAD_MISMATCH: HeadMismatchError,
+    HUB_NOT_SUBSCRIBED: NotSubscribedError,
+    HUB_RETENTION_EXCEEDED: RetentionExceededError,
+    HUB_INVALID_PAYLOAD: InvalidPayloadError,
+    HUB_AUTHORIZATION_DENIED: AuthorizationDeniedError,
+    HUB_KEYPACKAGE_QUOTA: KeyPackageQuotaExceededError,
+    HUB_SUBSCRIPTION_QUOTA: SubscriptionQuotaExceededError,
+    HUB_KEYPACKAGE_FETCH_LIMIT: KeyPackageFetchLimitError,
+    HUB_WAKE_NOT_SUPPORTED: WakeNotSupportedError,
+    HUB_RATE_LIMITED: RateLimitedError,
+    HUB_CHAIN_EXISTS: ChainExistsError,
+    HUB_TOPIC_IN_USE: TopicInUseError,
+    HUB_STALE_EPOCH: StaleEpochError,
+    HUB_SUPERSEDED: SupersededError,
+    HUB_NODE_UNKNOWN: NodeUnknownError,
+    HUB_CONTROLLER_STALE: ControllerStaleError,
+    HUB_EPOCH_KEY_MISMATCH: EpochKeyMismatchError,
+    HUB_PROOF_REQUIRED: ProofRequiredError,
+    HUB_INVALID_STATEMENT: InvalidStatementError,
+  }
+
+  test.each(Object.values(HUB_ERROR_CODES))(
+    '%s preserves its class and exposes its code',
+    (code) => {
+      const error = hubErrorFromCode({ code, message: 'refused' })
+      expect(error).toBeInstanceOf(classes[code])
+      expect(error).toBeInstanceOf(HubError)
+      expect(error?.code).toBe(code)
+      expect(error?.message).toBe('refused')
+    },
+  )
+
+  test.each(Object.values(HUB_ERROR_CODES))('%s has the required retry kind', (code) => {
+    const expected: Partial<Record<HubErrorCode, string>> = {
+      HUB_RATE_LIMITED: 'same',
+      HUB_STALE_EPOCH: 'refresh',
+      HUB_CONTROLLER_STALE: 'refresh',
+      HUB_HEAD_MISMATCH: 'rebuild',
+      HUB_NODE_UNKNOWN: 'conditional',
+    }
+    expect(hubRetryKind(code)).toBe(expected[code] ?? null)
+  })
+
+  test('direct head mismatch construction preserves its name', () => {
+    const error = new HeadMismatchError('x')
+    expect(error.name).toBe('HeadMismatchError')
+    expect(error.message).toBe('x')
+    expect(error.code).toBe('HUB_HEAD_MISMATCH')
   })
 })

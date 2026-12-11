@@ -114,6 +114,7 @@ export type ConformanceGroupMLSProcessCommitParams = {
   commit: Uint8Array
   context: ConformanceCommitContext
   transition?: {
+    topicID: string
     rotation: Uint8Array
     handover: Uint8Array | null
     delegation: Uint8Array | null
@@ -209,9 +210,17 @@ export type ConformanceMLSGroup = {
   buildHubHandover: (handover: SignedHubStatement) => Promise<ConformanceCommit>
   buildOverCapHandover?: (handover: SignedHubStatement) => Promise<ConformanceCommit>
   buildCommit: (options?: {
+    anchored?: true
+    topicID?: string
+    delegated?: true
     removes?: number
     adds?: boolean
-  }) => Promise<ConformanceCommit & { hubWitness: { needsController: boolean } | null }>
+  }) => Promise<
+    ConformanceCommit & {
+      hubWitness: { needsController: boolean } | null
+      transition?: ConformanceGroupMLSProcessCommitParams['transition']
+    }
+  >
   buildExternalCommit?: (params: {
     rejoining: number
     forgeAs: string
@@ -733,6 +742,62 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
     })
 
     describe('processCommit', () => {
+      for (const binding of [
+        'matching',
+        'sender',
+        'topic',
+        'missing sender',
+        'delegated requester alias',
+      ] as const) {
+        test(`${binding === 'matching' ? 'regression guard: ' : ''}an anchored commit checks its ${binding} binding`, async (t) => {
+          const group = await createGroup({
+            size: 1,
+            id: `anchored-transition-${binding}`,
+            hub: {
+              genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(21)).publicKey,
+              initialControllerKey: null,
+            },
+          })
+          try {
+            const member = memberAt(group.members, 0)
+            const before = await member.mls.readEpoch()
+            const built = await group.buildCommit({
+              anchored: true,
+              ...(binding === 'delegated requester alias' ? { delegated: true } : {}),
+            })
+            if (built.transition == null) {
+              t.skip('The harness has no real rotation signer')
+              return
+            }
+            const context = { ...built.context }
+            const transition = { ...built.transition }
+            if (binding === 'sender') context.senderDID = member.did
+            if (binding === 'missing sender') delete context.senderDID
+            if (binding === 'topic') transition.topicID = 'different-arrival-topic'
+            const result = await member.mls.processCommit({
+              commit: built.commit,
+              context,
+              transition,
+            })
+            if (binding === 'matching' || binding === 'delegated requester alias') {
+              expect(result).toMatchObject({ advanced: true, epochAfter: before + 1 })
+              expect(await member.mls.readEpoch()).toBe(before + 1)
+            } else {
+              expect(result).toMatchObject({
+                refusal: 'transition',
+                advanced: false,
+                epochBefore: before,
+                epochAfter: before,
+              })
+              expect(await member.mls.readEpoch()).toBe(before)
+              expect(await member.mls.processCommit(built)).toMatchObject({ advanced: true })
+            }
+          } finally {
+            await group.dispose?.()
+          }
+        })
+      }
+
       test('processCommit refuses a transition mismatch', async () => {
         await withGroup({
           size: 2,
@@ -744,6 +809,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const result = await member.mls.processCommit({
               ...commit,
               transition: {
+                topicID: 'invalid-transition-topic',
                 rotation: new Uint8Array([0]),
                 handover: null,
                 delegation: null,

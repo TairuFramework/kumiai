@@ -6,16 +6,16 @@ that cross the wire. Types, schemas and pure chain rules - no client, no server,
 
 ## Exports
 
-- `hubProtocol` / `HubProtocol` — the enkaku protocol definition: `hub/v1/publish`,
+- `hubProtocol` / `HubProtocol` - the enkaku protocol definition: `hub/v1/publish`,
   `hub/v1/subscribe`, `hub/v1/unsubscribe`, `hub/v1/topic/fetch`, `hub/v1/receive` (a channel),
   `hub/v1/keypackage/upload`, `hub/v1/keypackage/fetch`, `hub/v1/keypackage/status`.
-- `HubStore` and its params/result types — the storage contract, verified by
+- `HubStore` and its params/result types - the storage contract, verified by
   `@kumiai/hub-conformance`.
 - `HeadMismatchError`, `NotSubscribedError`, `RetentionExceededError`, `HUB_ERROR_CODES`,
-  `hubErrorCodeOf`, `hubErrorFromCode` — the named errors and their wire codes, so a caller can tell
+  `hubErrorCodeOf`, `hubErrorFromCode` - the named errors and their wire codes, so a caller can tell
   "I lost the compare-and-set, rebase and retry" from "the hub is unreachable". A transport failure
   carries no hub code at all.
-- `keyPackageDigest` — SHA-256 hex digest of a stored key package string, used to compare a client's
+- `keyPackageDigest` - SHA-256 hex digest of a stored key package string, used to compare a client's
   retained last-resort record against `hub/v1/keypackage/status`'s `lastResort` field.
 
 Payloads are base64 on the wire and `Uint8Array` in the store.
@@ -32,7 +32,7 @@ Each method returns a validated request call with metadata and cancellation supp
 | `hub/v1/chain/register` | `registerChain({ genesisKey, genesis })` | `{ chainID }` |
 | `hub/v1/chain/bind` | `bindChain({ chainID, tags })` | `{ topicIDs }` |
 | `hub/v1/chain/prove` | `proveChain({ proof })` | `{ node, live, adoptedChild }` |
-| `hub/v1/chain/info` | `chainInfo({ chainID })` | `{ genesis, controllerKey, controllerSeq, handovers }` |
+| `hub/v1/chain/info` | `chainInfo({ chainID, nodes? })` | `{ genesis, controllerKey, controllerSeq, controllerIndex, handovers, nodes? }` |
 | `hub/v1/chain/control` | `controlChain({ statement })` | `{ adopted: true }` |
 
 Keys and signed statements use base64 on the wire. Chain IDs, node IDs and tags use base64url.
@@ -47,11 +47,20 @@ A root proof has no parent and returns `adoptedChild: null`.
 A rendezvous proof returns `{ node: null, live: true, adoptedChild: null }`.
 Proofs bind the authenticated requester and hub DID. Their Unix-seconds issue time must be within 300 seconds of the hub clock.
 Info returns ordered handovers and the current controller key, or null for an uncontrolled chain.
+`controllerIndex` is a non-negative integer identifying the current key in the controller history.
+It is distinct from `controllerSeq`, the controller adoption sequence.
+Info accepts optional `nodes` with at most two node identifiers.
+Its optional result `nodes` contains `{ nodeID, state, adoptedChild }` records.
+`state` is `live`, `superseded`, `dead` or null for an unknown node. `adoptedChild` is nullable.
 Control accepts a signed controller adoption. Only controller adoption advances `controllerSeq`.
 
 Publish accepts optional `rotation`, `handover`, `delegation` and `proof` statements.
 Subscribe and topic fetch accept optional `proof` for recording a proof with the request.
 These wire fields are also available on the corresponding `HubClient` methods.
+Topic-fetch messages and receive frames carry optional `transition` objects.
+Each transition requires base64 `rotation` and accepts optional base64 `handover` and `delegation`.
+`StoredTransition` uses byte arrays and explicit nulls for absent handover and delegation statements.
+`StoredMessage.transition` carries this decoded form.
 The store's `PublishParams.chain` instead carries verified `ChainPublish` data. Store subscribe and fetch parameters do not carry wire proofs.
 
 ## Bound topic authority
@@ -97,7 +106,21 @@ Unknown node tags throw `NodeUnknownError`. `isFrameVisible` selects only `write
 ## Chain errors
 
 `HUB_ERROR_CODES`, `hubErrorCodeOf` and `hubErrorFromCode` include these exported errors.
-All nine codes are non-terminal in the hub-client adapter.
+The named wire errors extend the exported abstract `HubError` class.
+Its `code` getter returns a `HubErrorCode`. `hubErrorFromCode({ code, message })` returns `HubError | null`.
+`hubErrorCodeOf(error)` returns a recognised code or null.
+
+`hubRetryKind(code)` returns a `HubRetryKind` or null.
+
+| Code | Retry kind |
+| --- | --- |
+| `HUB_RATE_LIMITED` | `same` |
+| `HUB_STALE_EPOCH`, `HUB_CONTROLLER_STALE` | `refresh` |
+| `HUB_HEAD_MISMATCH` | `rebuild` |
+| `HUB_NODE_UNKNOWN` | `conditional` |
+| Other hub codes | null |
+
+The classifier describes retry handling. It does not retry requests.
 
 | Error | Wire code | Meaning |
 | --- | --- | --- |
@@ -168,8 +191,8 @@ The **class** is declared per publish (`retain: 'log' | 'mailbox'`); the **durat
 per subscribe.
 - `'mailbox'` (the default) is delivery-derived: every reader is known at publish time, so the last
   ack frees the frame.
-- `'log'` is not: a subscriber that must read a frame may not exist when it is published — a member
-  invited tomorrow reads commits published today — so no refcount over current subscribers can free
+- `'log'` is not: a subscriber that must read a frame may not exist when it is published - a member
+  invited tomorrow reads commits published today - so no refcount over current subscribers can free
   it. It is appended whether or not anyone is subscribed, and only `trim` removes it. Never `ack`,
   never `unsubscribe`.
 
@@ -186,23 +209,23 @@ log.
 `head` names the last accepted log publish and **outlives every frame**, so it still stands after a
 `trim` or `purge` empties the log. A host that derives it (`SELECT max(sequenceID) WHERE topic = ?
 AND retain = 'log'`) passes every single-connection test, then returns `null` the first time a log
-ages out — and a peer that reads that `null`, compare-and-sets on `expectedHead: null`, wins, and
+ages out - and a peer that reads that `null`, compare-and-sets on `expectedHead: null`, wins, and
 forks the group.
 
 Three more things a plausible store gets wrong:
-- **`sequenceID` is minted by the store, inside the accepting transaction** — never by the calling
+- **`sequenceID` is minted by the store, inside the accepting transaction** - never by the calling
   process, which collides across two hubs on one database. It is lexicographically ordered and
   strictly increasing within a topic: fixed-width zero-padded, not a bare decimal (`"10" < "9"`) and
   not a UUID. Every comparison the design makes is a string comparison on this value.
 - **`publish` is one transaction, in one order**: check `publishID` for a replay, then compare
   `expectedHead`, then mint, append, and advance the head. Dedup before the head check, because a
-  replay carries a stale `expectedHead` by construction — the publish it replays is what moved the
-  head — so a store comparing first tells the caller its commit was lost when it landed. And the
+  replay carries a stale `expectedHead` by construction - the publish it replays is what moved the
+  head - so a store comparing first tells the caller its commit was lost when it landed. And the
   `publishID` record is **not a log entry**: no deleter may reach it, its retention is its own
   (indefinite recommended), and it outlives the frame it names.
 - **The last-resort slot is not the ordinary pool, in either direction.** `fetchLastResortKeyPackage`
-  NEVER consumes — repeated calls return the same package, because it carries MLS's `last_resort`
-  extension and is reusable by design — and `storeLastResortKeyPackage` MUST NOT count against
+  NEVER consumes - repeated calls return the same package, because it carries MLS's `last_resort`
+  extension and is reusable by design - and `storeLastResortKeyPackage` MUST NOT count against
   `maxKeyPackagesPerDID`, or a full ordinary pool could block the one floor meant to survive it. The
   easy SQL mistake runs both ways in a single `key_packages` table: a last-resort read that forgets
   `AND is_last_resort` falls through and re-serves an ordinary, single-use package forever; a cap
@@ -214,13 +237,13 @@ Hub-issued sequence IDs are 12-digit zero-padded decimals.
 ## `logPosition` is not `sequenceID`
 
 A pushed frame on `hub/v1/receive` carries both. `sequenceID` names its place in **this recipient's
-delivery queue** — a sequence that runs across every subscribed topic, skips the recipient's own
+delivery queue** - a sequence that runs across every subscribed topic, skips the recipient's own
 frames, and is emptied by acking. `logPosition` names where the frame sits in **its topic's log**,
 which is the position `hub/v1/topic/fetch` would serve it at, and therefore the only value a
 reader's log cursor may be moved to.
 
 It is present exactly when the frame is log-class and absent otherwise. A mailbox frame has no place
-in any log, so an empty string or a zero would be a lie a cursor acts on — and a cursor moved to a
+in any log, so an empty string or a zero would be a lie a cursor acts on - and a cursor moved to a
 position the log does not contain skips every frame between it and the real one, permanently and
 silently. The store is the one party that can report it, because it assigned both.
 

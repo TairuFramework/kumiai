@@ -98,17 +98,7 @@ export type FetchTopicParams = {
   liveHead?: true
 }
 
-export type FetchTopicResult = {
-  messages: Array<{
-    sequenceID: string
-    senderDID: string
-    topicID: string
-    payload: string
-  }>
-  head: string | null
-  oldest: string | null
-  gap: boolean
-}
+export type FetchTopicResult = DataOf<HubProtocol['hub/v1/topic/fetch']['result']>
 
 export type ReceiveOptions = {
   after?: string
@@ -122,13 +112,9 @@ export type RegisterWakeParams = {
   expiresAt?: number
 }
 
-type ReceiveMessage = {
-  sequenceID: string
-  senderDID: string
-  topicID: string
-  payload: string
-  logPosition?: string
-}
+export type ReceiveMessage = DataOf<HubProtocol['hub/v1/receive']['receive']>
+
+export type WireTransition = NonNullable<ReceiveMessage['transition']>
 
 type ReceiveAck = {
   ack: Array<string>

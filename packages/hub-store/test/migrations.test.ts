@@ -32,6 +32,7 @@ describe('hub migrations', () => {
       '3-hub-chain',
       '4-hub-path-reads',
       '5-hub-hot-path',
+      '6-hub-transition-reads',
     ])
   })
 
@@ -62,6 +63,8 @@ describe('hub migrations', () => {
         ['hozon_hub_messages_topic', ['topic_id', 'retain', 'sequence_id']],
         ['hozon_hub_subscriptions_subscriber', ['subscriber_did']],
         ['hozon_hub_publish_ids_recorded', ['recorded_at']],
+        ['hozon_hub_chains_commit_topic', ['commit_topic_id']],
+        ['hozon_hub_chain_nodes_accepted', ['chain_id', 'accepted_seq']],
         ['hozon_hub_chain_nodes_parent', ['chain_id', 'parent_id']],
         ['hozon_hub_chain_nodes_publish', ['chain_id', 'publish_id']],
         ['hozon_hub_messages_node', ['topic_id', 'node_id', 'sequence_id']],
@@ -104,6 +107,7 @@ describe.each(backends())('subscription migration ($name)', (backend) => {
       ...definition,
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
+        delete migrations['6-hub-transition-reads']
         delete migrations['2-subscription-generation']
         delete migrations['3-hub-chain']
         delete migrations['4-hub-path-reads']
@@ -162,6 +166,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
       ...createHubStoreDefinition(),
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
+        delete migrations['6-hub-transition-reads']
         delete migrations['3-hub-chain']
         delete migrations['4-hub-path-reads']
         delete migrations['5-hub-hot-path']
@@ -317,6 +322,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
       ...createHubStoreDefinition(),
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
+        delete migrations['6-hub-transition-reads']
         migration = migrations['3-hub-chain']
         return migrations
       },
@@ -361,6 +367,7 @@ describe.each(backends())('chain migration ($name)', (backend) => {
       ...createHubStoreDefinition(),
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
+        delete migrations['6-hub-transition-reads']
         delete migrations['3-hub-chain']
         delete migrations['4-hub-path-reads']
         delete migrations['5-hub-hot-path']
@@ -411,11 +418,21 @@ describe.each(backends())('chain migration ($name)', (backend) => {
         recorded_at: Date.now(),
       })
       .execute()
-    const store = await getHubStore(legacy)
     const fetchParams = { topicID: 'topic', subscriberDID: 'did:test:reader' }
-    const before = await store.fetchTopic(fetchParams)
-    expect(before.messages).toHaveLength(1)
-    expect(before.head).toBe(published.sequenceID)
+    const before = {
+      messages: [
+        {
+          sequenceID: published.sequenceID,
+          senderDID: params.senderDID,
+          topicID: params.topicID,
+          payload: params.payload,
+          logPosition: published.sequenceID,
+        },
+      ],
+      head: published.sequenceID,
+      oldest: published.sequenceID,
+      gap: false,
+    }
     await legacy.close()
 
     const db = reopen()
@@ -446,6 +463,7 @@ describe.each(backends())('path reads migration ($name)', (backend) => {
       ...createHubStoreDefinition(),
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
+        delete migrations['6-hub-transition-reads']
         delete migrations['4-hub-path-reads']
         delete migrations['5-hub-hot-path']
         return migrations
@@ -560,6 +578,7 @@ describe.each(backends())('path reads migration ($name)', (backend) => {
       ...createHubStoreDefinition(),
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
+        delete migrations['6-hub-transition-reads']
         migration = migrations['4-hub-path-reads']
         return migrations
       },
@@ -699,6 +718,7 @@ describe.each(backends())('hot path migration ($name)', (backend) => {
       ...createHubStoreDefinition(),
       migrations(ctx) {
         const migrations = hubStoreMigrations(ctx)
+        delete migrations['6-hub-transition-reads']
         delete migrations['5-hub-hot-path']
         return migrations
       },

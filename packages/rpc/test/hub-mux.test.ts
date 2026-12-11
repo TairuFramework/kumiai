@@ -1,4 +1,10 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
+import type {
+  HubChainCapability,
+  HubFetchTopicParams,
+  HubPublishParams,
+  LogHub,
+} from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
 import { fromUTF, toUTF } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
@@ -8,6 +14,117 @@ import { createHubMux } from '../src/hub-mux.js'
 const flush = () => new Promise((r) => setTimeout(r, 10))
 
 describe('createHubMux', () => {
+  test('publish and fetch forward chain fields unchanged', async () => {
+    const base = new FakeHub()
+    let published: HubPublishParams | undefined
+    let fetched: HubFetchTopicParams | undefined
+    const rejected = new Error('recording hub refuses publication')
+    const hub: LogHub = {
+      subscribe: (params) => base.subscribe(params),
+      receive: (params) => base.receive(params),
+      publish: async (params) => {
+        published = params
+        throw rejected
+      },
+      fetchTopic: async (params) => {
+        fetched = params
+        return base.fetchTopic(params)
+      },
+    }
+    const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.retainTopic('topic:chain')
+    mux.retainTopic('topic:plain')
+    const transition = {
+      rotation: new Uint8Array([1, 2]),
+      handover: new Uint8Array([3, 4]),
+      delegation: new Uint8Array([5, 6]),
+    }
+    const proof = async () => 'signed-proof'
+    const payload = fromUTF('commit')
+    try {
+      await expect(
+        mux.publish({
+          topicID: 'topic:chain',
+          payload,
+          retain: 'log',
+          expectedHead: null,
+          publishID: 'chain-commit',
+          transition,
+          proof,
+        }),
+      ).rejects.toBe(rejected)
+      expect(published).toEqual({
+        senderDID: 'bob',
+        topicID: 'topic:chain',
+        payload,
+        retain: 'log',
+        expectedHead: null,
+        publishID: 'chain-commit',
+        transition,
+        proof,
+      })
+      expect(published?.transition).toBe(transition)
+      expect(published?.proof).toBe(proof)
+      await expect(
+        mux.fetchTopic({
+          topicID: 'topic:chain',
+          after: '0000000000000001',
+          limit: 2,
+          proof,
+          liveHead: true,
+          bound: true,
+        }),
+      ).rejects.toThrow('This double does not support chain fetches')
+      expect(fetched).toEqual({
+        subscriberDID: 'bob',
+        topicID: 'topic:chain',
+        after: '0000000000000001',
+        limit: 2,
+        proof,
+        liveHead: true,
+        bound: true,
+      })
+      expect(fetched?.proof).toBe(proof)
+      await expect(mux.publish({ topicID: 'topic:plain', payload })).rejects.toBe(rejected)
+      expect(published).toEqual({ senderDID: 'bob', topicID: 'topic:plain', payload })
+      await mux.fetchTopic({ topicID: 'topic:plain' })
+      expect(fetched).toEqual({ subscriberDID: 'bob', topicID: 'topic:plain' })
+    } finally {
+      await mux.dispose()
+    }
+  })
+
+  test('chain is exposed from the hub', async () => {
+    const unavailable = async (): Promise<never> => {
+      throw new Error('unused chain operation')
+    }
+    const chain: HubChainCapability = {
+      audience: 'did:example:hub',
+      register: unavailable,
+      bind: unavailable,
+      prove: unavailable,
+      info: unavailable,
+      control: unavailable,
+    }
+    const hub = new FakeHub()
+    const anchoredHub: LogHub = {
+      chain,
+      subscribe: (params) => hub.subscribe(params),
+      receive: (params) => hub.receive(params),
+      publish: (params) => hub.publish(params),
+      fetchTopic: (params) => hub.fetchTopic(params),
+    }
+    const mux = createHubMux({ hub: anchoredHub, localDID: 'bob' })
+    const plain = createHubMux({ hub, localDID: 'carol' })
+    try {
+      expect(mux.chain).toBe(chain)
+      expect(plain.chain).toBeUndefined()
+    } finally {
+      await mux.dispose()
+      await plain.dispose()
+    }
+  })
+
   test('bus.subscribe receives payloads published to the topic (one real subscribe)', async () => {
     const hub = new FakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })

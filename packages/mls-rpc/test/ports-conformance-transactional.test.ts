@@ -22,6 +22,10 @@ import { createRotationSigner, withRotationSigner } from '../src/hub-signing.js'
 import { createGroupMLS } from '../src/mls.js'
 import { createRealBoundAdmission, createRealBoundRecovery } from './fixtures/bound-group.js'
 import {
+  createConformanceCommitter,
+  createConformanceTransition,
+} from './fixtures/commit-transition.js'
+import {
   createHubHandoverBuilder,
   createOverCapHandoverBuilder,
 } from './fixtures/hub-handover-builder.js'
@@ -212,7 +216,8 @@ testGroupMLSConformance({
     }),
   label: 'createGroupMLS over a transactional HandleAccess',
   createGroup: async ({ size, id, hub }) => {
-    const group = await createRealGroupFactory(createLedgerEntrySlot, { hub })(
+    const committerIdentity = hub == null ? undefined : await createConformanceCommitter()
+    const group = await createRealGroupFactory(createLedgerEntrySlot, { hub, committerIdentity })(
       size,
       `tx-mls-conformance-${id}`,
     )
@@ -264,6 +269,17 @@ testGroupMLSConformance({
         })
         return {
           ...pending,
+          ...(options?.anchored === true && {
+            transition: await createConformanceTransition({
+              parent,
+              pending,
+              committerDID: group.committer.identity.id,
+              ...(options.topicID == null ? {} : { topicID: options.topicID }),
+              ...(options.delegated === true
+                ? { delegatedRequesterDID: committerIdentity?.longForm }
+                : {}),
+            }),
+          }),
           context: {
             senderDID: group.committer.identity.id,
             resolveLedgerEntries: group.resolveLedgerEntries,

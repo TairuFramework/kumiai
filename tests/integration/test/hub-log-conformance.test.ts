@@ -2,7 +2,7 @@ import { Client, RequestError } from '@enkaku/client'
 import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
-import { HubClient } from '@kumiai/hub-client'
+import { HubClient, type ReceiveMessage } from '@kumiai/hub-client'
 import {
   type ConformanceLogHub,
   type ConformanceReceiveSubscription,
@@ -12,7 +12,7 @@ import {
 import { type HubProtocol, hubErrorFromCode, type StoredMessage } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { createSharedHub } from '@kumiai/hub-tunnel'
-import { fromB64, fromUTF, toB64U } from '@sozai/codec'
+import { fromB64, fromUTF, toB64, toB64U } from '@sozai/codec'
 import { afterEach, expect, test } from 'vitest'
 
 const MAX_RETENTION = 30 * 24 * 60 * 60
@@ -70,18 +70,22 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
     }
     return value
   }
-  function message(value: {
-    sequenceID: string
-    senderDID: string
-    topicID: string
-    payload: string
-    logPosition?: string
-  }): StoredMessage {
+  function message(value: ReceiveMessage): StoredMessage {
+    const { transition, ...frame } = value
     return {
-      ...value,
+      ...frame,
       senderDID: aliases.get(value.senderDID) as string,
       topicID: topicAliases.get(value.topicID) as string,
       payload: fromB64(value.payload),
+      ...(transition != null
+        ? {
+            transition: {
+              rotation: fromB64(transition.rotation),
+              handover: transition.handover != null ? fromB64(transition.handover) : null,
+              delegation: transition.delegation != null ? fromB64(transition.delegation) : null,
+            },
+          }
+        : {}),
     }
   }
   async function request<T>(call: PromiseLike<T>): Promise<T> {
@@ -100,16 +104,37 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
   const shared = createSharedHub({
     hub: {
       subscribe: async ({ subscriberDID: did, topicID: label, ...subscription }) => {
-        await request(client(did).subscribe({ topicID: topic(label), ...subscription }))
+        const proof = await subscription.proof?.()
+        await request(client(did).subscribe({ ...subscription, topicID: topic(label), proof }))
       },
       unsubscribe: async ({ subscriberDID: did, topicID: label }) => {
         await request(client(did).unsubscribe({ topicID: topic(label) }))
       },
-      publish: (params) =>
-        request(client(params.senderDID).publish({ ...params, topicID: topic(params.topicID) })),
+      publish: async (params) => {
+        const proof = await params.proof?.()
+        return await request(
+          client(params.senderDID).publish({
+            ...params,
+            topicID: topic(params.topicID),
+            proof,
+            ...(params.transition != null ? { rotation: toB64(params.transition.rotation) } : {}),
+            ...(params.transition?.handover != null
+              ? { handover: toB64(params.transition.handover) }
+              : {}),
+            ...(params.transition?.delegation != null
+              ? { delegation: toB64(params.transition.delegation) }
+              : {}),
+          }),
+        )
+      },
       fetchTopic: async (params) => {
+        const proof = await params.proof?.()
         const result = await request(
-          client(params.subscriberDID).fetchTopic({ ...params, topicID: topic(params.topicID) }),
+          client(params.subscriberDID).fetchTopic({
+            ...params,
+            topicID: topic(params.topicID),
+            proof,
+          }),
         )
         return { ...result, messages: result.messages.map(message) }
       },
@@ -140,7 +165,7 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
           },
         }
       },
-    },
+    } satisfies ConformanceLogHub,
   })
   wireDisposals.push(async () => shared.dispose())
   const active = new Map<ConformanceReceiveSubscription, string>()

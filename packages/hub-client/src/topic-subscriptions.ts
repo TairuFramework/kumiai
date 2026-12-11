@@ -8,6 +8,19 @@ import { asHubError, isPermanentSubscribeFailure } from './hub-errors.js'
 import { pacedRequest } from './paced-request.js'
 import type { RequestPacer } from './request-pacer.js'
 
+const PROOF_FAILURE = Symbol('subscription proof failure')
+
+type SubscriptionProofFailure = {
+  type: typeof PROOF_FAILURE
+  error: unknown
+}
+
+export function isSubscriptionProofFailure(error: unknown): error is SubscriptionProofFailure {
+  return (
+    typeof error === 'object' && error != null && 'type' in error && error.type === PROOF_FAILURE
+  )
+}
+
 export type TopicSubscriptionsParams = {
   pacer: RequestPacer
   signal: AbortSignal
@@ -74,22 +87,22 @@ export class TopicSubscriptions {
       this.#pendingRemovals.delete(topicID)
       await this.#topicOperations.run(topicID, async () => {
         const previousOptions = this.#topicOptions.get(topicID)
-        this.#topicOptions.set(topicID, options)
+        const retainedOptions = this.#retainOptions(topicID, options)
         try {
           await pacedRequest({
             pacer: this.#pacer,
             signal: this.#signal,
             request: async () => {
               if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
-                await this.#subscribeTopic(topicID, options)
+                await this.#subscribeTopic(topicID, retainedOptions)
               }
             },
           })
         } catch (error) {
           if (
-            error instanceof RequestError &&
-            isPermanentSubscribeFailure(asHubError(error)) &&
-            this.#topicOptions.get(topicID) === options
+            (isSubscriptionProofFailure(error) ||
+              (error instanceof RequestError && isPermanentSubscribeFailure(asHubError(error)))) &&
+            this.#topicOptions.get(topicID) === retainedOptions
           ) {
             this.#topicOptions.set(topicID, previousOptions)
           }
@@ -99,6 +112,7 @@ export class TopicSubscriptions {
       this.retain(topicID, options)
       return true
     } catch (error) {
+      if (isSubscriptionProofFailure(error)) throw error.error
       const hubError = asHubError(error)
       if (!(error instanceof RequestError)) {
         this.#armTopic(topicID)
@@ -190,9 +204,16 @@ export class TopicSubscriptions {
   }
 
   retain(topicID: string, options?: HubSubscribeOptions): void {
-    this.#topicOptions.set(topicID, options)
+    this.#retainOptions(topicID, options)
     this.#pendingRemovals.delete(topicID)
     this.#activeTopics.set(topicID, (this.#activeTopics.get(topicID) ?? 0) + 1)
+  }
+
+  #retainOptions(topicID: string, options?: HubSubscribeOptions): HubSubscribeOptions | undefined {
+    const previous = this.#topicOptions.get(topicID)
+    const retained = previous?.proof == null ? options : { ...options, proof: previous.proof }
+    this.#topicOptions.set(topicID, retained)
+    return retained
   }
 
   clear(): void {
@@ -229,8 +250,14 @@ export class TopicSubscriptions {
   async #subscribeTopic(topicID: string, options?: HubSubscribeOptions): Promise<void> {
     const client = this.#topicClient()
     const before = this.#pendingRemovals.get(topicID)
+    let proof: string | undefined
+    try {
+      proof = await options?.proof?.()
+    } catch (error) {
+      throw { type: PROOF_FAILURE, error } satisfies SubscriptionProofFailure
+    }
     const { generation } = await client.request('hub/v1/subscribe', {
-      param: { topicID, retention: options?.retention },
+      param: { topicID, retention: options?.retention, ...(proof != null ? { proof } : {}) },
     })
     this.#topicGenerations.set(topicID, generation)
     const removal = this.#pendingRemovals.get(topicID)

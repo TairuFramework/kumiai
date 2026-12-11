@@ -24,6 +24,7 @@ export {
   type ProveChainParams,
   type ProveChainResult,
   type PublishParams,
+  type ReceiveMessage,
   type ReceiveOptions,
   type RegisterChainParams,
   type RegisterChainResult,
@@ -32,6 +33,7 @@ export {
   type UnsubscribeParams,
   type UploadKeyPackagesParams,
   type UploadLastResortKeyPackageParams,
+  type WireTransition,
 } from './client.js'
 export { HubProtocolError, type HubProtocolErrorParams } from './errors.js'
 export {

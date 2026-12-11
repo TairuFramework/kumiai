@@ -246,6 +246,16 @@ type ReceiveFrame = {
   topicID: string
   payload: string
   logPosition?: string
+  transition?: { rotation: string; handover?: string; delegation?: string }
+}
+
+function encodeTransition(transition: StoredMessage['transition']): ReceiveFrame['transition'] {
+  if (transition === undefined) return undefined
+  return {
+    rotation: toB64(transition.rotation),
+    ...(transition.handover === null ? {} : { handover: toB64(transition.handover) }),
+    ...(transition.delegation === null ? {} : { delegation: toB64(transition.delegation) }),
+  }
 }
 
 function toReceiveFrame(message: StoredMessage): ReceiveFrame {
@@ -255,6 +265,9 @@ function toReceiveFrame(message: StoredMessage): ReceiveFrame {
     topicID: message.topicID,
     payload: toB64(message.payload),
     ...(message.logPosition != null ? { logPosition: message.logPosition } : {}),
+    ...(message.transition === undefined
+      ? {}
+      : { transition: encodeTransition(message.transition) }),
   }
 }
 
@@ -649,6 +662,9 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
               senderDID: message.senderDID,
               topicID: message.topicID,
               payload: toB64(message.payload),
+              ...(message.transition === undefined
+                ? {}
+                : { transition: encodeTransition(message.transition) }),
             })),
             head: result.head,
             oldest: result.oldest,
@@ -807,7 +823,15 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         return pump
       }
       function frameBytes(frame: ReceiveFrame): number {
-        return frame.payload.length + frame.senderDID.length + frame.topicID.length + 256
+        return (
+          frame.payload.length +
+          frame.senderDID.length +
+          frame.topicID.length +
+          256 +
+          (frame.transition?.rotation.length ?? 0) +
+          (frame.transition?.handover?.length ?? 0) +
+          (frame.transition?.delegation?.length ?? 0)
+        )
       }
 
       let resolveDone: () => void = () => {}
