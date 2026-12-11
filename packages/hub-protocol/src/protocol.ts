@@ -1,6 +1,9 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 
 export const MAX_TOPIC_PAGE_SIZE = 500
+export const MAX_PAYLOAD_LENGTH = 1_048_576
+export const MAX_KEY_PACKAGE_LENGTH = 16_384
+export const MAX_KEY_PACKAGES_PER_UPLOAD = 50
 
 const topicIDSchema = { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' } as const
 
@@ -131,7 +134,7 @@ export const hubProtocol = {
       type: 'object',
       properties: {
         topicID: topicIDSchema,
-        payload: { type: 'string', contentEncoding: 'base64', maxLength: 1048576 },
+        payload: { type: 'string', contentEncoding: 'base64', maxLength: MAX_PAYLOAD_LENGTH },
         retain: { type: 'string', enum: ['log', 'mailbox'] },
         expectedHead: { type: ['string', 'null'], maxLength: 64 },
         publishID: { type: 'string', minLength: 1, maxLength: 128 },
@@ -289,9 +292,9 @@ export const hubProtocol = {
       properties: {
         keyPackages: {
           type: 'array',
-          items: { type: 'string', maxLength: 16384 },
+          items: { type: 'string', maxLength: MAX_KEY_PACKAGE_LENGTH },
           minItems: 1,
-          maxItems: 50,
+          maxItems: MAX_KEY_PACKAGES_PER_UPLOAD,
         },
         lastResort: { type: 'boolean' },
         notAfter: { type: 'integer', minimum: 0 },

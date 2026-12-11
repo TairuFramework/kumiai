@@ -723,6 +723,31 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       ).rejects.toThrow(StaleViewError)
     })
 
+    test('a reader starting at a child can exhaust the commit log below its head without a gap', async () => {
+      const { store, chain, rotation, scope } = await scopedSetup()
+      const earlier = await store.publish({
+        senderDID: DID,
+        topicID: 'padding',
+        payload: new Uint8Array([1]),
+        retain: 'log',
+      })
+      const accepted = await store.publish(rotation)
+      const reader = await scope(rotation.chain.child.nodeID, rotation.chain.child.nodeID)
+      const result = await store.fetchTopic({
+        topicID: chain.commitTopicID,
+        ...reader,
+        after: earlier.sequenceID,
+        limit: 2,
+      })
+      expect(result).toEqual({
+        messages: [],
+        head: accepted.sequenceID,
+        oldest: null,
+        gap: false,
+      })
+      expect(accepted.sequenceID > earlier.sequenceID).toBe(true)
+    })
+
     test('scoped fetch fills pages across sibling and late ancestor frames and honours the floor', async () => {
       const { store, chain, root, rotation, topicID, publish, scope } = await scopedSetup()
       const early = await publish(root.nodeID)

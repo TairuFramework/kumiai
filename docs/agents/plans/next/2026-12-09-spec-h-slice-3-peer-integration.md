@@ -186,6 +186,7 @@ mls-rpc, rpc, integration tests.
 
 - The creation function ("Group creation"), `RegistrationStore` and the registration coordinator (ruling 2). Genesis verification for joiners.
 - Bound topic IDs on four lanes and historical anchors. Bind before retaining a topic.
+- For bound topics, trust only explicit fetch `gap` for retention loss. Test a reader whose first proof starts at a child.
 - Sign before journal and before `slot.put`, with exact-byte replay.
 - Prove after adoption and on restart, with the `proved` slot field. Retry bounds (decision 7). Security notices (decision 6).
 - Wire PRs 3 and 4 into normal and restart execution.

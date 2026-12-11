@@ -1,6 +1,7 @@
 import { createValidator } from '@sozai/schema'
 import { describe, expect, test } from 'vitest'
 
+import * as protocol from '../src/index.js'
 import { hubProtocol } from '../src/protocol.js'
 
 const TOPIC_ID_PATTERN = '^[A-Za-z0-9_-]{43}$'
@@ -191,5 +192,15 @@ describe('sequence cursor validation', () => {
       expect(validate(param(value)).issues, value).toBeUndefined()
     }
     expect(validate(param('1'.repeat(65))).issues).toBeDefined()
+  })
+})
+
+test('exports the shared payload and KeyPackage upload caps', () => {
+  expect(protocol).toMatchObject({
+    MAX_PAYLOAD_LENGTH: hubProtocol['hub/v1/publish'].param.properties.payload.maxLength,
+    MAX_KEY_PACKAGE_LENGTH:
+      hubProtocol['hub/v1/keypackage/upload'].param.properties.keyPackages.items.maxLength,
+    MAX_KEY_PACKAGES_PER_UPLOAD:
+      hubProtocol['hub/v1/keypackage/upload'].param.properties.keyPackages.maxItems,
   })
 })

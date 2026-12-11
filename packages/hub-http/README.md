@@ -116,3 +116,30 @@ This package does not enable relay metering automatically.
 The SQL store applies migration `1-attribution`, adding payload sizes, optional attribution columns and a persistent store identifier.
 Legacy rows retain their existing delivery semantics and attribute occupancy to `sender_did`.
 Extra plugins can call `occupancy()` and `storeID()` on the store returned by `getHubStore`.
+
+## Transport size defaults
+
+The hub derives HTTP transport limits from `MAX_PAYLOAD_LENGTH`, `MAX_KEY_PACKAGE_LENGTH` and `MAX_KEY_PACKAGES_PER_UPLOAD`.
+The protocol package exports these caps. Increasing them also increases the transport defaults.
+
+`transport.maxRequestBodySize` defaults to `ceil(7 / 3 * max(payloadCap, itemCap * uploadCap)) + 65,536` bytes.
+The signed token carries base64url token data and the parsed payload, giving the `7 / 3` expansion.
+KeyPackages on this wire contain base64 text. Requests requiring extensive JSON escapes may receive HTTP 413.
+The 64 KiB margin covers request metadata, array separators, statements and token envelopes for ordinary signing identities.
+Unbounded delegation chains and arbitrarily large identity documents may require explicit host limits.
+At payload and KeyPackage caps of 1,048,576 and 16,384, the request default is 2,512,214 bytes.
+
+`transport.maxSessionBufferBytes` reserves five signed maximum frames, each including that 64 KiB margin, or the request default, whichever is larger.
+At those caps, the session default is 12,561,070 bytes.
+This accommodates a five-frame burst while a subscribed client reads slowly.
+Caller values override both defaults. Explicitly undefined values use the defaults.
+`limits.bodyBytes` configures ordinary HTTP routes and does not replace these mounted RPC transport limits.
+
+Enkaku separately limits the parsed message payload to 10 MiB.
+At payload and KeyPackage caps of 2,097,152 and 65,536, an ordinary encoded upload has approximately 3,276,800 payload bytes.
+Both encoded operations fit that limit. Their signed HTTP sizes are approximately 4,894,308 and 7,647,035 bytes.
+At those future caps, the request default is 7,711,403 bytes and the session default is 24,794,455 bytes.
+The future full KeyPackage upload has 4,369,659 signed-data characters, including 4,369,622 encoded payload characters.
+It falls within the observed `@sozai/codec` base64url validation failure range between 4.0 and 4.5 million characters.
+The exact future request decoded successfully in the measurement process, while the supplied probe failed at 4.5 million characters.
+Increasing transport limits does not resolve that upstream failure.
