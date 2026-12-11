@@ -23,7 +23,7 @@ makeMLSCredential returns identity bytes; didFromCredential accepts them. Replac
 
 Biome restricts ts-mls imports in packages/*/src/** to packages/mls/src/engine/**, with four exact-file exemptions for independent peer fixtures in private testing packages; tests outside mls may use ts-mls only for independent peers, never kumiai engine state.
 
-Internal test infrastructure: add private unpublished @kumiai/mls-testing, @kumiai/rpc-testing and @kumiai/mls-rpc-testing packages, plus a repo-wide test forbidding cross-package relative test imports.
+Internal test infrastructure: add private unpublished @kumiai/mls-testing and @kumiai/rpc-testing packages, the published @kumiai/mls-rpc-testing package, plus a repo-wide test forbidding cross-package relative test imports.
 
 RPC conformance hosts must provide createBoundAdmission separately from createBoundRecovery. ConformanceBoundAdmission owns buildAdmission; ConformanceBoundRecovery no longer includes it, preserving independent admission authors and real recovery receivers.
 
@@ -41,7 +41,7 @@ Export named type DecodedHandshakeFrame from @kumiai/rpc.
 
 Add `GroupStateStore.saveOpened` to atomically save the expected group state and an opened application frame.
 Extend storage conformance coverage for successful saves, stale versions and duplicate frame IDs.
-Move `createMemoryGroupStateStore` and `MemoryGroupStateStore` from `@kumiai/rpc-conformance` to the private `@kumiai/mls-rpc-testing` package.
+Move `createMemoryGroupStateStore` and `MemoryGroupStateStore` from `@kumiai/rpc-conformance` to the `@kumiai/mls-rpc-testing` package.
 The memory store supports listing and completing opened frames, with copied payloads.
 
 ## Group state transaction scopes
@@ -73,7 +73,7 @@ BREAKING: `GroupStateStore` requires `saveOpened`, which atomically saves state 
 A known frame ID keeps its first record.
 BREAKING: `GroupStateStoreConformanceParams<TStore>` is generic over the store and requires `listOpened`.
 `ConformanceGroupStateStore` requires `saveOpened`.
-BREAKING: `createMemoryGroupStateStore` and `MemoryGroupStateStore` are available from the private `@kumiai/mls-rpc-testing` package instead of `@kumiai/rpc-conformance`.
+BREAKING: `createMemoryGroupStateStore` and `MemoryGroupStateStore` are available from the `@kumiai/mls-rpc-testing` package instead of `@kumiai/rpc-conformance`.
 The memory store exposes `listOpened` and `completeOpened`.
 
 `GroupHandleRegistryParams<TScope>` accepts a `logger` with host context already bound and has no `deviceID` parameter.
