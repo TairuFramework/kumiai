@@ -1,11 +1,20 @@
 import { deriveChainID } from '@kumiai/hub-chain'
-import { HUB_ERROR_CODES, hubErrorCodeOf, hubRetryKind } from '@kumiai/hub-protocol'
+import { HUB_ERROR_CODES, hubErrorCodeOf, NodeUnknownError } from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
 
-import { type AdoptionCheckResult, checkAdoption } from './adoption-check.js'
-import { AdoptionProtocolError } from './adoption-errors.js'
+import {
+  type AdoptionCandidate,
+  type AdoptionCheckResult,
+  checkAdoption,
+} from './adoption-check.js'
+import {
+  AdoptionProtocolError,
+  AdoptionSignerError,
+  ControllerMismatchError,
+  RollbackSuspectedError,
+} from './adoption-errors.js'
 import { createAdoptionSchedule } from './adoption-schedule.js'
-import { pendingAdoption, signAdoption } from './adoption-signing.js'
+import { pendingAdoption, sameCandidate, signAdoption } from './adoption-signing.js'
 import type {
   AdoptionCoordinator,
   AdoptionRecord,
@@ -15,8 +24,16 @@ import type {
   CreateAdoptionCoordinatorParams,
   SecurityNotice,
 } from './adoption-types.js'
-import { validateKey } from './adoption-validation.js'
+import { sameKey, sameRecord, validateKey } from './adoption-validation.js'
 import { notifyHost } from './host-notice.js'
+
+type AdoptionPass = {
+  trigger: AdoptionTrigger
+  owed: Array<AdoptionCandidate>
+  attempted: Set<string>
+  pending: Set<string>
+}
+type AdoptionRequest = { candidate: AdoptionCandidate; abort: AbortController }
 
 export function createAdoptionCoordinator(
   params: CreateAdoptionCoordinatorParams,
@@ -26,12 +43,25 @@ export function createAdoptionCoordinator(
   const chainID = toB64U(deriveChainID(genesisKey.bytes))
   const abort = new AbortController()
   const active = new Set<Promise<unknown>>()
-  const reserved = new Set<string>()
   const emitted = new Map<string | null, Map<SecurityNotice['kind'], string>>()
+  const faults = new Map<string, AdoptionCandidate>()
   let observedRecords: Array<AdoptionRecord> = []
   let state: AdoptionState = 'reconciling'
   let latest: AdoptionCheckResult | undefined
   let securityBlock = false
+  let recoveryPending = false
+  let retry = false
+  let pass: AdoptionPass | undefined
+  let open: AdoptionRequest | undefined
+  let working = false
+  let hostRequested = false
+  const disposed: AdoptionCheckResult = {
+    state: 'disposed',
+    pending: 0,
+    records: [],
+    owed: [],
+    unresolved: false,
+  }
   const schedule = createAdoptionSchedule({
     run: async () => {
       try {
@@ -44,6 +74,7 @@ export function createAdoptionCoordinator(
   const dispose = () => {
     state = 'disposed'
     abort.abort()
+    open?.abort.abort()
     schedule.cancel()
     params.signal?.removeEventListener('abort', dispose)
   }
@@ -60,8 +91,7 @@ export function createAdoptionCoordinator(
   }
 
   function report(error: unknown, trigger: AdoptionTrigger): void {
-    if (abort.signal.aborted) return
-    notifyHost(params.onError, { error, trigger })
+    if (!abort.signal.aborted) notifyHost(params.onError, { error, trigger })
   }
 
   function deliver(notices: Array<SecurityNotice>): void {
@@ -98,123 +128,242 @@ export function createAdoptionCoordinator(
   function observeRecords(records: Array<AdoptionRecord>): void {
     observedRecords = records
     const ids = new Set(records.map((record) => record.publishID))
+    if (open != null && !ids.has(open.candidate.record.publishID)) open.abort.abort()
+    for (const key of faults.keys()) {
+      if (!ids.has(key)) faults.delete(key)
+    }
     for (const key of emitted.keys()) {
       if (key !== null && !ids.has(key)) emitted.delete(key)
     }
   }
 
+  function pending(value: SecurityNotice, current: AdoptionPass): void {
+    if (value.kind === 'controllerAdoptionPending') {
+      if (current.pending.has(value.publishID)) return
+      current.pending.add(value.publishID)
+    }
+    deliver([value])
+  }
+
   function arm(): void {
-    if (latest == null) return
+    if (state === 'reconciling') return
     schedule.update({
-      records: latest.records,
-      unresolved: latest.unresolved,
-      enabled: !abort.signal.aborted && !securityBlock && state === 'ready',
+      records: observedRecords,
+      unresolved: latest?.unresolved ?? false,
+      retry,
+      enabled: !abort.signal.aborted && (!securityBlock || recoveryPending) && state !== 'stranded',
     })
   }
 
-  async function check(request: { trigger: AdoptionTrigger }): Promise<AdoptionCheckResult> {
-    if (abort.signal.aborted)
-      return { state: 'disposed', pending: 0, records: [], owed: [], unresolved: false }
+  function block(error: unknown, candidate?: AdoptionCandidate): boolean {
+    const blocking =
+      error instanceof AdoptionProtocolError ||
+      error instanceof ControllerMismatchError ||
+      error instanceof RollbackSuspectedError ||
+      hubErrorCodeOf(error) === HUB_ERROR_CODES.epochKeyMismatch
+    if (blocking) {
+      securityBlock = true
+      recoveryPending = false
+      state = 'blocked'
+      open?.abort.abort()
+      if (candidate != null && hubErrorCodeOf(error) === HUB_ERROR_CODES.epochKeyMismatch) {
+        deliver([
+          {
+            groupID: params.groupID,
+            chainID,
+            audience: candidate.record.audience,
+            kind: 'epochKeyMismatch',
+            nodeID: candidate.record.childNodeID,
+          },
+        ])
+      }
+    }
+    return blocking
+  }
+
+  async function check(current: AdoptionPass, publishID?: string): Promise<AdoptionCheckResult> {
+    if (abort.signal.aborted) return disposed
+    const before = state
+    const lifecycle = current.trigger !== 'timer' && current.trigger !== 'hostRequest'
     state = 'reconciling'
     const notices: Array<SecurityNotice> = []
     try {
-      latest = await checkAdoption({
+      const result = await checkAdoption({
         params,
         genesisKey,
         chainID,
         signal: abort.signal,
         notices,
         observeRecords,
-        reportOtherHub: request.trigger !== 'timer',
+        publishID,
+        reportOtherHub: publishID == null && current.trigger !== 'timer',
       })
-      if (abort.signal.aborted) return { ...latest, state: 'disposed' }
-      state = latest.state
-      observeRecords(latest.records)
-      return latest
+      if (abort.signal.aborted) return disposed
+      if (publishID == null && (lifecycle || (current.trigger === 'timer' && recoveryPending))) {
+        securityBlock = false
+        recoveryPending = false
+      }
+      latest = result
+      retry = recoveryPending
+      state = securityBlock ? 'blocked' : result.state
+      observeRecords(result.records)
+      if (state === 'ready') emitted.delete(null)
+      if (
+        result.state === 'blocked' &&
+        result.records.length === 0 &&
+        current.trigger === 'timer'
+      ) {
+        report(new NodeUnknownError('Adoption chain is unknown'), current.trigger)
+      }
+      return { ...result, state }
     } catch (error) {
-      state = abort.signal.aborted ? 'disposed' : 'blocked'
-      schedule.cancel()
+      if (abort.signal.aborted) return disposed
+      if (!block(error)) {
+        state = publishID != null || !lifecycle ? before : 'blocked'
+        retry = true
+        if (publishID == null && lifecycle) recoveryPending = true
+      }
       throw error
     } finally {
       if (notices.length !== 0) {
-        track(params.runInLane(async () => {}).then(() => deliver(notices)))
+        track(
+          params
+            .runInLane(async () => {})
+            .then(() => {
+              for (const notice of notices) {
+                if (publishID == null || notice.kind !== 'controllerAdoptionPending')
+                  pending(notice, current)
+              }
+            }),
+        )
       }
       arm()
     }
   }
 
-  async function foreground(request: { trigger: AdoptionTrigger }): Promise<AdoptionResult> {
-    securityBlock = false
-    const result = await check(request)
-    if (result.state === 'ready') {
-      const notices: Array<SecurityNotice> = []
-      for (const candidate of result.owed) {
-        const publishID = candidate.record.publishID
-        if (reserved.has(publishID)) {
-          notices.push(pendingAdoption({ candidate, params, chainID, reason: 'deferred' }))
+  async function work(): Promise<void> {
+    while (!abort.signal.aborted && !securityBlock) {
+      const current = pass
+      const candidate = current?.owed.shift()
+      if (current == null || candidate == null) return
+      const id = candidate.record.publishID
+      if (current.attempted.has(id)) continue
+      current.attempted.add(id)
+      let fresh: AdoptionCandidate | undefined
+      try {
+        fresh = await params.runInLane(async () => {
+          if (abort.signal.aborted || securityBlock || current !== pass) return
+          const records = await params.obligations.list()
+          if (
+            abort.signal.aborted ||
+            !records.some((record) => sameRecord(record, candidate.record)) ||
+            params.chain() !== candidate.chain ||
+            candidate.chain.audience !== candidate.record.audience
+          )
+            return
+          const result = await check(current, id)
+          return result.owed.find((value) => value.record.publishID === id)
+        })
+        if (fresh == null || abort.signal.aborted || securityBlock) continue
+        const fault = faults.get(id)
+        if (
+          fault != null &&
+          sameRecord(fault.record, fresh.record) &&
+          sameKey(fault.statement, fresh.statement) &&
+          sameKey(fault.controllerKey?.bytes, fresh.controllerKey?.bytes)
+        )
           continue
-        }
-        reserved.add(publishID)
+        const request = { candidate: fresh, abort: new AbortController() }
+        open = request
+        await signAdoption({
+          params,
+          genesisKey,
+          chainID,
+          candidate: fresh,
+          signal: request.abort.signal,
+          check: () => check(current, id),
+          pending: (notice) => pending(notice, current),
+        })
+      } catch (error) {
+        if (abort.signal.aborted) return
+        if (error instanceof AdoptionSignerError && fresh != null) faults.set(id, fresh)
+        block(error, fresh)
+        report(error, current.trigger)
+      } finally {
+        open = undefined
+        arm()
+      }
+    }
+  }
+
+  function start(): void {
+    if (working || abort.signal.aborted || securityBlock) return
+    working = true
+    track(
+      work()
+        .catch((error: unknown) => report(error, pass?.trigger ?? 'timer'))
+        .finally(() => {
+          working = false
+          if (hostRequested && !abort.signal.aborted) {
+            hostRequested = false
+            track(
+              params
+                .runInLane(() => foreground({ trigger: 'hostRequest' }))
+                .catch((error: unknown) => {
+                  report(error, 'hostRequest')
+                }),
+            )
+          }
+        }),
+    )
+  }
+
+  async function foreground(request: { trigger: AdoptionTrigger }): Promise<AdoptionResult> {
+    const current: AdoptionPass = { ...request, owed: [], attempted: new Set(), pending: new Set() }
+    if (request.trigger !== 'timer') faults.clear()
+    const result = await check(current)
+    if (open != null) {
+      const candidate = result.owed.find(
+        (value) => value.record.publishID === open?.candidate.record.publishID,
+      )
+      current.attempted.add(open.candidate.record.publishID)
+      if (candidate == null || !sameCandidate(candidate, open.candidate)) open.abort.abort()
+      else
         track(
           params
             .runInLane(async () => {})
-            .then(async () => {
-              if (abort.signal.aborted) return
-              await signAdoption({
-                params,
-                genesisKey,
-                chainID,
-                candidate,
-                signal: abort.signal,
-                check: () => check({ trigger: 'timer' }),
-                pending: (notice) => deliver([notice]),
-              })
-            })
-            .catch((error: unknown) => {
-              if (abort.signal.aborted) return
-              const code = hubErrorCodeOf(error)
-              if (error instanceof AdoptionProtocolError) {
-                state = 'blocked'
-                securityBlock = true
-              } else if (code === HUB_ERROR_CODES.epochKeyMismatch) {
-                state = 'blocked'
-                securityBlock = true
-                deliver([
-                  {
-                    groupID: params.groupID,
-                    chainID,
-                    audience: candidate.record.audience,
-                    kind: 'epochKeyMismatch',
-                    nodeID: candidate.record.childNodeID,
-                  },
-                ])
-              } else if (
-                code != null &&
-                hubRetryKind(code) == null &&
-                code !== HUB_ERROR_CODES.superseded
-              ) {
-                securityBlock = true
-              }
-              report(error, request.trigger)
-            })
-            .finally(() => {
-              reserved.delete(publishID)
-              arm()
+            .then(() => {
+              pending(pendingAdoption({ candidate, params, chainID, reason: 'deferred' }), current)
             }),
         )
-      }
-      if (notices.length !== 0) track(params.runInLane(async () => {}).then(() => deliver(notices)))
+    }
+    if (result.state === 'ready' && (request.trigger !== 'hostRequest' || !working)) {
+      current.owed = result.owed.sort(
+        (a, b) =>
+          a.record.parentEpoch - b.record.parentEpoch ||
+          (a.record.publishID < b.record.publishID
+            ? -1
+            : a.record.publishID > b.record.publishID
+              ? 1
+              : 0),
+      )
+      pass = current
+      start()
     }
     return { state: result.state, pending: result.pending }
   }
 
   function reconcile(request: { trigger: AdoptionTrigger }): Promise<AdoptionResult> {
+    if (request.trigger === 'hostRequest' && working) hostRequested = true
     return track(params.runInLane(() => foreground(request)))
   }
 
   return {
     reconcile,
-    checkInLane: (request) => track(foreground(request)),
+    checkInLane: (request) => {
+      if (request.trigger === 'hostRequest' && working) hostRequested = true
+      return track(foreground(request))
+    },
     state: () => state,
     dispose,
     async drained() {

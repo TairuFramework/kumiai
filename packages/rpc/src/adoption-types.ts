@@ -62,7 +62,7 @@ export type SecurityNotice = SecurityNoticeContext &
   )
 export type OnSecurityNotice = (notice: SecurityNotice) => void | Promise<void>
 export type ProvedPosition = { audience: string; chainID: string; nodeID: string; epoch: number }
-export type AdoptionTrigger = 'startup' | 'reconnect' | 'adoptedRotation' | 'timer'
+export type AdoptionTrigger = 'startup' | 'reconnect' | 'adoptedRotation' | 'hostRequest' | 'timer'
 export type AdoptionState = 'reconciling' | 'ready' | 'blocked' | 'stranded' | 'disposed'
 export type AdoptionResult = { state: AdoptionState; pending: number }
 export type CreateAdoptionCoordinatorParams = {

@@ -67,7 +67,7 @@ export type OnSecurityNotice = (notice: SecurityNotice) => void | Promise<void>
 export type ProvedPosition = {
   audience: string; chainID: string; nodeID: string; epoch: number
 }
-export type AdoptionTrigger = 'startup' | 'reconnect' | 'adoptedRotation' | 'timer'
+export type AdoptionTrigger = 'startup' | 'reconnect' | 'adoptedRotation' | 'hostRequest' | 'timer'
 export type AdoptionState = 'reconciling' | 'ready' | 'blocked' | 'stranded' | 'disposed'
 export type AdoptionResult = { state: AdoptionState; pending: number }
 export type CreateAdoptionCoordinatorParams = {
@@ -113,7 +113,7 @@ The PR 5 lane serialises this sequence with journal replay and obligation reconc
 
 1. Choose `publishID` and `expectedHead`, call the pending commit's `signRotation`, and snapshot verified parent controller/history plus the returned handover. Only the committer creates obligations, only when `hubWitness?.needsController === true`.
 2. Durably `obligations.put(record)` before `journal.put(entry)`. Put encoded rotation, separate handover and delegation bytes in the existing `entry.transition`. Both writes precede publication and any anchor `slot.put`/save or handle adoption. Do not require a cross-store transaction.
-3. Publish, `journal.markAccepted`, run `onAccepted`/`adoptJournalled` through anchor repair, then clear the journal. Trigger adoption immediately after local acceptance in the same foreground operation. Adoption-store clearance is independent and follows reconciliation, not journal clearance.
+3. Publish, `journal.markAccepted`, run `onAccepted`/`adoptJournalled` through anchor repair, persist the proved child position, then clear the journal. Trigger adoption immediately after local acceptance in the same foreground operation. Adoption-store clearance is independent and follows reconciliation, not journal clearance.
 4. Definite `HeadMismatch`: clear journal first, then the matching obligation; discard the pending signer using existing `onDiscarded`. Unknown publication outcomes retain both. PR 5 must apply this cleanup to normal and replay paths.
 
 | Crash window | Durable remainder and restart |
@@ -130,11 +130,11 @@ If the obligation write fails, do not write the journal or publish. If journal w
 
 ## Peer lane and three phases
 
-The coordinator has no mutex or serial worker of its own. `runInLane(work)` enters the peer's existing whole serial operation, not a lock around selected callbacks. The harness supplies the same exclusion as PR 5's `runSerial`. Replay and catch-up run inside that **one** operation: separate `runSerial` calls reset `journalReplayed` (`packages/rpc/src/peer.ts:835`) and break catch-up's precondition.
+The coordinator uses the peer lane for checks and submissions. It adds no mutex of its own. `runInLane(work)` enters the peer's existing whole serial operation, not a lock around selected callbacks. The harness supplies the same exclusion as PR 5's `runSerial`. Replay and catch-up run inside that **one** operation: separate `runSerial` calls reset `journalReplayed` (`packages/rpc/src/peer.ts:835`) and break catch-up's precondition.
 
-- **Check, inside the lane:** compare controllers, replay the journal before catch-up, classify the table and perform safe clears. Produce immutable signature requests for the records still owed. `reconcile` enters through `runInLane`; a caller already in the lane calls `checkInLane`, which performs only this phase and schedules background continuation. Both resolve with the check result, without awaiting signing, submission or another queued pass. The requests are internal, not another host port.
-- **Sign, outside the lane:** call the host once per record, with no timeout. Track it until settlement or disposal; ignore every late outcome. Keep a per-record reservation through submission. Later triggers still run checks but never start another signer for a reserved record; they emit pending with reason `deferred`. A signer may await a peer lane operation. Start signing only after the originating lane operation has exited; scheduling a microtask inside `checkInLane` alone does not establish that boundary. The background continuation awaits a no-op `runInLane` barrier, then invokes the signer outside it; no foreground entry waits for that barrier.
-- **Submit, inside the lane:** re-enter with `runInLane`, reload the record and journal, fetch fresh info and repeat controller, history and row checks. Discard the signature if record content, audience, current key/index, sequence or row changed; reconcile and request fresh bytes on a later pass if still owed. If unchanged, validate the signature, submit, then fetch fresh info and verify the adopted row and controller evidence before clearing. Every failed control also gets fresh reconciliation before any new signature.
+- **Check, inside the lane:** compare controllers, replay the journal before catch-up, classify the table and perform safe clears. Produce immutable candidates for the records still owed, ordered by parentEpoch then publishID. `reconcile` enters through `runInLane`; a caller already in the lane calls `checkInLane`, which performs only this phase and schedules background continuation. Both resolve with the check result, without awaiting signing, submission or another queued pass. The requests are internal, not another host port.
+- **Sign, outside the lane:** call the host once per record per pass, with at most one open request per group. Track it until settlement or disposal; ignore every late outcome. Give each request its own abort signal. Abort and ignore it when a check finds its record gone or its statement or key changed. Keep a reservation through submission. Later triggers still run checks but never start another signer for a reserved record; they emit pending with reason `deferred`. A signer may await a peer lane operation. Start signing only after the originating lane operation has exited; scheduling a microtask inside `checkInLane` alone does not establish that boundary. The background continuation awaits a no-op `runInLane` barrier, then invokes the signer outside it; no foreground entry waits for that barrier.
+- **Submit, inside the lane:** re-enter with `runInLane`, reload the record, fetch fresh group info and repeat controller, history and that record’s row checks. Read the journal only when classification needs it. Use a constant number of hub calls, without replaying or scanning other duties. Discard the signature if record content, audience, current key/index, sequence or row changed; request fresh bytes on a later pass if still owed. After observed adoption, check the next owed record immediately. After null, throws or signer faults, continue the remaining records in the same pass. If unchanged, validate the signature, submit, then fetch fresh info and verify the adopted row and controller evidence before clearing. Every failed control also gets fresh reconciliation before any new signature.
 
 Store, replay, catch-up, MLS and proved-position callbacks execute in the lane and must not re-enter it. Replay and catch-up take the coordinator signal and must finish unwinding before the lane is released; never race a timeout against them or store writes. Existing store ports have no signal argument: wait for their promises to settle. Host notices use existing `notifyHost` safety and run outside the lane; never await a host callback while holding it.
 
@@ -142,7 +142,7 @@ State starts as `reconciling`, with no constructor I/O. Each check enters `recon
 
 ## Check and submission rules
 
-1. Capture the live chain capability and normalised audience; missing capability is a configuration error, never unbound fallback. List records and read the journal. Startup, reconnect and adoptedRotation each make one group-level controller comparison even with no records (`info({ chainID })`); record lookups cannot substitute for that requirement. Unknown chain retains duties and follows unknown handling below.
+1. Capture the live chain capability and normalised audience; missing capability is a configuration error, never unbound fallback. List records and read the journal. Startup, reconnect, adoptedRotation and hostRequest each make one group-level controller comparison even with no records (`info({ chainID })`); record lookups cannot substitute for that requirement. Unknown chain retains duties and follows unknown handling below.
 2. Replay any journal with its exact signed bytes and accepted marker before ordinary catch-up, even with no obligation. For a matching accepted/adopted child, settle replay before validating its handover evidence. Reload records and info after replay or any callback that can change them. Replay once per lane operation; catch-up must reuse that operation, not enter a second lane. Never adopt local MLS from hub node status alone. HeadMismatch uses the ordered two-store cleanup above.
 3. For each record fetch `info({ chainID, nodes: [p, c] })`, matching results by nodeID, not position. Missing/duplicate requested statuses, malformed indices or unsafe sequence numbers are protocol failures, not null statuses. Classify the row first: lost rows may clear without trusting the losing record's controller path. Complete the required group-level comparison before returning, even if all duties cleared; its failure blocks publication independently. Unknown-node handling ends work on that record for this pass, without skipping that comparison when group info is available.
 4. Compare `info.controllerIndex` and key with `await mls.hubController()`. Equal indices require equal keys; lower hub index must match `local.history[hubIndex]`. Higher hub index requires authenticated catch-up, fresh info and a fresh local snapshot, at most 3 rounds per pass. If still higher, or an entry is absent or differs, emit `controllerMismatch` and fail closed. Authenticated refusal/removal is stranded, not mismatch. Both controller-less is consistent; only one controller-less is mismatch. Never install a hub key in MLS or compare recurring keys without their indices.
@@ -156,12 +156,13 @@ State starts as `reconciling`, with no constructor I/O. Each check enters `recon
 | live | superseded or dead | any | Still owed; descendants do not adopt p -> c. Recheck before submission; a dead target's superseded refusal never starts a hot loop. |
 | live | null | present | Replay, then re-read. If still missing, apply general unknown-node handling at the child's epoch. |
 | live | null | absent | Apply the special missing-child proof check below; clear only if it permits. Another publish ID's journal is absent here. |
-| null; or unknown chain | any | any | Keep; apply general unknown-node handling at the parent's epoch. |
+| null | any | any | Keep; test the parent epoch and, when also unknown, the child epoch. |
+| unknown chain | any | any | Any proof for this audience and chain is rollback. Otherwise block and retry, including without duties. |
 
 **Missing child without a journal:** read persisted proved position on the same audience and chain. If absent or its epoch is below the child's epoch, clear as never published. Otherwise ask the hub for the **proved node** in a separate info request (the port allows only two requested nodes). If that node is unknown, keep the duty, emit `rollbackSuspected` at the proved node/epoch and block publication and timer. If known and different from the child, clear: proof may name a sibling of a child that was never published.
 A child becoming visible in this separate lookup is retained for fresh classification. Epoch alone cannot decide this row. A failed/malformed proof lookup retains the duty. These checks also govern record-only crash and HeadMismatch cleanup remainders.
 
-**Other unknown nodes:** use the missing node's own epoch (parentEpoch for p, parentEpoch + 1 for c), never always parentEpoch. With persisted proof on the same audience/chain, an unknown node at or after the proved epoch raises `rollbackSuspected`, keeps the duty and blocks publication and timer. Otherwise retain the duty, report pending with reason `failed`, arm the short retry and continue the remaining records; an unknown chain uses the parent's epoch and blocks publication and timers. Never hold the lane during backoff.
+**Other unknown nodes:** use the missing node's own epoch (parentEpoch for p, parentEpoch + 1 for c), never always parentEpoch. With persisted proof on the same audience/chain, an unknown node at or after the proved epoch raises `rollbackSuspected`, keeps the duty and blocks publication and timer. Otherwise retain the duty, report pending with reason `failed`, arm the short retry and continue the remaining records; an unknown chain without proof blocks publication and keeps retrying because registration may still be in progress. Report failed per record, or onError for a timer with no records. Never hold the lane during backoff.
 
 For an owed record, obtain fresh info before producing each sign request; repeat controller/history and row checks, require a safe `controllerSeq + 1`, and encode `controllerAdoption { chainID, parent, child, seq }` with `encodeHubStatement`. Keep an internal immutable snapshot and give the host separate copies of its bytes. After submission-phase revalidation, verify the tagged signature with `verifyHubStatement`, wrap with `encodeSignedHubStatement`, and call `control({ statement })`; the control parameter has no chainID or audience field. Successful replies alone do not discharge duties.
 
@@ -175,15 +176,15 @@ Hub status is trusted for settling duties. A lying hub can cause a duty to be dr
 
 ## Scheduling, errors and disposal
 
-Startup, reconnect, adoptedRotation and timer triggers enter the same check phase. Foreground checks never join a background promise queued behind their own lane. The lane serialises checks and submissions; per-record reservations prevent duplicate signing. No second coordinator worker or mutex is needed. Check errors reject their caller; background signing/submission/timer errors go to `onError`. Notify pending once per record per trigger, including in-flight requests; callback rejection is contained.
+Startup, reconnect, adoptedRotation, hostRequest and timer triggers enter the same check phase. Foreground checks never join a background promise queued behind their own lane. The lane serialises checks and submissions; per-record reservations prevent duplicate signing. One outside-lane continuation serialises signing. The coordinator adds no lane mutex. Check errors reject their caller; background signing/submission/timer errors go to `onError`. Notify pending once per record per trigger, including in-flight requests; callback rejection is contained.
 
 Unresolved node observations permit publication after successful group comparison, without starving other records.
 Unknown chains, rollback, mismatch and malformed replies still block.
-Unknown-node retries arm timers at 2, 4, 8, 16 seconds (five observations including the first), then use the normal schedule. Other actionable pending work uses 60, 120, 240 seconds, doubling to 3,600 seconds, then hourly. Use `getBackoffDelay` from `@sozai/async` and cancellable timers, with no sleeping lane operation. Reset backoff on durable progress (clear or new duty), not manual triggers; lifecycle triggers still run fresh checks. Remove timers with no duties or after a security/configuration block. A later explicit lifecycle trigger can compare again; no reset/reopen API.
+Unknown-node retries arm timers at 2, 4, 8, 16 seconds (five observations including the first), then use the normal schedule. Other actionable pending work uses 60, 120, 240 seconds, doubling to 3,600 seconds, then hourly. Use `getBackoffDelay` from `@sozai/async` and cancellable timers, with no sleeping lane operation. Reset backoff on durable progress (clear or new duty), not manual triggers; lifecycle triggers still run fresh checks. Remove timers with no duties and no pending recovery, or after a security/configuration block. A later explicit lifecycle trigger can compare again; no reset/reopen API.
 
-One signed candidate permits one coordinator control call per record per pass; controllerStale or other refresh retries happen on later passes with fresh checks and signatures. There is no inner signing/control retry loop or multiplied budget. The unchanged adapter may retry identical bytes up to three times on RateLimitedError: the rejected attempts were never executed by the hub. Budgets count **control calls, not wire attempts**. Rate-limit/transport failure retains the duty; failed control is reconciled before another signature. Superseded needs fresh reconciliation to identify the winner; only evidence of a different winning child emits forkDetected. Invalid statement/signature/algorithm, unauthorised or malformed replies fail without an automatic signing loop. Epoch-key mismatch blocks and preserves duties for PR 5 recovery.
+One signed candidate permits one coordinator control call per record per pass; controllerStale or other refresh retries happen on later passes with fresh checks and signatures. There is no inner signing/control retry loop or multiplied budget. The unchanged adapter may retry identical bytes up to three times on RateLimitedError: the rejected attempts were never executed by the hub. Budgets count **control calls, not wire attempts**. Rate-limit/transport failure retains the duty; failed control is reconciled before another signature. Superseded needs fresh reconciliation to identify the winner; only evidence of a different winning child emits forkDetected. Malformed hub replies block. Signer signature and algorithm faults leave publication unchanged and suppress retry for the same record, statement and key. Epoch-key mismatch blocks and preserves duties for PR 5 recovery.
 
-Use `hubErrorCodeOf`/`hubRetryKind` and preserve typed hub causes. Add `ControllerMismatchError`, `RollbackSuspectedError` and `AdoptionProtocolError` with params objects; no duplicate retry classifier or retry-exhaustion error. The catch-up ceiling already ends in mismatch or authenticated strand. Uncertainty and all failed lookups preserve duties.
+Use `hubErrorCodeOf` and preserve typed hub causes. Add `ControllerMismatchError`, `RollbackSuspectedError` and `AdoptionProtocolError` with params objects; no duplicate retry classifier or retry-exhaustion error. The catch-up ceiling already ends in mismatch or authenticated strand. Uncertainty and all failed lookups preserve duties.
 
 An external signer relays the immutable request and returns null promptly. Later triggers re-ask only after that request settles and emit pending (`deferred`); missing signer or controller emits `noSigner` or `noController`. Signer failure emits `failed` and retains the duty. An external controller authenticates this commit against its own group and indexed controller history, fetches fresh info/sequence, signs and submits through any authenticated relay DID. It never trusts an old queued sequence. Its next attempt reconciles first. The origin discovers completion through ordinary triggers; no signature-delivery API. Controller-less chains retain duties as the accepted stopgap.
 
@@ -195,7 +196,7 @@ Read `chain()` anew for each phase. The adapter rejects requests on connection r
 
 ## Contracts, tests and implementation order
 
-Use barriers and fake clocks, not sleep-based tests. Drive the coordinator's actual timer callback, not a manual stand-in. Every host store and double runs the structural adoption-store conformance suite. Chain-capable doubles enforce sequences, current-key verification, immediate-parent adoption, handover-at-adoption and stale connections; other LogHub doubles refuse unsupported chain calls. Real-handle/hub tests cover ordinary and registry mls-rpc paths, with different holders of old/new controller keys. No source changes, installs, builds or tests run for this design-only revision.
+Use barriers and fake clocks, not sleep-based tests. Drive the coordinator's actual timer callback, not a manual stand-in. Every host store and double runs the structural adoption-store conformance suite. Chain-capable doubles enforce sequences, current-key verification, immediate-parent adoption, handover-at-adoption and stale connections; other LogHub doubles refuse unsupported chain calls. Real-handle/hub tests cover ordinary and registry mls-rpc paths, with different holders of old/new controller keys. Implementation verification covers both contract suites, package suites, type checks and real-hub integration.
 
 1. **Ports and validation:** `packages/rpc/src/adoption.ts`, `packages/rpc/src/index.ts`, `packages/rpc/test/adoption.test.ts`. Add the exact surface and errors. Test tagged algorithms/lengths, exact statement bytes, unknown-key refusal, null deferral, wrong signatures and callback rejection; no convenient default signing key. Build MLS controller history from public `commitHubHandover` and removal handover builders.
 `tests/integration/test/fixtures/controller-chain.ts` holds DID controller logs, not MLS hub controller history.
@@ -208,7 +209,7 @@ Use barriers and fake clocks, not sleep-based tests. Drive the coordinator's act
 ## Agreed consuming-repository rulings
 
 Each record carries a normalised hub DID in `audience`. Skip other-hub records before lookup, proof, signature, clearance or scheduling.
-They have no effect on state. Each startup, reconnect and adoptedRotation check reports pending with reason `otherHub`.
+They have no effect on state. Each startup, reconnect, adoptedRotation and hostRequest check reports pending with reason `otherHub`.
 They become active when the audience matches again.
 Group controller comparison completes before any durable clearance, including losing duties.
 Pending notices carry the requested controller key, or null when there is no key to ask.
@@ -218,3 +219,33 @@ ControllerSigner conformance covers durable and idempotent key creation across r
 The check, signing/submission and scheduling phases use separate files with explicit inputs and results.
 
 Hub `info.genesis` contains the encoded signed genesis statement. Verify it against the immutable genesis public key and derived chain ID.
+
+## Review rulings
+
+Blocking failures are AdoptionProtocolError from hub, stores or MLS history, ControllerMismatchError, RollbackSuspectedError, epochKeyMismatch and missing capability.
+These security blocks are sticky until a successful startup, reconnect or adoptedRotation check. Other-duty checks cannot reopen publication.
+All other failures are transient, including rate limits, timeouts and ordinary store, replay and catch-up errors.
+Transient timer and submission recheck failures restore the preceding state, retain retry and reach onError once.
+Transient lifecycle failures reject, leave publication blocked and arm retry even without records. The next successful check reopens publication.
+Unknown chains without proof remain blocked with retry and report failed for every record. Timer checks without records report through onError.
+Only fired timers advance backoff. Running checks do not cancel or re-arm timers. A settled or new duty resets backoff.
+Signer faults report failed and onError without changing state. Timers do not retry the same faulty record, statement and key.
+Lifecycle triggers or changed statement or key permit another request. A signer must return null when it cannot answer soon.
+An open signer request delays the group's other adoption duties. A throw or null permits the next duty in that pass.
+Pending notices occur once per record per trigger. Submission rechecks suppress pending notices. Loss notices follow durable clearance.
+A malformed stored record blocks the whole group by decision. Its error identifies publishID whenever that field is a string.
+Typed mismatch and rollback errors expose their data through private fields and getters. Disposal always resolves checks with disposed.
+Recheck the durable store and reservation after the lane barrier, before asking the signer.
+The chain callback returns a stable capability object while the connection's capability remains the same.
+
+A transient lifecycle recovery retains its recovery intent across timer retries. A successful retry completes that lifecycle recovery and clears the previous security block.
+
+## Host-requested checks and settlement
+
+`hostRequest` runs the normal check and asks the signer again with fresh statement bytes after host approval, including after a signer fault. It never clears a security block. Its transient failures restore the preceding state, reject to the caller and retain retry, as timer checks do. A host request arriving during a signing pass or open request queues one further host-requested pass after the current pass; concurrent requests coalesce. Disposal drops that queued pass.
+
+`AdoptionObligations.clear(publishID)` means the duty is settled or lost. The host drops any prompt or relay it holds for that publishID. After `signController` returns null, its signal no longer reports anything; a later request with the same publishID replaces the earlier request.
+
+`list()` returns rows as stored and rejects with AdoptionProtocolError if a row cannot be decoded. Kumiai never clears a malformed row. The host repairs or removes it in its own storage, then restarts or runs a lifecycle check (startup, reconnect or adoptedRotation). Store decoding failures cannot reliably be distinguished from other protocol failures, so malformed-record blocks use the same lifecycle recovery as all security blocks; hostRequest cannot reopen them. Removing a row means this device never asks for that adoption again. Unless something else adopts the child, the parent epoch stays live on the hub, including for a member the rotation removed.
+
+A hostRequest preserves any retry already authorised by a transient lifecycle recovery. Only that lifecycle recovery or its timer retry may lift the security block.

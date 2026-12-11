@@ -170,3 +170,10 @@ a removal carrying a handover still requires an admin committer.
 It is not a hub refusal: a hub-accepted commit may be discarded and later adopted via journal
 replay. Never attach durable cleanup to this callback. Rotation signing closes on acceptance or
 discard; implementation tests cover this pending-commit lifecycle.
+
+## Adoption host contracts
+
+- `testAdoptionObligationsConformance` - durable insert-or-identical records, conflict rejection across restart, byte isolation and scoped idempotent clearance.
+- `testControllerSignerConformance` - durable key creation, concurrent first calls, retention across groups and restart, exact signing bytes and unknown-key refusal.
+
+Run both suites against every host implementation and double. Supply restart factories backed by the same durable state.

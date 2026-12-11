@@ -68,6 +68,33 @@ for (const registryPath of [false, true]) {
     }
   })
 
+  test(`host approval settles a deferred removal through ${registryPath ? 'registry' : 'ordinary'} MLS`, async () => {
+    const f = await mlsControllerHistory({ registryPath, removal: true })
+    try {
+      f.sign(async () => null)
+      await f.coordinator.reconcile({ trigger: 'startup' })
+      await f.coordinator.drained()
+      expect(f.requests).toHaveLength(1)
+      expect(await f.obligations.list()).toHaveLength(1)
+      f.sign(async (request) => {
+        return { alg: 'Ed25519', bytes: ed25519.sign(request.statement, f.old.secretKey) }
+      })
+      await f.coordinator.reconcile({ trigger: 'hostRequest' })
+      await f.coordinator.drained()
+      expect(f.errors).toEqual([])
+      expect(f.requests).toHaveLength(2)
+      expect(f.controlInvocations()).toBe(1)
+      expect(await f.obligations.list()).toEqual([])
+      expect(await f.raw.chainInfo({ chainID: f.chainID })).toMatchObject({
+        controllerKey: toB64(f.successor.publicKey),
+        controllerIndex: 1,
+        controllerSeq: 1,
+      })
+    } finally {
+      await f.close()
+    }
+  })
+
   test(`an external controller settles a deferred request through ${registryPath ? 'registry' : 'ordinary'} MLS`, async () => {
     const f = await mlsControllerHistory({ registryPath, removal: true })
     try {
@@ -164,3 +191,40 @@ test('rate limits retry identical wire bytes within one coordinator control call
     await f.close()
   }
 })
+
+for (const registryPath of [false, true]) {
+  test(`adopts three consecutive duties through ${registryPath ? 'registry' : 'ordinary'} MLS without wasting signatures`, async () => {
+    const f = await mlsControllerHistory({ registryPath, removal: true, duties: 3 })
+    try {
+      f.sign(async (request) => ({
+        alg: 'Ed25519',
+        bytes: ed25519.sign(
+          request.statement,
+          request.controllerKey.bytes.every((byte, index) => byte === f.old.publicKey[index])
+            ? f.old.secretKey
+            : f.successor.secretKey,
+        ),
+      }))
+      expect(await f.obligations.list()).toHaveLength(3)
+      await f.coordinator.reconcile({ trigger: 'startup' })
+      await f.coordinator.drained()
+      expect(f.errors).toEqual([])
+      expect(f.requests).toHaveLength(3)
+      expect(f.requests.map((request) => sequence(request.statement))).toEqual([1, 2, 3])
+      expect(f.controlInvocations()).toBe(3)
+      expect(await f.obligations.list()).toEqual([])
+      expect(await f.raw.chainInfo({ chainID: f.chainID })).toMatchObject({
+        controllerSeq: 3,
+        controllerIndex: 3,
+      })
+    } finally {
+      await f.close()
+    }
+  })
+}
+
+function sequence(bytes: Uint8Array): number {
+  const value = decodeHubStatement(bytes)
+  if (value.kind !== 'controllerAdoption') throw new Error('Expected adoption statement')
+  return value.seq
+}

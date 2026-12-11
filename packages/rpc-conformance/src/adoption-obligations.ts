@@ -78,7 +78,8 @@ export function testAdoptionObligationsConformance(
       expect(await (await fixture.restart()).list()).toEqual([second])
     })
     test('accepts identical inserts and rejects conflicts without replacing the original', async () => {
-      const { store } = params.createStore()
+      const fixture = params.createStore()
+      const { store } = fixture
       const first = record()
       await store.put(first)
       await store.put(structuredClone(first))
@@ -113,6 +114,15 @@ export function testAdoptionObligationsConformance(
       ]) {
         await expect(store.put(changed)).rejects.toThrow()
         expect(await store.list()).toEqual([first])
+        const reopened = await fixture.restart()
+        expect(await reopened.list()).toEqual([first])
+        await expect(reopened.put(changed)).rejects.toThrow()
+        expect(await (await fixture.restart()).list()).toEqual([first])
+        await reopened.put(structuredClone(first))
+        expect(await reopened.list()).toEqual([first])
+        await expect(reopened.put(changed)).rejects.toThrow()
+        expect(await reopened.list()).toEqual([first])
+        expect(await (await fixture.restart()).list()).toEqual([first])
       }
     })
   })

@@ -317,3 +317,26 @@ Bootstrap intents name their recovery `publishID`.
 A restart finalises bootstrap only for an adopted or already cleared publication.
 An unresolved successor lookup preserves `awaitingBootstrap` until reconciliation proves the outcome.
 Only a lost, abandoned or proven unadopted publication moves its entries into `inFlight` for a later heal.
+
+## Controller adoption
+
+`createAdoptionCoordinator` reconciles durable adoption duties against authenticated MLS controller history and the hub.
+It is standalone. The host wires it into the peer lane and gates bound publication on `state() === 'ready'`.
+
+- `AdoptionObligations` - durable insert-or-identical records, isolated nested bytes, scoped idempotent clears. `list()` returns rows as stored and rejects when a row cannot be decoded. Report undecodable rows with `AdoptionProtocolError`. A malformed record blocks the group and identifies its publishID when it is a string. `clear(publishID)` is called only when the duty is settled or lost; the host drops any prompt or relay it still holds for that publishID.
+- `ControllerSigner` - persists keys before returning, retains every controller key and repeats genesis-key lookups across restart and concurrent calls.
+- `signController` - signs the requested bytes and key, or returns null promptly. One open request delays other duties in the group. After null, its `signal` no longer reports anything. A later request with the same publishID replaces the earlier request.
+- `chain()` - returns a stable capability object for as long as the connection's capability is the same. Missing capability blocks publication.
+- `runInLane`, journal, replay, catch-up and proof callbacks - share the peer's serial operation. Save proved child position before clearing the journal.
+
+Startup, reconnect and adoptedRotation checks can recover security blocks. Ordinary transient failures retain retry, including without duties.
+Signer faults report failed without blocking publication. A lifecycle trigger, hostRequest or changed statement or key permits another request.
+After approval following null, call `reconcile({ trigger: 'hostRequest' })` to check normally and request fresh statement bytes.
+Requests during a signing pass or open request coalesce into one further pass. Disposal drops that pass.
+A transient hostRequest failure restores the preceding state, rejects to the caller and keeps retry armed. It never lifts a security block.
+
+For a malformed stored record, repair or remove the row in the host's own storage, then restart or run a lifecycle check (startup, reconnect or adoptedRotation).
+Kumiai never calls clear for a malformed row. Store decoding errors cannot reliably be separated from other protocol failures, so recovery uses the same lifecycle triggers as other security blocks; hostRequest cannot reopen the group.
+Removing the row means this device never asks for that adoption again. Unless something else adopts the child, the parent epoch stays live on the hub, including for a member the rotation removed.
+Notices run outside the lane. Dispose the coordinator and await `drained()` before transferring its stores. Checks resolve disposed after disposal.
+Hosts and doubles run the adoption-obligations and controller-signer suites from `@kumiai/rpc-conformance`.

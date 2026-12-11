@@ -44,6 +44,18 @@ export function sameKey(
   return a == null || b == null ? a === b : toB64U(a) === toB64U(b)
 }
 export function validateRecord(record: AdoptionRecord): void {
+  try {
+    validateRecordFields(record)
+  } catch (cause) {
+    const id = typeof record.publishID === 'string' ? ` ${record.publishID}` : ''
+    const error = new AdoptionProtocolError({
+      message: `Invalid adoption record${id}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      cause,
+    })
+    throw error
+  }
+}
+function validateRecordFields(record: AdoptionRecord): void {
   if (typeof record.publishID !== 'string' || record.publishID.length === 0)
     protocol('Missing adoption publish ID')
   if (

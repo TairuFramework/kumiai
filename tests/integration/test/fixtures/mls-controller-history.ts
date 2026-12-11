@@ -37,16 +37,19 @@ import { toB64, toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 
 import { createMemoryCommitJournal } from '../app-lane-e2e.js'
+import { controllerDuties } from './controller-duties.js'
 
 export async function mlsControllerHistory({
   registryPath,
   removal,
   pacer,
   descendant = false,
+  duties = 1,
 }: {
   registryPath: boolean
   removal: boolean
   descendant?: boolean
+  duties?: number
   pacer?: { acquire: () => Promise<void> }
 }) {
   const key = (seed: number) => hubKeyPairFromSeed(new Uint8Array(32).fill(seed))
@@ -236,6 +239,16 @@ export async function mlsControllerHistory({
     })
     alice.handle = child.newGroup
   }
+  const extra = await controllerDuties({
+    alice,
+    raw,
+    audience: identity.id,
+    chainID,
+    topicID,
+    expectedHead: accepted.sequenceID,
+    successor,
+    count: duties,
+  })
   const world = createMemoryGroupStateWorld()
   const registry = new GroupHandleRegistry({ scopes: world.scopes, runtime: createRuntime() })
   if (registryPath)
@@ -277,6 +290,7 @@ export async function mlsControllerHistory({
   }
   const obligations = controllerHistoryStore().store
   await obligations.put(initial)
+  for (const record of extra) await obligations.put(record)
   let tail = Promise.resolve()
   const runInLane = <T>(fn: () => Promise<T>): Promise<T> => {
     const operation = tail.then(fn)

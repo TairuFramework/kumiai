@@ -7,6 +7,7 @@ export type UpdateAdoptionScheduleParams = {
   records: Array<AdoptionRecord>
   unresolved: boolean
   enabled: boolean
+  retry?: boolean
 }
 export type AdoptionSchedule = {
   cancel(): void
@@ -23,7 +24,7 @@ export function createAdoptionSchedule({ run }: AdoptionScheduleParams): Adoptio
   }
   return {
     cancel,
-    update({ records, unresolved, enabled }: UpdateAdoptionScheduleParams) {
+    update({ records, unresolved, enabled, retry = false }: UpdateAdoptionScheduleParams) {
       const current = new Set(records.map((record) => record.publishID))
       if (current.size !== previous.size || [...current].some((id) => !previous.has(id))) {
         attempt = 0
@@ -31,17 +32,19 @@ export function createAdoptionSchedule({ run }: AdoptionScheduleParams): Adoptio
         cancel()
       }
       previous = current
-      if (!enabled || records.length === 0) {
+      if (!enabled || (records.length === 0 && !unresolved && !retry)) {
         cancel()
         return
       }
       if (timer != null) return
       const delay =
         unresolved && unknownAttempt < 4
-          ? getBackoffDelay({ initialMs: 2_000, maxMs: 16_000 }, ++unknownAttempt)
-          : getBackoffDelay({ initialMs: 60_000, maxMs: 3_600_000 }, ++attempt)
+          ? getBackoffDelay({ initialMs: 2_000, maxMs: 16_000 }, unknownAttempt + 1)
+          : getBackoffDelay({ initialMs: 60_000, maxMs: 3_600_000 }, attempt + 1)
       timer = setTimeout(() => {
         timer = undefined
+        if (unresolved && unknownAttempt < 4) unknownAttempt++
+        else attempt++
         void run()
       }, delay)
       const handle: unknown = timer

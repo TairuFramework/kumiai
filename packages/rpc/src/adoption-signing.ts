@@ -2,9 +2,10 @@ import { normalizeDID } from '@kokuin/token'
 import { encodeSignedHubStatement, verifyHubStatement } from '@kumiai/hub-chain'
 
 import type { AdoptionCandidate, AdoptionCheckResult } from './adoption-check.js'
-import { AdoptionProtocolError } from './adoption-errors.js'
+import { AdoptionSignerError } from './adoption-errors.js'
 import type {
   ControllerKey,
+  ControllerSignRequest,
   CreateAdoptionCoordinatorParams,
   SecurityNotice,
 } from './adoption-types.js'
@@ -43,6 +44,18 @@ export function pendingAdoption({
   }
 }
 
+export function sameCandidate(a: AdoptionCandidate, b: AdoptionCandidate): boolean {
+  return (
+    a.chain === b.chain &&
+    sameRecord(a.record, b.record) &&
+    sameKey(a.controllerKey?.bytes, b.controllerKey?.bytes) &&
+    a.controllerIndex === b.controllerIndex &&
+    a.controllerSeq === b.controllerSeq &&
+    a.childState === b.childState &&
+    sameKey(a.statement, b.statement)
+  )
+}
+
 export async function signAdoption({
   params,
   genesisKey,
@@ -52,14 +65,12 @@ export async function signAdoption({
   check,
   pending,
 }: AdoptionSigningParams): Promise<void> {
-  if (signal.aborted) return
   if (
+    signal.aborted ||
     params.chain() !== candidate.chain ||
     normalizeDID(candidate.chain.audience) !== candidate.record.audience
-  ) {
-    await params.runInLane(check)
+  )
     return
-  }
   const signer = params.signer
   const controllerKey = candidate.controllerKey
   const notice = (reason: 'noSigner' | 'noController' | 'deferred' | 'failed') => {
@@ -73,15 +84,29 @@ export async function signAdoption({
     notice('noSigner')
     return
   }
+  const sign = async (request: ControllerSignRequest) => {
+    try {
+      return await signer.signController(request)
+    } catch (cause) {
+      const error = new Error('Controller signer failed', { cause })
+      throw error
+    }
+  }
   let removeAbort = () => {}
-  const disposed = new Promise<null>((resolve) => {
+  const cancelled = new Promise<null>((resolve) => {
     const onAbort = () => resolve(null)
     signal.addEventListener('abort', onAbort, { once: true })
     removeAbort = () => signal.removeEventListener('abort', onAbort)
   })
+  let present = true
+  const recheck = async () => {
+    const result = await check()
+    present = result.records.some((record) => record.publishID === candidate.record.publishID)
+    return result
+  }
   try {
     const signature = await Promise.race([
-      signer.signController({
+      sign({
         groupID: params.groupID,
         publishID: candidate.record.publishID,
         genesisKey: structuredClone(genesisKey),
@@ -89,38 +114,40 @@ export async function signAdoption({
         statement: candidate.statement.slice(),
         signal,
       }),
-      disposed,
+      cancelled,
     ])
     if (signal.aborted) return
     if (signature == null) {
       notice('deferred')
       return
     }
-    const savedSignature = structuredClone(signature)
-    await params.runInLane(async () => {
+    let savedSignature: typeof signature
+    try {
+      savedSignature = structuredClone(signature)
+    } catch (cause) {
+      const error = new AdoptionSignerError({ cause })
+      throw error
+    }
+    return await params.runInLane(async () => {
       if (signal.aborted) return
-      const result = await check()
+      const result = await recheck()
       const current = result.owed.find(
         (value) => value.record.publishID === candidate.record.publishID,
       )
-      if (signal.aborted || result.state !== 'ready' || current == null) return
       if (
-        params.chain() !== candidate.chain ||
-        normalizeDID(candidate.chain.audience) !== candidate.record.audience ||
-        current.chain !== candidate.chain ||
-        !sameRecord(current.record, candidate.record) ||
-        !sameKey(current.controllerKey?.bytes, controllerKey.bytes) ||
-        current.controllerIndex !== candidate.controllerIndex ||
-        current.controllerSeq !== candidate.controllerSeq ||
-        current.childState !== candidate.childState
+        signal.aborted ||
+        result.state !== 'ready' ||
+        current == null ||
+        !sameCandidate(current, candidate)
       )
         return
-      if (savedSignature.alg !== 'Ed25519') protocol('Unsupported adoption signature algorithm')
       const signed = { statement: candidate.statement, signature: savedSignature.bytes }
       try {
+        if (savedSignature.alg !== 'Ed25519')
+          throw new Error('Unsupported adoption signature algorithm')
         verifyHubStatement({ signed, publicKey: controllerKey.bytes, kind: 'controllerAdoption' })
       } catch (cause) {
-        const error = new AdoptionProtocolError({ message: 'Invalid adoption signature', cause })
+        const error = new AdoptionSignerError({ cause })
         throw error
       }
       if (signal.aborted) return
@@ -129,13 +156,14 @@ export async function signAdoption({
         if (signal.aborted) return
         if (reply?.adopted !== true) protocol('Malformed adoption control reply')
       } catch (error) {
-        if (!signal.aborted) await check()
+        if (!signal.aborted) await recheck()
         throw error
       }
-      if (!signal.aborted) await check()
+      if (!signal.aborted) await recheck()
+      return
     })
   } catch (error) {
-    if (!signal.aborted) notice('failed')
+    if (!signal.aborted && present) notice('failed')
     throw error
   } finally {
     removeAbort()

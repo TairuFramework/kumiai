@@ -5,7 +5,7 @@ import {
   hubKeyPairFromSeed,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
-import { InvalidStatementError, NodeUnknownError } from '@kumiai/hub-protocol'
+import { ControllerStaleError, InvalidStatementError, NodeUnknownError } from '@kumiai/hub-protocol'
 import type { HubChainCapability, HubChainInfo } from '@kumiai/hub-tunnel'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { toB64U } from '@sozai/codec'
@@ -134,7 +134,7 @@ export async function adoptionFixture() {
       )
         throw new InvalidStatementError('Unknown adoption edge')
       if (unknownParent || missingChild) throw new NodeUnknownError('Unknown adoption node')
-      if (value.seq !== sequence + 1) throw new Error('stale sequence')
+      if (value.seq !== sequence + 1) throw new ControllerStaleError('Stale sequence')
       controls.push(statement.slice())
       sequence++
       adopted = true

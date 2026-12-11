@@ -45,6 +45,7 @@ export type AdoptionCheckParams = {
   signal: AbortSignal
   notices: Array<SecurityNotice>
   observeRecords: (records: Array<AdoptionRecord>) => void
+  publishID?: string
   reportOtherHub?: boolean
 }
 export async function checkAdoption({
@@ -55,6 +56,7 @@ export async function checkAdoption({
   notices,
   observeRecords,
   reportOtherHub = false,
+  publishID,
 }: AdoptionCheckParams): Promise<AdoptionCheckResult> {
   const chain = params.chain()
   if (chain == null) {
@@ -144,12 +146,15 @@ export async function checkAdoption({
     )
       mismatch(info, local)
   }
-  await params.obligations.list()
+  const initial = structuredClone(await params.obligations.list())
   fresh()
-  await params.journal.get()
-  fresh()
-  await params.replayJournal({ signal: signal })
-  fresh()
+  observeRecords(initial.filter((record) => record.audience === audience))
+  if (publishID == null) {
+    await params.journal.get()
+    fresh()
+    await params.replayJournal({ signal })
+    fresh()
+  }
   let rounds = 0
   const catchUp = async () => {
     const outcome = await params.catchUp({ signal: signal })
@@ -157,7 +162,7 @@ export async function checkAdoption({
     rounds++
     return outcome
   }
-  if ((await catchUp()) === 'stranded') {
+  if (publishID == null && (await catchUp()) === 'stranded') {
     return {
       state: 'stranded',
       pending: (await params.obligations.list()).length,
@@ -201,8 +206,19 @@ export async function checkAdoption({
     group = await lookup()
   } catch (error) {
     if (hubErrorCodeOf(error) !== HUB_ERROR_CODES.nodeUnknown) throw error
-    for (const record of records)
-      await unknown({ nodeID: record.parentNodeID, epoch: record.parentEpoch })
+    const proved = await proof()
+    if (proved != null) rollback(proved)
+    for (const record of records) {
+      notice({
+        ...context,
+        kind: 'controllerAdoptionPending',
+        publishID: record.publishID,
+        parentNodeID: record.parentNodeID,
+        childNodeID: record.childNodeID,
+        controllerKey: null,
+        reason: 'failed',
+      })
+    }
     return { state: 'blocked', pending: records.length, owed: [], records, unresolved: true }
   }
   let local = structuredClone(await params.mls.hubController())
@@ -227,9 +243,8 @@ export async function checkAdoption({
   if ((await align(group)) === 'stranded') {
     return { state: 'stranded', pending: records.length, owed: [], records, unresolved: false }
   }
-  let journal = structuredClone(await params.journal.get())
-  fresh()
   const clears: Array<string> = []
+  const cleared = new Set<string>()
   const owed: Array<AdoptionCandidate> = []
   let unresolved = false
   const defer = (record: AdoptionRecord) => {
@@ -244,10 +259,10 @@ export async function checkAdoption({
       reason: 'failed',
     })
   }
-  const noticesBeforeRecords = notices.length
   for (let index = 0; index < records.length; index++) {
     const record = records[index]
     if (record == null) protocol('Missing adoption record')
+    if (publishID != null && record.publishID !== publishID) continue
     const ids = [record.parentNodeID, record.childNodeID]
     let info: HubChainInfo
     try {
@@ -255,6 +270,7 @@ export async function checkAdoption({
     } catch (error) {
       if (hubErrorCodeOf(error) !== HUB_ERROR_CODES.nodeUnknown) throw error
       await unknown({ nodeID: record.parentNodeID, epoch: record.parentEpoch })
+      await unknown({ nodeID: record.childNodeID, epoch: record.parentEpoch + 1 })
       defer(record)
       continue
     }
@@ -262,12 +278,9 @@ export async function checkAdoption({
       if ((await align(info)) === 'stranded') {
         return { state: 'stranded', pending: records.length, owed: [], records, unresolved: false }
       }
-      journal = structuredClone(await params.journal.get())
-      fresh()
       clears.length = 0
       owed.length = 0
       unresolved = false
-      notices.length = noticesBeforeRecords
       index = -1
       continue
     }
@@ -279,7 +292,11 @@ export async function checkAdoption({
       parent.state === 'dead' ||
       (parent.state === 'superseded' && parent.adoptedChild !== record.childNodeID)
     ) {
-      clears.push(record.publishID)
+      fresh()
+      await params.obligations.clear(record.publishID)
+      fresh()
+      cleared.add(record.publishID)
+      observeRecords(records.filter((value) => !cleared.has(value.publishID)))
       if (parent.state === 'superseded')
         notice({
           ...context,
@@ -293,6 +310,8 @@ export async function checkAdoption({
     }
     if (parent.state === null) {
       await unknown({ nodeID: record.parentNodeID, epoch: record.parentEpoch })
+      if (child.state === null)
+        await unknown({ nodeID: record.childNodeID, epoch: record.parentEpoch + 1 })
       defer(record)
       continue
     }
@@ -302,6 +321,8 @@ export async function checkAdoption({
       continue
     }
     if (child.state === null) {
+      const journal = structuredClone(await params.journal.get())
+      fresh()
       if (journal?.publishID === record.publishID) {
         await unknown({ nodeID: record.childNodeID, epoch: record.parentEpoch + 1 })
         defer(record)
@@ -343,12 +364,14 @@ export async function checkAdoption({
     fresh()
     await params.obligations.clear(publishID)
     fresh()
+    cleared.add(publishID)
+    observeRecords(records.filter((record) => !cleared.has(record.publishID)))
   }
   return {
     state: 'ready',
-    pending: records.length - clears.length,
+    pending: records.filter((record) => !cleared.has(record.publishID)).length,
     owed,
-    records: records.filter((record) => !clears.includes(record.publishID)),
+    records: records.filter((record) => !cleared.has(record.publishID)),
     unresolved,
   }
 }
