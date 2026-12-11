@@ -162,6 +162,8 @@ hub-protocol, hub-store, hub-server, hub-client, hub-tunnel, rpc mux.
 
 ### PR 3: durable controller adoption
 
+Status (2026-12-11): complete. See `docs/agents/plans/completed/2026-12-11-spec-h-slice-3-controller-adoption.complete.md`.
+
 rpc, mls-rpc.
 
 An adoption coordinator, tested on its own with real MLS handles and a real hub; the peer wires it in PR 5.
