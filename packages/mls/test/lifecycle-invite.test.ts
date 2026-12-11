@@ -580,7 +580,7 @@ async function oversizedJoinGroup() {
     did: controllerID,
     prior: inception.event,
     snapshot: await snapshotForChain(controllerID, [inception]),
-    seal: 'h'.repeat(210000),
+    seal: 'h'.repeat(Math.ceil(HISTORY_HORIZON / 2)),
   })
   const prefix = [inception, rotation]
   let group = setup.group

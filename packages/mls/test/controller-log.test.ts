@@ -20,6 +20,7 @@ import {
   type SignedEvent,
   verifyEpochSignature,
 } from '@kokuin/controller'
+import { createNapiCrypto } from '@kokuin/crypto-napi'
 import { createIdentity } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { bytesToNumberLE, concatBytes } from '@noble/curves/utils.js'
@@ -230,31 +231,33 @@ test('closureOf keeps authenticated copies and excludes unrelated events', async
 test.each([false, true])(
   'closureOf keeps kokuin canonical signatures with reversed input=%s',
   async (reverse) => {
-    const { log, add, renew, head } = await memberLog()
-    const privateKey = deriveKeyMaterial({
-      seed: seed,
-      path: authorityPath({ profile: 0, gen: 0, seq: 0 }),
-      alg: 'EdDSA',
+    const { log, add, head, privateKey, member } = await memberLog()
+    const revoke = await createRevoke({
+      did,
+      head,
+      parents: [digestOf(add.event)],
+      signer: { member: { privateKey, add: digestOf(add.event) } },
+      target: 'did:key:canonical-copy',
     })
     const { scalar, pointBytes } = ed25519.utils.getExtendedPublicKey(privateKey)
     const nonce = 1n
     const point = ed25519.Point.BASE.multiply(nonce).toBytes()
     const challenge = bytesToNumberLE(
-      sha512(concatBytes(point, pointBytes, canonicalBytes(add.event))),
+      sha512(concatBytes(point, pointBytes, canonicalBytes(revoke.event))),
     )
     const response = ed25519.Point.Fn.toBytes(ed25519.Point.Fn.create(nonce + challenge * scalar))
-    const alternative = { ...add, sigs: [toB64U(concatBytes(point, response))] }
-    expect(alternative.sigs).not.toEqual(add.sigs)
-    for (const signed of [add, alternative]) {
+    const alternative = { ...revoke, sigs: [toB64U(concatBytes(point, response))] }
+    expect(alternative.sigs).not.toEqual(revoke.sigs)
+    for (const signed of [revoke, alternative]) {
       expect(isEpochEventShape(signed)).toBe(true)
-      expect(await verifyEpochSignature({ signed: signed, signer: { rootKeys: head.keys } })).toBe(
-        true,
-      )
+      expect(
+        await verifyEpochSignature({ signed: signed, signer: { memberKey: member.key } }),
+      ).toBe(true)
     }
-    log.events = reverse ? [alternative, renew, add] : [add, renew, alternative]
+    log.events = reverse ? [alternative, add, revoke] : [revoke, add, alternative]
     const canonical = (await pruneLog({ did: did, input: log })).events
     expect(canonical).toHaveLength(2)
-    expect((await closureOf({ did, log, targets: [digestOf(renew.event)] }))?.events).toEqual(
+    expect((await closureOf({ did, log, targets: [digestOf(revoke.event)] }))?.events).toEqual(
       canonical,
     )
   },
@@ -401,14 +404,15 @@ describe('controller chain adapter', () => {
     delete event.d
     const sigs = [
       toB64U(
-        ed25519.sign(
-          canonicalBytes(event),
-          deriveKeyMaterial({
-            seed: seed,
+        await createNapiCrypto().sign({
+          alg: 'ML-DSA-65-Ed25519',
+          message: canonicalBytes(event),
+          privateKey: deriveKeyMaterial({
+            seed,
             path: authorityPath({ profile: 0, gen: 0, seq: 1 }),
-            alg: 'EdDSA',
+            alg: 'ML-DSA-65-Ed25519',
           }),
-        ),
+        }),
       ),
     ]
     expect(await foldChain({ did, chain: [inception, { event, sigs }] })).toMatchObject({

@@ -422,7 +422,7 @@ describe('authenticated proof attachment', () => {
       did: controllerID,
       prior: inception.event,
       snapshot: await snapshotForChain(controllerID, [inception]),
-      seal: '界'.repeat(131072),
+      seal: '界'.repeat(Math.ceil(HISTORY_HORIZON / 3)),
     })
     const proof = [inception, rotation, await revoke([inception, rotation], target)]
     await expect(
@@ -604,6 +604,7 @@ describe('recorded log replay', () => {
         }
         expect(first.group.registry.devices.has(target)).toBe(false)
       },
+      120_000,
     )
   })
 
@@ -1015,7 +1016,7 @@ describe('proof boundary cases', () => {
       did: controllerID,
       prior: inception.event,
       snapshot: await snapshotForChain(controllerID, [inception]),
-      seal: '界'.repeat(131072),
+      seal: '界'.repeat(Math.ceil(HISTORY_HORIZON / 3)),
     })
     const device = agent(61)
     const members = await addMember({

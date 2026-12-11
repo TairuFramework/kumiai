@@ -170,6 +170,8 @@ export function ownSigningIdentity(state: EngineState, options: CryptoOptions) {
   const parsed = parseMLSCredentialIdentity(leaf.identity)
   return createSigningIdentityForDID({
     id: (parsed.longForm ?? parsed.id) as DIDString,
+    alg: 'EdDSA',
+    publicKey: leaf.signaturePublicKey,
     privateKey: nativeState(state).signaturePrivateKey,
     crypto: options.crypto,
   })

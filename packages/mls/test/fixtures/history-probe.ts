@@ -9,6 +9,7 @@ import { createFullIdentity, createIdentity } from '@kokuin/token'
 import { sha256 } from '@noble/hashes/sha2.js'
 
 import { foldChain } from '../../src/controller-log.js'
+import { HISTORY_HORIZON } from '../../src/history.js'
 import { snapshotForChain } from './controller-chain.js'
 
 export function printTable(rows: Array<Record<string, unknown>>) {
@@ -61,7 +62,7 @@ export async function logMeasurements() {
   const target = (await peer(71)).id
   const rows = []
   for (const mixed of [false, true]) {
-    const log = await buildLog({ count: 1000, target, mixed })
+    const log = await buildLog({ count: 256, target, mixed })
     const folded = await foldChain({ did: controllerID, chain: log })
     if (!folded.ok) throw new Error(folded.reason)
     for (const count of [10, 50, 100, 256]) {
@@ -76,7 +77,7 @@ export async function logMeasurements() {
     let running = 0
     const firstOver = log.findIndex((event) => {
       running += jsonBytes(event).length
-      return running > 393216
+      return running > HISTORY_HORIZON
     })
     const prefix = historyBytes(log.slice(0, 50))
     rows.push({
@@ -95,8 +96,8 @@ export async function logMeasurements() {
       kind: mixed
         ? 'mixed copies x 50 first over horizon'
         : 'rotation copies x 50 first over horizon',
-      events: (Math.floor(393216 / prefix) + 1) * 50,
-      historyBytes: (Math.floor(393216 / prefix) + 1) * prefix,
+      events: (Math.floor(HISTORY_HORIZON / prefix) + 1) * 50,
+      historyBytes: (Math.floor(HISTORY_HORIZON / prefix) + 1) * prefix,
       average: prefix / 50,
     })
   }

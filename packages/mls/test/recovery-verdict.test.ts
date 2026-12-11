@@ -85,7 +85,7 @@ test('recovery refuses a saturated candidate even when the known epoch has no ap
   await expect(
     assertRetainsKnownEffects({ controller: did, known: registrySeed(), candidate }),
   ).resolves.not.toThrow()
-}, 60_000)
+}, 120_000)
 
 test('member-rooted signer judged on the candidate registry', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)

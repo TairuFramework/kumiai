@@ -52,6 +52,7 @@ import {
   type DeviceRegistry,
   denySetOf,
   mayReadmitResetDevice,
+  recordedKeyDenials,
   recordedLogOf,
 } from '../registry.js'
 import type { YieldOptions } from '../types.js'
@@ -146,6 +147,7 @@ type VerifyPinnedCapabilityParams = CryptoOptions &
     audience: string
     permission: Permission
     leafKey: Uint8Array
+    keyDenials?: ReadonlySet<string>
     denySet?: ReadonlySet<string>
     leafLifetime?: number
     trustedGrantLifetime?: number
@@ -228,6 +230,12 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
       allowUnsigned: false,
     })
     assertCapabilityToken(verified)
+    if (
+      params.stage !== 'structural' &&
+      normalizeDID(verified.payload.iss) === normalizeDID(params.controllerID) &&
+      params.keyDenials?.has(verified.header.kid ?? '')
+    )
+      throw new LeafBindingError('denied-issuer')
     await check(payload)
     return
   }
@@ -279,6 +287,12 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
     allowUnsigned: false,
   })
   assertCapabilityToken(verifiedParent)
+  if (
+    params.stage !== 'structural' &&
+    normalizeDID(verifiedParent.payload.iss) === normalizeDID(params.controllerID) &&
+    params.keyDenials?.has(verifiedParent.header.kid ?? '')
+  )
+    throw new LeafBindingError('denied-issuer')
   assertValidDelegation({ from: verifiedParent.payload, to: payload, atTime: payload.iat })
 
   if (normalizeDID(payload.iss) === normalizeDID(payload.sub)) await check(parent.payload)
@@ -421,6 +435,12 @@ export async function verifyLeafCredential({
       throw new LeafBindingError('generation-floor')
   }
   try {
+    const keyDenials =
+      !structural &&
+      registry != null &&
+      deps.mayKeepDeniedIssuer?.({ credential, signaturePublicKey }) !== true
+        ? await recordedKeyDenials({ registry, controllerID: binding.id, ...options })
+        : EMPTY_DENY
     const roots = memberRootsOf({ tokens, binding, leafDID: parsed.id })
     const primary = roots[0]
     const checkEpochCap = async () => {
@@ -471,6 +491,7 @@ export async function verifyLeafCredential({
           yield: deps.yield,
           crypto: deps.crypto,
           capability: substitute,
+          keyDenials,
           resolver: frozen,
           prefix: binding.prefix,
           controllerID: binding.id,
@@ -517,6 +538,7 @@ export async function verifyLeafCredential({
     }
     if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
     const common = {
+      keyDenials,
       tokens,
       yield: deps.yield,
       crypto: deps.crypto,
@@ -540,7 +562,11 @@ export async function verifyLeafCredential({
           trustedGrant: true,
         })
       } catch (cause) {
-        if (cause instanceof LeafBindingError && cause.reason === 'lifetime-cap') throw cause
+        if (
+          cause instanceof LeafBindingError &&
+          (cause.reason === 'lifetime-cap' || cause.reason === 'denied-issuer')
+        )
+          throw cause
         const error = new LeafBindingError('holder-evidence-mismatch')
         error.cause = cause
         throw error

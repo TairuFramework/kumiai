@@ -6,6 +6,8 @@ import {
   createRotate,
   didFromInception,
   digestOf,
+  type InceptionEvent,
+  keyTarget,
   snapshotOf,
 } from '@kokuin/controller'
 import { normalizeDID } from '@kokuin/token'
@@ -34,6 +36,11 @@ vi.mock('@kokuin/controller', async (importOriginal) => {
       }),
   }
 })
+
+function keyHeader(key: string | undefined): { kid: string } {
+  if (key == null) throw new Error('Missing controller key')
+  return { kid: keyTarget(key) }
+}
 
 const seed = new Uint8Array(32).fill(7)
 const inception = await createInception({ seed: seed, profile: 0 })
@@ -100,8 +107,11 @@ describe('prefixRelation', () => {
 describe('createRegistryControllerResolver', () => {
   test('resolves the controller signing key from the embedded prefix', async () => {
     const resolver = createRegistryControllerResolver({ controllerID: did, prefix: [inception] })
-    const resolved = await resolver.resolve({ did: did, header: {} })
-    expect(resolved.alg).toBe('EdDSA')
+    const resolved = await resolver.resolve({
+      did: did,
+      header: keyHeader(inception.event.k[0]),
+    })
+    expect(resolved.alg).toBe('ML-DSA-65-Ed25519')
     expect(resolved.publicKey).toBeInstanceOf(Uint8Array)
   })
 
@@ -148,8 +158,11 @@ describe('createRegistryControllerResolver', () => {
   test('still forwards resolveHistoric from the base controller resolver', async () => {
     const resolver = createRegistryControllerResolver({ controllerID: did, prefix: [inception] })
     expect(typeof resolver.resolveHistoric).toBe('function')
-    const resolved = await resolver.resolveHistoric?.({ did: did, header: {} })
-    expect(resolved?.alg).toBe('EdDSA')
+    const resolved = await resolver.resolveHistoric?.({
+      did: did,
+      header: keyHeader(inception.event.k[0]),
+    })
+    expect(resolved?.alg).toBe('ML-DSA-65-Ed25519')
     expect(resolved?.publicKey).toBeInstanceOf(Uint8Array)
   })
 
@@ -236,9 +249,12 @@ describe('createRegistryControllerResolver', () => {
           }),
         ).rejects.toThrow()
         await expect(
-          view.resolveHistoric?.({ did: fixture.did, header: {} }),
+          view.resolveHistoric?.({
+            did: fixture.did,
+            header: keyHeader(rotation.event.k[0]),
+          }),
         ).resolves.toMatchObject({
-          alg: 'EdDSA',
+          alg: 'ML-DSA-65-Ed25519',
         })
       }
     }
@@ -301,8 +317,14 @@ describe('createRegistryControllerResolver', () => {
       registry: await registryForLog({ controller: fixture.did, log: fixture.log }),
     }).frozen()
     loads.recorded = 0
-    await view.resolve({ did: fixture.did, header: {} })
-    await view.resolveHistoric?.({ did: fixture.did, header: {} })
+    await view.resolve({
+      did: fixture.did,
+      header: keyHeader(fixture.inception.event.k[0]),
+    })
+    await view.resolveHistoric?.({
+      did: fixture.did,
+      header: keyHeader(fixture.inception.event.k[0]),
+    })
     await view.resolveAgreementKey?.(fixture.did)
     await view.resolveMember?.({
       subject: fixture.did,
@@ -323,8 +345,14 @@ describe('createRegistryControllerResolver', () => {
     })
     loads.dids.length = 0
     const view = resolver.frozen()
-    await view.resolve({ did: fixture.did, header: {} })
-    await view.resolveHistoric?.({ did: fixture.did, header: {} })
+    await view.resolve({
+      did: fixture.did,
+      header: keyHeader(fixture.inception.event.k[0]),
+    })
+    await view.resolveHistoric?.({
+      did: fixture.did,
+      header: keyHeader(fixture.inception.event.k[0]),
+    })
     await view.resolveAgreementKey?.(fixture.did)
     await view.resolveMember?.({
       subject: fixture.did,
@@ -358,19 +386,22 @@ describe('createRegistryControllerResolver', () => {
     const key = folded.head.keys[0]
     if (key == null) throw new Error('Missing root key')
     for (const view of [resolver, resolver.frozen()]) {
-      await expect(view.resolve({ did: did, header: { kid: `#${key}` } })).resolves.toMatchObject({
-        alg: 'EdDSA',
+      await expect(
+        view.resolve({ did: did, header: { kid: keyTarget(key) } }),
+      ).resolves.toMatchObject({
+        alg: 'ML-DSA-65-Ed25519',
       })
       await expect(
-        view.resolveHistoric?.({ did: did, header: { kid: `#${key}` } }),
+        view.resolveHistoric?.({ did: did, header: { kid: keyTarget(key) } }),
       ).resolves.toMatchObject({
-        alg: 'EdDSA',
+        alg: 'ML-DSA-65-Ed25519',
       })
     }
   })
 })
 
 describe('saturated recorded log', () => {
+  let kid: string
   let log: ControllerLog
   let controller: string
   let member: { did: string; add: string; gen: number }
@@ -382,6 +413,9 @@ describe('saturated recorded log', () => {
     const add = log.events.find((signed) => signed.event.t === 'add')
     if (inception?.event.t !== 'icp' || add?.event.t !== 'add')
       throw new Error('Missing saturated fixture')
+    const key = (inception.event as InceptionEvent).k[0]
+    if (key == null) throw new Error('Missing controller key')
+    kid = keyTarget(key)
     controller = add.event.i
     member = { did: add.event.did, add: digestOf(add.event), gen: 0 }
     registry = await saturatedRegistry()
@@ -397,8 +431,13 @@ describe('saturated recorded log', () => {
       await expect(view.resolveMember?.({ subject: controller, member: member })).rejects.toThrow(
         /saturated/,
       )
-      await expect(view.resolveHistoric?.({ did: controller, header: {} })).resolves.toMatchObject({
-        alg: 'EdDSA',
+      await expect(
+        view.resolveHistoric?.({
+          did: controller,
+          header: { kid },
+        }),
+      ).resolves.toMatchObject({
+        alg: 'ML-DSA-65-Ed25519',
       })
     }
   })

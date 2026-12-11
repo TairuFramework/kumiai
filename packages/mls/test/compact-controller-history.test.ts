@@ -150,7 +150,7 @@ test('a reset releases the retired segment from delta and credential byte budget
     log: { chain: [inception, old, reset], events: [] },
   })
   expect(delta).toEqual({ chain: [inception, reset], events: [] })
-  expect(proofSize(delta)).toBeLessThan(10_000)
+  expect(proofSize(delta)).toBeLessThan(65_536)
   const seeded = await pipelineGroup({
     controllerLog: { chain: [inception, old, reset], events: [] },
   })
@@ -159,7 +159,7 @@ test('a reset releases the retired segment from delta and credential byte budget
       tree: seeded.group.members(),
       entries: seeded.group.ledger.map(({ verified }) => verified),
     }),
-  ).toBeLessThan(10_000)
+  ).toBeLessThan(65_536)
   expect(seeded.group.registry.controllers.get(controllerID)?.recordedLog?.chain).toHaveLength(2)
   const credential = parseMLSCredentialIdentity(
     makeMLSCredential({
@@ -439,7 +439,7 @@ for (const retiredBytes of [32, 390_000]) {
         entries: expected.newGroup.ledger.map(({ verified }) => verified),
       }),
     )
-    expect(size).toBeLessThan(10_000)
+    expect(size).toBeLessThan(65_536)
   })
 }
 

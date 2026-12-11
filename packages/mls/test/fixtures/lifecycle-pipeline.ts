@@ -9,7 +9,7 @@ import {
   epochHeads,
   type SignedEvent,
 } from '@kokuin/controller'
-import { createIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { createIdentity, type FullIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import {
   createApplicationMessage,
   createCommit,
@@ -53,6 +53,7 @@ import { deriveGroup, type GroupHandle } from '../../src/group-handle.js'
 import { treeBindings } from '../../src/group-tokens.js'
 import { processWelcome } from '../../src/group-welcome.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../../src/head.js'
+import { HISTORY_HORIZON } from '../../src/history.js'
 import { ledgerEntryDigest } from '../../src/ledger.js'
 import {
   bindingTokens,
@@ -164,7 +165,7 @@ export type TimedBindingParams = {
   iat: number
   exp: number
   parent?: string
-  issuer?: OwnIdentity
+  issuer?: FullIdentity
   prefix?: Array<SignedEvent>
 }
 
@@ -613,7 +614,7 @@ export async function oversizedBinding({ identity, iat, exp }: OversizedBindingP
     did: controllerID,
     prior: inception.event,
     snapshot: await snapshotForChain(controllerID, [inception]),
-    seal: 's'.repeat(393216),
+    seal: 's'.repeat(HISTORY_HORIZON),
   })
   return timedBinding({ identity, iat, exp, prefix: [inception, rotation] })
 }

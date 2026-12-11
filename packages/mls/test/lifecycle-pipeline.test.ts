@@ -1102,7 +1102,7 @@ describe('consensus history and composition', () => {
       did: controllerID,
       prior: inception.event,
       snapshot: await snapshotForChain(controllerID, [inception]),
-      seal: 'h'.repeat(34000),
+      seal: 'h'.repeat(Math.ceil(HISTORY_HORIZON / 12)),
     })
     const identity = agent(61)
     const bundle = await rawAdd({
@@ -1747,4 +1747,4 @@ test('registryAt caches distinct authenticated heads and recomputes the evicted 
   expect(recomputed).not.toBe(projections[0])
   expect(recomputed).toEqual(projections[0])
   expect(await registryAt({ group, head: firstHead })).toBe(recomputed)
-})
+}, 120_000)

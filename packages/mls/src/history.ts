@@ -13,7 +13,7 @@ import type { VerifiedLedgerEntry } from './ledger.js'
 import { DEVICE_ENTRY_TYPE } from './registry.js'
 import type { YieldOptions } from './types.js'
 
-export const HISTORY_HORIZON = 393_216
+export const HISTORY_HORIZON = 1_048_576
 export const MAX_EPOCH_EVENTS_FOR_LEAVES = 32
 export const SETTLE_PROMPT_EPOCH_EVENTS = 24
 

@@ -1,5 +1,12 @@
 import { CAPABILITY_DIGEST_PATTERN } from '@kokuin/capability'
-import { type ControllerLog, digestOf, isControllerLog, resolveBranches } from '@kokuin/controller'
+import {
+  type ControllerLog,
+  digestOf,
+  foldLog,
+  isControllerLog,
+  isKeyTarget,
+  resolveBranches,
+} from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
 import type { GroupAnchor } from './anchor.js'
@@ -503,6 +510,24 @@ export function recordedLogOf({
   controller,
 }: RecordedLogOfParams): ControllerLog | undefined {
   return registry.controllers.get(normalizeDID(controller))?.recordedLog
+}
+
+export type RecordedKeyDenialsParams = {
+  registry: DeviceRegistry
+  controllerID: string
+} & CryptoOptions &
+  YieldOptions
+
+export async function recordedKeyDenials({
+  registry,
+  controllerID,
+  ...options
+}: RecordedKeyDenialsParams): Promise<ReadonlySet<string>> {
+  const log = recordedLogOf({ registry, controller: controllerID })
+  if (log == null) return new Set()
+  const folded = await foldLog({ did: controllerID, input: log, ...options })
+  if (!folded.ok) throw new Error(folded.reason)
+  return new Set([...folded.head.deny].filter(isKeyTarget))
 }
 
 export type AssertRetainsKnownEffectsParams = {

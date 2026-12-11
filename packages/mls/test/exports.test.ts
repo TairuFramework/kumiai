@@ -1,3 +1,4 @@
+import { type InceptionEvent, keyTarget } from '@kokuin/controller'
 import { expect, test } from 'vitest'
 
 import {
@@ -146,8 +147,14 @@ test('registry controller resolution is available through the package entry poin
     prefix: log.chain,
     registry: await registryForLog({ controller: did, log }),
   })
-  await expect(resolver.frozen().resolve({ did: did, header: {} })).resolves.toMatchObject({
-    alg: 'EdDSA',
+  const inception = log.chain[0]?.event
+  if (inception?.t !== 'icp') throw new Error('Missing inception')
+  const key = (inception as InceptionEvent).k[0]
+  if (key == null) throw new Error('Missing controller key')
+  await expect(
+    resolver.frozen().resolve({ did: did, header: { kid: keyTarget(key) } }),
+  ).resolves.toMatchObject({
+    alg: 'ML-DSA-65-Ed25519',
   })
 })
 

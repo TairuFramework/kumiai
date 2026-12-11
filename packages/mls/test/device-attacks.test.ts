@@ -23,6 +23,7 @@ import {
   revokeDevice,
 } from '../src/group-device.js'
 import { CommitRejectedError } from '../src/group-handle.js'
+import { HISTORY_HORIZON } from '../src/history.js'
 import { signLedgerEntry } from '../src/ledger.js'
 import { DEVICE_ENTRY_TYPE, type DeviceValue } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
@@ -267,7 +268,7 @@ describe('attack: history hidden in advisory or clock entries', async () => {
     did: controllerID,
     prior: inception.event,
     snapshot: await snapshotForChain(controllerID, [inception]),
-    seal: 'a'.repeat(393216),
+    seal: 'a'.repeat(HISTORY_HORIZON),
   })
   const fields = [
     { proof: [inception, oversized] },
@@ -370,7 +371,7 @@ describe('attack: invalid lifecycle proofs keep their classifications', async ()
     did: controllerID,
     prior: inception.event,
     snapshot: await snapshotForChain(controllerID, [inception]),
-    seal: 'a'.repeat(393216),
+    seal: 'a'.repeat(HISTORY_HORIZON),
   })
   const rev = await authorityRevoke(target)
   const skipped = {

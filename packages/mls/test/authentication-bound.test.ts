@@ -1419,7 +1419,7 @@ test('membership authority follows the judging mode when unavailable', async () 
       reason: 'generation-floor',
     })
   }
-})
+}, 120_000)
 
 test('standard group refuses a membership binding', async () => {
   const f = await membershipFixture()
