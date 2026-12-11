@@ -1,7 +1,7 @@
 import type { ControllerLog } from '@kokuin/controller'
 import type { CryptoProvider as KokuinCryptoProvider } from '@kokuin/crypto'
 
-import type { ControllerBinding } from './credential.js'
+import type { ControllerBinding, ResolveControllerChain } from './credential.js'
 import type { KeyPackageBytes, PrivateKeyPackageBytes } from './engine/key-package-codec.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import type { CommitPolicyContext } from './policy.js'
@@ -9,6 +9,7 @@ import type { CommitPolicyContext } from './policy.js'
 export type { YieldOptions } from '@kokuin/token'
 
 export type GroupOptions = {
+  resolveControllerChain?: ResolveControllerChain
   capabilityTokens?: Array<string>
   resolveCarriedTokens?: () => Promise<Array<string>>
   controller?: ControllerBinding

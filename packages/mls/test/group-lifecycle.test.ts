@@ -13,17 +13,15 @@ import {
   snapshotOf,
 } from '@kokuin/controller'
 import { createIdentity, type OwnIdentity } from '@kokuin/token'
-import { defaultProposalTypes, encode, mlsMessageEncoder, nodeTypes } from 'ts-mls'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { mintTrustedGrant } from '../src/capability.js'
 import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
-import { parseMLSCredentialIdentity } from '../src/credential.js'
-import type { NativeState as EngineState } from '../src/engine/native-state.js'
 import { ownedLeaf } from '../src/engine/state-access.js'
-import { commitInvite, commitWithEntries, createInvite } from '../src/group-commit.js'
+import { commitInvite, createInvite } from '../src/group-commit.js'
 import { createGroup } from '../src/group-create.js'
 import type { GroupHandle } from '../src/group-handle.js'
+import { exportGroupInfo } from '../src/group-info.js'
 import {
   attestTreeTime,
   publishControllerLog,
@@ -31,43 +29,30 @@ import {
   renewLeaf,
   revokeWithProof,
 } from '../src/group-lifecycle.js'
-import { processWelcome } from '../src/group-welcome.js'
+import { joinGroupExternal, processWelcome } from '../src/group-welcome.js'
 import { controllerLogSize, HISTORY_HORIZON, historySize } from '../src/history.js'
 import { isLapsed, leafAt, treeTime } from '../src/lifecycle.js'
 import { verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { revocationOf } from '../src/registry.js'
 import {
   fixtureCarriedTokens,
-  fixtureLookup,
   fixtureOptions,
   rememberRawToken,
 } from './fixtures/capability-tokens.js'
-import {
-  denyEffects,
-  revokeChain,
-  rotateChain,
-  snapshotForChain,
-} from './fixtures/controller-chain.js'
+import { revokeChain, rotateChain, snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
-import {
-  bundleBytes,
-  commitProposals,
-  reconstructGroup as deriveGroup,
-  engineState,
-  publicPackageBytes,
-} from './fixtures/engine.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { bundleBytes, engineState, publicPackageBytes } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
   belowGateWelcome,
   controllerID,
   inception,
-  lowLevelExternal,
   lowLevelWelcome,
   pipelineGroup,
   rawApplication,
   rawBundle,
-  rawCommit,
   timedBinding,
   withoutHolderEvidence,
 } from './fixtures/lifecycle-pipeline.js'
@@ -333,139 +318,52 @@ describe('proof builders', () => {
   })
 })
 
-test('renewal and proof growth fail one byte above the exact history horizon, while shrinking reopens room', async () => {
+test('leaf renewal leaves history unchanged and ledger proof growth enforces the exact horizon', async () => {
   const { group, identity } = await pipelineGroup()
-  const [seed] = structuredClone(group.ledger)
-  expect(seed?.verified.entry.value).toMatchObject({
-    op: 'seed',
-    proof: asControllerLog([inception]),
+  const base = historySize({
+    tree: group.members(),
+    entries: group.ledger.map(({ verified }) => verified),
   })
-  const entries = group.ledger.map(({ verified }) => verified)
-  const base = historySize({ tree: group.members(), entries })
-  const probeRotation = await rotation([inception])
-  const proofTarget = agent(51).id
-  const room = controllerLogSize([
-    probeRotation,
-    await revoke([inception, probeRotation], proofTarget),
-  ])
-  const large = [inception, await rotation([inception], HISTORY_HORIZON - room - base)]
-  const near = await renewLeaf(
-    fixtureOptions({
-      now: Date.now,
-      group,
-      binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: large }),
-    }),
-  )
-  expect(historySize({ tree: near.newGroup.members(), entries })).toBe(HISTORY_HORIZON - room)
-  const atBoundary = [...large, await rotation(large, room)]
-  const accepted = await renewLeaf(
-    fixtureOptions({
-      now: Date.now,
-      group: near.newGroup,
-      binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: atBoundary }),
-    }),
-  )
-  expect(historySize({ tree: accepted.newGroup.members(), entries })).toBe(HISTORY_HORIZON)
-  const overBoundary = [...large, await rotation(large, room + 1)]
-  await expect(
-    renewLeaf(
-      fixtureOptions({
-        now: Date.now,
-        group: near.newGroup,
-        binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: overBoundary }),
-      }),
-    ),
-  ).rejects.toMatchObject({ reason: 'history-horizon' })
   const target = agent(51).id
-  const proofLog = async (bytes: number): Promise<Array<SignedEvent>> => {
-    const probe = [inception, await rotation([inception])]
-    const revBytes = controllerLogSize([await revoke(probe, target)])
-    const log: Array<SignedEvent> = [inception, await rotation([inception], bytes - revBytes)]
-    log.push(await revoke(log, target))
-    expect(controllerLogSize(log.slice(1))).toBe(bytes)
-    return log
-  }
-  const exactProof = await proofLog(room)
-  const proof = await revokeWithProof({
-    group: near.newGroup,
-    deny: [target],
-    log: asControllerLog(exactProof),
-  })
-  expect(proof.status).toBe('built')
-  if (proof.status !== 'built') throw new Error('Missing boundary proof')
-  expect(proof.result.newGroup.ledger.at(-1)?.verified.entry.value).toMatchObject({
-    proof: asControllerLog(JSON.parse(JSON.stringify(exactProof.slice(1)))),
-  })
+  const probe = [inception, await rotation([inception])]
+  const revokeBytes = controllerLogSize([await revoke(probe, target)])
+  const remaining = HISTORY_HORIZON - base
+  const chain: Array<SignedEvent> = [
+    inception,
+    await rotation([inception], remaining - revokeBytes),
+  ]
+  chain.push(await revoke(chain, target))
+  const result = await revokeWithProof({ group, deny: [target], log: asControllerLog(chain) })
+  expect(result.status).toBe('built')
+  if (result.status !== 'built') throw new Error('Missing proof')
   expect(
     historySize({
-      tree: proof.result.newGroup.members(),
-      entries: proof.result.newGroup.ledger.map(({ verified }) => verified),
+      tree: result.result.newGroup.members(),
+      entries: result.result.newGroup.ledger.map(({ verified }) => verified),
     }),
   ).toBe(HISTORY_HORIZON)
-  const tooLargeProof = await proofLog(room + 1)
-  await expect(
-    verifyLifecycleProof({
-      group: near.newGroup,
-      verified: {
-        issuer: identity.id,
-        entry: {
-          type: 'kumiai.device',
-          groupID: group.groupID,
-          subject: controllerID,
-          value: {
-            effects: denyEffects(tooLargeProof.slice(1), target),
-            removed: [],
-            op: 'revoke',
-            proof: asControllerLog(tooLargeProof.slice(1)),
-            revoked: [{ did: target }],
-          },
-        },
-      },
-    }),
-  ).rejects.toMatchObject({ reason: 'too-large' })
-  expect(
-    await revokeWithProof({
-      group: near.newGroup,
-      deny: [target],
-      log: asControllerLog(tooLargeProof),
-    }),
-  ).toEqual({
+  const over: Array<SignedEvent> = [
+    inception,
+    await rotation([inception], remaining - revokeBytes + 1),
+  ]
+  over.push(await revoke(over, target))
+  expect(await revokeWithProof({ group, deny: [target], log: asControllerLog(over) })).toEqual({
     status: 'not-provable',
     reason: 'too-large',
   })
-  const resetLog = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
-  const shrunk = await renewLeaf(
+  const renewed = await renewLeaf(
     fixtureOptions({
       now: Date.now,
-      group: near.newGroup,
-      binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: resetLog }),
+      group,
+      binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: chain }),
     }),
   )
-  const reset = await revokeWithProof({
-    group: shrunk.newGroup,
-    reset: true,
-    log: asControllerLog(resetLog),
-  })
-  expect(reset.status).toBe('built')
-  if (reset.status !== 'built') throw new Error('Missing reset')
-  const reopened: Array<SignedEvent> = [...resetLog, await rotation(resetLog, room)]
-  reopened.push(await revoke(reopened, target))
   expect(
-    (
-      await revokeWithProof({
-        group: reset.result.newGroup,
-        deny: [target],
-        log: asControllerLog(reopened),
-      })
-    ).status,
-  ).toBe('built')
-  expect(group.ledger).toEqual([seed])
-  const node = engineState(shrunk.newGroup).ratchetTree[0]
-  expect(node?.nodeType).toBe(nodeTypes.leaf)
-  if (node?.nodeType === nodeTypes.leaf && 'identity' in node.leaf.credential)
-    expect(parseMLSCredentialIdentity(node.leaf.credential.identity).controller?.prefix).toEqual(
-      resetLog,
-    )
+    historySize({
+      tree: renewed.newGroup.members(),
+      entries: group.ledger.map(({ verified }) => verified),
+    }),
+  ).toBe(base)
 })
 
 type ParentGrantParams = {
@@ -634,70 +532,29 @@ test('strips skipped events, and rejects wrong-controller, detached and higher-g
   ).toEqual({ status: 'not-provable', reason: 'needs-reset' })
 })
 
-test('exact-size Add and external replacement growth reject on author and receive paths', async () => {
+test('Add and external replacement resolve large heads without growing leaf history', async () => {
   const { group, identity } = await pipelineGroup()
   const peer = agent(51)
-  const fixture = await lowLevelWelcome({
+  const chain = [inception, await rotation([inception], HISTORY_HORIZON + 1)]
+  const added = await lowLevelWelcome({
     group,
     identity: peer,
-    binding: await timedBinding({ identity: peer, iat: 100, exp: 200 }),
+    binding: await timedBinding({ identity: peer, iat: 100, exp: 200, prefix: chain }),
   })
-  const entries = fixture.author.ledger.map(({ verified }) => verified)
-  const base = historySize({ tree: fixture.author.members(), entries })
-  const replacementRotation = await rotation([inception])
-  const room = controllerLogSize([replacementRotation]) - 1
-  const prefix = [inception, await rotation([inception], HISTORY_HORIZON - room - base)]
-  const near = (
-    await renewLeaf(
-      fixtureOptions({
-        now: Date.now,
-        group: fixture.author,
-        binding: await timedBinding({ identity, iat: 150, exp: 250, prefix }),
-      }),
-    )
-  ).newGroup
-  const newDevice = agent(61)
-  expect(historySize({ tree: near.members(), entries })).toBe(HISTORY_HORIZON - room)
-  const small = [inception, replacementRotation]
-  const bundle = await rawBundle({
-    group: near,
-    identity: newDevice,
-    binding: await timedBinding({ identity: newDevice, iat: 150, exp: 250, prefix: small }),
-  })
-  const proposals = [
-    { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
-  ] as const
-  await expect(
-    commitWithEntries({
-      ratchetTreeExtension: true,
-      group: near,
-      proposals: commitProposals([...proposals]),
-      enacted: [],
-      requireAdmin: false,
-    }),
-  ).rejects.toMatchObject({ reason: 'history-horizon' })
-  const hostile = await rawCommit({ group: near, proposals: [...proposals] })
-  await expect(
-    near.processMessage({
-      resolveCarriedTokens: async () =>
-        fixtureCarriedTokens(encode(mlsMessageEncoder, hostile.commit)),
-      message: encode(mlsMessageEncoder, hostile.commit),
-    }),
-  ).rejects.toMatchObject({ reason: 'binding' })
-  const longer = [...prefix, await rotation(prefix, room + 1)]
-  const external = await lowLevelExternal({
-    group: near,
+  expect(historySize({ tree: added.author.members(), entries: [] })).toBe(0)
+  const externalBinding = await timedBinding({ identity, iat: 150, exp: 250, prefix: chain })
+  const { groupInfo } = await exportGroupInfo({ group: added.author })
+  const external = await joinGroupExternal({
+    now: Date.now,
     identity,
-    binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: longer }),
+    groupInfo,
+    credential: added.author.credential,
+    resync: true,
+    controller: externalBinding,
+    options: fixtureOptions({ controller: externalBinding }),
+    ledgerEntries: added.author.ledgerTokens,
   })
-  await expect(
-    near.processMessage({
-      resolveCarriedTokens: async () => fixtureCarriedTokens(external),
-      message: external,
-    }),
-  ).rejects.toMatchObject({
-    reason: 'binding',
-  })
+  expect(historySize({ tree: external.group.members(), entries: [] })).toBe(0)
 })
 
 test('a proof removing the newest leaf preserves tree time for the removed receiver', async () => {
@@ -725,29 +582,18 @@ test('a proof removing the newest leaf preserves tree time for the removed recei
   expect(fixture.joined.registry).toEqual(built.result.newGroup.registry)
 })
 
-test('renewal can shorten history while the group is already above the horizon', async () => {
+test('renewal does not count a large resolved controller chain', async () => {
   const { group, identity } = await pipelineGroup()
-  const prefix = [inception, await rotation([inception], HISTORY_HORIZON + 2_048)]
-  const inflated = await rawCommit({
-    group,
-    binding: await timedBinding({ identity, iat: 150, exp: 250, prefix }),
-  })
-  const oversized = await deriveGroup({
-    capabilityTokens: [...fixtureLookup().held.values()],
-    group,
-    state: inflated.newState as EngineState,
-  })
-  expect(historySize({ tree: oversized.members(), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
-  const shrunk = await renewLeaf(
+  const prefix = [inception, await rotation([inception], HISTORY_HORIZON + 2048)]
+  const renewed = await renewLeaf(
     fixtureOptions({
       now: Date.now,
-      group: oversized,
-      binding: await timedBinding({ identity, iat: 150, exp: 250 }),
+      group,
+      binding: await timedBinding({ identity, iat: 150, exp: 250, prefix }),
     }),
   )
-  expect(historySize({ tree: shrunk.newGroup.members(), entries: [] })).toBe(
-    historySize({ tree: group.members(), entries: [] }),
-  )
+  expect(historySize({ tree: renewed.newGroup.members(), entries: [] })).toBe(0)
+  expect(renewed.newGroup.registry).toEqual(group.registry)
 })
 
 test('a deny after a recorded reset uses an attached suffix', async () => {
@@ -1227,7 +1073,12 @@ async function clockGroup(members = 2, onlyFirst = false) {
       now: Date.now,
       identity: a.identity,
       groupID: 'membership-clocks',
-      controller: { id: f.did, prefix: f.log.chain, member: { add: a.add, g: 0 }, iat: 100 },
+      controller: {
+        id: f.did,
+        head: fixtureHead(f.log.chain),
+        member: { add: a.add, g: 0 },
+        iat: 100,
+      },
       controllerLog: log,
       resolveLedgerEntries: async (ids) =>
         ids.map((id) => {
@@ -1253,7 +1104,7 @@ test('membership-only group advances through attest clocks from two members', as
     identity: b.identity,
     binding: {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       member: { add: b.add, g: 0 },
       iat: 100,
     },
@@ -1393,7 +1244,7 @@ test("commitInvite bundling a second member's add keeps tree time", async () => 
     identity: b.identity,
     binding: {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       member: { add: b.add, g: 0 },
       iat: 100,
     },
@@ -1408,6 +1259,7 @@ test("commitInvite bundling a second member's add keeps tree time", async () => 
   expect(result.newGroup.ledger.at(-1)?.verified.entry.value).toEqual({ op: 'clock', time: 100 })
   expect(await treeTime({ group: result.newGroup, controllerID: f.did })).toBe(100)
   const joined = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: b.identity,
     invite,
     welcome: result.welcomeMessage,
@@ -1427,7 +1279,7 @@ test('removing an attestor keeps tree time', async () => {
     identity: b.identity,
     binding: {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       member: { add: b.add, g: 0 },
       iat: 100,
     },

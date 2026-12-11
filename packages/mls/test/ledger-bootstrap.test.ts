@@ -17,6 +17,7 @@ import { computeHead, genesisHead, LedgerIncompleteError, readLedgerHead } from 
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
 import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineState, restoreFromState } from './fixtures/engine.js'
 
 type Fixture = {
@@ -83,7 +84,10 @@ async function inviteMember({
     invite,
     welcome: commit.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: fixture.resolveLedgerEntries,
+    },
   })
   return { admin: commit.newGroup, group }
 }
@@ -147,7 +151,10 @@ async function rejoin({
     groupInfo,
     credential: stale.credential,
     resync: true,
-    options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: fixture.resolveLedgerEntries,
+    },
   })
   await live.processMessage({
     resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),

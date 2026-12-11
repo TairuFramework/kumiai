@@ -18,6 +18,7 @@ import { createRegistryControllerResolver, prefixRelation } from '../src/embedde
 import { type DeviceRegistry, denySetOf, registryForLog, registrySeed } from '../src/registry.js'
 import { rotateChain } from './fixtures/controller-chain.js'
 import { buildEpoch, saturatedLog, saturatedRegistry } from './fixtures/controller-epoch.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 const loads = vi.hoisted(() => ({ dids: [] as Array<string>, recorded: 0 }))
 vi.mock('@kokuin/controller', async (importOriginal) => {
@@ -173,7 +174,11 @@ describe('createRegistryControllerResolver', () => {
     const resolver = createRegistryControllerResolver({
       controllerID: fixture.did,
       prefix: [fixture.inception],
-      registry: await registryForLog({ controller: fixture.did, log: fixture.log }),
+      registry: await registryForLog({
+        resolveControllerChain: fixtureResolveControllerChain,
+        controller: fixture.did,
+        log: fixture.log,
+      }),
     })
     for (const view of [resolver, resolver.frozen()]) {
       for (const did of [member.did, normalizeDID(member.did)]) {
@@ -203,7 +208,11 @@ describe('createRegistryControllerResolver', () => {
     const resolver = createRegistryControllerResolver({
       controllerID: fixture.did,
       prefix: [fixture.inception],
-      registry: await registryForLog({ controller: fixture.did, log: fixture.log }),
+      registry: await registryForLog({
+        resolveControllerChain: fixtureResolveControllerChain,
+        controller: fixture.did,
+        log: fixture.log,
+      }),
     })
     for (const view of [resolver, resolver.frozen()]) {
       await expect(
@@ -239,7 +248,11 @@ describe('createRegistryControllerResolver', () => {
       const resolver = createRegistryControllerResolver({
         controllerID: fixture.did,
         prefix,
-        registry: await registryForLog({ controller: fixture.did, log }),
+        registry: await registryForLog({
+          resolveControllerChain: fixtureResolveControllerChain,
+          controller: fixture.did,
+          log,
+        }),
       })
       for (const view of [resolver, resolver.frozen()]) {
         await expect(
@@ -266,7 +279,11 @@ describe('createRegistryControllerResolver', () => {
     if (member == null) throw new Error('Missing member')
     for (const registry of [
       registrySeed(),
-      await registryForLog({ controller: fixture.did, log: fixture.log }),
+      await registryForLog({
+        resolveControllerChain: fixtureResolveControllerChain,
+        controller: fixture.did,
+        log: fixture.log,
+      }),
     ]) {
       const resolver = createRegistryControllerResolver({
         controllerID: fixture.did,
@@ -294,7 +311,11 @@ describe('createRegistryControllerResolver', () => {
 
   test('frozen view keeps the registry deny set', async () => {
     const registry = withDenied(
-      await registryForLog({ controller: did, log: { chain: [inception], events: [] } }),
+      await registryForLog({
+        resolveControllerChain: fixtureResolveControllerChain,
+        controller: did,
+        log: { chain: [inception], events: [] },
+      }),
       'did:key:zDenied',
     )
     const resolver = createRegistryControllerResolver({
@@ -314,7 +335,11 @@ describe('createRegistryControllerResolver', () => {
     const view = createRegistryControllerResolver({
       controllerID: fixture.did,
       prefix: fixture.log.chain,
-      registry: await registryForLog({ controller: fixture.did, log: fixture.log }),
+      registry: await registryForLog({
+        resolveControllerChain: fixtureResolveControllerChain,
+        controller: fixture.did,
+        log: fixture.log,
+      }),
     }).frozen()
     loads.recorded = 0
     await view.resolve({
@@ -341,7 +366,11 @@ describe('createRegistryControllerResolver', () => {
     const resolver = createRegistryControllerResolver({
       controllerID: fixture.did,
       prefix: fixture.log.chain,
-      registry: await registryForLog({ controller: fixture.did, log: fixture.log }),
+      registry: await registryForLog({
+        resolveControllerChain: fixtureResolveControllerChain,
+        controller: fixture.did,
+        log: fixture.log,
+      }),
     })
     loads.dids.length = 0
     const view = resolver.frozen()
@@ -375,7 +404,11 @@ describe('createRegistryControllerResolver', () => {
   })
 
   test('key resolution uses the prefix even when the registry has a later rotation', async () => {
-    const registry = await registryForLog({ controller: did, log: rotated })
+    const registry = await registryForLog({
+      resolveControllerChain: fixtureResolveControllerChain,
+      controller: did,
+      log: rotated,
+    })
     const resolver = createRegistryControllerResolver({
       controllerID: did,
       prefix: [inception],

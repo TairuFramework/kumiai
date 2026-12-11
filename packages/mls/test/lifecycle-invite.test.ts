@@ -47,6 +47,7 @@ import {
 } from './fixtures/capability-tokens.js'
 import { snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { buildBoundKeyPackageBundle, joinBoundDevice } from './fixtures/device-harness.js'
 import {
   bundleBytes,
@@ -104,6 +105,7 @@ test('membership and Welcome require a recipient and no role token', async () =>
     invite,
   })
   const { group: joined } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: bob,
     invite,
     welcome: result.welcomeMessage,
@@ -142,6 +144,7 @@ test('the recipient binds both commit and Welcome, independent of ledger entries
   })
   await expect(
     processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite: wrong,
       welcome: result.welcomeMessage,
@@ -194,6 +197,7 @@ test('consumer entries ride Add atomically and a concurrent consent loses the ep
     invite,
   })
   const consumer = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: bob,
     invite,
     welcome: first.welcomeMessage,
@@ -325,6 +329,7 @@ test('Welcome admits a live leaf while preserving a lapsed existing leaf', async
   })
   if (added.result.welcome == null) throw new Error('Missing Welcome')
   const { group: joined } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: bob,
     invite,
     welcome: encode(mlsMessageEncoder, added.result.welcome),
@@ -345,6 +350,7 @@ test.each([99, 100])('Welcome refuses admitted expiry %s at tree time 100', asyn
   if (added.result.welcome == null) throw new Error('Missing Welcome')
   await expect(
     processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeBytes(added.result.welcome.welcome),
@@ -379,6 +385,7 @@ test.each([
       const added = await rawAdd({ group, identity: bob, binding })
       if (added.result.welcome == null) throw new Error('Missing Welcome')
       const welcome = processWelcome({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         identity: bob,
         invite,
         welcome: welcomeBytes(added.result.welcome.welcome),
@@ -393,7 +400,10 @@ test.each([
       })
       const { groupInfo } = await exportGroupInfo({ group: author })
       const external = joinGroupExternal({
-        options: { capabilityTokens: bindingTokens(binding) },
+        options: {
+          resolveControllerChain: fixtureResolveControllerChain,
+          capabilityTokens: bindingTokens(binding),
+        },
         now: Date.now,
         identity: bob,
         groupInfo,
@@ -440,6 +450,7 @@ test.each([
     const added = await rawAdd({ group, identity: bob, binding })
     if (added.result.welcome == null) throw new Error('Missing Welcome')
     const welcome = processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeBytes(added.result.welcome.welcome),
@@ -454,7 +465,10 @@ test.each([
     })
     const { groupInfo } = await exportGroupInfo({ group: author })
     const external = joinGroupExternal({
-      options: { capabilityTokens: bindingTokens(binding) },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        capabilityTokens: bindingTokens(binding),
+      },
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -502,6 +516,7 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
     }
     await expect(
       processWelcome({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         identity: bob,
         invite,
         welcome: welcomeBytes(added.result.welcome.welcome),
@@ -511,7 +526,10 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
     const { groupInfo } = await exportGroupInfo({ group: invalid })
     await expect(
       joinGroupExternal({
-        options: { capabilityTokens: bindingTokens(binding) },
+        options: {
+          resolveControllerChain: fixtureResolveControllerChain,
+          capabilityTokens: bindingTokens(binding),
+        },
         now: Date.now,
         identity,
         groupInfo,
@@ -534,6 +552,7 @@ test("Welcome refuses a recipient using another member's joining key package", a
   if (added.result.welcome == null) throw new Error('Missing Welcome')
   await expect(
     processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeBytes(added.result.welcome.welcome),
@@ -598,16 +617,17 @@ async function oversizedJoinGroup() {
     })
     group = fixture.author
   }
-  expect(historySize({ tree: group.members(), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
+  expect(historySize({ tree: group.members(), entries: [] })).toBe(0)
   return { group, identity: setup.identity, target: agent(82) }
 }
 
-test('external replacement may shrink history while remaining above the horizon', async () => {
+test('external replacement does not count resolved leaf history', async () => {
   const { group, target } = await oversizedJoinGroup()
   const sizeBefore = historySize({ tree: group.members(), entries: [] })
   const { groupInfo } = await exportGroupInfo({ group })
   const result = await joinGroupExternal({
     options: {
+      resolveControllerChain: fixtureResolveControllerChain,
       capabilityTokens: bindingTokens(await timedBinding({ identity: target, iat: 150, exp: 300 })),
     },
     now: Date.now,
@@ -618,8 +638,8 @@ test('external replacement may shrink history while remaining above the horizon'
     controller: await timedBinding({ identity: target, iat: 150, exp: 300 }),
   })
   const sizeAfter = historySize({ tree: result.group.members(), entries: [] })
-  expect(sizeAfter).toBeGreaterThan(HISTORY_HORIZON)
-  expect(sizeAfter).toBeLessThan(sizeBefore)
+  expect(sizeAfter).toBe(0)
+  expect(sizeAfter).toBe(sizeBefore)
   await group.processMessage({
     resolveCarriedTokens: async () => result.carriedTokens,
     message: result.commitMessage,
@@ -631,7 +651,7 @@ test('external replacement may shrink history while remaining above the horizon'
   expect(historySize({ tree: group.members(), entries: [] })).toBe(sizeAfter)
 })
 
-test('Welcome may join a shrinking Remove and Add above the horizon', async () => {
+test('Welcome accepts Remove and Add without counting resolved leaf history', async () => {
   const { group, identity, target } = await oversizedJoinGroup()
   const sizeBefore = historySize({ tree: group.members(), entries: [] })
   const bob = agent(61)
@@ -668,9 +688,10 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
     tree: treeSnapshot(nativeState(nativeState(result.state)).ratchetTree),
     entries: [],
   })
-  expect(sizeAfter).toBeGreaterThan(HISTORY_HORIZON)
-  expect(sizeAfter).toBeLessThan(sizeBefore)
+  expect(sizeAfter).toBe(0)
+  expect(sizeAfter).toBe(sizeBefore)
   const { group: joined } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: bob,
     invite,
     welcome: result.welcome,
@@ -685,37 +706,37 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
   expect(joined.findMemberLeafIndex(bob.id)).toBeDefined()
 })
 
-test('the commit gate still refuses growing history above the horizon', async () => {
+test('the commit gate admits additional heads without leaf history growth', async () => {
   const { group } = await oversizedJoinGroup()
   const added = await rawAdd({
     group,
     identity: agent(61),
     binding: await timedBinding({ identity: agent(61), iat: 102, exp: 300 }),
   })
-  expect(
-    historySize({ tree: treeSnapshot(added.result.newState.ratchetTree), entries: [] }),
-  ).toBeGreaterThan(historySize({ tree: group.members(), entries: [] }))
+  expect(historySize({ tree: treeSnapshot(added.result.newState.ratchetTree), entries: [] })).toBe(
+    historySize({ tree: group.members(), entries: [] }),
+  )
+  const author = group.clone()
   const previous = engineState(group)
   await expect(
     group.processMessage({
       resolveCarriedTokens: async () => fixtureCarriedTokens(added.message),
       message: added.message,
     }),
-  ).rejects.toMatchObject({
-    reason: 'binding',
-  })
-  expect(engineState(group)).toBe(previous)
+  ).resolves.toBeNull()
+  expect(engineState(group)).not.toBe(previous)
   await expect(
     commitWithEntries({
+      now: Date.now,
       ratchetTreeExtension: true,
-      group,
+      group: author,
       proposals: commitProposals([
         { proposalType: defaultProposalTypes.add, add: { keyPackage: added.bundle.publicPackage } },
       ]),
       enacted: [],
     }),
-  ).rejects.toMatchObject({ reason: 'history-horizon' })
-  expect(engineState(group)).toBe(previous)
+  ).resolves.toMatchObject({ commit: expect.any(Uint8Array) })
+  expect(author.epoch).toBe(previous.groupContext.epoch)
 })
 
 async function membershipLeaf(lease = 1000) {
@@ -726,7 +747,7 @@ async function membershipLeaf(lease = 1000) {
   const { group, identity } = await pipelineGroup({ controllerLog: epoch.log })
   const binding: ControllerBinding = {
     id: epoch.did,
-    prefix: epoch.log.chain,
+    head: fixtureHead(epoch.log.chain),
     member: { add: member.add, g: epoch.head.gen },
     iat: 9_000_000,
   }
@@ -743,7 +764,7 @@ async function membershipLeaf(lease = 1000) {
   return { ...epoch, group, identity, member, binding, leaf, floor }
 }
 
-test('judging the same projection again does not re-verify its controller log', async () => {
+test('judging a head again verifies its chain in each operation', async () => {
   const f = await membershipLeaf()
   let verified = 0
   const crypto: CryptoProvider = {
@@ -768,6 +789,7 @@ test('judging the same projection again does not re-verify its controller log', 
       crypto,
     })
     return await leafExpiry({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       binding: f.binding,
       registry,
@@ -779,7 +801,7 @@ test('judging the same projection again does not re-verify its controller log', 
   const first = verified
   expect(first).toBeGreaterThan(0)
   expect(await judge()).toBe(1000)
-  expect(verified).toBe(first)
+  expect(verified).toBeGreaterThan(first)
 
   const log = registry.controllers.get(normalizeDID(f.did))?.recordedLog
   if (log == null) throw new Error('Missing recorded log')
@@ -809,6 +831,7 @@ test('membership leaf lapses at its lease end by tree time', async () => {
   const f = await membershipLeaf()
   expect(
     await leafExpiry({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       binding: f.binding,
       registry: f.group.registry,
@@ -853,7 +876,13 @@ test('renewal reaches a membership leaf through a log entry', async () => {
   ])
   const registry = f.floor(1500)
   expect(
-    await leafExpiry({ tokens: fixtureLookup(), binding: f.binding, registry, controller: f.did }),
+    await leafExpiry({
+      resolveControllerChain: fixtureResolveControllerChain,
+      tokens: fixtureLookup(),
+      binding: f.binding,
+      registry,
+      controller: f.did,
+    }),
   ).toBe(2000)
   expect(await isLapsed({ group: f.group, leaf: ownedLeaf(f.leaf), registry })).toBe(false)
   await expect(
@@ -901,7 +930,13 @@ test('an unavailable membership lease keeps existing leaves and refuses admissio
   const f = await membershipLeaf()
   const registry = { ...structuredClone(f.group.registry), controllers: new Map() }
   expect(
-    await leafExpiry({ tokens: fixtureLookup(), binding: f.binding, registry, controller: f.did }),
+    await leafExpiry({
+      resolveControllerChain: fixtureResolveControllerChain,
+      tokens: fixtureLookup(),
+      binding: f.binding,
+      registry,
+      controller: f.did,
+    }),
   ).toBeUndefined()
   expect(await isLapsed({ group: f.group, leaf: ownedLeaf(f.leaf), registry })).toBe(false)
   await expect(
@@ -926,7 +961,7 @@ async function stagedWelcome(membership = false, carriesAdd = true) {
   const joiner = membership ? member.identity : agent(61)
   const binding: ControllerBinding = {
     id: epoch.did,
-    prefix: epoch.log.chain,
+    head: fixtureHead(epoch.log.chain),
     ...(membership
       ? { member: { add: member.add, g: epoch.head.gen }, iat: 100 }
       : {
@@ -1022,6 +1057,7 @@ test.each([
     if (leaf == null) throw new Error('Missing joiner')
     expect(
       await leafExpiry({
+        resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup(),
         binding: f.binding,
         registry,

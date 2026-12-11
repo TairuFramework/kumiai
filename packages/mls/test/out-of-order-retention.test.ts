@@ -12,6 +12,7 @@ import {
 import { KUMIAI_KEY_RETENTION_CONFIG } from '../src/group-context.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   constructFromEngine,
   decodeEngine,
@@ -39,6 +40,7 @@ async function twoMemberGroup(groupID: string) {
     for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
   }
   const { group: created } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: alice,
     groupID,
@@ -51,7 +53,11 @@ async function twoMemberGroup(groupID: string) {
     permission: 'member',
   })
   publish(invite)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: bob,
+  })
   const added = await commitInvite({
     now: Date.now,
     group: created,
@@ -63,7 +69,7 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries },
+    options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
   })
   return { aliceGroup: added.newGroup, bobGroup, resolveLedgerEntries }
 }

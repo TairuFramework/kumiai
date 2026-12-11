@@ -7,7 +7,6 @@ import {
 import type { CryptoOptions } from '@kokuin/token'
 
 import { foldControllerLog } from './controller-log.js'
-import { parseMLSCredentialIdentity } from './credential.js'
 import type { TreeView } from './engine/tree.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { DEVICE_ENTRY_TYPE } from './registry.js'
@@ -68,12 +67,8 @@ export type HistorySizeParams = {
   entries: ReadonlyArray<VerifiedLedgerEntry>
 }
 
-export function historySize({ tree, entries }: HistorySizeParams): number {
+export function historySize({ entries }: HistorySizeParams): number {
   let size = 0
-  for (const leaf of tree.leaves()) {
-    const binding = parseMLSCredentialIdentity(leaf.identity).controller
-    if (binding != null) size += controllerLogSize(binding.prefix)
-  }
   for (const { entry } of entries) {
     if (
       entry.type !== DEVICE_ENTRY_TYPE ||

@@ -11,6 +11,7 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { GroupOptions, Invite } from '../src/types.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 function mapResolver(tokens: Map<string, string>): GroupOptions['resolveLedgerEntries'] {
   return async (ids) => ids.map((id) => tokens.get(id)).filter((t): t is string => t != null)
@@ -30,6 +31,7 @@ describe('a Welcome delivered a second time', () => {
     const tokens = new Map<string, string>()
 
     const { group: aliceGroup } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'welcome-redelivery',
@@ -41,7 +43,11 @@ describe('a Welcome delivered a second time', () => {
       permission: 'member',
     })
     publishInvite(tokens, invite)
-    const bobKeyBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKeyBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: bob,
+    })
     const { welcomeMessage, newGroup: groupWithBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -54,7 +60,10 @@ describe('a Welcome delivered a second time', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      options: { resolveLedgerEntries: mapResolver(tokens) },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: mapResolver(tokens),
+      },
     })
     expect(bobGroup.epoch).toBe(1n)
     expect(bobGroup.memberCount).toBe(2)
@@ -66,7 +75,11 @@ describe('a Welcome delivered a second time', () => {
       permission: 'member',
     })
     publishInvite(tokens, carolInvite)
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: carol,
+    })
     const { commitMessage: addCarol, newGroup: groupWithCarol } = await commitInvite({
       now: Date.now,
       group: groupWithBob,
@@ -82,7 +95,10 @@ describe('a Welcome delivered a second time', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      options: { resolveLedgerEntries: mapResolver(tokens) },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: mapResolver(tokens),
+      },
     })
 
     expect(rejoined).not.toBe(bobGroup)
@@ -117,6 +133,7 @@ describe('a Welcome delivered a second time', () => {
     const tokens = new Map<string, string>()
 
     const { group: aliceGroup } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'welcome-redelivery-same-epoch',
@@ -128,7 +145,11 @@ describe('a Welcome delivered a second time', () => {
       permission: 'member',
     })
     publishInvite(tokens, invite)
-    const bobKeyBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKeyBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: bob,
+    })
     const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -161,6 +182,7 @@ describe('the safe join path', () => {
     const tokens = new Map<string, string>()
 
     const { group: aliceGroup } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'join-once',
@@ -172,7 +194,11 @@ describe('the safe join path', () => {
       permission: 'member',
     })
     publishInvite(tokens, invite)
-    const bobKeyBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKeyBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: bob,
+    })
     const { welcomeMessage, newGroup: groupWithBob } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -202,7 +228,11 @@ describe('the safe join path', () => {
       permission: 'member',
     })
     publishInvite(tokens, carolInvite)
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: carol,
+    })
     const { commitMessage: addCarol, newGroup: groupWithCarol } = await commitInvite({
       now: Date.now,
       group: groupWithBob,
@@ -232,6 +262,7 @@ describe('the safe join path', () => {
     const tokens = new Map<string, string>()
 
     const { group: aliceGroup } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'second-group',
@@ -243,7 +274,11 @@ describe('the safe join path', () => {
       permission: 'member',
     })
     publishInvite(tokens, invite)
-    const bobKeyBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bobKeyBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: bob,
+    })
     const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,

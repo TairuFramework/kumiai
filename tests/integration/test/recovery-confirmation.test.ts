@@ -44,6 +44,7 @@ import {
   type Protocols,
 } from './app-lane-e2e.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { drainUntil } from './fixtures/drain.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
@@ -140,7 +141,11 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { crypto, resolveLedgerEntries: bobSlot.resolve },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        crypto,
+        resolveLedgerEntries: bobSlot.resolve,
+      },
     })
   ).group
   const carolID = randomIdentity({ crypto })
@@ -169,7 +174,7 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
         invite: offered.invite,
         welcome: commit.welcomeMessage,
         keyPackageBundle: material,
-        options: { crypto },
+        options: { resolveControllerChain: fixtureResolveControllerChain, crypto },
       })
     ).group
   }

@@ -30,6 +30,7 @@ import {
   createConformanceCommitter,
   createConformanceTransition,
 } from './fixtures/commit-transition.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   createHubHandoverBuilder,
   createOverCapHandoverBuilder,
@@ -148,6 +149,7 @@ testPendingGroupCryptoConformance({
     })
     const restore = async () => {
       const handle = await restoreGroupState({
+        resolveControllerChain: fixtureResolveControllerChain,
         serialized: { ...serializeGroupState(member.handle), mlsState: store.state },
         resolveLedgerEntries: member.slot.resolve,
       })

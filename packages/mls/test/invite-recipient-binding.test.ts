@@ -15,6 +15,7 @@ import {
 } from '../src/index.js'
 import { signLedgerEntry } from '../src/ledger.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineKeyPackage, publicPackageBytes } from './fixtures/engine.js'
 
 describe('InviteRecipientMismatchError', () => {
@@ -55,6 +56,7 @@ describe('commitInvite binds the key package to the invite recipient', () => {
     const mallory = randomIdentity()
 
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'g-substitution',
@@ -67,6 +69,7 @@ describe('commitInvite binds the key package to the invite recipient', () => {
     })
 
     const malloryBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: mallory,
       capabilities: controlCapabilities(),
@@ -92,7 +95,12 @@ describe('commitInvite binds the key package to the invite recipient', () => {
     const bob = randomIdentity()
     const mallory = randomIdentity()
 
-    const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'g-no-advance' })
+    const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: alice,
+      groupID: 'g-no-advance',
+    })
     const { invite } = await createInvite({
       group,
       identity: alice,
@@ -100,6 +108,7 @@ describe('commitInvite binds the key package to the invite recipient', () => {
       permission: 'member',
     })
     const malloryBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: mallory,
       capabilities: controlCapabilities(),
@@ -110,6 +119,7 @@ describe('commitInvite binds the key package to the invite recipient', () => {
     ).rejects.toThrow(InviteRecipientMismatchError)
 
     const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: bob,
       capabilities: controlCapabilities(),
@@ -128,8 +138,14 @@ describe('commitInvite binds the key package to the invite recipient', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'g-honest' })
+    const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: alice,
+      groupID: 'g-honest',
+    })
     const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: bob,
       capabilities: controlCapabilities(),
@@ -149,6 +165,7 @@ describe('commitInvite binds the key package to the invite recipient', () => {
     })
 
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -165,8 +182,14 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'g-no-role' })
+    const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: alice,
+      groupID: 'g-no-role',
+    })
     const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: bob,
       capabilities: controlCapabilities(),
@@ -199,11 +222,13 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     const carol = randomIdentity()
 
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'g-promotion-ride',
     })
     const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: bob,
       capabilities: controlCapabilities(),
@@ -246,6 +271,7 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     }
 
     const bobSecondBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: bob,
       capabilities: controlCapabilities(),
@@ -264,6 +290,7 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     expect(thrown.actualDID).toBe(bob.id)
 
     const carolBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: carol,
       capabilities: controlCapabilities(),
@@ -283,11 +310,13 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     const bob = randomIdentity()
 
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'g-empty-enacted',
     })
     const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: bob,
       capabilities: controlCapabilities(),
@@ -311,6 +340,7 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     const dave = randomIdentity()
 
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'g-grant-order',
@@ -340,6 +370,7 @@ describe('commitInvite refuses an invite it cannot bind', () => {
       ledgerEntries: [...group.ledgerTokens, carolToken, daveToken],
     }
     const daveBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: dave,
       capabilities: controlCapabilities(),
@@ -370,8 +401,14 @@ describe('commitInvite refuses an invite it cannot bind', () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
-    const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'g-x509' })
+    const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: alice,
+      groupID: 'g-x509',
+    })
     const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: bob,
       capabilities: controlCapabilities(),
@@ -409,11 +446,13 @@ describe('commitInvite normalizes both DIDs before comparing', () => {
     })
 
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'g-peer4-longform',
     })
     const bobBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: bob,
       capabilities: controlCapabilities(),
@@ -434,6 +473,7 @@ describe('commitInvite normalizes both DIDs before comparing', () => {
       invite,
     })
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -448,14 +488,23 @@ describe('commitInvite normalizes both DIDs before comparing', () => {
 test('commitInvite refuses an empty recipient credential ID', async () => {
   const identity = randomIdentity()
   const recipient = randomIdentity()
-  const { group } = await createGroup({ now: Date.now, identity, groupID: 'empty-recipient' })
+  const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity,
+    groupID: 'empty-recipient',
+  })
   const { invite } = await createInvite({
     group,
     identity,
     recipientDID: recipient.id,
     permission: 'member',
   })
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: recipient })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: recipient,
+  })
   const altered = engineKeyPackage(bundle.publicPackage)
   altered.leafNode.credential = {
     credentialType: defaultCredentialTypes.basic,

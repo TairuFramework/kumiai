@@ -12,9 +12,16 @@ export type MemberCredential = {
   groupID: string
 }
 
+export type ControllerHeadRef = { sequence: number; digest: string }
+
+export type ResolveControllerChain = (params: {
+  controllerID: string
+  head: ControllerHeadRef
+}) => Promise<Array<SignedEvent> | null>
+
 export type ControllerBinding = {
   id: string
-  prefix: Array<SignedEvent>
+  head: ControllerHeadRef
   capabilityDigest?: string
   holderGrantDigest?: string
   member?: { add: string; g: number }
@@ -109,8 +116,20 @@ export function parseMLSCredentialIdentity(identity: Uint8Array): MLSCredentialI
     if ('iat' in cc && (typeof cc.iat !== 'number' || !Number.isFinite(cc.iat))) {
       throw new Error('Invalid MLS credential: controller.iat must be a finite number')
     }
-    if (!Array.isArray(cc.prefix)) {
-      throw new Error('Invalid MLS credential: controller.prefix must be an array')
+    const head = cc.head as Record<string, unknown> | null
+    if (
+      'prefix' in cc ||
+      head == null ||
+      typeof head !== 'object' ||
+      Array.isArray(head) ||
+      Object.keys(head).length !== 2 ||
+      typeof head.sequence !== 'number' ||
+      !Number.isSafeInteger(head.sequence) ||
+      head.sequence < 0 ||
+      typeof head.digest !== 'string' ||
+      !/^z[1-9A-HJ-NP-Za-km-z]+$/.test(head.digest)
+    ) {
+      throw new Error('Invalid MLS credential: controller.head must be a head reference')
     }
     if (
       'holderGrantDigest' in cc &&
@@ -121,7 +140,7 @@ export function parseMLSCredentialIdentity(identity: Uint8Array): MLSCredentialI
     }
     result.controller = {
       id: cc.id,
-      prefix: cc.prefix as Array<SignedEvent>,
+      head: { sequence: head.sequence, digest: head.digest },
       ...(typeof cc.capabilityDigest === 'string' ? { capabilityDigest: cc.capabilityDigest } : {}),
       ...(typeof cc.holderGrantDigest === 'string'
         ? { holderGrantDigest: cc.holderGrantDigest }
@@ -138,6 +157,7 @@ export function didFromCredential(identity: Uint8Array): string {
 }
 
 export type ValidateMemberCredentialParams = {
+  resolveControllerChain?: ResolveControllerChain
   tokens: Array<string>
   identity: Uint8Array
   signaturePublicKey: Uint8Array

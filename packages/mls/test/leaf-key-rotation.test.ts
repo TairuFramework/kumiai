@@ -12,6 +12,7 @@ import {
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import type { Invite } from '../src/types.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 const INFO = new TextEncoder().encode('sealed-reply')
@@ -83,6 +84,7 @@ async function twoMemberGroup(groupID: string) {
     })
 
   const { group: created } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: alice,
     groupID,
@@ -95,7 +97,11 @@ async function twoMemberGroup(groupID: string) {
     permission: 'member',
   })
   publish(invite)
-  const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bobBundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: bob,
+  })
   const addBob = await commitInvite({
     now: Date.now,
     group: created,
@@ -107,7 +113,7 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: addBob.welcomeMessage,
     keyPackageBundle: bobBundle,
-    options: { resolveLedgerEntries },
+    options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
   })
 
   return { alice, aliceGroup: addBob.newGroup, bobGroup, publish }
@@ -128,7 +134,11 @@ describe('leaf HPKE key rotation on commit', () => {
       permission: 'member',
     })
     publish(invite)
-    const carolBundle = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: carol,
+    })
     const commit = await commitInvite({
       now: Date.now,
       group: aliceGroup,
@@ -179,7 +189,11 @@ describe('leaf HPKE key rotation on commit', () => {
       permission: 'member',
     })
     publish(invite)
-    const carolBundle = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolBundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: carol,
+    })
     const commit = await commitInvite({
       now: Date.now,
       group: aliceGroup,

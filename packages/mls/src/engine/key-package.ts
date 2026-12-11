@@ -95,10 +95,11 @@ async function buildBundle({
     if (memberRooted && options.controllerLog == null)
       throw new LeafBindingError('member-unavailable')
     const registry =
-      memberRooted && options.controllerLog != null
+      options.controllerLog != null
         ? await registryForLog({
             controller: options.controller.id,
             log: options.controllerLog,
+            resolveControllerChain: options.resolveControllerChain,
             crypto: options.crypto,
           })
         : undefined
@@ -107,6 +108,7 @@ async function buildBundle({
       signaturePublicKey: identity.publicKey,
       deps: {
         tokens: () => lookup,
+        resolveControllerChain: options.resolveControllerChain,
         crypto: options.crypto,
         judging: () => ({ registry, stage: 'full', mode: 'admit' }),
       },

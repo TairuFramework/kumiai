@@ -404,6 +404,7 @@ export class RegistryLifecycle<TScope> {
       epoch: storedEpoch(row),
     })
     const handle = await restoreGroupState({
+      resolveControllerChain: this.#params.core.resolveControllerChain,
       serialized: row.serialized,
       yield: !this.#params.core.scopes.isTransactionBound(scope),
       crypto: this.#params.core.crypto,

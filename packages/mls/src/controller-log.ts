@@ -24,7 +24,7 @@ export function currentChainSegment(chain: ReadonlyArray<SignedEvent>): Array<Si
 }
 
 export function currentControllerBinding(binding: ControllerBinding): ControllerBinding {
-  return { ...binding, prefix: currentChainSegment(binding.prefix) }
+  return { ...binding, head: { ...binding.head } }
 }
 
 export function hasChainRevoke(chain: ReadonlyArray<unknown>): boolean {

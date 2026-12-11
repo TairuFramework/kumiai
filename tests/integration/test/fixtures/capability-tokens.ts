@@ -1,6 +1,8 @@
 import { capabilityDigest } from '@kokuin/capability'
-import type { ControllerBinding, TokenLookup } from '@kumiai/mls'
+import type { ControllerBinding, ResolveControllerChain, TokenLookup } from '@kumiai/mls'
 import { resolveToken, tokenClosure } from '@kumiai/mls'
+
+import { fixtureResolveControllerChain } from './controller-head.js'
 
 const tokens = new Map<string, string>()
 
@@ -35,8 +37,9 @@ export function fixtureOptions<T extends object>(
     binding?: ControllerBinding
     capabilityTokens?: Array<string>
   },
-): T & { capabilityTokens: Array<string> } {
+): T & { capabilityTokens: Array<string>; resolveControllerChain: ResolveControllerChain } {
   return {
+    resolveControllerChain: fixtureResolveControllerChain,
     ...options,
     capabilityTokens:
       options.capabilityTokens ?? bindingTokens(options.controller ?? options.binding),

@@ -10,6 +10,7 @@ import {
 } from '../src/index.js'
 import { fixtureLookup, rememberToken } from './fixtures/capability-tokens.js'
 import { rotateChain } from './fixtures/controller-chain.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import { agent, controllerID, inception, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
@@ -65,17 +66,19 @@ test.each([false, true])(
     const { old, reset } = await resetHistory()
     const f = await leafCapabilityFixture()
     const registry = await registryForLog({
+      resolveControllerChain: fixtureResolveControllerChain,
       controller: controllerID,
       log: logOf([inception, old, reset]),
     })
     const authority = await effectiveAuthorityOf({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaf: {
         did: f.trusted.id,
         leafKey: f.trusted.publicKey,
         binding: {
           id: controllerID,
-          prefix: retainPrefix ? [inception, old, reset] : [inception, reset],
+          head: fixtureHead(retainPrefix ? [inception, old, reset] : [inception, reset]),
           capabilityDigest: rememberToken(f.parent),
         },
       },
@@ -93,6 +96,7 @@ test('authority refuses a binding ending at a pre-reset rotation', async () => {
   const { old, reset } = await resetHistory()
   const f = await leafCapabilityFixture()
   const seeded = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
     controller: controllerID,
     log: logOf([inception, old, reset]),
   })
@@ -105,13 +109,14 @@ test('authority refuses a binding ending at a pre-reset rotation', async () => {
   })
   expect(
     await effectiveAuthorityOf({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaf: {
         did: f.trusted.id,
         leafKey: f.trusted.publicKey,
         binding: {
           id: controllerID,
-          prefix: [inception, old],
+          head: fixtureHead([inception, old]),
           capabilityDigest: rememberToken(f.parent),
         },
       },

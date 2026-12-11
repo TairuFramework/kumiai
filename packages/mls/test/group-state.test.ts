@@ -20,6 +20,7 @@ import {
 } from '../src/group-state.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { encodeEngine, engineContext, engineState, restoreFromState } from './fixtures/engine.js'
 
 const utf8 = new TextEncoder()
@@ -61,7 +62,7 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries },
+    options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
   })
   return { aliceGroup: added.newGroup, bobGroup }
 }
@@ -76,7 +77,10 @@ async function soloGroup(groupID: string) {
 describe('group state codec', () => {
   test('restoreGroupState rebuilds a handle with the same group, epoch and roster', async () => {
     const original = await soloGroup('state-restore')
-    const restored = await restoreGroupState({ serialized: serializeGroupState(original) })
+    const restored = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized: serializeGroupState(original),
+    })
     expect(restored.groupID).toBe(original.groupID)
     expect(Number(restored.epoch)).toBe(Number(original.epoch))
     expect(restored.memberCount).toBe(original.memberCount)
@@ -84,7 +88,10 @@ describe('group state codec', () => {
 
   test('a restored handle can encrypt', async () => {
     const group = await soloGroup('state-encrypt')
-    const restored = await restoreGroupState({ serialized: serializeGroupState(group) })
+    const restored = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized: serializeGroupState(group),
+    })
     const message = await restored.encrypt({ plaintext: utf8.encode('hello broadcast') })
     expect(message).toBeInstanceOf(Uint8Array)
   })
@@ -136,14 +143,21 @@ describe('group state codec', () => {
     expect(Object.keys(volatile.unappliedProposals)).toHaveLength(1)
     const volatileBytes = encodeEngine({ state: volatile, reservation: null })
     const volatileHandle = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
       serialized: { ...durable, mlsState: volatileBytes },
     })
     const merged = mergeReceiveState(durable, volatileBytes)
     expect(merged.credential).toBe(durable.credential)
     expect(merged.ledgerEntries).toBe(durable.ledgerEntries)
     expect(merged.epoch).toBe(durable.epoch)
-    const fromMerged = await restoreGroupState({ serialized: merged })
-    const durableHandle = await restoreGroupState({ serialized: durable })
+    const fromMerged = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized: merged,
+    })
+    const durableHandle = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized: durable,
+    })
     expect(fromMerged.pendingProposals()).toEqual(durableHandle.pendingProposals())
     expect(fromMerged.receiveGenerations()).toEqual(volatileHandle.receiveGenerations())
     expect(fromMerged.receiveUnusedGenerations()).toEqual(volatileHandle.receiveUnusedGenerations())
@@ -152,7 +166,10 @@ describe('group state codec', () => {
       (error: unknown) => error,
     )
     expect(isGenerationExpired(replay)).toBe(true)
-    const fromDurable = await restoreGroupState({ serialized: durable })
+    const fromDurable = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized: durable,
+    })
     await expect(fromDurable.decrypt({ message: frame })).resolves.toBeDefined()
   })
 
@@ -171,24 +188,36 @@ describe('group state codec', () => {
     })
     const serialized = serializeGroupState(proposed)
     const merged = mergeReceiveState(serialized, serialized.mlsState)
-    const pending = (await restoreGroupState({ serialized: merged })).pendingProposals()
+    const pending = (
+      await restoreGroupState({
+        resolveControllerChain: fixtureResolveControllerChain,
+        serialized: merged,
+      })
+    ).pendingProposals()
     expect(pending).toHaveLength(1)
     expect(
       pending.every((entry) => entry.sender.kind === 'member' && entry.sender.leafIndex === 0),
     ).toBe(true)
 
-    const restored = await restoreGroupState({ serialized: merged })
+    const restored = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized: merged,
+    })
     expect(restored.pendingProposals()[0]?.sender).toEqual({ kind: 'member', leafIndex: 0 })
   })
 
   test('restore forwards ledger hooks only when given', async () => {
     const serialized = serializeGroupState(await soloGroup('state-hooks'))
-    const bare = await restoreGroupState({ serialized })
+    const bare = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized,
+    })
     expect(bare.resolveLedgerEntries).toBeUndefined()
     expect(bare.onLedgerEntries).toBeUndefined()
     const resolver = async () => []
     const sink = () => {}
     const hooked = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
       serialized,
       resolveLedgerEntries: resolver,
       onLedgerEntries: sink,
@@ -208,10 +237,12 @@ describe('group state codec', () => {
 
 test.each([2 ** 53, 1])('restoreGroupState checks the epoch column: %s', async (epoch) => {
   const serialized = { ...serializeGroupState(await soloGroup('epoch-restore')), epoch }
-  await expect(restoreGroupState({ serialized })).rejects.toThrow(GroupStateMismatchError)
-  await expect(restoreGroupState({ serialized })).rejects.toThrow(
-    expect.objectContaining({ field: 'serializedEpoch' }),
-  )
+  await expect(
+    restoreGroupState({ resolveControllerChain: fixtureResolveControllerChain, serialized }),
+  ).rejects.toThrow(GroupStateMismatchError)
+  await expect(
+    restoreGroupState({ resolveControllerChain: fixtureResolveControllerChain, serialized }),
+  ).rejects.toThrow(expect.objectContaining({ field: 'serializedEpoch' }))
   expect(() => deserializeGroupState(serialized)).toThrow(
     expect.objectContaining({ field: 'serializedEpoch' }),
   )

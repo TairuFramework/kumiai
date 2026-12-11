@@ -14,6 +14,7 @@ import { readCapability } from './capability.js'
 import { resolveToken } from './capability-tokens.js'
 import { foldChain } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
+import { ControllerHeadUnavailableError, resolveControllerHead } from './embedded-resolver.js'
 import { treeView } from './engine/tree.js'
 import type { GroupHandle } from './group-handle.js'
 import { engineStateFor } from './group-handle.js'
@@ -193,10 +194,10 @@ export async function recoverySignerEligible(
   const nowSeconds = params.now() / 1000
   const controller = group.anchor.controller
   if (controller == null) return false
-  const options = { crypto: group.crypto }
+  const options = { resolveControllerChain: group.resolveControllerChain, crypto: group.crypto }
   try {
     const binding = group.bindingOfDID(signer)
-    if (binding?.controller !== controller || binding.prefix == null) return false
+    if (binding?.controller !== controller || binding.head == null) return false
     const payload =
       binding.member != null || binding.capabilityDigest == null
         ? undefined
@@ -209,10 +210,19 @@ export async function recoverySignerEligible(
         registry.devices.get(normalizeDID(payload.iss))?.status === 'revoked')
     )
       return false
-    const folded = await foldChain({ did: controller, chain: binding.prefix, options })
+    const folded = await foldChain({
+      did: controller,
+      chain: await resolveControllerHead({
+        ...options,
+        registry,
+        controllerID: controller,
+        head: binding.head,
+      }),
+      options,
+    })
     const projection = registry.controllers.get(normalizeDID(controller))
     if (!folded.ok || (folded.states.at(-1)?.gen ?? 0) < (projection?.genFloor ?? 0)) return false
-    const bound: ControllerBinding = { ...binding, id: controller, prefix: binding.prefix }
+    const bound: ControllerBinding = { ...binding, id: controller, head: binding.head }
     const authority = await effectiveAuthorityOf({
       tokens: group.tokenLookup(),
       leaf: { did: signer, binding: bound, leafKey: binding.leafKey },
@@ -256,7 +266,8 @@ export async function recoverySignerEligible(
       ...options,
     })
     return expiry >= Math.max(time, nowSeconds - 300)
-  } catch {
+  } catch (error) {
+    if (error instanceof ControllerHeadUnavailableError) throw error
     return false
   }
 }

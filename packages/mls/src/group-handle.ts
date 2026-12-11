@@ -17,6 +17,7 @@ import {
   type TokenSet,
   tokenSetOf,
 } from './capability-tokens.js'
+import type { ResolveControllerChain } from './credential.js'
 import {
   type GroupMember,
   type MemberCredential,
@@ -24,6 +25,8 @@ import {
   parseMLSCredentialIdentity,
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
+import type { ControllerHeadResolutionOptions } from './embedded-resolver.js'
+import { ControllerHeadUnavailableError, createControllerHeadCache } from './embedded-resolver.js'
 import { credentialContext } from './engine/authentication.js'
 import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
 import { fromEngineExtensions } from './engine/extensions.js'
@@ -170,7 +173,8 @@ async function computeAdmission(
   view: Pick<GroupHandle, 'anchor' | 'registry' | 'tokenLookup'> & {
     state: EngineState
   } & CryptoOptions &
-    YieldOptions,
+    YieldOptions &
+    ControllerHeadResolutionOptions,
 ): Promise<SendAdmission> {
   const leaf = ownLeaf(view.state)
   const epoch = Number(stateEpoch(view.state))
@@ -222,6 +226,7 @@ export async function registryAt({
       groupID: group.groupID,
       tokens: group.tokenLookup(),
       options: {
+        resolveControllerChain: group.resolveControllerChain,
         crypto: group.crypto,
         yield: options?.yield,
       },
@@ -411,7 +416,7 @@ function cacheLedgerEntry({ token, verified, options }: CacheLedgerEntryParams):
 
 async function verifyCachedLedgerEntry(
   token: string,
-  options?: CryptoOptions & YieldOptions,
+  options?: CryptoOptions & YieldOptions & ControllerHeadResolutionOptions,
 ): Promise<VerifiedLedgerEntry | null> {
   const cached = cachedLedgerEntry(token, options)
   if (cached !== undefined) return cached
@@ -436,7 +441,7 @@ type RegistryWithTreeBindingsParams = {
   registry: DeviceRegistry
   tree: OwnedTree
   anchor: GroupAnchor
-  options?: CryptoOptions & YieldOptions
+  options?: CryptoOptions & YieldOptions & ControllerHeadResolutionOptions
 }
 
 async function registryWithTreeBindings({
@@ -473,7 +478,7 @@ type FoldLedgerControlParams = {
   anchor: GroupAnchor
   groupID: string
   tokens: TokenLookup
-  options?: CryptoOptions & YieldOptions
+  options?: CryptoOptions & YieldOptions & ControllerHeadResolutionOptions
 }
 
 type FoldedLedgerControl = { roster: RosterState; registry: DeviceRegistry }
@@ -491,6 +496,7 @@ async function foldLedgerControl({
 
 export type GroupHandleParams = CryptoOptions &
   YieldOptions & {
+    resolveControllerChain?: ResolveControllerChain
     capabilityTokenHistory?: ReadonlyMap<bigint, TokenSet>
     capabilityTokens?: TokenSet
     resolveCarriedTokens?: () => Promise<Array<string>>
@@ -574,6 +580,7 @@ export class GroupHandle {
   #checkpoint: EngineCheckpoint
   #credential: MemberCredential
   #context: EngineContext
+  #resolveControllerChain?: ResolveControllerChain
   #crypto: CryptoProvider | undefined
   #commitPolicy?: CommitPolicy
   #resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
@@ -598,6 +605,8 @@ export class GroupHandle {
     this.#credential = params.credential
     this.#context = params.context
     ensureClientConfig(this.#context)
+    this.#resolveControllerChain =
+      params.resolveControllerChain ?? deviceDenyHolderFor(params.context)?.resolveControllerChain
     this.#crypto = params.crypto
     this.#commitPolicy = params.commitPolicy
     this.#resolveLedgerEntries = params.resolveLedgerEntries
@@ -642,6 +651,7 @@ export class GroupHandle {
     const denyHolder = deviceDenyHolderFor(this.#context)
     if (denyHolder != null) {
       denyHolder.tokens = () => this.tokenLookup()
+      denyHolder.resolveControllerChain = this.#resolveControllerChain
       denyHolder.crypto = this.#crypto
       denyHolder.provider = () => this.currentDenySet()
       denyHolder.judging = () => ({
@@ -658,7 +668,12 @@ export class GroupHandle {
     this.#pendingControlEvents = params.speculative ? [] : undefined
   }
 
+  get resolveControllerChain(): ResolveControllerChain | undefined {
+    return this.#resolveControllerChain
+  }
+
   clone(options?: {
+    resolveControllerChain?: ResolveControllerChain
     resolveCarriedTokens?: () => Promise<Array<string>>
     resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
     onLedgerEntries?: (entries: Array<VerifiedLedgerEntry>) => void
@@ -666,12 +681,13 @@ export class GroupHandle {
     const context = cloneEngineContext({
       source: this.#context,
       anchor: this.#anchor,
-      options: { crypto: this.#crypto },
+      options: { resolveControllerChain: this.#resolveControllerChain, crypto: this.#crypto },
     })
     const checkpoint = decodeEnvelope(encodeEnvelope(this.#checkpoint))
     if (checkpoint == null) throw new Error('Could not decode ClientState')
     const params: CloneGroupHandleParams = {
       [CLONE_SOURCE]: this,
+      resolveControllerChain: options?.resolveControllerChain ?? this.#resolveControllerChain,
       resolveCarriedTokens: options?.resolveCarriedTokens ?? this.#resolveCarriedTokens,
       crypto: this.#crypto,
       ...checkpoint,
@@ -897,11 +913,13 @@ export class GroupHandle {
     try {
       if (surfaced.length > 0) this.#onLedgerEntries?.(surfaced)
     } catch (error) {
+      if (error instanceof ControllerHeadUnavailableError) throw error
       errors.push(error)
     }
     try {
       this.emitControlEvents(enactedDevice)
     } catch (error) {
+      if (error instanceof ControllerHeadUnavailableError) throw error
       errors.push(error)
     }
     if (errors.length === 1) throw errors[0]
@@ -958,9 +976,14 @@ export class GroupHandle {
         registry: folded.registry,
         tree: stateLeafTree(this.#checkpoint.state),
         anchor: this.#anchor,
-        options: { crypto: this.#crypto, yield: options?.yield },
+        options: {
+          resolveControllerChain: this.#resolveControllerChain,
+          crypto: this.#crypto,
+          yield: options?.yield,
+        },
       })
       const admission = await computeAdmission({
+        resolveControllerChain: this.#resolveControllerChain,
         state: this.#checkpoint.state,
         tokenLookup: () => this.tokenLookup(),
         anchor: this.#anchor,
@@ -1094,9 +1117,14 @@ export class GroupHandle {
         registry: folded.registry,
         tree: stateLeafTree(this.#checkpoint.state),
         anchor: this.#anchor,
-        options: { crypto: this.#crypto, yield: opts?.yield },
+        options: {
+          resolveControllerChain: this.#resolveControllerChain,
+          crypto: this.#crypto,
+          yield: opts?.yield,
+        },
       })
       const admission = await computeAdmission({
+        resolveControllerChain: this.#resolveControllerChain,
         state: this.#checkpoint.state,
         tokenLookup: () => this.tokenLookup(),
         anchor: this.#anchor,
@@ -1122,6 +1150,7 @@ export class GroupHandle {
       try {
         await opts?.persist?.(this)
       } catch (error) {
+        if (error instanceof ControllerHeadUnavailableError) throw error
         this.#capabilityTokens = previous.capabilityTokens
         this.#checkpoint.state = previous.state
         this.#ledger = previous.ledger
@@ -1216,6 +1245,7 @@ export class GroupHandle {
     if (options?.persist == null) throw new Error('Self-removal requires persistence')
     return mutexFor(this).run(async () => {
       const gate = await prepareLifecycleGate({
+        controllerHeadCache: createControllerHeadCache(),
         group: this,
         yield: options?.yield,
         entries: [],
@@ -1234,6 +1264,7 @@ export class GroupHandle {
       try {
         await options.persist(this)
       } catch (error) {
+        if (error instanceof ControllerHeadUnavailableError) throw error
         this.#checkpoint = prior
         transition.onPersistFailed()
         throw error
@@ -1307,6 +1338,7 @@ export class GroupHandle {
       try {
         await persist(this)
       } catch (error) {
+        if (error instanceof ControllerHeadUnavailableError) throw error
         this.#checkpoint = prior
         transition.onPersistFailed()
         throw error
@@ -1372,10 +1404,11 @@ export class GroupHandle {
 
   async #prepareCommitPipeline(
     decoded: unknown,
-    opts?: YieldOptions & {
-      commitPolicy?: CommitPolicy
-      resolveCarriedTokens?: () => Promise<Array<string>>
-    },
+    opts?: YieldOptions &
+      ControllerHeadResolutionOptions & {
+        commitPolicy?: CommitPolicy
+        resolveCarriedTokens?: () => Promise<Array<string>>
+      },
   ): Promise<CommitPipeline> {
     const callerPolicy = opts?.commitPolicy ?? this.#commitPolicy
     const capture: CommitCapture = {}
@@ -1507,7 +1540,12 @@ export class GroupHandle {
               const ok = await verifyDeviceEntry({
                 verified: verified as VerifiedLedgerEntry<DeviceValue>,
                 ctx: proofCtx,
-                options: { crypto: this.#crypto, yield: opts?.yield },
+                options: {
+                  resolveControllerChain: this.#resolveControllerChain,
+                  registry: candidateRegistry,
+                  crypto: this.#crypto,
+                  yield: opts?.yield,
+                },
               })
               if (!ok) {
                 precomputedReject = true
@@ -1537,6 +1575,7 @@ export class GroupHandle {
     try {
       const externalLeaf = readExternalLeaf(decoded)
       gate = await prepareLifecycleGate({
+        controllerHeadCache: opts?.controllerHeadCache,
         tokens,
         group: this,
         yield: opts?.yield,
@@ -1546,6 +1585,7 @@ export class GroupHandle {
         externalLeaf,
       })
     } catch (error) {
+      if (error instanceof ControllerHeadUnavailableError) throw error
       precomputedReject = true
       capture.reason = rejectionReason(error)
       if (error instanceof RevokeProofError) capture.proofError = error
@@ -1579,6 +1619,7 @@ export class GroupHandle {
         }
         await gate?.check(incoming)
       } catch (error) {
+        if (error instanceof ControllerHeadUnavailableError) throw error
         gateRejection = { error }
       }
     }
@@ -1625,9 +1666,14 @@ export class GroupHandle {
         registry: folded.registry,
         tree: stateLeafTree(this.#checkpoint.state),
         anchor: this.#anchor,
-        options: { crypto: this.#crypto, yield: opts?.yield },
+        options: {
+          resolveControllerChain: this.#resolveControllerChain,
+          crypto: this.#crypto,
+          yield: opts?.yield,
+        },
       })
       const admission = await computeAdmission({
+        resolveControllerChain: this.#resolveControllerChain,
         state: this.#checkpoint.state,
         tokenLookup: () => tokens,
         anchor: this.#anchor,
@@ -1717,7 +1763,7 @@ export class GroupHandle {
         ...(parsed.controller != null
           ? {
               controller: parsed.controller.id,
-              prefix: parsed.controller.prefix,
+              head: parsed.controller.head,
               capabilityDigest: parsed.controller.capabilityDigest,
               ...(parsed.controller.member == null ? {} : { member: parsed.controller.member }),
               ...(parsed.controller.iat == null ? {} : { iat: parsed.controller.iat }),
@@ -1752,6 +1798,7 @@ export class GroupHandle {
     message,
     ...opts
   }: GroupHandleProcessMessageParams): Promise<Uint8Array | null> {
+    const controllerHeadCache = createControllerHeadCache()
     const decoded = decodeFrame(message)
     if (decoded == null) throw new Error('processMessage: failed to decode MLSMessage')
     return mutexFor(this).run(async () => {
@@ -1759,7 +1806,7 @@ export class GroupHandle {
       const proposalEpoch = readProposalEpoch(decoded)
       if (proposalEpoch != null && proposalEpoch < this.epoch) return null
       const { tokens, callback, prejudge, capture, applyOnAccept, postApply, candidateRegistry } =
-        await this.#prepareCommitPipeline(decoded, opts)
+        await this.#prepareCommitPipeline(decoded, { ...opts, controllerHeadCache })
       const previousCheckpoint = this.#checkpoint
       const previousState = previousCheckpoint.state
       const previousAdmission = this.#admission
@@ -1787,6 +1834,8 @@ export class GroupHandle {
               const retained =
                 item.previous != null && isUnchangedCredential(item.previous, item.leaf)
               await item.leaf.verify({
+                controllerHeadCache,
+                resolveControllerChain: this.#resolveControllerChain,
                 tokens: () => tokens,
                 crypto: this.#crypto,
                 yield: opts?.yield,
@@ -1815,6 +1864,7 @@ export class GroupHandle {
               }
               return true
             } catch (error) {
+              if (error instanceof ControllerHeadUnavailableError) throw error
               capture.reason = rejectionReason(error)
               if (error instanceof LeafBindingError) {
                 capture.bindingError = error
@@ -1828,6 +1878,7 @@ export class GroupHandle {
           prejudge,
         })
       } catch (error) {
+        if (error instanceof ControllerHeadUnavailableError) throw error
         if (application != null || error instanceof StandaloneProposalRefusedError) throw error
         const rejection = new CommitRejectedError({
           proposals: capture.rejected?.proposals ?? [],
@@ -1853,6 +1904,7 @@ export class GroupHandle {
         try {
           await postApply(result.newState, verifiedBindings)
         } catch (error) {
+          if (error instanceof ControllerHeadUnavailableError) throw error
           zeroFreshSecrets(previousState, result.newState)
           const rejection = new CommitRejectedError({
             proposals: capture.rejected?.proposals ?? [],
@@ -1893,6 +1945,7 @@ export class GroupHandle {
         })
         await opts.persist?.(this)
       } catch (error) {
+        if (error instanceof ControllerHeadUnavailableError) throw error
         zeroFreshSecrets(previousState, this.#checkpoint.state)
         this.#checkpoint = previousCheckpoint
         this.#capabilityTokenHistory = previousTokenHistory
@@ -1973,12 +2026,14 @@ export async function deriveGroup({
     }),
     capabilityTokens:
       capabilityTokens == null ? group.capabilityTokens : tokenSetOf(capabilityTokens),
+    resolveControllerChain: group.resolveControllerChain,
     resolveCarriedTokens: group.resolveCarriedTokens,
     credential: group.credential,
     context: deriveEngineContext({
       source: engineContextFor(group),
       anchor: group.anchor,
       options: {
+        resolveControllerChain: group.resolveControllerChain,
         crypto: group.crypto,
       },
     }),
@@ -2017,6 +2072,8 @@ export async function createGroupHandle(params: InternalHandleParams): Promise<G
     options: { crypto, yield: params.yield },
   })
   const admission = await computeAdmission({
+    resolveControllerChain:
+      params.resolveControllerChain ?? deviceDenyHolderFor(params.context)?.resolveControllerChain,
     state: params.state,
     tokenLookup: () => ({ held: params.capabilityTokens ?? new Map(), carried: new Map() }),
     anchor,

@@ -33,6 +33,7 @@ export async function prepareEngineCreator({
       signaturePublicKey: identity.publicKey,
       deps: {
         tokens: () => ({ held: new Map(), carried: tokenSetOf(options.capabilityTokens ?? []) }),
+        resolveControllerChain: options.resolveControllerChain,
         crypto: options.crypto,
         yield: options.yield,
         judging: () => ({ registry, stage: 'full', mode: 'admit', yield: options.yield }),

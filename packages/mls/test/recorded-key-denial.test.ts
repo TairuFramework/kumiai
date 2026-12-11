@@ -21,6 +21,7 @@ import { validateWelcomeTree } from '../src/lifecycle.js'
 import { registryForLog } from '../src/registry.js'
 import { fixtureLookup, fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
 import { rotateChain } from './fixtures/controller-chain.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -56,7 +57,11 @@ async function fixture(deny = true) {
     deny: deny ? [keyTarget(key)] : [],
   })
   const log = asControllerLog([...beforeDenied.chain, rotation])
-  const registry = await registryForLog({ controller: controllerID, log })
+  const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: controllerID,
+    log,
+  })
   const device = agent(62)
   const binding = await timedBinding({ identity: device, iat: 100, exp: 200 })
   const verify = ({
@@ -72,6 +77,7 @@ async function fixture(deny = true) {
       credential: makeEngineCredential({ identity: device, controller }),
       signaturePublicKey: device.publicKey,
       deps: {
+        resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({ registry, stage, mode: keep ? 'retain' : 'admit' }),
         mayKeepDeniedIssuer: () => keep,
@@ -130,7 +136,7 @@ test.each(['holder', 'parent'] as const)(
       f.verify({
         controller: {
           ...binding,
-          prefix: f.beforeDenied.chain,
+          head: fixtureHead(f.beforeDenied.chain),
           holderGrantDigest: grant.capabilityDigest,
         },
       }),
@@ -160,6 +166,7 @@ async function recordedGroup() {
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
     options: {
+      resolveControllerChain: fixtureResolveControllerChain,
       resolveLedgerEntries: async (ids) =>
         ids.map((id) => {
           const token = bodies.get(id)
@@ -217,6 +224,7 @@ test('external rejoin refuses its own grant signed by a denied controller key', 
         now: Date.now,
         identity: f.device,
         groupInfo,
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         credential: { id: f.device.id, groupID: f.group.groupID },
         resync: true,
         ledgerEntries: f.group.ledgerTokens,
@@ -253,6 +261,7 @@ test('a new device joins by Welcome while such a leaf is in the group', async ()
     keyPackage: bundle.publicPackage,
   })
   const { group } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: newcomer,
     invite,
     welcome: added.welcomeMessage,

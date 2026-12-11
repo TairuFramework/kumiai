@@ -23,13 +23,13 @@ const enc = (obj: unknown) => new TextEncoder().encode(JSON.stringify(obj))
 
 const validController = {
   id: 'did:kokuin:abc',
-  prefix: [{ event: { v: 1, t: 'icp' }, sigs: ['x'] }],
+  head: { sequence: 0, digest: 'zABC' },
   capabilityDigest: rememberToken('ey.token'),
 }
 
 const membershipController = {
   id: validController.id,
-  prefix: validController.prefix,
+  head: validController.head,
   member: { add: 'member-add', g: 0 },
   iat: 100,
 }
@@ -94,7 +94,7 @@ test('bindingOfDID returns the membership form', async () => {
   const { group } = await createGroup(
     fixtureOptions({ now: Date.now, identity, groupID: 'membership-reader' }),
   )
-  const controller = { ...membershipController, prefix: [] }
+  const controller = { ...membershipController }
   const ratchetTree = engineState(group).ratchetTree.map((node) =>
     node?.nodeType === nodeTypes.leaf
       ? { ...node, leaf: { ...node.leaf, credential: makeMLSCredential({ identity, controller }) } }
@@ -107,7 +107,7 @@ test('bindingOfDID returns the membership form', async () => {
   })
   expect(bound.bindingOfDID(identity.id)).toEqual({
     controller: controller.id,
-    prefix: [],
+    head: controller.head,
     member: { add: 'member-add', g: 0 },
     iat: 100,
     leafKey: identity.publicKey,
@@ -116,7 +116,7 @@ test('bindingOfDID returns the membership form', async () => {
 })
 
 test('assertBindingAuthorTime checks membership issuance without a capability expiry', () => {
-  const controller = { ...membershipController, prefix: [], iat: now() }
+  const controller = { ...membershipController, iat: now() }
   expect(() =>
     assertBindingAuthorTime({ tokens: fixtureLookup(), controller, nowSeconds: now() }),
   ).not.toThrow()

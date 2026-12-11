@@ -59,6 +59,7 @@ import {
   fixtureOptions,
   fixtureTokenExtensions,
 } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   constructFromEngine,
   engineContext,
@@ -128,7 +129,10 @@ async function inviteMember({
     invite,
     welcome: commit.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: fixture.resolveLedgerEntries,
+    },
   })
   return { admin: commit.newGroup, group }
 }
@@ -487,7 +491,10 @@ describe('a forged GroupInfo reply is refused', () => {
       groupInfo,
       credential: bobGroup.credential,
       resync: true,
-      options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: fixture.resolveLedgerEntries,
+      },
     })
     await aliceGroup.processMessage({
       resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),

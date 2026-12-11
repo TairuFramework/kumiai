@@ -79,7 +79,11 @@ export async function controllerLogDelta({
 }: ControllerLogDeltaParams): Promise<ControllerLog | null> {
   const controller = group.anchor.controller
   if (controller == null) throw new RevokeProofError('wrong-controller')
-  const options = { crypto: group.crypto, yield: policy.yield }
+  const options = {
+    resolveControllerChain: group.resolveControllerChain,
+    crypto: group.crypto,
+    yield: policy.yield,
+  }
   const recorded = recordedLogOf({ registry: group.registry, controller })
   if (recorded == null) throw new RevokeProofError('detached')
   const first = log.chain[0]?.event
@@ -244,6 +248,7 @@ export async function preservationClock({
       tree: candidateTree,
       registry: candidateRegistry,
       controllerID: controller,
+      resolveControllerChain: group.resolveControllerChain,
       crypto: group.crypto,
       yield: options.yield,
     })) >= before
@@ -536,16 +541,17 @@ export async function survivorTargets({
   const descendants: Array<{ did: string; leafKey: Uint8Array }> = []
   for (const { id } of group.listMembers()) {
     const binding = group.bindingOfDID(id)
-    if (binding?.controller !== normalizeDID(controller) || binding.prefix == null) continue
+    if (binding?.controller !== normalizeDID(controller) || binding.head == null) continue
     const authority = await effectiveAuthorityOf({
       tokens: group.tokenLookup(),
       leaf: {
         did: id,
-        binding: { ...binding, id: binding.controller, prefix: binding.prefix },
+        binding: { ...binding, id: binding.controller, head: binding.head },
         leafKey: binding.leafKey,
       },
       registry: group.registry,
       controller,
+      resolveControllerChain: group.resolveControllerChain,
       crypto: group.crypto,
       yield: options.yield,
     })
@@ -576,7 +582,11 @@ export async function revokeWithProof({
     try {
       const controller = group.anchor.controller
       if (controller == null) throw new RevokeProofError('wrong-controller')
-      const options = { crypto: group.crypto, yield: params.yield }
+      const options = {
+        resolveControllerChain: group.resolveControllerChain,
+        crypto: group.crypto,
+        yield: params.yield,
+      }
       const reset = 'reset' in params
       const requested = reset ? [] : (params.deny ?? []).map(normalizeDID)
       const removals = reset

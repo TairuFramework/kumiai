@@ -27,6 +27,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { timedBinding } from './fixtures/controller.js'
+import { fixtureChain, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   createManualScheduler,
   createRegistryGroup,
@@ -266,6 +267,7 @@ async function prepareAdvance(s: AdvanceSetup) {
   const registry = new GroupHandleRegistry({ runtime, scopes: world.scopes })
   registries.push(registry)
   const joined = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: newcomer,
     invite: built.invite,
     welcome: built.welcomeMessage,
@@ -433,7 +435,7 @@ test('a lapsed leaf restores as stored', async () => {
       identity: alice,
       groupID: s.groupID,
       controller: binding,
-      controllerLog: { chain: binding.prefix, events: [] },
+      controllerLog: { chain: fixtureChain(binding.head), events: [] },
     }),
   )
   const bundle = await createKeyPackageBundle(
@@ -456,6 +458,7 @@ test('a lapsed leaf restores as stored', async () => {
   })
   const receiver = (
     await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: admitted.welcomeMessage,
@@ -595,7 +598,10 @@ test('each restart consumes one lease', async () => {
         ),
     )
     const state = await s.stored()
-    const stored = await restoreGroupState({ serialized: state.serialized })
+    const stored = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized: state.serialized,
+    })
     gaps.push(state.senderGenerationHWM - senderGeneration(stored))
   }
   expect(Math.max(...gaps), `gaps ${gaps.join(', ')}`).toBeLessThanOrEqual(64)

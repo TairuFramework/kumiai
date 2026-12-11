@@ -29,6 +29,11 @@ import {
 import { createRealBoundRecovery } from './fixtures/bound-group.js'
 import { bindingTokens, fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
 import * as fixture from './fixtures/controller.js'
+import {
+  fixtureChain,
+  fixtureHead,
+  fixtureResolveControllerChain,
+} from './fixtures/controller-head.js'
 
 type HeldBinding = ControllerBinding & { holderGrantDigest: string }
 
@@ -70,7 +75,7 @@ async function chainedRecovery(): Promise<ChainedRecovery> {
         identity: alice,
         groupID: 'recovery-holder-evidence',
         controller: await fixture.bindingFor({ identity: alice }),
-        controllerLog: { chain: binding.prefix, events: [] },
+        controllerLog: { chain: fixtureChain(binding.head), events: [] },
         leafLifetime: 604_800,
         trustedGrantLifetime: 31_536_000,
       }),
@@ -89,6 +94,7 @@ async function chainedRecovery(): Promise<ChainedRecovery> {
   source = added.newGroup
   let member = (
     await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: added.welcomeMessage,
@@ -272,6 +278,7 @@ test('recoveryAfterRestartKeepsEvidence', async () => {
       await readFile(join(directory, 'metadata.json'), 'utf8'),
     ) as SerializedGroupState
     const restored = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
       serialized: { ...metadata, mlsState: await readFile(join(directory, 'state')) },
     })
     expect(restored.bindingOfDID(fixture.bob.id)?.holderGrantDigest).toBe(
@@ -295,12 +302,12 @@ test('recovery binding state carries a membership binding', async () => {
       identity,
       groupID: 'membership-binding-state',
       controller: capability,
-      controllerLog: { chain: capability.prefix, events: [] },
+      controllerLog: { chain: fixtureChain(capability.head), events: [] },
     }),
   )
   const binding: ControllerBinding = {
     id: capability.id,
-    prefix: capability.prefix,
+    head: fixtureHead(fixtureChain(capability.head)),
     member: { add: 'member-add', g: 0 },
     iat: 100,
   }

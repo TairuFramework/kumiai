@@ -19,6 +19,7 @@ import { independentPeer } from '@kumiai/mls-rpc-testing'
 
 import { fixtureOptions, rememberToken } from './capability-tokens.js'
 import { snapshotForChain } from './controller-chain.js'
+import { fixtureHead } from './controller-head.js'
 export const controllerSeed = new Uint8Array(32).fill(31)
 export const inception = await createInception({ seed: controllerSeed, profile: 0 })
 export const controllerID = didFromInception(inception.event)
@@ -49,7 +50,7 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
     }))
   return {
     id: controllerID,
-    prefix,
+    head: fixtureHead(prefix),
     ...(params.parent == null
       ? {}
       : {

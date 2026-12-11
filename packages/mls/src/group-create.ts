@@ -154,6 +154,7 @@ export async function createGroup({
       : await registryForLog({
           controller: anchor.controller,
           log: options.controllerLog,
+          resolveControllerChain: options.resolveControllerChain,
           crypto: options.crypto,
           yield: options.yield,
         })
@@ -196,6 +197,7 @@ export async function createGroup({
     groupID,
   }
   const group = await createGroupHandle({
+    resolveControllerChain: options?.resolveControllerChain,
     crypto: options?.crypto,
     yield: options.yield,
     state,

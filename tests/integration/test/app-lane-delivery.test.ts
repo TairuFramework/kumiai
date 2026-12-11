@@ -26,6 +26,7 @@ import {
   restoreMemberHandle,
 } from './app-lane-e2e.js'
 import { fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
+import { fixtureChain, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 const flush = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -61,7 +62,7 @@ test('the app-lane invite build publishes its preservation clock and delivers th
       identity: aliceID,
       groupID: 'app-lane-preservation-clock',
       controller: creatorBinding,
-      controllerLog: { chain: creatorBinding.prefix, events: [] },
+      controllerLog: { chain: fixtureChain(creatorBinding.head), events: [] },
       resolveLedgerEntries: aliceSlot.resolve,
     }),
   )
@@ -106,7 +107,10 @@ test('the app-lane invite build publishes its preservation clock and delivers th
     invite: carolInvite.invite,
     welcome: withCarol.welcomeMessage,
     keyPackageBundle: carolBundle,
-    options: { resolveLedgerEntries: carolSlot.resolve },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: carolSlot.resolve,
+    },
   })
   const alice = makeMember({
     hub,

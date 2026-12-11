@@ -26,6 +26,7 @@ import { concatBytes } from '@sozai/bytes'
 
 import { fixtureOptions, fixtureToken, rememberToken } from './capability-tokens.js'
 import { denyEffects, revokeChain, snapshotForChain } from './controller-chain.js'
+import { fixtureHead, fixtureResolveControllerChain } from './controller-head.js'
 import {
   buildCommit,
   buildLog,
@@ -75,7 +76,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     })
     return {
       id: controllerID,
-      prefix,
+      head: fixtureHead(prefix),
       capabilityDigest: rememberToken(
         await mintLeafCapability({
           now: Date.now,
@@ -318,6 +319,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       payload: encodeRecoveryReply({ requestID, groupInfo: sealed }),
     })
     const requester = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite: { groupID, inviterID: alice.id, recipientDID: bob.id, ledgerEntries: tokens },
       welcome,

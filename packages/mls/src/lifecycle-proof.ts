@@ -18,7 +18,12 @@ import {
 } from './controller-ingest.js'
 import { currentChainSegment, foldChain, foldControllerLog } from './controller-log.js'
 import { type MLSCredentialIdentity, parseMLSCredentialIdentity } from './credential.js'
-import { createRegistryControllerResolver } from './embedded-resolver.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+  createRegistryControllerResolver,
+  resolveControllerHead,
+} from './embedded-resolver.js'
 import { hasHolderEvidence } from './engine/authentication.js'
 import { type LeafCredentialFacts, leafFacts } from './engine/incoming.js'
 import { stateLeaf } from './engine/state-access.js'
@@ -26,7 +31,7 @@ import { treeView } from './engine/tree.js'
 import { LeafBindingError, LeafLapsedError, RevokeProofError } from './errors.js'
 import type { GroupHandle } from './group-handle.js'
 import { engineStateFor } from './group-handle.js'
-import { controllerLogSize, HISTORY_HORIZON, historySize, proofSize } from './history.js'
+import { HISTORY_HORIZON, historySize, proofSize } from './history.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { attestedTreeTime, isLapsed } from './lifecycle.js'
 import {
@@ -68,7 +73,7 @@ export type MergeLifecycleProofLogsParams = {
   controller: string
   first: ControllerLog
   second: ControllerLog
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function mergeLifecycleProofLogs({
@@ -92,7 +97,7 @@ export type LifecycleProofLogParams = {
   controller: string
   ingested: IngestedControllerLog
   proof: ControllerLog
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function lifecycleProofLog({
@@ -116,7 +121,7 @@ export type AuthenticateLifecycleProofParams = {
   controllerID: string
   verified: VerifiedLedgerEntry<DeviceValue>
   registry: DeviceRegistry
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function authenticateLifecycleProof({
@@ -273,7 +278,7 @@ export type LifecycleProofEffectsParams = {
   group: GroupHandle
   verified: VerifiedLedgerEntry<DeviceValue>
   registry?: DeviceRegistry
-  policy?: YieldOptions
+  policy?: YieldOptions & ControllerHeadResolutionOptions
 }
 
 export async function lifecycleProofEffects({
@@ -286,7 +291,13 @@ export async function lifecycleProofEffects({
   const controllerID = group.anchor.controller
   if (controllerID == null) throw new RevokeProofError('wrong-controller')
   const controller = normalizeDID(controllerID)
-  const options = { crypto: group.crypto, yield: policy?.yield, tokens }
+  const options = {
+    controllerHeadCache: policy?.controllerHeadCache ?? createControllerHeadCache(),
+    resolveControllerChain: group.resolveControllerChain,
+    crypto: group.crypto,
+    yield: policy?.yield,
+    tokens,
+  }
   const subject = normalizeDID(verified.entry.subject)
   const value = verified.entry.value
   const issuerController = group.bindingOfDID(verified.issuer)?.controller
@@ -298,21 +309,28 @@ export async function lifecycleProofEffects({
     throw new RevokeProofError('wrong-controller')
   }
   const previous = registry.controllers.get(controller)
-  const leaves = await Promise.all(
-    group.listMembers().map(async (member) => {
-      const binding = group.bindingOfDID(member.id)
-      const folded =
-        binding?.prefix == null
-          ? undefined
-          : await foldChain({ did: controller, chain: binding.prefix, options })
-      return {
-        did: normalizeDID(member.id),
-        leafIndex: member.leafIndex,
-        generation: folded?.ok ? folded.states.at(-1)?.gen : undefined,
-        prefix: binding?.prefix ?? [],
-      }
-    }),
-  )
+  const leaves: Array<{ did: string; leafIndex: number; generation?: number }> = []
+  for (const member of group.listMembers()) {
+    const binding = group.bindingOfDID(member.id)
+    const folded =
+      binding?.head == null
+        ? undefined
+        : await foldChain({
+            did: controller,
+            chain: await resolveControllerHead({
+              ...options,
+              registry,
+              controllerID: binding.controller ?? controller,
+              head: binding.head,
+            }),
+            options,
+          })
+    leaves.push({
+      did: normalizeDID(member.id),
+      leafIndex: member.leafIndex,
+      generation: folded?.ok ? folded.states.at(-1)?.gen : undefined,
+    })
+  }
   const timeFloor = previous?.timeFloor ?? 0
   if (value.op === 'clock') {
     if (subject !== controller) throw new RevokeProofError('wrong-controller')
@@ -475,12 +493,12 @@ export async function lifecycleProofEffects({
   const cascade = await cascadeOf({
     leaves: group.listMembers().flatMap((member) => {
       const binding = group.bindingOfDID(member.id)
-      if (binding?.controller == null || binding.prefix == null) return []
+      if (binding?.controller == null || binding.head == null) return []
       return [
         {
           did: member.id,
           leafIndex: member.leafIndex,
-          binding: { ...binding, id: binding.controller, prefix: binding.prefix },
+          binding: { ...binding, id: binding.controller, head: binding.head },
           leafKey: binding.leafKey,
         },
       ]
@@ -495,16 +513,11 @@ export async function lifecycleProofEffects({
     cascade.revoked = cascade.revoked.filter(
       ({ did, cascadedFrom }) => resetDIDs.has(did) || cascadedFrom != null,
     )
-  const affected = new Set(cascade.removeLeafIndices)
-  const removed = leaves.filter(({ leafIndex }) => affected.has(leafIndex))
   const before = historySize({
     tree: treeView(engineStateFor(group)),
     entries: group.ledger.map(({ verified }) => verified),
   })
-  const after =
-    before +
-    proofSize(value.proof) -
-    removed.reduce((size, leaf) => size + controllerLogSize(leaf.prefix), 0)
+  const after = before + proofSize(value.proof)
   if (after > HISTORY_HORIZON && after > before) throw new RevokeProofError('too-large')
   return {
     controller,
@@ -519,7 +532,7 @@ export type VerifyLifecycleProofParams = {
   group: GroupHandle
   verified: VerifiedLedgerEntry<DeviceValue>
   registry?: DeviceRegistry
-  policy?: YieldOptions
+  policy?: YieldOptions & ControllerHeadResolutionOptions
 }
 
 export async function verifyLifecycleProof({

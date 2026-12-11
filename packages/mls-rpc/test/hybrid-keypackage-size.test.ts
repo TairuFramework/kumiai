@@ -52,6 +52,6 @@ test('measures holder-grant KeyPackage uploads against the upload limit', async 
         fits: item.length <= MAX_KEY_PACKAGE_LENGTH,
       }),
     )
-    expect(item.length <= MAX_KEY_PACKAGE_LENGTH).toBe(count === 1)
+    expect(item.length <= MAX_KEY_PACKAGE_LENGTH).toBe(true)
   }
 }, 120_000)

@@ -19,6 +19,7 @@ import { guardedReplace } from '../../src/index.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../../src/mls.js'
 import { bindingTokens, fixtureOptions, fixtureToken } from './capability-tokens.js'
 import * as fixture from './controller.js'
+import { fixtureResolveControllerChain } from './controller-head.js'
 
 export type CreateRealBoundRecoveryParams = {
   makeAccess?: (member: RealMember) => Promise<HandleAccess>
@@ -103,7 +104,10 @@ export async function createRealBoundRecovery({
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries: slot.resolve },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: slot.resolve,
+      },
     })
   ).group
   const member = { identity: bob, handle: group, slot }
@@ -248,7 +252,10 @@ export async function createRealBoundAdmission(
       invite,
       welcome: added.welcome,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries: slot.resolve },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: slot.resolve,
+      },
     })
   ).group
   const member = { identity: bob, handle: group, slot }

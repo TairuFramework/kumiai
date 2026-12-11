@@ -64,6 +64,7 @@ import {
 } from './capability-tokens.js'
 import { snapshotForChain } from './controller-chain.js'
 import { buildEpoch } from './controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './controller-head.js'
 import {
   bundleBytes,
   constructFromEngine,
@@ -92,7 +93,7 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
   const bob = kind === 'membership' ? member.identity : agent(61)
   const binding = async (iat: number, pin = member): Promise<ControllerBinding> => {
     if (kind === 'membership')
-      return { id: epoch.did, prefix: log.chain, member: { add: pin.add, g: 0 }, iat }
+      return { id: epoch.did, head: fixtureHead(log.chain), member: { add: pin.add, g: 0 }, iat }
     if (kind === 'root') return timedBinding({ identity: bob, iat, exp: now + 1000 })
     return grant({ identity: bob, pin, iat })
   }
@@ -104,7 +105,7 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
 
   const grant = async ({ identity, pin = member, iat = now - 20 }: GrantParams) => ({
     id: epoch.did,
-    prefix: log.chain,
+    head: fixtureHead(log.chain),
     capabilityDigest: rememberToken(
       stringifyToken(
         await pin.identity.signToken({
@@ -181,7 +182,7 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
     }))
   return {
     id: controllerID,
-    prefix,
+    head: fixtureHead(prefix),
     ...(params.parent == null
       ? {}
       : {
@@ -400,7 +401,10 @@ export async function lowLevelWelcome({ group, identity, binding }: LowLevelWelc
   if (added.result.welcome == null) throw new Error('Missing Welcome')
   const context = nativeContext(
     nativeContext(
-      await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+      await resolveMLSContext({
+        resolveControllerChain: fixtureResolveControllerChain,
+        capabilityTokens: [...fixtureLookup().held.values()],
+      }),
     ),
   )
   const state = await joinGroup({
@@ -446,7 +450,10 @@ export async function belowGateWelcome({ group, identity, binding }: BelowGateWe
   if (added.result.welcome == null) throw new Error('Missing Welcome')
   const context = nativeContext(
     nativeContext(
-      await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+      await resolveMLSContext({
+        resolveControllerChain: fixtureResolveControllerChain,
+        capabilityTokens: [...fixtureLookup().held.values()],
+      }),
     ),
   )
   const state = await joinGroup({
@@ -497,7 +504,10 @@ export async function lowLevelExternal(params: LowLevelExternalParams) {
   const { group, identity, binding, resync = true } = params
   const context = nativeContext(
     nativeContext(
-      await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+      await resolveMLSContext({
+        resolveControllerChain: fixtureResolveControllerChain,
+        capabilityTokens: [...fixtureLookup().held.values()],
+      }),
     ),
   )
   const bundle = await rawBundle({ group, identity, binding })
@@ -562,6 +572,7 @@ export async function welcomeBoundary({ group, identity, binding }: WelcomeBound
   return {
     process: () =>
       processWelcome({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         identity,
         invite: {
           groupID: group.groupID,

@@ -8,6 +8,7 @@ import { makeEngineCredential as makeMLSCredential } from '../src/engine/credent
 import { RecoveryKnowledgeError } from '../src/errors.js'
 import { fixtureCarriedTokens, fixtureOptions, fixtureToken } from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineState } from './fixtures/engine.js'
 
 afterEach(() => vi.restoreAllMocks())
@@ -30,6 +31,7 @@ test.each(['missing', 'failed'] as const)(
   async (kind) => {
     const f = await buildEpoch({ members: 1 })
     const known = await registryForLog({
+      resolveControllerChain: fixtureResolveControllerChain,
       controller: f.did,
       log: { chain: f.log.chain, events: [] },
     })
@@ -76,6 +78,7 @@ test('recovery refuses a saturated candidate even when the known epoch has no ap
   if (!folded.ok) throw new Error(folded.reason)
   expect(folded.head.saturated).toBe(true)
   const known = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
     controller: did,
     log: { chain: projection.recordedLog.chain, events: [] },
   })
@@ -99,13 +102,17 @@ test('member-rooted signer judged on the candidate registry', async () => {
     identity: member.identity,
     controller: {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       member: { add: member.add, g: 0 },
       iat: 9000,
     },
   })
   own.leaf.signaturePublicKey = member.identity.publicKey
-  const known = await registryForLog({ controller: f.did, log: f.log })
+  const known = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: f.did,
+    log: f.log,
+  })
   const params = { group, registry: known, signer: normalizeDID(member.did), now: () => 500000 }
   expect(await recoverySignerEligible(params)).toBe(true)
   const removed = await createRemove({
@@ -116,6 +123,7 @@ test('member-rooted signer judged on the candidate registry', async () => {
     add: member.add,
   })
   const removedRegistry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
     controller: f.did,
     log: {
       ...f.log,
@@ -358,11 +366,20 @@ test('recovery eligibility uses attestedTreeTime over the known registry', async
       now: Date.now,
       identity: b.identity,
       groupID: 'known-clock',
-      controller: { id: f.did, prefix: f.log.chain, member: { add: b.add, g: 0 }, iat: 100 },
+      controller: {
+        id: f.did,
+        head: fixtureHead(f.log.chain),
+        member: { add: b.add, g: 0 },
+        iat: 100,
+      },
       controllerLog: f.log,
     }),
   )
-  const known = await registryForLog({ controller: f.did, log: f.log })
+  const known = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: f.did,
+    log: f.log,
+  })
   const projection = known.controllers.get(f.did)
   if (projection == null) throw new Error('Missing projection')
   const attestations = new Map([

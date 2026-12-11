@@ -17,6 +17,7 @@ import type { FoldOk } from './controller-ingest.js'
 import { effectDelta } from './controller-ingest.js'
 import { currentChainSegment, foldControllerLog } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
+import { type ControllerHeadResolutionOptions, resolveControllerHead } from './embedded-resolver.js'
 import { LeafBindingError, RevokeProofError } from './errors.js'
 import type { ControllerProjection, DeviceRegistry, RevokedEffect } from './registry.js'
 import type { YieldOptions } from './types.js'
@@ -92,7 +93,7 @@ export function memberRootsOf({
 type FoldedLogParams = {
   controller: string
   log: ControllerLog
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 async function foldedLog({ controller, log, options }: FoldedLogParams) {
@@ -120,7 +121,7 @@ type EffectProofs = {
 type EffectProofsParams = {
   did: string
   log: ControllerLog
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 async function effectProofs({ did, log, options }: EffectProofsParams): Promise<EffectProofs> {
@@ -254,7 +255,8 @@ export type EffectOfParams = {
   log: ControllerLog
   claim: EffectClaim
   genFloor: number
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function effectOf({
@@ -270,7 +272,7 @@ export async function effectOf({
 export type EffectProofContextParams = {
   controller: string
   log: ControllerLog
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function effectProofContext({ controller, log, options }: EffectProofContextParams) {
@@ -290,7 +292,8 @@ export type ClaimsForParams = {
   recorded: ControllerLog | undefined
   merged: ControllerLog
   genFloor: number
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function claimsFor({
@@ -312,7 +315,7 @@ type ClaimsWithProofsParams = {
   merged: ControllerLog
   genFloor: number
   proofs: EffectProofs
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 async function claimsWithProofs({
@@ -436,7 +439,7 @@ const projectionFolds = new WeakMap<
 export type ProjectionFoldParams = {
   controller: string
   projection: ControllerProjection | undefined
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function projectionFold({ controller, projection, options }: ProjectionFoldParams) {
@@ -489,7 +492,8 @@ export type MemberRootStatusParams = {
   registry: DeviceRegistry
   controller: string
   root: MemberRoot
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function memberRootStatus({
@@ -540,7 +544,8 @@ export type EffectiveAuthorityOfParams = {
   leaf: LeafRef
   registry: DeviceRegistry
   controller: string
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function effectiveAuthorityOf({
@@ -569,7 +574,14 @@ export async function effectiveAuthorityOf({
     projection?.recordedLog == null ? undefined : currentChainSegment(projection.recordedLog.chain)
   if (
     chain != null &&
-    currentChainSegment(leaf.binding.prefix).some((signed, index) => {
+    currentChainSegment(
+      await resolveControllerHead({
+        ...options,
+        registry,
+        controllerID: leaf.binding.id,
+        head: leaf.binding.head,
+      }),
+    ).some((signed, index) => {
       const recorded = chain[index]
       return recorded == null || digestOf(recorded.event) !== digestOf(signed.event)
     })
@@ -617,7 +629,8 @@ export type CascadeOfParams = {
   before: DeviceRegistry
   after: DeviceRegistry
   controller: string
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function cascadeOf({

@@ -5,6 +5,7 @@ import { describe, expect, test } from 'vitest'
 import { keyPackageRef } from '../src/engine/key-package-codec.js'
 import { welcomeKeyPackageRefs } from '../src/engine/welcome-refs.js'
 import { commitInvite, createGroup, createInvite, createKeyPackageBundle } from '../src/group.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { welcomeBytes } from './fixtures/engine.js'
 
 describe('welcomeKeyPackageRefs', () => {
@@ -13,6 +14,7 @@ describe('welcomeKeyPackageRefs', () => {
     const bob = randomIdentity()
 
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'group:welcome-refs',
@@ -23,7 +25,11 @@ describe('welcomeKeyPackageRefs', () => {
       recipientDID: bob.id,
       permission: 'member',
     })
-    const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: bob,
+    })
     const added = await commitInvite({
       now: Date.now,
       group,

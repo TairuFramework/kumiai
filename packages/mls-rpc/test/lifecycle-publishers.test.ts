@@ -41,6 +41,7 @@ import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { agent, managementFixture, timedBinding } from './fixtures/controller.js'
+import { fixtureChain } from './fixtures/controller-head.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 
@@ -64,7 +65,7 @@ async function fixture({ lapsed, hub = false }: { lapsed?: boolean; hub?: boolea
             }
           : {}),
         controller: binding,
-        controllerLog: { chain: binding.prefix, events: [] },
+        controllerLog: { chain: fixtureChain(binding.head), events: [] },
       }),
     )
   ).group

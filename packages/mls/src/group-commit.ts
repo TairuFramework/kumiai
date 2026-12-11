@@ -12,6 +12,11 @@ import {
 } from './capability-tokens.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
+import {
+  createControllerHeadCache,
+  prefixRelation,
+  resolveControllerHead,
+} from './embedded-resolver.js'
 import { credentialContext } from './engine/authentication.js'
 import {
   commitFacts,
@@ -36,6 +41,7 @@ import {
 import { treeView } from './engine/tree.js'
 import { encodeControlEnvelope } from './envelope.js'
 import { foldEnvelope } from './envelope-fold.js'
+import { LeafBindingError } from './errors.js'
 import type { FoldInput } from './fold.js'
 import { withJudging } from './group-context.js'
 import { assertBindingAuthorTime } from './group-credential.js'
@@ -226,6 +232,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     capabilityTokens: Array<string>
   }
 > {
+  const controllerHeadCache = createControllerHeadCache()
   const { group, proposals: extraProposals } = params
   for (const proposal of extraProposals) {
     if (isAddProposal(proposal)) assertKeyPackageCiphersuite(proposal.keyPackage)
@@ -331,6 +338,8 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
       verified: input.verified as VerifiedLedgerEntry<DeviceValue>,
       ctx: proofCtx,
       options: {
+        registry: group.registry,
+        resolveControllerChain: group.resolveControllerChain,
         crypto: group.crypto,
         yield: params.yield,
       },
@@ -376,6 +385,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
   }
 
   const gate = await prepareLifecycleGate({
+    controllerHeadCache,
     tokens,
     yield: params.yield,
     group,
@@ -426,6 +436,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
         group,
         leaf,
         judging: {
+          controllerHeadCache,
           tokens,
           registry: fold.registry,
           stage: 'full',
@@ -436,10 +447,32 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     }
   }
   const candidateRegistry = fold.registry
+  if (group.anchor.controller != null) {
+    for (const proposal of proposals) {
+      if (!isAddProposal(proposal)) continue
+      const leaf = packageLeaf(proposal.keyPackage)
+      if (leaf.identity == null) throw new LeafBindingError('controller-mismatch')
+      const binding = parseMLSCredentialIdentity(leaf.identity).controller
+      if (binding == null) throw new LeafBindingError('floating-refused')
+      const prefix = await resolveControllerHead({
+        controllerID: binding.id,
+        head: binding.head,
+        controllerHeadCache,
+        registry: candidateRegistry,
+        resolveControllerChain: group.resolveControllerChain,
+        crypto: group.crypto,
+        yield: params.yield,
+      })
+      const recorded = candidateRegistry.controllers.get(normalizeDID(binding.id))?.recordedLog
+      if (prefixRelation({ recorded, prefix }) !== 'contained')
+        throw new LeafBindingError('controller-mismatch')
+    }
+  }
   const result = await withJudging({
     tokens,
     context: engineContextFor(group),
     judging: {
+      controllerHeadCache,
       registry: group.anchor.controller == null ? undefined : candidateRegistry,
       stage: 'full',
       mode: 'admit',
@@ -453,6 +486,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
             tokens,
             context: engineContextFor(group),
             judging: {
+              controllerHeadCache,
               registry: group.anchor.controller == null ? undefined : candidateRegistry,
               stage: 'full',
               mode: retained ? 'retain' : 'admit',

@@ -59,6 +59,7 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
   }
 
   const group = await createGroupHandle({
+    resolveControllerChain: options?.resolveControllerChain,
     crypto: options?.crypto,
     yield: params.yield,
     state,
@@ -186,6 +187,7 @@ export async function joinGroupExternal(
   const { state: newState, context, anchor, commitMessage, capabilityTokens } = joined
 
   const group = await createGroupHandle({
+    resolveControllerChain: options?.resolveControllerChain,
     crypto: options?.crypto,
     yield: params.yield,
     state: newState,
@@ -200,6 +202,7 @@ export async function joinGroupExternal(
 
   const { sourceState, facts, prepareGate } = joined.prepareSource()
   const before = await createGroupHandle({
+    resolveControllerChain: options?.resolveControllerChain,
     crypto: options?.crypto,
     yield: params.yield,
     state: sourceState,

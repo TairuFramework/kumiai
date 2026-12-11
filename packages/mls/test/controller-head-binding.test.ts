@@ -1,0 +1,607 @@
+import type { InceptionEvent } from '@kokuin/controller'
+import { createInception, didFromInception, digestOf, type SignedEvent } from '@kokuin/controller'
+import { expect, test, vi } from 'vitest'
+
+import { createControllerHeadCache, resolveControllerHead } from '../src/embedded-resolver.js'
+import { registryForLog } from '../src/registry.js'
+import { rotateChain } from './fixtures/controller-chain.js'
+
+async function fixture(seedByte = 122) {
+  const seed = new Uint8Array(32).fill(seedByte)
+  const inception = await createInception({ seed, profile: 0 })
+  const controllerID = didFromInception(inception.event)
+  const chain: Array<SignedEvent> = [inception]
+  for (let i = 0; i < 3; i++) {
+    chain.push(await rotateChain({ seed, profile: 0, did: controllerID, chain }))
+  }
+  const event = required(chain[2]).event
+  const head = { sequence: event.s, digest: digestOf(event) }
+  let calls = 0
+  const answers = new Map<string, Array<SignedEvent>>([[controllerID, chain]])
+  const resolveControllerChain = async ({ controllerID }: { controllerID: string }) => {
+    calls++
+    return answers.get(controllerID) ?? null
+  }
+  return { controllerID, chain, head, resolveControllerChain, answers, calls: () => calls }
+}
+test('resolves a head from the recorded log without calling the resolver', async () => {
+  const f = await fixture()
+  const registry = await registryForLog({
+    controller: f.controllerID,
+    log: { chain: f.chain, events: [] },
+  })
+  expect(await resolveControllerHead({ ...f, registry })).toEqual(f.chain.slice(0, 3))
+  expect(f.calls()).toBe(0)
+})
+test('resolves a head missing from the recorded log through the resolver', async () => {
+  const f = await fixture()
+  expect(await resolveControllerHead(f)).toEqual(f.chain.slice(0, 3))
+  expect(f.calls()).toBe(1)
+})
+test('cuts a longer resolver answer at the committed head', async () => {
+  const f = await fixture()
+  expect((await resolveControllerHead(f)).at(-1)?.event).toEqual(required(f.chain[2]).event)
+})
+test('refuses an answer whose event at that sequence has another digest', async () => {
+  const f = await fixture()
+  await expect(
+    resolveControllerHead({
+      ...f,
+      head: { ...f.head, digest: digestOf(required(f.chain[1]).event) },
+    }),
+  ).rejects.toThrow()
+})
+test('refuses an answer with a tampered signature under an unchanged event digest', async () => {
+  const f = await fixture()
+  const changed = structuredClone(f.chain)
+  required(changed[2]).sigs[0] = required(required(changed[1]).sigs[0])
+  f.answers.set(f.controllerID, changed)
+  await expect(resolveControllerHead(f)).rejects.toThrow()
+})
+test('fails with controller-head-unavailable when the resolver returns null', async () => {
+  const f = await fixture()
+  f.answers.clear()
+  await expect(resolveControllerHead(f)).rejects.toMatchObject({
+    reason: 'controller-head-unavailable',
+  })
+})
+test('accepts an older head on the recorded chain', async () => {
+  const f = await fixture()
+  const registry = await registryForLog({
+    controller: f.controllerID,
+    log: { chain: f.chain, events: [] },
+  })
+  expect(await resolveControllerHead({ ...f, registry })).toEqual(f.chain.slice(0, 3))
+})
+test('a receiver whose recorded log is newer resolves an exact cut of an older head', async () => {
+  const f = await fixture()
+  const registry = await registryForLog({
+    controller: f.controllerID,
+    log: { chain: f.chain, events: [] },
+  })
+  const before = structuredClone(registry)
+  expect((await resolveControllerHead({ ...f, registry })).length).toBe(3)
+  expect(registry).toEqual(before)
+})
+
+import { audienceConfirmation, createCapability } from '@kokuin/capability'
+import { createControllerIdentity, keyTarget } from '@kokuin/controller'
+import { createIdentity, stringifyToken } from '@kokuin/token'
+
+import {
+  type ControllerBinding,
+  parseMLSCredentialIdentity,
+  validateMemberCredential,
+} from '../src/credential.js'
+import { createRegistryControllerResolver } from '../src/embedded-resolver.js'
+import { verifyLeafCredential, verifyManagementCapability } from '../src/engine/authentication.js'
+import { makeEngineCredential } from '../src/engine/credential.js'
+import { commitInvite, createInvite } from '../src/group-commit.js'
+import { createGroup } from '../src/group-create.js'
+import { createKeyPackageBundle } from '../src/group-credential.js'
+import { renewLeaf, revokeWithProof } from '../src/group-lifecycle.js'
+import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
+import { processWelcome } from '../src/group-welcome.js'
+import { controllerLogSize, historySize } from '../src/history.js'
+
+async function groups(seedByte = 122) {
+  const f = await fixture(seedByte)
+  const alice = await createIdentity({
+    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(41) }],
+    didMethod: 'key',
+  })
+  const bob = await createIdentity({
+    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(51) }],
+    didMethod: 'key',
+  })
+  const controller = await createControllerIdentity({
+    seed: new Uint8Array(32).fill(seedByte),
+    profile: 0,
+    log: { chain: f.chain, events: [] },
+  })
+  const tokens: Array<string> = []
+  let issuance = 0
+  async function binding(identity = alice, chain = f.chain): Promise<ControllerBinding> {
+    const iat = Math.floor(Date.now() / 1000) - 10 + issuance++
+    const signer = await createControllerIdentity({
+      seed: new Uint8Array(32).fill(seedByte),
+      profile: 0,
+      log: { chain, events: [] },
+    })
+    const token = stringifyToken(
+      await createCapability({
+        signer,
+        payload: {
+          sub: f.controllerID,
+          aud: identity.id,
+          act: 'authenticate',
+          res: 'kumiai/mls-leaf',
+          iat,
+          exp: iat + 1000,
+          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+        },
+      }),
+    )
+    tokens.push(token)
+    const last = required(chain.at(-1))
+    return {
+      id: f.controllerID,
+      head: { sequence: last.event.s, digest: digestOf(last.event) },
+      capabilityDigest: capabilityDigest(token),
+    }
+  }
+  const bound = await binding()
+  const own = (
+    await createGroup({
+      identity: alice,
+      groupID: 'head-own',
+      now: Date.now,
+      controller: bound,
+      controllerLog: { chain: f.chain, events: [] },
+      capabilityTokens: tokens,
+      resolveControllerChain: f.resolveControllerChain,
+    })
+  ).group
+  const standard = (
+    await createGroup({
+      identity: alice,
+      groupID: 'head-standard',
+      now: Date.now,
+      resolveControllerChain: f.resolveControllerChain,
+    })
+  ).group
+  return { ...f, alice, bob, controller, binding, bound, tokens, own, standard }
+}
+
+import { capabilityDigest } from '@kokuin/capability'
+
+test('a leaf credential carries a head reference and no log', async () => {
+  const f = await groups()
+  const leaf = required([...f.own.members().leaves()][0])
+  const parsed = parseMLSCredentialIdentity(leaf.identity)
+  expect(parsed.controller?.head).toEqual(f.bound.head)
+  expect(parsed.controller).not.toHaveProperty('prefix')
+})
+test('refuses a head older than the recorded generation floor', async () => {
+  const f = await groups()
+  const registry = structuredClone(f.own.registry)
+  required(registry.controllers.get(f.controllerID)).genFloor = 1
+  await expect(
+    verifyLeafCredential({
+      credential: makeEngineCredential({ identity: f.alice, controller: f.bound }),
+      signaturePublicKey: f.alice.publicKey,
+      deps: {
+        tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
+        judging: () => ({ registry, stage: 'full', mode: 'admit' }),
+      },
+    }),
+  ).rejects.toMatchObject({ reason: 'generation-floor' })
+})
+
+import { tokenSetOf } from '../src/capability-tokens.js'
+
+test('refuses a grant signed by a key the recorded head denies, reached through an old head', async () => {
+  const f = await groups()
+  const old = await f.binding(f.bob, f.chain.slice(0, 1))
+  const rotation = await rotateChain({
+    seed: new Uint8Array(32).fill(122),
+    profile: 0,
+    did: f.controllerID,
+    chain: f.chain,
+    deny: [keyTarget(required((required(f.chain[0]).event as InceptionEvent).k[0]))],
+  })
+  const registry = await registryForLog({
+    controller: f.controllerID,
+    log: { chain: [...f.chain, rotation], events: [] },
+  })
+  await expect(
+    verifyLeafCredential({
+      credential: makeEngineCredential({ identity: f.bob, controller: old }),
+      signaturePublicKey: f.bob.publicKey,
+      deps: {
+        tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
+        judging: () => ({ registry, stage: 'full', mode: 'admit' }),
+      },
+    }),
+  ).rejects.toMatchObject({ reason: 'denied-issuer' })
+})
+test('member resolution refuses a head the recorded log does not contain', async () => {
+  const f = await fixture()
+  const registry = await registryForLog({
+    controller: f.controllerID,
+    log: { chain: f.chain.slice(0, 1), events: [] },
+  })
+  const resolver = createRegistryControllerResolver({
+    controllerID: f.controllerID,
+    prefix: await resolveControllerHead({ ...f, registry }),
+    registry,
+  })
+  await expect(
+    resolver.resolveMember?.({
+      subject: f.controllerID,
+      member: { did: 'did:key:member', add: 'unknown', gen: 0 },
+    }),
+  ).rejects.toThrow('does not contain')
+})
+test('verifyManagementCapability reports an unavailable head apart from a refusal', async () => {
+  const f = await groups()
+  const capability = stringifyToken(
+    await createCapability({
+      signer: f.controller,
+      payload: {
+        sub: f.controllerID,
+        aud: f.alice.id,
+        act: 'manage',
+        res: 'kumiai/devices',
+        iat: 100,
+        exp: 200,
+        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: f.alice.publicKey }),
+      },
+    }),
+  )
+  const params = {
+    capability,
+    head: f.bound.head,
+    controllerID: f.controllerID,
+    audience: f.alice.id,
+    leafKey: f.alice.publicKey,
+  }
+  await expect(
+    verifyManagementCapability({ ...params, resolveControllerChain: async () => null }),
+  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+  expect(
+    await verifyManagementCapability({
+      ...params,
+      audience: f.bob.id,
+      resolveControllerChain: f.resolveControllerChain,
+    }),
+  ).toBe(false)
+})
+test('public credential verification without a registry resolves through the resolver', async () => {
+  const f = await groups()
+  const credential = makeEngineCredential({ identity: f.bob, controller: await f.binding(f.bob) })
+  if (!('identity' in credential)) throw new Error('Missing identity')
+  expect(
+    await validateMemberCredential({
+      identity: credential.identity,
+      signaturePublicKey: f.bob.publicKey,
+      tokens: f.tokens,
+      resolveControllerChain: f.resolveControllerChain,
+    }),
+  ).toBe(true)
+})
+test('createKeyPackageBundle builds a package whose size does not depend on the log', async () => {
+  const f = await groups()
+  const random = vi.spyOn(Math, 'random').mockReturnValue(1)
+  const lengths = []
+  try {
+    for (const chain of [f.chain.slice(0, 1), f.chain]) {
+      const bundle = await createKeyPackageBundle({
+        identity: f.bob,
+        now: Date.now,
+        controller: await f.binding(f.bob, chain),
+        capabilityTokens: f.tokens.slice(-1),
+        resolveControllerChain: f.resolveControllerChain,
+      })
+      lengths.push(bundle.publicPackage.length)
+    }
+    expect(lengths[0]).toBe(lengths[1])
+  } finally {
+    random.mockRestore()
+  }
+})
+test('renewLeaf with a head ahead of the recorded log resolves it and records nothing fetched', async () => {
+  const f = await groups()
+  const rotation = await rotateChain({
+    seed: new Uint8Array(32).fill(122),
+    profile: 0,
+    did: f.controllerID,
+    chain: f.chain,
+  })
+  const chain = [...f.chain, rotation]
+  f.answers.set(f.controllerID, chain)
+  const before = structuredClone(f.own.registry)
+  const renewed = await renewLeaf({
+    now: Date.now,
+    group: f.own,
+    binding: await f.binding(f.alice, chain),
+    capabilityTokens: f.tokens.slice(-1),
+  })
+  expect(renewed.newGroup.registry).toEqual(before)
+  expect(renewed.newGroup.bindingOfDID(f.alice.id)?.head?.digest).toBe(digestOf(rotation.event))
+})
+test('a restored handle keeps its resolver', async () => {
+  const f = await groups()
+  const restored = await restoreGroupState({
+    serialized: serializeGroupState(f.own),
+    resolveControllerChain: f.resolveControllerChain,
+  })
+  expect(restored.resolveControllerChain).toBe(f.resolveControllerChain)
+  expect(restored.clone().resolveControllerChain).toBe(f.resolveControllerChain)
+})
+test('historySize no longer counts leaf credentials and still counts ledger proofs', async () => {
+  const f = await groups()
+  expect(historySize({ tree: f.own.members(), entries: [] })).toBe(0)
+  expect(
+    historySize({ tree: f.own.members(), entries: f.own.ledger.map(({ verified }) => verified) }),
+  ).toBe(controllerLogSize(f.chain))
+})
+async function inviteFixture(standard = false) {
+  const f = await groups()
+  let group = standard ? f.standard : f.own
+  let foreignControllerID: string | undefined
+  if (standard) {
+    const other = await groups(123)
+    foreignControllerID = other.controllerID
+    f.answers.set(other.controllerID, other.chain)
+    const carol = await createIdentity({
+      keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(61) }],
+      didMethod: 'key',
+    })
+    const controller = await other.binding(carol)
+    const bundle = await createKeyPackageBundle({
+      now: Date.now,
+      identity: carol,
+      controller,
+      capabilityTokens: other.tokens.slice(-1),
+      resolveControllerChain: f.resolveControllerChain,
+    })
+    const { invite } = await createInvite({
+      group,
+      identity: f.alice,
+      recipientDID: carol.id,
+      permission: 'member',
+    })
+    const admitted = await commitInvite({
+      now: Date.now,
+      group,
+      invite,
+      keyPackage: bundle.publicPackage,
+    })
+    group = admitted.newGroup
+  }
+  const admissionChain = [...f.chain]
+  if (!standard) {
+    admissionChain.push(
+      await rotateChain({
+        seed: new Uint8Array(32).fill(122),
+        profile: 0,
+        did: f.controllerID,
+        chain: admissionChain,
+      }),
+    )
+    f.answers.set(f.controllerID, admissionChain)
+  }
+  const bound = await f.binding(f.bob, admissionChain)
+  const bundle = await createKeyPackageBundle({
+    identity: f.bob,
+    now: Date.now,
+    controller: bound,
+    capabilityTokens: f.tokens.slice(-1),
+    resolveControllerChain: f.resolveControllerChain,
+  })
+  const { invite } = await createInvite(
+    standard
+      ? { group, identity: f.alice, recipientDID: f.bob.id, permission: 'member' }
+      : {
+          group,
+          identity: f.alice,
+          recipientDID: f.bob.id,
+          controllerLog: { chain: admissionChain, events: [] },
+        },
+  )
+  const committed = await commitInvite({
+    now: Date.now,
+    group,
+    invite,
+    keyPackage: bundle.publicPackage,
+  })
+  return { ...f, foreignControllerID, admissionChain, group, bound, bundle, invite, committed }
+}
+test('an own-agents invite records the joiner head and the candidate registry contains it', async () => {
+  const f = await inviteFixture()
+  expect(
+    await resolveControllerHead({
+      controllerID: f.controllerID,
+      head: f.bound.head,
+      registry: f.committed.newGroup.registry,
+    }),
+  ).toEqual(f.admissionChain)
+  expect(f.committed.newGroup.ledger.at(-1)?.verified.entry.value).toMatchObject({ op: 'log' })
+})
+test('a standard-group Welcome with another controller leaf resolves before acceptance', async () => {
+  const f = await inviteFixture(true)
+  await expect(
+    processWelcome({
+      identity: f.bob,
+      invite: f.invite,
+      welcome: f.committed.welcomeMessage,
+      keyPackageBundle: f.bundle,
+      options: {
+        resolveControllerChain: async (params) =>
+          params.controllerID === f.foreignControllerID ? null : f.resolveControllerChain(params),
+      },
+    }),
+  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+  const joined = await processWelcome({
+    identity: f.bob,
+    invite: f.invite,
+    welcome: f.committed.welcomeMessage,
+    keyPackageBundle: f.bundle,
+    options: { resolveControllerChain: f.resolveControllerChain },
+  })
+  expect(joined.group.listMembers()).toHaveLength(3)
+})
+test('keeps a commit unprocessed and the cursor unmoved when the head is unavailable', async () => {
+  const f = await inviteFixture(true)
+  const receiver = f.group.clone({
+    resolveControllerChain: async () => null,
+    resolveLedgerEntries: async () => f.committed.newGroup.ledgerTokens,
+  })
+  const before = serializeGroupState(receiver)
+  await expect(
+    receiver.processMessage({
+      message: f.committed.commitMessage,
+      resolveCarriedTokens: async () => f.committed.carriedTokens,
+    }),
+  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+  expect(serializeGroupState(receiver)).toEqual(before)
+  expect(receiver.epoch).toBe(f.group.epoch)
+})
+
+import { createReset } from '@kokuin/controller'
+
+import { exportGroupInfo } from '../src/group-info.js'
+import { joinGroupExternal } from '../src/group-welcome.js'
+
+test('a reset survivor and a cascade use the resolved chain', async () => {
+  const f = await groups()
+  const reset = await createReset({ seed: new Uint8Array(32).fill(122), profile: 0, gen: 1 })
+  const chain = [required(f.chain[0]), reset]
+  f.answers.set(f.controllerID, chain)
+  const renewed = await renewLeaf({
+    now: Date.now,
+    group: f.own,
+    binding: await f.binding(f.alice, chain),
+    capabilityTokens: f.tokens.slice(-1),
+  })
+  const before = f.calls()
+  const result = await revokeWithProof({
+    group: renewed.newGroup,
+    reset: true,
+    log: { chain, events: [] },
+  })
+  expect(result.status).toBe('built')
+  if (result.status !== 'built') throw new Error('Missing reset')
+  expect(result.result.newGroup.findMemberLeafIndex(f.alice.id)).toBeDefined()
+  expect(result.result.newGroup.registry.controllers.get(f.controllerID)?.genFloor).toBe(1)
+  expect(f.calls()).toBeGreaterThan(before)
+})
+test('stale-leaf replacement resolves the replacement and the old leaves', async () => {
+  const f = await inviteFixture()
+  const bound = await f.binding(f.bob, f.admissionChain)
+  const bundle = await createKeyPackageBundle({
+    identity: f.bob,
+    now: Date.now,
+    controller: bound,
+    capabilityTokens: f.tokens.slice(-1),
+    resolveControllerChain: f.resolveControllerChain,
+  })
+  const { invite } = await createInvite({
+    group: f.committed.newGroup,
+    identity: f.alice,
+    recipientDID: f.bob.id,
+  })
+  const replacement = await commitInvite({
+    now: Date.now,
+    group: f.committed.newGroup,
+    invite,
+    keyPackage: bundle.publicPackage,
+  })
+  expect(replacement.newGroup.listMembers().filter(({ id }) => id === f.bob.id)).toHaveLength(1)
+  expect(replacement.newGroup.bindingOfDID(f.bob.id)?.head).toEqual(bound.head)
+})
+test('external recovery resolves through the source handle and the pending handle', async () => {
+  const f = await groups()
+  const rotation = await rotateChain({
+    seed: new Uint8Array(32).fill(122),
+    profile: 0,
+    did: f.controllerID,
+    chain: f.chain,
+  })
+  const chain = [...f.chain, rotation]
+  f.answers.set(f.controllerID, chain)
+  const renewed = await renewLeaf({
+    now: Date.now,
+    group: f.own,
+    binding: await f.binding(f.alice, chain),
+    capabilityTokens: f.tokens.slice(-1),
+  })
+  const bound = await f.binding(f.alice, chain)
+  const { groupInfo } = await exportGroupInfo({ group: renewed.newGroup })
+  let checked = 0
+  const joined = await joinGroupExternal({
+    now: Date.now,
+    identity: f.alice,
+    groupInfo,
+    credential: f.own.credential,
+    resync: true,
+    controller: bound,
+    ledgerEntries: renewed.newGroup.ledgerTokens,
+    options: { capabilityTokens: f.tokens, resolveControllerChain: f.resolveControllerChain },
+    beforeBinding: async ({ source, pending }) => {
+      for (const handle of [source, pending]) {
+        expect(handle.resolveControllerChain).toBe(f.resolveControllerChain)
+        expect(
+          await resolveControllerHead({
+            controllerID: f.controllerID,
+            head: { sequence: rotation.event.s, digest: digestOf(rotation.event) },
+            registry: handle.registry,
+            resolveControllerChain: handle.resolveControllerChain,
+          }),
+        ).toEqual(chain)
+        checked++
+      }
+    },
+  })
+  expect(checked).toBe(2)
+  expect(joined.group.resolveControllerChain).toBe(f.resolveControllerChain)
+})
+
+function required<T>(value: T | null | undefined): T {
+  if (value == null) throw new Error('Missing fixture value')
+  return value
+}
+
+test('only verified heads are cached within the operation', async () => {
+  const f = await fixture()
+  const controllerHeadCache = createControllerHeadCache()
+  const first = await resolveControllerHead({ ...f, controllerHeadCache })
+  first.pop()
+  expect(await resolveControllerHead({ ...f, controllerHeadCache })).toHaveLength(3)
+  expect(f.calls()).toBe(1)
+  const tampered = structuredClone(f.chain)
+  required(tampered[2]).sigs = []
+  f.answers.set(f.controllerID, tampered)
+  await expect(
+    resolveControllerHead({ ...f, controllerHeadCache: createControllerHeadCache() }),
+  ).rejects.toThrow()
+  await expect(
+    resolveControllerHead({ ...f, controllerID: 'did:kokuin:foreign', controllerHeadCache }),
+  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+})
+
+test('a later event cannot supply the key for a committed older head', async () => {
+  const f = await groups()
+  const controller = { ...f.bound, head: f.head }
+  await expect(
+    verifyLeafCredential({
+      credential: makeEngineCredential({ identity: f.alice, controller }),
+      signaturePublicKey: f.alice.publicKey,
+      deps: {
+        tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
+        resolveControllerChain: f.resolveControllerChain,
+      },
+    }),
+  ).rejects.toThrow()
+})

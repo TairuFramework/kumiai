@@ -18,6 +18,7 @@ import { commitInvite, createInvite } from '../src/group-commit.js'
 import { resolveMLSContext } from '../src/group-context.js'
 import { createKeyPackageBundle } from '../src/group-credential.js'
 import type { GroupHandle } from '../src/group-handle.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import type { DelegatedMember } from './fixtures/delegated-member.js'
 import { delegatedMember } from './fixtures/delegated-member.js'
 import { engineState } from './fixtures/engine.js'
@@ -33,6 +34,7 @@ async function externalFixture(): Promise<ExternalFixture> {
   const { group } = await pipelineGroup()
   const original = await delegatedMember(61, 100)
   const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: original.identity,
     controller: original.binding,
@@ -55,6 +57,7 @@ async function externalFixture(): Promise<ExternalFixture> {
 async function externalCommit(f: ExternalFixture, tokens: Array<string>): Promise<Uint8Array> {
   const context = nativeContext(
     await resolveMLSContext({
+      resolveControllerChain: fixtureResolveControllerChain,
       capabilityTokens: [...f.group.capabilityTokens.values(), ...f.replacement.capabilityTokens],
     }),
   )

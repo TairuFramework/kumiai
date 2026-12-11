@@ -152,6 +152,7 @@ export class RegistryMutations<TScope> {
                 volatile: serializeGroupState(source).mlsState,
               })
             source = await restoreGroupState({
+              resolveControllerChain: this.#params.core.resolveControllerChain,
               serialized,
               crypto: this.#params.core.crypto,
               yield: !this.#params.core.scopes.isTransactionBound(scope),
@@ -531,6 +532,7 @@ export class RegistryMutations<TScope> {
                   volatile: serializeGroupState(current).mlsState,
                 })
                 const handle = await restoreGroupState({
+                  resolveControllerChain: this.#params.core.resolveControllerChain,
                   serialized: live,
                   yield: !this.#params.core.scopes.isTransactionBound(scope),
                   crypto: this.#params.core.crypto,

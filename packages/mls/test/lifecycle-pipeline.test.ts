@@ -60,6 +60,7 @@ import {
 } from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain, snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { fixtureHead } from './fixtures/controller-head.js'
 import { joinBoundDevice } from './fixtures/device-harness.js'
 import {
   commitProposals,
@@ -75,7 +76,6 @@ import {
   belowGateWelcome,
   controllerID,
   inception,
-  lowLevelApply,
   lowLevelExternal,
   lowLevelWelcome,
   pipelineGroup,
@@ -969,126 +969,49 @@ describe('lifetime and admission boundaries', () => {
 })
 
 describe('consensus history and composition', () => {
-  test('a lifecycle Add crossing the horizon is rejected before a removed receiver can leave', async () => {
+  test('lifecycle Add and removal count ledger history independently of resolved leaf chains', async () => {
     const { group } = await pipelineGroup()
-    const emptyRotation = await createRotate({
-      seed: controllerSeed,
-      profile: 0,
-      did: controllerID,
-      prior: inception.event,
-      snapshot: await snapshotForChain(controllerID, [inception]),
-      seal: '',
-    })
-    const entries = group.ledger.map(({ verified }) => verified)
-    const baseline = historySize({ tree: group.members(), entries })
-    const probeIdentity = agent(80)
-    const probe = await lowLevelWelcome({
-      group,
-      identity: probeIdentity,
-      binding: await timedBinding({
-        identity: probeIdentity,
-        iat: 100,
-        exp: 200,
-        prefix: [inception, emptyRotation],
-      }),
-    })
-    const leafSize = historySize({ tree: probe.author.members(), entries }) - baseline
-    const padding = Math.floor((HISTORY_HORIZON - baseline) / 11) - leafSize - 1
     const rotation = await createRotate({
       seed: controllerSeed,
       profile: 0,
       did: controllerID,
       prior: inception.event,
       snapshot: await snapshotForChain(controllerID, [inception]),
-      seal: 'h'.repeat(padding),
+      seal: 'h'.repeat(HISTORY_HORIZON + 1),
     })
-    const prefix = [inception, rotation]
-    let current = group
-    let removedReceiver = group
-    for (let index = 0; index < 11; index++) {
-      const identity = agent(80 + index)
-      const fixture = await lowLevelWelcome({
-        group: current,
-        identity,
-        binding: await timedBinding({ identity, iat: 100, exp: index === 10 ? 101 : 200, prefix }),
-      })
-      current = fixture.author
-      removedReceiver = fixture.joined
-    }
-    const beforeSize = historySize({ tree: current.members(), entries })
-    expect(beforeSize).toBeLessThan(HISTORY_HORIZON)
-    const identity = agent(111)
-    const add = await rawAdd({
-      group: current,
-      identity,
-      binding: await timedBinding({ identity, iat: 102, exp: 200, prefix }),
-    })
-    await expect(
-      current.processMessage({
-        resolveCarriedTokens: async () => fixtureCarriedTokens(add.message),
-        message: add.message,
-      }),
-    ).rejects.toMatchObject({
-      reason: 'binding',
-    })
-    const oversized = await deriveGroup({
-      capabilityTokens: [...fixtureLookup().held.values()],
-      group: current,
-      state: add.result.newState as EngineState,
-    })
-    expect(historySize({ tree: oversized.members(), entries })).toBeGreaterThan(HISTORY_HORIZON)
-    const target = oversized.findMemberLeafIndex(agent(90).id)
-    if (target == null) throw new Error('Missing target')
-    const longerRotation = await createRotate({
-      seed: controllerSeed,
-      profile: 0,
-      did: controllerID,
-      prior: inception.event,
-      snapshot: await snapshotForChain(controllerID, [inception]),
-      seal: 'h'.repeat(padding + leafSize),
-    })
-    const extra = await rawAdd({
-      group: oversized,
-      identity: agent(112),
+    const peer = agent(80)
+    const added = await lowLevelWelcome({
+      group,
+      identity: peer,
       binding: await timedBinding({
-        identity: agent(112),
-        iat: 102,
-        exp: 200,
-        prefix: [inception, longerRotation],
+        identity: peer,
+        iat: 90,
+        exp: 99,
+        prefix: [inception, rotation],
       }),
     })
-    const malformed = await rawCommit({
-      group: oversized,
-      proposals: [
-        { proposalType: defaultProposalTypes.remove, remove: { removed: target } },
-        { proposalType: defaultProposalTypes.add, add: { keyPackage: extra.bundle.publicPackage } },
-      ],
-    })
-    const removed = await lowLevelApply(removedReceiver, add.message)
-    const previous = engineState(removed)
-    await expect(
-      removed.processMessage({
-        resolveCarriedTokens: async () =>
-          fixtureCarriedTokens(encode(mlsMessageEncoder, malformed.commit)),
-        message: encode(mlsMessageEncoder, malformed.commit),
-      }),
-    ).rejects.toMatchObject({ reason: 'binding' })
-    expect(engineState(removed)).toBe(previous)
-    const shrink = await commitWithEntries({
-      group: oversized,
+    const entries = group.ledger.map(({ verified }) => verified)
+    expect(historySize({ tree: added.author.members(), entries })).toBe(
+      historySize({ tree: group.members(), entries }),
+    )
+    expect(historySize({ tree: added.author.members(), entries: [] })).toBe(0)
+    const target = added.author.findMemberLeafIndex(peer.id)
+    if (target == null) throw new Error('Missing target')
+    const removal = await commitWithEntries({
+      group: added.author,
       proposals: commitProposals([
         { proposalType: defaultProposalTypes.remove, remove: { removed: target } },
       ]),
       enacted: [],
       requireAdmin: false,
     })
-    expect(
-      historySize({
-        tree: treeSnapshot(nativeState(nativeState(shrink.state)).ratchetTree),
-        entries: [],
-      }),
-    ).toBeLessThan(historySize({ tree: oversized.members(), entries: [] }))
-    expect(malformed.commit).toBeDefined()
+    await added.joined.processMessage({
+      message: removal.commit,
+      resolveCarriedTokens: async () => removal.carriedTokens,
+    })
+    expect(historySize({ tree: added.author.members(), entries })).toBe(
+      historySize({ tree: group.members(), entries }),
+    )
   }, 30000)
 
   test('standard groups have no history horizon', async () => {
@@ -1121,7 +1044,7 @@ describe('consensus history and composition', () => {
         ratchetTree: tree,
       } as EngineState,
     })
-    expect(historySize({ tree: treeSnapshot(tree), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
+    expect(historySize({ tree: treeSnapshot(tree), entries: [] })).toBe(0)
     const gate = await prepareLifecycleGate({
       group: large,
       entries: [],
@@ -1604,7 +1527,7 @@ test('delayed application frame gets the same verdict before and after a later r
     identity: b.identity,
     binding: {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       member: { add: b.add, g: 0 },
       iat: 100,
     },

@@ -16,6 +16,7 @@ import {
   roleReducer,
 } from '../src/roster.js'
 import { fixtureLookup } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 const GROUP_ID = 'group-1'
 const OTHER_GROUP = 'group-2'
@@ -606,6 +607,7 @@ test('lifecycle envelope folds an effect-free log into the candidate registry', 
     tokens: fixtureLookup(),
     baseRoster: roster([]),
     baseRegistry: await registryForLog({
+      resolveControllerChain: fixtureResolveControllerChain,
       controller: f.did,
       log: { chain: f.log.chain, events: [] },
     }),

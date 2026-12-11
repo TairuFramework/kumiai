@@ -1,6 +1,7 @@
 import { normalizeDID } from '@kokuin/token'
 import {
   CommitRejectedError,
+  ControllerHeadUnavailableError,
   defaultCommitPolicy,
   type GroupExtension,
   type GroupHandle,
@@ -155,7 +156,13 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
       }),
     })
   } catch (error) {
-    if (error instanceof MissingLedgerEntriesError || persistFailed || resolverFailed) throw error
+    if (
+      error instanceof ControllerHeadUnavailableError ||
+      error instanceof MissingLedgerEntriesError ||
+      persistFailed ||
+      resolverFailed
+    )
+      throw error
     threw = true
     if (error instanceof CommitRejectedError) refusal = error.reason
     if (error instanceof HubTransitionError) refusal = 'transition'

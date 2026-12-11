@@ -20,6 +20,7 @@ import {
   ledgerEntryDigest,
   processWelcome,
 } from '../src/index.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 async function oracleGroup(groupID: string) {
@@ -33,6 +34,7 @@ async function oracleGroup(groupID: string) {
       return token
     })
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: creator,
     groupID,
@@ -45,7 +47,11 @@ async function oracleGroup(groupID: string) {
     permission: 'member',
   })
   for (const token of invite.ledgerEntries) bodies.set(ledgerEntryDigest(token), token)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity,
+  })
   const added = await commitInvite({
     now: Date.now,
     group,
@@ -57,7 +63,7 @@ async function oracleGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries },
+    options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
   })
   return { committer: { handle: added.newGroup }, members: [{ handle: joined.group }] }
 }

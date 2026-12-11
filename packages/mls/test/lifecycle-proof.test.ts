@@ -47,6 +47,7 @@ import {
   snapshotForChain,
 } from './fixtures/controller-chain.js'
 import { buildEpoch, saturatedLog } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   reconstructGroup as deriveGroup,
   engineState,
@@ -873,12 +874,12 @@ describe('proof boundary cases', () => {
       const identity = agent(41)
       const binding = await bindingFor({ identity })
       const verifying = verifyLeafCredential({
-        deps: { tokens: fixtureLookup },
+        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential: makeMLSCredential({
           identity,
           controller: {
             ...binding,
-            prefix: [inception, { ...chainRevoke(crit), sigs: [] }],
+            head: fixtureHead([inception, { ...chainRevoke(crit), sigs: [] }]),
           },
         }),
         signaturePublicKey: identity.publicKey,
@@ -913,10 +914,10 @@ describe('proof boundary cases', () => {
       ),
     ]
     const verifying = verifyLeafCredential({
-      deps: { tokens: fixtureLookup },
+      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
       credential: makeMLSCredential({
         identity,
-        controller: { ...binding, prefix: [inception, { event, sigs }] },
+        controller: { ...binding, head: fixtureHead([inception, { event, sigs }]) },
       }),
       signaturePublicKey: identity.publicKey,
     })
@@ -1052,12 +1053,12 @@ describe('proof boundary cases', () => {
     })
     await expect(
       verifyLeafCredential({
-        deps: { tokens: fixtureLookup },
+        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential: makeMLSCredential({
           identity,
           controller: {
             ...binding,
-            prefix: [inception, rotation],
+            head: fixtureHead([inception, rotation]),
           },
         }),
         signaturePublicKey: identity.publicKey,

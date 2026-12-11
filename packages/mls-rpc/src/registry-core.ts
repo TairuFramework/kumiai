@@ -1,4 +1,5 @@
 import type { CryptoProvider } from '@kokuin/crypto'
+import type { ResolveControllerChain } from '@kumiai/mls'
 import { createMutex } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
@@ -13,7 +14,7 @@ import {
 
 export type RegistryCoreParams<TScope> = Pick<
   GroupHandleRegistryParams<TScope>,
-  'runtime' | 'crypto' | 'scopes'
+  'runtime' | 'crypto' | 'scopes' | 'resolveControllerChain'
 > & {
   logger: Logger
   mutexTimeoutMs: number
@@ -29,10 +30,12 @@ export class RegistryCore<TScope> {
   #mutexTimeoutMs: number
   #scheduleMutexTimeout: MutexTimeoutScheduler
   #generations: Map<string, number> = new Map()
+  #resolveControllerChain?: ResolveControllerChain
   #crypto: CryptoProvider | undefined
 
   constructor(params: RegistryCoreParams<TScope>) {
     this.#runtime = params.runtime
+    this.#resolveControllerChain = params.resolveControllerChain
     this.#crypto = params.crypto
     this.#scopes = params.scopes
     this.#logger = params.logger
@@ -70,6 +73,10 @@ export class RegistryCore<TScope> {
 
   get generations() {
     return this.#generations
+  }
+
+  get resolveControllerChain(): ResolveControllerChain | undefined {
+    return this.#resolveControllerChain
   }
 
   get crypto() {

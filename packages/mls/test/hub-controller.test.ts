@@ -44,6 +44,7 @@ import { prepareLifecycleGate } from '../src/lifecycle.js'
 import { DEVICE_ENTRY_TYPE } from '../src/registry.js'
 import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineState, restoreFromState } from './fixtures/engine.js'
 import { agent, timedBinding } from './fixtures/lifecycle-pipeline.js'
 import { groupAtFloor } from './fixtures/lifecycle-scenario.js'
@@ -95,7 +96,7 @@ async function fixture(controlled = true) {
       ? undefined
       : {
           id: epoch.did,
-          prefix: epoch.log.chain,
+          head: fixtureHead(epoch.log.chain),
           member: { add: member.add, g: 0 },
           iat: seconds,
         }
@@ -152,7 +153,10 @@ async function inviteMember({ group, creator, controlled = true, expiry }: Invit
     invite,
     welcome: result.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries: group.resolveLedgerEntries },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: group.resolveLedgerEntries,
+    },
   })
   return { ...result, joined: joined.group, identity, controller }
 }
@@ -309,6 +313,7 @@ test.each([false, true])(
     const { groupInfo } = await exportGroupInfo({ group })
     const rejoined = await joinGroupExternal(
       fixtureOptions({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         now: Date.now,
         identity: added.identity,
         controller: added.controller,

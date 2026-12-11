@@ -43,6 +43,7 @@ import {
   rememberToken,
 } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   bundleBytes,
   commitProposals,
@@ -128,6 +129,7 @@ test('reset keeps reset-only readmission', async () => {
     message: added.commitMessage,
   })
   const { group: joined } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: target,
     invite,
     welcome: added.welcomeMessage,
@@ -328,6 +330,7 @@ test('cascadeRevokedDeviceStillRefused', async () => {
   ).toBe(false)
   expect(
     await createDIDAuthenticationService({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
       judging: () => ({ registry: resetCascade, stage: 'full', mode: 'admit' }),
     }).validateCredential(
@@ -465,6 +468,7 @@ test('chained post-reset holder evidence permits re-entry and authentication agr
     invite,
   })
   const { group: joined } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: target,
     invite,
     welcome: added.welcomeMessage,
@@ -474,6 +478,7 @@ test('chained post-reset holder evidence permits re-entry and authentication agr
   expect(group.registry.devices.get(target.id)?.status).toBe('revoked')
   expect(
     await createDIDAuthenticationService({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup,
       deviceDenySet: () => group.currentDenySet(),
     }).validateCredential(bundle.publicPackage.leafNode.credential, target.publicKey),
@@ -564,6 +569,7 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
       invite: observerInvite,
     })
     const { group: receiver } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: observer,
       invite: observerInvite,
       welcome: observerAdd.welcomeMessage,
@@ -587,6 +593,7 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
       message: added.commitMessage,
     })
     const { group: joined } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: target,
       invite,
       welcome: added.welcomeMessage,
@@ -656,6 +663,7 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
       invite: laterInvite,
     })
     const { group: laterJoiner } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: later,
       invite: laterInvite,
       welcome: laterAdd.welcomeMessage,
@@ -711,7 +719,7 @@ test('authentication refuses reset readmission under a different genuine control
   const signer = await createControllerIdentity({ seed, profile: 0, log: asControllerLog(prefix) })
   const binding = {
     id,
-    prefix,
+    head: fixtureHead(prefix),
     capabilityDigest: rememberToken(
       stringifyToken(
         await signer.signToken({
@@ -730,10 +738,10 @@ test('authentication refuses reset readmission under a different genuine control
   }
   const credential = makeMLSCredential({ identity: target, controller: binding })
   expect(
-    await createDIDAuthenticationService({ tokens: fixtureLookup }).validateCredential(
-      credential,
-      target.publicKey,
-    ),
+    await createDIDAuthenticationService({
+      resolveControllerChain: fixtureResolveControllerChain,
+      tokens: fixtureLookup,
+    }).validateCredential(credential, target.publicKey),
   ).toBe(true)
   expect(
     await acceptsCredential(engineContext(group).authService, {

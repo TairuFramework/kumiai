@@ -236,6 +236,7 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
       credential: item.credential,
       signaturePublicKey: item.signaturePublicKey,
       deps: {
+        resolveControllerChain: options?.resolveControllerChain,
         tokens: () => ({
           held: new Map(),
           carried: tokenSetOf([...capabilityTokens, ...(options?.capabilityTokens ?? [])]),

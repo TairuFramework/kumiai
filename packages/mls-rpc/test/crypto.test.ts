@@ -16,6 +16,7 @@ import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto, ENTRY_SEAL_LABEL } from '../src/crypto.js'
 import { guardedReplace } from '../src/index.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -67,7 +68,7 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries },
+    options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
   })
   return { alice, bob, aliceGroup: added.newGroup, bobGroup, publish, resolveLedgerEntries }
 }
@@ -100,7 +101,10 @@ async function addMember(params: {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries: params.resolveLedgerEntries },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: params.resolveLedgerEntries,
+    },
   })
   return { adminGroup: added.newGroup, joinedGroup }
 }

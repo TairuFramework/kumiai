@@ -31,6 +31,7 @@ import { createGroupHandle, emitterOf, type GroupHandleParams } from '../../src/
 import { treeBindings } from '../../src/group-tokens.js'
 import type { GroupOptions, KeyPackageBundle, YieldOptions } from '../../src/types.js'
 import { fixtureLookup } from './capability-tokens.js'
+import { fixtureResolveControllerChain } from './controller-head.js'
 
 export type TestCheckpoint = {
   state: EngineState
@@ -58,6 +59,7 @@ export async function restoreFromState(
   params: RestoreGroupParams & { reservation?: HandshakeReservation | null },
 ): Promise<GroupHandle> {
   const group = await createGroupHandle({
+    resolveControllerChain: fixtureResolveControllerChain,
     ...params.options,
     capabilityTokenHistory: new Map(
       [...params.state.historicalReceiverData.keys()].map((epoch) => [epoch, fixtureLookup().held]),
@@ -67,7 +69,14 @@ export async function restoreFromState(
     state: params.state as EngineState,
     reservation: params.reservation,
     credential: params.credential,
-    context: nativeContext(nativeContext(await resolveMLSContext(params.options))),
+    context: nativeContext(
+      nativeContext(
+        await resolveMLSContext({
+          resolveControllerChain: fixtureResolveControllerChain,
+          ...params.options,
+        }),
+      ),
+    ),
   })
   await group.applyLedgerEntries(params.ledgerEntries ?? [], params)
   return group
@@ -81,6 +90,7 @@ export function constructFromEngine(
   },
 ): Promise<GroupHandle> {
   return createGroupHandle({
+    resolveControllerChain: fixtureResolveControllerChain,
     capabilityTokens: fixtureLookup().held,
     ...params,
     state: params.state as EngineState,
@@ -174,6 +184,7 @@ export async function reconstructGroup({
   options,
 }: ReconstructGroupParams): Promise<GroupHandle> {
   return createGroupHandle({
+    resolveControllerChain: fixtureResolveControllerChain,
     capabilityTokenHistory: group.capabilityTokenHistory,
     capabilityTokens: fixtureStateTokens({
       state,

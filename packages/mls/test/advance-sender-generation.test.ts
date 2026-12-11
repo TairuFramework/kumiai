@@ -48,6 +48,7 @@ import {
   fixtureOptions,
 } from './fixtures/capability-tokens.js'
 import { createClientPolicyContext } from './fixtures/client-policy.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   constructFromEngine,
   decodeEngine,
@@ -114,7 +115,7 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries },
+    options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
   })
   return { aliceGroup: added.newGroup, bobGroup }
 }

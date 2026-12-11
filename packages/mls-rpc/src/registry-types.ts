@@ -9,6 +9,7 @@ import {
   type LedgerEntryResolver,
   type LedgerEntrySink,
   type LedgerLogEntry,
+  type ResolveControllerChain,
   type RosterState,
   type SerializedGroupState,
   type TokenSet,
@@ -193,6 +194,7 @@ export type HandleCallOptions = {
 }
 
 export type GroupHandleRegistryParams<TScope> = {
+  resolveControllerChain?: ResolveControllerChain
   runtime: Runtime
   crypto?: CryptoProvider
   onAppOpenFailure?: (failure: DecryptFailure) => void

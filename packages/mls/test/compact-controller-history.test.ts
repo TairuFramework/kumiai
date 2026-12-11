@@ -33,6 +33,7 @@ import {
 } from '../src/index.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { controllerID, controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import { agent, pipelineGroup, timedBinding } from './fixtures/lifecycle-pipeline.js'
 
@@ -68,17 +69,32 @@ async function restoredMember() {
 
 test('retained and compact seeds have identical registry state and removal attribution', async () => {
   const f = await restoredMember()
-  expect(await registryForLog({ controller: f.did, log: f.retained })).toEqual(
-    await registryForLog({ controller: f.did, log: f.compact }),
+  expect(
+    await registryForLog({
+      resolveControllerChain: fixtureResolveControllerChain,
+      controller: f.did,
+      log: f.retained,
+    }),
+  ).toEqual(
+    await registryForLog({
+      resolveControllerChain: fixtureResolveControllerChain,
+      controller: f.did,
+      log: f.compact,
+    }),
   )
   const second = await createReset({ seed: f.seed, profile: 0, gen: 2 })
   expect(
     await registryForLog({
+      resolveControllerChain: fixtureResolveControllerChain,
       controller: f.did,
       log: { chain: [...f.retained.chain, second], events: [] },
     }),
   ).toEqual(
-    await registryForLog({ controller: f.did, log: { chain: [f.inception, second], events: [] } }),
+    await registryForLog({
+      resolveControllerChain: fixtureResolveControllerChain,
+      controller: f.did,
+      log: { chain: [f.inception, second], events: [] },
+    }),
   )
 })
 
@@ -166,13 +182,16 @@ test('a reset releases the retired segment from delta and credential byte budget
       identity,
       controller: {
         id: controllerID,
-        prefix: [inception, old, reset],
+        head: fixtureHead([inception, old, reset]),
         member: { add: 'member', g: 1 },
         iat: 150,
       },
     }),
   )
-  expect(credential.controller?.prefix).toEqual(JSON.parse(JSON.stringify([inception, reset])))
+  expect(credential.controller?.head).toEqual({
+    sequence: reset.event.s,
+    digest: digestOf(reset.event),
+  })
 })
 
 test('prefix relation recognises an ahead current segment with retained history', async () => {
@@ -315,10 +334,12 @@ test('current removal attribution and proof references ignore retired chain posi
     snapshot: { members: [], deny: [] },
   })
   const retained = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
     controller: f.did,
     log: { chain: [...f.retained.chain, drop], events: [] },
   })
   const compact = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
     controller: f.did,
     log: { chain: [...f.compact.chain, drop], events: [] },
   })
@@ -423,12 +444,16 @@ for (const retiredBytes of [32, 390_000]) {
     const binding = await timedBinding({ identity, iat: 150, exp: 250, prefix: compact })
     const expected = await renewLeaf(fixtureOptions({ now: Date.now, group, binding }))
     const renewed = await renewLeaf(
-      fixtureOptions({ now: Date.now, group, binding: { ...binding, prefix: retained } }),
+      fixtureOptions({
+        now: Date.now,
+        group,
+        binding: { ...binding, head: fixtureHead(retained) },
+      }),
     )
     expect(renewed.newGroup.bindingOfDID(identity.id)).toEqual(
       expected.newGroup.bindingOfDID(identity.id),
     )
-    expect(renewed.newGroup.bindingOfDID(identity.id)?.prefix).toEqual(compact)
+    expect(renewed.newGroup.bindingOfDID(identity.id)?.head).toEqual(binding.head)
     const size = historySize({
       tree: renewed.newGroup.members(),
       entries: renewed.newGroup.ledger.map(({ verified }) => verified),

@@ -4,18 +4,20 @@ import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 import { expect, test } from 'vitest'
 
 import { agent, buildEpoch, trustedGrant } from './fixtures/controller.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 test('recovery GroupInfo carries the source tree capability token closure', async () => {
   const identity = agent(41)
   const epoch = await buildEpoch({ members: 0 })
   const capability = await trustedGrant(identity, epoch.log.chain)
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity,
     groupID: 'recovery-carried-tokens',
     controller: {
       id: epoch.did,
-      prefix: epoch.log.chain,
+      head: fixtureHead(epoch.log.chain),
       capabilityDigest: capabilityDigest(capability),
     },
     capabilityTokens: [capability],

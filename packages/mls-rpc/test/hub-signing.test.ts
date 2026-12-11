@@ -57,6 +57,7 @@ import {
   simpleHandleAccess,
   withRotationSigner,
 } from '../src/index.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(9)).publicKey
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot, {
@@ -275,13 +276,18 @@ test('a rotation carrying a handover signs its digest', async () => {
   const anchoredChainID = deriveChainID(genesisKey)
   const identity = randomIdentity()
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity,
     groupID: 'anchored-signing',
     hub: { genesisKey, initialControllerKey: controller.publicKey },
   })
   const recipient = randomIdentity()
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: recipient })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: recipient,
+  })
   const { invite } = await createInvite({
     group,
     identity,
@@ -501,7 +507,11 @@ test('a Welcome addition is not a witness', async () => {
     recipientDID: carol.id,
     permission: 'member',
   })
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: carol })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: carol,
+  })
   const decoded = keyPackageDecoder(bundle.publicPackage, 0)
   if (decoded == null) throw new Error('Missing key package')
   const head = buildLedgerHeadExtension(
@@ -538,6 +548,7 @@ test('a Welcome addition is not a witness', async () => {
   })
   if (result.welcome == null) throw new Error('Missing Welcome')
   const { group: child } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: carol,
     invite,
     keyPackageBundle: bundle,
@@ -556,13 +567,18 @@ test('another device of the committer is not a witness', async () => {
   const secondKey = alice.keys[1]
   if (secondKey == null) throw new Error('Missing signing key')
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: alice,
     groupID: 'same-DID-witness',
     hub: { genesisKey, initialControllerKey: null },
   })
   const bob = randomIdentity()
-  const bobBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bobBundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: bob,
+  })
   const bobInvite = await createInvite({
     group,
     identity: alice,

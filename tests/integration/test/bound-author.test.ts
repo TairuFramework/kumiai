@@ -16,6 +16,8 @@ import {
 } from 'ts-mls'
 import { expect, test } from 'vitest'
 
+import { fixtureHead } from './fixtures/controller-head.js'
+
 async function authorFixture() {
   const seed = new Uint8Array(32).fill(31)
   const inception = await createInception({ seed, profile: 0 })
@@ -33,7 +35,7 @@ async function authorFixture() {
     })
     const binding: ControllerBinding = {
       id: controllerID,
-      prefix: [inception],
+      head: fixtureHead([inception]),
       capabilityDigest: capabilityDigest(token),
     }
     return { binding, token }

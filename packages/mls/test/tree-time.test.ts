@@ -22,6 +22,7 @@ import { attestedTreeTime, isLapsed, leafAt, treeTime } from '../src/lifecycle.j
 import { registryForLog } from '../src/registry.js'
 import { fixtureLookup, rememberToken } from './fixtures/capability-tokens.js'
 import { buildEpoch, type Epoch } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { reconstructGroup as deriveGroup, engineState, treeSnapshot } from './fixtures/engine.js'
 import { agent, pipelineGroup, rawBundle, timedBinding } from './fixtures/lifecycle-pipeline.js'
 
@@ -56,7 +57,7 @@ async function memberLeaf({ f, index, iat, options = {} }: MemberLeafParams) {
       identity,
       binding: {
         id: options.controllerID ?? f.did,
-        prefix: f.log.chain,
+        head: fixtureHead(f.log.chain),
         capabilityDigest: rememberToken(capability),
       },
     })
@@ -99,7 +100,11 @@ test('two members agreeing advance tree time to the lower of their attestations'
     await attestedTreeTime({
       tokens: fixtureLookup(),
       tree: treeSnapshot(leaves),
-      registry: await registryForLog({ controller: f.did, log: f.log }),
+      registry: await registryForLog({
+        resolveControllerChain: fixtureResolveControllerChain,
+        controller: f.did,
+        log: f.log,
+      }),
       controllerID: f.did,
     }),
   ).toBe(150)
@@ -111,7 +116,11 @@ test('sole effective member advances tree time', async () => {
     await attestedTreeTime({
       tokens: fixtureLookup(),
       tree: treeSnapshot(tree(await memberLeaf({ f, index: 0, iat: 200 }))),
-      registry: await registryForLog({ controller: f.did, log: f.log }),
+      registry: await registryForLog({
+        resolveControllerChain: fixtureResolveControllerChain,
+        controller: f.did,
+        log: f.log,
+      }),
       controllerID: f.did,
     }),
   ).toBe(200)
@@ -126,6 +135,7 @@ test('a member token from a stale generation does not advance tree time', async 
     snapshot: snapshotOf({ state: f.head }),
   })
   const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
     controller: f.did,
     log: { chain: [f.inception, reset], events: [] },
   })
@@ -151,7 +161,11 @@ test('a member token from a stale generation does not advance tree time', async 
 
 test('a token whose issuer differs from the pinned member DID does not advance tree time', async () => {
   const f = await buildEpoch({ members: 1 })
-  const registry = await registryForLog({ controller: f.did, log: f.log })
+  const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: f.did,
+    log: f.log,
+  })
   const leaf = await memberLeaf({ f, index: 0, iat: 200, options: { issuer: agent(91) } })
   expect(
     await attestedTreeTime({
@@ -173,7 +187,11 @@ test('a token whose issuer differs from the pinned member DID does not advance t
 
 test('a member token for another controller does not advance tree time', async () => {
   const f = await buildEpoch({ members: 1 })
-  const registry = await registryForLog({ controller: f.did, log: f.log })
+  const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: f.did,
+    log: f.log,
+  })
   const other = await createInception({ seed: new Uint8Array(32).fill(32), profile: 0 })
   const leaf = await memberLeaf({
     f,
@@ -211,7 +229,11 @@ test('a token naming a non-effective member add does not advance tree time', asy
     add: a.add,
   })
   const removedLog = { chain: f.log.chain, events: [...f.log.events, removal] }
-  const removed = await registryForLog({ controller: f.did, log: removedLog })
+  const removed = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: f.did,
+    log: removedLog,
+  })
   const recorded = removed.controllers.get(f.did)?.recordedLog
   if (recorded == null) throw new Error('Missing recorded log')
   const folded = await foldControllerLog({ did: f.did, log: recorded })
@@ -229,6 +251,7 @@ test('a token naming a non-effective member add does not advance tree time', asy
     },
   })
   const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
     controller: f.did,
     log: {
       ...removedLog,
@@ -276,7 +299,11 @@ test('two incarnations of one pinned key count once', async () => {
     await memberLeaf({ f, index: 0, iat: 200 }),
     await memberLeaf({ f, index: 0, iat: 250, options: { add: digestOf(concurrent.event) } }),
   )
-  const registry = await registryForLog({ controller: f.did, log })
+  const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: f.did,
+    log,
+  })
   expect(
     await attestedTreeTime({
       tokens: fixtureLookup(),
@@ -325,6 +352,7 @@ test("removed member's attestation stops counting; the preserved floor stays", a
     add: a.add,
   })
   const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
     controller: f.did,
     log: {
       chain: f.log.chain,
@@ -355,7 +383,7 @@ test("removed member's attestation stops counting; the preserved floor stays", a
     identity: b.identity,
     binding: {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       member: { add: b.add, g: 0 },
       iat: 999,
     },

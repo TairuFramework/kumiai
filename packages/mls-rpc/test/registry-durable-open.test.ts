@@ -36,6 +36,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import type {
@@ -981,7 +982,10 @@ test('an invalidating open retains keys for untouched sender branches', async ()
       invite: invite.invite,
       welcome: invite.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries: slot.resolve },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: slot.resolve,
+      },
     })
     const member = await createRegistryMember({
       groupID: s.groupID,

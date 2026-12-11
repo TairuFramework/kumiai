@@ -45,6 +45,7 @@ import {
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { bindingTokens, fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { createRegistryGroup, type RegistryGroup } from './fixtures/registry-world.js'
 
 const groups: Array<RegistryGroup> = []
@@ -192,7 +193,13 @@ test("access mutate's persist checkpoint saves before the mutation resolves", as
   const s = await setup()
   const stored = async () => {
     const state = await s.persisted()
-    return { state, handle: await restoreGroupState({ serialized: state.serialized }) }
+    return {
+      state,
+      handle: await restoreGroupState({
+        resolveControllerChain: fixtureResolveControllerChain,
+        serialized: state.serialized,
+      }),
+    }
   }
   const before = await stored()
   const saves = s.alice.store.count('save')
@@ -231,7 +238,7 @@ async function boundSetup(lifetime = 3600) {
   const now = Math.floor(Date.now() / 1000)
   const binding = async (identity: OwnIdentity, iat = now - 20): Promise<ControllerBinding> => ({
     id: controllerID,
-    prefix: [inception],
+    head: fixtureHead([inception]),
     capabilityDigest: rememberToken(
       await mintLeafCapability({
         now: () => iat * 1000,
@@ -282,7 +289,10 @@ async function boundSetup(lifetime = 3600) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: peer.bundle,
-    options: { resolveLedgerEntries: responderSlot.resolve },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: responderSlot.resolve,
+    },
   })
   await s.registry.seed({ groupID, handle: added.newGroup, scope: s.scopes.base })
   await s.bob.registry.seed({ groupID, handle: joined.group, scope: s.bob.world.scopes.base })

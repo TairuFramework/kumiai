@@ -27,6 +27,7 @@ import {
 import { type HubAnchorKeys, readHubAnchorKeys } from '../src/index.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureChain, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 describe('group anchor', () => {
   test('an anchor with a structured app survives createGroup → readGroupAnchor', async () => {
@@ -253,6 +254,7 @@ describe('group anchor', () => {
     expect(commitMessage).toBeInstanceOf(Uint8Array)
 
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -348,7 +350,7 @@ test('a binding enriches an app-bearing supplied anchor with explicit lifecycle 
       identity,
       groupID: 'supplied-lifecycle',
       controller,
-      controllerLog: { chain: controller.prefix, events: [] },
+      controllerLog: { chain: fixtureChain(controller.head), events: [] },
       extensions: [supplied],
     }),
   )
@@ -372,7 +374,7 @@ test('enrichment preserves a supplied version and app while materialising missin
       identity,
       groupID: 'supplied-partial-lifecycle',
       controller,
-      controllerLog: { chain: controller.prefix, events: [] },
+      controllerLog: { chain: fixtureChain(controller.head), events: [] },
       leafLifetime: 7200,
       trustedGrantLifetime: 86_400,
       extensions: [
@@ -410,7 +412,7 @@ test.each([
         identity,
         groupID: 'supplied-default-conflict',
         controller,
-        controllerLog: { chain: controller.prefix, events: [] },
+        controllerLog: { chain: fixtureChain(controller.head), events: [] },
         extensions: [buildGroupAnchorExtension({ creatorDID: identity.id, version: 1, ...fields })],
       }),
     ),
@@ -428,7 +430,7 @@ test.each([{ leafLifetime: 86_400 }, { trustedGrantLifetime: 2_592_000 }])(
           identity,
           groupID: 'supplied-option-conflict',
           controller,
-          controllerLog: { chain: controller.prefix, events: [] },
+          controllerLog: { chain: fixtureChain(controller.head), events: [] },
           leafLifetime: 7200,
           trustedGrantLifetime: 86_400,
           extensions: [
@@ -518,6 +520,7 @@ test.each([CONTROLLER, null])(
       invite,
     })
     const { group: joined } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -682,7 +685,7 @@ test('a binding enriches a supplied anchor without dropping its hub keys', async
       identity,
       groupID: 'hub-enriched',
       controller,
-      controllerLog: { chain: controller.prefix, events: [] },
+      controllerLog: { chain: fixtureChain(controller.head), events: [] },
       hub,
       extensions: [
         buildGroupAnchorExtension({
@@ -712,7 +715,7 @@ test.each([CONTROLLER, null, undefined])(
         identity,
         groupID: 'hub-controlled',
         controller,
-        controllerLog: { chain: controller.prefix, events: [] },
+        controllerLog: { chain: fixtureChain(controller.head), events: [] },
         hub,
       }),
     )

@@ -12,7 +12,14 @@ import {
   normalizeDID,
 } from '@kokuin/token'
 
-import { asControllerLog, currentChainSegment, hasChainRevoke } from './controller-log.js'
+import {
+  asControllerLog,
+  currentChainSegment,
+  foldChain,
+  hasChainRevoke,
+} from './controller-log.js'
+import type { ControllerHeadRef, ResolveControllerChain } from './credential.js'
+import { LeafBindingError } from './errors.js'
 import { type DeviceRegistry, denySetOf, recordedLogOf } from './registry.js'
 import type { YieldOptions } from './types.js'
 
@@ -98,4 +105,67 @@ export function createRegistryControllerResolver(
       return view(frozenKeys, members === keys ? frozenKeys : members.frozen())
     },
   }
+}
+
+export class ControllerHeadUnavailableError extends Error {
+  get reason(): 'controller-head-unavailable' {
+    return 'controller-head-unavailable'
+  }
+
+  constructor() {
+    super('controller-head-unavailable')
+    this.name = 'ControllerHeadUnavailableError'
+  }
+}
+
+declare const controllerHeadCacheBrand: unique symbol
+export type ControllerHeadCache = { [controllerHeadCacheBrand]: true }
+const VERIFIED_HEADS = new WeakMap<ControllerHeadCache, Map<string, Array<SignedEvent>>>()
+
+export function createControllerHeadCache(): ControllerHeadCache {
+  const cache = Object.freeze({}) as ControllerHeadCache
+  VERIFIED_HEADS.set(cache, new Map())
+  return cache
+}
+
+export type ControllerHeadResolutionOptions = {
+  resolveControllerChain?: ResolveControllerChain
+  controllerHeadCache?: ControllerHeadCache
+}
+
+export type ResolveControllerHeadParams = CryptoOptions &
+  YieldOptions &
+  ControllerHeadResolutionOptions & {
+    controllerID: string
+    head: ControllerHeadRef
+    registry?: DeviceRegistry
+  }
+
+export async function resolveControllerHead({
+  controllerID,
+  head,
+  registry,
+  resolveControllerChain,
+  controllerHeadCache,
+  ...options
+}: ResolveControllerHeadParams): Promise<Array<SignedEvent>> {
+  const controller = normalizeDID(controllerID)
+  const key = JSON.stringify([controller, head.sequence, head.digest])
+  const cache = controllerHeadCache == null ? undefined : VERIFIED_HEADS.get(controllerHeadCache)
+  const cached = cache?.get(key)
+  if (cached != null) return structuredClone(cached)
+  const recorded = registry == null ? undefined : recordedLogOf({ registry, controller })
+  const matches = (signed: SignedEvent) =>
+    signed.event.s === head.sequence && digestOf(signed.event) === head.digest
+  const chain = recorded?.chain.some(matches)
+    ? recorded.chain
+    : await resolveControllerChain?.({ controllerID: controller, head })
+  if (chain == null) throw new ControllerHeadUnavailableError()
+  const index = chain.findIndex(matches)
+  if (index < 0) throw new LeafBindingError('controller-mismatch')
+  const cut = currentChainSegment(chain.slice(0, index + 1))
+  const folded = await foldChain({ did: controller, chain: cut, options })
+  if (!folded.ok) throw new LeafBindingError('controller-mismatch')
+  cache?.set(key, structuredClone(cut))
+  return cut
 }

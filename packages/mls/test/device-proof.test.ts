@@ -5,6 +5,7 @@ import { describe, expect, test } from 'vitest'
 import type { DeviceProofContext, LeafBinding } from '../src/device-proof.js'
 import { verifyDeviceEntry } from '../src/device-proof.js'
 import { DEVICE_ENTRY_TYPE, type DeviceValue } from '../src/registry.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { buildManagementCapability } from './fixtures/management-capability.js'
 
 const GROUP = 'g'
@@ -39,11 +40,16 @@ describe('verifyDeviceEntry — self-register (leaf attestation)', () => {
   test('accepts when the issuer leaf binds to value.controller', async () => {
     const c = ctx({
       bindings: {
-        [manager.id]: { controller: PROFILE, prefix: PREFIX, leafKey: manager.publicKey },
+        [manager.id]: {
+          controller: PROFILE,
+          head: fixtureHead(PREFIX),
+          leafKey: manager.publicKey,
+        },
       },
     })
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({
           issuer: manager.id,
           subject: manager.id,
@@ -58,6 +64,7 @@ describe('verifyDeviceEntry — self-register (leaf attestation)', () => {
     const c = ctx({ bindings: { [manager.id]: { leafKey: manager.publicKey } } })
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({
           issuer: manager.id,
           subject: manager.id,
@@ -73,13 +80,14 @@ describe('verifyDeviceEntry — self-register (leaf attestation)', () => {
       bindings: {
         [manager.id]: {
           controller: 'did:kokuin:someoneElse',
-          prefix: PREFIX,
+          head: fixtureHead(PREFIX),
           leafKey: manager.publicKey,
         },
       },
     })
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({
           issuer: manager.id,
           subject: manager.id,
@@ -100,12 +108,17 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
     })
     const c = ctx({
       bindings: {
-        [manager.id]: { controller: PROFILE, prefix: PREFIX, leafKey: manager.publicKey },
+        [manager.id]: {
+          controller: PROFILE,
+          head: fixtureHead(PREFIX),
+          leafKey: manager.publicKey,
+        },
       },
     })
     const value: DeviceValue = { op: 'register', controller: PROFILE, capability: cap.capability }
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({ issuer: manager.id, subject: 'did:key:zNewDevice', value }),
         ctx: c,
       }),
@@ -115,11 +128,16 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
   test('rejects a manage op with no capability', async () => {
     const c = ctx({
       bindings: {
-        [manager.id]: { controller: PROFILE, prefix: PREFIX, leafKey: manager.publicKey },
+        [manager.id]: {
+          controller: PROFILE,
+          head: fixtureHead(PREFIX),
+          leafKey: manager.publicKey,
+        },
       },
     })
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({
           issuer: manager.id,
           subject: 'did:key:zNewDevice',
@@ -138,13 +156,18 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
     })
     const c = ctx({
       bindings: {
-        [manager.id]: { controller: PROFILE, prefix: PREFIX, leafKey: manager.publicKey },
+        [manager.id]: {
+          controller: PROFILE,
+          head: fixtureHead(PREFIX),
+          leafKey: manager.publicKey,
+        },
       },
       controllerOf: (did) => (did === 'did:key:zTarget' ? PROFILE : undefined),
     })
     const value: DeviceValue = { op: 'revoke', capability: cap.capability }
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({ issuer: manager.id, subject: 'did:key:zTarget', value }),
         ctx: c,
       }),
@@ -161,7 +184,7 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
       bindings: {
         [other.id]: {
           controller: 'did:kokuin:otherProfile',
-          prefix: PREFIX,
+          head: fixtureHead(PREFIX),
           leafKey: other.publicKey,
         },
       },
@@ -170,6 +193,7 @@ describe('verifyDeviceEntry — manage ops (management capability)', () => {
     const value: DeviceValue = { op: 'revoke', capability: cap.capability }
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({ issuer: other.id, subject: 'did:key:zTarget', value }),
         ctx: c,
       }),
@@ -186,7 +210,11 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
   ): Promise<DeviceProofContext> {
     return ctx({
       bindings: {
-        [manager.id]: { controller: PROFILE, prefix: PREFIX, leafKey: manager.publicKey },
+        [manager.id]: {
+          controller: PROFILE,
+          head: fixtureHead(PREFIX),
+          leafKey: manager.publicKey,
+        },
       },
       controllerOf,
     })
@@ -202,6 +230,7 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
     const value: DeviceValue = { op: 'register', controller: PROFILE, capability: cap.capability }
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({ issuer: manager.id, subject: victim, value }),
         ctx: c,
       }),
@@ -218,6 +247,7 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
     const value: DeviceValue = { op: 'add', controller: PROFILE, capability: cap.capability }
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({ issuer: manager.id, subject: victim, value }),
         ctx: c,
       }),
@@ -236,6 +266,7 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
     const value: DeviceValue = { op: 'register', controller: PROFILE, capability: cap.capability }
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({ issuer: manager.id, subject: victim, value }),
         ctx: c,
       }),
@@ -252,6 +283,7 @@ describe('verifyDeviceEntry — cross-profile rebind guard (Fix 1)', () => {
     const value: DeviceValue = { op: 'register', controller: PROFILE, capability: cap.capability }
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({ issuer: manager.id, subject: victim, value }),
         ctx: c,
       }),
@@ -265,12 +297,17 @@ describe('verifyDeviceEntry — beacon (self-scoped, no capability)', () => {
   test('accepts a beacon authored by a bound device of the subject controller — no capability', async () => {
     const c = ctx({
       bindings: {
-        [manager.id]: { controller: PROFILE, prefix: PREFIX, leafKey: manager.publicKey },
+        [manager.id]: {
+          controller: PROFILE,
+          head: fixtureHead(PREFIX),
+          leafKey: manager.publicKey,
+        },
       },
     })
     const value: DeviceValue = { op: 'beacon', logLength: 4, headDigest: 'zH' }
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({ issuer: manager.id, subject: PROFILE, value }),
         ctx: c,
       }),
@@ -280,12 +317,17 @@ describe('verifyDeviceEntry — beacon (self-scoped, no capability)', () => {
   test('rejects a beacon whose issuer is bound to a DIFFERENT controller', async () => {
     const c = ctx({
       bindings: {
-        [manager.id]: { controller: PROFILE, prefix: PREFIX, leafKey: manager.publicKey },
+        [manager.id]: {
+          controller: PROFILE,
+          head: fixtureHead(PREFIX),
+          leafKey: manager.publicKey,
+        },
       },
     })
     const value: DeviceValue = { op: 'beacon', logLength: 4, headDigest: 'zH' }
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({ issuer: manager.id, subject: otherProfile, value }),
         ctx: c,
       }),
@@ -297,6 +339,7 @@ describe('verifyDeviceEntry — beacon (self-scoped, no capability)', () => {
     const value: DeviceValue = { op: 'beacon', logLength: 4, headDigest: 'zH' }
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({ issuer: 'did:key:zFloating', subject: PROFILE, value }),
         ctx: c,
       }),
@@ -308,12 +351,17 @@ describe('registry and current-tree agreement', () => {
   test('self-register cannot overwrite a different recorded controller', async () => {
     const c = ctx({
       bindings: {
-        [manager.id]: { controller: PROFILE, prefix: PREFIX, leafKey: manager.publicKey },
+        [manager.id]: {
+          controller: PROFILE,
+          head: fixtureHead(PREFIX),
+          leafKey: manager.publicKey,
+        },
       },
       controllerOf: () => 'did:kokuin:otherProfile',
     })
     expect(
       await verifyDeviceEntry({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         verified: entry({
           issuer: manager.id,
           subject: manager.id,
@@ -337,10 +385,14 @@ describe('registry and current-tree agreement', () => {
       })
       const c = ctx({
         bindings: {
-          [manager.id]: { controller: PROFILE, prefix: PREFIX, leafKey: manager.publicKey },
+          [manager.id]: {
+            controller: PROFILE,
+            head: fixtureHead(PREFIX),
+            leafKey: manager.publicKey,
+          },
           [other.id]: {
             controller: 'did:kokuin:otherProfile',
-            prefix: PREFIX,
+            head: fixtureHead(PREFIX),
             leafKey: other.publicKey,
           },
         },
@@ -348,6 +400,7 @@ describe('registry and current-tree agreement', () => {
       })
       expect(
         await verifyDeviceEntry({
+          options: { resolveControllerChain: fixtureResolveControllerChain },
           verified: entry({
             issuer: manager.id,
             subject: other.id,
@@ -373,13 +426,18 @@ describe('registry and current-tree agreement', () => {
       })
       const c = ctx({
         bindings: {
-          [manager.id]: { controller: PROFILE, prefix: PREFIX, leafKey: manager.publicKey },
+          [manager.id]: {
+            controller: PROFILE,
+            head: fixtureHead(PREFIX),
+            leafKey: manager.publicKey,
+          },
           [other.id]: { leafKey: other.publicKey },
         },
         controllerOf: () => PROFILE,
       })
       expect(
         await verifyDeviceEntry({
+          options: { resolveControllerChain: fixtureResolveControllerChain },
           verified: entry({
             issuer: manager.id,
             subject: other.id,

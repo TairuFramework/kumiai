@@ -19,6 +19,7 @@ import {
   UnsupportedEngineError,
   UnsupportedStateVersionError,
 } from '../src/index.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   decodeEngine as decodeEnvelope,
   engineCheckpoint,
@@ -84,6 +85,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
   test('encodes the v4 layout', async () => {
     const alice = randomIdentity()
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'codec-round-trip',
@@ -108,6 +110,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
     'v4 round trip preserves reservation evidence (consumed: %s)',
     async (consumed) => {
       const { group } = await createGroup({
+        resolveControllerChain: fixtureResolveControllerChain,
         now: Date.now,
         identity: randomIdentity(),
         groupID: 'codec-reservation-round-trip',
@@ -133,6 +136,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
   test.each([1, 3])('refuses a v%s blob before decoding its body', async (version) => {
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'codec-unsupported',
@@ -155,6 +159,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
     'rejects an invalid reservation epoch %s with a typed error',
     async (epoch) => {
       const { group } = await createGroup({
+        resolveControllerChain: fixtureResolveControllerChain,
         now: Date.now,
         identity: randomIdentity(),
         groupID: 'codec-invalid-epoch',
@@ -173,6 +178,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
     'rejects an invalid reservation generation %s with a typed error',
     async (generation) => {
       const { group } = await createGroup({
+        resolveControllerChain: fixtureResolveControllerChain,
         now: Date.now,
         identity: randomIdentity(),
         groupID: 'codec-invalid-generation',
@@ -191,6 +197,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
     'preserves reservation boundaries $epoch / $generation',
     async (reservation) => {
       const { group } = await createGroup({
+        resolveControllerChain: fixtureResolveControllerChain,
         now: Date.now,
         identity: randomIdentity(),
         groupID: 'codec-reservation-boundaries',
@@ -207,6 +214,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
   test('preserves exact leaf-zero senders without a side table', async () => {
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'codec-proposals',
@@ -219,6 +227,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
   test('a leaf-0 pending self-remove round-trips', async () => {
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'codec-leaf-zero',
@@ -242,6 +251,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
     'decoded secrets do not alias stored bytes (Buffer: %s)',
     async (buffer) => {
       const { group } = await createGroup({
+        resolveControllerChain: fixtureResolveControllerChain,
         now: Date.now,
         identity: randomIdentity(),
         groupID: 'codec-no-alias',
@@ -261,6 +271,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
   test.each([2, 255])('bad flags %s return undefined', async (flags) => {
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'codec-flags',
@@ -272,6 +283,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
   test.each([2, 255])('bad consumed byte %s returns undefined', async (consumed) => {
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'codec-consumed',
@@ -288,6 +300,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
     'every truncated prefix returns undefined (reservation: %s)',
     async (reserved) => {
       const { group } = await createGroup({
+        resolveControllerChain: fixtureResolveControllerChain,
         now: Date.now,
         identity: randomIdentity(),
         groupID: 'codec-truncated',
@@ -304,6 +317,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
   test('rejects trailing bytes outside and inside the body', async () => {
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'codec-trailing',
@@ -319,6 +333,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
   test('rejects a non-canonical optional tag in the body', async () => {
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'codec-optional-tag',
@@ -335,6 +350,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
   test('rejects an inner vector truncated before an absent sender tag', async () => {
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'codec-inner-truncation',
@@ -367,6 +383,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
   test('rejects duplicate record entries accepted by the upstream decoder', async () => {
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'codec-duplicate',
@@ -394,6 +411,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
   test('an oversized body length returns undefined', async () => {
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'codec-lengths',
@@ -415,6 +433,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
   test('an unknown version byte is refused', async () => {
     const alice = randomIdentity()
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'codec-unknown-version',
@@ -436,6 +455,7 @@ describe('encodeEnvelope / decodeEnvelope', () => {
 
 test('refuses an unknown engine', async () => {
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: randomIdentity(),
     groupID: 'engine',
@@ -455,6 +475,7 @@ test('refuses an unknown engine', async () => {
 
 test('returns undefined for malformed rows', async () => {
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: randomIdentity(),
     groupID: 'malformed',
@@ -466,6 +487,7 @@ test('returns undefined for malformed rows', async () => {
 
 test('returns undefined for a body exceeding 64,000,000 bytes', async () => {
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: randomIdentity(),
     groupID: 'oversized',
@@ -487,6 +509,7 @@ test.each([
   },
 ] as const)('$name', async ({ field }) => {
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: randomIdentity(),
     groupID: 'reservation-decode',
@@ -507,6 +530,7 @@ test.each([
   },
 ])('$name', async ({ kind }) => {
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: randomIdentity(),
     groupID: 'reservation-encode',
@@ -526,6 +550,7 @@ test.each([
 
 test('the encoder drops an earlier-epoch reservation', async () => {
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: randomIdentity(),
     groupID: 'reservation-stale',

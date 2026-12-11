@@ -21,6 +21,7 @@ import {
   revokeIndices,
 } from './controller-log.js'
 import type { MLSCredentialIdentity } from './credential.js'
+import { type ControllerHeadResolutionOptions, resolveControllerHead } from './embedded-resolver.js'
 import { RecoveryKnowledgeError, RevokeProofError } from './errors.js'
 import type { FoldDrop, FoldInput } from './fold.js'
 import type { GroupHandle } from './group-handle.js'
@@ -261,7 +262,7 @@ export type RegistryApplyParams = {
   verified: VerifiedLedgerEntry<DeviceValue>
   state: DeviceRegistry
   controllerID?: string
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function registryApply({
@@ -455,7 +456,7 @@ export function isResetOnly(record: DeviceRecord): boolean {
 export type MayReadmitResetDeviceParams = {
   registry: DeviceRegistry
   parsed: MLSCredentialIdentity
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function mayReadmitResetDevice({
@@ -472,7 +473,16 @@ export async function mayReadmitResetDevice({
     normalizeDID(binding.id) !== record.controller
   )
     return false
-  const folded = await foldChain({ did: binding.id, chain: binding.prefix, options })
+  const folded = await foldChain({
+    did: binding.id,
+    chain: await resolveControllerHead({
+      ...options,
+      registry,
+      controllerID: binding.id,
+      head: binding.head,
+    }),
+    options,
+  })
   return (
     folded.ok &&
     (folded.states.at(-1)?.gen ?? 0) >= (registry.controllers.get(record.controller)?.genFloor ?? 0)
@@ -515,7 +525,8 @@ export function recordedLogOf({
 export type RecordedKeyDenialsParams = {
   registry: DeviceRegistry
   controllerID: string
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function recordedKeyDenials({
@@ -534,7 +545,8 @@ export type AssertRetainsKnownEffectsParams = {
   controller: string
   known: DeviceRegistry
   candidate: DeviceRegistry
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function assertRetainsKnownEffects({
@@ -610,7 +622,8 @@ export async function assertRetainsKnownEffects({
 export type RegistryForLogParams = {
   controller: string
   log: ControllerLog
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function registryForLog({
@@ -645,7 +658,7 @@ type SeedEffectsParams = {
   controller: string
   devices: Map<string, DeviceRecord>
   projection: ControllerProjection & { recordedLog: ControllerLog }
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 async function seedEffects({
@@ -709,7 +722,8 @@ export type FoldControlParams = {
   anchor: GroupAnchor
   groupID: string
   onDrop?: (drop: FoldDrop) => void
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function foldControl({

@@ -8,7 +8,7 @@ import {
   decodeCapabilityTokens,
   tokenSetOf,
 } from './capability-tokens.js'
-import type { MemberCredential } from './credential.js'
+import type { MemberCredential, ResolveControllerChain } from './credential.js'
 import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
 import { handleInternals } from './engine/handle-internals.js'
 import { mergeReceiveEngineState } from './engine/persistence.js'
@@ -58,6 +58,7 @@ export type LedgerEntryResolver = (ids: Array<string>) => Promise<Array<string>>
 export type LedgerEntrySink = (entries: Array<VerifiedLedgerEntry>) => void
 
 export type RestoreGroupStateParams = {
+  resolveControllerChain?: ResolveControllerChain
   resolveCarriedTokens?: () => Promise<Array<string>>
   crypto?: CryptoProvider
   yield?: boolean
@@ -117,10 +118,12 @@ export async function restoreGroupState(params: RestoreGroupStateParams): Promis
   checkSerializedEpoch(params.serialized, checkpoint)
   const { credential, ledgerEntries } = deserializeColumns(params.serialized)
   const group = await createGroupHandle({
+    resolveControllerChain: params.resolveControllerChain,
     resolveCarriedTokens: params.resolveCarriedTokens,
     yield: params.yield,
     ...checkpoint,
     context: await resolveMLSContext({
+      resolveControllerChain: params.resolveControllerChain,
       crypto: params.crypto,
       ciphersuiteName: stateCiphersuiteName(checkpoint.state),
     }),

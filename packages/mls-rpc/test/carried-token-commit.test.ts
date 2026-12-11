@@ -17,6 +17,7 @@ import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { createDelegatedGroup } from './fixtures/delegated-group.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
@@ -141,7 +142,10 @@ test('an external commit authenticates its envelope without opening the sealed c
     groupInfo,
     ledgerEntries: f.source.ledgerTokens,
     resync: true,
-    options: { capabilityTokens: f.bound.capabilityTokens },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      capabilityTokens: f.bound.capabilityTokens,
+    },
   })
   const access = simpleHandleAccess({
     handle: () => f.source,
@@ -180,7 +184,10 @@ test('a valid fresh external replacement has an authenticated committer header',
       groupInfo,
       ledgerEntries: f.source.ledgerTokens,
       resync: true,
-      options: { capabilityTokens: fresh.capabilityTokens },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        capabilityTokens: fresh.capabilityTokens,
+      },
     })
     const receiver = f.source.clone()
     await receiver.processMessage({ message: joined.commitMessage })

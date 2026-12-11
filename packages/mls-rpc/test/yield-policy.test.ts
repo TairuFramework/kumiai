@@ -13,6 +13,7 @@ import type * as SozaiAsync from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { applyCommit } from '../src/apply-commit.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
@@ -53,6 +54,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       ...policy,
     }
     const handle = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
       serialized: serializeGroupState(self.handle),
       crypto: { ...nobleCrypto },
       resolveLedgerEntries: self.slot.resolve,

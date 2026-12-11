@@ -35,6 +35,7 @@ import {
 } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { publicPackageBytes } from './fixtures/engine.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 import { controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
@@ -140,6 +141,7 @@ test('boundDeviceRenewedByPeerAccepted', async () => {
     invite,
   })
   const { group: joined } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: f.device,
     invite,
     welcome: added.welcomeMessage,
@@ -206,7 +208,7 @@ test.each(['aud', 'cnf'] as const)('holderGrantMustNameLeafKey: %s', async (clai
   )
   await expect(
     verifyLeafCredential({
-      deps: { tokens: fixtureLookup },
+      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
       credential: makeMLSCredential({
         identity: f.device,
         controller: { ...f.evidenced, holderGrantDigest: rememberToken(holderGrant) },
@@ -254,7 +256,7 @@ test('directCLeafUnchanged', async () => {
   const credential = makeMLSCredential({ identity: f.device, controller: binding })
   await expect(
     verifyLeafCredential({
-      deps: { tokens: fixtureLookup },
+      deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
       credential,
       signaturePublicKey: f.device.publicKey,
     }),
@@ -289,7 +291,7 @@ test.each(['signature', 'issuer', 'subject', 'chain', 'permission', 'lifetime'] 
     }
     await expect(
       verifyLeafCredential({
-        deps: { tokens: fixtureLookup },
+        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential: makeMLSCredential({
           identity: f.device,
           controller: { ...f.evidenced, holderGrantDigest: rememberToken(holderGrant) },
@@ -604,12 +606,17 @@ async function memberHolderFixture() {
   const capability = stringifyToken(await f.trusted.signToken({ payload: leafPayload }))
   const binding = {
     id: epoch.did,
-    prefix: epoch.log.chain,
+    head: fixtureHead(epoch.log.chain),
     capabilityDigest: rememberToken(capability),
     holderGrantDigest: rememberToken(holderGrant),
   }
-  const registry = await registryForLog({ controller: epoch.did, log: epoch.log })
+  const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: epoch.did,
+    log: epoch.log,
+  })
   const deps: DIDAuthenticationDependencies = {
+    resolveControllerChain: fixtureResolveControllerChain,
     tokens: fixtureLookup,
     judging: () => ({ registry, stage: 'full' as const, mode: 'admit' as const }),
     leafLifetime: () => 3600,

@@ -10,6 +10,7 @@ import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { createRealGroupFactory, type RealGroup, type RealMember } from '@kumiai/mls-rpc-testing'
 
 import { fixtureOptions } from './capability-tokens.js'
+import { fixtureResolveControllerChain } from './controller-head.js'
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
@@ -49,7 +50,10 @@ export async function readmit(group: RealGroup, member: RealMember): Promise<Uin
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries: member.slot.resolve },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: member.slot.resolve,
+    },
   })
   member.handle = joined
   return added.commitMessage

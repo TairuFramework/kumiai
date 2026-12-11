@@ -20,6 +20,7 @@ import { defaultCredentialTypes } from 'ts-mls'
 
 import { asControllerLog } from '../../src/controller-log.js'
 import { rememberToken } from './capability-tokens.js'
+import { fixtureHead } from './controller-head.js'
 
 export type LeafCapabilityFixtureOptions = {
   child?: Record<string, unknown>
@@ -109,7 +110,7 @@ export async function leafCapabilityFixture(
         id,
         controller: {
           id: controller.id,
-          prefix: [inception],
+          head: fixtureHead([inception]),
           capabilityDigest: rememberToken(capability),
           holderGrantDigest: rememberToken(holderGrant),
         },

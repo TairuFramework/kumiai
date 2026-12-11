@@ -25,6 +25,7 @@ import { memberRootStatus } from '../src/member-root.js'
 import * as registry from '../src/registry.js'
 import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { fixtureHead } from './fixtures/controller-head.js'
 import { engineState } from './fixtures/engine.js'
 import { belowGateWelcome, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
 
@@ -125,7 +126,7 @@ test.each(['re-added', 'concurrent'] as const)(
       identity: member.identity,
       binding: {
         id: f.did,
-        prefix: log.chain,
+        head: fixtureHead(log.chain),
         member: { add: digestOf(add.event), g: 0 },
         iat: 100,
       },
@@ -201,7 +202,7 @@ test('attest clock is refused when the issuer has no effective incarnation', asy
     identity: member.identity,
     binding: {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       member: { add: member.add, g: 0 },
       iat: 100,
     },
@@ -796,7 +797,7 @@ test('attestTreeTime does not author a clock beyond the member lease', async () 
     identity: member.identity,
     binding: {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       member: { add: member.add, g: 0 },
       iat: 100,
     },

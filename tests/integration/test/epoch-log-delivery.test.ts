@@ -1,3 +1,4 @@
+import type { SignedEvent } from '@kokuin/controller'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
@@ -38,7 +39,7 @@ afterEach(async () => {
 })
 
 const lifecycle = (await import('./fixtures/lifecycle.js')) as {
-  inception: ControllerBinding['prefix'][number]
+  inception: SignedEvent
   timedBinding(params: {
     identity: OwnIdentity
     iat: number

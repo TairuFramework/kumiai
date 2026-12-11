@@ -35,6 +35,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   createManualScheduler,
   createRegistryGroup,
@@ -73,6 +74,7 @@ async function setup(options: { emptyLedger?: boolean } = {}) {
   })
   if (options.emptyLedger === true) {
     const { group: fresh } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: creator.identity,
       groupID: group.groupID,
@@ -90,7 +92,10 @@ async function setup(options: { emptyLedger?: boolean } = {}) {
     serialized = serializeGroupState(built.newGroup)
   }
   if (options.emptyLedger === true) {
-    const initial = await restoreGroupState({ serialized: { ...serialized, ledgerEntries: '[]' } })
+    const initial = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized: { ...serialized, ledgerEntries: '[]' },
+    })
     await alice.registry.seed({ groupID, handle: initial, scope: alice.world.scopes.base })
   }
   const scopes = alice.world.scopes
@@ -1196,7 +1201,7 @@ async function boundGroup(s: BoundGroupParams) {
   if (alice == null || bob == null) throw new Error('missing identities')
   const binding = async (identity: OwnIdentity): Promise<ControllerBinding> => ({
     id: controllerID,
-    prefix: [inception],
+    head: fixtureHead([inception]),
     capabilityDigest: rememberToken(
       await mintLeafCapability({
         now: Date.now,
@@ -1250,7 +1255,7 @@ async function boundGroup(s: BoundGroupParams) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries },
+    options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
   })
   await s.alice.registry.seed({ groupID, handle: added.newGroup, scope: s.scopes.base })
   return {

@@ -43,8 +43,16 @@ import {
 } from '../capability.js'
 import { resolveToken, type TokenLookup } from '../capability-tokens.js'
 import { foldChain } from '../controller-log.js'
+import type { ControllerHeadRef } from '../credential.js'
 import { type MLSCredentialIdentity, parseMLSCredentialIdentity } from '../credential.js'
-import { createRegistryControllerResolver, prefixRelation } from '../embedded-resolver.js'
+import {
+  type ControllerHeadResolutionOptions,
+  ControllerHeadUnavailableError,
+  createControllerHeadCache,
+  createRegistryControllerResolver,
+  prefixRelation,
+  resolveControllerHead,
+} from '../embedded-resolver.js'
 import { LeafBindingError } from '../errors.js'
 import { epochEventCount, MAX_EPOCH_EVENTS_FOR_LEAVES } from '../history.js'
 import { effectiveAuthorityOf, memberRootStatus, memberRootsOf } from '../member-root.js'
@@ -108,19 +116,21 @@ function matchesLeafKey(parsed: MLSCredentialIdentity, signaturePublicKey: Uint8
   }
 }
 
-export type JudgingContext = YieldOptions & {
-  tokens?: TokenLookup
-  registry?: DeviceRegistry
-  stage: 'structural' | 'full'
-  mode: 'admit' | 'retain' | 'rejudge'
-}
+export type JudgingContext = ControllerHeadResolutionOptions &
+  YieldOptions & {
+    tokens?: TokenLookup
+    registry?: DeviceRegistry
+    stage: 'structural' | 'full'
+    mode: 'admit' | 'retain' | 'rejudge'
+  }
 
 export type DIDAuthenticationDependenciesMayKeepDeniedIssuerParams = {
   credential: Credential
   signaturePublicKey: Uint8Array
 }
 
-export type DIDAuthenticationDependencies = CryptoOptions &
+export type DIDAuthenticationDependencies = ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions & {
     tokens: () => TokenLookup
     deviceDenySet?: () => ReadonlySet<string>
@@ -410,7 +420,14 @@ export async function verifyLeafCredential({
   const registry = judging.registry
   const structural = judging.stage === 'structural'
   const tokens = deps.tokens()
-  const options = { yield: deps.yield, crypto: deps.crypto, tokens }
+  const options = {
+    yield: deps.yield,
+    crypto: deps.crypto,
+    tokens,
+    resolveControllerChain: deps.resolveControllerChain,
+    controllerHeadCache:
+      deps.controllerHeadCache ?? judging.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const denied = structural
     ? EMPTY_DENY
     : (deps.deviceDenySet?.() ?? (registry == null ? EMPTY_DENY : denySetOf(registry)))
@@ -425,8 +442,14 @@ export async function verifyLeafCredential({
     : denied
   const binding = parsed.controller
   if (binding == null) return
+  const prefix = await resolveControllerHead({
+    ...options,
+    controllerID: binding.id,
+    head: binding.head,
+    registry,
+  })
   if (!structural && registry != null) {
-    const folded = await foldChain({ did: binding.id, chain: binding.prefix, options })
+    const folded = await foldChain({ did: binding.id, chain: prefix, options })
     if (!folded.ok) throw new LeafBindingError('controller-mismatch')
     if (
       (folded.states.at(-1)?.gen ?? 0) <
@@ -453,7 +476,7 @@ export async function verifyLeafCredential({
       throw new LeafBindingError('controller-mismatch')
     const frozen = createRegistryControllerResolver({
       controllerID: binding.id,
-      prefix: binding.prefix,
+      prefix,
       registry: structural ? undefined : registry,
       yield: deps.yield,
       crypto: deps.crypto,
@@ -461,7 +484,7 @@ export async function verifyLeafCredential({
     if (binding.member != null) {
       if (
         !binding.id.startsWith('did:kokuin:') ||
-        !(await foldChain({ did: binding.id, chain: binding.prefix, options })).ok
+        !(await foldChain({ did: binding.id, chain: prefix, options })).ok
       )
         throw new LeafBindingError('controller-mismatch')
       if (structural) return
@@ -493,7 +516,7 @@ export async function verifyLeafCredential({
           capability: substitute,
           keyDenials,
           resolver: frozen,
-          prefix: binding.prefix,
+          prefix,
           controllerID: binding.id,
           audience: parsed.id,
           permission: { act: MLS_LEAF_ACT, res: MLS_LEAF_RES },
@@ -511,8 +534,7 @@ export async function verifyLeafCredential({
       const projection = registry.controllers.get(normalizeDID(binding.id))
       if (
         status.status !== 'effective' ||
-        prefixRelation({ recorded: projection?.recordedLog, prefix: binding.prefix }) !==
-          'contained'
+        prefixRelation({ recorded: projection?.recordedLog, prefix }) !== 'contained'
       ) {
         unavailable()
         return
@@ -542,7 +564,7 @@ export async function verifyLeafCredential({
       tokens,
       yield: deps.yield,
       crypto: deps.crypto,
-      prefix: binding.prefix,
+      prefix,
       controllerID: binding.id,
       audience: parsed.id,
       permission: { act: MLS_LEAF_ACT, res: MLS_LEAF_RES },
@@ -606,8 +628,7 @@ export async function verifyLeafCredential({
       const unavailable =
         status.status === 'unavailable' ||
         (status.status !== 'removed' &&
-          prefixRelation({ recorded: projection?.recordedLog, prefix: binding.prefix }) !==
-            'contained')
+          prefixRelation({ recorded: projection?.recordedLog, prefix }) !== 'contained')
       if (unavailable) {
         if (judging.mode === 'retain') return
         throw new LeafBindingError('member-unavailable')
@@ -666,7 +687,7 @@ export async function verifyLeafCredential({
           (status.status !== 'removed' &&
             prefixRelation({
               recorded: registry.controllers.get(normalizeDID(binding.id))?.recordedLog,
-              prefix: binding.prefix,
+              prefix,
             }) !== 'contained')
         ) {
           if (judging.mode === 'retain') return
@@ -676,7 +697,8 @@ export async function verifyLeafCredential({
       await verifyHolder(holderGrant, 'full')
     }
   } catch (error) {
-    if (error instanceof LeafBindingError) throw error
+    if (error instanceof LeafBindingError || error instanceof ControllerHeadUnavailableError)
+      throw error
     const rejection = new LeafBindingError('signature-invalid')
     rejection.cause = error
     throw rejection
@@ -684,10 +706,12 @@ export async function verifyLeafCredential({
 }
 
 export async function verifyManagementCapability(
-  params: CryptoOptions &
+  params: ControllerHeadResolutionOptions &
+    CryptoOptions &
     YieldOptions & {
       capability?: string
-      prefix: Array<SignedEvent>
+      head: ControllerHeadRef
+      registry?: DeviceRegistry
       controllerID: string
       audience: string
       leafKey: Uint8Array
@@ -696,14 +720,17 @@ export async function verifyManagementCapability(
   if (params.capability == null) return false
   try {
     if (readCapability(params.capability).payload.mbr != null) return false
+    const prefix = await resolveControllerHead(params)
     await verifyPinnedCapability({
+      prefix,
       ...params,
       capability: params.capability,
       permission: { act: MLS_DEVICES_ACT, res: MLS_DEVICES_RES },
       directOnly: true,
     })
     return true
-  } catch {
+  } catch (error) {
+    if (error instanceof ControllerHeadUnavailableError) throw error
     return false
   }
 }
@@ -736,7 +763,8 @@ export function createDIDAuthenticationService(
       await verifyLeafCredential({ credential, signaturePublicKey, deps })
       return true
     } catch (error) {
-      if (error instanceof LeafBindingError) throw error
+      if (error instanceof LeafBindingError || error instanceof ControllerHeadUnavailableError)
+        throw error
       return false
     }
   }

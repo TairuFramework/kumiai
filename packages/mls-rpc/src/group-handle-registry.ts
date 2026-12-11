@@ -77,6 +77,7 @@ export class GroupHandleRegistry<TScope> {
     const scheduleReceiveFlush = params.scheduleReceiveFlush
     const facade = this
     this.#core = new RegistryCore({
+      resolveControllerChain: params.resolveControllerChain,
       runtime,
       crypto,
       scopes,
