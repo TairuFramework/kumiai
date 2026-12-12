@@ -69,6 +69,22 @@ function gate() {
   return { promise, release }
 }
 
+let pendingRequests = 0
+
+async function trackRequest<T>(request: () => T | Promise<T>): Promise<T> {
+  pendingRequests++
+  try {
+    return await request()
+  } finally {
+    pendingRequests--
+  }
+}
+
+async function advanceWhenIdle(ms: number) {
+  await drainUntil({ done: () => pendingRequests === 0, description: 'hub requests to settle' })
+  await vi.advanceTimersByTimeAsync(ms)
+}
+
 function controlRecoveryClock() {
   const immediateTimeout = globalThis.setTimeout
   vi.useFakeTimers({
@@ -98,9 +114,13 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
   const subscribes: Array<Promise<unknown>> = []
   const connect = (identity: OwnIdentity) => {
     const connection = hub.connect(identity)
+    const publish = connection.publish.bind(connection)
+    connection.publish = (params) => trackRequest(() => publish(params))
+    const fetchTopic = connection.fetchTopic.bind(connection)
+    connection.fetchTopic = (params) => trackRequest(() => fetchTopic(params))
     const subscribe = connection.subscribe.bind(connection)
     connection.subscribe = (...args) => {
-      const subscribed = Promise.resolve(subscribe(...args))
+      const subscribed = trackRequest(() => subscribe(...args))
       subscribes.push(subscribed)
       return subscribed
     }
@@ -1006,7 +1026,7 @@ test('an expired unconfirmed request recovers after the responder advances witho
       }
     },
   })
-  await vi.advanceTimersByTimeAsync(121_000)
+  for (let elapsed = 0; elapsed < 121_000; elapsed += 1_000) await advanceWhenIdle(1_000)
   dropping = false
   const requests = () =>
     s.published.filter((kind) => kind === HANDSHAKE_KIND.recoveryRequest).length
@@ -1018,7 +1038,7 @@ test('an expired unconfirmed request recovers after the responder advances witho
   void expiring.catch(() => {})
   await drainUntil({
     done: async () => {
-      if (!expired && requests() === 1) await vi.advanceTimersByTimeAsync(10)
+      if (!expired && requests() === 1) await advanceWhenIdle(10)
       return expired
     },
     description: 'unconfirmed recovery expires',

@@ -489,7 +489,7 @@ test('a malformed stored record blocks recovery while other commits apply', asyn
     identity: new Uint8Array(32),
     content: new Uint8Array([99]),
   })
-  await s.requester.peer.replay()
+  await finish(s.requester.peer.replay())
   await expect(finish(s.requester.peer.recover())).rejects.toMatchObject({
     name: 'RecoveryRecordError',
     publishID: 'malformed-record',
