@@ -120,7 +120,7 @@ export class RegistrySnapshots<TScope> {
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
     const intent = this.#params.core.entries.get(groupID)?.intent
     if (intent != null && intent.scope === options?.scope) {
-      if (intent.deleted) throw new MissingGroupMLSStateError(groupID)
+      if (intent.deleted || intent.handle == null) throw new MissingGroupMLSStateError(groupID)
       return this.#copyControlSnapshot(this.#makeControlSnapshot(intent.handle))
     }
     const published = this.#controlSnapshots.get(groupID)
@@ -420,7 +420,7 @@ export class RegistrySnapshots<TScope> {
   }
 
   installCommittedIntent({ groupID, entry, intent }: InstallCommittedIntentParams<TScope>): void {
-    if (this.#params.core.entries.get(groupID) !== entry) return
+    if (this.#params.core.entries.get(groupID) !== entry || intent.handle == null) return
     if (
       this.publishCommitted(groupID, {
         handle: intent.handle,

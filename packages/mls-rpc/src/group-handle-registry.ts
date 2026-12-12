@@ -261,7 +261,8 @@ export class GroupHandleRegistry<TScope> {
     }
     const intent = this.#core.entries.get(groupID)?.intent
     if (intent != null && intent.scope === options?.scope) {
-      if (intent.deleted) return Promise.reject(new MissingGroupMLSStateError(groupID))
+      if (intent.deleted || intent.handle == null)
+        return Promise.reject(new MissingGroupMLSStateError(groupID))
       return Promise.resolve(
         intent.handle.clone({
           resolveControllerChain: this.#core.resolverFor(intent.scope),

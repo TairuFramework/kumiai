@@ -165,7 +165,7 @@ type FoldedControl = {
   anchor: GroupAnchor
   roster: RosterState
   registry: DeviceRegistry
-  admission: SendAdmission
+  admission: SendAdmission | undefined
 }
 type FoldedGroupHandleParams = GroupHandleParams & { [FOLDED_CONTROL]: FoldedControl }
 
@@ -591,7 +591,7 @@ export class GroupHandle {
   #entryBodies: Map<string, HeldLedgerEntry>
   #roster: RosterState
   #registry: DeviceRegistry
-  #admission: SendAdmission
+  #admission: SendAdmission | undefined
   #pendingControlEvents?: Array<VerifiedLedgerEntry>
 
   constructor(token: GroupHandleToken) {
@@ -708,6 +708,7 @@ export class GroupHandle {
   }
 
   sendAdmission(): SendAdmission {
+    if (this.#admission == null) throw new ControllerHeadUnavailableError()
     return this.#admission
   }
 
@@ -980,27 +981,33 @@ export class GroupHandle {
           yield: options?.yield,
         },
       })
-      const registry = await registryWithTreeBindings({
-        registry: folded.registry,
-        tree: stateLeafTree(this.#checkpoint.state),
-        anchor: this.#anchor,
-        options: {
-          controllerHeadCache,
-          resolveControllerChain: this.#resolveControllerChain,
-          crypto: this.#crypto,
-          yield: options?.yield,
-        },
-      })
-      const admission = await computeAdmission({
-        controllerHeadCache,
-        resolveControllerChain: this.#resolveControllerChain,
-        state: this.#checkpoint.state,
-        tokenLookup: () => this.tokenLookup(),
-        anchor: this.#anchor,
-        registry,
-        crypto: this.#crypto,
-        yield: options?.yield,
-      })
+      const registry =
+        this.#admission == null
+          ? folded.registry
+          : await registryWithTreeBindings({
+              registry: folded.registry,
+              tree: stateLeafTree(this.#checkpoint.state),
+              anchor: this.#anchor,
+              options: {
+                controllerHeadCache,
+                resolveControllerChain: this.#resolveControllerChain,
+                crypto: this.#crypto,
+                yield: options?.yield,
+              },
+            })
+      const admission =
+        this.#admission == null
+          ? undefined
+          : await computeAdmission({
+              controllerHeadCache,
+              resolveControllerChain: this.#resolveControllerChain,
+              state: this.#checkpoint.state,
+              tokenLookup: () => this.tokenLookup(),
+              anchor: this.#anchor,
+              registry,
+              crypto: this.#crypto,
+              yield: options?.yield,
+            })
       this.#capabilityTokens = advanceTokenSet({
         held: this.#capabilityTokens,
         carried: new Map(),
@@ -2064,7 +2071,7 @@ export async function deriveGroup({
   })
 }
 
-export type InternalHandleParams = GroupHandleParams
+export type InternalHandleParams = GroupHandleParams & { recordedControlOnly?: boolean }
 
 export async function createGroupHandle(params: InternalHandleParams): Promise<GroupHandle> {
   assertStateHasNoPendingLeafProposals(params.state)
@@ -2085,21 +2092,25 @@ export async function createGroupHandle(params: InternalHandleParams): Promise<G
     tokens: { held: params.capabilityTokens ?? new Map(), carried: new Map() },
     options,
   })
-  const registry = await registryWithTreeBindings({
-    registry: folded.registry,
-    tree: stateLeafTree(params.state),
-    anchor,
-    options,
-  })
-  const admission = await computeAdmission({
-    ...options,
-    state: params.state,
-    tokenLookup: () => ({ held: params.capabilityTokens ?? new Map(), carried: new Map() }),
-    anchor,
-    registry,
-    crypto,
-    yield: params.yield,
-  })
+  const registry = params.recordedControlOnly
+    ? folded.registry
+    : await registryWithTreeBindings({
+        registry: folded.registry,
+        tree: stateLeafTree(params.state),
+        anchor,
+        options,
+      })
+  const admission = params.recordedControlOnly
+    ? undefined
+    : await computeAdmission({
+        ...options,
+        state: params.state,
+        tokenLookup: () => ({ held: params.capabilityTokens ?? new Map(), carried: new Map() }),
+        anchor,
+        registry,
+        crypto,
+        yield: params.yield,
+      })
   const seeded: FoldedGroupHandleParams = {
     ...params,
     crypto,

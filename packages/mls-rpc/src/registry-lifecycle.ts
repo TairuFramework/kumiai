@@ -1,4 +1,9 @@
-import { type GroupHandle, restoreGroupState, serializeGroupState } from '@kumiai/mls'
+import {
+  ControllerHeadUnavailableError,
+  LeafBindingError,
+  restoreGroupState,
+  serializeGroupState,
+} from '@kumiai/mls'
 
 import type { GroupHandleRegistry } from './group-handle-registry.js'
 import type { GroupStateHooks, GroupStateSaveInfo } from './group-state-scopes.js'
@@ -128,11 +133,10 @@ export class RegistryLifecycle<TScope> {
       )
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
     const p2pStore = await this.#params.core.scopes.store(scope)
-    const { row, restored } = await this.loadRow({
-      scope,
-      groupID,
-      generation: this.#params.core.generation(groupID),
-    })
+    const row = await p2pStore.get(groupID, { includeDeleted: true })
+    if (row == null || row.deleted) {
+      await this.loadRow({ scope, groupID, generation: this.#params.core.generation(groupID) })
+    }
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
     if (
       expected != null &&
@@ -144,7 +148,24 @@ export class RegistryLifecycle<TScope> {
       throw new GroupHandleConflictError(groupID)
     }
     if (row == null || row.deleted) return
-    const handle = authoritativeHandle ?? (restored as RestoredHandle).handle
+    try {
+      await this.loadRow({ scope, groupID, generation: this.#params.core.generation(groupID) })
+    } catch (error) {
+      if (
+        !(error instanceof ControllerHeadUnavailableError) &&
+        !(error instanceof LeafBindingError && error.reason === 'controller-mismatch')
+      )
+        throw error
+    }
+    const handle = await restoreGroupState({
+      serialized:
+        authoritativeHandle == null ? row.serialized : serializeGroupState(authoritativeHandle),
+      resolveControllerChain: this.#params.core.resolverFor(scope),
+      crypto: this.#params.core.crypto,
+      yield: false,
+      forDeletion: true,
+    })
+    this.#params.durableOpen.throwIfUncertainOpen(groupID)
     await this.#hooks?.beforeDelete?.(scope, { groupID, handle })
     if (scope === this.#params.core.scopes.base) {
       const removed = await p2pStore.delete({
@@ -177,10 +198,10 @@ export class RegistryLifecycle<TScope> {
         const created: TransactionIntent<TScope> = {
           adoption: { revoked: [], beacons: [] },
           scope,
-          handle: entry.handle as GroupHandle,
+          handle: entry.handle,
           epoch: storedEpoch(row),
           version: row.stateVersion,
-          deleted: false,
+          deleted: true,
           written: false,
           invalid: false,
           finish,

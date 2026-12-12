@@ -909,7 +909,7 @@ test('a caller transaction cannot publish a sender behind intervening live sends
 })
 
 test.each(['restore count', 'restart state'])(
-  'a rolled-back cold delete restores once and leaves restartable state (%s)',
+  'a rolled-back cold delete separates live and deletion restores and leaves restartable state (%s)',
   async (check) => {
     const s = await setup()
     const registry = restart(s.bob)
@@ -923,7 +923,12 @@ test.each(['restore count', 'restart state'])(
         throw rollback
       }),
     ).rejects.toBe(rollback)
-    if (check === 'restore count') expect(restores).toHaveBeenCalledTimes(1)
+    if (check === 'restore count') {
+      expect(restores.mock.calls.map(([params]) => params.forDeletion === true)).toEqual([
+        false,
+        true,
+      ])
+    }
     const restarted = restart(s.bob)
     const first = await restarted.readHandle({ groupID: s.groupID, fn: (handle) => handle })
     expect(Number(first.epoch)).toBe(2)

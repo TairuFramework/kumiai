@@ -291,7 +291,7 @@ export type AdoptionEvents = {
 export type TransactionIntent<TScope> = {
   adoption: AdoptionEvents
   scope: TScope
-  handle: GroupHandle
+  handle: GroupHandle | null
   epoch: number
   version: number
   deleted: boolean

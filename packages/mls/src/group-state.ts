@@ -9,6 +9,7 @@ import {
   tokenSetOf,
 } from './capability-tokens.js'
 import type { MemberCredential, ResolveControllerChain } from './credential.js'
+import { ControllerHeadUnavailableError } from './embedded-resolver.js'
 import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
 import { handleInternals } from './engine/handle-internals.js'
 import { mergeReceiveEngineState } from './engine/persistence.js'
@@ -58,6 +59,8 @@ export type LedgerEntryResolver = (ids: Array<string>) => Promise<Array<string>>
 export type LedgerEntrySink = (entries: Array<VerifiedLedgerEntry>) => void
 
 export type RestoreGroupStateParams = {
+  /** Restore recorded control only, returning a handle that cannot send, admit or be adopted. */
+  forDeletion?: boolean
   resolveControllerChain?: ResolveControllerChain
   resolveCarriedTokens?: () => Promise<Array<string>>
   crypto?: CryptoProvider
@@ -118,6 +121,7 @@ export async function restoreGroupState(params: RestoreGroupStateParams): Promis
   checkSerializedEpoch(params.serialized, checkpoint)
   const { credential, ledgerEntries } = deserializeColumns(params.serialized)
   const group = await createGroupHandle({
+    recordedControlOnly: params.forDeletion,
     resolveControllerChain: params.resolveControllerChain,
     resolveCarriedTokens: params.resolveCarriedTokens,
     yield: params.yield,
@@ -167,7 +171,7 @@ export async function restoreGroupState(params: RestoreGroupStateParams): Promis
       cited: citedTokenDigests({ leaves: treeBindings(historical.tree), ledger }),
     })
   }
-  return group
+  return params.forDeletion ? deletionView(group) : group
 }
 
 function decodeState(encoded: Uint8Array): EngineCheckpoint {
@@ -201,4 +205,48 @@ function decodeTokenHistory(raw: string): ReadonlyMap<bigint, TokenSet> {
     history.set(BigInt(entry[0]), tokenSetOf(parseLedgerEntries(entry[1])))
   }
   return history
+}
+
+const DELETION_READS = new Set<PropertyKey>([
+  'members',
+  'extensions',
+  'pendingProposals',
+  'senderGeneration',
+  'receiveGenerations',
+  'receiveUnusedGenerations',
+  'tokenLookup',
+  'capabilityTokenDigests',
+  'currentDenySet',
+  'revokedDevices',
+  'isLedgerComplete',
+  'getLedger',
+  'findMemberLeafIndex',
+  'findMemberLongForm',
+  'listMembers',
+  'bindingOfDID',
+])
+
+function deletionView(group: GroupHandle): GroupHandle {
+  return new Proxy(group, {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property, target)
+      if (typeof value !== 'function') return value
+      if (DELETION_READS.has(property)) return value.bind(target)
+      return () => {
+        throw new ControllerHeadUnavailableError()
+      }
+    },
+    set() {
+      throw new ControllerHeadUnavailableError()
+    },
+    defineProperty() {
+      throw new ControllerHeadUnavailableError()
+    },
+    deleteProperty() {
+      throw new ControllerHeadUnavailableError()
+    },
+    setPrototypeOf() {
+      throw new ControllerHeadUnavailableError()
+    },
+  })
 }
