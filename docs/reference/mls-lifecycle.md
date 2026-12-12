@@ -237,3 +237,12 @@ detached, needs-reset, effects-mismatch and removes-mismatch. Helpers return the
 
 `CommitRejectedError` carries binding, lapse, floor, policy or invalid refusal reasons.
 `InviteRecipientMismatchError` refuses a key package or Welcome for another recipient.
+
+For a hub-anchored group, `PendingRecovery.delegated` carries the target epoch key and delegation.
+`signRotation()` signs the hub rotation with the request's one-use delegate key and erases that key.
+`onDiscarded()` erases it on every other candidate exit, and `discardRecoveryRequest(requestID)`
+erases the request's retained keys when it is replaced, times out or is disposed.
+The request key lives for 120 seconds, or the recovery deadline if longer. Once it expires, an
+unconfirmed candidate with a known publication position is durably abandoned before a replacement
+requests fresh GroupInfo. The owed-entry intent survives. Unknown publication outcomes are replayed
+first, and a candidate whose local adoption has started is never replaced this way.

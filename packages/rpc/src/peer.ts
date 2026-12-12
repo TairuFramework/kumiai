@@ -752,6 +752,30 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   let intentBlock: RecoveryRecordError | null = null
   let consistencyBlock: RecoveryConsistencyError | null = null
   const recoveryBlock = () => recordBlock ?? consistencyBlock ?? intentBlock
+  const reportedBlocks = new Map<string, string | null>()
+  const reportBlock = (
+    error: RecoveryConsistencyError | RecoveryRecordError,
+    ownFailure = false,
+  ): void => {
+    const source =
+      error instanceof RecoveryConsistencyError
+        ? 'consistency'
+        : error.publishID == null
+          ? 'intent'
+          : 'record'
+    if (reportedBlocks.has(source) && reportedBlocks.get(source) === error.publishID) return
+    if (commitTopicID == null || (activeRecovery != null && !ownFailure)) return
+    reportedBlocks.set(source, error.publishID)
+    if (ownFailure) return
+    emitRecovery({
+      groupID: commitTopicID,
+      attemptID: newPublishID(),
+      trigger: 'automatic',
+      phase: 'failed',
+      reason: 'error',
+      error,
+    })
+  }
   const blockRecovery = (
     error: RecoveryConsistencyError | RecoveryRecordError,
     source?: 'record' | 'intent',
@@ -764,7 +788,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     pendingRecovery?.discard()
     pendingRecovery = null
     openRecoveryRecord = null
+    if (recoveryRetryTimer != null) healRequested = true
     clearRecoveryRetry()
+    reportBlock(error)
   }
   let recoveryBackoff = 1000
   const clearRecoveryRetry = (): void => {
@@ -820,12 +846,14 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     inFlightEntries = intent?.inFlight ?? awaitingBootstrap?.entries ?? null
   }
 
-  const loadIntent = async (): Promise<void> => {
+  const loadIntent = async ({ restore = true }: { restore?: boolean } = {}): Promise<void> => {
     if (mls == null) return
     try {
       const bytes = await recoveryJournal.getIntent()
-      mirrorIntent(bytes == null ? null : decodeOwedIntent(bytes))
+      const intent = bytes == null ? null : decodeOwedIntent(bytes)
+      if (restore) mirrorIntent(intent)
       intentBlock = null
+      reportedBlocks.delete('intent')
     } catch (error) {
       if (!(error instanceof RecoveryRecordError)) throw error
       blockRecovery(error, 'intent')
@@ -898,7 +926,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
   let commitTail: Promise<void> = Promise.resolve()
   const runSerial = <T>(fn: () => Promise<T>): Promise<T> => {
+    let wasBlocked = false
     const op = commitTail.then(async () => {
+      wasBlocked = recoveryBlock() != null
       journalReplayed = false
       appNoticeInSerial = true
       try {
@@ -915,11 +945,13 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     return op.then(
       (value) => {
         flushHostOutbox()
+        if (wasBlocked && recoveryBlock() == null) queueMicrotask(() => void healIfRequested())
         logDelivery?.trigger()
         return value
       },
       (error: unknown) => {
         flushHostOutbox()
+        if (wasBlocked && recoveryBlock() == null) queueMicrotask(() => void healIfRequested())
         logDelivery?.trigger()
         throw error
       },
@@ -1870,7 +1902,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     recoveryJournal,
   }: ReconcileRecoveryRecordParams): Promise<boolean> => {
     openRecoveryRecord = null
-    if (intentBlock != null) await loadIntent()
+    await loadIntent({ restore: intentBlock != null })
     try {
       const identities = await recoveryJournal.abandoned()
       abandoned.clear()
@@ -1891,18 +1923,25 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         return false
       }
       const stored = await recoveryJournal.get()
-      if (consistencyBlock != null && stored?.publishID !== consistencyBlock.publishID)
+      if (consistencyBlock != null && stored?.publishID !== consistencyBlock.publishID) {
         consistencyBlock = null
+        reportedBlocks.delete('consistency')
+      }
       unresolvedRecoveryPublication = stored != null
       const record = stored == null ? null : openRecord(stored)
-      recordBlock = null
-      if (record == null) return false
+      if (record == null) {
+        recordBlock = null
+        reportedBlocks.delete('record')
+        return false
+      }
       const anchored = (await port.hubAnchor()) != null
       if (anchored !== (record.attempt.delegated != null))
         throw new RecoveryRecordError({
           publishID: record.publishID,
           cause: new Error('Recovery anchor differs'),
         })
+      recordBlock = null
+      reportedBlocks.delete('record')
       if (recoveryBlock() != null) return false
       if (record.abandoned) {
         await retainUnadoptedIntent(record, recoveryJournal)
@@ -2447,6 +2486,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     }
     const owner: { discard: (() => void) | null } = { discard: null }
     let refusals = 0
+    let consumedHeal = trigger === 'automatic'
     try {
       const anchored = (await port.hubAnchor()) != null
       const started = await runSerial(async () => {
@@ -2477,6 +2517,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           if (await replayJournal()) await rebuildEpoch()
           if (recoveryBlock() != null) throw recoveryBlock()
           if (!anchorRecoveryPending) {
+            consumedHeal ||= healRequested
             healRequested = false
             if (!anchored) await reconcileCommits()
           }
@@ -2918,6 +2959,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         throw error instanceof PeerDisposedError ? error : new PeerDisposedError('Peer is disposed')
       }
       if (recoveryBlock() == null) retryRecovery()
+      else if (consumedHeal) healRequested = true
+      if (error instanceof RecoveryConsistencyError || error instanceof RecoveryRecordError)
+        reportBlock(error, true)
       emitRecovery({ ...base, phase: 'failed', reason: 'error', error })
       throw error
     }
@@ -2949,6 +2993,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         })
       } finally {
         if (activeRecovery === attempt) activeRecovery = null
+        for (const block of [recordBlock, consistencyBlock, intentBlock]) {
+          if (block != null) reportBlock(block)
+        }
         flushHostOutbox()
       }
     })()
@@ -2966,8 +3013,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
   const recover = async (): Promise<{ advanced: boolean; reenact: Array<string> }> => {
     consistencyBlock = null
+    reportedBlocks.delete('consistency')
     renewalRequiredEpoch = null
     refusalHeld = false
+    if (recoveryRetryTimer != null) healRequested = true
     clearRecoveryRetry()
     const { advanced } = await runRecovery('consumer')
     const reenact = await drainOwed()
@@ -2975,7 +3024,15 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   }
 
   const healIfRequested = async (): Promise<void> => {
-    if (disposed || !healRequested || activeRecovery != null || renewalHeld() || refusalHeld) return
+    if (
+      disposed ||
+      !healRequested ||
+      activeRecovery != null ||
+      recoveryBlock() != null ||
+      renewalHeld() ||
+      refusalHeld
+    )
+      return
     healRequested = false
     try {
       await runRecovery('automatic')

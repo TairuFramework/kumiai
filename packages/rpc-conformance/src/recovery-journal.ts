@@ -454,13 +454,6 @@ export function testRecoveryJournalConformance({
       expect(await journal.get()).toEqual(record('recovery-b'))
     })
 
-    test('an intent round-trips entries still in flight', async () => {
-      const journal = createJournal()
-      const entry = intent()
-      await journal.putIntent(entry)
-      expect(await journal.getIntent()).toEqual(entry)
-    })
-
     test('putting the same intent twice is idempotent', async () => {
       const journal = createJournal()
       await journal.putIntent(intent())

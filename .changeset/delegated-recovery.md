@@ -1,5 +1,4 @@
 ---
-'@kumiai/hub-client': patch
 '@kumiai/hub-conformance': patch
 '@kumiai/hub-protocol': patch
 '@kumiai/hub-server': patch
@@ -20,3 +19,6 @@ Custom `GroupMLS` implementations must add `discardRecoveryRequest()`; the exist
 Custom hub stores must return the node's own `head` in `ChainNodeStatus`. Chain information reveals this head only to callers with a recorded chain or rendezvous proof. Update implementations and doubles against the revised hub and RPC conformance suites.
 
 Recovery saves the exact signed rotation and delegation before publication, replays accepted operations after restart and expiry, and retains uncertain attempts. Malformed records block recovery without blocking commit catch-up. An accepted but unconfirmed attempt is durably abandoned after its request key expires, allowing a fresh recovery publication while preserving the owed-entry intent.
+
+Each recovery block reports its error to the host once through `onRecovery`. A requested heal survives
+the block and resumes automatically after an operation reads the repaired row and lifts the last block.

@@ -1,4 +1,5 @@
 import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
+import { createRuntime } from '@sozai/runtime'
 import { describe, expect, test, vi } from 'vitest'
 
 import { RecoveryRequiredError } from '../src/commit.js'
@@ -34,6 +35,7 @@ describe('recovery journal', () => {
             recoverySecret: rs,
             options: {
               members,
+              runtime: createRuntime({ monotonicNow: () => 1_000 }),
               recovery: { timeoutMs, deadlineMs },
               onRecovery: (e) => {
                 events.push(e)
