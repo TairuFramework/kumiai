@@ -239,6 +239,7 @@ export type ChainNodeStatus = {
   nodeID: string
   state: ChainNodeState | null
   adoptedChild: string | null
+  head: string | null
 }
 export type ChainInfo = {
   chain: ChainRecord

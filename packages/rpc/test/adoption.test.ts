@@ -89,8 +89,8 @@ function fixture() {
     handovers: [],
   }
   let statuses: Array<ChainNodeStatus> = [
-    { nodeID: parent, state: 'live', adoptedChild: null },
-    { nodeID: child, state: 'live', adoptedChild: null },
+    { nodeID: parent, state: 'live', adoptedChild: null, head: null },
+    { nodeID: child, state: 'live', adoptedChild: null, head: null },
   ]
   let proved: ProvedPosition | null = null
   let lookupError: Error | null = null
@@ -153,6 +153,7 @@ function fixture() {
                       nodeID: id,
                       state: null,
                       adoptedChild: null,
+                      head: null,
                     },
                 ),
               }),
@@ -262,8 +263,8 @@ test.each(['live', 'superseded', 'dead'] as const)(
     const f = fixture()
     await f.storage.port.put(record)
     f.setStatuses([
-      { nodeID: parent, state: 'live', adoptedChild: null },
-      { nodeID: child, state, adoptedChild: state === 'superseded' ? sibling : null },
+      { nodeID: parent, state: 'live', adoptedChild: null, head: null },
+      { nodeID: child, state, adoptedChild: state === 'superseded' ? sibling : null, head: null },
     ])
     expect(await f.create().reconcile({ trigger: 'startup' })).toEqual({
       state: 'ready',
@@ -281,6 +282,7 @@ test.each(['adopted', 'sibling', 'dead'] as const)('settles a %s parent', async 
       nodeID: parent,
       state: kind === 'dead' ? 'dead' : 'superseded',
       adoptedChild: kind === 'adopted' ? child : kind === 'sibling' ? sibling : null,
+      head: null,
     },
   ])
   expect(await f.create().reconcile({ trigger: 'startup' })).toEqual({ state: 'ready', pending: 0 })
@@ -292,7 +294,7 @@ test.each([child, sibling])(
   async (provedNode) => {
     const f = fixture()
     await f.storage.port.put(record)
-    f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null }])
+    f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null, head: null }])
     f.setProved({ audience, chainID, nodeID: provedNode, epoch: 3 })
     const c = f.create()
     await expect(c.reconcile({ trigger: 'startup' })).rejects.toThrow('rollback')
@@ -309,8 +311,8 @@ test('clears an orphan when a proved sibling is still known', async () => {
   const f = fixture()
   await f.storage.port.put(record)
   f.setStatuses([
-    { nodeID: parent, state: 'live', adoptedChild: null },
-    { nodeID: sibling, state: 'live', adoptedChild: null },
+    { nodeID: parent, state: 'live', adoptedChild: null, head: null },
+    { nodeID: sibling, state: 'live', adoptedChild: null, head: null },
   ])
   f.setProved({ audience, chainID, nodeID: sibling, epoch: 3 })
   expect(await f.create().reconcile({ trigger: 'startup' })).toEqual({ state: 'ready', pending: 0 })
@@ -323,7 +325,7 @@ test.each(['absent', 'old', 'audience', 'chain'] as const)(
   async (scope) => {
     const f = fixture()
     await f.storage.port.put(record)
-    f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null }])
+    f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null, head: null }])
     if (scope !== 'absent')
       f.setProved({
         audience: scope === 'audience' ? 'other' : audience,
@@ -363,7 +365,7 @@ test('replays the accepted journal before catch-up in one lane operation and rel
   f.onReplay(async () => {
     expect(await f.journal.get()).toEqual(original)
     await f.journal.clear(record.publishID)
-    f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child }])
+    f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child, head: null }])
   })
   expect((await f.create().reconcile({ trigger: 'startup' })).pending).toBe(0)
   expect(f.trace.filter((s) => s === 'enter')).toHaveLength(1)
@@ -391,7 +393,7 @@ test.each(['absent', 'different', 'equal index', 'handover'] as const)(
     await f.storage.port.put(
       kind === 'handover' ? { ...record, handover: { index: 1, successorKey: key(6) } } : record,
     )
-    f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child }])
+    f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child, head: null }])
     if (kind === 'absent') f.setLocal({ key: key(5).bytes, index: 1, history: [] })
     if (kind === 'different')
       f.setLocal({ key: key(6).bytes, index: 1, history: [key(6).bytes, key(6).bytes] })
@@ -406,14 +408,14 @@ test('accepts recurring keys by their authenticated indices after later handover
   await f.storage.port.put({ ...record, handover: { index: 1, successorKey: key(6) } })
   f.setLocal({ key: key(5).bytes, index: 2, history: [key(5).bytes, key(6).bytes, key(5).bytes] })
   f.setInfo({ controllerIndex: 2 })
-  f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child }])
+  f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child, head: null }])
   expect((await f.create().reconcile({ trigger: 'startup' })).pending).toBe(0)
 })
 
 test('retains duties when the audience changes during a lookup', async () => {
   const f = fixture()
   await f.storage.port.put(record)
-  f.setStatuses([{ nodeID: parent, state: 'dead', adoptedChild: null }])
+  f.setStatuses([{ nodeID: parent, state: 'dead', adoptedChild: null, head: null }])
   f.onInfo(f.changeAudience)
   await expect(f.create().reconcile({ trigger: 'startup' })).rejects.toThrow()
   expect(await f.storage.port.list()).toEqual([record])
@@ -423,7 +425,7 @@ test('retains duties when a clear fails and blocks publication', async () => {
   const f = fixture()
   await f.storage.port.put(record)
   f.storage.refuseClear()
-  f.setStatuses([{ nodeID: parent, state: 'dead', adoptedChild: null }])
+  f.setStatuses([{ nodeID: parent, state: 'dead', adoptedChild: null, head: null }])
   const c = f.create()
   await expect(c.reconcile({ trigger: 'startup' })).rejects.toThrow('clear failed')
   expect(c.state()).toBe('blocked')
@@ -466,8 +468,8 @@ test.each(['duplicate', 'missing', 'sequence', 'index', 'genesis'] as const)(
     const f = fixture()
     await f.storage.port.put(record)
     f.setStatuses([
-      { nodeID: parent, state: 'superseded', adoptedChild: child },
-      { nodeID: child, state: 'live', adoptedChild: null },
+      { nodeID: parent, state: 'superseded', adoptedChild: child, head: null },
+      { nodeID: child, state: 'live', adoptedChild: null, head: null },
     ])
     f.transform((info) => {
       if (kind === 'duplicate' && info.nodes?.[0] != null) {
@@ -489,7 +491,7 @@ test.each(['duplicate', 'missing', 'sequence', 'index', 'genesis'] as const)(
 test('retains the orphan when the separate proved-node lookup fails', async () => {
   const f = fixture()
   await f.storage.port.put(record)
-  f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null }])
+  f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null, head: null }])
   f.setProved({ audience, chainID, nodeID: sibling, epoch: 3 })
   f.transform((info) => {
     if (info.nodes?.length === 1) throw new Error('proof transport failure')
@@ -504,7 +506,7 @@ test('retains the orphan when the separate proved-node lookup fails', async () =
 test('matches node statuses by ID when the hub reverses them', async () => {
   const f = fixture()
   await f.storage.port.put(record)
-  f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child }])
+  f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child, head: null }])
   f.transform((info) => ({
     ...info,
     ...(info.nodes == null ? {} : { nodes: [...info.nodes].reverse() }),
@@ -515,7 +517,7 @@ test('matches node statuses by ID when the hub reverses them', async () => {
 test('uses the missing child epoch when a matching journal remains after replay', async () => {
   const f = fixture()
   await f.storage.port.put(record)
-  f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null }])
+  f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null, head: null }])
   await f.journal.put({
     publishID: record.publishID,
     epoch: 3,
@@ -622,7 +624,7 @@ test.each([
   const f = fixture()
   const value = { ...record, ...change }
   await f.storage.port.put(value)
-  f.setStatuses([{ nodeID: parent, state: 'dead', adoptedChild: null }])
+  f.setStatuses([{ nodeID: parent, state: 'dead', adoptedChild: null, head: null }])
   await expect(f.create().reconcile({ trigger: 'startup' })).rejects.toThrow()
   expect(await f.storage.port.list()).toEqual([value])
   expect(f.trace).not.toContain('group')
@@ -632,23 +634,26 @@ test.each([
   {
     field: 'unknown state',
     status: Object.assign(
-      { nodeID: parent, state: 'dead', adoptedChild: null },
+      { nodeID: parent, state: 'dead', adoptedChild: null, head: null },
       { state: 'forgotten' },
     ),
   },
   {
     field: 'adopted child on live parent',
-    status: { nodeID: parent, state: 'live', adoptedChild: child },
+    status: { nodeID: parent, state: 'live', adoptedChild: child, head: null },
   },
   {
     field: 'missing adopted child',
-    status: { nodeID: parent, state: 'superseded', adoptedChild: null },
+    status: { nodeID: parent, state: 'superseded', adoptedChild: null, head: null },
   },
   {
     field: 'invalid adopted node ID',
-    status: { nodeID: parent, state: 'superseded', adoptedChild: 'bad' },
+    status: { nodeID: parent, state: 'superseded', adoptedChild: 'bad', head: null },
   },
-  { field: 'unrequested node', status: { nodeID: sibling, state: 'live', adoptedChild: null } },
+  {
+    field: 'unrequested node',
+    status: { nodeID: sibling, state: 'live', adoptedChild: null, head: null },
+  },
 ])('retains duties on a malformed $field response', async ({ status }) => {
   const f = fixture()
   await f.storage.port.put(record)
@@ -658,7 +663,7 @@ test.each([
       info,
       info.nodes == null
         ? {}
-        : { nodes: [status, { nodeID: child, state: 'live', adoptedChild: null }] },
+        : { nodes: [status, { nodeID: child, state: 'live', adoptedChild: null, head: null }] },
     ),
   )
   await expect(f.create().reconcile({ trigger: 'startup' })).rejects.toThrow()
@@ -678,7 +683,7 @@ test.each(['only local', 'only hub'] as const)(
 test('clears a lost branch without trusting that record’s controller path', async () => {
   const f = fixture()
   await f.storage.port.put({ ...record, signerKey: key(9) })
-  f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: sibling }])
+  f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: sibling, head: null }])
   const c = f.create()
   expect((await c.reconcile({ trigger: 'startup' })).pending).toBe(0)
   await c.drained()
@@ -716,7 +721,7 @@ test('uses the parent epoch for unknown-parent rollback detection after restart'
 test('does not use another publication’s journal to classify a missing child', async () => {
   const f = fixture()
   await f.storage.port.put(record)
-  f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null }])
+  f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null, head: null }])
   await f.journal.put({
     publishID: 'another-publication',
     epoch: 3,
@@ -739,7 +744,7 @@ test('requires the current local key to match its own history even when the hub 
 test('requires the recorded signer to match authenticated history before adopted clearance', async () => {
   const f = fixture()
   await f.storage.port.put({ ...record, signerKey: key(9) })
-  f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child }])
+  f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child, head: null }])
   await expect(f.create().reconcile({ trigger: 'startup' })).rejects.toThrow('controller')
   expect(await f.storage.port.list()).toHaveLength(1)
 })
@@ -771,8 +776,8 @@ test('rejects duplicate node statuses before treating an omitted node as unknown
       : {
           ...info,
           nodes: [
-            { nodeID: parent, state: 'live', adoptedChild: null },
-            { nodeID: parent, state: 'live', adoptedChild: null },
+            { nodeID: parent, state: 'live', adoptedChild: null, head: null },
+            { nodeID: parent, state: 'live', adoptedChild: null, head: null },
           ],
         },
   )
@@ -787,7 +792,7 @@ test.each(['replay', 'catchUp'] as const)(
   async (phase) => {
     const f = fixture()
     await f.storage.port.put(record)
-    f.setStatuses([{ nodeID: parent, state: 'dead', adoptedChild: null }])
+    f.setStatuses([{ nodeID: parent, state: 'dead', adoptedChild: null, head: null }])
     if (phase === 'replay')
       f.onReplay(async () => {
         throw new Error('replay failed')
@@ -823,7 +828,7 @@ test.each(['epoch', 'node'] as const)(
   async (field) => {
     const f = fixture()
     await f.storage.port.put(record)
-    f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null }])
+    f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null, head: null }])
     f.setProved({
       audience,
       chainID,
@@ -844,7 +849,7 @@ test.each(['chain', 'audience', 'handover'] as const)(
     await f.storage.port.put(
       field === 'handover' ? Object.assign({}, record, { handover: undefined }) : record,
     )
-    f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null }])
+    f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null, head: null }])
     f.setProved(
       Object.assign(
         { audience, chainID, nodeID: sibling, epoch: 3 },
@@ -865,11 +870,11 @@ test.each(['chain', 'audience', 'handover'] as const)(
 test('retains a child that becomes visible during its separate proof lookup', async () => {
   const f = fixture()
   await f.storage.port.put(record)
-  f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null }])
+  f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null, head: null }])
   f.setProved({ audience, chainID, nodeID: child, epoch: 3 })
   f.transform((info) =>
     info.nodes?.length === 1
-      ? { ...info, nodes: [{ nodeID: child, state: 'live', adoptedChild: null }] }
+      ? { ...info, nodes: [{ nodeID: child, state: 'live', adoptedChild: null, head: null }] }
       : info,
   )
   expect(await f.create().reconcile({ trigger: 'startup' })).toEqual({
@@ -883,7 +888,7 @@ test('does not accept successor evidence above the authenticated local index', a
   const f = fixture()
   await f.storage.port.put({ ...record, handover: { index: 1, successorKey: key(6) } })
   f.setLocal({ key: key(5).bytes, index: 0, history: [key(5).bytes, key(6).bytes] })
-  f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child }])
+  f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child, head: null }])
   await expect(f.create().reconcile({ trigger: 'startup' })).rejects.toThrow('controller')
   expect(await f.storage.port.list()).toHaveLength(1)
 })
@@ -930,7 +935,7 @@ test('rejects an iterable object masquerading as authenticated history', async (
 test('retains duties when the persisted proof reader omits its result', async () => {
   const f = fixture()
   await f.storage.port.put(record)
-  f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null }])
+  f.setStatuses([{ nodeID: parent, state: 'live', adoptedChild: null, head: null }])
   f.setProved(JSON.parse('{}').position)
   await expect(f.create().reconcile({ trigger: 'startup' })).rejects.toThrow(AdoptionProtocolError)
   expect(await f.storage.port.list()).toEqual([record])
@@ -939,7 +944,7 @@ test('retains duties when the persisted proof reader omits its result', async ()
 test('retains duties on malformed handover-list observations', async () => {
   const f = fixture()
   await f.storage.port.put(record)
-  f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child }])
+  f.setStatuses([{ nodeID: parent, state: 'superseded', adoptedChild: child, head: null }])
   f.setInfo({ handovers: JSON.parse('{}').handovers })
   await expect(f.create().reconcile({ trigger: 'startup' })).rejects.toThrow(AdoptionProtocolError)
   expect(await f.storage.port.list()).toEqual([record])
@@ -962,7 +967,7 @@ test('snapshots the genesis key before the host can mutate its bytes', async () 
 test('retains duties when the capability is replaced with the same audience during info', async () => {
   const f = fixture()
   await f.storage.port.put(record)
-  f.setStatuses([{ nodeID: parent, state: 'dead', adoptedChild: null }])
+  f.setStatuses([{ nodeID: parent, state: 'dead', adoptedChild: null, head: null }])
   f.onInfo(f.replaceCapability)
   await expect(f.create().reconcile({ trigger: 'startup' })).rejects.toThrow('capability changed')
   expect(await f.storage.port.list()).toEqual([record])

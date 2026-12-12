@@ -427,7 +427,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     'hub/v1/chain/info': (async (ctx) => {
       consumeDID(getClientDID(ctx))
       try {
-        return await chain.info(ctx.param)
+        return await chain.info({ ...ctx.param, did: getClientDID(ctx) })
       } catch (error) {
         rethrowAsHandlerError(error)
       }
