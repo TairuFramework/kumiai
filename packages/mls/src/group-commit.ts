@@ -342,6 +342,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
       verified: input.verified as VerifiedLedgerEntry<DeviceValue>,
       ctx: proofCtx,
       options: {
+        controllerHeadCache,
         registry: group.registry,
         resolveControllerChain: group.resolveControllerChain,
         crypto: group.crypto,

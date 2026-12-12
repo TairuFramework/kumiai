@@ -16,21 +16,26 @@ import { ingestControllerLog } from '../src/controller-ingest.js'
 import { closureOf, foldControllerLog } from '../src/controller-log.js'
 import { parseMLSCredentialIdentity } from '../src/credential.js'
 import { createControllerHeadCache, resolveControllerHead } from '../src/embedded-resolver.js'
-import { verifyLeafCredential } from '../src/engine/authentication.js'
+import { verifyLeafCredential, verifyManagementCapability } from '../src/engine/authentication.js'
 import { createKeyPackageBundle } from '../src/engine/key-package.js'
 import { commitInvite, createGroup, createInvite, processWelcome } from '../src/group.js'
+import { commitLedgerEntries } from '../src/group-commit.js'
+import { registerDevice } from '../src/group-device.js'
+import { CommitRejectedError } from '../src/group-handle.js'
 import { exportGroupInfo } from '../src/group-info.js'
 import { publishControllerLog, renewLeaf } from '../src/group-lifecycle.js'
 import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
 import { joinGroupExternal } from '../src/group-welcome.js'
+import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { projectionFold } from '../src/member-root.js'
 import { recoverySignerEligible } from '../src/recovery-verdict.js'
-import { registryForLog } from '../src/registry.js'
+import { DEVICE_ENTRY_TYPE, registryForLog } from '../src/registry.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureChain, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { countingProvider } from './fixtures/counting-provider.js'
+import { rawEnact } from './fixtures/lifecycle-ledger.js'
 
 async function fixture() {
   const seed = new Uint8Array(32).fill(94)
@@ -478,4 +483,184 @@ test('standalone proof closure shares its fold with pruning', async () => {
     }),
   ).toEqual(f.log)
   expect([...counter.counts.values()]).toEqual([1, 1])
+})
+
+async function managementFixture() {
+  const f = await fixture()
+  const counter = countingProvider()
+  const manager = randomIdentity()
+  const creator = randomIdentity()
+  const signer = await createControllerIdentity({
+    seed: f.seed,
+    profile: 0,
+    log: { chain: f.chain, events: [] },
+  })
+  async function grant({
+    act,
+    res,
+    audience = manager.id,
+  }: {
+    act: string
+    res: string
+    audience?: string
+  }) {
+    return stringifyToken(
+      await createCapability({
+        signer,
+        payload: {
+          sub: f.did,
+          aud: audience,
+          act,
+          res,
+          iat: now(),
+          exp: now() + 3600,
+          cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: manager.publicKey }),
+        },
+      }),
+    )
+  }
+  const leaf = await grant({ act: 'authenticate', res: 'kumiai/mls-leaf' })
+  const capability = await grant({ act: 'manage', res: 'kumiai/devices' })
+  const ledger = new Map<string, string>()
+  const options = {
+    crypto: counter.crypto,
+    resolveControllerChain: async () => structuredClone(f.chain),
+    resolveLedgerEntries: async (ids: Array<string>) => ids.flatMap((id) => ledger.get(id) ?? []),
+  }
+  const managerOptions = {
+    ...options,
+    controller: { id: f.did, head: f.head, capabilityDigest: capabilityDigest(leaf) },
+    capabilityTokens: [leaf],
+  }
+  const { group: receiver } = await createGroup({
+    identity: creator,
+    now: Date.now,
+    groupID: 'management-work',
+    ...options,
+  })
+  const bundle = await createKeyPackageBundle({
+    identity: manager,
+    now: Date.now,
+    ...managerOptions,
+  })
+  const { invite } = await createInvite({
+    group: receiver,
+    identity: creator,
+    recipientDID: manager.id,
+    permission: 'admin',
+  })
+  const committed = await commitInvite({
+    group: receiver,
+    now: Date.now,
+    invite,
+    keyPackage: bundle.publicPackage,
+  })
+  const { group } = await processWelcome({
+    identity: manager,
+    invite: committed.invite,
+    welcome: committed.welcomeMessage,
+    keyPackageBundle: bundle,
+    options: managerOptions,
+  })
+  counter.counts.clear()
+  return {
+    ...f,
+    counter,
+    manager,
+    creator,
+    receiver: committed.newGroup,
+    group,
+    capability,
+    grant,
+    options,
+    ledger,
+  }
+}
+
+test.each(['commit', 'receive'] as const)(
+  '%s management checks verify every event signature once',
+  async (operation) => {
+    const f = await managementFixture()
+    const devices = [randomIdentity().id, randomIdentity().id]
+    const tokens = await Promise.all(
+      devices.map((device) =>
+        signLedgerEntry({
+          identity: f.manager,
+          entry: {
+            type: DEVICE_ENTRY_TYPE,
+            groupID: f.group.groupID,
+            subject: device,
+            value: { op: 'register', controller: f.did, capability: f.capability },
+          },
+        }),
+      ),
+    )
+    const committed = await commitLedgerEntries({ group: f.group, tokens })
+    if (operation === 'receive') {
+      for (const token of committed.newGroup.ledgerTokens)
+        f.ledger.set(ledgerEntryDigest(token), token)
+      f.counter.counts.clear()
+      await f.receiver.processMessage({
+        message: committed.commitMessage,
+        resolveCarriedTokens: async () => committed.carriedTokens,
+      })
+      for (const device of devices)
+        expect(f.receiver.registry.devices.get(device)?.controller).toBe(f.did)
+    } else {
+      for (const device of devices)
+        expect(committed.newGroup.registry.devices.get(device)?.controller).toBe(f.did)
+    }
+    expect(f.counter.counts.size).toBe(f.chain.length)
+    expect([...f.counter.counts.values()]).toEqual(f.chain.map(() => 1))
+  },
+)
+
+test('standalone management checks share a fallback scope and preserve refusals', async () => {
+  const f = await managementFixture()
+  const params = {
+    ...f.options,
+    capability: f.capability,
+    controllerID: f.did,
+    head: f.head,
+    audience: f.manager.id,
+    leafKey: f.manager.publicKey,
+  }
+  expect(await verifyManagementCapability(params)).toBe(true)
+  expect([...f.counter.counts.values()]).toEqual(f.chain.map(() => 1))
+  const wrongAudience = await f.grant({
+    act: 'manage',
+    res: 'kumiai/devices',
+    audience: f.creator.id,
+  })
+  expect(await verifyManagementCapability({ ...params, capability: wrongAudience })).toBe(false)
+  await expect(
+    registerDevice({
+      group: f.group,
+      identity: f.manager,
+      device: randomIdentity().id,
+      controller: f.did,
+      capability: wrongAudience,
+    }),
+  ).rejects.toThrow('proof verification failed')
+  const device = randomIdentity().id
+  const refused = await signLedgerEntry({
+    identity: f.manager,
+    entry: {
+      type: DEVICE_ENTRY_TYPE,
+      groupID: f.group.groupID,
+      subject: device,
+      value: { op: 'register', controller: f.did, capability: wrongAudience },
+    },
+  })
+  f.ledger.set(ledgerEntryDigest(refused), refused)
+  const message = await rawEnact(f.group, [refused])
+  const epoch = f.receiver.epoch
+  await expect(f.receiver.processMessage({ message })).rejects.toBeInstanceOf(CommitRejectedError)
+  expect(f.receiver.epoch).toBe(epoch)
+  expect(f.receiver.registry.devices.has(device)).toBe(false)
+  await expect(
+    verifyManagementCapability({ ...params, resolveControllerChain: async () => null }),
+  ).rejects.toMatchObject({
+    reason: 'controller-head-unavailable',
+  })
 })

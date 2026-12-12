@@ -726,10 +726,14 @@ export async function verifyManagementCapability(
   if (params.capability == null) return false
   try {
     if (readCapability(params.capability).payload.mbr != null) return false
-    const prefix = await resolveControllerHead(params)
+    const options = {
+      ...params,
+      controllerHeadCache: params.controllerHeadCache ?? createControllerHeadCache(),
+    }
+    const prefix = await resolveControllerHead(options)
     await verifyPinnedCapability({
       prefix,
-      ...params,
+      ...options,
       capability: params.capability,
       permission: { act: MLS_DEVICES_ACT, res: MLS_DEVICES_RES },
       directOnly: true,

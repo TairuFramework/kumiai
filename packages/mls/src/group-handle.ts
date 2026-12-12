@@ -1584,6 +1584,7 @@ export class GroupHandle {
                 verified: verified as VerifiedLedgerEntry<DeviceValue>,
                 ctx: proofCtx,
                 options: {
+                  controllerHeadCache: opts?.controllerHeadCache,
                   resolveControllerChain: this.#resolveControllerChain,
                   registry: candidateRegistry,
                   crypto: this.#crypto,
