@@ -54,9 +54,10 @@ export {
   validateMemberCredential,
 } from './credential.js'
 export type { LeafBinding } from './device-proof.js'
-export type { PrefixRelationParams } from './embedded-resolver.js'
+export type { ControllerHeadCache, PrefixRelationParams } from './embedded-resolver.js'
 export {
   ControllerHeadUnavailableError,
+  createControllerHeadCache,
   createRegistryControllerResolver,
   prefixRelation,
   resolveControllerHead,
