@@ -703,7 +703,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
   let commitLogHead: LogPosition | null = null
 
-  const appliedByEpoch = new Map<number, AppliedCommit>()
+  const appliedByEpoch = new Map<number, AppliedCommit & { confirmationEpoch?: number }>()
 
   let healRequested = false
   let activeRecovery: Promise<{ advanced: boolean }> | null = null
@@ -923,6 +923,29 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           if (disposed) return
           if (await replayJournal()) await rebuildEpoch()
           await reconcileCommits()
+          if (disposed || blocked() || stranded || commitOutcomes.get(request.position) != null)
+            return
+          const currentEpoch = await port.readEpoch()
+          const applied = appliedByEpoch.get(currentEpoch - 1)
+          if (
+            applied?.confirmationEpoch !== currentEpoch ||
+            applied.sequenceID !== request.position ||
+            applied.digest !== request.commitDigest
+          )
+            return
+          const derived = await port.confirmationKey({
+            position: request.position,
+            commitDigest: request.commitDigest,
+          })
+          if (disposed || stranded || derived.epoch !== applied.confirmationEpoch) {
+            derived.key.fill(0)
+            return
+          }
+          recordCommitOutcome(request.position, {
+            kind: 'applied',
+            commitDigest: request.commitDigest,
+            ...derived,
+          })
         })
         if (disposed || blocked()) return
         record = commitOutcomes.get(request.position)
@@ -1353,6 +1376,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           if (disposed) return false
           const framedEpoch = localEpoch
           const anchorEpochBefore = anchor.epoch
+          let confirmationEpoch: number | undefined
           let applied: ProcessCommitResult
           try {
             applied = await advanceHandle({
@@ -1374,6 +1398,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
                 if (header?.external && result.advanced && !stranded) {
                   const derived = await port.confirmationKey({ position, commitDigest })
                   recordCommitOutcome(position, { kind: 'applied', commitDigest, ...derived })
+                  confirmationEpoch = result.epochAfter
                 }
                 return result
               },
@@ -1405,7 +1430,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           }
           if (applied.advanced) {
             advancedEpoch = true
-            appliedByEpoch.set(framedEpoch, { sequenceID: position, digest: commitDigest })
+            appliedByEpoch.set(framedEpoch, {
+              sequenceID: position,
+              digest: commitDigest,
+              ...(confirmationEpoch == null ? {} : { confirmationEpoch }),
+            })
             if (header?.external) logDelivery?.rejoined(anchorEpochBefore)
           }
           if (header?.external && !applied.advanced && !stranded)

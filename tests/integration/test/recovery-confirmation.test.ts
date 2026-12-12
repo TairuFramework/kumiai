@@ -32,6 +32,7 @@ import {
   type RecoveryConfirmRequest,
   type RecoveryEvent,
 } from '@kumiai/rpc'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
 import {
@@ -230,6 +231,7 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
           },
         },
       },
+      recoveryJournal: createMemoryRecoveryJournal(),
       journal: createMemoryCommitJournal(),
       anchorStore: createMemoryAnchorStore(),
       appCursorStore: createMemoryAppCursorStore(),
