@@ -235,8 +235,10 @@ failure:
 Neither the anchor nor the cursor can be re-derived. The anchor sits at an epoch the live handle then
 runs past, and MLS ratchets forward, so a rebooted handle can never re-export it.
 
-The optional per-group `recoveryJournal: RecoveryJournal` peer parameter stores recovery commit bytes,
-publication and request metadata, an adoption fingerprint, abandoned publication identities, and owed re-enact intent.
+MLS peers require the per-group `recoveryJournal: RecoveryJournal` peer parameter.
+It stores opaque recovery content and owed re-enact intent, commit identities, publication positions,
+adoption fingerprints, and abandoned publication identities.
+Recovery content includes commit bytes and publication and request metadata.
 It stores no secrets: no private keys, MLS pending state, or confirmation keys.
 Hosts must atomically persist each journal operation across its record, intent and abandoned identities.
 The peer persists the commit cursor before pruning identities strictly behind it.

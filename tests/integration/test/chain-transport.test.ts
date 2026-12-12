@@ -47,6 +47,7 @@ import {
   type HubEpochKey,
   type JournalEntry,
 } from '@kumiai/rpc'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { fromUTF, toB64, toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test } from 'vitest'
@@ -432,6 +433,7 @@ async function peerFixture({
     crypto,
     mls,
     localDID: member.identity.id,
+    recoveryJournal: createMemoryRecoveryJournal(),
     journal,
     appOutbox: createMemoryAppOutbox(),
     appOutboxLimit: 128,

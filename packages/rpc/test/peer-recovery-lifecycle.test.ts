@@ -9,20 +9,9 @@ import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
-import {
-  buildLedgerCommit,
-  makeMLSPeer as createPeer,
-  type MakeMLSPeerParams,
-  type TestPeer,
-} from './fixtures/peer.js'
+import { buildLedgerCommit, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 
-describe.each(['memory', 'absent'] as const)('recovery journal %s', (journal) => {
-  const makeMLSPeer = (params: MakeMLSPeerParams) =>
-    createPeer({
-      ...params,
-      options: { ...params.options, recoveryJournal: journal === 'absent' ? null : undefined },
-    })
-
+describe('recovery journal', () => {
   const members = ['alice', 'bob', 'carol']
   const secret = (byte: number) => new Uint8Array(32).fill(byte)
   const eventsOf = (events: Array<RecoveryEvent>) => events.map((event) => event.phase)
@@ -280,95 +269,93 @@ describe.each(['memory', 'absent'] as const)('recovery journal %s', (journal) =>
       await bob.peer.dispose()
     })
 
-    test.runIf(journal === 'memory')(
-      'an open recovery blocks new ledger entries until its candidate is adopted',
-      async () => {
-        const hub = new FakeHub()
-        const rs = secret(0xcb)
-        const bob = makeMLSPeer({
-          hub,
-          localDID: 'bob',
-          recoverySecret: rs,
-          options: { epoch: 2, members },
-        })
-        const alice = makeMLSPeer({
-          hub,
-          localDID: 'alice',
-          recoverySecret: rs,
-          options: { members },
-        })
-        const original = hub.publish.bind(hub)
-        let failRejoin = true
-        hub.publish = async (params) => {
-          if (
-            failRejoin &&
-            params.topicID === commitTopic(rs) &&
-            params.senderDID === 'alice' &&
-            params.retain === 'log'
-          ) {
-            failRejoin = false
-            throw new Error('rejoin publish failed')
-          }
-          return original(params)
+    test('an open recovery blocks new ledger entries until its candidate is adopted', async () => {
+      const hub = new FakeHub()
+      const rs = secret(0xcb)
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: { epoch: 2, members },
+      })
+      const alice = makeMLSPeer({
+        hub,
+        localDID: 'alice',
+        recoverySecret: rs,
+        options: { members },
+      })
+      const original = hub.publish.bind(hub)
+      let failRejoin = true
+      hub.publish = async (params) => {
+        if (
+          failRejoin &&
+          params.topicID === commitTopic(rs) &&
+          params.senderDID === 'alice' &&
+          params.retain === 'log'
+        ) {
+          failRejoin = false
+          throw new Error('rejoin publish failed')
         }
-        await expect(alice.peer.recover()).rejects.toThrow('rejoin publish failed')
-        const newer = 'circle:new=Alice'
-        await expect(
-          alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [newer] }) }),
-        ).rejects.toBeInstanceOf(RecoveryRequiredError)
-        expect(await alice.peer.recover()).toEqual({ advanced: true, reenact: [] })
-        expect(
-          hub.published.filter(
-            (frame) => frame.topicID === commitTopic(rs) && frame.senderDID === 'alice',
-          ),
-        ).toHaveLength(1)
-        await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [newer] }) })
-        expect(await alice.peer.replay()).toEqual({})
-        await alice.peer.dispose()
-        await bob.peer.dispose()
-      },
-    )
+        return original(params)
+      }
+      await expect(alice.peer.recover()).rejects.toThrow('rejoin publish failed')
+      const newer = 'circle:new=Alice'
+      await expect(
+        alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [newer] }) }),
+      ).rejects.toBeInstanceOf(RecoveryRequiredError)
+      expect(await alice.peer.recover()).toEqual({ advanced: true, reenact: [] })
+      expect(
+        hub.published.filter(
+          (frame) => frame.topicID === commitTopic(rs) && frame.senderDID === 'alice',
+        ),
+      ).toHaveLength(1)
+      await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [newer] }) })
+      expect(await alice.peer.replay()).toEqual({})
+      await alice.peer.dispose()
+      await bob.peer.dispose()
+    })
 
-    test.runIf(journal === 'absent')(
-      'a new ledger entry after a failed pre-adoption attempt is reenacted once',
-      async () => {
-        const hub = new FakeHub()
-        const rs = secret(0xcb)
-        const bob = makeMLSPeer({
-          hub,
-          localDID: 'bob',
-          recoverySecret: rs,
-          options: { epoch: 2, members },
-        })
-        const alice = makeMLSPeer({
-          hub,
-          localDID: 'alice',
-          recoverySecret: rs,
-          options: { members },
-        })
-        const original = hub.publish.bind(hub)
-        let failRejoin = true
-        hub.publish = async (params) => {
-          if (
-            failRejoin &&
-            params.topicID === commitTopic(rs) &&
-            params.senderDID === 'alice' &&
-            params.retain === 'log'
-          ) {
-            failRejoin = false
-            throw new Error('rejoin publish failed')
-          }
-          return original(params)
+    test('a failed pre-adoption attempt defers new ledger entries until recovery', async () => {
+      const hub = new FakeHub()
+      const rs = secret(0xcb)
+      const bob = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: rs,
+        options: { epoch: 2, members },
+      })
+      const alice = makeMLSPeer({
+        hub,
+        localDID: 'alice',
+        recoverySecret: rs,
+        options: { members },
+      })
+      const original = hub.publish.bind(hub)
+      let failRejoin = true
+      hub.publish = async (params) => {
+        if (
+          failRejoin &&
+          params.topicID === commitTopic(rs) &&
+          params.senderDID === 'alice' &&
+          params.retain === 'log'
+        ) {
+          failRejoin = false
+          throw new Error('rejoin publish failed')
         }
-        await expect(alice.peer.recover()).rejects.toThrow('rejoin publish failed')
-        const newer = 'circle:new=Alice'
-        await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [newer] }) })
-        expect(await alice.peer.recover()).toEqual({ advanced: true, reenact: [newer] })
-        expect(await alice.peer.replay()).toEqual({})
-        await alice.peer.dispose()
-        await bob.peer.dispose()
-      },
-    )
+        return original(params)
+      }
+      await expect(alice.peer.recover()).rejects.toThrow('rejoin publish failed')
+      const newer = 'circle:new=Alice'
+      await expect(
+        alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [newer] }) }),
+      ).rejects.toBeInstanceOf(RecoveryRequiredError)
+      expect(await alice.peer.recover()).toEqual({ advanced: true, reenact: [] })
+      await alice.peer.commit({ build: buildLedgerCommit({ member: alice, tokens: [newer] }) })
+      expect(await alice.mls.getLedger()).toContain(newer)
+      expect(await alice.peer.replay()).toEqual({})
+      await alice.peer.dispose()
+      await bob.peer.dispose()
+    })
 
     test('recover called synchronously from a terminal observer starts a new attempt', async () => {
       const hub = new FakeHub()

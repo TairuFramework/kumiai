@@ -1,5 +1,5 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
-import { FakeHub } from '@kumiai/rpc-testing'
+import { createMemoryRecoveryJournal, FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { createGroupPeer } from '../src/peer.js'
@@ -65,6 +65,7 @@ function makeRoomPeer({
     crypto,
     mls,
     journal: createMemoryCommitJournal(),
+    recoveryJournal: createMemoryRecoveryJournal(),
     anchorStore,
     appCursorStore,
     adoptJournalled: async (blob) => {

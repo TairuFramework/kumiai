@@ -8,6 +8,7 @@ import {
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
 import { assertFrameFits, commitTopic, createGroupPeer, FrameTooLargeError } from '@kumiai/rpc'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import {
@@ -117,6 +118,7 @@ test('a final frame one byte above the hub cap is rejected before journalling or
     crypto,
     mls,
     localDID: identity.id,
+    recoveryJournal: createMemoryRecoveryJournal(),
     journal,
     anchorStore: createMemoryAnchorStore(),
     appCursorStore: createMemoryAppCursorStore(),

@@ -30,6 +30,7 @@ import {
   protocolTopic,
 } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { getLogger } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -641,6 +642,7 @@ test('the app lane retries a frame received while its group is uncertain', async
     hub,
     crypto: s.bobCrypto,
     mls,
+    recoveryJournal: createMemoryRecoveryJournal(),
     journal: createMemoryCommitJournal(),
     anchorStore: createMemoryAnchorStore({ anchor }),
     appCursorStore: {

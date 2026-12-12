@@ -37,6 +37,7 @@ import {
   type PendingCommit,
 } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import {
@@ -547,6 +548,7 @@ for (const kind of ['ledger', 'invite', 'remove'] as const) {
         hub,
         crypto: createGroupCrypto({ access: f.access }),
         mls: f.mls,
+        recoveryJournal: createMemoryRecoveryJournal(),
         journal,
         anchorStore: createMemoryAnchorStore(),
         appCursorStore: createMemoryAppCursorStore(),

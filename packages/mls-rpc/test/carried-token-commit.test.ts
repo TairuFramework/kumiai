@@ -9,6 +9,7 @@ import {
   HANDSHAKE_KIND,
 } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
@@ -291,6 +292,7 @@ test('a valid commit with a companion handle read fault leaves the receive curso
     localDID: f.creator.id,
     protocols: {},
     handlers: {},
+    recoveryJournal: createMemoryRecoveryJournal(),
     journal: createMemoryCommitJournal(),
     anchorStore: createMemoryAnchorStore(),
     appCursorStore: createMemoryAppCursorStore(),
