@@ -174,6 +174,8 @@ An adoption coordinator, tested on its own with real MLS handles and a real hub;
 
 ### PR 4: delegated recovery
 
+Status (2026-12-12): complete. See `docs/agents/plans/completed/2026-12-12-spec-h-slice-3-delegated-recovery.complete.md`.
+
 mls, rpc, mls-rpc, rpc-conformance.
 
 - Recovery delegation exchange (decision 5), target hub key, the `J`-signed rotation, a fresh delegation on `HeadMismatch` retry, and expiry handling (decision 13).
