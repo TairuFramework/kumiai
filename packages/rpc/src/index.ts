@@ -239,6 +239,13 @@ export {
   recoveryAdoptionFingerprint,
 } from './recovery-journal.js'
 export {
+  type DelegatedPublication,
+  type PublishDelegatedAttemptParams,
+  publishDelegatedAttempt,
+  RecoveryConsistencyError,
+  type RecoveryConsistencyErrorParams,
+} from './recovery-publication.js'
+export {
   type DelegatedAttempt,
   decodeOwedIntent,
   encodeOwedIntent,

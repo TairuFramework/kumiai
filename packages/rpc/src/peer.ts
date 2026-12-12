@@ -1,8 +1,9 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import { defaultJitter, encodeEventFrame } from '@kumiai/broadcast'
+import { deriveBoundTopicID, encodeSignedHubStatement } from '@kumiai/hub-chain'
 import type { StoredMessage } from '@kumiai/hub-protocol'
-import { toB64U } from '@sozai/codec'
+import { fromB64U, toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 
 import type { Anchor, AnchorSlot } from './anchor.js'
@@ -114,12 +115,15 @@ import {
   recoveryAdoptionFingerprint,
   settleOwedIntent,
 } from './recovery-journal.js'
+import { publishDelegatedAttempt, RecoveryConsistencyError } from './recovery-publication.js'
 import {
   decodeOwedIntent,
   encodeOwedIntent,
   encodeRecoveryAttempt,
   type OpenRecoveryRecord,
   openRecoveryRecord as openRecord,
+  type RecoveryAttempt,
+  RecoveryRecordError,
   recoveryIdentity,
 } from './recovery-record.js'
 import { detectLeafAdmission, detectRosterChange } from './roster.js'
@@ -222,6 +226,7 @@ function verdictForOutcome(
 export function createGroupPeer<Protocols extends Record<string, ProtocolDefinition>>(
   input: GroupPeerParams<Protocols>,
 ): GroupPeer<Protocols> {
+  const rawMLS = input.mls
   const boundary = createHostBoundary()
   const params = wrapPeerHost(boundary, input)
   const {
@@ -646,6 +651,18 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           deliveredLimit: params.appOutboxLimit,
         })
 
+  const recoveryDiscards = new Set<() => void>()
+  const registerRecoveryDiscard = (cleanup: () => void): (() => void) => {
+    let discarded = false
+    const discard = () => {
+      if (discarded) return
+      discarded = true
+      recoveryDiscards.delete(discard)
+      notifyHost(() => boundary.cleanup(cleanup), undefined)
+    }
+    recoveryDiscards.add(discard)
+    return discard
+  }
   const pendingCommitDiscards = new Set<() => void>()
   let disposed = false
   let disposePromise: Promise<void> | undefined
@@ -722,6 +739,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     epochBeforeRejoin: number
     headBeforeRejoin: LogPosition | null
     requestKeyExpiresAt: number
+    discard: () => void
   }
   let pendingRecovery: RecoveryCandidate | null = null
   let openRecoveryRecord: OpenRecoveryRecord | null = null
@@ -729,13 +747,28 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   let pendingRecoveryClear: string | null = null
   let retryRecoveryAdoption: (() => Promise<void>) | null = null
   let recoveryRetryTimer: ReturnType<typeof setTimeout> | undefined
+  let recoveryBlock: RecoveryConsistencyError | RecoveryRecordError | null = null
+  const blockRecovery = (error: RecoveryConsistencyError | RecoveryRecordError): void => {
+    recoveryBlock = error
+    pendingRecovery?.discard()
+    pendingRecovery = null
+    openRecoveryRecord = null
+    clearRecoveryRetry()
+  }
   let recoveryBackoff = 1000
   const clearRecoveryRetry = (): void => {
     if (recoveryRetryTimer != null) clearTimeout(recoveryRetryTimer)
     recoveryRetryTimer = undefined
   }
   const retryRecovery = (): void => {
-    if (disposed || recoveryRetryTimer != null || renewalHeld() || refusalHeld) return
+    if (
+      recoveryBlock != null ||
+      disposed ||
+      recoveryRetryTimer != null ||
+      renewalHeld() ||
+      refusalHeld
+    )
+      return
     recoveryRetryTimer = setTimeout(() => {
       recoveryRetryTimer = undefined
       if (disposed || renewalHeld() || refusalHeld || activeRecovery != null) return
@@ -1897,7 +1930,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
   const replayJournal = async (): Promise<boolean> => {
     const replayed = await replayCommitJournal()
-    if (disposed || mls == null || commitTopicID == null) return replayed
+    if (disposed || recoveryBlock != null || mls == null || commitTopicID == null) return replayed
     const adopted = await reconcileRecoveryRecord({
       port: mls,
       commits: commitTopicID,
@@ -2325,7 +2358,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       emitRecovery({ ...base, phase: 'failed', reason, ...details })
       return { advanced: false }
     }
+    const owner: { discard: (() => void) | null } = { discard: null }
+    let refusals = 0
     try {
+      if (recoveryBlock != null) throw recoveryBlock
+      const anchored = (await port.hubAnchor()) != null
       const started = await runSerial(async () => {
         if (recoveryGeneration !== generation && !stranded && !healRequested) return false
         queueMicrotask(() =>
@@ -2343,6 +2380,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         return true
       })
       if (!started) return { advanced: true }
+      if (anchored && mux.chain == null)
+        throw new Error('Delegated recovery requires a chain capability')
 
       const deadline = monotonicNow() + recoveryDeadlineMs
       let prepared = false
@@ -2351,7 +2390,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           if (await replayJournal()) await rebuildEpoch()
           if (!anchorRecoveryPending) {
             healRequested = false
-            await reconcileCommits()
+            if (!anchored) await reconcileCommits()
           }
           assertLive()
 
@@ -2362,12 +2401,13 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             if (
               previous != null &&
               (!previous.abandoned ||
-                (previous.attempt.freshIn === recoverySession &&
+                (!anchored &&
+                  previous.attempt.freshIn === recoverySession &&
                   previous.publishID !== expiredRecoveryPublication))
             ) {
               return failed('unconfirmed', { advisory: [] })
             }
-            const expectedHead = await readCommitHead(commits)
+            let expectedHead: string | null = anchored ? null : await readCommitHead(commits)
             assertLive()
 
             if (!prepared) {
@@ -2382,11 +2422,28 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               recoveryDeadlineMs,
             )
             const requestKeyExpiresAt = monotonicNow() + requestKeyLifetimeMs
-            const request = await port.createRecoveryRequest({
-              purpose: 'rejoin',
-              requestID,
-              deadlineMs: requestKeyLifetimeMs,
+            let creationSettled = false
+            let discardAfterCreation = false
+            const discardRequest = registerRecoveryDiscard(() => {
+              if (creationSettled) rawMLS?.discardRecoveryRequest(requestID)
+              else discardAfterCreation = true
             })
+            owner.discard = discardRequest
+            let request: Uint8Array
+            try {
+              request = await port.createRecoveryRequest({
+                purpose: 'rejoin',
+                requestID,
+                deadlineMs: requestKeyLifetimeMs,
+              })
+            } finally {
+              creationSettled = true
+              if (discardAfterCreation)
+                notifyHost(
+                  () => boundary.cleanup(() => rawMLS?.discardRecoveryRequest(requestID)),
+                  undefined,
+                )
+            }
             assertLive()
             const outcome = await requestGroupInfo({
               request,
@@ -2398,23 +2455,35 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               throw new PeerDisposedError('Peer is disposed')
             if (outcome.kind === 'publish-failed') throw outcome.error
             if (outcome.kind === 'timeout') {
+              discardRequest()
+              owner.discard = null
               return failed(outcome.atDeadline ? 'deadline' : 'no-responder')
             }
 
-            await reconcileCommits()
+            if (!anchored) await reconcileCommits()
             assertLive()
             let pending: AppliedRecovery
             try {
               pending = await port.applyRecovery({ sealed: outcome.sealed, requestID })
               if (pending != null && !('renewalRequired' in pending)) {
-                pending = wrapPendingRecovery(boundary, pending)
+                const rawPending = pending
+                const discardCandidate = registerRecoveryDiscard(() => rawPending.onDiscarded())
+                owner.discard = () => {
+                  discardCandidate()
+                  discardRequest()
+                }
+                if (disposed) owner.discard()
+                pending = wrapPendingRecovery(boundary, rawPending)
               }
             } catch {
               pending = null
             }
             assertLive()
-            if (pending == null) return null
-            if ('renewalRequired' in pending) return failed('renewal-required')
+            if (pending == null || 'renewalRequired' in pending) {
+              owner.discard?.()
+              owner.discard = null
+              return pending == null ? null : failed('renewal-required')
+            }
 
             inFlightEntries = [
               ...new Set([
@@ -2431,14 +2500,48 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             const headBeforeRejoin = reconciledHead
             const verified = await port.verifyRecoveryRequest(request)
             if (verified == null) throw new Error('The recovery request did not verify')
-            const attempt = {
+            let delegated: RecoveryAttempt['delegated'] = null
+            if (anchored) {
+              const delegation = pending.delegated
+              if (delegation == null || mux.chain == null)
+                throw new Error('Missing recovery delegation')
+              const chainID = toB64U(delegation.chainID)
+              const parent = toB64U(delegation.parent)
+              const info = await mux.chain.info({ chainID, nodes: [parent] })
+              assertLive()
+              const status = info.nodes?.find((node) => node.nodeID === parent)
+              if (status == null) throw new Error('Missing delegated parent in chain info')
+              if (status.state !== 'live') {
+                owner.discard?.()
+                owner.discard = null
+                return ++refusals >= 3 ? failed('unconfirmed', { advisory: [] }) : null
+              }
+              expectedHead = status.head
+              const rotation = await pending.signRotation({
+                chainID: delegation.chainID,
+                committerDID: localDID,
+                commitTopic: deriveBoundTopicID({ chainID: delegation.chainID, tag: commits }),
+                expectedHead,
+                publishID,
+              })
+              assertLive()
+              delegated = {
+                chainID,
+                parent,
+                child: toB64U(delegation.child),
+                rotation: encodeSignedHubStatement(rotation.signed),
+                delegation: delegation.delegation,
+                notAfter: delegation.notAfter,
+              }
+            }
+            const attempt: RecoveryAttempt = {
               expectedHead,
               commit: pending.commit,
               epoch: pending.epoch,
               requestID,
               request,
-              freshIn: freshSpent || previous?.abandoned ? recoverySession : null,
-              delegated: null,
+              freshIn: !anchored && (freshSpent || previous?.abandoned) ? recoverySession : null,
+              delegated,
             }
             const record: OpenRecoveryRecord = {
               publishID,
@@ -2454,7 +2557,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               identity: record.identity,
               content: record.content,
             })
-            if (previous?.abandoned) freshSpent = true
+            assertLive()
+            if (!anchored && previous?.abandoned) freshSpent = true
             candidate = {
               record,
               pending,
@@ -2463,9 +2567,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               epochBeforeRejoin,
               headBeforeRejoin,
               requestKeyExpiresAt,
+              discard: owner.discard,
             }
             expiredRecoveryPublication = null
             pendingRecovery = candidate
+            owner.discard = null
           }
           const { record, pending } = candidate
           if (record.position == null) {
@@ -2476,27 +2582,56 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               framedAt: null,
             })
             assertLive()
-            try {
-              record.position = (
-                await mux.publish({
-                  topicID: commits,
-                  payload,
-                  retain: 'log',
-                  expectedHead: record.attempt.expectedHead,
-                  publishID: record.publishID,
-                })
-              ).sequenceID
-            } catch (error) {
-              if (disposed) throw new PeerDisposedError('Peer is disposed', { cause: error })
-              if (!isHeadMismatch(error)) throw error
-              const successor = await lookupRecordSuccessor({ record, commits })
-              if (successor.kind === 'lost') {
+            const delegated = record.attempt.delegated
+            const publish = () =>
+              mux.publish({
+                topicID:
+                  delegated == null
+                    ? commits
+                    : deriveBoundTopicID({ chainID: fromB64U(delegated.chainID), tag: commits }),
+                payload,
+                retain: 'log',
+                expectedHead: record.attempt.expectedHead,
+                publishID: record.publishID,
+                ...(delegated == null
+                  ? {}
+                  : {
+                      transition: {
+                        rotation: delegated.rotation,
+                        handover: null,
+                        delegation: delegated.delegation,
+                      },
+                    }),
+              })
+            if (delegated != null) {
+              const chain = mux.chain
+              if (chain == null) throw new Error('Delegated recovery requires a chain capability')
+              const result = await publishDelegatedAttempt({ record, chain, publish })
+              assertLive()
+              if (result.kind === 'refused') {
+                await retainUnadoptedIntent(record, recoveryJournal)
                 await recoveryJournal.clear(record.publishID)
+                candidate.discard()
                 pendingRecovery = null
-                return null
+                return ++refusals >= 3 ? failed('unconfirmed', { advisory: [] }) : null
               }
-              if (successor.kind !== 'found') return failed('unconfirmed', { advisory: [] })
-              record.position = successor.position
+              record.position = result.position
+            } else {
+              try {
+                record.position = (await publish()).sequenceID
+              } catch (error) {
+                if (disposed) throw new PeerDisposedError('Peer is disposed', { cause: error })
+                if (!isHeadMismatch(error)) throw error
+                const successor = await lookupRecordSuccessor({ record, commits })
+                if (successor.kind === 'lost') {
+                  await recoveryJournal.clear(record.publishID)
+                  candidate.discard()
+                  pendingRecovery = null
+                  return null
+                }
+                if (successor.kind !== 'found') return failed('unconfirmed', { advisory: [] })
+                record.position = successor.position
+              }
             }
           }
           assertLive()
@@ -2565,6 +2700,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               })
               abandoned.set(sequenceID, record.identity)
               record.abandoned = true
+              publication.discard()
               pendingRecovery = null
             })
           }
@@ -2576,7 +2712,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             pendingRecovery = null
             return failed('renewal-required')
           }
-          if (confirmation.kind === 'superseded') continue
+          if (confirmation.kind === 'superseded') {
+            if (anchored && ++refusals >= 3) return failed('unconfirmed', { advisory: [] })
+            continue
+          }
           if (confirmation.kind === 'refused') {
             return failed('refused', {
               refusal: confirmation.refusal,
@@ -2600,7 +2739,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               }
               abandoned.set(sequenceID, record.identity)
               record.abandoned = true
-              expiredRecoveryPublication = record.publishID
+              expiredRecoveryPublication = anchored ? null : record.publishID
+              publication.discard()
               pendingRecovery = null
             })
           }
@@ -2670,6 +2810,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               await recoveryJournal.clear(record.publishID)
               pendingRecoveryClear = null
             } catch {}
+            publication.discard()
             pendingRecovery = null
             retryRecoveryAdoption = null
           }
@@ -2703,18 +2844,21 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       }
       return failed('deadline')
     } catch (error) {
+      owner.discard?.()
+      if (error instanceof RecoveryConsistencyError || error instanceof RecoveryRecordError)
+        blockRecovery(error)
       if (disposed || error instanceof PeerDisposedError) {
         emitRecovery({ ...base, phase: 'failed', reason: 'disposed' })
         throw error instanceof PeerDisposedError ? error : new PeerDisposedError('Peer is disposed')
       }
-      retryRecovery()
+      if (recoveryBlock == null) retryRecovery()
       emitRecovery({ ...base, phase: 'failed', reason: 'error', error })
       throw error
     }
   }
 
   const runRecovery = (trigger: RecoveryTrigger): Promise<{ advanced: boolean }> => {
-    if (trigger === 'automatic' && (renewalHeld() || refusalHeld))
+    if (trigger === 'automatic' && (recoveryBlock != null || renewalHeld() || refusalHeld))
       return Promise.resolve({ advanced: false })
     if (activeRecovery != null) return activeRecovery
     const generation = recoveryGeneration
@@ -2755,6 +2899,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   }
 
   const recover = async (): Promise<{ advanced: boolean; reenact: Array<string> }> => {
+    if (recoveryBlock instanceof RecoveryConsistencyError) recoveryBlock = null
     renewalRequiredEpoch = null
     refusalHeld = false
     clearRecoveryRetry()
@@ -2958,6 +3103,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       logDelivery?.close()
       clearRecoveryRetry()
       for (const discard of pendingCommitDiscards) discard()
+      for (const discard of recoveryDiscards) discard()
       boundary.close()
       abortPendingRestore?.()
       if (pendingRestoreTimer != null) clearTimeout(pendingRestoreTimer)
