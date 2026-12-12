@@ -36,12 +36,14 @@
     "@hpke/hybridkem-x-wing": "catalog:",
     "@kokuin/controller": "catalog:",
     "@kokuin/token": "catalog:",
+    "@kumiai/hub-chain": "workspace:^",
     "@kumiai/mls": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
     "@noble/hashes": "catalog:",
     "@noble/post-quantum": "catalog:",
     "@sozai/async": "catalog:",
     "@sozai/bytes": "catalog:",
+    "@sozai/codec": "catalog:",
     "ts-mls": "catalog:"
   },
   "devDependencies": {

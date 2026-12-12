@@ -12,6 +12,7 @@ import {
   type GroupHandle,
   HUB_CONTROLLER_EXTENSION_TYPE,
   readHubAnchorKeys,
+  signHubDelegation,
 } from '@kumiai/mls'
 import type {
   GroupCryptoSignHubDelegationParams,
@@ -83,26 +84,15 @@ export async function signHubDelegationForHandle({
   notAfter,
   nonce,
 }: SignHubDelegationForHandleParams): Promise<HubEpochSignature> {
-  assertSigningChain(handle, chainID)
-  const key = await deriveHubEpochKey({ handle })
-  try {
-    const node = deriveNodeID({ chainID, publicKey: key.publicKey })
-    const signed = signHubStatement({
-      secretKey: key.secretKey,
-      statement: {
-        kind: 'delegation',
-        chainID,
-        parent: node,
-        delegateKey,
-        requesterDID: normalizeDID(requesterDID),
-        notAfter,
-        nonce,
-      },
-    })
-    return { epoch: key.epoch, node, signed }
-  } finally {
-    key.secretKey.fill(0)
-  }
+  const { epoch, parent, signed } = await signHubDelegation({
+    handle,
+    chainID,
+    delegateKey,
+    requesterDID,
+    notAfter,
+    nonce,
+  })
+  return { epoch, node: parent, signed }
 }
 
 function readControllerChain(handle: Pick<GroupHandle, 'extensions'>) {

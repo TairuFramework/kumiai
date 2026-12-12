@@ -897,6 +897,9 @@ importers:
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.9.0(@logtape/logtape@2.4.2)
+      '@kumiai/hub-chain':
+        specifier: workspace:^
+        version: link:../hub-chain
       '@kumiai/mls':
         specifier: workspace:^
         version: link:../mls
@@ -915,6 +918,9 @@ importers:
       '@sozai/bytes':
         specifier: 'catalog:'
         version: 0.1.0
+      '@sozai/codec':
+        specifier: 'catalog:'
+        version: 0.5.1
       ts-mls:
         specifier: 'catalog:'
         version: 2.0.0(@hpke/hybridkem-x-wing@0.7.1)(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)(@noble/post-quantum@0.7.1)
