@@ -673,6 +673,7 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
   expect(s.bobGroup()).toBe(s.initial)
   vi.mocked(s.aliceMLS.sealRecoveryVerdict).mockRestore()
   vi.mocked(s.bobMLS.openRecoveryVerdict).mockRestore()
+  await vi.advanceTimersByTimeAsync(450)
   expect((await completeRecovery(s.bob.recover())).advanced).toBe(true)
 })
 
