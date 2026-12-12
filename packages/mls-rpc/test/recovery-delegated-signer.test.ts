@@ -14,7 +14,12 @@ import { createRuntime } from '@sozai/runtime'
 import { expect, test } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
-import { createGroupMLS, createLedgerEntrySlot, createRecoveryPending } from '../src/mls.js'
+import {
+  createGroupMLS,
+  createGroupMLSWithKeySource,
+  createLedgerEntrySlot,
+  createRecoveryPending,
+} from '../src/mls.js'
 import { createRealBoundRecovery } from './fixtures/bound-group.js'
 
 const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(9)).publicKey
@@ -30,16 +35,18 @@ for (const yielding of [true, false]) {
     if (member == null) throw new Error('Missing member')
     const key = hubKeyPairFromSeed(new Uint8Array(32).fill(7))
     const delegatePublicKey = key.publicKey.slice()
-    const requester = createGroupMLS({
-      access: simpleHandleAccess({
-        handle: () => member.handle,
-        adopt: (next) => {
-          member.handle = next
-        },
-      }),
-      identity: member.identity,
-      entrySlot: member.slot,
-      recoveryDelegateKey: () => key,
+    const requester = createGroupMLSWithKeySource({
+      keySource: () => key,
+      params: {
+        access: simpleHandleAccess({
+          handle: () => member.handle,
+          adopt: (next) => {
+            member.handle = next
+          },
+        }),
+        identity: member.identity,
+        entrySlot: member.slot,
+      },
     })
     await buildRealCommit(real)
     const responder = createGroupMLS({
@@ -145,27 +152,29 @@ for (const exit of [
     const member = real.members[0]
     if (member == null) throw new Error('Missing member')
     const keys: Array<Uint8Array> = []
-    const requester = createGroupMLS({
-      access: simpleHandleAccess({
-        handle: () => member.handle,
-        adopt: (next) => {
-          member.handle = next
-        },
-      }),
-      identity:
-        exit === 'signing failure'
-          ? {
-              ...member.identity,
-              signToken: async () => {
-                throw new Error('Signing failed')
-              },
-            }
-          : member.identity,
-      entrySlot: member.slot,
-      recoveryDelegateKey: () => {
+    const requester = createGroupMLSWithKeySource({
+      keySource: () => {
         const key = hubKeyPairFromSeed(new Uint8Array(32).fill(8))
         keys.push(key.secretKey)
         return key
+      },
+      params: {
+        access: simpleHandleAccess({
+          handle: () => member.handle,
+          adopt: (next) => {
+            member.handle = next
+          },
+        }),
+        identity:
+          exit === 'signing failure'
+            ? {
+                ...member.identity,
+                signToken: async () => {
+                  throw new Error('Signing failed')
+                },
+              }
+            : member.identity,
+        entrySlot: member.slot,
       },
     })
     const requestID = 'lifecycle'

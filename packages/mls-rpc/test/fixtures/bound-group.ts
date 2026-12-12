@@ -18,7 +18,11 @@ import { boundAuthor, independentPeer, type RealMember } from '@kumiai/mls-rpc-t
 
 import { type HandleAccess, simpleHandleAccess } from '../../src/access.js'
 import { guardedReplace } from '../../src/index.js'
-import { createGroupMLS, createLedgerEntrySlot } from '../../src/mls.js'
+import {
+  createGroupMLS,
+  createGroupMLSWithKeySource,
+  createLedgerEntrySlot,
+} from '../../src/mls.js'
 import { bindingTokens, fixtureOptions, fixtureToken } from './capability-tokens.js'
 import * as fixture from './controller.js'
 import { withoutRecoveryDelegate } from './recovery-request.js'
@@ -116,12 +120,14 @@ export async function createRealBoundRecovery({
   ).group
   const member = { identity: bob, handle: group, slot }
   const access = await makeAccess(member)
-  const requester = createGroupMLS({
-    recoveryDelegateKey,
-    identity: bob,
-    access,
-    entrySlot: member.slot,
-    recoveryBinding: async () => ({ binding: offered, capabilityTokens: bindingTokens(offered) }),
+  const requester = createGroupMLSWithKeySource({
+    keySource: recoveryDelegateKey,
+    params: {
+      identity: bob,
+      access,
+      entrySlot: member.slot,
+      recoveryBinding: async () => ({ binding: offered, capabilityTokens: bindingTokens(offered) }),
+    },
   })
   const responder = createGroupMLS({
     identity: alice,

@@ -76,7 +76,6 @@ export type GroupMLSParams = YieldOptions & {
   identity: OwnIdentity
   entrySlot: LedgerEntrySlot
   recoverySecret?: (handle: GroupHandle) => Promise<Uint8Array>
-  recoveryDelegateKey?: () => HubKeyPair
   recoveryBinding?: RecoveryBinding
 }
 
@@ -171,6 +170,16 @@ export async function deriveRecoverySecret(handle: GroupHandle): Promise<Uint8Ar
 }
 
 export function createGroupMLS(params: GroupMLSParams): GroupMLS {
+  return createGroupMLSWithKeySource({ params })
+}
+
+export function createGroupMLSWithKeySource({
+  params,
+  keySource,
+}: {
+  params: GroupMLSParams
+  keySource?: () => HubKeyPair
+}): GroupMLS {
   const { access, identity, entrySlot } = params
   const runtime = createRuntime(params.runtime)
   const pending = createRecoveryPending({ monotonicNow: runtime.monotonicNow })
@@ -349,7 +358,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
         const result = await access.read(async (group) => {
           if (purpose === 'rejoin' && readHubAnchorKeys(group.anchor) != null) {
             owned.delegate = (
-              params.recoveryDelegateKey ??
+              keySource ??
               (() => {
                 const seed = randomBytes(32)
                 try {
