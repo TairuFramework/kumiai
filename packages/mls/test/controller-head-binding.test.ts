@@ -828,3 +828,59 @@ test('renewing a leaf shares one ahead-head resolution through validation and ha
   expect(renewed.newGroup.bindingOfDID(f.alice.id)?.head).toEqual(binding.head)
   expect(f.calls() - before).toBe(1)
 })
+
+import { deviceDenyHolderFor } from '../src/engine/group-context.js'
+import { engineContextFor } from '../src/group-handle.js'
+
+test('rebinding a controller resolver preserves the checkpoint, context, listeners and pending revocations', async () => {
+  const f = await inviteFixture()
+  const chain = [
+    required(f.chain[0]),
+    await createReset({ seed: new Uint8Array(32).fill(122), profile: 0, gen: 1 }),
+  ]
+  f.answers.set(f.controllerID, chain)
+  const renewed = await renewLeaf({
+    now: Date.now,
+    group: f.committed.newGroup,
+    binding: await f.binding(f.alice, chain),
+    capabilityTokens: f.tokens.slice(-1),
+  })
+  const revoked: Array<unknown> = []
+  renewed.newGroup.events.on('deviceRevoked', (event) => {
+    revoked.push(event)
+  })
+  const reset = await revokeWithProof({
+    group: renewed.newGroup,
+    reset: true,
+    log: { chain, events: [] },
+  })
+  if (reset.status !== 'built') throw new Error('Missing reset')
+  const handle = reset.result.newGroup
+  await handle.advanceSenderGeneration({ target: 7 })
+  const before = serializeGroupState(handle)
+  const context = engineContextFor(handle)
+  const events = handle.events
+  const admission = handle.sendAdmission()
+  const registry = handle.registry
+  const receive = handle.receiveGenerations()
+  const unused = handle.receiveUnusedGenerations()
+  const resolver = async () => chain
+  handle.setControllerChainResolver(resolver)
+  expect(handle.resolveControllerChain).toBe(resolver)
+  expect(engineContextFor(handle)).toBe(context)
+  expect(deviceDenyHolderFor(context)?.resolveControllerChain).toBe(resolver)
+  expect(serializeGroupState(handle)).toEqual(before)
+  expect(handle.senderGeneration()).toBe(7)
+  expect(handle.receiveGenerations()).toEqual(receive)
+  expect(handle.receiveUnusedGenerations()).toEqual(unused)
+  expect(handle.sendAdmission()).toBe(admission)
+  expect(handle.registry).toBe(registry)
+  expect(handle.events).toBe(events)
+  expect(revoked).toEqual([])
+  handle.confirmAdopted()
+  expect(revoked).toEqual([
+    expect.arrayContaining([expect.objectContaining({ device: f.bob.id, reason: 'reset' })]),
+  ])
+  handle.confirmAdopted()
+  expect(revoked).toHaveLength(1)
+})

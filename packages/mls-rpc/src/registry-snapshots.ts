@@ -246,6 +246,8 @@ export class RegistrySnapshots<TScope> {
       return true
     }
     if (version == null) return false
+    const resolver = this.#params.core.resolverFor(this.#params.core.scopes.base)
+    if (resolver != null) state.handle.setControllerChainResolver(resolver)
     const entry = this.#params.core.getOrCreateEntry(groupID)
     const replacing = entry.handle !== state.handle
     entry.handle = state.handle

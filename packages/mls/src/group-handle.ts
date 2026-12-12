@@ -673,6 +673,12 @@ export class GroupHandle {
     return this.#resolveControllerChain
   }
 
+  setControllerChainResolver(resolveControllerChain: ResolveControllerChain): void {
+    this.#resolveControllerChain = resolveControllerChain
+    const holder = deviceDenyHolderFor(this.#context)
+    if (holder != null) holder.resolveControllerChain = resolveControllerChain
+  }
+
   clone(options?: {
     resolveControllerChain?: ResolveControllerChain
     resolveCarriedTokens?: () => Promise<Array<string>>

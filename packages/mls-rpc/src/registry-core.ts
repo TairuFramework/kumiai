@@ -75,8 +75,8 @@ export class RegistryCore<TScope> {
     return this.#generations
   }
 
-  get resolveControllerChain(): ResolveControllerChain | undefined {
-    return this.#resolveControllerChain
+  resolverFor(scope: TScope): ResolveControllerChain | undefined {
+    return this.#scopes.resolveControllerChain?.(scope) ?? this.#resolveControllerChain
   }
 
   get crypto() {

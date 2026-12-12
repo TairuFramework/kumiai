@@ -262,7 +262,11 @@ export class GroupHandleRegistry<TScope> {
     const intent = this.#core.entries.get(groupID)?.intent
     if (intent != null && intent.scope === options?.scope) {
       if (intent.deleted) return Promise.reject(new MissingGroupMLSStateError(groupID))
-      return Promise.resolve(intent.handle.clone()).then((handle) => {
+      return Promise.resolve(
+        intent.handle.clone({
+          resolveControllerChain: this.#core.resolverFor(intent.scope),
+        }),
+      ).then((handle) => {
         this.#durableOpen.throwIfUncertainOpen(groupID)
         return fn(handle)
       })
@@ -287,8 +291,10 @@ export class GroupHandleRegistry<TScope> {
       .withLockedHandle({
         groupID,
         scope: options?.scope,
-        fn: async (entry) => ({
-          result: (entry.handle as GroupHandle).clone(),
+        fn: async (entry, scope) => ({
+          result: (entry.handle as GroupHandle).clone({
+            resolveControllerChain: this.#core.resolverFor(scope),
+          }),
           persist: false,
         }),
       })

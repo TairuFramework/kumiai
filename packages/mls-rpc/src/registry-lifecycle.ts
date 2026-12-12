@@ -383,7 +383,9 @@ export class RegistryLifecycle<TScope> {
           entry.receiverFlush != null
         )
           return null
-        return entry.handle.clone()
+        return entry.handle.clone({
+          resolveControllerChain: this.#params.core.resolverFor(scope),
+        })
       },
     })
     const senderHWM = row.senderGenerationHWM ?? 0
@@ -404,13 +406,14 @@ export class RegistryLifecycle<TScope> {
       epoch: storedEpoch(row),
     })
     const handle = await restoreGroupState({
-      resolveControllerChain: this.#params.core.resolveControllerChain,
+      resolveControllerChain: this.#params.core.resolverFor(scope),
       serialized: row.serialized,
       yield: !this.#params.core.scopes.isTransactionBound(scope),
       crypto: this.#params.core.crypto,
     })
     await advanceRestoredSender(handle, senderTarget)
     const restored = { handle, stateVersion: row.stateVersion ?? 0, senderHWM }
+    const committed = scope === this.#params.core.scopes.base ? handle : handle.clone()
     await this.#params.mutations.runLocked({
       groupID,
       entry,
@@ -425,8 +428,8 @@ export class RegistryLifecycle<TScope> {
           handle:
             entry.durableEpoch === storedEpoch(row) &&
             entry.durableVersion === restored.stateVersion
-              ? (entry.handle ?? handle)
-              : handle,
+              ? (entry.handle ?? committed)
+              : committed,
           version: { epoch: storedEpoch(row), stateVersion: restored.stateVersion },
           senderHWM,
         })
