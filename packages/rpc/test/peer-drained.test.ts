@@ -545,7 +545,7 @@ describe('peer host drain', { concurrent: false }, () => {
       })
       for (const kind of [HANDSHAKE_KIND.recoveryRequest, HANDSHAKE_KIND.ledgerRequest]) {
         const id = crypto.randomUUID()
-        const request = await sender.createRecoveryRequest({ requestID: id })
+        const request = await sender.createRecoveryRequest({ purpose: 'rejoin', requestID: id })
         const payload =
           kind === HANDSHAKE_KIND.recoveryRequest
             ? encodeRecoveryRequest({ requestID: id, request })

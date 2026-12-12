@@ -24,6 +24,9 @@ type HostMembers<TValue extends object> = {
 }
 
 export const pendingRecoveryHostMembers = {
+  delegated: 'data',
+  signRotation: 'host',
+  onDiscarded: 'host',
   epoch: 'data',
   markBindingUnusable: 'host',
   confirmationKey: 'host',
@@ -80,6 +83,7 @@ export const mlsHostMembers = {
   processCommit: 'host',
   prepareRecovery: 'host',
   createRecoveryRequest: 'host',
+  discardRecoveryRequest: 'host',
   sealGroupInfo: 'host',
   applyRecovery: 'host',
   isLedgerComplete: 'host',

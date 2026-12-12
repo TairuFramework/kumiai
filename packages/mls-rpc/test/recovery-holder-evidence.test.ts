@@ -185,7 +185,7 @@ type RecoverParams = {
 }
 
 async function recover({ fixture, requester, requestID }: RecoverParams) {
-  const request = await requester.createRecoveryRequest({ requestID })
+  const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
   const reply = await fixture.responder.sealGroupInfo(request)
   const pending = await requester.applyRecovery({ sealed: reply, requestID })
   expect(pending).not.toBeNull()

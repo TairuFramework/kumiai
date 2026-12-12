@@ -126,7 +126,7 @@ for (const controller of [false, true]) {
         controllerSeq: 0,
         controllerIndex: 0,
         handovers: [],
-        nodes: [{ nodeID: toB64U(node), state: 'live', adoptedChild: null }],
+        nodes: [{ nodeID: toB64U(node), state: 'live', adoptedChild: null, head: null }],
       })
       const audiences: Array<string> = []
       const issued: Array<number> = []
@@ -171,7 +171,7 @@ for (const controller of [false, true]) {
           publishID: 'rotation',
           handover: digestSignedHubStatement(handoverSigned),
         })
-        await adapter.publish({
+        const published = await adapter.publish({
           senderDID: device.id,
           topicID,
           payload: new Uint8Array([1]),
@@ -190,8 +190,18 @@ for (const controller of [false, true]) {
           controllerIndex: 1,
           handovers: [handover],
           nodes: [
-            { nodeID: toB64U(node), state: 'superseded', adoptedChild: toB64U(child) },
-            { nodeID: toB64U(child), state: 'live', adoptedChild: null },
+            {
+              nodeID: toB64U(node),
+              state: 'superseded',
+              adoptedChild: toB64U(child),
+              head: published.sequenceID,
+            },
+            {
+              nodeID: toB64U(child),
+              state: 'live',
+              adoptedChild: null,
+              head: published.sequenceID,
+            },
           ],
         })
       } else {

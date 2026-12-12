@@ -1,0 +1,525 @@
+import { hubErrorFromCode } from '@kumiai/hub-protocol'
+import { toB64U } from '@sozai/codec'
+import { expect, test, vi } from 'vitest'
+
+import { recoveryAdoptionFingerprint } from '../src/recovery-journal.js'
+import { decodeOwedIntent, encodeOwedIntent, RecoveryRecordError } from '../src/recovery-record.js'
+import { publishCommit } from './fixtures/commits.js'
+import { chainInfo, delegatedPeers } from './fixtures/delegated-recovery.js'
+
+const failure = (code: string) => hubErrorFromCode({ code, message: code }) ?? new Error(code)
+const live = ({ nodes }: { nodes?: Array<string> }) =>
+  chainInfo(
+    (nodes ?? []).map((nodeID) => ({ nodeID, state: 'live', head: null, adoptedChild: null })),
+  )
+
+async function storedAttempt(accepted = false) {
+  const s = await delegatedPeers({ owed: ['role:carol=admin'] })
+  s.lookups.push(live)
+  if (accepted) s.alice.recoveryJournal.crashAt({ method: 'markPublished', applied: false })
+  s.publications.push(accepted ? '001' : failure('HUB_RATE_LIMITED'))
+  await expect(s.finish()).rejects.toThrow()
+  const stored = s.alice.recoveryJournal.record()
+  if (stored == null) throw new Error('Missing stored attempt')
+  s.calls.length = 0
+  s.refuseCommitReads()
+  return { s, stored }
+}
+
+test('restart replays the exact signed bytes before any other hub call', async () => {
+  const { s, stored } = await storedAttempt()
+  s.publications.push('001')
+  await s.restart()
+  await s.alice.peer.replay()
+  expect(s.published).toHaveLength(2)
+  expect(s.published[1]).toEqual(s.published[0])
+  expect(s.calls[0]).toEqual({ publication: s.published[1] })
+  expect(s.alice.recoveryJournal.record()).toMatchObject({
+    publishID: stored.publishID,
+    position: '001',
+    abandoned: true,
+  })
+})
+
+test('restart after notAfter completes the replay of an accepted attempt', async () => {
+  const { s } = await storedAttempt(true)
+  await s.alice.peer.dispose()
+  vi.setSystemTime(Date.now() + 601_000)
+  s.publications.push('001')
+  await s.restart()
+  await s.alice.peer.replay()
+  expect(s.published).toHaveLength(2)
+  expect(s.alice.recoveryJournal.record()).toMatchObject({ position: '001', abandoned: true })
+})
+
+test('a record with a position is not published again', async () => {
+  const { s, stored } = await storedAttempt()
+  await s.alice.recoveryJournal.markPublished({
+    publishID: stored.publishID,
+    position: '001',
+    fingerprint: new Uint8Array(32),
+  })
+  await s.restart()
+  await s.alice.peer.replay()
+  expect(s.published).toHaveLength(1)
+  expect(s.alice.recoveryJournal.record()).toMatchObject({ position: '001', abandoned: true })
+})
+
+test('an unknown content version blocks recovery with the publishID', async () => {
+  const { s, stored } = await storedAttempt()
+  vi.spyOn(s.alice.recoveryJournal, 'get').mockResolvedValue({
+    ...stored,
+    content: new Uint8Array([99]),
+  })
+  await s.restart()
+  await expect(s.alice.peer.replay()).resolves.toBeDefined()
+  await expect(s.finish()).rejects.toMatchObject({
+    name: 'RecoveryRecordError',
+    publishID: stored.publishID,
+  })
+  expect(s.published).toHaveLength(1)
+})
+
+test('a malformed intent blocks recovery and is never overwritten', async () => {
+  const s = await delegatedPeers()
+  await s.alice.peer.dispose()
+  await s.alice.recoveryJournal.putIntent(new Uint8Array([99]))
+  await s.restart()
+  await expect(s.alice.peer.replay()).resolves.toBeDefined()
+  await expect(s.finish()).rejects.toMatchObject({ name: 'RecoveryRecordError', publishID: null })
+  expect(s.alice.recoveryJournal.intent()).toEqual(new Uint8Array([99]))
+  await s.alice.recoveryJournal.putIntent(
+    encodeOwedIntent({ owed: ['restored'], awaitingBootstrap: null }),
+  )
+  expect((await s.alice.peer.replay()).reenact).toEqual(['restored'])
+})
+
+test.each(['HUB_SUPERSEDED', 'HUB_HEAD_MISMATCH', 'HUB_INVALID_STATEMENT'])(
+  'a refused stored attempt keeps the intent and clears the row: %s',
+  async (code) => {
+    const { s, stored } = await storedAttempt()
+    await s.alice.peer.dispose()
+    await s.alice.recoveryJournal.putIntent(awaitingIntent(stored.publishID))
+    const clear = s.alice.recoveryJournal.clear.bind(s.alice.recoveryJournal)
+    vi.spyOn(s.alice.recoveryJournal, 'clear').mockImplementation(async (publishID) => {
+      expect(decodeOwedIntent(s.alice.recoveryJournal.intent() ?? new Uint8Array())).toEqual({
+        owed: [],
+        inFlight: ['role:carol=admin'],
+        awaitingBootstrap: null,
+      })
+      await clear(publishID)
+    })
+    s.publications.push(failure(code))
+    if (code === 'HUB_INVALID_STATEMENT')
+      s.lookups.push(({ nodes }) =>
+        chainInfo(
+          (nodes ?? []).map((nodeID) => ({ nodeID, state: null, head: null, adoptedChild: null })),
+        ),
+      )
+    await s.restart()
+    await s.alice.peer.replay()
+    expect(s.alice.recoveryJournal.record()).toBeNull()
+    expect(s.alice.recoveryJournal.trace()).toContain(`clear:${stored.publishID}`)
+    expect(s.alice.recoveryJournal.trace()).not.toContain(`markAbandoned:${stored.publishID}`)
+    s.setReply(false)
+    await s.finish()
+    expect(decodeOwedIntent(s.alice.recoveryJournal.intent() ?? new Uint8Array()).inFlight).toEqual(
+      ['role:carol=admin'],
+    )
+  },
+)
+
+test('a failed lookup keeps the record', async () => {
+  const { s, stored } = await storedAttempt()
+  s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+  s.lookups.push(new Error('lookup unavailable'), new Error('lookup unavailable'))
+  await s.restart()
+  await expect(s.alice.peer.replay()).rejects.toThrow('lookup unavailable')
+  expect(s.alice.recoveryJournal.record()).toEqual(stored)
+})
+
+test('an invalid statement whose child is this attempt resolves on the second replay', async () => {
+  const { s } = await storedAttempt()
+  s.publications.push(failure('HUB_INVALID_STATEMENT'), '001')
+  s.lookups.push(live)
+  await s.restart()
+  await s.alice.peer.replay()
+  expect(s.published).toHaveLength(3)
+  expect(s.published[2]).toEqual(s.published[1])
+  expect(s.alice.recoveryJournal.record()).toMatchObject({ position: '001', abandoned: true })
+})
+
+test('a consistency error blocks recovery, keeps the record and suppresses automatic retries', async () => {
+  const { s, stored } = await storedAttempt()
+  s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+  s.lookups.push(live)
+  await s.restart()
+  await expect(s.alice.peer.replay()).resolves.toBeDefined()
+  expect(s.published).toHaveLength(3)
+  expect(s.alice.recoveryJournal.record()).toEqual(stored)
+  const calls = s.calls.length
+  await s.alice.peer.replay()
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(s.calls).toHaveLength(calls)
+  s.publications.push('001')
+  s.setReply(false)
+  await s.finish()
+  expect(s.published[3]).toEqual(s.published[0])
+  expect(s.alice.recoveryJournal.record()).toMatchObject({ abandoned: true })
+})
+
+test('removing a malformed record lifts the block without a restart', async () => {
+  const { s, stored } = await storedAttempt()
+  const get = vi
+    .spyOn(s.alice.recoveryJournal, 'get')
+    .mockResolvedValue({ ...stored, content: new Uint8Array([99]) })
+  await s.restart()
+  await s.alice.peer.replay()
+  await expect(s.finish()).rejects.toMatchObject({ name: 'RecoveryRecordError' })
+  get.mockResolvedValue(null)
+  s.setReply(false)
+  await expect(s.finish()).resolves.toMatchObject({ advanced: false })
+})
+
+test('with a malformed record and a malformed intent, repairing one keeps the other block', async () => {
+  const { s, stored } = await storedAttempt()
+  const get = vi
+    .spyOn(s.alice.recoveryJournal, 'get')
+    .mockResolvedValue({ ...stored, content: new Uint8Array([99]) })
+  await s.alice.peer.dispose()
+  await s.alice.recoveryJournal.putIntent(new Uint8Array([99]))
+  await s.restart()
+  await s.alice.peer.replay()
+  await expect(s.finish()).rejects.toMatchObject({ publishID: stored.publishID })
+  get.mockResolvedValue(null)
+  await s.alice.peer.replay()
+  await expect(s.finish()).rejects.toMatchObject({ name: 'RecoveryRecordError', publishID: null })
+  expect(s.alice.recoveryJournal.intent()).toEqual(new Uint8Array([99]))
+  await s.alice.recoveryJournal.clearIntent()
+  s.setReply(false)
+  await expect(s.finish()).resolves.toMatchObject({ advanced: false })
+})
+
+test('a malformed envelope blocks recovery without a publish or an abandonment', async () => {
+  const { s, stored } = await storedAttempt()
+  vi.spyOn(s.alice.recoveryJournal, 'get').mockResolvedValue({
+    ...stored,
+    identity: new Uint8Array(1),
+  })
+  await s.restart()
+  await s.alice.peer.replay()
+  await expect(s.finish()).rejects.toMatchObject({ name: 'RecoveryRecordError' })
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(s.published).toHaveLength(1)
+  expect(await s.alice.recoveryJournal.abandoned()).toEqual([])
+})
+
+test('a stored delegated attempt without a chain capability allows catch-up', async () => {
+  const { s, stored } = await storedAttempt()
+  delete s.hub.chain
+  await s.restart()
+  await expect(s.alice.peer.replay()).resolves.toBeDefined()
+  expect(s.alice.recoveryJournal.record()).toEqual(stored)
+  expect(s.published).toHaveLength(1)
+  await expect(s.finish()).rejects.toThrow('chain capability')
+})
+
+test('restart abandons an accepted attempt then publishes against the current parent head', async () => {
+  const { s } = await storedAttempt()
+  s.publications.push('001')
+  await s.restart()
+  await s.alice.peer.replay()
+  s.lookups.push(({ nodes }) =>
+    chainInfo(
+      (nodes ?? []).map((nodeID) => ({ nodeID, state: 'live', head: '001', adoptedChild: null })),
+    ),
+  )
+  s.publications.push('002')
+  await s.finish()
+  expect(s.published[2]?.expectedHead).toBe('001')
+  expect(s.published[2]?.publishID).not.toBe(s.published[0]?.publishID)
+})
+
+test('a put that stores and rejects is replayed after the candidate is discarded', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(live)
+  const journal = s.alice.recoveryJournal
+  journal.crashAt({ method: 'put', applied: true })
+  await expect(s.finish()).rejects.toThrow('crashed')
+  expect(s.published).toHaveLength(0)
+  journal.revive()
+  s.publications.push('001')
+  s.setReply(false)
+  await s.finish()
+  expect(s.published).toHaveLength(1)
+  expect(journal.record()).toMatchObject({ abandoned: true, position: '001' })
+})
+
+test('an accepted attempt with a matching fingerprint completes adoption', async () => {
+  const { s, stored } = await storedAttempt()
+  const candidate = s.candidate
+  if (candidate == null) throw new Error('Missing candidate')
+  const key = await candidate.confirmationKey({
+    position: '001',
+    commitDigest: toB64U(stored.identity),
+  })
+  await s.alice.recoveryJournal.markPublished({
+    publishID: stored.publishID,
+    position: '001',
+    fingerprint: recoveryAdoptionFingerprint(key),
+  })
+  key.fill(0)
+  await candidate.onAccepted()
+  await s.restart()
+  await s.alice.peer.replay()
+  expect(s.alice.recoveryJournal.record()).toBeNull()
+  expect(s.alice.mls.epoch()).toBe(2)
+  expect(s.published).toHaveLength(1)
+})
+
+test.each(['record', 'intent', 'consistency'] as const)(
+  'a %s block lets incoming commits apply',
+  async (source) => {
+    const { s, stored } = await storedAttempt()
+    if (source === 'record')
+      vi.spyOn(s.alice.recoveryJournal, 'get').mockResolvedValue({
+        ...stored,
+        content: new Uint8Array([99]),
+      })
+    if (source === 'intent') {
+      await s.alice.peer.dispose()
+      await s.alice.recoveryJournal.putIntent(new Uint8Array([99]))
+    }
+    if (source === 'consistency') {
+      s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+      s.lookups.push(live)
+    }
+    await s.restart()
+    await s.alice.peer.replay()
+    s.allowCommitReads()
+    await publishCommit({
+      hub: s.hub,
+      senderDID: 'bob',
+      recoverySecret: new Uint8Array(32).fill(0x93),
+      epoch: 1,
+    })
+    await s.alice.peer.resync()
+    expect(s.alice.mls.epoch()).toBe(2)
+    expect(s.alice.recoveryJournal.record()).toEqual(stored)
+  },
+)
+
+test('repairing an intent keeps the malformed record block', async () => {
+  const { s, stored } = await storedAttempt()
+  vi.spyOn(s.alice.recoveryJournal, 'get').mockResolvedValue({
+    ...stored,
+    content: new Uint8Array([99]),
+  })
+  await s.alice.peer.dispose()
+  await s.alice.recoveryJournal.putIntent(new Uint8Array([99]))
+  await s.restart()
+  await s.alice.peer.replay()
+  await s.alice.recoveryJournal.clearIntent()
+  await s.alice.peer.replay()
+  await expect(s.finish()).rejects.toMatchObject({ publishID: stored.publishID })
+  expect(s.published).toHaveLength(1)
+})
+
+test('an expired attempt the hub never accepted is cleared with intent retained', async () => {
+  const { s, stored } = await storedAttempt()
+  await s.alice.peer.dispose()
+  await s.alice.recoveryJournal.putIntent(awaitingIntent(stored.publishID))
+  vi.setSystemTime(Date.now() + 601_000)
+  s.publications.push(failure('HUB_INVALID_STATEMENT'))
+  s.lookups.push(({ nodes }) =>
+    chainInfo(
+      (nodes ?? []).map((nodeID) => ({ nodeID, state: null, head: null, adoptedChild: null })),
+    ),
+  )
+  const clear = s.alice.recoveryJournal.clear.bind(s.alice.recoveryJournal)
+  let retained = false
+  vi.spyOn(s.alice.recoveryJournal, 'clear').mockImplementation(async (publishID) => {
+    expect(publishID).toBe(stored.publishID)
+    expect(decodeOwedIntent(s.alice.recoveryJournal.intent() ?? new Uint8Array())).toEqual({
+      owed: [],
+      inFlight: ['role:carol=admin'],
+      awaitingBootstrap: null,
+    })
+    retained = true
+    await clear(publishID)
+  })
+  await s.restart()
+  await s.alice.peer.replay()
+  expect(retained).toBe(true)
+  s.setReply(false)
+  await s.finish()
+  expect(decodeOwedIntent(s.alice.recoveryJournal.intent() ?? new Uint8Array()).inFlight).toEqual([
+    'role:carol=admin',
+  ])
+  expect(s.alice.recoveryJournal.record()).toBeNull()
+  expect(s.refusedReads.length).toBeGreaterThan(0)
+})
+
+test('removing the row lifts a consistency block without recover', async () => {
+  const { s, stored } = await storedAttempt()
+  s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+  s.lookups.push(live)
+  await s.restart()
+  await s.alice.peer.replay()
+  await s.alice.recoveryJournal.clear(stored.publishID)
+  await s.alice.peer.replay()
+  expect(s.alice.recoveryJournal.record()).toBeNull()
+  expect(s.published).toHaveLength(3)
+})
+
+function awaitingIntent(publishID: string) {
+  return encodeOwedIntent({
+    owed: [],
+    awaitingBootstrap: {
+      publishID,
+      attemptID: 'stored-attempt',
+      trigger: 'consumer',
+      entries: ['role:carol=admin'],
+    },
+  })
+}
+
+test.each(['record', 'envelope', 'consistency', 'unanchored'] as const)(
+  'an awaiting intent stays byte-identical under a %s block until the row is removed',
+  async (source) => {
+    const { s, stored } = await storedAttempt()
+    const intent = awaitingIntent(stored.publishID)
+    await s.alice.peer.dispose()
+    await s.alice.recoveryJournal.putIntent(intent)
+    const get = vi.spyOn(s.alice.recoveryJournal, 'get')
+    if (source === 'record' || source === 'unanchored')
+      get.mockResolvedValue({ ...stored, content: new Uint8Array([99]) })
+    if (source === 'envelope') get.mockResolvedValue({ ...stored, identity: new Uint8Array(1) })
+    if (source === 'consistency') {
+      s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+      s.lookups.push(live)
+    }
+    if (source === 'unanchored') vi.spyOn(s.alice.mls, 'hubAnchor').mockResolvedValue(null)
+    await s.restart()
+    s.allowCommitReads()
+    await publishCommit({
+      hub: s.hub,
+      senderDID: 'bob',
+      recoverySecret: new Uint8Array(32).fill(0x93),
+      epoch: 1,
+    })
+    await s.alice.peer.resync()
+    expect(s.alice.mls.epoch()).toBe(2)
+    expect((await s.alice.peer.replay()).reenact ?? []).toEqual([])
+    expect(s.alice.recoveryJournal.intent()).toEqual(intent)
+    get.mockResolvedValue(null)
+    expect((await s.alice.peer.replay()).reenact).toEqual(['role:carol=admin'])
+    expect(s.alice.recoveryJournal.intent()).toBeNull()
+  },
+)
+
+test('entries owed before a blocked attempt are still returned while its own entries wait', async () => {
+  const { s, stored } = await storedAttempt()
+  await s.alice.peer.dispose()
+  const { awaitingBootstrap } = decodeOwedIntent(awaitingIntent(stored.publishID))
+  await s.alice.recoveryJournal.putIntent(
+    encodeOwedIntent({ owed: ['role:dave=admin'], awaitingBootstrap }),
+  )
+  vi.spyOn(s.alice.recoveryJournal, 'get').mockResolvedValue({
+    ...stored,
+    content: new Uint8Array([99]),
+  })
+  await s.restart()
+  expect((await s.alice.peer.replay()).reenact).toEqual(['role:dave=admin'])
+  expect(s.alice.recoveryJournal.intent()).toEqual(awaitingIntent(stored.publishID))
+})
+
+test('clearing consistency in recover preserves the unresolved publication until reconciliation', async () => {
+  const { s, stored } = await storedAttempt()
+  await s.alice.peer.dispose()
+  const intent = awaitingIntent(stored.publishID)
+  await s.alice.recoveryJournal.putIntent(intent)
+  s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+  s.lookups.push(live)
+  await s.restart()
+  await s.alice.peer.replay()
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let recovery: Promise<unknown> | undefined
+  const complete = s.alice.mls.isLedgerComplete.bind(s.alice.mls)
+  const anchor = s.alice.mls.hubAnchor.bind(s.alice.mls)
+  vi.spyOn(s.alice.mls, 'isLedgerComplete').mockImplementationOnce(async () => {
+    vi.spyOn(s.alice.mls, 'hubAnchor').mockImplementationOnce(async () => {
+      await gate
+      return anchor()
+    })
+    recovery = s.alice.peer.recover().catch((error: unknown) => error)
+    return complete()
+  })
+  expect((await s.alice.peer.replay()).reenact ?? []).toEqual([])
+  expect(s.alice.recoveryJournal.intent()).toEqual(intent)
+  await s.alice.recoveryJournal.clear(stored.publishID)
+  s.setReply(false)
+  release()
+  await vi.advanceTimersByTimeAsync(1000)
+  await recovery
+  expect(s.alice.recoveryJournal.intent()).toBeNull()
+})
+
+test('a record error during live adoption retries without discarding the candidate or blocking commits', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(live)
+  s.publications.push('0000000000000000')
+  s.verdicts.push('confirmed')
+  vi.spyOn(s.alice.recoveryJournal, 'putIntent').mockRejectedValueOnce(
+    new RecoveryRecordError({ publishID: null, cause: new Error('intent unavailable') }),
+  )
+  await expect(s.finish()).rejects.toMatchObject({ name: 'RecoveryRecordError' })
+  const discard = s.candidateDiscards[0]?.discard
+  expect(discard).not.toHaveBeenCalled()
+  await expect(s.alice.peer.replay()).resolves.toBeDefined()
+  expect(s.alice.recoveryJournal.record()).toBeNull()
+  expect(s.alice.mls.epoch()).toBe(2)
+  await publishCommit({
+    hub: s.hub,
+    senderDID: 'bob',
+    recoverySecret: new Uint8Array(32).fill(0x93),
+    epoch: 2,
+  })
+  await s.alice.peer.resync()
+  expect(s.alice.mls.epoch()).toBe(3)
+})
+
+test('a stored attempt never sent before expiry is refused and the next recovery starts fresh', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(live)
+  s.alice.recoveryJournal.crashAt({ method: 'put', applied: true })
+  await expect(s.finish()).rejects.toThrow('crashed')
+  const stored = s.alice.recoveryJournal.record()
+  if (stored == null) throw new Error('Missing record')
+  await s.alice.peer.dispose()
+  s.alice.recoveryJournal.revive()
+  await s.alice.recoveryJournal.putIntent(awaitingIntent(stored.publishID))
+  vi.setSystemTime(Date.now() + 601_000)
+  s.publications.push(failure('HUB_INVALID_STATEMENT'), failure('HUB_INVALID_STATEMENT'))
+  const absent = ({ nodes }: { nodes?: Array<string> }) =>
+    chainInfo(
+      (nodes ?? []).map((nodeID) => ({ nodeID, state: null, head: null, adoptedChild: null })),
+    )
+  s.lookups.push(absent, absent)
+  vi.spyOn(s.alice.recoveryJournal, 'clear').mockRejectedValueOnce(new Error('clear unavailable'))
+  await s.restart()
+  await s.alice.peer.replay()
+  expect(s.alice.recoveryJournal.record()).toBeNull()
+  expect(decodeOwedIntent(s.alice.recoveryJournal.intent() ?? new Uint8Array()).inFlight).toEqual([
+    'role:carol=admin',
+  ])
+  s.lookups.push(live)
+  s.publications.push('002')
+  await s.finish()
+  expect(s.published[0]?.publishID).toBe(stored.publishID)
+  expect(s.published[1]).toEqual(s.published[0])
+  expect(s.published[2]?.publishID).not.toBe(stored.publishID)
+})

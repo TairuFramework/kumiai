@@ -178,7 +178,7 @@ test('known revocations, floors, lapse and absent pending leaves cannot authoris
 test('pending verdicts bind the epoch, position, digest and tag, and adoption is idempotent', async () => {
   const s = await setup()
   const requestID = 'verdict-request'
-  const request = await s.mls.createRecoveryRequest({ requestID })
+  const request = await s.mls.createRecoveryRequest({ purpose: 'rejoin', requestID })
   const pending = await s.mls.applyRecovery({
     sealed: await s.responder.sealGroupInfo(request),
     requestID,
@@ -224,7 +224,7 @@ test('candidate registries retain revocations and removed signers produce adviso
   const s = await setup()
   const requestID = 'stale'
   const makeCandidate = async (mls: typeof s.mls, responder: typeof s.responder) => {
-    const request = await mls.createRecoveryRequest({ requestID })
+    const request = await mls.createRecoveryRequest({ purpose: 'rejoin', requestID })
     const candidate = await mls.applyRecovery({
       sealed: await responder.sealGroupInfo(request),
       requestID,
@@ -382,7 +382,10 @@ test('a lifecycle GroupInfo signer revoked in the known ledger is refused', asyn
     },
   })
   const mls = createGroupMLS({ identity: s.identity, access, entrySlot: createLedgerEntrySlot() })
-  const request = await mls.createRecoveryRequest({ requestID: 'revoked-attestation' })
+  const request = await mls.createRecoveryRequest({
+    purpose: 'rejoin',
+    requestID: 'revoked-attestation',
+  })
   expect(
     await mls.applyRecovery({
       sealed: await s.responder.sealGroupInfo(request),
@@ -397,7 +400,10 @@ test('a chained GroupInfo signer with a denied issuer is refused', async () => {
     (await fixture.timedBinding({ identity: issuer, iat: 100, exp: 200 })).capabilityDigest,
   )
   const s = await setup({ issuer, parent })
-  const request = await s.mls.createRecoveryRequest({ requestID: 'issuer-attestation' })
+  const request = await s.mls.createRecoveryRequest({
+    purpose: 'rejoin',
+    requestID: 'issuer-attestation',
+  })
   const reply = await s.responder.sealGroupInfo(request)
   const known = s.group().registry.devices as Map<string, { controller: string; status: 'revoked' }>
   known.set(issuer.id, { controller: fixture.controllerID, status: 'revoked' })
@@ -407,7 +413,10 @@ test('a chained GroupInfo signer with a denied issuer is refused', async () => {
 test('a GroupInfo attestation re-signed by a DID absent from the pending tree is refused', async () => {
   const s = await setup()
   const outsider = fixture.agent(81)
-  const request = await s.mls.createRecoveryRequest({ requestID: 'leafless-attestation' })
+  const request = await s.mls.createRecoveryRequest({
+    purpose: 'rejoin',
+    requestID: 'leafless-attestation',
+  })
   const sealed = await attestPublicGroupInfo({
     group: s.responderGroup,
     identity: outsider,
@@ -419,7 +428,7 @@ test('a GroupInfo attestation re-signed by a DID absent from the pending tree is
 test('outside lifecycle groups a valid confirmed tag needs no known leaf, while refusals require the source tree', async () => {
   const s = await setup({ standard: true })
   const requestID = 'standard-verdict'
-  const request = await s.mls.createRecoveryRequest({ requestID })
+  const request = await s.mls.createRecoveryRequest({ purpose: 'rejoin', requestID })
   const candidate = await s.mls.applyRecovery({
     sealed: await s.responder.sealGroupInfo(request),
     requestID,
@@ -520,7 +529,7 @@ test('caller rejection and a replacement without a prior leaf propagate policy a
 test('the rejoiner cannot count its own signed confirmation', async () => {
   const s = await setup()
   const requestID = 'self-verdict'
-  const request = await s.mls.createRecoveryRequest({ requestID })
+  const request = await s.mls.createRecoveryRequest({ purpose: 'rejoin', requestID })
   const pending = await s.mls.applyRecovery({
     sealed: await s.responder.sealGroupInfo(request),
     requestID,

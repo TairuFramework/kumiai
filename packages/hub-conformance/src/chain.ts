@@ -479,7 +479,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         seed: 21,
         expectedHead: first.sequenceID,
       })
-      await store.publish(sibling)
+      const second = await store.publish(sibling)
       await store.recordProof({ ...proof, did: 'did:key:bob' })
       await store.recordProof({ ...proof, did: 'did:key:bob', nodeID: rotation.chain.child.nodeID })
       const nodes = [
@@ -490,13 +490,87 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         root.nodeID,
       ]
       expect((await store.getChain({ chainID: chain.chainID, nodes }))?.nodes).toEqual([
-        { nodeID: rotation.chain.child.nodeID, state: 'live', adoptedChild: null },
-        { nodeID: root.nodeID, state: 'superseded', adoptedChild: rotation.chain.child.nodeID },
-        { nodeID: sibling.chain.child.nodeID, state: 'dead', adoptedChild: null },
-        { nodeID: 'unknown-node', state: null, adoptedChild: null },
-        { nodeID: root.nodeID, state: 'superseded', adoptedChild: rotation.chain.child.nodeID },
+        {
+          nodeID: rotation.chain.child.nodeID,
+          state: 'live',
+          adoptedChild: null,
+          head: first.sequenceID,
+        },
+        {
+          nodeID: root.nodeID,
+          state: 'superseded',
+          adoptedChild: rotation.chain.child.nodeID,
+          head: second.sequenceID,
+        },
+        {
+          nodeID: sibling.chain.child.nodeID,
+          state: 'dead',
+          adoptedChild: null,
+          head: second.sequenceID,
+        },
+        { nodeID: 'unknown-node', state: null, adoptedChild: null, head: null },
+        {
+          nodeID: root.nodeID,
+          state: 'superseded',
+          adoptedChild: rotation.chain.child.nodeID,
+          head: second.sequenceID,
+        },
       ])
       expect((await store.getChain({ chainID: chain.chainID, nodes: [] }))?.nodes).toEqual([])
+    })
+
+    test('getChain reports the commit head publication compares', async () => {
+      const { store, chain, root, rotation, scope } = await scopedSetup()
+      const statuses = async (nodes: Array<string>) => {
+        return (await store.getChain({ chainID: chain.chainID, nodes }))?.nodes
+      }
+
+      expect(await statuses([root.nodeID])).toEqual([
+        { nodeID: root.nodeID, state: 'live', adoptedChild: null, head: null },
+      ])
+
+      const first = await store.publish(rotation)
+      expect(await statuses([root.nodeID, rotation.chain.child.nodeID])).toEqual([
+        { nodeID: root.nodeID, state: 'live', adoptedChild: null, head: first.sequenceID },
+        {
+          nodeID: rotation.chain.child.nodeID,
+          state: 'live',
+          adoptedChild: null,
+          head: first.sequenceID,
+        },
+      ])
+
+      const child = await store.getNode({
+        chainID: chain.chainID,
+        nodeID: rotation.chain.child.nodeID,
+      })
+      if (child == null) throw new Error('Missing accepted child')
+      await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: child.nodeID })
+      const grandchild = await store.publish(rotationFixture({ chain, parent: child, seed: 22 }))
+      expect(await statuses([child.nodeID, root.nodeID])).toEqual([
+        { nodeID: child.nodeID, state: 'live', adoptedChild: null, head: grandchild.sequenceID },
+        { nodeID: root.nodeID, state: 'live', adoptedChild: null, head: first.sequenceID },
+      ])
+      const reader = await scope()
+      const live = await store.fetchTopic({
+        topicID: chain.commitTopicID,
+        subscriberDID: reader.subscriberDID,
+        liveHead: { chainID: chain.chainID, node: root.nodeID, expect: reader.scope.expect },
+      })
+      expect(grandchild.sequenceID).not.toBe(live.head)
+
+      const sibling = await store.publish(
+        rotationFixture({
+          chain,
+          parent: root,
+          seed: 23,
+          expectedHead: first.sequenceID,
+        }),
+      )
+      expect(await statuses([root.nodeID, 'unknown-node'])).toEqual([
+        { nodeID: root.nodeID, state: 'live', adoptedChild: null, head: sibling.sequenceID },
+        { nodeID: 'unknown-node', state: null, adoptedChild: null, head: null },
+      ])
     })
 
     test('getChain without nodes omits nodes', async () => {

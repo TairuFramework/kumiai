@@ -45,6 +45,7 @@ import type {
 import { createGroupPeer } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
 import type { MemoryRecoveryJournal } from '@kumiai/rpc-testing'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import type { WireHub } from './log-hub-over-wire.js'
@@ -157,7 +158,7 @@ export type Member = {
   appOutbox: AppOutbox
   appCursorStore: MemoryAppCursorStore
   journal: MemoryCommitJournal
-  recoveryJournal?: MemoryRecoveryJournal
+  recoveryJournal: MemoryRecoveryJournal
   stateStore: StateStore
   pendingStore?: Map<string, PendingAppFrame>
   entrySlot: LedgerEntrySlot
@@ -185,7 +186,8 @@ export function makeMember(params: MakeMemberParams): Member {
   const anchorStore = restartOf?.anchorStore ?? createMemoryAnchorStore()
   const appCursorStore = restartOf?.appCursorStore ?? createMemoryAppCursorStore()
   const journal = restartOf?.journal ?? createMemoryCommitJournal()
-  const recoveryJournal = restartOf?.recoveryJournal ?? params.recoveryJournal
+  const recoveryJournal =
+    restartOf?.recoveryJournal ?? params.recoveryJournal ?? createMemoryRecoveryJournal()
   const stateStore = restartOf?.stateStore ?? createMemoryStateStore()
   const pendingStore =
     restartOf?.pendingStore ??

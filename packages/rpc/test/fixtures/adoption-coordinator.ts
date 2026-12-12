@@ -117,6 +117,7 @@ export async function adoptionFixture() {
                     ? null
                     : 'live',
               adoptedChild: nodeID === record.parentNodeID && adopted ? record.childNodeID : null,
+              head: null,
             })),
           }),
     }),

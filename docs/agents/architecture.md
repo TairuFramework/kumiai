@@ -59,14 +59,15 @@ The [lifecycle reference](../reference/mls-lifecycle.md) defines the public surf
 
 ## What a host wires
 
-`createGroupPeer` takes two ports and four durable stores, plus `appOutboxLimit`.
-The type requires these stores alongside the `mls` port because they preserve commit, rotation, cursor and send state.
+`createGroupPeer` takes two ports and five durable stores, plus `appOutboxLimit`.
+The type requires these stores alongside the `mls` port because they preserve commit, recovery, rotation, cursor and send state.
 
 |                  |                                                                                                                                                |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GroupCrypto`    | `epoch`, `hubEpochKey`, `signHubProof`, `signHubDelegation`, `exportSecret`, `wrap`, `unwrap`, `frameEpoch`, `frameAAD`, `sealEntries`, `openEntries`; optional `pending` for durable app delivery |
 | `GroupMLS`       | hub anchor keys, commit lifecycle, synchronous `sendAdmission`, recovery preparation and confirmed adoption, verdicts, roster and commit headers                |
 | `CommitJournal`  | single slot preserving commits and revoke holds across the acceptance crash window                                                             |
+| `RecoveryJournal` | required opaque recovery envelopes and intent bytes, exact publication replay, and abandoned commit identities |
 | `AnchorStore`    | the anchor and one unresolved advance, repaired before another advance or startup delivery                                                     |
 | `AppOutbox`      | durable ordered log acceptance, encrypted by the host, bounded by `appOutboxLimit`                                                             |
 | `AppCursorStore` | the read position; without it the drain re-reads history forever                                                                               |
@@ -144,3 +145,28 @@ Only a verified delegation yields delegated attribution.
 `@kumiai/hub-store` applies migration `1-attribution` for payload sizes, nullable attribution and persistent store identity.
 Legacy and unattributed rows attribute occupancy to `sender_did`.
 See the [storage README](../../packages/hub-store/README.md) and [server README](../../packages/hub-server/README.md).
+
+## Recovery persistence and hub authority
+
+Every MLS-backed peer requires a durable `RecoveryJournal`. The host stores kumiai's versioned
+record content and intent as opaque bytes. Each envelope carries an immutable commit identity,
+publication ID, position, adoption fingerprint and abandonment flag. Each write is atomic and
+durable before its promise resolves. Marking abandonment also retains the identity atomically;
+the record stays readable until cleared or replaced. Positions compare as plain strings in hub
+order, and a journal belongs to one hub. Journal writes need no atomic co-commit with the commit
+journal. A malformed record blocks recovery and names its publication ID, while commit catch-up
+continues. Hosts may delete all journal rows when the group is left or removed.
+
+A hub-anchored rejoiner requests a one-use delegation from a current member, signs the rotation,
+and journals the exact signed bytes before publishing to the bound commit topic. Rendezvous-only
+authority permits recovery and reading the delegated parent's own head through chain information;
+it does not grant commit-topic fetch authority. The host proves at the recovered child and calls
+`peer.reauthorize()` to resume bound delivery. Normal registration and all four bound lanes remain
+host integration work.
+
+Restart replays an uncertain publication before reading commit frames. An accepted attempt whose
+candidate handle was lost is marked abandoned. If nobody proved at that child, recovery publishes
+a sibling against the parent's updated head; if another member adopted it, recovery starts from
+that epoch. An accepted but unconfirmed attempt is replaced after its request key expires, with
+its identity and owed-entry intent retained. Delegation validity allows a responder clock up to
+300 seconds ahead or 600 seconds behind the hub, less delivery time.

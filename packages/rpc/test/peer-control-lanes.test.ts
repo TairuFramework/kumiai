@@ -1,4 +1,4 @@
-import { FakeHub } from '@kumiai/rpc-testing'
+import { createMemoryRecoveryJournal, FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -43,6 +43,7 @@ describe('control lane lifecycle', () => {
       crypto,
       mls,
       journal: createMemoryCommitJournal(),
+      recoveryJournal: createMemoryRecoveryJournal(),
       anchorStore: createMemoryAnchorStore(),
       appCursorStore: createMemoryAppCursorStore(),
       adoptJournalled: async (blob) => {
@@ -102,6 +103,7 @@ describe('control lane lifecycle', () => {
       crypto,
       mls,
       journal: createMemoryCommitJournal(),
+      recoveryJournal: createMemoryRecoveryJournal(),
       anchorStore: createMemoryAnchorStore(),
       appCursorStore: createMemoryAppCursorStore(),
       adoptJournalled: async (blob) => {
@@ -132,6 +134,7 @@ describe('control lane lifecycle', () => {
       crypto,
       mls,
       journal: createMemoryCommitJournal(),
+      recoveryJournal: createMemoryRecoveryJournal(),
       anchorStore: createMemoryAnchorStore(),
       appCursorStore: createMemoryAppCursorStore(),
       adoptJournalled: async (blob) => {
@@ -171,6 +174,7 @@ describe('control lane lifecycle', () => {
       crypto,
       mls,
       journal: createMemoryCommitJournal(),
+      recoveryJournal: createMemoryRecoveryJournal(),
       anchorStore: createMemoryAnchorStore(),
       appCursorStore: createMemoryAppCursorStore(),
       adoptJournalled: async (blob) => {
@@ -217,6 +221,7 @@ describe('control lane lifecycle', () => {
       crypto,
       mls,
       journal: createMemoryCommitJournal(),
+      recoveryJournal: createMemoryRecoveryJournal(),
       anchorStore: createMemoryAnchorStore(),
       appCursorStore: createMemoryAppCursorStore(),
       adoptJournalled: async (blob) => {

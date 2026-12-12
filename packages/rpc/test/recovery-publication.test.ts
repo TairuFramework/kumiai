@@ -12,6 +12,7 @@ import { publishCommit } from './fixtures/commits.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { sealMemoryRecoveryVerdict } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit } from './fixtures/peer.js'
+import { readRecoveryRecord } from './fixtures/recovery-record.js'
 import {
   prepareUnconfirmedRecovery,
   startUnconfirmedRecovery,
@@ -138,7 +139,9 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
     let observed = false
     vi.spyOn(s.hub, 'publish').mockImplementation(async (params) => {
       if (params.senderDID === 'alice' && params.topicID === s.topicID) {
-        expect(s.alice.recoveryJournal?.record()?.publishID).toBe(params.publishID)
+        expect(readRecoveryRecord(s.alice.recoveryJournal?.record())?.publishID).toBe(
+          params.publishID,
+        )
         observed = true
       }
       return publish(params)
@@ -201,7 +204,7 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
     s.restorePublish()
     expect(await settleRecovery(s)).toHaveProperty('value.advanced', true)
     expect(frames(s)).toHaveLength(1)
-    expect(s.alice.recoveryJournal?.record()).toBeNull()
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())).toBeNull()
   })
 
   test('a publish error keeps the record and the retry reuses its publication', async () => {
@@ -217,7 +220,7 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
       return result
     })
     expect(await settleRecovery(s)).toHaveProperty('error')
-    const record = s.alice.recoveryJournal?.record()
+    const record = readRecoveryRecord(s.alice.recoveryJournal?.record())
     expect(record).toMatchObject({ publishID: expect.any(String) })
     s.restorePublish()
     const retryPublish = capturePublish(s)
@@ -226,14 +229,14 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
       const result = await retryPublish(params)
       if (params.senderDID === 'alice' && params.topicID === s.topicID) {
         expect(params.publishID).toBe(record?.publishID)
-        expect(params.expectedHead).toBe(record?.expectedHead)
+        expect(params.expectedHead).toBe(record?.attempt.expectedHead)
         retriedPosition = result.sequenceID
       }
       return result
     })
     expect(await settleRecovery(s)).toHaveProperty('value.advanced', true)
     expect(retriedPosition).toBe(frames(s)[0]?.sequenceID)
-    expect(s.alice.recoveryJournal?.record()).toBeNull()
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())).toBeNull()
     expect(frames(s)).toHaveLength(1)
   })
 
@@ -251,21 +254,21 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
     s.alice.recoveryJournal?.failNext('clear')
     expect(await settleRecovery(s, { confirmed: true })).toHaveProperty('value.advanced', true)
     expect(s.events).toContainEqual(expect.objectContaining({ phase: 'succeeded' }))
-    const adopted = s.alice.recoveryJournal?.record()
+    const adopted = readRecoveryRecord(s.alice.recoveryJournal?.record())
     expect(adopted).toBeTruthy()
-    expect(clearedAtEpoch).toBe(adopted?.epoch)
+    expect(clearedAtEpoch).toBe(adopted?.attempt.epoch)
     await s.alice.peer.replay()
-    expect(s.alice.recoveryJournal?.record()).toBeNull()
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())).toBeNull()
   })
 
   test('an authoritative superseded verdict abandons the commit and allows one fresh publication', async () => {
     const s = await prepareUnconfirmedRecovery()
     const spy = injectVerdict({ s, verdict: 'superseded', firstOnly: true })
-    let freshIn: string | undefined
+    let freshIn: string | null | undefined
     const publish = spy.getMockImplementation()
     spy.mockImplementation(async (params) => {
       if (params.senderDID === 'alice' && params.topicID === s.topicID && frames(s).length === 1) {
-        freshIn = s.alice.recoveryJournal?.record()?.freshIn
+        freshIn = readRecoveryRecord(s.alice.recoveryJournal?.record())?.attempt.freshIn
       }
       if (publish == null) throw new Error('Missing publication transport')
       return publish(params)
@@ -273,16 +276,16 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
     expect(await settleRecovery(s)).toHaveProperty('value.advanced', true)
     expect(frames(s)).toHaveLength(2)
     expect(freshIn).toEqual(expect.any(String))
-    expect(s.alice.recoveryJournal?.record()).toBeNull()
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())).toBeNull()
   })
 
   test('a superseded fresh publication publishes no third commit', async () => {
     const s = await prepareUnconfirmedRecovery()
     injectVerdict({ s, verdict: 'superseded' })
     expect(await settleRecovery(s)).toHaveProperty('value.advanced', false)
-    expect(s.alice.recoveryJournal?.record()).toMatchObject({
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())).toMatchObject({
       abandoned: true,
-      freshIn: expect.any(String),
+      attempt: { freshIn: expect.any(String) },
     })
     await settleRecovery(s)
     await vi.advanceTimersByTimeAsync(10_000)
@@ -307,7 +310,9 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
       injectVerdict({ s, verdict: 'refused', reason })
       await settleRecovery(s)
       expect(s.events.at(-1)).toMatchObject({ phase: 'failed', reason: 'renewal-required' })
-      expect(s.alice.recoveryJournal?.record()).toMatchObject({ abandoned: true })
+      expect(readRecoveryRecord(s.alice.recoveryJournal?.record())).toMatchObject({
+        abandoned: true,
+      })
       expect(frames(s)).toHaveLength(1)
     },
   )
@@ -320,7 +325,7 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
       s.alice.recoveryJournal?.failNext('markAbandoned')
       expect(await settleRecovery(s)).toHaveProperty('error')
       expect(s.events.at(-1)).toMatchObject({ phase: 'failed', reason: 'error' })
-      expect(s.alice.recoveryJournal?.record()?.abandoned).toBeUndefined()
+      expect(readRecoveryRecord(s.alice.recoveryJournal?.record())?.abandoned).toBe(false)
       if (reason !== 'policy') {
         await settleRecovery(s)
         expect(s.events.at(-1)).toMatchObject({ phase: 'failed', reason: 'renewal-required' })
@@ -374,14 +379,14 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
     expect(await settleRecovery(s)).toHaveProperty('value.advanced', false)
     expect(heldOnce.armedReads()).toBe(1)
     expect(s.events.at(-1)).toMatchObject({ phase: 'failed', reason: 'unconfirmed' })
-    const record = s.alice.recoveryJournal?.record()
-    expect(record).toMatchObject({ fingerprint: expect.any(String) })
-    expect(record?.abandoned).toBeUndefined()
+    const record = readRecoveryRecord(s.alice.recoveryJournal?.record())
+    expect(record).toMatchObject({ fingerprint: expect.any(Uint8Array) })
+    expect(record?.abandoned).toBe(false)
     expect(frames(s)).toHaveLength(1)
     expect(await settleRecovery(s)).toHaveProperty('value.advanced', true)
     expect(new Set(s.asked.map((r) => `${r.position}/${r.commitDigest}`)).size).toBe(1)
-    expect(s.alice.recoveryJournal?.record()).toBeNull()
-    expect(s.alice.mls.epoch()).toBe(record?.epoch)
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())).toBeNull()
+    expect(s.alice.mls.epoch()).toBe(record?.attempt.epoch)
     expect(frames(s)).toHaveLength(1)
   })
 
@@ -417,17 +422,17 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
         throw new HeadMismatchError('head changed')
       })
       if (retry) expect(await settleRecovery(s)).toHaveProperty('error')
-      const before = s.alice.recoveryJournal?.record()?.publishID
+      const before = readRecoveryRecord(s.alice.recoveryJournal?.record())?.publishID
       await settleRecovery(s)
-      const record = s.alice.recoveryJournal?.record()
+      const record = readRecoveryRecord(s.alice.recoveryJournal?.record())
       expect(record).toBeTruthy()
       if (retry) expect(record?.publishID).toBe(before)
-      expect(record?.abandoned).toBeUndefined()
+      expect(record?.abandoned).toBe(false)
       expect(s.events.at(-1)).toMatchObject({ phase: 'failed', reason: 'unconfirmed' })
       if (outcome === 'found') {
         expect(record).toMatchObject({
           position: frames(s)[0]?.sequenceID,
-          fingerprint: expect.any(String),
+          fingerprint: expect.any(Uint8Array),
         })
         const askedBefore = s.confirmations()
         const next = s.alice.peer.recover()
@@ -447,13 +452,13 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
     s.restorePublish()
     s.alice.recoveryJournal?.failNext('clear')
     expect(await settleRecovery(s, { confirmed: true })).toHaveProperty('value.advanced', true)
-    const old = s.alice.recoveryJournal?.record()
+    const old = readRecoveryRecord(s.alice.recoveryJournal?.record())
     expect(old).toBeTruthy()
     s.alice.recoveryJournal?.failNext('clear')
     await expect(
       s.alice.peer.commit({ build: buildLedgerCommit({ member: s.alice, tokens: ['t'] }) }),
     ).resolves.toBeDefined()
-    expect(s.alice.recoveryJournal?.record()?.publishID).toBe(old?.publishID)
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())?.publishID).toBe(old?.publishID)
     const latest = s.hub.published.at(-1)?.sequenceID
     if (latest == null) throw new Error('Missing publication history')
     s.hub.hideFrom('bob', String(Number(latest) + 1).padStart(12, '0'))
@@ -468,7 +473,7 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
     s.alice.recoveryJournal?.failNext('clear')
     await expect(s.alice.peer.recover()).rejects.toThrow('Recovery publication clear is pending')
     expect(frames(s)).toHaveLength(3)
-    expect(s.alice.recoveryJournal?.record()?.publishID).toBe(old?.publishID)
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())?.publishID).toBe(old?.publishID)
     const publish = capturePublish(s)
     vi.spyOn(s.hub, 'publish').mockImplementation((params) => {
       if (
@@ -481,14 +486,16 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
       return publish(params)
     })
     await settleRecovery(s)
-    const replacement = s.alice.recoveryJournal?.record()
+    const replacement = readRecoveryRecord(s.alice.recoveryJournal?.record())
     expect(replacement?.publishID).not.toBe(old?.publishID)
     expect(frames(s)).toHaveLength(4)
     expect(s.alice.recoveryJournal?.trace().filter((t) => t.startsWith('clear:'))).toEqual([
       `clear:${old?.publishID}`,
     ])
     if (old != null) await s.alice.recoveryJournal?.clear(old.publishID)
-    expect(s.alice.recoveryJournal?.record()?.publishID).toBe(replacement?.publishID)
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())?.publishID).toBe(
+      replacement?.publishID,
+    )
   })
 
   test('a lost head race clears the record before a fresh publication', async () => {
@@ -524,6 +531,6 @@ describe('recovery publication lifetime', { concurrent: false }, () => {
     expect(trace.indexOf(puts[1] ?? '')).toBeGreaterThan(
       trace.indexOf(`clear:${puts[0]?.slice(4)}`),
     )
-    expect(s.alice.recoveryJournal?.record()?.abandoned).toBeUndefined()
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())?.abandoned).toBe(false)
   })
 })

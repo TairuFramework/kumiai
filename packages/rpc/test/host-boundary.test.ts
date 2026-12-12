@@ -93,6 +93,10 @@ describe('host invocation boundary', () => {
       },
     })
     const receiver = Object.freeze({
+      delegated: null,
+      signRotation: async () => {
+        throw new Error('Missing delegation')
+      },
       epoch: 1,
       markBindingUnusable: () => {},
       confirmationKey: async () => new Uint8Array(32),
@@ -370,4 +374,36 @@ describe('host invocation boundary', () => {
     teardown.resolve()
     await drain
   })
+})
+
+test('a closed recovery boundary refuses signing and discard while raw cleanup runs', async () => {
+  const boundary = createHostBoundary()
+  const onDiscarded = vi.fn()
+  const raw: PendingRecovery = {
+    epoch: 1,
+    commit: new Uint8Array([1]),
+    delegated: null,
+    signRotation: async () => {
+      throw new Error('Missing delegation')
+    },
+    onDiscarded,
+    markBindingUnusable: () => {},
+    confirmationKey: async () => new Uint8Array(32),
+    judgeVerdict: async () => 'advisory',
+    onAccepted: async () => {},
+  }
+  const wrapped = wrapPendingRecovery(boundary, raw)
+  boundary.close()
+  expect(() =>
+    wrapped.signRotation({
+      chainID: new Uint8Array(32),
+      committerDID: 'did:key:rejoiner',
+      commitTopic: 'A'.repeat(43),
+      expectedHead: null,
+      publishID: 'recovery',
+    }),
+  ).toThrow(PeerDisposedError)
+  expect(() => wrapped.onDiscarded()).toThrow(PeerDisposedError)
+  boundary.cleanup(() => raw.onDiscarded())
+  expect(onDiscarded).toHaveBeenCalledOnce()
 })

@@ -51,8 +51,11 @@ Info returns ordered handovers and the current controller key, or null for an un
 `controllerIndex` is a non-negative integer identifying the current key in the controller history.
 It is distinct from `controllerSeq`, the controller adoption sequence.
 Info accepts optional `nodes` with at most two node identifiers.
-Its optional result `nodes` contains `{ nodeID, state, adoptedChild }` records.
+Its optional result `nodes` contains `{ nodeID, state, adoptedChild, head }` records.
 `state` is `live`, `superseded`, `dead` or null for an unknown node. `adoptedChild` is nullable.
+`head` is the node's commit head computed by `pathHead`, exactly the value publication compares.
+It is null for an unknown node or a caller without a recorded epoch or rendezvous proof on the chain.
+State and `adoptedChild` remain visible regardless of the caller's proof.
 Control accepts a signed controller adoption. Only controller adoption advances `controllerSeq`.
 
 Publish accepts optional `rotation`, `handover`, `delegation` and `proof` statements.

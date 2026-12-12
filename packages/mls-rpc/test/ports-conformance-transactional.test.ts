@@ -29,6 +29,7 @@ import {
   createHubHandoverBuilder,
   createOverCapHandoverBuilder,
 } from './fixtures/hub-handover-builder.js'
+import { withoutRecoveryDelegate } from './fixtures/recovery-request.js'
 import {
   createTransactionalAccess,
   createTransactionalStore,
@@ -202,7 +203,7 @@ testGroupMLSConformance({
       })
       return host.access
     }, binding),
-  createBoundRecovery: (binding) =>
+  createBoundRecovery: (binding, hub) =>
     createRealBoundRecovery({
       makeAccess: async (member) => {
         const host = await createTransactionalAccess({
@@ -213,6 +214,7 @@ testGroupMLSConformance({
       },
       options: {},
       bindingKind: binding,
+      hub,
     }),
   label: 'createGroupMLS over a transactional HandleAccess',
   createGroup: async ({ size, id, hub }) => {
@@ -232,6 +234,11 @@ testGroupMLSConformance({
     )
     return {
       groupID: group.committer.handle.groupID,
+      withoutDelegate: (request) => {
+        const member = group.members[1]
+        if (member == null) throw new Error('Missing requester')
+        return withoutRecoveryDelegate(request, member.identity)
+      },
       sealVerdictPayload: async ({ member: index, request, verdict }) => {
         const member = group.members[index]
         if (member == null) throw new Error('missing member')
@@ -246,6 +253,7 @@ testGroupMLSConformance({
         if (host == null) throw new Error('missing host')
         return {
           did: member.identity.id,
+          hubEpochKey: () => createGroupCrypto({ access: host.access }).hubEpochKey(),
           mls: createGroupMLS({
             access: hinted(host.access, () => hintOffset),
             identity: member.identity,

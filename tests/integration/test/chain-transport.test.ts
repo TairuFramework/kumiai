@@ -1,7 +1,3 @@
-import { Client } from '@enkaku/client'
-import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
-import { DirectTransports } from '@enkaku/transport'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
   deriveBoundTopicID,
   deriveChainID,
@@ -12,16 +8,13 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import { createHubLike, HubClient, type ReconnectingDeviceHub } from '@kumiai/hub-client'
 import {
   HeadMismatchError,
-  type HubProtocol,
   InvalidStatementError,
   type StoredMessage,
   SupersededError,
 } from '@kumiai/hub-protocol'
-import { createHub, createMemoryStore } from '@kumiai/hub-server'
-import type { HubPublishTransition, LogHub } from '@kumiai/hub-tunnel'
+import type { HubPublishTransition } from '@kumiai/hub-tunnel'
 import {
   commitLedgerEntries,
   ledgerEntryDigest,
@@ -39,16 +32,9 @@ import {
   withRotationSigner,
 } from '@kumiai/mls-rpc'
 import { createRealGroupFactory, type RealMember } from '@kumiai/mls-rpc-testing'
-import {
-  commitTopic,
-  createGroupPeer,
-  type GroupMLS,
-  type GroupMLSProcessCommitParams,
-  type HubEpochKey,
-  type JournalEntry,
-} from '@kumiai/rpc'
+import { commitTopic, createGroupPeer, type HubEpochKey, type JournalEntry } from '@kumiai/rpc'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { fromUTF, toB64, toB64U } from '@sozai/codec'
-import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test } from 'vitest'
 
 import {
@@ -61,6 +47,12 @@ import {
   type MemoryCommitJournal,
   type Protocols,
 } from './app-lane-e2e.js'
+import {
+  type Connection,
+  mapCommitTopic,
+  type Wire,
+  wireFixture,
+} from './fixtures/delegated-recovery.js'
 
 const NOW = 1_800_000_000
 const cleanup: Array<() => Promise<unknown>> = []
@@ -68,91 +60,12 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
 })
 
-type WireTransport = DirectTransports<
-  AnyServerMessageOf<HubProtocol>,
-  AnyClientMessageOf<HubProtocol>
->
-
 function key(seed: number): HubKeyPair {
   return hubKeyPairFromSeed(new Uint8Array(32).fill(seed))
 }
 
 function signed(statement: HubStatement, signer: HubKeyPair): Uint8Array {
   return encodeSignedHubStatement(signHubStatement({ statement, secretKey: signer.secretKey }))
-}
-
-function wireFixture() {
-  let now = NOW
-  const identity = randomIdentity()
-  const first: WireTransport = new DirectTransports()
-  const transports = [first]
-  const hub = createHub({
-    identity,
-    store: createMemoryStore(),
-    transport: first.server,
-    purge: false,
-    now: () => now,
-  })
-  let firstUsed = false
-  cleanup.push(async () => {
-    await hub.server.dispose()
-    await Promise.all(transports.map((transport) => transport.dispose()))
-  })
-  const connect = (memberIdentity: OwnIdentity) => {
-    let current = first
-    const clients: Array<Client<HubProtocol>> = []
-    const newClient = () => {
-      if (firstUsed) {
-        current = new DirectTransports()
-        transports.push(current)
-        hub.server.handle(current.server)
-      }
-      firstUsed = true
-      const client = new Client<HubProtocol>({
-        identity: memberIdentity,
-        serverID: identity.id,
-        transport: current.client,
-      })
-      clients.push(client)
-      return client
-    }
-    const raw = new HubClient({ client: newClient() })
-    const adapter = createHubLike({
-      localDID: memberIdentity.id,
-      runtime: createRuntime(),
-      createClient: newClient,
-      backoffBaseMs: 1,
-      backoffMaxMs: 1,
-      backoffJitter: 0,
-      pacer: { acquire: async () => {} },
-    })
-    cleanup.push(async () => {
-      await adapter.dispose()
-      await Promise.all(clients.map((client) => client.dispose()))
-    })
-    return { raw, adapter, disconnect: () => current.dispose() }
-  }
-  return {
-    identity,
-    connect,
-    now: () => now,
-    advance: () => {
-      now += 301
-    },
-  }
-}
-
-type Connection = {
-  raw: HubClient
-  adapter: ReconnectingDeviceHub
-  disconnect: () => Promise<void>
-}
-
-type Wire = {
-  identity: OwnIdentity
-  connect: (identity: OwnIdentity) => Connection
-  now: () => number
-  advance: () => void
 }
 
 type Setup = {
@@ -201,7 +114,7 @@ async function setup({ promoteBob = false, proveBob = true } = {}): Promise<Setu
         resolveCarriedTokens: async () => promoted.carriedTokens,
       })
   }
-  const wire = wireFixture()
+  const wire = wireFixture(cleanup, NOW)
   const a = wire.connect(alice.identity)
   const b = wire.connect(bob.identity)
   const c = wire.connect(carol.identity)
@@ -365,73 +278,18 @@ async function peerFixture({
   const crypto = createGroupCrypto({ access })
   const realMLS = port(member)
   const localTopic = commitTopic(await realMLS.exportRecoverySecret())
-  const outbound = (topicID: string) => (topicID === localTopic ? s.topicID : topicID)
-  const inbound = (message: StoredMessage): StoredMessage => {
-    return message.topicID === s.topicID ? { ...message, topicID: localTopic } : message
-  }
-  const live: Array<StoredMessage> = []
-  const fetched: Array<StoredMessage> = []
-  const published: Array<{ sequenceID: string }> = []
-  const errors: Array<unknown> = []
-  const processed: Array<GroupMLSProcessCommitParams> = []
-  const adapter = connection.adapter
-  const hub: LogHub = {
-    events: adapter.events,
-    chain: adapter.chain,
-    subscribe: (params) => adapter.subscribe({ ...params, topicID: outbound(params.topicID) }),
-    unsubscribe: (params) => {
-      return adapter.unsubscribe?.({ ...params, topicID: outbound(params.topicID) })
-    },
-    publish: async (params) => {
-      try {
-        const result = await adapter.publish({ ...params, topicID: outbound(params.topicID) })
-        published.push(result)
-        return result
-      } catch (error) {
-        errors.push(error)
-        throw error
-      }
-    },
-    fetchTopic: async (params) => {
-      const result = await adapter.fetchTopic({
-        ...params,
-        topicID: outbound(params.topicID),
-        ...(params.topicID === localTopic ? { bound: true } : {}),
-      })
-      fetched.push(...result.messages.filter((message) => message.topicID === s.topicID))
-      return { ...result, messages: result.messages.map(inbound) }
-    },
-    receive: (params) => {
-      const subscription = adapter.receive(params)
-      return {
-        return: subscription.return?.bind(subscription),
-        ack: subscription.ack?.bind(subscription),
-        async *[Symbol.asyncIterator]() {
-          for await (const message of subscription) {
-            if (message.topicID === s.topicID) live.push(message)
-            yield inbound(message)
-          }
-        },
-      }
-    },
-  }
-  const mls: GroupMLS = {
-    ...realMLS,
-    processCommit: async (params) => {
-      processed.push(params)
-      return realMLS.processCommit({
-        ...params,
-        ...(params.transition == null
-          ? {}
-          : { transition: { ...params.transition, topicID: outbound(params.transition.topicID) } }),
-      })
-    },
-  }
+  const { hub, mls, live, fetched, published, errors, processed } = mapCommitTopic({
+    adapter: connection.adapter,
+    realMLS,
+    localTopic,
+    boundTopic: s.topicID,
+  })
   const peer = createGroupPeer<Protocols>({
     hub,
     crypto,
     mls,
     localDID: member.identity.id,
+    recoveryJournal: createMemoryRecoveryJournal(),
     journal,
     appOutbox: createMemoryAppOutbox(),
     appOutboxLimit: 128,
@@ -525,8 +383,13 @@ test('regression guard: a bound commit published through one peer mux is receive
   expect(controller?.key).toEqual(nextController.publicKey)
   expect(info.controllerIndex).toBe(controller?.index)
   expect(info.nodes).toEqual([
-    { nodeID: toB64U(rotation.parent), state: 'superseded', adoptedChild: toB64U(rotation.child) },
-    { nodeID: toB64U(rotation.child), state: 'live', adoptedChild: null },
+    {
+      nodeID: toB64U(rotation.parent),
+      state: 'superseded',
+      adoptedChild: toB64U(rotation.child),
+      head: sequenceID,
+    },
+    { nodeID: toB64U(rotation.child), state: 'live', adoptedChild: null, head: sequenceID },
   ])
 })
 
@@ -611,6 +474,7 @@ async function seedAccepted(s: Setup) {
   const sequenceID = journal.slot()?.acceptedAs
   if (sequenceID == null) throw new Error('Publish was not accepted')
   await committer.peer.dispose()
+  await s.a.adapter.dispose()
   await journal.put(entry)
   expect(journal.slot()?.acceptedAs).toBeUndefined()
   return { pending, rotation, transition, journal, entry, sequenceID }
@@ -761,6 +625,7 @@ for (const parentState of ['live', 'superseded', 'dead'] as const) {
     })
     expect(info?.nodes?.[0]?.state).toBe(parentState)
     await journal.put(replayEntry)
+    await s.a.adapter.dispose()
     const restart = await peerFixture({
       s,
       member: s.alice,

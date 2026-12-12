@@ -327,6 +327,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
 
     async getChain({ chainID, nodes: requestedNodes }: GetChainParams): Promise<ChainInfo | null> {
       const chain = chains.get(chainID)
+      const view = chain != null && requestedNodes?.length ? chainView(chainID) : null
       return chain == null
         ? null
         : structuredClone({
@@ -337,11 +338,12 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
               ? {}
               : {
                   nodes: requestedNodes.map((nodeID) => {
-                    const node = nodes.get(chainID)?.get(nodeID)
+                    const node = view?.nodes.get(nodeID)
                     return {
                       nodeID,
                       state: node?.state ?? null,
                       adoptedChild: node?.adoptedChild ?? null,
+                      head: view !== null && node != null ? pathHead(view, nodeID) : null,
                     }
                   }),
                 }),

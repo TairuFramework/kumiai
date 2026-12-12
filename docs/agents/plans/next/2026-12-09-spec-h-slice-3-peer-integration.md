@@ -174,6 +174,8 @@ An adoption coordinator, tested on its own with real MLS handles and a real hub;
 
 ### PR 4: delegated recovery
 
+Status (2026-12-12): complete. See `docs/agents/plans/completed/2026-12-12-spec-h-slice-3-delegated-recovery.complete.md`.
+
 mls, rpc, mls-rpc, rpc-conformance.
 
 - Recovery delegation exchange (decision 5), target hub key, the `J`-signed rotation, a fresh delegation on `HeadMismatch` retry, and expiry handling (decision 13).
@@ -201,6 +203,8 @@ mls-rpc, rpc, integration tests.
 - Preserve unknown publication outcomes. Disposal aborts signer requests, ignores late signatures and drains started lane, store, replay, catch-up and hub work.
 - `CommitTransition` becomes mandatory for anchored groups: refuse an anchored commit frame that arrives without one (decision 8).
 - Journal replay on a hub refusal other than a head mismatch, such as `SupersededError`: clear or recover the entry using `hubRetryKind`. Today the entry is kept and replay repeats the refusal.
+- Delegated recovery publish on a refused topic: once the peer subscribes to the bound commit topic, the hub refuses that subscription for a rejoiner with rendezvous-only authority, and the mux then refuses publishes on it. A delegated publish must not require a working subscription.
+- After the rejoiner proves at the child, re-arm its refused commit topic, as `reauthorize()` does today, before relying on live delivery.
 - Tests: all nine section 10 scenarios through `createGroupPeer`: removal on every lane; two-member removal adopted by the controller; restart with a pending obligation, local and external; insider fork reported to the host; recovery restart; refused rejoin; Welcome admission; crash replay after another member adopted the child; the returning-member walk.
 
 ## Left to the planner

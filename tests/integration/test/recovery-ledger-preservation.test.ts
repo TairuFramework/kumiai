@@ -37,7 +37,7 @@ import {
   HANDSHAKE_KIND,
   type RecoveryEvent,
 } from '@kumiai/rpc'
-import { controlRecoveryClock } from '@kumiai/rpc-testing'
+import { controlRecoveryClock, createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { concatBytes } from '@sozai/bytes'
 import { mlsExporter } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -193,6 +193,7 @@ function recoveryPeer(params: {
     crypto: createGroupCrypto({ access }),
     mls,
     localDID: identity.id,
+    recoveryJournal: createMemoryRecoveryJournal(),
     journal: createMemoryCommitJournal(),
     anchorStore: createMemoryAnchorStore(),
     appCursorStore: createMemoryAppCursorStore(),

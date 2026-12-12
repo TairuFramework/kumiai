@@ -235,8 +235,10 @@ failure:
 Neither the anchor nor the cursor can be re-derived. The anchor sits at an epoch the live handle then
 runs past, and MLS ratchets forward, so a rebooted handle can never re-export it.
 
-The optional per-group `recoveryJournal: RecoveryJournal` peer parameter stores recovery commit bytes,
-publication and request metadata, an adoption fingerprint, abandoned publication identities, and owed re-enact intent.
+MLS peers require the per-group `recoveryJournal: RecoveryJournal` peer parameter.
+It stores opaque recovery content and owed re-enact intent, commit identities, publication positions,
+adoption fingerprints, and abandoned publication identities.
+Recovery content includes commit bytes and publication and request metadata.
 It stores no secrets: no private keys, MLS pending state, or confirmation keys.
 Hosts must atomically persist each journal operation across its record, intent and abandoned identities.
 The peer persists the commit cursor before pruning identities strictly behind it.
@@ -283,6 +285,14 @@ and emit `bootstrapped` with that failed attempt's ID. This closes the stranded 
 terminal event is required. It can arrive while the attempt is waiting on a port call; an observer
 that disposes the peer then ends the attempt with `failed` (`disposed`).
 
+An unconfirmed recovery retries confirmation of the same commit while its request key lives.
+The key is retained for 120 seconds, or the recovery deadline if longer. After expiry, an
+unconfirmed candidate with a known publication position is durably abandoned before a later
+attempt requests fresh GroupInfo and publishes a replacement. Without a responding member no
+replacement is published. A candidate whose local adoption has started is retained. Owed entries survive
+replacement. For groups without a hub anchor, superseded and refused confirmations retain the
+one-fresh-publication session limit.
+
 Automatic healing and calls to `recover()` share one in-flight attempt. Joiners get its result or
 error; they do not start another attempt. Owed `reenact` entries are kept until the first
 `recover()`, `commit()` or `replay()` that drains them. A direct `recover()` can therefore return
@@ -294,11 +304,11 @@ retains its existing behaviour.
 
 ## Recovery journal abandoned publications
 
-`RecoveryJournal.abandoned()` returns an isolated snapshot of abandoned publication identities: position and commit digest, without secret material.
+`RecoveryJournal.abandoned()` returns an isolated snapshot of abandoned publication identities: opaque `position` and `identity` fields.
 `markAbandoned` atomically marks the matching record and remembers its identity before allowing replacement.
 Repeated markers are idempotent. Markers for other publications change nothing.
 The list survives record replacement and `clear(publishID)`, independently of records and owed intent.
-The walk skips work only when both position and digest match a listed identity.
+The walk skips work only when both `position` and opaque `identity` match a listed publication.
 `forgetAbandonedBefore({ position })` idempotently removes identities strictly before the supplied durable commit cursor.
 The peer calls it only after persisting that cursor, or after loading it on restart.
 Entries at or ahead of the cursor remain recognisable. Failed pruning safely retains extra entries.
@@ -306,7 +316,7 @@ A stranded cursor advances through abandoned work only when the peer was not alr
 Earlier unresolved commits therefore remain available after restart.
 
 `put` accepts only unpublished records, without `position`, `fingerprint` or `abandoned`.
-Reusing a stored `publishID` requires an identical payload, including commit bytes, request bytes and `freshIn`.
+Reusing a stored `publishID` requires identical opaque `identity` and `content` bytes.
 An identical re-put preserves existing outcome fields. A different payload rejects without changing journal state.
 `markPublished` rejects abandoned records. For an open record, the first successful publication marker wins.
 `markAbandoned` rejects a position different from the record's published position without changing the record or identities.
@@ -317,6 +327,45 @@ Bootstrap intents name their recovery `publishID`.
 A restart finalises bootstrap only for an adopted or already cleared publication.
 An unresolved successor lookup preserves `awaitingBootstrap` until reconciliation proves the outcome.
 Only a lost, abandoned or proven unadopted publication moves its entries into `inFlight` for a later heal.
+
+Malformed recovery envelopes, unsupported content versions and malformed intents raise
+`RecoveryRecordError`. For a record the error names its `publishID`; for an intent it has
+`publishID: null`. Recovery is blocked without changing that row. The host may repair or remove
+it; reconciliation reads it again and lifts that source's block without a restart. Intent writes
+are refused while the intent is blocked, and owed entries remain stored until it is readable.
+
+`RecoveryConsistencyError` means a delegated child exists but the hub refused both exact-byte
+replays. It names the publication and child and keeps the record. The host should investigate the
+hub and journal before calling `recover()` to retry, or restarting. Removing the row or replacing
+it under another publication ID also lifts this block. Record, intent and consistency blocks are
+independent; repairing one does not clear another. Blocked recovery schedules no retry timer,
+while commit application and catch-up continue. Each block reaches `onRecovery` once as a
+`failed` event with `reason: 'error'`, `trigger: 'automatic'` and the blocking error. An attempt's
+own failure event counts as that notice. A block notice raised outside an attempt has no preceding
+`started` event. Repeated reconciliations do not repeat it; a lifted block
+that returns, a different source or a different `publishID` produces another notice.
+Startup, `replay()`, commit reconciliation and recovery attempts read the journal.
+The intent is read at startup and while it blocks recovery. Between those reads the peer owns it.
+A heal requested before or during the block survives it. After an operation lifts the last block,
+recovery resumes by itself once that operation settles. A failed `recover()` with a retryable outcome,
+including a block, counts as a recovery request. Repair without a recovery request starts nothing.
+The resumed attempt reports `trigger: 'automatic'`, and its owed entries come back from a later
+operation, not from the failed `recover()` call.
+
+After a restart, a delegated attempt without a stored position is replayed before any chain lookup,
+even after its delegation expires. A record with a stored position is not sent again.
+An accepted attempt without a matching local adoption fingerprint is abandoned at its original position.
+A refused attempt keeps the owed-entry intent and is retried with a fresh request and delegation
+against the parent's current head.
+
+In a hub-anchored group the host must record a chain or rendezvous proof at the hub before recovery
+runs. Without one the hub reports a null parent head, so once the parent has commits each publication
+is refused and recovery only retries with backoff.
+
+Delegations live for 600 seconds on the responder's clock.
+The hub accepts `now <= notAfter <= now + 900` seconds.
+This allows a responder clock up to 300 seconds ahead, or 600 seconds behind minus delivery time.
+Larger skew causes refusal and is not repaired by retrying.
 
 ## Controller adoption
 

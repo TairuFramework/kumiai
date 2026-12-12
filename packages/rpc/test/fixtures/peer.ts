@@ -45,7 +45,7 @@ export type TestPeer = {
   crypto: FakeCrypto
   mls: MemoryGroupMLS
   journal: MemoryCommitJournal
-  recoveryJournal: MemoryRecoveryJournal | null
+  recoveryJournal: MemoryRecoveryJournal
   anchorStore: MemoryAnchorStore
   appOutbox: AppOutbox
   appCursorStore: MemoryAppCursorStore
@@ -64,7 +64,7 @@ export type MakeMLSPeerOptions = {
   mls?: MemoryGroupMLS
   crypto?: FakeCrypto
   journal?: MemoryCommitJournal
-  recoveryJournal?: MemoryRecoveryJournal | null
+  recoveryJournal?: MemoryRecoveryJournal
   anchorStore?: MemoryAnchorStore
   appCursorStore?: MemoryAppCursorStore
   onAppWindowPruned?: (event: AppWindowPruned) => void
@@ -111,9 +111,7 @@ export function makeMLSPeer({
     })
   const journal = options.journal ?? restartOf?.journal ?? createMemoryCommitJournal()
   const recoveryJournal =
-    options.recoveryJournal === null
-      ? null
-      : (options.recoveryJournal ?? restartOf?.recoveryJournal ?? createMemoryRecoveryJournal())
+    options.recoveryJournal ?? restartOf?.recoveryJournal ?? createMemoryRecoveryJournal()
   const anchorStore = options.anchorStore ?? restartOf?.anchorStore ?? createMemoryAnchorStore()
   const appCursorStore =
     options.appCursorStore ?? restartOf?.appCursorStore ?? createMemoryAppCursorStore()
@@ -125,7 +123,7 @@ export function makeMLSPeer({
     crypto,
     mls,
     journal,
-    ...(recoveryJournal != null ? { recoveryJournal } : {}),
+    recoveryJournal,
     anchorStore,
     appCursorStore,
     appOutbox,
