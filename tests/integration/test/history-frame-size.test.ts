@@ -30,31 +30,52 @@ test('horizon history and a 64 KiB consumer entry fit the real hub with the fina
   const connection = hub.connect(identity)
   const topicID = commitTopic(new Uint8Array(32).fill(53))
   const seen: Array<number> = []
+  const measuredFrames: Array<Uint8Array> = []
   try {
     await connection.subscribe({ subscriberDID: identity.id, topicID, retention: 3600 })
     expect(
       await frameMeasurements({
         onlyHorizon: true,
         onHorizonFrames: async ({ frames, delta, attestationGrowth }) => {
+          console.info(
+            'horizon frames',
+            Object.fromEntries(
+              Object.entries(frames).map(([name, frame]) => [
+                name,
+                { rawBytes: frame.length, base64Chars: 4 * Math.ceil(frame.length / 3) },
+              ]),
+            ),
+          )
           expect(delta).toBe(attestationGrowth)
           seen.push(delta)
           for (const name of ['commit', 'Welcome', 'sealed GroupInfo + ledger']) {
             const frame = frames[name]
             if (frame == null) throw new Error('Missing horizon frame')
-            assertFrameFits(frame)
-            await connection.publish({
-              senderDID: identity.id,
-              topicID,
-              payload: frame,
-              retain: 'log',
-            })
+            measuredFrames.push(frame)
           }
         },
       }),
     ).toBe(true)
     expect(seen).toHaveLength(2)
-    const stored = await connection.fetchTopic({ subscriberDID: identity.id, topicID, limit: 10 })
-    expect(stored.messages).toHaveLength(6)
+    for (const frame of measuredFrames) {
+      assertFrameFits(frame)
+      await connection.publish({ senderDID: identity.id, topicID, payload: frame, retain: 'log' })
+    }
+    const stored: Array<Uint8Array> = []
+    let after: string | undefined
+    while (stored.length < measuredFrames.length) {
+      const page = await connection.fetchTopic({
+        subscriberDID: identity.id,
+        topicID,
+        limit: 10,
+        after,
+      })
+      expect(page.messages.length).toBeGreaterThan(0)
+      stored.push(...page.messages.map((message) => message.payload))
+      after = page.messages.at(-1)?.sequenceID
+    }
+    expect(stored).toHaveLength(6)
+    expect(stored).toEqual(measuredFrames)
   } finally {
     await hub.dispose()
   }

@@ -42,7 +42,7 @@ test('mixed history gains a distinct denial every fourth event', async () => {
 
 test('measures signed controller history and repeated copies', async () => {
   const rows = await logMeasurements()
-  expect(HISTORY_HORIZON).toBe(786_432)
+  expect(HISTORY_HORIZON).toBe(2_379_223)
   expect(rows.every((row) => row.historyBytes > 0)).toBe(true)
 }, 180_000)
 

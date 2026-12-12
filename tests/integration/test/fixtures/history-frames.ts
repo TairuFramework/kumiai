@@ -6,6 +6,7 @@ import {
   createRecoveryRequest,
   exportGroupInfo,
   HISTORY_HORIZON,
+  historySize,
   ledgerEntryDigest,
   mintLeafCapability,
   mintTrustedGrant,
@@ -141,7 +142,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     if (exactHorizon && distribution === 'tree') {
       const prior = prefix.at(-2)
       if (prior == null) throw new Error('Missing rotation prior')
-      const gap = (HISTORY_HORIZON - 3 * historyBytes(prefix)) / 3
+      const gap = HISTORY_HORIZON - historyBytes(prefix)
       prefix[count - 1] = await createRotate({
         seed: seed,
         profile: 0,
@@ -191,8 +192,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       if (exactHorizon) {
         const priorRotate = rotations.at(-2)
         if (priorRotate == null) throw new Error('Missing proof rotation prior')
-        const sealSize =
-          HISTORY_HORIZON - 3 * historyBytes(prefix) - historyBytes(proof.slice(1)) - 7
+        const sealSize = HISTORY_HORIZON - historyBytes(prefix) - historyBytes(proof.slice(1)) - 7
         let matched = false
         for (let offset = -2; offset <= 2; offset++) {
           const rotation = await createRotate({
@@ -214,7 +214,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
               subject: target.id,
             }),
           ]
-          if (3 * historyBytes(prefix) + historyBytes(proof.slice(1)) === HISTORY_HORIZON) {
+          if (historyBytes(prefix) + historyBytes(proof.slice(1)) === HISTORY_HORIZON) {
             matched = true
             break
           }
@@ -442,7 +442,12 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
         },
       ])
     }
-    const history = 3 * historyBytes(prefix) + historyBytes(proof.slice(1))
+    const history = historySize({
+      tree: derived.members(),
+      entries: derived.ledger.map(({ verified }) => verified),
+    })
+    if (history !== historyBytes(prefix) + historyBytes(proof.slice(1)))
+      throw new Error('History measurement differs from the complete candidate ledger')
     const measured = {
       history,
       frames: Object.fromEntries(
@@ -468,8 +473,8 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       while (
         near + 1 <= log.length &&
         (distribution === 'tree'
-          ? 3 * (sums[near + 1] ?? 0)
-          : 3 * jsonBytes(inception).length + (sums[near + 1] ?? 0) + 337) <= HISTORY_HORIZON
+          ? (sums[near + 1] ?? 0)
+          : jsonBytes(inception).length + (sums[near + 1] ?? 0) + 337) <= HISTORY_HORIZON
       )
         near++
       const horizon = await measure({ count: near, distribution, consumer, exactHorizon: true })
