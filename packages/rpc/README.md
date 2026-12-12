@@ -349,6 +349,8 @@ The intent is read at startup and while it blocks recovery. Between those reads 
 A heal requested before or during the block survives it. After an operation lifts the last block,
 recovery resumes by itself once that operation settles. A failed `recover()` with a retryable outcome,
 including a block, counts as a recovery request. Repair without a recovery request starts nothing.
+The resumed attempt reports `trigger: 'automatic'`, and its owed entries come back from a later
+operation, not from the failed `recover()` call.
 
 After a restart, a delegated attempt without a stored position is replayed before any chain lookup,
 even after its delegation expires. A record with a stored position is not sent again.

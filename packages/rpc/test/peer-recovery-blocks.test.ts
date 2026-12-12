@@ -1,3 +1,4 @@
+import { setTimeout as nativeDelay } from 'node:timers/promises'
 import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import { hubErrorFromCode } from '@kumiai/hub-protocol'
 import {
@@ -351,6 +352,49 @@ test.each(['confirmed', 'silent'] as const)(
     expect(reads).not.toHaveBeenCalled()
   },
 )
+
+test('a confirmed candidate discarded by a block is not adopted', async () => {
+  const s = await delegatedPeers()
+  await s.alice.peer.replay()
+  s.lookups.push(({ nodes = [] }) =>
+    chainInfo(nodes.map((nodeID) => ({ nodeID, state: 'live', adoptedChild: null, head: null }))),
+  )
+  s.publications.push('0010')
+  s.verdicts.push('confirmed')
+  const publish = s.hub.publish.bind(s.hub)
+  const abandoned = vi.spyOn(s.alice.recoveryJournal, 'abandoned')
+  let blocked = false
+  s.hub.publish = async (params) => {
+    if (
+      !blocked &&
+      params.senderDID === 'alice' &&
+      decodeHandshakeFrame(params.payload).kind === HANDSHAKE_KIND.recoveryConfirmRequest
+    ) {
+      blocked = true
+      abandoned.mockImplementation(async () => {
+        await drainUntil({
+          done: () => s.verdicts.length === 0,
+          description: 'confirmation verdict sent',
+        })
+        await nativeDelay(50)
+        throw new RecoveryRecordError({ publishID: 'broken', cause: new Error('malformed') })
+      })
+      void s.alice.peer.replay()
+    }
+    return publish(params)
+  }
+  await expect(s.finish()).resolves.toMatchObject({ advanced: false })
+  expect(blocked).toBe(true)
+  expect(s.alice.mls.epoch()).toBe(1)
+  const attempts = s.events.filter((event) => event.phase === 'started').length
+  abandoned.mockRestore()
+  await s.alice.peer.replay()
+  await drainUntil({
+    done: () => s.events.filter((event) => event.phase === 'started').length > attempts,
+    description: 'recovery resumes after repair',
+    timeoutMs: 2000,
+  })
+})
 
 test.each(['floor', 'policy'] as const)(
   'repair does not resume recovery while a %s refusal holds it',
