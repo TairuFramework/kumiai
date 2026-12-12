@@ -130,8 +130,12 @@ function authenticationFor(holder: DeviceDenyHolder): NativeContext['authService
     get yield() {
       return holder.yield
     },
-    controllerHeadCache: holder.controllerHeadCache,
-    resolveControllerChain: holder.resolveControllerChain,
+    get controllerHeadCache() {
+      return holder.controllerHeadCache
+    },
+    get resolveControllerChain() {
+      return holder.resolveControllerChain
+    },
     tokens: () => holder.tokens(),
     deviceDenySet: () => holder.provider(),
     judging: () => holder.judging?.() ?? { stage: 'full', mode: 'admit' },

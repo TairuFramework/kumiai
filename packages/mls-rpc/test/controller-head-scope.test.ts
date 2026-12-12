@@ -186,7 +186,10 @@ test('a handle published by a committed transaction resolves through the base sc
     })
   })
   f.calls.length = 0
-  await f.registry.readHandle({ groupID: f.groupID, fn: f.probe })
+  await f.registry.withReceiveHandle(f.groupID, async (handle) => {
+    await f.probe(handle)
+    return { result: undefined, accepted: 0 }
+  })
   expect(f.calls).toEqual([f.scopes.base])
 })
 
@@ -200,12 +203,10 @@ test('a rolled back transaction leaves the shared handle on the base resolver', 
     }),
   ).rejects.toThrow('Rollback')
   f.calls.length = 0
-  await f.registry.readHandle({
-    groupID: f.groupID,
-    fn: async (handle) => {
-      await f.probe(handle)
-      expect(serializeGroupState(handle)).toEqual(before)
-    },
+  await f.registry.withReceiveHandle(f.groupID, async (handle) => {
+    await f.probe(handle)
+    expect(serializeGroupState(handle)).toEqual(before)
+    return { result: undefined, accepted: 0 }
   })
   expect(f.calls).toEqual([f.scopes.base])
 })
@@ -217,7 +218,10 @@ test('a host with only the plain resolver keeps using it in every scope', async 
     await f.registry.readHandle({ groupID: f.groupID, scope, fn: f.probe })
     await f.registry.withHandle({ groupID: f.groupID, scope, fn: f.probe })
   })
-  await f.registry.readHandle({ groupID: f.groupID, fn: f.probe })
+  await f.registry.withReceiveHandle(f.groupID, async (handle) => {
+    await f.probe(handle)
+    return { result: undefined, accepted: 0 }
+  })
   expect(f.calls.length).toBeGreaterThan(2)
   expect(f.calls.every((scope) => scope === 'plain')).toBe(true)
 })
@@ -236,7 +240,10 @@ test('restoring a group whose other member reset their controller resolves the o
       },
     })
   })
-  await f.registry.readHandle({ groupID: f.groupID, fn: f.probe })
+  await f.registry.withReceiveHandle(f.groupID, async (handle) => {
+    await f.probe(handle)
+    return { result: undefined, accepted: 0 }
+  })
 })
 
 test.each(['cold', 'cached', 'intent'] as const)(
@@ -261,7 +268,10 @@ test.each(['cold', 'cached', 'intent'] as const)(
       await f.probe(working)
     })
     f.calls.length = 0
-    await f.registry.readHandle({ groupID: f.groupID, fn: f.probe })
+    await f.registry.withReceiveHandle(f.groupID, async (handle) => {
+      await f.probe(handle)
+      return { result: undefined, accepted: 0 }
+    })
     expect(f.calls).toEqual([f.scopes.base])
   },
 )
@@ -274,6 +284,9 @@ test('seeding a transaction-bound handle publishes it with the base resolver', a
     await f.registry.readHandle({ groupID: f.groupID, scope, fn: f.probe })
   })
   f.calls.length = 0
-  await f.registry.readHandle({ groupID: f.groupID, fn: f.probe })
+  await f.registry.withReceiveHandle(f.groupID, async (handle) => {
+    await f.probe(handle)
+    return { result: undefined, accepted: 0 }
+  })
   expect(f.calls).toEqual([f.scopes.base])
 })

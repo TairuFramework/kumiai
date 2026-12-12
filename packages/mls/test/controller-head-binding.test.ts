@@ -884,3 +884,52 @@ test('rebinding a controller resolver preserves the checkpoint, context, listene
   handle.confirmAdopted()
   expect(revoked).toHaveLength(1)
 })
+
+import { nativeContext } from '../src/engine/native-state.js'
+
+test.each(['rebind', 'scoped clone'] as const)(
+  'context credential validation uses the current resolver after a %s',
+  async (operation) => {
+    const f = await groups()
+    const chain = [
+      ...f.chain,
+      await rotateChain({
+        seed: new Uint8Array(32).fill(122),
+        profile: 0,
+        did: f.controllerID,
+        chain: f.chain,
+      }),
+    ]
+    f.answers.set(f.controllerID, chain)
+    const binding = await f.binding(f.alice, chain)
+    const { newGroup: group } = await renewLeaf({
+      now: Date.now,
+      group: f.own,
+      binding,
+      capabilityTokens: f.tokens.slice(-1),
+    })
+    const credential = makeEngineCredential({ identity: f.alice, controller: binding })
+    const batches = [[{ credential, signaturePublicKey: f.alice.publicKey }]]
+    const originalContext = engineContextFor(group)
+    expect(
+      await nativeContext(originalContext).authService.validateCredentialBatch(batches),
+    ).toEqual({
+      kind: 'ok',
+    })
+    const resolveControllerChain = vi.fn(async () => chain)
+    const handle = operation === 'scoped clone' ? group.clone({ resolveControllerChain }) : group
+    if (operation === 'rebind') handle.setControllerChainResolver(resolveControllerChain)
+    f.answers.clear()
+    const context = engineContextFor(handle)
+    if (operation === 'rebind') expect(context).toBe(originalContext)
+    else expect(context).not.toBe(originalContext)
+    expect(await nativeContext(context).authService.validateCredentialBatch(batches)).toEqual({
+      kind: 'ok',
+    })
+    expect(resolveControllerChain).toHaveBeenCalledTimes(1)
+    expect(resolveControllerChain).toHaveBeenCalledWith({
+      controllerID: f.controllerID,
+      head: binding.head,
+    })
+  },
+)
