@@ -238,3 +238,27 @@ Planning against the source corrected three points. They change no approved beha
    the refusal does not apply. Once PR 5 subscribes to the bound ID, a delegated publish must not
    require a working subscription, and the refused commit topic must be re-armed after the rejoiner
    proves at the child.
+
+## Amendment: an unconfirmed recovery commit is replaced when its request key expires
+
+Approved by the user on 2026-12-12. This one changes behaviour, for every group.
+
+A requester that published a recovery commit keeps it and asks again until a member confirms it. Two
+cases never end: a member that has moved past the commit's epoch cannot derive the confirmation key,
+and a requester whose request key has expired cannot open a verdict. Requiring the journal removes
+the old escape, which published a new commit on every retry.
+
+- The requester holds its request key for a stated time: 120 seconds, or the recovery deadline if
+  that is longer. The peer states this time to the port when it creates the request.
+- When an attempt ends unconfirmed and that time has passed, the peer marks the record abandoned at
+  its position, drops the candidate, and lets the next attempt request a fresh GroupInfo. The
+  candidate was never adopted, so no local state is lost. The owed-entry intent is kept.
+- A replacement is published only after a member answers with a fresh GroupInfo, and the old record
+  is abandoned first, so at most one recovery commit is live. The log can still collect abandoned
+  ones, at most one for each expiry.
+- The limit of one fresh publication per session still applies after a superseded or refused
+  confirmation in an unanchored group. It does not apply after an expiry.
+- A commit whose position is unknown is never abandoned this way: it is published again under its
+  own `publishID` first.
+- A commit that was already confirmed is never abandoned this way, even if its adoption is still
+  being retried.
