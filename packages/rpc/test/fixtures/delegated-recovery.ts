@@ -23,6 +23,7 @@ import {
 import { createRuntime } from '@sozai/runtime'
 import { expect, onTestFinished, vi } from 'vitest'
 
+import { decodeCommitFrame } from '../../src/commit-frame.js'
 import type { PendingRecovery } from '../../src/crypto.js'
 import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../../src/handshake.js'
 import {
@@ -32,7 +33,8 @@ import {
   encodeRecoveryVerdict,
 } from '../../src/recovery.js'
 import { confirmationTag } from '../../src/recovery-confirmation.js'
-import { encodeOwedIntent } from '../../src/recovery-record.js'
+import type { RecoveryRecord } from '../../src/recovery-journal.js'
+import { encodeOwedIntent, openRecoveryRecord } from '../../src/recovery-record.js'
 import { commitTopic } from '../../src/topic.js'
 import { createFakeCrypto, fakeEpochSecret } from './fake-crypto.js'
 import { createMemoryGroupMLS, sealMemoryRecoveryVerdict } from './memory-group-mls.js'
@@ -179,7 +181,7 @@ export async function delegatedPeers(
   const bob = make('bob')
   await bob.peer.resync()
   await bob.peer.dispose()
-  const alice = make('alice')
+  let alice = make('alice')
   const publish = hub.publish.bind(hub)
   const published: Array<HubPublishParams> = []
   const verdicts: Array<'superseded' | 'confirmed' | 'refused'> = []
@@ -197,6 +199,8 @@ export async function delegatedPeers(
     }
     return fetch(params)
   })
+  const accepted = new Map<string, string>()
+  let restartRecord: RecoveryRecord | null = null
   const replayBytes = new Map<string, HubPublishParams>()
   const validatePublication = (params: HubPublishParams) => {
     expect(params.topicID).toBe(topic)
@@ -215,7 +219,17 @@ export async function delegatedPeers(
     expect(delegation.chainID).toEqual(chainID)
     expect(delegation.parent).toEqual(deriveNodeID({ chainID, publicKey: parentKey }))
     expect(delegation.requesterDID).toBe(params.senderDID)
-    expect(delegation.notAfter).toBeGreaterThanOrEqual(Math.floor(Date.now() / 1000))
+    if (!replayBytes.has(params.publishID ?? '')) {
+      if (restartRecord != null && restartRecord.publishID === params.publishID) {
+        const record = openRecoveryRecord(restartRecord)
+        expect(params.expectedHead).toBe(record.attempt.expectedHead)
+        expect(transition.rotation).toEqual(record.attempt.delegated?.rotation)
+        expect(transition.delegation).toEqual(record.attempt.delegated?.delegation)
+        expect(decodeCommitFrame(decodeHandshakeFrame(params.payload).payload).commit).toEqual(
+          record.attempt.commit,
+        )
+      } else expect(delegation.notAfter).toBeGreaterThanOrEqual(Math.floor(Date.now() / 1000))
+    }
     const rotation = verifyHubStatement({
       signed: decodeSignedHubStatement(transition.rotation),
       publicKey: delegation.delegateKey,
@@ -246,7 +260,12 @@ export async function delegatedPeers(
       beforePublish?.()
       published.push(params)
       script.calls.push({ publication: params })
-      return script.publish()
+      const result = await script.publish()
+      if (params.publishID == null) throw new Error('Missing publication ID')
+      const position = accepted.get(params.publishID)
+      if (position != null) expect(result.sequenceID).toBe(position)
+      accepted.set(params.publishID, result.sequenceID)
+      return result
     }
     const result = await publish(params)
     const frame = decodeHandshakeFrame(params.payload)
@@ -327,7 +346,14 @@ export async function delegatedPeers(
   }
   return {
     ...script,
+    accepted,
+    get candidate() {
+      return candidate
+    },
     refusedReads,
+    allowCommitReads: () => {
+      refuseReads = false
+    },
     refuseCommitReads: () => {
       refuseReads = true
     },
@@ -336,7 +362,26 @@ export async function delegatedPeers(
     candidateDiscards,
     validatePublication,
     hub,
-    alice,
+    get alice() {
+      return alice
+    },
+    restart: async () => {
+      await alice.peer.dispose()
+      alice.recoveryJournal.revive()
+      restartRecord = alice.recoveryJournal.record()
+      alice = makeMLSPeer({
+        hub,
+        localDID: 'alice',
+        recoverySecret,
+        options: {
+          restartOf: alice,
+          runtime: createRuntime({ monotonicNow: () => Date.now() }),
+          recovery: { timeoutMs: 120, deadlineMs: 600, getDelayMs: () => 5 },
+        },
+      })
+      onTestFinished(() => alice.peer.dispose())
+      return alice
+    },
     bob,
     topic,
     finish,

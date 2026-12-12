@@ -290,7 +290,8 @@ The key is retained for 120 seconds, or the recovery deadline if longer. After e
 unconfirmed candidate with a known publication position is durably abandoned before a later
 attempt requests fresh GroupInfo and publishes a replacement. Without a responding member no
 replacement is published. A candidate whose local adoption has started is retained. Owed entries survive
-replacement; superseded and refused confirmations retain the one-fresh-publication session limit.
+replacement. For groups without a hub anchor, superseded and refused confirmations retain the
+one-fresh-publication session limit.
 
 Automatic healing and calls to `recover()` share one in-flight attempt. Joiners get its result or
 error; they do not start another attempt. Owed `reenact` entries are kept until the first
@@ -326,6 +327,30 @@ Bootstrap intents name their recovery `publishID`.
 A restart finalises bootstrap only for an adopted or already cleared publication.
 An unresolved successor lookup preserves `awaitingBootstrap` until reconciliation proves the outcome.
 Only a lost, abandoned or proven unadopted publication moves its entries into `inFlight` for a later heal.
+
+Malformed recovery envelopes, unsupported content versions and malformed intents raise
+`RecoveryRecordError`. For a record the error names its `publishID`; for an intent it has
+`publishID: null`. Recovery is blocked without changing that row. The host may repair or remove
+it; reconciliation reads it again and lifts that source's block without a restart. Intent writes
+are refused while the intent is blocked, and owed entries remain stored until it is readable.
+
+`RecoveryConsistencyError` means a delegated child exists but the hub refused both exact-byte
+replays. It names the publication and child and keeps the record. The host should investigate the
+hub and journal before calling `recover()` to retry, or restarting. Removing the row or replacing
+it under another publication ID also lifts this block. Record, intent and consistency blocks are
+independent; repairing one does not clear another. Blocked recovery schedules no retry timer,
+while commit application and catch-up continue.
+
+After a restart, a delegated attempt without a stored position is replayed before any chain lookup,
+even after its delegation expires. A record with a stored position is not sent again.
+An accepted attempt without a matching local adoption fingerprint is abandoned at its original position.
+A refused attempt keeps the owed-entry intent and is retried with a fresh request and delegation
+against the parent's current head.
+
+Delegations live for 600 seconds on the responder's clock.
+The hub accepts `now <= notAfter <= now + 900` seconds.
+This allows a responder clock up to 300 seconds ahead, or 600 seconds behind minus delivery time.
+Larger skew causes refusal and is not repaired by retrying.
 
 ## Controller adoption
 

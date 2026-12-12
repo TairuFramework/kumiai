@@ -12,6 +12,7 @@ import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
 import { commitTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
+import { chainInfo, delegatedPeers } from './fixtures/delegated-recovery.js'
 import { memoryEntryID } from './fixtures/memory-group-mls.js'
 import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 import { readOwedIntent, readRecoveryRecord } from './fixtures/recovery-record.js'
@@ -402,4 +403,39 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
       count: 2,
     })
   })
+})
+
+describe('delegated recovery crash boundaries', { concurrent: false }, () => {
+  test.each(['put', 'markPublished', 'adoption'] as const)(
+    'restart resolves one accepted child after a crash at %s',
+    async (boundary) => {
+      const s = await delegatedPeers()
+      s.lookups.push(({ nodes }) =>
+        chainInfo(
+          (nodes ?? []).map((nodeID) => ({
+            nodeID,
+            state: 'live',
+            head: null,
+            adoptedChild: null,
+          })),
+        ),
+      )
+      if (boundary === 'put') s.alice.recoveryJournal.crashAt({ method: 'put', applied: true })
+      else
+        s.alice.recoveryJournal.crashAt({
+          method: 'markPublished',
+          applied: boundary === 'adoption',
+        })
+      if (boundary !== 'put') s.publications.push('001')
+      await expect(s.finish()).rejects.toThrow('crashed')
+      const stored = s.alice.recoveryJournal.record()
+      if (stored == null) throw new Error('Missing durable record')
+      if (boundary !== 'adoption') s.publications.push('001')
+      await s.restart()
+      await s.alice.peer.replay()
+      expect(s.accepted).toEqual(new Map([[stored.publishID, '001']]))
+      expect(s.alice.recoveryJournal.record()).toMatchObject({ position: '001', abandoned: true })
+      expect(s.published).toHaveLength(boundary === 'markPublished' ? 2 : 1)
+    },
+  )
 })
