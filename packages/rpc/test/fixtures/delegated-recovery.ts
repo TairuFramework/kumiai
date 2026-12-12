@@ -26,6 +26,7 @@ import { expect, onTestFinished, vi } from 'vitest'
 import { decodeCommitFrame } from '../../src/commit-frame.js'
 import type { PendingRecovery } from '../../src/crypto.js'
 import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../../src/handshake.js'
+import type { RecoveryEvent } from '../../src/peer.js'
 import {
   decodeRecoveryConfirmRequest,
   decodeRecoveryRequest,
@@ -86,6 +87,7 @@ type DelegatedPeersOptions = {
   anchored?: boolean
   queuedApp?: boolean
   owed?: Array<string>
+  refusalReason?: 'floor' | 'policy'
 }
 
 export async function delegatedPeers(
@@ -97,6 +99,7 @@ export async function delegatedPeers(
     anchored = true,
     queuedApp = false,
     owed = [],
+    refusalReason = 'floor',
   } = typeof options === 'boolean' ? { withChain: options, anchored: withAnchor } : options
   controlRecoveryClock(5)
   const script = scriptedChain()
@@ -110,6 +113,7 @@ export async function delegatedPeers(
   const candidateDiscards: Array<{ requestID: string; discard: () => void }> = []
   const requestDiscards: Array<string> = []
   const requests: Array<string> = []
+  const events: Array<RecoveryEvent> = []
   let candidate: PendingRecovery | null = null
   const make = (localDID: string) => {
     const crypto = createFakeCrypto({ epoch: 1, localDID, hubAnchor })
@@ -166,6 +170,9 @@ export async function delegatedPeers(
       recoverySecret,
       options: {
         appOutbox,
+        onRecovery: (event) => {
+          events.push(event)
+        },
         recoveryJournal: createMemoryRecoveryJournal({
           intent: encodeOwedIntent({ owed, awaitingBootstrap: null }),
         }),
@@ -299,7 +306,7 @@ export async function delegatedPeers(
         signer: 'bob',
         verdict:
           verdict === 'refused'
-            ? { ...binding, verdict, reason: 'floor' }
+            ? { ...binding, verdict, reason: refusalReason }
             : verdict === 'superseded'
               ? { ...binding, verdict }
               : {
@@ -346,6 +353,7 @@ export async function delegatedPeers(
   }
   return {
     ...script,
+    events,
     accepted,
     get candidate() {
       return candidate

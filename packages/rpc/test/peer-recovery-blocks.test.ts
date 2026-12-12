@@ -9,6 +9,7 @@ import {
 import { createRuntime } from '@sozai/runtime'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
+import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent } from '../src/peer.js'
 import { RecoveryConsistencyError } from '../src/recovery-publication.js'
 import { RecoveryRecordError } from '../src/recovery-record.js'
@@ -136,10 +137,10 @@ test.each(['record', 'intent', 'consistency'] as const)(
     await s.alice.peer.replay()
     await vi.advanceTimersByTimeAsync(5000)
     expect(s.asked).not.toHaveBeenCalled()
-    s.block()
-    await s.alice.peer.replay()
-    expect(s.events).toHaveLength(2)
     if (source !== 'intent') {
+      s.block()
+      await s.alice.peer.replay()
+      expect(s.events).toHaveLength(2)
       s.block('other')
       await s.alice.peer.replay()
       expect(s.events).toHaveLength(3)
@@ -203,18 +204,6 @@ test('a requested heal resumes after replay in a group without a hub anchor', as
   })
 })
 
-test('a different block source produces another notice', async () => {
-  const s = await blockedPeer('record')
-  const intent = vi.spyOn(s.alice.recoveryJournal, 'getIntent')
-  intent.mockResolvedValue(new Uint8Array([99]))
-  await s.alice.peer.replay()
-  expect(s.events).toHaveLength(2)
-  expect(s.events[1]).toMatchObject({ error: { publishID: null } })
-  s.repair()
-  await s.alice.peer.replay()
-  expect(s.asked).not.toHaveBeenCalled()
-})
-
 test.each(['replay', 'recover'] as const)(
   'a scheduled retry survives a block found through %s',
   async (operation) => {
@@ -249,7 +238,7 @@ test.each(['replay', 'recover'] as const)(
 )
 
 test.each([true, false])(
-  'a consumer publication block preserves only an existing pending heal: %s',
+  'a consumer publication block requests recovery after repair with a pending heal: %s',
   async (pendingHeal) => {
     const s = await delegatedPeers()
     await s.alice.peer.replay()
@@ -294,15 +283,115 @@ test.each([true, false])(
     await s.alice.recoveryJournal.clear(record.publishID)
     s.setReply(false)
     await s.alice.peer.replay()
-    if (pendingHeal) {
-      await drainUntil({
-        done: () => s.requests.length > requests,
-        description: 'consumed heal resumes after publication repair',
-        timeoutMs: 2000,
-      })
-    } else {
-      await vi.advanceTimersByTimeAsync(5000)
-      expect(s.requests).toHaveLength(requests)
-    }
+    await drainUntil({
+      done: () => s.requests.length > requests,
+      description: 'recovery resumes after publication repair',
+      timeoutMs: 2000,
+    })
   },
 )
+
+test.each(['confirmed', 'silent'] as const)(
+  'replay during %s confirmation leaves the live attempt in control of its intent',
+  async (verdict) => {
+    const s = await delegatedPeers()
+    await s.alice.peer.replay()
+    s.lookups.push(({ nodes = [] }) =>
+      chainInfo(nodes.map((nodeID) => ({ nodeID, state: 'live', adoptedChild: null, head: null }))),
+    )
+    s.publications.push('0010')
+    if (verdict === 'confirmed') s.verdicts.push('confirmed')
+    const publish = s.hub.publish.bind(s.hub)
+    const reads = vi.spyOn(s.alice.recoveryJournal, 'getIntent')
+    let replayed = false
+    s.hub.publish = async (params) => {
+      if (
+        !replayed &&
+        params.senderDID === 'alice' &&
+        decodeHandshakeFrame(params.payload).kind === HANDSHAKE_KIND.recoveryConfirmRequest
+      ) {
+        replayed = true
+        reads.mockResolvedValue(new Uint8Array([99]))
+        await s.alice.peer.replay()
+      }
+      return publish(params)
+    }
+    if (verdict === 'confirmed') {
+      await expect(s.finish()).resolves.toMatchObject({ advanced: true })
+      expect(s.alice.mls.epoch()).toBe(2)
+      await s.alice.peer.replay()
+      await s.alice.peer.resync()
+    } else {
+      await publishCommit({
+        hub: s.hub,
+        senderDID: 'bob',
+        recoverySecret: new Uint8Array(32).fill(0x93),
+        epoch: 5,
+      })
+      await s.alice.peer.resync()
+      await drainUntil({ done: () => replayed, description: 'confirmation replay' })
+      await drainUntil({
+        done: async () => {
+          await vi.advanceTimersByTimeAsync(10)
+          return s.events.some(
+            (event) => event.phase === 'failed' && event.reason === 'unconfirmed',
+          )
+        },
+        description: 'unconfirmed attempt settles',
+      })
+      const attempts = s.events.filter((event) => event.phase === 'started').length
+      await vi.advanceTimersByTimeAsync(1000)
+      await drainUntil({
+        done: () => s.events.filter((event) => event.phase === 'started').length > attempts,
+        description: 'scheduled retry starts',
+        timeoutMs: 2000,
+      })
+    }
+    expect(replayed).toBe(true)
+    expect(reads).not.toHaveBeenCalled()
+  },
+)
+
+test.each(['floor', 'policy'] as const)(
+  'repair does not resume recovery while a %s refusal holds it',
+  async (refusalReason) => {
+    const s = await delegatedPeers({ refusalReason })
+    s.lookups.push(({ nodes = [] }) =>
+      chainInfo(nodes.map((nodeID) => ({ nodeID, state: 'live', adoptedChild: null, head: null }))),
+    )
+    s.publications.push('0010')
+    s.verdicts.push('refused')
+    await s.finish()
+    expect(s.events.at(-1)).toMatchObject({
+      phase: 'failed',
+      reason: refusalReason === 'floor' ? 'renewal-required' : 'refused',
+    })
+    const requests = s.requests.length
+    const get = vi
+      .spyOn(s.alice.recoveryJournal, 'get')
+      .mockRejectedValue(
+        new RecoveryRecordError({ publishID: 'broken', cause: new Error('malformed') }),
+      )
+    await s.alice.peer.replay()
+    await publishCommit({
+      hub: s.hub,
+      senderDID: 'bob',
+      recoverySecret: new Uint8Array(32).fill(0x93),
+      epoch: 5,
+    })
+    await s.alice.peer.resync()
+    get.mockRestore()
+    await s.alice.peer.replay()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(s.requests).toHaveLength(requests)
+    expect(vi.getTimerCount()).toBe(0)
+  },
+)
+
+test('a record read error without a publication ID has its own source notice', async () => {
+  const s = await blockedPeer('intent')
+  s.get.mockRejectedValue(new RecoveryRecordError({ publishID: null, cause: new Error('record') }))
+  await s.alice.peer.replay()
+  await s.alice.peer.replay()
+  expect(s.events).toHaveLength(2)
+})

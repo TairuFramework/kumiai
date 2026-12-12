@@ -344,9 +344,11 @@ while commit application and catch-up continue. Each block reaches `onRecovery` 
 own failure event counts as that notice. A block notice raised outside an attempt has no preceding
 `started` event. Repeated reconciliations do not repeat it; a lifted block
 that returns, a different source or a different `publishID` produces another notice.
-Startup, `replay()`, `resync()`, commit reconciliation and recovery attempts read the journal again.
+Startup, `replay()`, commit reconciliation and recovery attempts read the journal.
+The intent is read at startup and while it blocks recovery. Between those reads the peer owns it.
 A heal requested before or during the block survives it. After an operation lifts the last block,
-recovery resumes by itself once that operation settles. Repair without a requested heal starts nothing.
+recovery resumes by itself once that operation settles. A failed `recover()` with a retryable outcome,
+including a block, counts as a recovery request. Repair without a recovery request starts nothing.
 
 After a restart, a delegated attempt without a stored position is replayed before any chain lookup,
 even after its delegation expires. A record with a stored position is not sent again.
