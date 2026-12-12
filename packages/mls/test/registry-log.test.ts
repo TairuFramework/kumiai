@@ -16,7 +16,6 @@ import {
 import { normalizeDID } from '@kokuin/token'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import * as controllerLogModule from '../src/controller-log.js'
 import { foldControllerLog } from '../src/controller-log.js'
 import type { FoldDrop, FoldInput } from '../src/fold.js'
 import { attestTreeTime } from '../src/group-lifecycle.js'
@@ -26,6 +25,7 @@ import * as registry from '../src/registry.js'
 import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureHead } from './fixtures/controller-head.js'
+import { countingProvider } from './fixtures/counting-provider.js'
 import { engineState } from './fixtures/engine.js'
 import { belowGateWelcome, pipelineGroup } from './fixtures/lifecycle-pipeline.js'
 
@@ -768,19 +768,26 @@ test('empty log entries introduce no authenticated data and are refused', async 
   ).rejects.toThrow()
 })
 
-test('sixteen renewal entries replay with linear authenticated event folding', async () => {
+test('sixteen renewal entries replay with one check per signature', async () => {
   const count = 16
   const f = await buildEpoch({ members: 1, renewEvery: 100, until: count * 100 })
   const entries = [
     entry({ did: f.did, op: 'seed', proof: f.genesis }),
     ...f.deltas.map((delta) => entry({ did: f.did, op: 'log', proof: delta })),
   ]
-  const fold = vi.spyOn(controllerLogModule, 'foldControllerLog')
-  const result = await replay(f.did, entries)
-  const checks = fold.mock.calls.reduce((count, [{ log }]) => count + log.events.length, 0)
-  expect(result.drops).toEqual([])
-  expect(checks).toBeGreaterThan(0)
-  expect(checks).toBeLessThanOrEqual(2 * count + 2)
+  const { crypto, counts } = countingProvider()
+  const drops: Array<FoldDrop> = []
+  const result = await registry.foldControl({
+    tokens: fixtureLookup(),
+    entries,
+    anchor: { creatorDID: f.did, controller: f.did, version: 1 },
+    groupID,
+    onDrop: (drop) => drops.push(drop),
+    crypto,
+  })
+  expect(drops).toEqual([])
+  expect(counts.size).toBe(count + 2)
+  expect(new Set(counts.values())).toEqual(new Set([1]))
   const log = registry.recordedLogOf({ registry: result.registry, controller: f.did })
   if (log == null) throw new Error('Missing log')
   expect((await folded(f.did, log)).head).toEqual(f.head)

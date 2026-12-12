@@ -1402,6 +1402,6 @@ test('survivor-bearing removal shares chain verification across distinct epoch v
     const result = built(await f.build([survivor]))
     expect(result.newGroup.findMemberLeafIndex(f.device.id)).toBeDefined()
     expect(counter.counts.size).toBeGreaterThan(0)
-    expect([...counter.counts.values()]).toEqual([1, 2, 2, 2, 2])
+    expect([...counter.counts.values()]).toEqual([1, 1, 1, 1, 1])
   }
 })
