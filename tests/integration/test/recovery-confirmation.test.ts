@@ -1,4 +1,3 @@
-import { setTimeout as nativeDelay } from 'node:timers/promises'
 import { createNapiCrypto } from '@kokuin/crypto-napi'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
@@ -1009,22 +1008,24 @@ test('an expired unconfirmed request recovers after the responder advances witho
   })
   await vi.advanceTimersByTimeAsync(121_000)
   dropping = false
-  for (let round = 0; round < 3 && s.bobGroup().epoch !== s.aliceGroup().epoch; round++) {
-    let settled = false
-    const attempt = s.bob.recover().finally(() => {
-      settled = true
-    })
-    void attempt.catch(() => {})
-    await drainUntil({
-      done: async () => {
-        await nativeDelay(10)
-        await vi.advanceTimersByTimeAsync(60)
-        return settled
-      },
-      description: 'replacement recovery settles',
-    })
-    await attempt
-  }
+  const requests = () =>
+    s.published.filter((kind) => kind === HANDSHAKE_KIND.recoveryRequest).length
+  expect(requests()).toBe(1)
+  let expired = false
+  const expiring = s.bob.recover().finally(() => {
+    expired = true
+  })
+  void expiring.catch(() => {})
+  await drainUntil({
+    done: async () => {
+      if (!expired && requests() === 1) await vi.advanceTimersByTimeAsync(10)
+      return expired
+    },
+    description: 'unconfirmed recovery expires',
+  })
+  expect((await expiring).advanced).toBe(false)
+  expect((await completeRecovery(s.bob.recover())).advanced).toBe(true)
+  expect(requests()).toBe(2)
   expect(s.bobGroup().epoch).toBe(s.aliceGroup().epoch)
   expect(s.events.some((event) => event.phase === 'succeeded')).toBe(true)
   expect(s.published.filter((kind) => kind === HANDSHAKE_KIND.commit)).toHaveLength(2)
