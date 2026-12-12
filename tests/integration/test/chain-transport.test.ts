@@ -474,6 +474,7 @@ async function seedAccepted(s: Setup) {
   const sequenceID = journal.slot()?.acceptedAs
   if (sequenceID == null) throw new Error('Publish was not accepted')
   await committer.peer.dispose()
+  await s.a.adapter.dispose()
   await journal.put(entry)
   expect(journal.slot()?.acceptedAs).toBeUndefined()
   return { pending, rotation, transition, journal, entry, sequenceID }
@@ -624,6 +625,7 @@ for (const parentState of ['live', 'superseded', 'dead'] as const) {
     })
     expect(info?.nodes?.[0]?.state).toBe(parentState)
     await journal.put(replayEntry)
+    await s.a.adapter.dispose()
     const restart = await peerFixture({
       s,
       member: s.alice,
