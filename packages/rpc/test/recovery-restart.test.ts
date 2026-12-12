@@ -12,7 +12,12 @@ import {
   encodeRecoveryConfirmRequest,
   encodeRecoveryVerdict,
 } from '../src/recovery.js'
-import type { RecoveryRecord } from '../src/recovery-journal.js'
+import {
+  encodeRecoveryAttempt,
+  type OpenRecoveryRecord,
+  openRecoveryRecord,
+  recoveryIdentity,
+} from '../src/recovery-record.js'
 import { rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { sealMemoryRecoveryVerdict } from './fixtures/memory-group-mls.js'
@@ -22,6 +27,7 @@ import {
   makeMLSPeer,
   type TestPeer,
 } from './fixtures/peer.js'
+import { readOwedIntent, readRecoveryRecord } from './fixtures/recovery-record.js'
 import {
   prepareUnconfirmedRecovery,
   recovery,
@@ -101,7 +107,7 @@ async function crashAfterAdoption() {
   })
   await s.alice.peer.dispose()
   await attempt
-  const record = s.alice.recoveryJournal?.record()
+  const record = readRecoveryRecord(s.alice.recoveryJournal?.record())
   if (record == null) throw new Error('Missing adopted record')
   s.alice.recoveryJournal?.revive()
   return { s, record }
@@ -138,15 +144,22 @@ async function seedRecord({
       })
     ).sequenceID
   }
-  const record: RecoveryRecord = {
+  const record: OpenRecoveryRecord = openRecoveryRecord({
     publishID: crypto.randomUUID(),
-    expectedHead,
-    commit: pending.commit,
-    commitDigest: digestAppliedCommit(pending.commit),
-    epoch: pending.epoch,
-    requestID,
-    request,
-  }
+    identity: recoveryIdentity(pending.commit),
+    position: null,
+    fingerprint: null,
+    abandoned: false,
+    content: encodeRecoveryAttempt({
+      expectedHead,
+      commit: pending.commit,
+      epoch: pending.epoch,
+      requestID,
+      request,
+      freshIn: null,
+      delegated: null,
+    }),
+  })
   if (foreign) {
     await publishCommit({
       hub: s.hub,
@@ -163,7 +176,10 @@ async function seedRecord({
       expectedHead,
       payload: encodeHandshakeFrame({
         kind: HANDSHAKE_KIND.commit,
-        payload: encodeCommitFrame({ commit: record.commit, sealedEntries: new Uint8Array() }),
+        payload: encodeCommitFrame({
+          commit: record.attempt.commit,
+          sealedEntries: new Uint8Array(),
+        }),
       }),
     })
   }
@@ -247,7 +263,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     })
     await expect(s.alice.peer.recover()).rejects.toThrow('Publish response lost')
     expect(failed).toBe(true)
-    expect(s.alice.recoveryJournal?.record()?.position).toBeUndefined()
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())?.position).toBeNull()
     await finishAttempt(s.alice, s)
     expect(strands.filter((value) => value.kind === 'own-unmerged')).toEqual([])
     expect((await s.alice.appOutbox.getCommitCursor())?.stranded).not.toBe(true)
@@ -258,15 +274,15 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     const before = frames(s).length
     const { restartedAlice, strands } = await restartAlice(s)
     await restartedAlice.peer.replay()
-    expect(restartedAlice.recoveryJournal?.record()).toBeNull()
-    expect(restartedAlice.mls.epoch()).toBe(record.epoch)
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toBeNull()
+    expect(restartedAlice.mls.epoch()).toBe(record.attempt.epoch)
     expect(frames(s)).toHaveLength(before)
     expect(strands.filter((value) => value.kind === 'own-unmerged')).toEqual([])
     await s.bob.peer.commit({
       build: buildLedgerCommit({ member: s.bob, tokens: ['role:carol=member'] }),
     })
     await restartedAlice.peer.resync()
-    expect(restartedAlice.mls.epoch()).toBe(record.epoch + 1)
+    expect(restartedAlice.mls.epoch()).toBe(record.attempt.epoch + 1)
   })
 
   test.each([false, true])(
@@ -287,9 +303,9 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       await restartedAlice.peer.replay()
       await restartedAlice.peer.resync()
       expect(failed).toBe(transient)
-      expect(restartedAlice.mls.epoch()).toBe(record.epoch)
+      expect(restartedAlice.mls.epoch()).toBe(record.attempt.epoch)
       expect(events.filter((event) => event.phase === 'bootstrapped')).toHaveLength(1)
-      expect(s.alice.recoveryJournal?.intent()).toBeNull()
+      expect(readOwedIntent(s.alice.recoveryJournal?.intent())).toBeNull()
       const journal = s.alice.recoveryJournal
       if (journal == null) throw new Error('Missing recovery journal')
       const writes = vi.spyOn(journal, 'putIntent')
@@ -301,12 +317,16 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
 
   test('restart adoption clears a stranded cursor before a second restart', async () => {
     const { s, record } = await crashAfterAdoption()
-    await s.alice.appOutbox.putCommitCursor({ position: null, epoch: record.epoch, stranded: true })
+    await s.alice.appOutbox.putCommitCursor({
+      position: null,
+      epoch: record.attempt.epoch,
+      stranded: true,
+    })
     const { restartedAlice, strands } = await restartAlice(s)
     await restartedAlice.peer.replay()
     expect(await restartedAlice.appOutbox.getCommitCursor()).toEqual({
       position: record.position,
-      epoch: record.epoch,
+      epoch: record.attempt.epoch,
     })
     expect(strands.filter((value) => value.kind === 'own-unmerged')).toEqual([])
     const before = frames(s).length
@@ -337,7 +357,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     await restartedAlice.peer.replay()
     expect(events.filter((value) => value.phase === 'bootstrapped')).toEqual([])
     expect(restartedAlice.mls.epoch()).toBe(1)
-    expect(journal.intent()?.awaitingBootstrap).toBeNull()
+    expect(readOwedIntent(journal.intent())?.awaitingBootstrap).toBeNull()
   })
 
   test.each([false, true])(
@@ -353,15 +373,22 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       const sealed = await s.bob.mls.sealGroupInfo(request)
       const pending = await s.alice.mls.applyRecovery({ sealed, requestID })
       if (pending == null || 'renewalRequired' in pending) throw new Error('Missing candidate')
-      const record: RecoveryRecord = {
+      const record: OpenRecoveryRecord = openRecoveryRecord({
         publishID: crypto.randomUUID(),
-        expectedHead: null,
-        commit: pending.commit,
-        commitDigest: digestAppliedCommit(pending.commit),
-        epoch: pending.epoch,
-        requestID,
-        request,
-      }
+        identity: recoveryIdentity(pending.commit),
+        position: null,
+        fingerprint: null,
+        abandoned: false,
+        content: encodeRecoveryAttempt({
+          expectedHead: null,
+          commit: pending.commit,
+          epoch: pending.epoch,
+          requestID,
+          request,
+          freshIn: null,
+          delegated: null,
+        }),
+      })
       const published = await s.hub.publish({
         senderDID: 'alice',
         topicID: s.topicID,
@@ -370,7 +397,10 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
         expectedHead: null,
         payload: encodeHandshakeFrame({
           kind: HANDSHAKE_KIND.commit,
-          payload: encodeCommitFrame({ commit: record.commit, sealedEntries: new Uint8Array() }),
+          payload: encodeCommitFrame({
+            commit: record.attempt.commit,
+            sealedEntries: new Uint8Array(),
+          }),
         }),
       })
       const journal = createMemoryRecoveryJournal({ record })
@@ -378,7 +408,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       if (strandedCursor) {
         await s.alice.appOutbox.putCommitCursor({ position: null, epoch: 1, stranded: true })
       }
-      expect((await s.alice.mls.readCommitHeader(record.commit))?.epoch).toBeGreaterThan(
+      expect((await s.alice.mls.readCommitHeader(record.attempt.commit))?.epoch).toBeGreaterThan(
         s.alice.mls.epoch(),
       )
       const { restartedAlice, strands } = await restartAlice(s, { recoveryJournal: journal })
@@ -421,7 +451,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     'failed pruning preserves an applied %s and retries later',
     async (operation) => {
       const { s, journal, record } = await seedRecord({ landed: false })
-      const identity = { position: '000000000000', commitDigest: record.commitDigest }
+      const identity = { position: '000000000000', identity: record.identity }
       await journal.markAbandoned({ publishID: record.publishID, position: identity.position })
       await journal.clear(record.publishID)
       const { restartedAlice } = await restartAlice(s, { recoveryJournal: journal })
@@ -477,7 +507,9 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       mls: s.alice.mls.restart({ lineage: 'other', onAdvance: (e) => s.alice.crypto.setEpoch(e) }),
     })
     await restartedAlice.peer.replay()
-    expect(restartedAlice.recoveryJournal?.record()).toMatchObject({ abandoned: true })
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toMatchObject({
+      abandoned: true,
+    })
   })
 
   test('another commit at the expected head does not count as a lost race', async () => {
@@ -485,21 +517,21 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     const position = frames(s)[0]?.sequenceID
     const { restartedAlice } = await restartAlice(s, { recoveryJournal: journal })
     await restartedAlice.peer.replay()
-    expect(journal.record()).toMatchObject({ abandoned: true, position })
+    expect(readRecoveryRecord(journal.record())).toMatchObject({ abandoned: true, position })
   })
 
   test('a null expected head finds the record at the start of the log', async () => {
     const { s, journal } = await seedRecord()
     const { restartedAlice } = await restartAlice(s, { recoveryJournal: journal })
     await restartedAlice.peer.replay()
-    expect(journal.record()).toMatchObject({ abandoned: true })
+    expect(readRecoveryRecord(journal.record())).toMatchObject({ abandoned: true })
   })
 
   test('a different first successor clears the record and recovery runs normally', async () => {
     const { s, journal } = await seedRecord({ foreign: true })
     const { restartedAlice } = await restartAlice(s, { recoveryJournal: journal })
     await restartedAlice.peer.replay()
-    expect(journal.record()).toBeNull()
+    expect(readRecoveryRecord(journal.record())).toBeNull()
     const restartedBob = makeMLSPeer({
       hub: s.hub,
       localDID: 'bob',
@@ -525,7 +557,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     const { restartedAlice, events } = await restartAlice(s, { recoveryJournal: journal })
     await restartedAlice.peer.replay()
     await finishAttempt(restartedAlice, s)
-    expect(journal.record()).toEqual(record)
+    expect(readRecoveryRecord(journal.record())).toEqual(record)
     expect(
       publish.mock.calls.filter(
         ([params]) => params.senderDID === 'alice' && params.topicID === s.topicID,
@@ -545,9 +577,14 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
         ([params]) => params.senderDID === 'alice' && params.topicID === s.topicID,
       ),
     ).toEqual([
-      [expect.objectContaining({ publishID: record.publishID, expectedHead: record.expectedHead })],
+      [
+        expect.objectContaining({
+          publishID: record.publishID,
+          expectedHead: record.attempt.expectedHead,
+        }),
+      ],
     ])
-    expect(journal.record()).toMatchObject({ abandoned: true })
+    expect(readRecoveryRecord(journal.record())).toMatchObject({ abandoned: true })
   })
 
   test('an abandoned record never authorises a second fresh publication', async () => {
@@ -558,8 +595,10 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     await vi.advanceTimersByTimeAsync(10_000)
     await finishAttempt(restartedAlice, s)
     expect(frames(s)).toHaveLength(2)
-    expect(restartedAlice.recoveryJournal?.record()).toMatchObject({ freshIn: expect.any(String) })
-    expect(restartedAlice.recoveryJournal?.record()?.abandoned).toBeUndefined()
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toMatchObject({
+      attempt: { freshIn: expect.any(String) },
+    })
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())?.abandoned).toBe(false)
   })
 
   test('a superseded fresh publication after a restart publishes no third commit', async () => {
@@ -568,9 +607,9 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     const { restartedAlice, events } = await restartAlice(s)
     await restartedAlice.peer.replay()
     await finishAttempt(restartedAlice, s)
-    expect(restartedAlice.recoveryJournal?.record()).toMatchObject({
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toMatchObject({
       abandoned: true,
-      freshIn: expect.any(String),
+      attempt: { freshIn: expect.any(String) },
     })
     await finishAttempt(restartedAlice, s)
     await vi.advanceTimersByTimeAsync(10_000)
@@ -585,9 +624,9 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     await restartedAlice.peer.replay()
     await finishAttempt(restartedAlice, s)
     expect(events.at(-1)).toMatchObject({ phase: 'failed', reason: 'refused' })
-    expect(restartedAlice.recoveryJournal?.record()).toMatchObject({
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toMatchObject({
       abandoned: true,
-      freshIn: expect.any(String),
+      attempt: { freshIn: expect.any(String) },
     })
     await finishAttempt(restartedAlice, s)
     expect(frames(s)).toHaveLength(2)
@@ -625,11 +664,26 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     await finishAttempt(restartedAlice, s)
     expect(raced).toBe(true)
     expect(put.mock.calls).toHaveLength(2)
-    expect(put.mock.calls[0]?.[0].freshIn).toEqual(expect.any(String))
-    expect(put.mock.calls[1]?.[0].freshIn).toBe(put.mock.calls[0]?.[0].freshIn)
-    expect(restartedAlice.recoveryJournal?.record()).toMatchObject({
+    const first = put.mock.calls[0]?.[0]
+    const second = put.mock.calls[1]?.[0]
+    if (first == null || second == null) throw new Error('Missing journal writes')
+    const firstAttempt = openRecoveryRecord({
+      ...first,
+      position: null,
+      fingerprint: null,
+      abandoned: false,
+    }).attempt
+    const secondAttempt = openRecoveryRecord({
+      ...second,
+      position: null,
+      fingerprint: null,
+      abandoned: false,
+    }).attempt
+    expect(firstAttempt.freshIn).toEqual(expect.any(String))
+    expect(secondAttempt.freshIn).toBe(firstAttempt.freshIn)
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toMatchObject({
       abandoned: true,
-      freshIn: expect.any(String),
+      attempt: { freshIn: expect.any(String) },
     })
     const trace = restartedAlice.recoveryJournal?.trace() ?? []
     const abandoned = trace.findIndex((value) => value.startsWith('markAbandoned:'))
@@ -648,7 +702,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       position: before?.position ?? null,
       stranded: true,
     })
-    expect(journal.record()).toMatchObject({ abandoned: true })
+    expect(readRecoveryRecord(journal.record())).toMatchObject({ abandoned: true })
     const next = { ...s, alice: restartedAlice }
     {
       const { restartedAlice, strands } = await restartAlice(next)
@@ -656,7 +710,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       expect(strands).toContainEqual(
         expect.objectContaining({
           kind: 'ahead',
-          position: record.expectedHead,
+          position: record.attempt.expectedHead,
         }),
       )
       expect(strands.filter((value) => value.kind === 'own-unmerged')).toEqual([])
@@ -676,7 +730,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     const { restartedAlice, strands } = await restartAlice(s, { recoveryJournal: journal })
     await restartedAlice.peer.replay()
     await finishAttempt(restartedAlice, s)
-    expect(journal.record()?.publishID).not.toBe(record.publishID)
+    expect(readRecoveryRecord(journal.record())?.publishID).not.toBe(record.publishID)
     expect(strands.filter((value) => value.kind === 'own-unmerged')).toEqual([])
     const next = { ...s, alice: restartedAlice }
     {
@@ -685,7 +739,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       expect(strands).toContainEqual(
         expect.objectContaining({
           kind: 'ahead',
-          position: record.expectedHead,
+          position: record.attempt.expectedHead,
         }),
       )
       await finishAttempt(restartedAlice, s)
@@ -697,26 +751,26 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     const { s, journal, record } = await seedRecord({ ahead: true })
     const { restartedAlice } = await restartAlice(s, { recoveryJournal: journal })
     await restartedAlice.peer.replay()
-    const abandonedRecord = journal.record()
+    const abandonedRecord = readRecoveryRecord(journal.record())
     if (abandonedRecord?.position == null) throw new Error('Missing abandoned publication')
     await restartedAlice.peer.dispose()
     await journal.put({
       ...record,
       publishID: crypto.randomUUID(),
-      expectedHead: null,
+      content: encodeRecoveryAttempt({ ...record.attempt, expectedHead: null }),
     })
     const next = { ...s, alice: restartedAlice }
     {
       const { restartedAlice } = await restartAlice(next)
       await restartedAlice.peer.replay()
-      expect(journal.record()).toBeNull()
+      expect(readRecoveryRecord(journal.record())).toBeNull()
       expect((await restartedAlice.appOutbox.getCommitCursor())?.position).toBeNull()
       const afterClear = { ...s, alice: restartedAlice }
       {
         const { restartedAlice, strands } = await restartAlice(afterClear)
         await restartedAlice.peer.replay()
         expect(strands).toContainEqual(
-          expect.objectContaining({ kind: 'ahead', position: record.expectedHead }),
+          expect.objectContaining({ kind: 'ahead', position: record.attempt.expectedHead }),
         )
         expect(strands.filter((value) => value.kind === 'own-unmerged')).toEqual([])
       }
@@ -743,9 +797,9 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     const { s, journal, record } = await seedRecord({ ahead: true })
     const { restartedAlice } = await restartAlice(s, { recoveryJournal: journal })
     await restartedAlice.peer.replay()
-    const abandonedRecord = journal.record()
+    const abandonedRecord = readRecoveryRecord(journal.record())
     if (abandonedRecord?.position == null) throw new Error('Missing abandoned publication')
-    const identity = { position: abandonedRecord.position, commitDigest: record.commitDigest }
+    const identity = { position: abandonedRecord.position, identity: record.identity }
     expect(await journal.abandoned()).toEqual([identity])
     await restartedAlice.peer.dispose()
     await restartedAlice.appOutbox.putCommitCursor({
@@ -766,7 +820,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     const { restartedAlice, strands } = await restartAlice(s)
     await restartedAlice.peer.replay()
     await finishAttempt(restartedAlice, s)
-    const freshIn = restartedAlice.recoveryJournal?.record()?.freshIn
+    const freshIn = readRecoveryRecord(restartedAlice.recoveryJournal?.record())?.attempt.freshIn
     expect(freshIn).toEqual(expect.any(String))
     expect(strands.filter((value) => value.kind === 'own-unmerged')).toEqual([])
     await restartedAlice.peer.dispose()
@@ -776,7 +830,9 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       await restartedAlice.peer.replay()
       await finishAttempt(restartedAlice, s)
       expect(frames(s)).toHaveLength(3)
-      expect(restartedAlice.recoveryJournal?.record()?.freshIn).not.toBe(freshIn)
+      expect(
+        readRecoveryRecord(restartedAlice.recoveryJournal?.record())?.attempt.freshIn,
+      ).not.toBe(freshIn)
       expect(strands.filter((value) => value.kind === 'own-unmerged')).toEqual([])
     }
   })
@@ -805,7 +861,7 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     s.alice.recoveryJournal?.revive()
     const { restartedAlice } = await restartAlice(s)
     await restartedAlice.peer.replay()
-    expect(restartedAlice.recoveryJournal?.record()).toBeNull()
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toBeNull()
     await s.bob.peer.resync()
     await carol.peer.resync()
     expect(carol.mls.epoch()).toBe(restartedAlice.mls.epoch())
@@ -867,14 +923,14 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     })
     void s.alice.peer.recover().catch(() => {})
     await drainUntil({ done: () => release != null, description: 'held recovery publish' })
-    const record = s.alice.recoveryJournal?.record()
+    const record = readRecoveryRecord(s.alice.recoveryJournal?.record())
     expect(heldPublishID).toBe(record?.publishID)
     const { restartedAlice } = await restartAlice(s)
     await restartedAlice.peer.replay()
     if (release == null) throw new Error('Missing delayed publish')
     const { sequenceID: position } = await release()
     expect(frames(s)).toHaveLength(1)
-    expect(restartedAlice.recoveryJournal?.record()).toMatchObject({
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toMatchObject({
       abandoned: true,
       position,
       publishID: record?.publishID,
@@ -896,25 +952,29 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       description: 'startup abandon marker failed',
     })
     await expect(marker.mock.results[0]?.value).rejects.toThrow('Recovery journal write refused')
-    expect(restartedAlice.recoveryJournal?.record()?.abandoned).toBeUndefined()
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())?.abandoned).toBe(false)
     expect(frames(s)).toHaveLength(before)
     await restartedAlice.peer.replay()
-    expect(restartedAlice.recoveryJournal?.record()).toMatchObject({ abandoned: true })
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toMatchObject({
+      abandoned: true,
+    })
   })
 
   test('a stale record behind the cursor is abandoned without stranding or publishing', async () => {
     const { s } = await crashAfterAdoption()
-    const record = s.alice.recoveryJournal?.record()
+    const record = readRecoveryRecord(s.alice.recoveryJournal?.record())
     await s.bob.peer.commit({ build: buildLedgerCommit({ member: s.bob, tokens: [] }) })
     const position = s.hub.published.findLast((frame) => frame.topicID === s.topicID)?.sequenceID
     if (position == null || record == null) throw new Error('Missing later cursor')
-    await s.alice.appOutbox.putCommitCursor({ epoch: record.epoch, position })
+    await s.alice.appOutbox.putCommitCursor({ epoch: record.attempt.epoch, position })
     const { restartedAlice, strands } = await restartAlice(s, {
       mls: s.alice.mls.restart({ lineage: 'other' }),
     })
     const before = frames(s).length
     await restartedAlice.peer.replay()
-    expect(restartedAlice.recoveryJournal?.record()).toMatchObject({ abandoned: true })
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toMatchObject({
+      abandoned: true,
+    })
     expect(strands).toEqual([])
     expect(frames(s)).toHaveLength(before)
   })

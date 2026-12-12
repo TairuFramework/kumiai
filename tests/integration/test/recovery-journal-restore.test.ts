@@ -9,7 +9,7 @@ import {
   processWelcome,
 } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
-import { commitTopic, type RecoveryEvent } from '@kumiai/rpc'
+import { commitTopic, openRecoveryRecord, type RecoveryEvent } from '@kumiai/rpc'
 import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
@@ -150,10 +150,11 @@ test('a restored real MLS handle is recognised as having adopted its recovery co
     done: () => s.recoveryJournal.crashed(),
     description: 'journal persistence crash after adoption',
   })
-  const record = s.recoveryJournal.record()
+  const stored = s.recoveryJournal.record()
+  const record = stored == null ? null : openRecoveryRecord(stored)
   if (record == null) throw new Error('Missing adopted recovery record')
-  expect(record.fingerprint).toEqual(expect.any(String))
-  expect(s.bob.handle().epoch).toBe(BigInt(record.epoch))
+  expect(record.fingerprint).toEqual(expect.any(Uint8Array))
+  expect(s.bob.handle().epoch).toBe(BigInt(record.attempt.epoch))
   await s.bob.disconnect()
   await s.bob.peer.dispose()
   await completeRecovery(recovery)
@@ -180,7 +181,7 @@ test('a restored real MLS handle is recognised as having adopted its recovery co
   await restarted.peer.replay()
   expect(restarted.recoveryJournal).toBe(s.recoveryJournal)
   expect(s.recoveryJournal.record()).toBeNull()
-  expect(restarted.handle().epoch).toBe(BigInt(record.epoch))
+  expect(restarted.handle().epoch).toBe(BigInt(record.attempt.epoch))
   const data = { text: 'confirmed delivery after restart' }
   await s.alice.peer.protocol('chat').dispatch('chat/posted', { data })
   await drainUntil({

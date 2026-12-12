@@ -238,6 +238,17 @@ export {
   recoveryAdoptionFingerprint,
 } from './recovery-journal.js'
 export {
+  type DelegatedAttempt,
+  decodeOwedIntent,
+  encodeOwedIntent,
+  encodeRecoveryAttempt,
+  type OpenRecoveryRecord,
+  openRecoveryRecord,
+  type RecoveryAttempt,
+  RecoveryRecordError,
+  recoveryIdentity,
+} from './recovery-record.js'
+export {
   type CreateRecoverySchedulerParams,
   createRecoveryScheduler,
   DEFAULT_RECOVERY_COOLDOWN_MS,

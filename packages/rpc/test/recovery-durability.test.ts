@@ -6,6 +6,7 @@ import { commitTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { memoryEntryID } from './fixtures/memory-group-mls.js'
 import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
+import { readRecoveryRecord } from './fixtures/recovery-record.js'
 import { members, recovery, startUnconfirmedRecovery } from './fixtures/unconfirmed-recovery.js'
 
 describe('recovery durability across peer replacement', { concurrent: false }, () => {
@@ -24,11 +25,11 @@ describe('recovery durability across peer replacement', { concurrent: false }, (
     )
     expect(commits).toHaveLength(1)
     expect(new Set(s.asked.map((r) => `${r.position}/${r.commitDigest}`)).size).toBe(1)
-    expect(s.alice.recoveryJournal?.record()).toMatchObject({
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())).toMatchObject({
       position: commits[0]?.sequenceID,
-      fingerprint: expect.any(String),
+      fingerprint: expect.any(Uint8Array),
     })
-    expect(s.alice.recoveryJournal?.record()?.abandoned).toBeUndefined()
+    expect(readRecoveryRecord(s.alice.recoveryJournal?.record())?.abandoned).toBe(false)
   })
 
   test('a restart without a responder abandons its recovery commit and publishes at most one more', async () => {
@@ -61,7 +62,9 @@ describe('recovery durability across peer replacement', { concurrent: false }, (
     )
     expect(commits.length).toBeLessThanOrEqual(2)
     expect(commits).toHaveLength(1)
-    expect(restartedAlice.recoveryJournal?.record()).toMatchObject({ abandoned: true })
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toMatchObject({
+      abandoned: true,
+    })
     expect(strands.filter((observation) => observation.kind === 'own-unmerged')).toEqual([])
     expect(events).toContainEqual(
       expect.objectContaining({ phase: 'failed', reason: 'no-responder' }),
@@ -131,7 +134,7 @@ describe('recovery durability across peer replacement', { concurrent: false }, (
     ).toHaveLength(2)
     expect(restartedAlice.mls.epoch()).toBe(3)
     expect(restartedBob.mls.epoch()).toBe(3)
-    expect(restartedAlice.recoveryJournal?.record()).toBeNull()
+    expect(readRecoveryRecord(restartedAlice.recoveryJournal?.record())).toBeNull()
     expect(strands.filter((observation) => observation.kind === 'own-unmerged')).toEqual([])
   })
 

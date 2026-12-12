@@ -131,15 +131,16 @@ which carry the group's whole authority state.
 ## Recovery journal records
 
 `testRecoveryJournalConformance` verifies publication replacement, idempotent markers, intent lifetime, and isolated record snapshots.
-It also checks the journal-level abandoned publication list, whose identities contain only position and commit digest.
+It also checks the journal-level abandoned publication list, whose entries contain only a position and opaque identity bytes.
 `markAbandoned` atomically remembers the matching identity before permitting replacement. Repeated and stale markers add nothing.
 `abandoned()` returns isolated arrays and identity objects. Record replacement, markers, and clear preserve existing identities.
 `forgetAbandonedBefore({ position })` removes only identities strictly before the supplied durable cursor, regardless of insertion order.
 Entries at or ahead of the cursor remain. Pruning is idempotent and leaves records and intent untouched.
 The peer persists the commit cursor before requesting pruning. Failed pruning retains entries for retry.
 
-`put` accepts only unpublished records, without `position`, `fingerprint` or `abandoned`.
-Reusing a stored `publishID` requires an identical payload, including commit bytes, request bytes and `freshIn`.
+`put` accepts only `publishID`, opaque `identity` bytes and opaque `content` bytes.
+New records have null `position` and `fingerprint`, and `abandoned: false`.
+Reusing a stored `publishID` requires an identical payload, including identity and content bytes.
 An identical re-put preserves existing outcome fields. A different payload rejects without changing journal state.
 `markPublished` rejects abandoned records. For an open record, the first successful publication marker wins.
 `markAbandoned` rejects a position different from the record's published position without changing the record or identities.
@@ -177,3 +178,15 @@ discard; implementation tests cover this pending-commit lifecycle.
 - `testControllerSignerConformance` - durable key creation, concurrent first calls, retention across groups and restart, exact signing bytes and unknown-key refusal.
 
 Run both suites against every host implementation and double. Supply restart factories backed by the same durable state.
+
+## Recovery journal host storage
+
+The host stores envelopes and opaque intent bytes. It never parses kumiai content.
+Reads return copies of every byte array, including fingerprints and abandoned identities.
+Positions compare as plain strings and must sort in hub order. Each journal holds positions from one hub only.
+
+`markAbandoned` does not close a record. `get()` returns it until `clear` or a `put` with another `publishID`.
+Each write is atomic and durable before its promise resolves.
+No recovery journal write needs an atomic co-commit with a commit journal write.
+Crash safety relies on ordering: record before publication, intent before local adoption, commit-journal replay before recovery reconciliation.
+A host may delete all journal rows for a group when that group is left or removed.

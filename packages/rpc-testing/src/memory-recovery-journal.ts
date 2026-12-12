@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util'
 import type {
   ConformanceAbandonedPublication,
   ConformanceOwedEntriesIntent,
@@ -43,28 +42,19 @@ function copyRecord(record: ConformanceRecoveryRecord | null): ConformanceRecove
   return record == null
     ? null
     : {
-        ...record,
-        commit: record.commit.slice(),
-        request: record.request.slice(),
+        publishID: record.publishID,
+        position: record.position,
+        abandoned: record.abandoned,
+        identity: new Uint8Array(record.identity),
+        content: new Uint8Array(record.content),
+        fingerprint: record.fingerprint == null ? null : new Uint8Array(record.fingerprint),
       }
 }
 
 function copyIntent(
   intent: ConformanceOwedEntriesIntent | null,
 ): ConformanceOwedEntriesIntent | null {
-  return intent == null
-    ? null
-    : {
-        owed: intent.owed.slice(),
-        ...(intent.inFlight != null ? { inFlight: intent.inFlight.slice() } : {}),
-        awaitingBootstrap:
-          intent.awaitingBootstrap == null
-            ? null
-            : {
-                ...intent.awaitingBootstrap,
-                entries: intent.awaitingBootstrap.entries.slice(),
-              },
-      }
+  return intent == null ? null : new Uint8Array(intent)
 }
 
 export function createMemoryRecoveryJournal(
@@ -106,25 +96,24 @@ export function createMemoryRecoveryJournal(
     async put(next) {
       call('put', () => {
         if (
-          next.position !== undefined ||
-          next.fingerprint !== undefined ||
-          next.abandoned !== undefined
+          ('position' in next && next.position !== null) ||
+          ('fingerprint' in next && next.fingerprint !== null) ||
+          ('abandoned' in next && next.abandoned !== false)
         ) {
           throw new Error('Recovery journal put requires an unpublished record')
         }
         if (record?.publishID === next.publishID) {
-          const {
-            position: _position,
-            fingerprint: _fingerprint,
-            abandoned: _abandoned,
-            ...payload
-          } = record
-          if (!isDeepStrictEqual(payload, next))
+          if (
+            record.identity.length !== next.identity.length ||
+            !record.identity.every((byte, index) => byte === next.identity[index]) ||
+            record.content.length !== next.content.length ||
+            !record.content.every((byte, index) => byte === next.content[index])
+          )
             throw new Error('Recovery publication payload differs')
           return
         }
         if (record != null && !record.abandoned) throw new Error('Recovery journal record is open')
-        record = copyRecord(next)
+        record = copyRecord({ ...next, position: null, fingerprint: null, abandoned: false })
         trace.push(`put:${next.publishID}`)
       })
     },
@@ -133,7 +122,11 @@ export function createMemoryRecoveryJournal(
         if (record?.publishID !== params.publishID) return
         if (record.abandoned) throw new Error('Recovery publication is abandoned')
         if (record.fingerprint != null) return
-        record = { ...record, position: params.position, fingerprint: params.fingerprint }
+        record = {
+          ...record,
+          position: params.position,
+          fingerprint: new Uint8Array(params.fingerprint),
+        }
         trace.push(`markPublished:${params.publishID}`)
       })
     },
@@ -144,11 +137,13 @@ export function createMemoryRecoveryJournal(
           throw new Error('Recovery publication position differs')
         }
         if (record.abandoned) return
-        const identity = { position: params.position, commitDigest: record.commitDigest }
+        const identity = { position: params.position, identity: new Uint8Array(record.identity) }
         if (
           !abandoned.some(
             (entry) =>
-              entry.position === identity.position && entry.commitDigest === identity.commitDigest,
+              entry.position === identity.position &&
+              entry.identity.length === identity.identity.length &&
+              entry.identity.every((byte, index) => byte === identity.identity[index]),
           )
         ) {
           abandoned.push(identity)
@@ -165,7 +160,9 @@ export function createMemoryRecoveryJournal(
       })
     },
     async abandoned() {
-      return call('abandoned', () => abandoned.map((identity) => ({ ...identity })))
+      return call('abandoned', () =>
+        abandoned.map((identity) => ({ ...identity, identity: new Uint8Array(identity.identity) })),
+      )
     },
     async forgetAbandonedBefore({ position }) {
       call('forgetAbandonedBefore', () => {
