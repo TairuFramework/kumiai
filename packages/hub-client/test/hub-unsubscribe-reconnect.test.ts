@@ -561,35 +561,25 @@ describe('durable hub unsubscribe across reconnect', () => {
     }
   })
 
-  test('another adapter subscribing after an unknown-generation refresh keeps its newer membership', async () => {
+  test('another client subscribing after an unknown-generation refresh keeps its newer membership', async () => {
     const fixture = await setup()
     const topic = fixture.otherTopic('unknown-refreshed')
     const held = fixture.holdRemoval(topic.topicID)
-    const other = createHubLike({
-      runtime: createClockRuntime(),
-      localDID: topic.subscriberDID,
-      createClient: async () => fixture.createClient(),
-      pacer: { acquire: async () => {} },
-    })
+    const other = fixture.createClient()
     const publisher = fixture.createClient(fetch, randomIdentity())
     const probe = fixture.createClient()
     const subscribe = vi.spyOn(fixture.store, 'subscribe')
     try {
-      await other.subscribe(topic)
+      await other.request('hub/v1/subscribe', { param: { topicID: topic.topicID } })
       await other.dispose()
       const removing = fixture.adapter.unsubscribe?.(topic)
       await vi.waitFor(() => expect(fixture.requests).toContain('hub/v1/unsubscribe'))
       expect(
         subscribe.mock.calls.filter(([params]) => params.topicID === topic.topicID),
       ).toHaveLength(2)
-      const newer = createHubLike({
-        runtime: createClockRuntime(),
-        localDID: topic.subscriberDID,
-        createClient: async () => fixture.createClient(),
-        pacer: { acquire: async () => {} },
-      })
+      const newer = fixture.createClient()
       try {
-        await newer.subscribe(topic)
+        await newer.request('hub/v1/subscribe', { param: { topicID: topic.topicID } })
         await publisher.request('hub/v1/publish', {
           param: { topicID: topic.topicID, payload: 'AQ', publishID: 'newer-than-refresh' },
         })
