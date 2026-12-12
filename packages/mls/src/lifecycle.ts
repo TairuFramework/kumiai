@@ -456,7 +456,11 @@ async function checkBinding({
       controllerHeadCache: judging.controllerHeadCache,
       yield: judging.yield,
     }),
-    options: { crypto: group.crypto, yield: judging.yield },
+    options: {
+      crypto: group.crypto,
+      yield: judging.yield,
+      controllerHeadCache: judging.controllerHeadCache,
+    },
   })
   if (!folded.ok) throw new LeafBindingError('controller-mismatch')
   if (

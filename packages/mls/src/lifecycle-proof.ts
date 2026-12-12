@@ -83,7 +83,13 @@ export async function mergeLifecycleProofLogs({
   options,
 }: MergeLifecycleProofLogsParams): Promise<ControllerLog> {
   try {
-    const merged = await mergeLogs({ ...options, did: controller, left: first, right: second })
+    const merged = await mergeLogs({
+      foldScope: options?.controllerHeadCache,
+      ...options,
+      did: controller,
+      left: first,
+      right: second,
+    })
     return { ...merged, chain: currentChainSegment(merged.chain) }
   } catch (cause) {
     if (!(cause instanceof Error) || !cause.message.startsWith(LOG_TOO_LARGE)) throw cause

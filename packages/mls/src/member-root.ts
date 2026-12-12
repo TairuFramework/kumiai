@@ -8,7 +8,6 @@ import {
   type MemberState,
   type SignedEvent,
 } from '@kokuin/controller'
-import type { CryptoProvider } from '@kokuin/crypto'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
 import { capabilityKey, readCapability } from './capability.js'
@@ -425,17 +424,6 @@ export type MemberRootStatus =
   | { status: 'removed' }
   | { status: 'unavailable'; why: 'no-log' | 'saturated' | 'unknown-incarnation' | 'prefix' }
 
-const projectionFolds = new WeakMap<
-  ControllerProjection,
-  {
-    folded: FoldResult
-    crypto: CryptoProvider | undefined
-    log: ControllerLog
-    chainLength: number
-    eventsLength: number
-  }
->()
-
 export type ProjectionFoldParams = {
   controller: string
   projection: ControllerProjection | undefined
@@ -445,26 +433,7 @@ export type ProjectionFoldParams = {
 export async function projectionFold({ controller, projection, options }: ProjectionFoldParams) {
   const log = projection?.recordedLog
   if (projection == null || log == null) return undefined
-  const cached = projectionFolds.get(projection)
-  if (
-    cached != null &&
-    cached.crypto === options?.crypto &&
-    cached.log === log &&
-    cached.chainLength === log.chain.length &&
-    cached.eventsLength === log.events.length
-  )
-    return cached.folded
-  const chainLength = log.chain.length
-  const eventsLength = log.events.length
-  const folded = await foldControllerLog({ did: controller, log, options })
-  projectionFolds.set(projection, {
-    folded,
-    crypto: options?.crypto,
-    log,
-    chainLength,
-    eventsLength,
-  })
-  return folded
+  return foldControllerLog({ did: controller, log, options })
 }
 
 export type EffectiveAttestingMembersParams = {

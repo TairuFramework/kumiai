@@ -1,5 +1,6 @@
 import type { SignedHubStatement } from '@kumiai/hub-chain'
 
+import { createControllerHeadCache } from './embedded-resolver.js'
 import { removeProposal } from './engine/commit.js'
 import { commitWithEntries } from './group-commit.js'
 import { deriveGroup, type GroupHandle, mutexFor } from './group-handle.js'
@@ -26,11 +27,13 @@ export async function removeMember({
   hubHandover,
   ...options
 }: RemoveMemberParams): Promise<RemoveMemberResult> {
+  const operationOptions = { ...options, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const proposal = removeProposal(leafIndex)
 
     const enacted = ledgerEntries ?? []
     const result = await commitWithEntries({
+      controllerHeadCache: operationOptions.controllerHeadCache,
       yield: options.yield,
       group,
       proposals: [proposal],
@@ -42,10 +45,10 @@ export async function removeMember({
     const newGroup = await deriveGroup({
       group,
       state: result.state,
-      options,
+      options: operationOptions,
       capabilityTokens: result.capabilityTokens,
     })
-    await newGroup.applyLedgerEntries(result.enacted, options)
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
 
     return {
       carriedTokens: result.carriedTokens,

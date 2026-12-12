@@ -1,4 +1,5 @@
 import {
+  ControllerFoldScope,
   type ControllerLog,
   type ControllerResolver,
   createControllerResolver,
@@ -49,7 +50,8 @@ export function prefixRelation({
 }
 
 export function createRegistryControllerResolver(
-  params: CryptoOptions &
+  params: ControllerHeadResolutionOptions &
+    CryptoOptions &
     YieldOptions & {
       controllerID: string
       prefix: ReadonlyArray<SignedEvent>
@@ -64,6 +66,7 @@ export function createRegistryControllerResolver(
   const resolverFor = (log: ControllerLog) => {
     return createControllerResolver({
       crypto: params.crypto,
+      foldScope: params.controllerHeadCache,
       loadLog: async (did) =>
         normalizeDID(did) === controller && !hasChainRevoke(log.chain) ? log : undefined,
     })
@@ -118,14 +121,40 @@ export class ControllerHeadUnavailableError extends Error {
   }
 }
 
-declare const controllerHeadCacheBrand: unique symbol
-export type ControllerHeadCache = { [controllerHeadCacheBrand]: true }
-const VERIFIED_HEADS = new WeakMap<ControllerHeadCache, Map<string, Array<SignedEvent>>>()
+type HeadAnswerParams = {
+  controllerID: string
+  head: ControllerHeadRef
+  resolveControllerChain?: ResolveControllerChain
+}
+
+type RememberHeadAnswerParams = HeadAnswerParams & { chain: Array<SignedEvent> }
+
+export class ControllerHeadCache extends ControllerFoldScope {
+  #answers = new Map<ResolveControllerChain | undefined, Map<string, Array<SignedEvent>>>()
+
+  answer({
+    controllerID,
+    head,
+    resolveControllerChain,
+  }: HeadAnswerParams): Array<SignedEvent> | undefined {
+    const key = JSON.stringify([controllerID, head.sequence, head.digest])
+    const chain = this.#answers.get(resolveControllerChain)?.get(key)
+    return chain == null ? undefined : structuredClone(chain)
+  }
+
+  remember({ controllerID, head, resolveControllerChain, chain }: RememberHeadAnswerParams): void {
+    const key = JSON.stringify([controllerID, head.sequence, head.digest])
+    let answers = this.#answers.get(resolveControllerChain)
+    if (answers == null) {
+      answers = new Map()
+      this.#answers.set(resolveControllerChain, answers)
+    }
+    answers.set(key, structuredClone(chain))
+  }
+}
 
 export function createControllerHeadCache(): ControllerHeadCache {
-  const cache = Object.freeze({}) as ControllerHeadCache
-  VERIFIED_HEADS.set(cache, new Map())
-  return cache
+  return new ControllerHeadCache()
 }
 
 export type ControllerHeadResolutionOptions = {
@@ -150,22 +179,25 @@ export async function resolveControllerHead({
   ...options
 }: ResolveControllerHeadParams): Promise<Array<SignedEvent>> {
   const controller = normalizeDID(controllerID)
-  const key = JSON.stringify([controller, head.sequence, head.digest])
-  const cache = controllerHeadCache == null ? undefined : VERIFIED_HEADS.get(controllerHeadCache)
-  const cached = cache?.get(key)
-  if (cached != null) return structuredClone(cached)
   const recorded = registry == null ? undefined : recordedLogOf({ registry, controller })
   const matches = (signed: SignedEvent) =>
     signed.event.s === head.sequence && digestOf(signed.event) === head.digest
-  const chain = recorded?.chain.some(matches)
+  const answerParams = { controllerID: controller, head, resolveControllerChain }
+  const fromRecorded = recorded?.chain.some(matches) === true
+  const chain = fromRecorded
     ? recorded.chain
-    : await resolveControllerChain?.({ controllerID: controller, head })
+    : (controllerHeadCache?.answer(answerParams) ??
+      (await resolveControllerChain?.({ controllerID: controller, head })))
   if (chain == null) throw new ControllerHeadUnavailableError()
   const index = chain.findIndex(matches)
   if (index < 0) throw new LeafBindingError('controller-mismatch')
-  const cut = currentChainSegment(chain.slice(0, index + 1))
-  const folded = await foldChain({ did: controller, chain: cut, options })
+  const cut = structuredClone(currentChainSegment(chain.slice(0, index + 1)))
+  const folded = await foldChain({
+    did: controller,
+    chain: cut,
+    options: { ...options, controllerHeadCache },
+  })
   if (!folded.ok) throw new LeafBindingError('controller-mismatch')
-  cache?.set(key, structuredClone(cut))
-  return cut
+  controllerHeadCache?.remember({ ...answerParams, chain: cut })
+  return structuredClone(cut)
 }

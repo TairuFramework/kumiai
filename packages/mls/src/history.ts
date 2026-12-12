@@ -7,6 +7,7 @@ import {
 import type { CryptoOptions } from '@kokuin/token'
 
 import { foldControllerLog } from './controller-log.js'
+import type { ControllerHeadResolutionOptions } from './embedded-resolver.js'
 import type { TreeView } from './engine/tree.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 import { DEVICE_ENTRY_TYPE } from './registry.js'
@@ -18,7 +19,8 @@ export const SETTLE_PROMPT_EPOCH_EVENTS = 24
 
 export type EpochEventCountParams = {
   log: ControllerLog
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function epochEventCount({ log, ...options }: EpochEventCountParams): Promise<number> {
@@ -35,7 +37,8 @@ export async function epochEventCount({ log, ...options }: EpochEventCountParams
 
 export type SettleAdvisoryParams = {
   log: ControllerLog
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function settleAdvisory({

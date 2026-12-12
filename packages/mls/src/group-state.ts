@@ -9,7 +9,7 @@ import {
   tokenSetOf,
 } from './capability-tokens.js'
 import type { MemberCredential, ResolveControllerChain } from './credential.js'
-import { ControllerHeadUnavailableError } from './embedded-resolver.js'
+import { ControllerHeadUnavailableError, createControllerHeadCache } from './embedded-resolver.js'
 import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
 import { handleInternals } from './engine/handle-internals.js'
 import { mergeReceiveEngineState } from './engine/persistence.js'
@@ -115,12 +115,14 @@ function deserializeColumns(serialized: SerializedGroupState): DeserializedGroup
 }
 
 export async function restoreGroupState(params: RestoreGroupStateParams): Promise<GroupHandle> {
+  const controllerHeadCache = createControllerHeadCache()
   const checkpoint = decodeState(params.serialized.mlsState)
   if (stateCiphersuiteID(checkpoint.state) !== MLS_CIPHERSUITE_ID)
     throw new GroupStateMismatchError('ciphersuite')
   checkSerializedEpoch(params.serialized, checkpoint)
   const { credential, ledgerEntries } = deserializeColumns(params.serialized)
   const group = await createGroupHandle({
+    controllerHeadCache,
     recordedControlOnly: params.forDeletion,
     resolveControllerChain: params.resolveControllerChain,
     resolveCarriedTokens: params.resolveCarriedTokens,
@@ -142,7 +144,7 @@ export async function restoreGroupState(params: RestoreGroupStateParams): Promis
       : {}),
     ...(params.onLedgerEntries != null ? { onLedgerEntries: params.onLedgerEntries } : {}),
   })
-  await group.applyLedgerEntries(ledgerEntries, params)
+  await group.applyLedgerEntries(ledgerEntries, { ...params, controllerHeadCache })
   advanceTokenSet({
     held: new Map(),
     carried: tokenSetOf(

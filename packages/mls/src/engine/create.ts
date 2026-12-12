@@ -3,6 +3,7 @@ import { generateKeyPackageWithKey, createGroup as mlsCreateGroup } from 'ts-mls
 
 import type { GroupAnchor } from '../anchor.js'
 import { tokenSetOf } from '../capability-tokens.js'
+import type { ControllerHeadResolutionOptions } from '../embedded-resolver.js'
 import { buildLeafCapabilities, withJudging } from '../group-context.js'
 import { defaultKeyPackageLifetime } from '../group-credential.js'
 import type { DeviceRegistry } from '../registry.js'
@@ -15,7 +16,7 @@ import type { EngineContext } from './state.js'
 
 export type PrepareEngineCreatorParams = {
   identity: OwnIdentity
-  options: GroupOptions & YieldOptions
+  options: GroupOptions & YieldOptions & ControllerHeadResolutionOptions
   anchor: GroupAnchor
   registry?: DeviceRegistry
 }
@@ -32,6 +33,7 @@ export async function prepareEngineCreator({
       credential: mlsCredential,
       signaturePublicKey: identity.publicKey,
       deps: {
+        controllerHeadCache: options.controllerHeadCache,
         tokens: () => ({ held: new Map(), carried: tokenSetOf(options.capabilityTokens ?? []) }),
         resolveControllerChain: options.resolveControllerChain,
         crypto: options.crypto,
@@ -50,7 +52,13 @@ export async function prepareEngineCreator({
     const { groupID, context, extensions } = params
     const state = await withJudging({
       context: nativeContext(context),
-      judging: { registry, stage: 'full', mode: 'admit', yield: options.yield },
+      judging: {
+        registry,
+        stage: 'full',
+        mode: 'admit',
+        yield: options.yield,
+        controllerHeadCache: options.controllerHeadCache,
+      },
       fn: async (judgedContext) => {
         const keyPackage = await generateKeyPackageWithKey({
           lifetime: defaultKeyPackageLifetime(),

@@ -2,7 +2,6 @@ import { CAPABILITY_DIGEST_PATTERN } from '@kokuin/capability'
 import {
   type ControllerLog,
   digestOf,
-  foldLog,
   isControllerLog,
   isKeyTarget,
   resolveBranches,
@@ -536,7 +535,7 @@ export async function recordedKeyDenials({
 }: RecordedKeyDenialsParams): Promise<ReadonlySet<string>> {
   const log = recordedLogOf({ registry, controller: controllerID })
   if (log == null) return new Set()
-  const folded = await foldLog({ did: controllerID, input: log, ...options })
+  const folded = await foldControllerLog({ did: controllerID, log, options })
   if (!folded.ok) throw new Error(folded.reason)
   return new Set([...folded.head.deny].filter(isKeyTarget))
 }
@@ -570,6 +569,7 @@ export async function assertRetainsKnownEffects({
     throw new RecoveryKnowledgeError('epoch-event')
   if (held?.recordedLog != null && offered?.recordedLog != null) {
     const branches = await resolveBranches({
+      foldScope: options?.controllerHeadCache,
       ...options,
       did: did,
       chains: [held.recordedLog.chain, offered.recordedLog.chain],

@@ -146,7 +146,8 @@ function isDenied(denied: ReadonlySet<string>, did: string): boolean {
   return denied.has(did) || denied.has(normalizeDID(did))
 }
 
-type VerifyPinnedCapabilityParams = CryptoOptions &
+type VerifyPinnedCapabilityParams = ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions & {
     tokens?: TokenLookup
     capability: string
@@ -174,6 +175,7 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
         chain: params.prefix,
         options: {
           yield: params.yield,
+          controllerHeadCache: params.controllerHeadCache,
           crypto: params.crypto,
         },
       })
@@ -203,6 +205,7 @@ async function verifyPinnedCapability(params: VerifyPinnedCapabilityParams): Pro
   const base =
     params.resolver ??
     createRegistryControllerResolver({
+      controllerHeadCache: params.controllerHeadCache,
       controllerID: params.controllerID,
       prefix: params.prefix,
       yield: params.yield,
@@ -475,6 +478,7 @@ export async function verifyLeafCredential({
     if (!structural && registry == null && roots.some(({ root }) => root.kind === 'member'))
       throw new LeafBindingError('controller-mismatch')
     const frozen = createRegistryControllerResolver({
+      controllerHeadCache: options.controllerHeadCache,
       controllerID: binding.id,
       prefix,
       registry: structural ? undefined : registry,
@@ -511,6 +515,7 @@ export async function verifyLeafCredential({
                 ?.survivorGrants.get(normalizeDID(parsed.id))
         if (substitute == null) throw new LeafBindingError('member-removed')
         await verifyPinnedCapability({
+          controllerHeadCache: options.controllerHeadCache,
           yield: deps.yield,
           crypto: deps.crypto,
           capability: substitute,
@@ -560,6 +565,7 @@ export async function verifyLeafCredential({
     }
     if (binding.capabilityDigest == null) throw new LeafBindingError('controller-mismatch')
     const common = {
+      controllerHeadCache: options.controllerHeadCache,
       keyDenials,
       tokens,
       yield: deps.yield,

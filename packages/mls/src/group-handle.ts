@@ -527,15 +527,17 @@ function constructionToken(
   return token
 }
 
-export type GroupHandleBootstrapLedgerParams = YieldOptions & {
-  tokens: Array<string>
-  persist?: (handle: GroupHandle) => Promise<void> | void
-}
+export type GroupHandleBootstrapLedgerParams = ControllerHeadResolutionOptions &
+  YieldOptions & {
+    tokens: Array<string>
+    persist?: (handle: GroupHandle) => Promise<void> | void
+  }
 
-type BootstrapLedgerWithPendingParams = YieldOptions & {
-  tokens: Array<string>
-  pending: GroupHandle
-}
+type BootstrapLedgerWithPendingParams = ControllerHeadResolutionOptions &
+  YieldOptions & {
+    tokens: Array<string>
+    pending: GroupHandle
+  }
 
 export type GroupHandleExportSecretParams = {
   label: string
@@ -977,6 +979,7 @@ export class GroupHandle {
         groupID: this.groupID,
         tokens: this.tokenLookup(),
         options: {
+          controllerHeadCache,
           crypto: this.#crypto,
           yield: options?.yield,
         },
@@ -1059,15 +1062,19 @@ export class GroupHandle {
     pending,
     ...params
   }: BootstrapLedgerWithPendingParams): Promise<void> {
-    const folded = await this.#bootstrapLedger(params)
-    await pending.#bootstrapLedger(params, folded)
+    const options = {
+      ...params,
+      controllerHeadCache: params.controllerHeadCache ?? createControllerHeadCache(),
+    }
+    const folded = await this.#bootstrapLedger(options)
+    await pending.#bootstrapLedger(options, folded)
   }
 
   async #bootstrapLedger(
     { tokens, ...opts }: GroupHandleBootstrapLedgerParams,
     sharedFold?: FoldedLedgerControl,
   ): Promise<FoldedLedgerControl> {
-    const controllerHeadCache = createControllerHeadCache()
+    const controllerHeadCache = opts.controllerHeadCache ?? createControllerHeadCache()
     return mutexFor(this).run(async () => {
       const authenticated = readLedgerHead(this)
       if (authenticated == null) {
@@ -1127,6 +1134,7 @@ export class GroupHandle {
           groupID: this.groupID,
           tokens: this.tokenLookup(),
           options: {
+            controllerHeadCache,
             crypto: this.#crypto,
             yield: opts?.yield,
           },
@@ -1521,6 +1529,7 @@ export class GroupHandle {
           })
 
           const foldResult = await foldEnvelope({
+            controllerHeadCache: opts?.controllerHeadCache,
             tokens,
             crypto: this.#crypto,
             yield: opts?.yield,
@@ -1678,6 +1687,7 @@ export class GroupHandle {
         groupID: this.groupID,
         tokens,
         options: {
+          controllerHeadCache: opts?.controllerHeadCache,
           crypto: this.#crypto,
           yield: opts?.yield,
         },

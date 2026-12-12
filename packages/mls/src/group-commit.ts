@@ -278,6 +278,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
   }
   const foldEntries = async () =>
     await foldEnvelope({
+      controllerHeadCache,
       tokens,
       crypto: group.crypto,
       yield: params.yield,
@@ -305,6 +306,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     extraProposals,
   )
   const clocks = await preservationClock({
+    controllerHeadCache,
     tokens,
     yield: params.yield,
     group,
@@ -575,11 +577,14 @@ export async function commitLedgerEntries({
   tokens,
   ...options
 }: CommitLedgerEntriesParams): Promise<CommitLedgerEntriesResult> {
+  const controllerHeadCache = createControllerHeadCache()
+  const operationOptions = { ...options, controllerHeadCache }
   return mutexFor(group).run(async () => {
     if (tokens.length === 0) {
       throw new Error('commitLedgerEntries: no ledger entries to commit')
     }
     const result = await commitWithEntries({
+      controllerHeadCache,
       yield: options.yield,
       group,
       proposals: [],
@@ -588,10 +593,10 @@ export async function commitLedgerEntries({
     const newGroup = await deriveGroup({
       group,
       state: result.state,
-      options,
+      options: operationOptions,
       capabilityTokens: result.capabilityTokens,
     })
-    await newGroup.applyLedgerEntries(result.enacted, options)
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
     return {
       carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
@@ -624,6 +629,8 @@ export async function commitInvite({
   invite,
   ...options
 }: CommitInviteParams): Promise<CommitInviteResult> {
+  const controllerHeadCache = createControllerHeadCache()
+  const operationOptions = { ...options, controllerHeadCache }
   assertKeyPackageCiphersuite(keyPackageInput)
   const keyPackage = packageLeaf(keyPackageInput)
   return mutexFor(group).run(async () => {
@@ -683,6 +690,7 @@ export async function commitInvite({
         ? undefined
         : staleLeafIndex(stateLeafTree(engineStateFor(group)), keyPackage)
     const result = await commitWithEntries({
+      controllerHeadCache,
       yield: options.yield,
       now,
       group,
@@ -694,14 +702,14 @@ export async function commitInvite({
     const newGroup = await deriveGroup({
       group,
       state: result.state,
-      options,
+      options: operationOptions,
       capabilityTokens: result.capabilityTokens,
     })
 
     if (result.welcome == null) {
       throw new Error('commitInvite: expected a Welcome message for the add proposal')
     }
-    await newGroup.applyLedgerEntries(result.enacted, options)
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
     const commitMessage = result.commit
     const welcomeMessage = result.welcome
     invite.ledgerEntries = newGroup.ledgerTokens
@@ -726,9 +734,10 @@ export async function commitHubHandover({
   handover,
   ...options
 }: CommitHubHandoverParams): Promise<CommitLedgerEntriesResult> {
+  const operationOptions = { ...options, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const result = await commitWithEntries({
-      ...options,
+      ...operationOptions,
       group,
       proposals: [],
       enacted: [],
@@ -738,9 +747,9 @@ export async function commitHubHandover({
       group,
       state: result.state,
       capabilityTokens: result.capabilityTokens,
-      options,
+      options: operationOptions,
     })
-    await newGroup.applyLedgerEntries(result.enacted, options)
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
     return {
       commitMessage: result.commit,
       newGroup,
