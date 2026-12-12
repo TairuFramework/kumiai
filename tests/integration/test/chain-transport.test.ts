@@ -525,8 +525,13 @@ test('regression guard: a bound commit published through one peer mux is receive
   expect(controller?.key).toEqual(nextController.publicKey)
   expect(info.controllerIndex).toBe(controller?.index)
   expect(info.nodes).toEqual([
-    { nodeID: toB64U(rotation.parent), state: 'superseded', adoptedChild: toB64U(rotation.child) },
-    { nodeID: toB64U(rotation.child), state: 'live', adoptedChild: null },
+    {
+      nodeID: toB64U(rotation.parent),
+      state: 'superseded',
+      adoptedChild: toB64U(rotation.child),
+      head: sequenceID,
+    },
+    { nodeID: toB64U(rotation.child), state: 'live', adoptedChild: null, head: sequenceID },
   ])
 })
 
