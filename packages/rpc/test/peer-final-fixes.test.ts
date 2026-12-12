@@ -259,7 +259,11 @@ test('incomplete ledgers skip commit processing and later wakeups can retry', as
   await drainUntil({ done: () => complete.mock.calls.length > 0, description: 'ledger check' })
   await vi.advanceTimersByTimeAsync(50)
   await retry
-  expect(requests).toHaveBeenCalledWith({ requestID: expect.any(String), deadlineMs: 100 })
+  expect(requests).toHaveBeenCalledWith({
+    purpose: 'ledger',
+    requestID: expect.any(String),
+    deadlineMs: 100,
+  })
   expect(process).not.toHaveBeenCalled()
   expect(await bob.mls.readEpoch()).toBe(1)
   complete.mockResolvedValue(true)

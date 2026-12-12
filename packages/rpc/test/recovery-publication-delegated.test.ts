@@ -1,0 +1,601 @@
+import { setTimeout as nativeDelay } from 'node:timers/promises'
+import { decodeHubStatement, decodeSignedHubStatement } from '@kumiai/hub-chain'
+import { hubErrorFromCode } from '@kumiai/hub-protocol'
+import { drainUntil } from '@kumiai/rpc-testing'
+import { expect, test, vi } from 'vitest'
+
+import { decodeCommitFrame } from '../src/commit-frame.js'
+import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
+import { publishDelegatedAttempt, RecoveryConsistencyError } from '../src/recovery-publication.js'
+import {
+  decodeOwedIntent,
+  encodeRecoveryAttempt,
+  type OpenRecoveryRecord,
+  openRecoveryRecord,
+  type RecoveryAttempt,
+  recoveryIdentity,
+} from '../src/recovery-record.js'
+import { commitTopic } from '../src/topic.js'
+import { publishCommit } from './fixtures/commits.js'
+import { chainInfo, delegatedPeers, scriptedChain } from './fixtures/delegated-recovery.js'
+
+const attempt: RecoveryAttempt = {
+  expectedHead: null,
+  commit: new Uint8Array([1]),
+  epoch: 2,
+  requestID: 'request',
+  request: new Uint8Array([2]),
+  freshIn: null,
+  delegated: {
+    chainID: 'chain',
+    parent: 'parent',
+    child: 'child',
+    rotation: new Uint8Array([3]),
+    delegation: new Uint8Array([4]),
+    notAfter: 600,
+  },
+}
+const record: OpenRecoveryRecord = {
+  publishID: 'publication',
+  identity: recoveryIdentity(attempt.commit),
+  content: encodeRecoveryAttempt(attempt),
+  position: null,
+  fingerprint: null,
+  abandoned: false,
+  attempt,
+}
+const error = (code: string) => hubErrorFromCode({ code, message: 'opaque' }) ?? new Error(code)
+const info = (state: 'live' | null) =>
+  chainInfo([{ nodeID: 'child', state, adoptedChild: null, head: null }])
+
+test('accepts and returns the position', async () => {
+  const s = scriptedChain()
+  s.publications.push('001')
+  expect(await publishDelegatedAttempt({ ...s, record })).toEqual({
+    kind: 'accepted',
+    position: '001',
+  })
+})
+
+test.each(['HUB_HEAD_MISMATCH', 'HUB_SUPERSEDED'])('%s refuses without a lookup', async (code) => {
+  const s = scriptedChain()
+  s.publications.push(error(code))
+  expect(await publishDelegatedAttempt({ ...s, record })).toEqual({ kind: 'refused' })
+  expect(s.calls).toEqual(['publish'])
+})
+
+test('an invalid statement with an unknown child refuses', async () => {
+  const s = scriptedChain()
+  s.publications.push(error('HUB_INVALID_STATEMENT'))
+  s.lookups.push(info(null))
+  expect(await publishDelegatedAttempt({ ...s, record })).toEqual({ kind: 'refused' })
+})
+
+test('an invalid statement with a known child replays the same bytes once', async () => {
+  const s = scriptedChain()
+  s.publications.push(error('HUB_INVALID_STATEMENT'), '002')
+  s.lookups.push(info('live'))
+  expect(await publishDelegatedAttempt({ ...s, record })).toEqual({
+    kind: 'accepted',
+    position: '002',
+  })
+  expect(s.calls).toEqual([
+    'publish',
+    { info: { chainID: 'chain', nodes: ['parent', 'child'] } },
+    'publish',
+  ])
+})
+
+test('a second invalid statement with a known child raises a consistency error', async () => {
+  const s = scriptedChain()
+  s.publications.push(error('HUB_INVALID_STATEMENT'), error('HUB_INVALID_STATEMENT'))
+  s.lookups.push(info('live'))
+  await expect(publishDelegatedAttempt({ ...s, record })).rejects.toMatchObject({
+    name: 'RecoveryConsistencyError',
+    publishID: 'publication',
+    child: 'child',
+  })
+  expect(s.calls).toHaveLength(3)
+  expect(RecoveryConsistencyError).toBeDefined()
+})
+
+test('a failed lookup keeps the attempt', async () => {
+  const s = scriptedChain()
+  const failure = new Error('lookup failed')
+  s.publications.push(error('HUB_INVALID_STATEMENT'))
+  s.lookups.push(failure)
+  await expect(publishDelegatedAttempt({ ...s, record })).rejects.toBe(failure)
+})
+
+test('a lookup reply without the child keeps the attempt', async () => {
+  const s = scriptedChain()
+  s.publications.push(error('HUB_INVALID_STATEMENT'))
+  s.lookups.push(chainInfo([]))
+  await expect(publishDelegatedAttempt({ ...s, record })).rejects.toThrow()
+})
+
+test.each(['HUB_HEAD_MISMATCH', 'HUB_SUPERSEDED', 'HUB_NODE_UNKNOWN', 'HUB_RATE_LIMITED'])(
+  '%s on the second replay keeps the attempt',
+  async (code) => {
+    const s = scriptedChain()
+    const failure = error(code)
+    s.publications.push(error('HUB_INVALID_STATEMENT'), failure)
+    s.lookups.push(info('live'))
+    await expect(publishDelegatedAttempt({ ...s, record })).rejects.toBe(failure)
+  },
+)
+
+test.each(['HUB_NODE_UNKNOWN', 'HUB_RATE_LIMITED', 'transport failure'])(
+  '%s keeps the attempt',
+  async (code) => {
+    const s = scriptedChain()
+    const failure = error(code)
+    s.publications.push(failure)
+    await expect(publishDelegatedAttempt({ ...s, record })).rejects.toBe(failure)
+    expect(s.calls).toEqual(['publish'])
+  },
+)
+
+test('a hub-anchored group without a chain capability sends no group-info request', async () => {
+  const s = await delegatedPeers({ withChain: false })
+  await expect(s.finish()).rejects.toThrow('chain capability')
+  expect(
+    s.hub.published.filter(
+      (p) => decodeHandshakeFrame(p.payload).kind === HANDSHAKE_KIND.recoveryRequest,
+    ),
+  ).toHaveLength(0)
+})
+
+test('the record is durable before the publish and holds the published bytes', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(({ nodes }) =>
+    chainInfo(
+      (nodes ?? []).map((nodeID) => ({ nodeID, state: 'live', head: null, adoptedChild: null })),
+    ),
+  )
+  s.publications.push('001')
+  const journal = s.alice.recoveryJournal
+  const put = journal.put.bind(journal)
+  const held = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  vi.spyOn(journal, 'put').mockImplementation(async (record) => {
+    entered.resolve()
+    await held.promise
+    await put(record)
+  })
+  let settled = false
+  const recovering = s.alice.peer.recover().finally(() => {
+    settled = true
+  })
+  void recovering.catch(() => {})
+  await drainUntil({
+    done: () => vi.mocked(journal.put).mock.calls.length === 1,
+    description: 'journal put entered',
+  })
+  await entered.promise
+  await nativeDelay(20)
+  expect(s.published).toHaveLength(0)
+  held.resolve()
+  await drainUntil({
+    done: async () => {
+      await nativeDelay(10)
+      await vi.advanceTimersByTimeAsync(100)
+      return s.published.length === 1
+    },
+    description: 'held publication released',
+  })
+  await drainUntil({
+    done: async () => {
+      await nativeDelay(10)
+      await vi.advanceTimersByTimeAsync(100)
+      return settled
+    },
+    description: 'durable recovery settles',
+  })
+  await recovering
+  expect(s.published).toHaveLength(1)
+  const stored = s.alice.recoveryJournal?.record()
+  expect(stored).not.toBeNull()
+  if (stored == null) throw new Error('Missing record')
+  const saved = openRecoveryRecord(stored)
+  expect(saved.attempt.delegated).not.toBeNull()
+  expect(saved.attempt.freshIn).toBeNull()
+  expect(s.calls).toContain('publish')
+  const publication = s.published[0]
+  if (publication == null) throw new Error('Missing publication')
+  expect(decodeCommitFrame(decodeHandshakeFrame(publication.payload).payload).commit).toEqual(
+    saved.attempt.commit,
+  )
+  expect(publication.transition).toEqual({
+    rotation: saved.attempt.delegated?.rotation,
+    delegation: saved.attempt.delegated?.delegation,
+    handover: null,
+  })
+})
+
+const liveParent =
+  (head: string | null = null) =>
+  ({ nodes }: { nodes?: Array<string> }) =>
+    chainInfo((nodes ?? []).map((nodeID) => ({ nodeID, state: 'live', head, adoptedChild: null })))
+
+test('the rotation names the bound commit topic and the parent head', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(liveParent('previous'))
+  s.publications.push('002')
+  s.beforePublish(() => {
+    const stored = s.alice.recoveryJournal?.record()
+    if (stored == null) throw new Error('Publication preceded durable record')
+    const record = openRecoveryRecord(stored)
+    const bytes = record.attempt.delegated?.rotation
+    if (bytes == null) throw new Error('Missing rotation')
+    expect(decodeHubStatement(decodeSignedHubStatement(bytes).statement)).toMatchObject({
+      commitTopic: s.topic,
+      expectedHead: 'previous',
+      publishID: record.publishID,
+    })
+  })
+  await s.finish()
+  expect(s.published).toHaveLength(1)
+})
+
+test('queued app reads refused for missing proof do not delay delegated recovery', async () => {
+  const s = await delegatedPeers({ queuedApp: true })
+  expect(await s.alice.appOutbox.list()).toHaveLength(1)
+  s.refuseCommitReads()
+  s.lookups.push(liveParent())
+  s.publications.push('001')
+  s.verdicts.push('confirmed')
+  const started = Date.now()
+  expect(await s.finish()).toMatchObject({ advanced: true })
+  expect(Date.now() - started).toBeLessThan(1000)
+  expect(s.published).toHaveLength(1)
+  expect(s.refusedReads.length).toBeGreaterThan(0)
+  expect(new Set(s.refusedReads)).toEqual(new Set([commitTopic(new Uint8Array(32).fill(0x93))]))
+  expect(
+    s.calls.filter((call) => typeof call === 'object' && call != null && 'refusedRead' in call),
+  ).toEqual(s.refusedReads.map((topicID) => ({ refusedRead: topicID })))
+})
+
+test('three refusals end the attempt with backoff', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(liveParent(), liveParent(), liveParent())
+  s.publications.push(
+    error('HUB_HEAD_MISMATCH'),
+    error('HUB_SUPERSEDED'),
+    error('HUB_HEAD_MISMATCH'),
+  )
+  await s.alice.peer.recover()
+  expect(s.requests).toHaveLength(3)
+  expect(s.published).toHaveLength(3)
+  expect(s.alice.recoveryJournal.record()).toBeNull()
+  s.setReply(false)
+  await nativeDelay(20)
+  expect(s.requests).toHaveLength(3)
+  await vi.advanceTimersByTimeAsync(999)
+  expect(s.requests).toHaveLength(3)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(s.requests).toHaveLength(4)
+})
+
+test('a parent that is not live starts a fresh request without publishing', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(
+    ({ nodes }) =>
+      chainInfo(
+        (nodes ?? []).map((nodeID) => ({
+          nodeID,
+          state: 'superseded',
+          head: null,
+          adoptedChild: null,
+        })),
+      ),
+    liveParent(),
+  )
+  s.publications.push('002')
+  await s.finish()
+  expect(
+    s.calls.filter((call) => typeof call === 'object' && call != null && 'info' in call),
+  ).toHaveLength(2)
+  expect(s.published).toHaveLength(1)
+  expect(s.requestDiscards).toEqual([s.requests[0]])
+  expect(s.candidateDiscards[0]?.discard).toHaveBeenCalledOnce()
+  expect(s.candidateDiscards[1]?.discard).not.toHaveBeenCalled()
+})
+
+test('a failing first put publishes nothing and discards the candidate', async () => {
+  const s = await delegatedPeers()
+  const apply = s.alice.mls.applyRecovery.bind(s.alice.mls)
+  const discarded = vi.fn()
+  vi.spyOn(s.alice.mls, 'applyRecovery').mockImplementation(async (params) => {
+    const pending = await apply(params)
+    if (pending != null && !('renewalRequired' in pending)) {
+      const discard = pending.onDiscarded
+      pending.onDiscarded = () => {
+        discarded()
+        discard()
+      }
+    }
+    return pending
+  })
+  s.lookups.push(liveParent())
+  s.alice.recoveryJournal?.failNext('put')
+  await expect(s.finish()).rejects.toThrow()
+  expect(s.published).toHaveLength(0)
+  expect(discarded).toHaveBeenCalledOnce()
+})
+
+test('an expired anchored candidate uses the current parent head for its replacement', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(liveParent('first'), liveParent('second'))
+  s.publications.push('001', '002')
+  await s.finish()
+  const record = s.alice.recoveryJournal?.record()
+  if (record == null) throw new Error('Missing first record')
+  vi.setSystemTime(Date.now() + 121_000)
+  await s.finish()
+  expect(s.alice.recoveryJournal?.record()?.abandoned).toBe(true)
+  expect(s.candidateDiscards[0]?.discard).toHaveBeenCalledOnce()
+  expect(s.requestDiscards).toEqual([s.requests[0]])
+  await s.finish()
+  const replacement = s.alice.recoveryJournal?.record()
+  if (replacement == null) throw new Error('Missing replacement')
+  expect(openRecoveryRecord(replacement).attempt.expectedHead).toBe('second')
+  expect(replacement.publishID).not.toBe(record.publishID)
+})
+
+test.each(['lookup', 'signing', 'put', 'timeout', 'application'])(
+  '%s discards the delegate key',
+  async (failure) => {
+    const s = await delegatedPeers()
+    if (failure === 'lookup') s.lookups.push(new Error('lookup failed'))
+    else s.lookups.push(liveParent())
+    if (failure === 'timeout') s.setReply(false)
+    if (failure === 'put') s.alice.recoveryJournal?.failNext('put')
+    if (failure === 'application')
+      vi.spyOn(s.alice.mls, 'applyRecovery').mockImplementation(async () => {
+        s.setReply(false)
+        throw new Error('application failed')
+      })
+    if (failure === 'signing') {
+      const apply = s.alice.mls.applyRecovery.bind(s.alice.mls)
+      vi.spyOn(s.alice.mls, 'applyRecovery').mockImplementation(async (params) => {
+        const pending = await apply(params)
+        if (pending != null && !('renewalRequired' in pending))
+          pending.signRotation = async () => {
+            throw new Error('signing failed')
+          }
+        return pending
+      })
+    }
+    await s.finish().catch(() => {})
+    expect(s.delegateKeys.length).toBeGreaterThan(0)
+    for (const key of s.delegateKeys) expect(key).toEqual(new Uint8Array(32))
+    expect(s.requestDiscards).toEqual(s.requests)
+    for (const owner of s.candidateDiscards) expect(owner.discard).toHaveBeenCalledOnce()
+    expect(s.published).toHaveLength(0)
+  },
+)
+
+test('a live consistency error blocks recovery and arms no timer', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(liveParent(), liveParent())
+  s.publications.push(error('HUB_INVALID_STATEMENT'), error('HUB_INVALID_STATEMENT'))
+  await expect(s.finish()).rejects.toBeInstanceOf(RecoveryConsistencyError)
+  const stored = s.alice.recoveryJournal?.record()
+  expect(stored).not.toBeNull()
+  expect(s.delegateKeys.every((key) => key.every((byte) => byte === 0))).toBe(true)
+  expect(s.requestDiscards).toEqual(s.requests)
+  for (const owner of s.candidateDiscards) expect(owner.discard).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(65_000)
+  expect(s.published).toHaveLength(2)
+  expect(s.alice.recoveryJournal?.record()).toEqual(stored)
+  await publishCommit({
+    hub: s.hub,
+    senderDID: 'bob',
+    recoverySecret: new Uint8Array(32).fill(0x93),
+    epoch: 1,
+  })
+  await s.alice.peer.resync()
+  expect(s.alice.mls.epoch()).toBe(2)
+})
+
+test.each(['creation', 'application', 'parent lookup', 'signing'])(
+  'disposal during %s discards the delegate key',
+  async (stage) => {
+    const s = await delegatedPeers()
+    s.lookups.push(liveParent())
+    if (stage === 'creation') {
+      const create = s.alice.mls.createRecoveryRequest.bind(s.alice.mls)
+      vi.spyOn(s.alice.mls, 'createRecoveryRequest').mockImplementation(async (params) => {
+        void s.alice.peer.dispose()
+        return create(params)
+      })
+    } else if (stage === 'parent lookup') {
+      vi.spyOn(s.chain, 'info').mockImplementation(async (params) => {
+        void s.alice.peer.dispose()
+        return liveParent()(params)
+      })
+    } else {
+      const apply = s.alice.mls.applyRecovery.bind(s.alice.mls)
+      vi.spyOn(s.alice.mls, 'applyRecovery').mockImplementation(async (params) => {
+        const pending = await apply(params)
+        if (stage === 'application') void s.alice.peer.dispose()
+        else if (pending != null && !('renewalRequired' in pending)) {
+          const sign = pending.signRotation
+          pending.signRotation = async (transcript) => {
+            void s.alice.peer.dispose()
+            return sign(transcript)
+          }
+        }
+        return pending
+      })
+    }
+    await expect(s.finish()).rejects.toThrow()
+    expect(s.delegateKeys.length).toBeGreaterThan(0)
+    for (const key of s.delegateKeys) expect(key).toEqual(new Uint8Array(32))
+    expect(s.requestDiscards).toEqual(s.requests)
+    for (const owner of s.candidateDiscards) expect(owner.discard).toHaveBeenCalledOnce()
+    expect(s.published).toHaveLength(0)
+  },
+)
+
+test('superseded confirmations count towards the refusal limit', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(liveParent(), liveParent(), liveParent())
+  s.publications.push('001', '002', '003')
+  s.verdicts.push('superseded', 'superseded', 'superseded')
+  expect(await s.finish()).toMatchObject({ advanced: false })
+  expect(s.published).toHaveLength(3)
+  expect(s.requestDiscards).toEqual(s.requests)
+  for (const owner of s.candidateDiscards) expect(owner.discard).toHaveBeenCalledOnce()
+})
+
+test('two accepted and abandoned attempts do not stop a third', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(liveParent(), liveParent(), liveParent())
+  s.publications.push('001', '002', '003')
+  s.verdicts.push('superseded', 'superseded')
+  await s.finish()
+  await s.finish()
+  expect(s.published).toHaveLength(3)
+  const saved = s.alice.recoveryJournal?.record()
+  if (saved == null) throw new Error('Missing third attempt')
+  expect(openRecoveryRecord(saved).attempt.freshIn).toBeNull()
+})
+
+test('a kept candidate is still confirmed on a later pass', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(liveParent())
+  s.publications.push('001')
+  await s.finish()
+  expect(s.requestDiscards).toHaveLength(0)
+  expect(s.candidateDiscards[0]?.discard).not.toHaveBeenCalled()
+  s.verdicts.push('confirmed')
+  expect(await s.finish()).toMatchObject({ advanced: true })
+  expect(s.published).toHaveLength(1)
+  expect(s.requestDiscards).toEqual(s.requests)
+  expect(s.candidateDiscards[0]?.discard).toHaveBeenCalledOnce()
+})
+
+test.each(['request publish failure', 'waiting for the reply'])(
+  '%s discards the delegate key',
+  async (stage) => {
+    const s = await delegatedPeers()
+    s.setReply(false)
+    const publish = vi.mocked(s.hub.publish).getMockImplementation()
+    if (publish == null) throw new Error('Missing scripted publish')
+    vi.spyOn(s.hub, 'publish').mockImplementation(async (params) => {
+      if (decodeHandshakeFrame(params.payload).kind === HANDSHAKE_KIND.recoveryRequest) {
+        if (stage === 'request publish failure') throw new Error('request publish failed')
+        void s.alice.peer.dispose()
+      }
+      return publish(params)
+    })
+    await expect(s.finish()).rejects.toThrow()
+    expect(s.delegateKeys.length).toBeGreaterThan(0)
+    for (const key of s.delegateKeys) expect(key).toEqual(new Uint8Array(32))
+    expect(s.requestDiscards).toEqual(s.requests)
+    for (const owner of s.candidateDiscards) expect(owner.discard).toHaveBeenCalledOnce()
+    expect(s.published).toHaveLength(0)
+  },
+)
+
+test('a missing chain capability still allows ledger gathering', async () => {
+  const s = await delegatedPeers({ withChain: false })
+  vi.spyOn(s.alice.mls, 'isLedgerComplete').mockResolvedValue(false)
+  await expect(s.finish()).rejects.toThrow('chain capability')
+  const kinds = s.hub.published.map((p) => decodeHandshakeFrame(p.payload).kind)
+  expect(kinds).toContain(HANDSHAKE_KIND.ledgerRequest)
+  expect(kinds).not.toContain(HANDSHAKE_KIND.recoveryRequest)
+})
+
+test('a group without a hub anchor publishes without a transition', async () => {
+  const s = await delegatedPeers(false, false)
+  await s.finish()
+  const commits = s.hub.published.filter(
+    (p) => decodeHandshakeFrame(p.payload).kind === HANDSHAKE_KIND.commit,
+  )
+  expect(commits).toHaveLength(1)
+  expect(commits[0]).not.toHaveProperty('transition')
+  expect(s.calls).toHaveLength(0)
+})
+
+test('a head mismatch clears the attempt, keeps the intent and uses a fresh delegation', async () => {
+  const s = await delegatedPeers({ owed: ['role:carol=admin'] })
+  s.lookups.push(liveParent(), liveParent())
+  s.publications.push(error('HUB_HEAD_MISMATCH'), '002')
+  const clear = s.alice.recoveryJournal.clear.bind(s.alice.recoveryJournal)
+  const cleared: Array<string> = []
+  vi.spyOn(s.alice.recoveryJournal, 'clear').mockImplementation(async (publishID) => {
+    await clear(publishID)
+    expect(s.alice.recoveryJournal.record()).toBeNull()
+    const intent = s.alice.recoveryJournal.intent()
+    if (intent == null) throw new Error('Missing retained intent')
+    expect(decodeOwedIntent(intent).owed).toContain('role:carol=admin')
+    cleared.push(publishID)
+  })
+  await s.finish()
+  expect(cleared).toEqual([s.published[0]?.publishID])
+  expect(s.published[1]?.publishID).not.toBe(s.published[0]?.publishID)
+  const delegations = s.published.map((p) => {
+    if (p.transition?.delegation == null) throw new Error('Missing delegation')
+    const statement = decodeHubStatement(
+      decodeSignedHubStatement(p.transition.delegation).statement,
+    )
+    if (statement.kind !== 'delegation') throw new Error('Expected delegation')
+    return statement.delegateKey
+  })
+  expect(delegations[1]).not.toEqual(delegations[0])
+  expect(s.candidateDiscards[0]?.discard).toHaveBeenCalledOnce()
+  expect(s.candidateDiscards[1]?.discard).not.toHaveBeenCalled()
+  expect(s.requestDiscards).toEqual([s.requests[0]])
+})
+
+test('disposal releases a retained candidate and its request once', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(liveParent())
+  s.publications.push('001')
+  await s.finish()
+  expect(s.requestDiscards).toHaveLength(0)
+  expect(s.candidateDiscards[0]?.discard).not.toHaveBeenCalled()
+  await s.alice.peer.dispose()
+  expect(s.requestDiscards).toEqual(s.requests)
+  expect(s.candidateDiscards[0]?.discard).toHaveBeenCalledOnce()
+})
+
+test('a refused confirmation releases the candidate and request once', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(liveParent())
+  s.publications.push('001')
+  s.verdicts.push('refused')
+  expect(await s.finish()).toMatchObject({ advanced: false })
+  expect(s.alice.recoveryJournal.record()?.abandoned).toBe(true)
+  expect(s.requestDiscards).toEqual(s.requests)
+  expect(s.candidateDiscards[0]?.discard).toHaveBeenCalledOnce()
+})
+
+test('the scripted hub rejects invalid bindings before consuming a valid publication result', async () => {
+  const s = await delegatedPeers()
+  s.lookups.push(liveParent())
+  s.publications.push(error('HUB_RATE_LIMITED'))
+  await expect(s.finish()).rejects.toThrow()
+  const publication = s.published[0]
+  if (publication?.transition == null) throw new Error('Missing publication')
+  s.publications.push('002')
+  await expect(
+    s.hub.publish({ ...publication, topicID: commitTopic(new Uint8Array(32).fill(0x93)) }),
+  ).rejects.toThrow()
+  await expect(s.hub.publish({ ...publication, retain: undefined })).rejects.toThrow()
+  const invalid = publication.transition.delegation?.slice()
+  if (invalid == null) throw new Error('Missing delegation')
+  const corrupted = invalid.map((byte, index) => (index === invalid.length - 1 ? byte ^ 1 : byte))
+  await expect(
+    s.hub.publish({
+      ...publication,
+      transition: { ...publication.transition, delegation: corrupted },
+    }),
+  ).rejects.toThrow()
+  await expect(s.hub.publish({ ...publication, expectedHead: 'wrong' })).rejects.toThrow()
+  expect(s.publications).toEqual(['002'])
+  await expect(s.hub.publish(publication)).resolves.toEqual({ sequenceID: '002' })
+})

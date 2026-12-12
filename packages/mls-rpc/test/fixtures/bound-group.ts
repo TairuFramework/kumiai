@@ -1,4 +1,5 @@
 import type { OwnIdentity } from '@kokuin/token'
+import type { HubKeyPair } from '@kumiai/hub-chain'
 import {
   type ControllerBinding,
   commitInvite,
@@ -7,6 +8,7 @@ import {
   createKeyPackageBundle,
   exportGroupInfo,
   type GroupHandle,
+  type HubAnchorKeys,
   processWelcome,
   publishControllerLog,
   renewLeaf,
@@ -16,18 +18,27 @@ import { boundAuthor, independentPeer, type RealMember } from '@kumiai/mls-rpc-t
 
 import { type HandleAccess, simpleHandleAccess } from '../../src/access.js'
 import { guardedReplace } from '../../src/index.js'
-import { createGroupMLS, createLedgerEntrySlot } from '../../src/mls.js'
+import {
+  createGroupMLS,
+  createGroupMLSWithKeySource,
+  createLedgerEntrySlot,
+} from '../../src/mls.js'
 import { bindingTokens, fixtureOptions, fixtureToken } from './capability-tokens.js'
 import * as fixture from './controller.js'
 import { fixtureResolveControllerChain } from './controller-head.js'
+import { withoutRecoveryDelegate } from './recovery-request.js'
 
 export type CreateRealBoundRecoveryParams = {
+  hub?: HubAnchorKeys
+  recoveryDelegateKey?: () => HubKeyPair
   makeAccess?: (member: RealMember) => Promise<HandleAccess>
   options?: { replaceStaleLeaf?: boolean }
   bindingKind?: 'root' | 'mbr' | 'membership'
 }
 
 export async function createRealBoundRecovery({
+  hub,
+  recoveryDelegateKey,
   makeAccess = async (member) =>
     simpleHandleAccess({
       handle: () => member.handle,
@@ -58,6 +69,7 @@ export async function createRealBoundRecovery({
         now: Date.now,
         identity: alice,
         groupID: 'bound-conformance',
+        hub,
         controller: creatorBinding,
         controllerLog: management.log,
       }),
@@ -112,11 +124,14 @@ export async function createRealBoundRecovery({
   ).group
   const member = { identity: bob, handle: group, slot }
   const access = await makeAccess(member)
-  const requester = createGroupMLS({
-    identity: bob,
-    access,
-    entrySlot: member.slot,
-    recoveryBinding: async () => ({ binding: offered, capabilityTokens: bindingTokens(offered) }),
+  const requester = createGroupMLSWithKeySource({
+    keySource: recoveryDelegateKey,
+    params: {
+      identity: bob,
+      access,
+      entrySlot: member.slot,
+      recoveryBinding: async () => ({ binding: offered, capabilityTokens: bindingTokens(offered) }),
+    },
   })
   const responder = createGroupMLS({
     identity: alice,
@@ -129,6 +144,7 @@ export async function createRealBoundRecovery({
     entrySlot: createLedgerEntrySlot(),
   })
   return {
+    withoutDelegate: (request: Uint8Array) => withoutRecoveryDelegate(request, bob),
     requesterDID: bob.id,
     denialAliases: management.denialAliases,
     buildRecoveryCommit: async () => ({

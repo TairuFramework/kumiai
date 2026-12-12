@@ -317,6 +317,11 @@ export {
   verifyHubControllerChain,
 } from './hub-controller.js'
 export {
+  type HubDelegation,
+  type SignHubDelegationParams,
+  signHubDelegation,
+} from './hub-delegation.js'
+export {
   type DeriveHubEpochKeyParams,
   deriveHubEpochKey,
   HUB_EPOCH_KEY_LABEL,
@@ -382,7 +387,9 @@ export {
   openRecoveryGroupInfo,
   openSealedGroupInfo,
   openSealedLedger,
+  RECOVERY_DELEGATION_LIFETIME_SECONDS,
   RECOVERY_REQUEST_TYPE,
+  type RecoveryDelegation,
   type RecoveryGroupInfo,
   type RecoveryRequest,
   RecoveryRequestError,

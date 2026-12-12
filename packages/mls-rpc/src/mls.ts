@@ -1,4 +1,5 @@
 import type { OwnIdentity } from '@kokuin/token'
+import { type HubKeyPair, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import {
   confirmationKey,
   createRecoveryRequest,
@@ -30,10 +31,12 @@ import type {
   RosterEntry,
 } from '@kumiai/rpc'
 import { MalformedCommitCompanionError } from '@kumiai/rpc'
+import { randomBytes } from '@noble/hashes/utils.js'
 import { createRuntime, type Now, type Runtime } from '@sozai/runtime'
 
 import { guardedReplace, type HandleAccess } from './access.js'
 import { applyCommit } from './apply-commit.js'
+import { createDelegatedRotationSigner } from './hub-signing.js'
 import {
   createRecoveryBindingState,
   createVerdictJudge,
@@ -79,6 +82,8 @@ export type GroupMLSParams = YieldOptions & {
 const MIN_RECOVERY_SECRET_BYTES = 32
 
 type PendingRequest = {
+  requiresDelegate: boolean
+  delegate: HubKeyPair | null
   ephemeralPrivateKey: Uint8Array
   expiresAt: number
   timer: ReturnType<typeof setTimeout>
@@ -87,12 +92,14 @@ type PendingRequest = {
 const REQUEST_TTL_MS = 120_000
 
 export type RecoveryPendingPutParams = {
+  delegate?: HubKeyPair | null
   requestID: string
   ephemeralPrivateKey: Uint8Array
   deadlineMs?: number
 }
 
 export type RecoveryPending = {
+  takeDelegate(requestID: string): HubKeyPair | null | undefined
   get(requestID: string): Uint8Array | null
   put(params: RecoveryPendingPutParams): void
   delete(requestID: string): void
@@ -108,6 +115,7 @@ export function createRecoveryPending(options?: {
   const remove = (requestID: string, request: PendingRequest): void => {
     clearTimeout(request.timer)
     request.ephemeralPrivateKey.fill(0)
+    request.delegate?.secretKey.fill(0)
     requests.delete(requestID)
   }
   const sweep = (): void => {
@@ -117,11 +125,20 @@ export function createRecoveryPending(options?: {
     }
   }
   return {
+    takeDelegate: (requestID) => {
+      sweep()
+      const request = requests.get(requestID)
+      if (request == null) return null
+      if (request.requiresDelegate && request.delegate == null) return undefined
+      const delegate = request.delegate
+      request.delegate = null
+      return delegate
+    },
     get: (requestID) => {
       sweep()
       return requests.get(requestID)?.ephemeralPrivateKey ?? null
     },
-    put: ({ requestID, ephemeralPrivateKey, deadlineMs = 0 }) => {
+    put: ({ requestID, ephemeralPrivateKey, deadlineMs = 0, delegate = null }) => {
       const retentionMs = Math.max(ttlMS, deadlineMs)
       sweep()
       const previous = requests.get(requestID)
@@ -133,6 +150,8 @@ export function createRecoveryPending(options?: {
       const nodeTimer = timer as unknown as { unref?: () => void }
       nodeTimer.unref?.()
       requests.set(requestID, {
+        requiresDelegate: delegate != null,
+        delegate,
         ephemeralPrivateKey,
         expiresAt: monotonicNow() + retentionMs,
         timer,
@@ -151,6 +170,16 @@ export async function deriveRecoverySecret(handle: GroupHandle): Promise<Uint8Ar
 }
 
 export function createGroupMLS(params: GroupMLSParams): GroupMLS {
+  return createGroupMLSWithKeySource({ params })
+}
+
+export function createGroupMLSWithKeySource({
+  params,
+  keySource,
+}: {
+  params: GroupMLSParams
+  keySource?: () => HubKeyPair
+}): GroupMLS {
   const { access, identity, entrySlot } = params
   const runtime = createRuntime(params.runtime)
   const pending = createRecoveryPending({ monotonicNow: runtime.monotonicNow })
@@ -321,24 +350,50 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
         throw error
       }
     },
-    async createRecoveryRequest({ requestID, deadlineMs }): Promise<Uint8Array> {
-      const { request, ephemeralPrivateKey } = await access.read((group) =>
-        createRecoveryRequest({
-          group,
-          identity,
+    discardRecoveryRequest: (requestID) => pending.delete(requestID),
+    async createRecoveryRequest({ requestID, deadlineMs, purpose }): Promise<Uint8Array> {
+      const owned: { delegate: HubKeyPair | null } = { delegate: null }
+      let ephemeral: Uint8Array | undefined
+      try {
+        const result = await access.read(async (group) => {
+          if (purpose === 'rejoin' && readHubAnchorKeys(group.anchor) != null) {
+            owned.delegate = (
+              keySource ??
+              (() => {
+                const seed = randomBytes(32)
+                try {
+                  return hubKeyPairFromSeed(seed)
+                } finally {
+                  seed.fill(0)
+                }
+              })
+            )()
+          }
+          return await createRecoveryRequest({
+            group,
+            identity,
+            requestID,
+            ...(owned.delegate == null ? {} : { delegateKey: owned.delegate.publicKey }),
+          })
+        })
+        ephemeral = result.ephemeralPrivateKey
+        pending.put({
           requestID,
-        }),
-      )
-      pending.put({
-        requestID,
-        ephemeralPrivateKey,
-        deadlineMs: Math.max(REQUEST_TTL_MS, deadlineMs ?? 0),
-      })
-      return utf8.encode(request)
+          ephemeralPrivateKey: ephemeral,
+          deadlineMs,
+          delegate: owned.delegate,
+        })
+        return utf8.encode(result.request)
+      } catch (error) {
+        owned.delegate?.secretKey.fill(0)
+        ephemeral?.fill(0)
+        throw error
+      }
     },
     async sealGroupInfo(request: Uint8Array): Promise<Uint8Array> {
       return await access.read((group) =>
         sealGroupInfo({
+          now: runtime.now,
           group,
           identity,
           request: new TextDecoder().decode(request),
@@ -348,68 +403,87 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
     async applyRecovery({ sealed, requestID }): Promise<AppliedRecovery> {
       const held = pending.get(requestID)
       if (held == null) return null
-      let reply: RecoveryGroupInfo
+      let delegate = pending.takeDelegate(requestID)
+      if (delegate === undefined) return null
       try {
-        reply = await access.read((group) =>
-          openRecoveryGroupInfo({
-            group,
-            sealed,
-            requestID,
-            ephemeralPrivateKey: held,
-          }),
-        )
-      } catch {
-        return null
-      }
-      const candidate = await access.read(async (group) => {
-        const rejoined = await recovery.join(group, reply)
-        if (rejoined == null || 'renewalRequired' in rejoined) return rejoined
-        return {
-          ...rejoined,
-          knownRegistry: rejoined.group.registry,
+        let reply: RecoveryGroupInfo
+        try {
+          reply = await access.read((group) =>
+            openRecoveryGroupInfo({
+              group,
+              sealed,
+              requestID,
+              ephemeralPrivateKey: held,
+              ...(delegate == null ? {} : { delegateKey: delegate.publicKey }),
+            }),
+          )
+        } catch {
+          return null
         }
-      })
-      if (candidate == null || 'renewalRequired' in candidate) return candidate
-      const rejoined = candidate
-      if (
-        rejoined.group.anchor.controller != null &&
-        !(await recoverySignerEligible({
-          group: rejoined.group,
-          registry: rejoined.knownRegistry,
-          signer: reply.signer,
+        const candidate = await access.read(async (group) => {
+          const rejoined = await recovery.join(group, reply)
+          if (rejoined == null || 'renewalRequired' in rejoined) return rejoined
+          return {
+            ...rejoined,
+            knownRegistry: rejoined.group.registry,
+          }
+        })
+        if (candidate == null || 'renewalRequired' in candidate) return candidate
+        const rejoined = candidate
+        if (
+          rejoined.group.anchor.controller != null &&
+          !(await recoverySignerEligible({
+            group: rejoined.group,
+            registry: rejoined.knownRegistry,
+            signer: reply.signer,
+            now: runtime.now,
+          }))
+        )
+          return null
+        const judge = createVerdictJudge({
           now: runtime.now,
-        }))
-      )
-        return null
-      const judge = createVerdictJudge({
-        now: runtime.now,
-        group: rejoined.group,
-        sourceTree: rejoined.sourceTree,
-        known: rejoined.knownRegistry,
-        requestID,
-      })
-      let accepted: Promise<void> | undefined
-      const result: RecoveryCandidate = {
-        group: rejoined.group,
-        sourceTree: rejoined.sourceTree,
-        groupInfo: reply.groupInfo,
-        knownRegistry: rejoined.knownRegistry,
-        replyLedger: reply.ledger,
-        signer: reply.signer,
-        commit: rejoined.commitMessage,
-        epoch: Number(rejoined.group.epoch),
-        markBindingUnusable: rejoined.markBindingUnusable,
-        confirmationKey: judge.confirmationKey,
-        judgeVerdict: judge.judgeVerdict,
-        onAccepted: () => {
-          accepted ??= guardedReplace({ access, next: rejoined.group }).catch((error: unknown) => {
-            accepted = undefined
-            throw error
-          })
-          return accepted
-        },
+          group: rejoined.group,
+          sourceTree: rejoined.sourceTree,
+          known: rejoined.knownRegistry,
+          requestID,
+        })
+        const signer = await createDelegatedRotationSigner({
+          child: rejoined.group,
+          delegation: reply.delegated,
+          key: delegate,
+        })
+        delegate = null
+        let accepted: Promise<void> | undefined
+        const result: RecoveryCandidate = {
+          delegated: signer.delegated,
+          signRotation: signer.signRotation,
+          onDiscarded: signer.close,
+          group: rejoined.group,
+          sourceTree: rejoined.sourceTree,
+          groupInfo: reply.groupInfo,
+          knownRegistry: rejoined.knownRegistry,
+          replyLedger: reply.ledger,
+          signer: reply.signer,
+          commit: rejoined.commitMessage,
+          epoch: Number(rejoined.group.epoch),
+          markBindingUnusable: rejoined.markBindingUnusable,
+          confirmationKey: judge.confirmationKey,
+          judgeVerdict: judge.judgeVerdict,
+          onAccepted: () => {
+            signer.close()
+            accepted ??= guardedReplace({ access, next: rejoined.group }).catch(
+              (error: unknown) => {
+                accepted = undefined
+                throw error
+              },
+            )
+            return accepted
+          },
+        }
+        return result
+      } finally {
+        delegate?.secretKey.fill(0)
       }
-      return result
     },
     async isLedgerComplete(): Promise<boolean> {
       return await access.read((group) => group.isLedgerComplete())

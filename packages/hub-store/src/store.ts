@@ -651,16 +651,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         .where('chain_id', '=', chainID)
         .orderBy('idx', 'asc')
         .execute()
-      const statuses =
-        nodes == null || nodes.length === 0
-          ? []
-          : await trx
-              .selectFrom('hub_chain_nodes')
-              .select(['node_id', 'state', 'adopted_child'])
-              .where('chain_id', '=', chainID)
-              .where('node_id', 'in', nodes)
-              .execute()
-      const byID = new Map(statuses.map((node) => [node.node_id, node]))
+      const view = nodes != null && nodes.length > 0 ? await chainView(trx, chain) : null
 
       return {
         chain,
@@ -670,11 +661,12 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
           ? {}
           : {
               nodes: nodes.map((nodeID) => {
-                const node = byID.get(nodeID)
+                const node = view?.nodes.get(nodeID)
                 return {
                   nodeID,
                   state: node?.state ?? null,
-                  adoptedChild: node?.adopted_child ?? null,
+                  adoptedChild: node?.adoptedChild ?? null,
+                  head: view !== null && node != null ? pathHead(view, nodeID) : null,
                 }
               }),
             }),

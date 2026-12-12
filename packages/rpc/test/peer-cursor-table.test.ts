@@ -6,19 +6,9 @@ import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { encodeMemoryCommit, memoryEntryID } from './fixtures/memory-group-mls.js'
-import {
-  buildLedgerCommit,
-  makeMLSPeer as createPeer,
-  type MakeMLSPeerParams,
-} from './fixtures/peer.js'
+import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 
-describe.each(['memory', 'absent'] as const)('recovery journal %s', (journal) => {
-  const makeMLSPeer = (params: MakeMLSPeerParams) =>
-    createPeer({
-      ...params,
-      options: { ...params.options, recoveryJournal: journal === 'absent' ? null : undefined },
-    })
-
+describe('recovery journal', () => {
   const flush = (ms = 30) => new Promise((r) => setTimeout(r, ms))
 
   type WaitForParams = {

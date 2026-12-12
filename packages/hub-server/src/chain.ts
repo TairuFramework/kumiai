@@ -48,6 +48,7 @@ export type BindParams = { did: string; chainID: string; tags: Array<string> }
 export type ProveParams = { did: string; proof: Uint8Array }
 export type ControlParams = { statement: Uint8Array }
 export type ProofResult = { node: string | null; live: boolean; adoptedChild: string | null }
+export type ChainInfoParams = GetChainParams & { did: string }
 export type ChainInfoResult = {
   genesis: string
   controllerKey: string | null
@@ -92,7 +93,7 @@ export type ChainLayer = {
   register(params: RegisterParams): Promise<{ chainID: string }>
   bind(params: BindParams): Promise<{ topicIDs: Array<string> }>
   prove(params: ProveParams): Promise<ProofResult>
-  info(params: GetChainParams): Promise<ChainInfoResult>
+  info(params: ChainInfoParams): Promise<ChainInfoResult>
   control(params: ControlParams): Promise<{ adopted: true }>
   authorizePublish(params: AuthorizePublishParams): Promise<PublishAuthorization>
   authorizeRead(params: AuthorizeReadParams): Promise<ReadAuthorization>
@@ -430,8 +431,14 @@ export function createChainLayer({
       return { topicIDs }
     },
     prove,
-    async info({ chainID, nodes }) {
+    async info({ chainID, nodes, did }) {
       const info = await getChain(chainID, nodes)
+      if (nodes !== undefined) {
+        const proof = await store.getProof({ chainID, did })
+        if (proof?.latestNode == null && !proof?.rendezvous) {
+          info.nodes = info.nodes?.map((node) => ({ ...node, head: null }))
+        }
+      }
       return {
         genesis: toB64(info.chain.genesis),
         controllerKey: info.controllerKey === null ? null : toB64(info.controllerKey),

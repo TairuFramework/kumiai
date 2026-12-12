@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 
 export type ConformanceAbandonedPublication = {
   position: string
-  commitDigest: string
+  identity: Uint8Array
 }
 
 export type ConformanceRecoveryJournalForgetAbandonedBeforeParams = {
@@ -11,33 +11,23 @@ export type ConformanceRecoveryJournalForgetAbandonedBeforeParams = {
 
 export type ConformanceRecoveryRecord = {
   publishID: string
-  expectedHead: string | null
-  commit: Uint8Array
-  commitDigest: string
-  epoch: number
-  requestID: string
-  request: Uint8Array
-  position?: string
-  fingerprint?: string
-  abandoned?: true
-  freshIn?: string
+  identity: Uint8Array
+  content: Uint8Array
+  position: string | null
+  fingerprint: Uint8Array | null
+  abandoned: boolean
 }
 
-export type ConformanceOwedEntriesIntent = {
-  inFlight?: Array<string>
-  owed: Array<string>
-  awaitingBootstrap: {
-    publishID: string
-    attemptID: string
-    trigger: 'automatic' | 'consumer'
-    entries: Array<string>
-  } | null
-}
+export type ConformanceOwedEntriesIntent = Uint8Array
 
 export type ConformanceRecoveryJournal = {
   get(): Promise<ConformanceRecoveryRecord | null>
-  put(record: ConformanceRecoveryRecord): Promise<void>
-  markPublished(params: { publishID: string; position: string; fingerprint: string }): Promise<void>
+  put(params: { publishID: string; identity: Uint8Array; content: Uint8Array }): Promise<void>
+  markPublished(params: {
+    publishID: string
+    position: string
+    fingerprint: Uint8Array
+  }): Promise<void>
   markAbandoned(params: { publishID: string; position: string }): Promise<void>
   clear(publishID: string): Promise<void>
   abandoned(): Promise<Array<ConformanceAbandonedPublication>>
@@ -57,25 +47,16 @@ export type RecoveryJournalConformanceParams = {
 function record(publishID = 'recovery-a'): ConformanceRecoveryRecord {
   return {
     publishID,
-    expectedHead: null,
-    commit: new Uint8Array([1, 2]),
-    commitDigest: 'digest-a',
-    epoch: 2,
-    requestID: 'request-a',
-    request: new Uint8Array([3, 4]),
+    identity: new Uint8Array(32).fill(1),
+    content: new Uint8Array([255, 254, 0]),
+    position: null,
+    fingerprint: null,
+    abandoned: false,
   }
 }
 
-function intent(): ConformanceOwedEntriesIntent {
-  return {
-    owed: ['role:bob=admin'],
-    awaitingBootstrap: {
-      publishID: 'recovery-a',
-      attemptID: 'attempt-a',
-      trigger: 'automatic',
-      entries: ['role:alice=admin'],
-    },
-  }
+function intent(): Uint8Array {
+  return new Uint8Array([255, 0, 128])
 }
 
 export function testRecoveryJournalConformance({
@@ -94,14 +75,127 @@ export function testRecoveryJournalConformance({
       const entry = record()
       await journal.put(entry)
       expect(await journal.get()).toEqual(record())
-      entry.commit[0] = 9
-      entry.request[0] = 9
+      entry.identity[0] = 9
+      entry.content[0] = 9
       const read = await journal.get()
       expect(read).toEqual(record())
       if (read == null) throw new Error('Missing record')
-      read.commit[0] = 8
-      read.request[0] = 8
+      read.identity[0] = 8
+      read.content[0] = 8
       expect(await journal.get()).toEqual(record())
+    })
+
+    test('content and identity are returned byte for byte', async () => {
+      const journal = createJournal()
+      const entry = record()
+      await journal.put({
+        publishID: entry.publishID,
+        identity: entry.identity,
+        content: entry.content,
+      })
+      expect(await journal.get()).toEqual(entry)
+    })
+
+    test('returned fingerprint and abandoned identity bytes do not alias stored rows', async () => {
+      const journal = createJournal()
+      await journal.put(record())
+      const fingerprint = new Uint8Array(32).fill(2)
+      await journal.markPublished({ publishID: 'recovery-a', position: 'position-a', fingerprint })
+      fingerprint[0] = 9
+      const read = await journal.get()
+      if (read?.fingerprint == null) throw new Error('Missing fingerprint')
+      expect(read.fingerprint).toEqual(new Uint8Array(32).fill(2))
+      read.fingerprint[0] = 8
+      expect((await journal.get())?.fingerprint).toEqual(new Uint8Array(32).fill(2))
+      await journal.markAbandoned({ publishID: 'recovery-a', position: 'position-a' })
+      const abandoned = await journal.abandoned()
+      abandoned[0]?.identity.fill(9)
+      expect(await journal.abandoned()).toEqual([
+        { position: 'position-a', identity: record().identity },
+      ])
+    })
+
+    test('forgetAbandonedBefore compares positions as strings', async () => {
+      const journal = createJournal()
+      for (const position of ['2', '10']) {
+        await journal.put(record(position))
+        await journal.markAbandoned({ publishID: position, position })
+      }
+      await journal.forgetAbandonedBefore({ position: '2' })
+      expect(await journal.abandoned()).toEqual([{ position: '2', identity: record().identity }])
+    })
+
+    test('returned intent bytes do not alias stored rows', async () => {
+      const journal = createJournal()
+      const entry = intent()
+      await journal.putIntent(entry)
+      entry[0] = 9
+      const read = await journal.getIntent()
+      expect(read).toEqual(intent())
+      read?.fill(8)
+      expect(await journal.getIntent()).toEqual(intent())
+    })
+
+    test('byte subclasses with view slices cannot mutate stored records, intents or abandoned identities', async () => {
+      class ViewBytes extends Uint8Array {
+        override slice(start?: number, end?: number): Uint8Array<ArrayBuffer> {
+          return this.subarray(start, end)
+        }
+      }
+
+      const journal = createJournal()
+      const identity = new ViewBytes(record().identity)
+      const content = new ViewBytes(record().content)
+      const fingerprint = new ViewBytes(new Uint8Array(32).fill(2))
+      const owed = new ViewBytes(intent())
+      await journal.put({ publishID: 'recovery-a', identity, content })
+      await journal.markPublished({ publishID: 'recovery-a', position: 'position-a', fingerprint })
+      await journal.putIntent(owed)
+      await journal.markAbandoned({ publishID: 'recovery-a', position: 'position-a' })
+      const expected = {
+        ...record(),
+        position: 'position-a',
+        fingerprint: new Uint8Array(32).fill(2),
+        abandoned: true,
+      }
+      const expectedAbandoned = [{ position: 'position-a', identity: record().identity }]
+      const read = await journal.get()
+      const readIntent = await journal.getIntent()
+      const abandoned = await journal.abandoned()
+      if (read?.fingerprint == null || readIntent == null || abandoned[0] == null) {
+        throw new Error('Missing journal bytes')
+      }
+
+      read.identity.fill(8)
+      read.content.fill(8)
+      read.fingerprint.fill(8)
+      readIntent.fill(8)
+      abandoned[0].identity.fill(8)
+      expect.soft(await journal.get()).toEqual(expected)
+      expect.soft(await journal.getIntent()).toEqual(intent())
+      expect.soft(await journal.abandoned()).toEqual(expectedAbandoned)
+
+      identity.fill(9)
+      content.fill(9)
+      fingerprint.fill(9)
+      owed.fill(9)
+      expect.soft(await journal.get()).toEqual(expected)
+      expect.soft(await journal.getIntent()).toEqual(intent())
+      expect.soft(await journal.abandoned()).toEqual(expectedAbandoned)
+    })
+
+    test('duplicate puts compare byte values independently of array prototypes', async () => {
+      class HostBytes extends Uint8Array {}
+
+      const journal = createJournal()
+      const entry = record()
+      await journal.put(entry)
+      await journal.put({
+        publishID: entry.publishID,
+        identity: new HostBytes(entry.identity),
+        content: new HostBytes(entry.content),
+      })
+      expect(await journal.get()).toEqual(entry)
     })
 
     test('putting the same record twice is idempotent', async () => {
@@ -111,31 +205,26 @@ export function testRecoveryJournalConformance({
       expect(await journal.get()).toEqual(record())
     })
 
-    test.each([
-      { expectedHead: 'different-head' },
-      { commit: new Uint8Array([9]) },
-      { commitDigest: 'different-digest' },
-      { epoch: 9 },
-      { requestID: 'different-request' },
-      { request: new Uint8Array([9]) },
-      { freshIn: 'different-session' },
-    ])('put refuses a different payload under the same publication: %j', async (change) => {
-      for (const abandoned of [false, true]) {
-        const journal = createJournal()
-        await journal.put(record())
-        if (abandoned)
-          await journal.markAbandoned({ publishID: 'recovery-a', position: 'position-a' })
-        const before = await journal.get()
-        const identities = await journal.abandoned()
-        await expect(journal.put({ ...record(), ...change })).rejects.toThrow()
-        expect(await journal.get()).toEqual(before)
-        expect(await journal.abandoned()).toEqual(identities)
-      }
-    })
+    test.each([{ identity: new Uint8Array(32).fill(9) }, { content: new Uint8Array([9]) }])(
+      'put refuses a different payload under the same publication: %j',
+      async (change) => {
+        for (const abandoned of [false, true]) {
+          const journal = createJournal()
+          await journal.put(record())
+          if (abandoned)
+            await journal.markAbandoned({ publishID: 'recovery-a', position: 'position-a' })
+          const before = await journal.get()
+          const identities = await journal.abandoned()
+          await expect(journal.put({ ...record(), ...change })).rejects.toThrow()
+          expect(await journal.get()).toEqual(before)
+          expect(await journal.abandoned()).toEqual(identities)
+        }
+      },
+    )
 
     test.each([
       { position: 'position-a' },
-      { fingerprint: 'fingerprint-a' },
+      { fingerprint: new Uint8Array(32).fill(2) },
       { abandoned: true as const },
     ])('put refuses records carrying outcome fields: %j', async (outcome) => {
       const journal = createJournal()
@@ -148,7 +237,7 @@ export function testRecoveryJournalConformance({
       await expect(journal.put({ ...record('recovery-b'), ...outcome })).rejects.toThrow()
       expect(await journal.get()).toEqual(before)
       expect(await journal.abandoned()).toEqual([
-        { position: 'position-a', commitDigest: 'digest-a' },
+        { position: 'position-a', identity: new Uint8Array(32).fill(1) },
       ])
     })
 
@@ -161,12 +250,12 @@ export function testRecoveryJournalConformance({
         journal.markPublished({
           publishID: 'recovery-a',
           position: 'position-a',
-          fingerprint: 'fingerprint-a',
+          fingerprint: new Uint8Array(32).fill(2),
         }),
       ).rejects.toThrow()
       expect(await journal.get()).toEqual(before)
       expect(await journal.abandoned()).toEqual([
-        { position: 'position-a', commitDigest: 'digest-a' },
+        { position: 'position-a', identity: new Uint8Array(32).fill(1) },
       ])
     })
 
@@ -176,7 +265,7 @@ export function testRecoveryJournalConformance({
       await journal.markPublished({
         publishID: 'recovery-a',
         position: 'position-a',
-        fingerprint: 'fingerprint-a',
+        fingerprint: new Uint8Array(32).fill(2),
       })
       const before = await journal.get()
       await expect(
@@ -206,29 +295,29 @@ export function testRecoveryJournalConformance({
       expect(await journal.abandoned()).toEqual([])
       await journal.put(record())
       await journal.markAbandoned({ publishID: 'recovery-a', position: 'position-a' })
-      const expected = [{ position: 'position-a', commitDigest: 'digest-a' }]
+      const expected = [{ position: 'position-a', identity: new Uint8Array(32).fill(1) }]
       expect(await journal.abandoned()).toEqual(expected)
       await journal.put(record('recovery-b'))
       const read = await journal.abandoned()
       const identity = read[0]
       if (identity == null) throw new Error('Missing abandoned identity')
-      identity.commitDigest = 'changed'
-      read.push({ position: 'outside', commitDigest: 'outside' })
+      identity.identity[0] = 9
+      read.push({ position: 'outside', identity: new Uint8Array(32).fill(9) })
       expect(await journal.abandoned()).toEqual(expected)
       await journal.markPublished({
         publishID: 'recovery-b',
         position: 'position-b',
-        fingerprint: 'fp',
+        fingerprint: new Uint8Array(32).fill(2),
       })
       expect(await journal.abandoned()).toEqual(expected)
       await journal.markAbandoned({ publishID: 'recovery-b', position: 'position-b' })
       expect(await journal.get()).toEqual({
         ...record('recovery-b'),
         position: 'position-b',
-        fingerprint: 'fp',
+        fingerprint: new Uint8Array(32).fill(2),
         abandoned: true,
       })
-      expected.push({ position: 'position-b', commitDigest: 'digest-a' })
+      expected.push({ position: 'position-b', identity: new Uint8Array(32).fill(1) })
       expect(await journal.abandoned()).toEqual(expected)
       await journal.clear('recovery-b')
       await journal.clear('recovery-b')
@@ -247,12 +336,12 @@ export function testRecoveryJournalConformance({
       await journal.markAbandoned(marker)
       await journal.markAbandoned(marker)
       expect(await journal.abandoned()).toEqual([
-        { position: 'position-a', commitDigest: 'digest-a' },
+        { position: 'position-a', identity: new Uint8Array(32).fill(1) },
       ])
       await journal.put(record('recovery-b'))
       await journal.markAbandoned(marker)
       expect(await journal.abandoned()).toEqual([
-        { position: 'position-a', commitDigest: 'digest-a' },
+        { position: 'position-a', identity: new Uint8Array(32).fill(1) },
       ])
     })
 
@@ -266,8 +355,8 @@ export function testRecoveryJournalConformance({
       await journal.forgetAbandonedBefore({ position: '000002' })
       expect(new Set(await journal.abandoned())).toEqual(
         new Set([
-          { position: '000003', commitDigest: 'digest-a' },
-          { position: '000002', commitDigest: 'digest-a' },
+          { position: '000003', identity: new Uint8Array(32).fill(1) },
+          { position: '000002', identity: new Uint8Array(32).fill(1) },
         ]),
       )
       expect(await journal.get()).toMatchObject({ publishID: '000002', abandoned: true })
@@ -283,26 +372,26 @@ export function testRecoveryJournalConformance({
       await journal.markPublished({
         publishID: 'recovery-b',
         position: 'wrong',
-        fingerprint: 'wrong',
+        fingerprint: new Uint8Array(32).fill(2),
       })
       expect(await journal.get()).toEqual(record())
       const marker = {
         publishID: 'recovery-a',
         position: 'position-a',
-        fingerprint: 'fingerprint-a',
+        fingerprint: new Uint8Array(32).fill(2),
       }
       await journal.markPublished(marker)
       await journal.markPublished(marker)
       expect(await journal.get()).toEqual({
         ...record(),
         position: 'position-a',
-        fingerprint: 'fingerprint-a',
+        fingerprint: new Uint8Array(32).fill(2),
       })
       await journal.put(record())
       expect(await journal.get()).toEqual({
         ...record(),
         position: 'position-a',
-        fingerprint: 'fingerprint-a',
+        fingerprint: new Uint8Array(32).fill(2),
       })
     })
 
@@ -322,25 +411,25 @@ export function testRecoveryJournalConformance({
       expect(await journal.get()).toEqual(record())
     })
 
-    test('a record keeps its freshIn marker through markPublished and markAbandoned', async () => {
+    test('a record keeps its opaque content through markPublished and markAbandoned', async () => {
       const journal = createJournal()
-      const entry = { ...record(), freshIn: 'restart-a' }
+      const entry = record()
       await journal.put(entry)
       await journal.markPublished({
         publishID: entry.publishID,
         position: 'position-a',
-        fingerprint: 'fingerprint-a',
+        fingerprint: new Uint8Array(32).fill(2),
       })
       expect(await journal.get()).toEqual({
         ...entry,
         position: 'position-a',
-        fingerprint: 'fingerprint-a',
+        fingerprint: new Uint8Array(32).fill(2),
       })
       await journal.markAbandoned({ publishID: entry.publishID, position: 'position-a' })
       expect(await journal.get()).toEqual({
         ...entry,
         position: 'position-a',
-        fingerprint: 'fingerprint-a',
+        fingerprint: new Uint8Array(32).fill(2),
         abandoned: true,
       })
     })
@@ -363,13 +452,6 @@ export function testRecoveryJournalConformance({
       await journal.clear('recovery-a')
       await journal.clear('recovery-a')
       expect(await journal.get()).toEqual(record('recovery-b'))
-    })
-
-    test('an intent round-trips entries still in flight', async () => {
-      const journal = createJournal()
-      const entry = { ...intent(), inFlight: ['role:carol=admin'] }
-      await journal.putIntent(entry)
-      expect(await journal.getIntent()).toEqual(entry)
     })
 
     test('putting the same intent twice is idempotent', async () => {

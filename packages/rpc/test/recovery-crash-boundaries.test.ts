@@ -12,8 +12,10 @@ import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
 import { commitTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
+import { chainInfo, delegatedPeers } from './fixtures/delegated-recovery.js'
 import { memoryEntryID } from './fixtures/memory-group-mls.js'
 import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
+import { readOwedIntent, readRecoveryRecord } from './fixtures/recovery-record.js'
 import {
   members,
   prepareUnconfirmedRecovery,
@@ -217,7 +219,7 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
     const attempt = s.alice.peer.recover().catch(() => undefined)
     await observeCrash(journal)
     expect(frames(s)).toHaveLength(0)
-    expect(journal.record()).toBeNull()
+    expect(readRecoveryRecord(journal.record())).toBeNull()
     const { alice, strands } = await restartAlice(s)
     await attempt
     await recoverOnce(alice)
@@ -231,21 +233,24 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
     const attempt = s.alice.peer.recover().catch(() => undefined)
     await observeCrash(journal)
     expect(frames(s)).toHaveLength(0)
-    const record = journal.record()
+    const record = readRecoveryRecord(journal.record())
     expect(record).not.toBeNull()
     const { alice, strands } = await restartAlice(s)
     await attempt
     await alice.peer.replay()
     expect(s.publications()[0]).toMatchObject({
       publishID: record?.publishID,
-      expectedHead: record?.expectedHead,
+      expectedHead: record?.attempt.expectedHead,
     })
     const published = s.publications()[0]
     if (published == null) throw new Error('Missing recorded publication')
     expect(decodeCommitFrame(decodeHandshakeFrame(published.payload).payload).commit).toEqual(
-      record?.commit,
+      record?.attempt.commit,
     )
-    expect(journal.record()).toMatchObject({ publishID: record?.publishID, abandoned: true })
+    expect(readRecoveryRecord(journal.record())).toMatchObject({
+      publishID: record?.publishID,
+      abandoned: true,
+    })
     await recoverOnce(alice)
     expectSettled({ s, alice, strands, count: 2 })
   })
@@ -257,12 +262,15 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
     const attempt = s.alice.peer.recover().catch(() => undefined)
     await observeCrash(journal)
     expect(frames(s)).toHaveLength(1)
-    const record = journal.record()
-    expect(record?.fingerprint).toBeUndefined()
+    const record = readRecoveryRecord(journal.record())
+    expect(record?.fingerprint).toBeNull()
     const { alice, strands } = await restartAlice(s)
     await attempt
     await alice.peer.replay()
-    expect(journal.record()).toMatchObject({ publishID: record?.publishID, abandoned: true })
+    expect(readRecoveryRecord(journal.record())).toMatchObject({
+      publishID: record?.publishID,
+      abandoned: true,
+    })
     await recoverOnce(alice)
     expectSettled({ s, alice, strands, count: 2 })
   })
@@ -273,9 +281,9 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
     journal.crashAt({ method: 'putIntent', applied: false, occurrence: 2 })
     await trigger()
     await observeCrash(journal)
-    expect(journal.record()).toBeNull()
+    expect(readRecoveryRecord(journal.record())).toBeNull()
     expect(s.alice.mls.epoch()).toBe(3)
-    expect(journal.intent()?.awaitingBootstrap?.entries).toContain(owed)
+    expect(readOwedIntent(journal.intent())?.awaitingBootstrap?.entries).toContain(owed)
     const { alice, strands } = await restartAlice(s)
     expect((await alice.peer.replay()).reenact).toEqual([owed])
     expect((await alice.peer.replay()).reenact ?? []).toEqual([])
@@ -288,13 +296,13 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
     journal.crashAt({ method: 'clear', applied: false })
     await trigger()
     await observeCrash(journal)
-    const record = journal.record()
-    expect(record?.fingerprint).toEqual(expect.any(String))
-    expect(s.alice.mls.epoch()).toBe(record?.epoch)
+    const record = readRecoveryRecord(journal.record())
+    expect(record?.fingerprint).toEqual(expect.any(Uint8Array))
+    expect(s.alice.mls.epoch()).toBe(record?.attempt.epoch)
     const { alice, strands } = await restartAlice(s)
     expect((await alice.peer.replay()).reenact).toEqual([owed])
-    expect(journal.record()).toBeNull()
-    expect(alice.mls.epoch()).toBe(record?.epoch)
+    expect(readRecoveryRecord(journal.record())).toBeNull()
+    expect(alice.mls.epoch()).toBe(record?.attempt.epoch)
     expect((await alice.peer.replay()).reenact ?? []).toEqual([])
     expectSettled({ s, alice, strands, count: 1 })
   })
@@ -340,8 +348,8 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
       expect(failed).toBe(transient)
       expect(reenact).toEqual([owed])
       expect(events.filter((event) => event.phase === 'bootstrapped')).toHaveLength(1)
-      expect(journal.intent()).toBeNull()
-      expect(journal.record()).toBeNull()
+      expect(readOwedIntent(journal.intent())).toBeNull()
+      expect(readRecoveryRecord(journal.record())).toBeNull()
       expect((await alice.peer.replay()).reenact ?? []).toEqual([])
     },
   )
@@ -349,20 +357,20 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
   test('a crash before the abandon marker keeps the record open until another restart settles it', async () => {
     const s = await prepareOpening(true)
     const journal = journalOf(s.alice)
-    const record = journal.record()
+    const record = readRecoveryRecord(journal.record())
     expect(record).not.toBeNull()
     journal.crashAt({ method: 'markAbandoned', applied: false })
     const first = await restartAlice(s)
     await observeCrash(journal)
-    expect(journal.record()).toEqual(record)
-    expect(journal.record()?.abandoned).toBeUndefined()
+    expect(readRecoveryRecord(journal.record())).toEqual(record)
+    expect(readRecoveryRecord(journal.record())?.abandoned).toBe(false)
     expect(await journal.abandoned()).toEqual([])
     expect(frames(s)).toHaveLength(1)
     await expect(first.alice.peer.recover()).rejects.toThrow('Recovery journal crashed')
     expect(frames(s)).toHaveLength(1)
     const second = await restartAlice(s, first.alice)
     await second.alice.peer.replay()
-    expect(journal.record()).toMatchObject({ abandoned: true })
+    expect(readRecoveryRecord(journal.record())).toMatchObject({ abandoned: true })
     await recoverOnce(second.alice)
     expectSettled({
       s,
@@ -375,14 +383,12 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
   test('a crash before forgetting abandoned identities keeps them for retry after the cursor is saved', async () => {
     const s = await prepareOpening(true)
     const journal = journalOf(s.alice)
-    const record = journal.record()
+    const record = readRecoveryRecord(journal.record())
     journal.crashAt({ method: 'forgetAbandonedBefore', applied: false })
     const first = await restartAlice(s)
     await observeCrash(journal)
     const identities = await journal.abandoned()
-    expect(identities).toEqual([
-      { position: frames(s)[0]?.sequenceID, commitDigest: record?.commitDigest },
-    ])
+    expect(identities).toEqual([{ position: frames(s)[0]?.sequenceID, identity: record?.identity }])
     expect(frames(s)).toHaveLength(2)
     const cursor = await first.alice.appOutbox.getCommitCursor()
     expect(cursor?.position).toBe(frames(s)[1]?.sequenceID)
@@ -397,4 +403,39 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
       count: 2,
     })
   })
+})
+
+describe('delegated recovery crash boundaries', { concurrent: false }, () => {
+  test.each(['put', 'markPublished', 'adoption'] as const)(
+    'restart resolves one accepted child after a crash at %s',
+    async (boundary) => {
+      const s = await delegatedPeers()
+      s.lookups.push(({ nodes }) =>
+        chainInfo(
+          (nodes ?? []).map((nodeID) => ({
+            nodeID,
+            state: 'live',
+            head: null,
+            adoptedChild: null,
+          })),
+        ),
+      )
+      if (boundary === 'put') s.alice.recoveryJournal.crashAt({ method: 'put', applied: true })
+      else
+        s.alice.recoveryJournal.crashAt({
+          method: 'markPublished',
+          applied: boundary === 'adoption',
+        })
+      if (boundary !== 'put') s.publications.push('001')
+      await expect(s.finish()).rejects.toThrow('crashed')
+      const stored = s.alice.recoveryJournal.record()
+      if (stored == null) throw new Error('Missing durable record')
+      if (boundary !== 'adoption') s.publications.push('001')
+      await s.restart()
+      await s.alice.peer.replay()
+      expect(s.accepted).toEqual(new Map([[stored.publishID, '001']]))
+      expect(s.alice.recoveryJournal.record()).toMatchObject({ position: '001', abandoned: true })
+      expect(s.published).toHaveLength(boundary === 'markPublished' ? 2 : 1)
+    },
+  )
 })

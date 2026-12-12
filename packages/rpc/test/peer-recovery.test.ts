@@ -64,7 +64,7 @@ describe('recovery rendezvous', { concurrent: false }, () => {
       })
       await vi.waitFor(() => expect(alice.mls.epoch()).toBe(3))
       const requestID = 'stranded-confirm'
-      const request = await bob.createRecoveryRequest({ requestID })
+      const request = await bob.createRecoveryRequest({ purpose: 'rejoin', requestID })
       await hub.publish({
         senderDID: 'bob',
         topicID: rendezvousTopic(secret),
@@ -161,7 +161,7 @@ describe('recovery rendezvous', { concurrent: false }, () => {
       })
       await alice.peer.resync()
       const requestID = 'historical-retransmit'
-      const request = await bob.mls.createRecoveryRequest({ requestID })
+      const request = await bob.mls.createRecoveryRequest({ purpose: 'rejoin', requestID })
       await hub.publish({
         senderDID: 'bob',
         topicID: rendezvousTopic(secret),

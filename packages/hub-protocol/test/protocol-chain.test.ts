@@ -132,8 +132,9 @@ const cases = [
               nodeID: id,
               state: { type: ['string', 'null'], enum: ['live', 'superseded', 'dead', null] },
               adoptedChild: { type: ['string', 'null'] },
+              head: { type: ['string', 'null'] },
             },
-            required: ['nodeID', 'state', 'adoptedChild'],
+            required: ['nodeID', 'state', 'adoptedChild', 'head'],
             additionalProperties: false,
           },
         },
@@ -286,13 +287,22 @@ describe('chain transport fields', () => {
       controllerIndex: 0,
       handovers: [],
     }
+    expect(
+      validate({
+        ...result,
+        nodes: [{ nodeID: ID, state: 'live', adoptedChild: null, head: '42' }],
+      }).issues,
+    ).toBeUndefined()
     for (const state of ['live', 'superseded', 'dead', null]) {
       expect(
-        validate({ ...result, nodes: [{ nodeID: ID, state, adoptedChild: null }] }).issues,
+        validate({ ...result, nodes: [{ nodeID: ID, state, adoptedChild: null, head: null }] })
+          .issues,
       ).toBeUndefined()
     }
     for (const node of [
-      { nodeID: ID, state: 'unknown', adoptedChild: null },
+      { nodeID: ID, state: 'unknown', adoptedChild: null, head: null },
+      { nodeID: ID, state: 'live', adoptedChild: null },
+      { nodeID: ID, state: 'live', adoptedChild: null, head: 1 },
       { nodeID: ID, state: 'live' },
       { nodeID: ID, state: null, adoptedChild: null, unknown: true },
     ]) {

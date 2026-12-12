@@ -1,4 +1,5 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
@@ -56,6 +57,7 @@ function makeDurablePeer({ hub, localDID, recoverySecret }: MakeDurablePeerParam
     crypto,
     mls,
     journal: createMemoryCommitJournal(),
+    recoveryJournal: createMemoryRecoveryJournal(),
     anchorStore: createMemoryAnchorStore(),
     appCursorStore: createMemoryAppCursorStore(),
     adoptJournalled: async (blob) => {

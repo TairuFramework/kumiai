@@ -149,7 +149,7 @@ test('memory recovery retains verdict keys after GroupInfo until their bounded l
     const members = ['did:key:alice', 'did:key:bob']
     const alice = createMemoryGroupMLS({ localDID: members[0], members })
     const bob = createMemoryGroupMLS({ localDID: members[1], members })
-    const request = await bob.createRecoveryRequest({ requestID: 'expiry' })
+    const request = await bob.createRecoveryRequest({ purpose: 'rejoin', requestID: 'expiry' })
     const pending = await bob.applyRecovery({
       sealed: await alice.sealGroupInfo(request),
       requestID: 'expiry',

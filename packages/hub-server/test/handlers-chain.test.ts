@@ -243,6 +243,56 @@ describe('chain handlers', () => {
     })
   })
 
+  test.each([
+    ['hides node heads from a caller without a recorded proof', 'none'],
+    ['returns node heads to a caller with an epoch proof', 'epoch'],
+    ['returns node heads to a caller with only a rendezvous proof', 'rendezvous'],
+  ])('chain/info %s', async (_, kind) => {
+    const { handlers, prove, publish, store } = await setup()
+    await prove()
+    const accepted = await publish()
+    if (kind === 'epoch') {
+      await prove(proof({ requesterDID: WITNESS }), WITNESS)
+    }
+    if (kind === 'rendezvous') {
+      await prove(
+        signed(
+          {
+            kind: 'rendezvousProof',
+            chainID: chainBytes,
+            audience: SERVER,
+            requesterDID: WITNESS,
+            issuedAt: NOW,
+          },
+          rendezvous,
+        ),
+        WITNESS,
+      )
+      expect(await store.getProof({ chainID, did: WITNESS })).toMatchObject({
+        latestNode: null,
+        rendezvous: true,
+      })
+    }
+    await expect(
+      handlers['hub/v1/chain/info'](context({ chainID, nodes: [rootID, childID] }, WITNESS)),
+    ).resolves.toMatchObject({
+      nodes: [
+        {
+          nodeID: rootID,
+          state: 'live',
+          adoptedChild: null,
+          head: kind === 'none' ? null : accepted.sequenceID,
+        },
+        {
+          nodeID: childID,
+          state: 'live',
+          adoptedChild: null,
+          head: kind === 'none' ? null : accepted.sequenceID,
+        },
+      ],
+    })
+  })
+
   test('chain/info returns requested node states', async () => {
     const { handlers, publish, prove } = await setup()
     await prove()

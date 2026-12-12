@@ -130,6 +130,7 @@ export {
   type PendingAppFrame,
   type PendingAppFrames,
   type PendingRecovery,
+  type PendingRecoveryDelegation,
   type ProcessCommitResult,
   type RecoveryConfirmationKey,
   type RecoveryRefusalReason,
@@ -237,6 +238,24 @@ export {
   type RecoveryRecord,
   recoveryAdoptionFingerprint,
 } from './recovery-journal.js'
+export {
+  type DelegatedPublication,
+  type PublishDelegatedAttemptParams,
+  publishDelegatedAttempt,
+  RecoveryConsistencyError,
+  type RecoveryConsistencyErrorParams,
+} from './recovery-publication.js'
+export {
+  type DelegatedAttempt,
+  decodeOwedIntent,
+  encodeOwedIntent,
+  encodeRecoveryAttempt,
+  type OpenRecoveryRecord,
+  openRecoveryRecord,
+  type RecoveryAttempt,
+  RecoveryRecordError,
+  recoveryIdentity,
+} from './recovery-record.js'
 export {
   type CreateRecoverySchedulerParams,
   createRecoveryScheduler,

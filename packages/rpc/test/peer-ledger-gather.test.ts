@@ -454,7 +454,7 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       rs,
       senderDID: 'mallory',
       requestID: 'anon-2',
-      request: await mallory.createRecoveryRequest({ requestID: 'anon-2' }),
+      request: await mallory.createRecoveryRequest({ purpose: 'ledger', requestID: 'anon-2' }),
     })
     await flush(120)
     expect(ledgerReplies({ hub, rs, requestID: 'anon-2' })).toHaveLength(0)
@@ -465,7 +465,7 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       rs,
       senderDID: 'alice',
       requestID: 'member-1',
-      request: await aliceMLS.createRecoveryRequest({ requestID: 'member-1' }),
+      request: await aliceMLS.createRecoveryRequest({ purpose: 'ledger', requestID: 'member-1' }),
     })
     await vi.waitFor(
       () => expect(ledgerReplies({ hub, rs, requestID: 'member-1' })).toHaveLength(2),
@@ -499,7 +499,7 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       rs,
       senderDID: 'carol',
       requestID: 'carol-1',
-      request: await carol.createRecoveryRequest({ requestID: 'carol-1' }),
+      request: await carol.createRecoveryRequest({ purpose: 'ledger', requestID: 'carol-1' }),
     })
     await vi.waitFor(
       () => expect(ledgerReplies({ hub, rs, requestID: 'carol-1' })).toHaveLength(1),
@@ -517,7 +517,7 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       rs,
       senderDID: 'carol',
       requestID: 'carol-2',
-      request: await carol.createRecoveryRequest({ requestID: 'carol-2' }),
+      request: await carol.createRecoveryRequest({ purpose: 'ledger', requestID: 'carol-2' }),
     })
     await flush(120)
     expect(ledgerReplies({ hub, rs, requestID: 'carol-2' })).toHaveLength(0)

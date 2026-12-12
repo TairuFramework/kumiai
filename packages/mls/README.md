@@ -242,3 +242,15 @@ A reset releases earlier generations from new proofs and credentials.
 Hosts building controller bindings can use `currentChainSegment(log.chain)` from `@kumiai/mls` for the same representation.
 Binding verification also accepts authenticated prefixes carrying retained history.
 Keep the complete controller log separately when historic agreement keys are needed outside MLS.
+
+Recovery requests for hub-anchored groups can carry a one-use Ed25519 `delegateKey`.
+After checking the group and current membership, the responder signs a delegation with its hub epoch key.
+The attestation binds the encoded delegation and `parentKey` alongside the GroupInfo digest.
+The opener verifies the parent signature, node, chain, requester DID and delegate key against its own request and anchor.
+Requests without a delegate key retain the existing exchange.
+A requester supplying a delegate key refuses replies without both delegation fields.
+
+Delegations expire 600 seconds after the responder's clock.
+The hub accepts expiry between its current time and 900 seconds ahead.
+A responder clock up to 300 seconds ahead works, or up to 600 seconds behind minus delivery time.
+Larger clock skew is refused, and retrying does not repair it.

@@ -32,6 +32,7 @@ import {
   type RecoveryConfirmRequest,
   type RecoveryEvent,
 } from '@kumiai/rpc'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
 import {
@@ -69,6 +70,22 @@ function gate() {
   return { promise, release }
 }
 
+let pendingRequests = 0
+
+async function trackRequest<T>(request: () => T | Promise<T>): Promise<T> {
+  pendingRequests++
+  try {
+    return await request()
+  } finally {
+    pendingRequests--
+  }
+}
+
+async function advanceWhenIdle(ms: number) {
+  await drainUntil({ done: () => pendingRequests === 0, description: 'hub requests to settle' })
+  await vi.advanceTimersByTimeAsync(ms)
+}
+
 function controlRecoveryClock() {
   const immediateTimeout = globalThis.setTimeout
   vi.useFakeTimers({
@@ -98,9 +115,13 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
   const subscribes: Array<Promise<unknown>> = []
   const connect = (identity: OwnIdentity) => {
     const connection = hub.connect(identity)
+    const publish = connection.publish.bind(connection)
+    connection.publish = (params) => trackRequest(() => publish(params))
+    const fetchTopic = connection.fetchTopic.bind(connection)
+    connection.fetchTopic = (params) => trackRequest(() => fetchTopic(params))
     const subscribe = connection.subscribe.bind(connection)
     connection.subscribe = (...args) => {
-      const subscribed = Promise.resolve(subscribe(...args))
+      const subscribed = trackRequest(() => subscribe(...args))
       subscribes.push(subscribed)
       return subscribed
     }
@@ -235,6 +256,7 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
           },
         },
       },
+      recoveryJournal: createMemoryRecoveryJournal(),
       journal: createMemoryCommitJournal(),
       anchorStore: createMemoryAnchorStore(),
       appCursorStore: createMemoryAppCursorStore(),
@@ -675,6 +697,7 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
   expect(s.bobGroup()).toBe(s.initial)
   vi.mocked(s.aliceMLS.sealRecoveryVerdict).mockRestore()
   vi.mocked(s.bobMLS.openRecoveryVerdict).mockRestore()
+  await vi.advanceTimersByTimeAsync(450)
   expect((await completeRecovery(s.bob.recover())).advanced).toBe(true)
 })
 
@@ -961,4 +984,74 @@ test('a lost verdict is retransmitted using the cached seal', async () => {
   expect(verdicts.length).toBeGreaterThanOrEqual(2)
   expect(verdicts[1]).toEqual(verdicts[0])
   expect(s.published.filter((kind) => kind === HANDSHAKE_KIND.commit)).toHaveLength(1)
+})
+
+test('an expired unconfirmed request recovers after the responder advances without a restart', async () => {
+  controlRecoveryClock()
+  const s = await setup({ timeoutMs: 60 })
+  const publish = s.aliceConnection.publish.bind(s.aliceConnection)
+  let dropping = true
+  let verdicts = 0
+  s.aliceConnection.publish = async (value) => {
+    if (decodeHandshakeFrame(value.payload).kind === HANDSHAKE_KIND.recoveryVerdict) {
+      verdicts++
+      if (dropping) return publish({ ...value, payload: new Uint8Array([0]) })
+    }
+    return publish(value)
+  }
+  const first = s.bob.recover()
+  await drainUntil({ done: () => verdicts > 0, description: 'first lost verdict' })
+  await vi.advanceTimersByTimeAsync(450)
+  expect((await first).advanced).toBe(false)
+  const identity = randomIdentity({ crypto })
+  const material = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity }))
+  const offered = await createInvite({
+    group: s.aliceGroup(),
+    identity: s.aliceID,
+    recipientDID: identity.id,
+    permission: 'member',
+  })
+  await s.alice.commit({
+    build: async () => {
+      const rotated = await commitInvite({
+        now: Date.now,
+        group: s.aliceGroup(),
+        keyPackage: material.publicPackage,
+        invite: offered.invite,
+      })
+      return {
+        commit: rotated.commitMessage,
+        tokens: [],
+        bodies: offered.invite.ledgerEntries,
+        kind: 'invite',
+        journal: encodeJournal(rotated.newGroup),
+        hubWitness: null,
+        onDiscarded: () => {},
+        onAccepted: () => guardedReplace({ access: s.aliceAccess, next: rotated.newGroup }),
+      }
+    },
+  })
+  for (let elapsed = 0; elapsed < 121_000; elapsed += 1_000) await advanceWhenIdle(1_000)
+  dropping = false
+  const requests = () =>
+    s.published.filter((kind) => kind === HANDSHAKE_KIND.recoveryRequest).length
+  expect(requests()).toBe(1)
+  let expired = false
+  const expiring = s.bob.recover().finally(() => {
+    expired = true
+  })
+  void expiring.catch(() => {})
+  await drainUntil({
+    done: async () => {
+      if (!expired && requests() === 1) await advanceWhenIdle(10)
+      return expired
+    },
+    description: 'unconfirmed recovery expires',
+  })
+  expect((await expiring).advanced).toBe(false)
+  expect((await completeRecovery(s.bob.recover())).advanced).toBe(true)
+  expect(requests()).toBe(2)
+  expect(s.bobGroup().epoch).toBe(s.aliceGroup().epoch)
+  expect(s.events.some((event) => event.phase === 'succeeded')).toBe(true)
+  expect(s.published.filter((kind) => kind === HANDSHAKE_KIND.commit)).toHaveLength(2)
 })

@@ -49,7 +49,7 @@ export type GroupPeerMLSParams = {
   appOutboxLimit: number
   onAppOutboxCleared?: (event: AppOutboxCleared) => void | Promise<void>
   journal: CommitJournal
-  recoveryJournal?: RecoveryJournal
+  recoveryJournal: RecoveryJournal
   anchorStore: AnchorStore
   appCursorStore: AppCursorStore
   adoptJournalled: (journal: Uint8Array) => Promise<void>

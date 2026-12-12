@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { describe, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -91,6 +92,7 @@ describe('retained pushes precede later group opens', () => {
       protocols: { chat, live: chat },
       handlers: { chat: handlers, live: handlers },
       journal: createMemoryCommitJournal(),
+      recoveryJournal: createMemoryRecoveryJournal(),
       adoptJournalled: async (blob) => adoptJournalledBlob(mls, blob),
       anchorStore: createMemoryAnchorStore(),
       appCursorStore: createMemoryAppCursorStore(),

@@ -11,27 +11,28 @@ import {
 } from '@kumiai/rpc-testing'
 import { expect, expectTypeOf, test } from 'vitest'
 
-import type { OwedEntriesIntent, RecoveryJournal, RecoveryRecord } from '../src/recovery-journal.js'
+import type { RecoveryJournal, RecoveryRecord } from '../src/recovery-journal.js'
+import { decodeOwedIntent, encodeOwedIntent } from '../src/recovery-record.js'
+import { readOwedIntent } from './fixtures/recovery-record.js'
 
 const _journalIsAPort = (journal: RecoveryJournal): ConformanceRecoveryJournal => journal
 const _portIsAJournal = (journal: ConformanceRecoveryJournal): RecoveryJournal => journal
 const _recordIsAPort = (record: RecoveryRecord): ConformanceRecoveryRecord => record
 const _portIsARecord = (record: ConformanceRecoveryRecord): RecoveryRecord => record
-const _intentIsAPort = (intent: OwedEntriesIntent): ConformanceOwedEntriesIntent => intent
-const _portIsAnIntent = (intent: ConformanceOwedEntriesIntent): OwedEntriesIntent => intent
+const _intentIsAPort = (intent: Uint8Array): ConformanceOwedEntriesIntent => intent
+const _portIsAnIntent = (intent: ConformanceOwedEntriesIntent): Uint8Array => intent
 
 expectTypeOf<RecoveryJournal>().toEqualTypeOf<ConformanceRecoveryJournal>()
 expectTypeOf<RecoveryRecord>().toEqualTypeOf<ConformanceRecoveryRecord>()
-expectTypeOf<OwedEntriesIntent>().toEqualTypeOf<ConformanceOwedEntriesIntent>()
+expectTypeOf<Uint8Array>().toEqualTypeOf<ConformanceOwedEntriesIntent>()
 
 const entry: RecoveryRecord = {
   publishID: 'recovery-a',
-  expectedHead: null,
-  commit: new Uint8Array([1]),
-  commitDigest: 'digest-a',
-  epoch: 2,
-  requestID: 'request-a',
-  request: new Uint8Array([2]),
+  identity: new Uint8Array(32).fill(1),
+  content: new Uint8Array([255, 0]),
+  position: null,
+  fingerprint: null,
+  abandoned: false,
 }
 
 const port: RecoveryJournal = createMemoryRecoveryJournal()
@@ -57,11 +58,12 @@ test('a crashed journal refuses every later write until revived', async () => {
       journal.markPublished({
         publishID: entry.publishID,
         position: 'position-a',
-        fingerprint: 'fingerprint-a',
+        fingerprint: new Uint8Array(32).fill(2),
       }),
     () => journal.markAbandoned({ publishID: entry.publishID, position: 'position-a' }),
     () => journal.clear(entry.publishID),
-    () => journal.putIntent({ owed: ['role:bob=admin'], awaitingBootstrap: null }),
+    () =>
+      journal.putIntent(encodeOwedIntent({ owed: ['role:bob=admin'], awaitingBootstrap: null })),
     () => journal.clearIntent(),
     () => journal.forgetAbandonedBefore({ position: 'position-b' }),
   ]
@@ -93,13 +95,17 @@ test('a crash before an operation leaves it unapplied and counts only matching c
   const journal = createMemoryRecoveryJournal({ record: entry })
   journal.crashAt({ method: 'markPublished', applied: false, occurrence: 2 })
   await journal.get()
-  await journal.markPublished({ publishID: 'other', position: 'other', fingerprint: 'other' })
+  await journal.markPublished({
+    publishID: 'other',
+    position: 'other',
+    fingerprint: new Uint8Array(32).fill(2),
+  })
   expect(journal.crashed()).toBe(false)
   await expect(
     journal.markPublished({
       publishID: entry.publishID,
       position: 'position-a',
-      fingerprint: 'fingerprint-a',
+      fingerprint: new Uint8Array(32).fill(2),
     }),
   ).rejects.toThrow('Recovery journal crashed')
   expect(journal.record()).toEqual(entry)
@@ -108,17 +114,17 @@ test('a crash before an operation leaves it unapplied and counts only matching c
   await journal.markPublished({
     publishID: entry.publishID,
     position: 'position-a',
-    fingerprint: 'fingerprint-a',
+    fingerprint: new Uint8Array(32).fill(2),
   })
   expect(journal.record()).toEqual({
     ...entry,
     position: 'position-a',
-    fingerprint: 'fingerprint-a',
+    fingerprint: new Uint8Array(32).fill(2),
   })
 })
 
 test('fault injection applies to every journal method', async () => {
-  const owed = { owed: ['role:bob=admin'], awaitingBootstrap: null }
+  const owed = encodeOwedIntent({ owed: ['role:bob=admin'], awaitingBootstrap: null })
   const operations = [
     { method: 'get', run: (journal: MemoryRecoveryJournal) => journal.get() },
     { method: 'put', run: (journal: MemoryRecoveryJournal) => journal.put(entry) },
@@ -128,7 +134,7 @@ test('fault injection applies to every journal method', async () => {
         journal.markPublished({
           publishID: entry.publishID,
           position: 'position-a',
-          fingerprint: 'fingerprint-a',
+          fingerprint: new Uint8Array(32).fill(2),
         }),
     },
     {
@@ -147,7 +153,9 @@ test('fault injection applies to every journal method', async () => {
     {
       method: 'putIntent',
       run: (journal: MemoryRecoveryJournal) =>
-        journal.putIntent({ owed: ['role:carol=admin'], awaitingBootstrap: null }),
+        journal.putIntent(
+          encodeOwedIntent({ owed: ['role:carol=admin'], awaitingBootstrap: null }),
+        ),
     },
     { method: 'clearIntent', run: (journal: MemoryRecoveryJournal) => journal.clearIntent() },
   ] satisfies Array<{
@@ -180,8 +188,8 @@ test('fault injection applies to every journal method', async () => {
 })
 
 test('record and intent snapshots never alias seeded or returned data', async () => {
-  const initial = { ...entry, commit: entry.commit.slice(), request: entry.request.slice() }
-  const intent = {
+  const initial = { ...entry, identity: entry.identity.slice(), content: entry.content.slice() }
+  const originalIntent = {
     inFlight: ['role:zoe=admin'],
     owed: ['role:bob=admin'],
     awaitingBootstrap: {
@@ -191,24 +199,24 @@ test('record and intent snapshots never alias seeded or returned data', async ()
       entries: ['role:alice=admin'],
     },
   }
+  const intent = encodeOwedIntent(originalIntent)
   const journal = createMemoryRecoveryJournal({ record: initial, intent })
-  initial.commit[0] = 9
-  initial.request[0] = 9
-  intent.inFlight.push('role:carol=admin')
-  intent.owed.push('role:carol=admin')
-  intent.awaitingBootstrap.entries.push('role:carol=admin')
+  initial.identity[0] = 9
+  initial.content[0] = 9
+  intent[0] = 9
   expect(journal.record()).toEqual(entry)
   const read = journal.record()
   if (read == null) throw new Error('Missing record')
-  read.commit[0] = 8
-  read.request[0] = 8
+  read.identity[0] = 8
+  read.content[0] = 8
   expect(journal.record()).toEqual(entry)
-  const snapshot = journal.intent()
+  const snapshotBytes = journal.intent()
+  const snapshot = snapshotBytes == null ? null : decodeOwedIntent(snapshotBytes)
   if (snapshot?.awaitingBootstrap == null) throw new Error('Missing intent')
   snapshot.inFlight?.push('role:carol=admin')
   snapshot.owed.push('role:carol=admin')
   snapshot.awaitingBootstrap.entries.push('role:carol=admin')
-  expect(await journal.getIntent()).toEqual({
+  expect(readOwedIntent(await journal.getIntent())).toEqual({
     inFlight: ['role:zoe=admin'],
     owed: ['role:bob=admin'],
     awaitingBootstrap: {
@@ -218,13 +226,24 @@ test('record and intent snapshots never alias seeded or returned data', async ()
       entries: ['role:alice=admin'],
     },
   })
-  await journal.putIntent(intent)
-  intent.owed.push('role:zoe=admin')
-  const returned = await journal.getIntent()
+  await journal.putIntent(
+    encodeOwedIntent({
+      ...originalIntent,
+      inFlight: [...originalIntent.inFlight, 'role:carol=admin'],
+      owed: [...originalIntent.owed, 'role:carol=admin'],
+      awaitingBootstrap: {
+        ...originalIntent.awaitingBootstrap,
+        entries: [...originalIntent.awaitingBootstrap.entries, 'role:carol=admin'],
+      },
+    }),
+  )
+  originalIntent.owed.push('role:zoe=admin')
+  const returnedBytes = await journal.getIntent()
+  const returned = returnedBytes == null ? null : decodeOwedIntent(returnedBytes)
   if (returned?.awaitingBootstrap == null) throw new Error('Missing intent')
   returned.owed.push('role:zoe=admin')
   returned.awaitingBootstrap.entries.push('role:zoe=admin')
-  expect(journal.intent()).toEqual({
+  expect(readOwedIntent(journal.intent())).toEqual({
     inFlight: ['role:zoe=admin', 'role:carol=admin'],
     owed: ['role:bob=admin', 'role:carol=admin'],
     awaitingBootstrap: {
@@ -243,10 +262,10 @@ test('the trace records applied writes and returns an isolated snapshot', async 
   await journal.markPublished({
     publishID: entry.publishID,
     position: 'position-a',
-    fingerprint: 'fingerprint-a',
+    fingerprint: new Uint8Array(32).fill(2),
   })
   await journal.markAbandoned({ publishID: entry.publishID, position: 'position-a' })
-  await journal.putIntent({ owed: [], awaitingBootstrap: null })
+  await journal.putIntent(encodeOwedIntent({ owed: [], awaitingBootstrap: null }))
   await journal.clear('other')
   await journal.clear(entry.publishID)
   await journal.clearIntent()

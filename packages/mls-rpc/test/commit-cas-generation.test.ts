@@ -23,6 +23,7 @@ import {
   HANDSHAKE_KIND,
 } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import {
   createCommit,
   decode,
@@ -156,6 +157,7 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
           hub: view,
           crypto,
           mls,
+          recoveryJournal: createMemoryRecoveryJournal(),
           journal,
           anchorStore,
           appCursorStore,
@@ -332,6 +334,7 @@ async function reservationPeer(name: string, loseCAS: boolean) {
     },
     crypto,
     mls,
+    recoveryJournal: createMemoryRecoveryJournal(),
     journal,
     anchorStore: createMemoryAnchorStore(),
     appCursorStore: createMemoryAppCursorStore(),

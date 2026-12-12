@@ -1,6 +1,6 @@
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { fromUTF, toB64U } from '@sozai/codec'
+import { fromUTF } from '@sozai/codec'
 
 import { digestAppliedCommit } from './classify.js'
 import { decodeCommitFrame } from './commit-frame.js'
@@ -9,7 +9,7 @@ import type { RecoveryTrigger } from './peer-types.js'
 
 export type AbandonedPublication = {
   position: string
-  commitDigest: string
+  identity: Uint8Array
 }
 
 export type RecoveryJournalForgetAbandonedBeforeParams = {
@@ -18,22 +18,17 @@ export type RecoveryJournalForgetAbandonedBeforeParams = {
 
 export type RecoveryRecord = {
   publishID: string
-  expectedHead: string | null
-  commit: Uint8Array
-  commitDigest: string
-  epoch: number
-  requestID: string
-  request: Uint8Array
-  position?: string
-  fingerprint?: string
-  abandoned?: true
-  freshIn?: string
+  identity: Uint8Array
+  content: Uint8Array
+  position: string | null
+  fingerprint: Uint8Array | null
+  abandoned: boolean
 }
 
 export type RecoveryJournalMarkPublishedParams = {
   publishID: string
   position: string
-  fingerprint: string
+  fingerprint: Uint8Array
 }
 
 export type RecoveryJournalMarkAbandonedParams = {
@@ -56,19 +51,19 @@ export type OwedEntriesIntent = {
 
 export type RecoveryJournal = {
   get(): Promise<RecoveryRecord | null>
-  put(record: RecoveryRecord): Promise<void>
+  put(params: { publishID: string; identity: Uint8Array; content: Uint8Array }): Promise<void>
   markPublished(params: RecoveryJournalMarkPublishedParams): Promise<void>
   markAbandoned(params: RecoveryJournalMarkAbandonedParams): Promise<void>
   clear(publishID: string): Promise<void>
   abandoned(): Promise<Array<AbandonedPublication>>
   forgetAbandonedBefore(params: RecoveryJournalForgetAbandonedBeforeParams): Promise<void>
-  getIntent(): Promise<OwedEntriesIntent | null>
-  putIntent(intent: OwedEntriesIntent): Promise<void>
+  getIntent(): Promise<Uint8Array | null>
+  putIntent(intent: Uint8Array): Promise<void>
   clearIntent(): Promise<void>
 }
 
-export function recoveryAdoptionFingerprint(key: Uint8Array): string {
-  return toB64U(hmac(sha256, key, fromUTF('kumiai.recovery-adoption')))
+export function recoveryAdoptionFingerprint(key: Uint8Array): Uint8Array {
+  return hmac(sha256, key, fromUTF('kumiai.recovery-adoption'))
 }
 
 export type RecordSuccessorPage = {

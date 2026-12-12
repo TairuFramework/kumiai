@@ -10,10 +10,20 @@ import {
   type Token,
   verifyToken,
 } from '@kokuin/token'
+import {
+  assertHubPublicKey,
+  decodeSignedHubStatement,
+  deriveChainID,
+  deriveNodeID,
+  encodeSignedHubStatement,
+  verifyHubStatement,
+} from '@kumiai/hub-chain'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes, equalBytes } from '@sozai/bytes'
+import { fromB64U, toB64U } from '@sozai/codec'
 
-import { readGroupAnchorExtension } from './anchor.js'
+import { readGroupAnchorExtension, readHubAnchorKeys } from './anchor.js'
+import { nativeContext } from './engine/native-state.js'
 import {
   type CanonicalGroupInfo,
   decodeCanonicalGroupInfo,
@@ -23,12 +33,28 @@ import {
   sealRecovery,
 } from './engine/recovery.js'
 import { XWING_KEM } from './engine/xwing.js'
-import { exportGroupInfo, type GroupHandle, readGroupInfoBinding } from './group.js'
+import {
+  exportGroupInfo,
+  type GroupHandle,
+  inspectGroupInfo,
+  readGroupInfoBinding,
+} from './group.js'
 import { engineContextFor } from './group-handle.js'
 import { assertHeadMatches, computeHead, decodeLedgerHead } from './head.js'
+import { signHubDelegation } from './hub-delegation.js'
 import { ledgerEntryDigest } from './ledger.js'
 
 const utf8 = new TextEncoder()
+
+export const RECOVERY_DELEGATION_LIFETIME_SECONDS = 600
+
+export type RecoveryDelegation = {
+  chainID: Uint8Array
+  parent: Uint8Array
+  parentKey: Uint8Array
+  delegation: Uint8Array
+  notAfter: number
+}
 
 export const RECOVERY_REQUEST_TYPE = 'kumiai.recovery-request'
 
@@ -72,6 +98,7 @@ export type RecoveryRequest = {
   groupID: string
   requestID: string
   ephemeralKey: string
+  delegateKey?: string
 }
 
 export type VerifiedRecoveryRequest = {
@@ -79,6 +106,7 @@ export type VerifiedRecoveryRequest = {
   groupID: string
   requestID: string
   ephemeralPublicKey: Uint8Array
+  delegateKey: Uint8Array | null
 }
 
 export type RecoveryRequestRejection =
@@ -108,7 +136,11 @@ export class RecoveryRequestError extends Error {
 
 export type SealedReplyRejection = 'not-for-me' | 'malformed'
 
-export type SealedGroupInfoRejection = SealedReplyRejection | 'unauthenticated' | 'group-mismatch'
+export type SealedGroupInfoRejection =
+  | SealedReplyRejection
+  | 'unauthenticated'
+  | 'group-mismatch'
+  | 'invalid-delegation'
 
 export type SealedLedgerRejection = SealedReplyRejection
 
@@ -164,6 +196,8 @@ type ResponderAttestation = {
   requestID: string
   groupInfoDigest: string
   ledgerDigest?: string
+  delegation?: string
+  parentKey?: string
 }
 
 type FrameAttestedGroupInfoParams = {
@@ -288,13 +322,28 @@ export async function verifyRecoveryRequest({
     })
   }
 
-  return { requesterDID: normalizeDID(iss), groupID, requestID, ephemeralPublicKey }
+  let delegateKey: Uint8Array | null = null
+  try {
+    if (verified.payload.delegateKey !== undefined) {
+      delegateKey = decodeMultibase(verified.payload.delegateKey)
+      assertHubPublicKey(delegateKey)
+    }
+  } catch (cause) {
+    const error = new RecoveryRequestError({
+      reason: 'malformed',
+      message: 'recovery delegate key is not an Ed25519 public key',
+      cause,
+    })
+    throw error
+  }
+  return { requesterDID: normalizeDID(iss), groupID, requestID, ephemeralPublicKey, delegateKey }
 }
 
 export type CreateRecoveryRequestParams = {
   group: GroupHandle
   identity: SigningIdentity
   requestID: string
+  delegateKey?: Uint8Array
 }
 
 export type CreateRecoveryRequestResult = {
@@ -323,6 +372,9 @@ export async function createRecoveryRequest(
       groupID: group.groupID,
       requestID,
       ephemeralKey: encodeMultibase(ephemeralPublicKey),
+      ...(params.delegateKey === undefined
+        ? {}
+        : { delegateKey: encodeMultibase(params.delegateKey) }),
     },
     embedLongForm: true,
   })
@@ -338,10 +390,17 @@ export type SealToRequestParams = {
   requireMember?: boolean
 }
 
-export async function sealToRequest(params: SealToRequestParams): Promise<Uint8Array> {
-  const { kind, group, request, plaintext, requireMember = true } = params
-  const verified = await verifyRecoveryRequest({ token: request, crypto: group.crypto })
+type AssertRecoveryRequesterParams = {
+  group: GroupHandle
+  verified: VerifiedRecoveryRequest
+  requireMember?: boolean
+}
 
+function assertRecoveryRequester({
+  group,
+  verified,
+  requireMember = true,
+}: AssertRecoveryRequesterParams): void {
   if (verified.groupID !== group.groupID) {
     throw new RecoveryRequestError({
       reason: 'group-mismatch',
@@ -354,6 +413,13 @@ export async function sealToRequest(params: SealToRequestParams): Promise<Uint8A
       message: `recovery requester ${verified.requesterDID} has no leaf in the current ratchet tree`,
     })
   }
+}
+
+export async function sealToRequest(params: SealToRequestParams): Promise<Uint8Array> {
+  const { kind, group, request, plaintext, requireMember = true } = params
+  const verified = await verifyRecoveryRequest({ token: request, crypto: group.crypto })
+
+  assertRecoveryRequester({ group, verified, requireMember })
 
   const aad = recoveryAAD({
     kind,
@@ -419,6 +485,7 @@ export type SealGroupInfoParams = {
   group: GroupHandle
   identity: SigningIdentity
   request: string
+  now?: () => number
 }
 
 export async function sealGroupInfo(params: SealGroupInfoParams): Promise<Uint8Array> {
@@ -430,7 +497,27 @@ export async function sealGroupInfo(params: SealGroupInfoParams): Promise<Uint8A
   }
 
   const verified = await verifyRecoveryRequest({ token: request, crypto: group.crypto })
+  assertRecoveryRequester({ group, verified })
   const { groupInfo } = await exportGroupInfo({ group })
+  const anchor = readHubAnchorKeys(group.anchor)
+  let delegationFields: { delegation: string; parentKey: string } | undefined
+  if (verified.delegateKey != null && anchor != null) {
+    const delegated = await signHubDelegation({
+      handle: group,
+      chainID: deriveChainID(anchor.genesisKey),
+      delegateKey: verified.delegateKey,
+      requesterDID: verified.requesterDID,
+      notAfter:
+        Math.floor((params.now ?? Date.now)() / 1000) + RECOVERY_DELEGATION_LIFETIME_SECONDS,
+      nonce: nativeContext(engineContextFor(group)).cipherSuite.rng.randomBytes(32),
+    })
+    if (BigInt(delegated.epoch) !== inspectGroupInfo(groupInfo).epoch)
+      throw new Error('Recovery delegation epoch differs from exported GroupInfo epoch')
+    delegationFields = {
+      delegation: toB64U(encodeSignedHubStatement(delegated.signed)),
+      parentKey: encodeMultibase(delegated.parentKey),
+    }
+  }
   const ledger =
     group.anchor.controller == null ? undefined : encodeLedgerTokens(await group.getLedger())
 
@@ -440,6 +527,7 @@ export async function sealGroupInfo(params: SealGroupInfoParams): Promise<Uint8A
       groupID: verified.groupID,
       requestID: verified.requestID,
       groupInfoDigest: encodeMultibase(sha256(groupInfo)),
+      ...delegationFields,
       ...(ledger == null ? {} : { ledgerDigest: encodeMultibase(sha256(ledger)) }),
     },
     embedLongForm: true,
@@ -454,6 +542,7 @@ export async function sealGroupInfo(params: SealGroupInfoParams): Promise<Uint8A
 }
 
 export type OpenSealedGroupInfoParams = {
+  delegateKey?: Uint8Array
   group: GroupHandle
   sealed: Uint8Array
   requestID: string
@@ -471,7 +560,9 @@ type AssertResponderIsMemberParams = {
   ledger?: Uint8Array
 }
 
-async function assertResponderIsMember(params: AssertResponderIsMemberParams): Promise<string> {
+async function assertResponderIsMember(
+  params: AssertResponderIsMemberParams,
+): Promise<{ signer: string; payload: ResponderAttestation }> {
   const { attestation, group, requestID, groupInfo, signature, ledger } = params
   let verified: Token<ResponderAttestation>
   try {
@@ -537,7 +628,7 @@ async function assertResponderIsMember(params: AssertResponderIsMemberParams): P
       message: "responder holds no leaf in the requester's last-known ratchet tree",
     })
   }
-  return normalizeDID(iss)
+  return { signer: normalizeDID(iss), payload: verified.payload }
 }
 
 function assertGroupInfoBoundToGroup(groupInfo: Uint8Array, group: GroupHandle): void {
@@ -562,6 +653,56 @@ function assertGroupInfoBoundToGroup(groupInfo: Uint8Array, group: GroupHandle):
   }
 }
 
+type OpenDelegationParams = {
+  payload: ResponderAttestation
+  group: GroupHandle
+  delegateKey?: Uint8Array
+}
+
+function openDelegation({
+  payload,
+  group,
+  delegateKey,
+}: OpenDelegationParams): RecoveryDelegation | null {
+  try {
+    const hasDelegation = payload.delegation !== undefined
+    const hasParentKey = payload.parentKey !== undefined
+    if (hasDelegation !== hasParentKey) throw new Error('Incomplete delegation fields')
+    if (delegateKey === undefined) {
+      if (hasDelegation || hasParentKey) throw new Error('Unrequested delegation')
+      return null
+    }
+    if (!hasDelegation || !hasParentKey) throw new Error('Missing requested delegation')
+    if (typeof payload.delegation !== 'string' || typeof payload.parentKey !== 'string')
+      throw new Error('Malformed delegation fields')
+    const anchor = readHubAnchorKeys(group.anchor)
+    if (anchor == null) throw new Error('Delegation requires a hub anchor')
+    const chainID = deriveChainID(anchor.genesisKey)
+    const parentKey = decodeMultibase(payload.parentKey)
+    const parent = deriveNodeID({ chainID, publicKey: parentKey })
+    const delegation = fromB64U(payload.delegation)
+    const statement = verifyHubStatement({
+      signed: decodeSignedHubStatement(delegation),
+      publicKey: parentKey,
+      kind: 'delegation',
+    })
+    if (!equalBytes(statement.parent, parent)) throw new Error('Delegation names another parent')
+    if (!equalBytes(statement.chainID, chainID)) throw new Error('Delegation names another chain')
+    if (statement.requesterDID !== normalizeDID(group.credential.id))
+      throw new Error('Delegation names another requester')
+    if (!equalBytes(statement.delegateKey, delegateKey))
+      throw new Error('Delegation carries another key')
+    return { chainID, parent, parentKey, delegation, notAfter: statement.notAfter }
+  } catch (cause) {
+    const error = new SealedGroupInfoError({
+      reason: 'invalid-delegation',
+      message: 'Invalid recovery delegation',
+      cause,
+    })
+    throw error
+  }
+}
+
 export async function openSealedGroupInfo(params: OpenSealedGroupInfoParams): Promise<Uint8Array> {
   return (await openRecoveryGroupInfo(params)).groupInfo
 }
@@ -570,6 +711,7 @@ export type RecoveryGroupInfo = {
   groupInfo: Uint8Array
   ledger: Array<string>
   signer: string
+  delegated: RecoveryDelegation | null
 }
 
 /** @internal */
@@ -614,7 +756,7 @@ export async function openRecoveryGroupInfo(
     })
   }
 
-  const signer = await assertResponderIsMember({
+  const { signer, payload } = await assertResponderIsMember({
     attestation,
     group,
     requestID,
@@ -622,8 +764,9 @@ export async function openRecoveryGroupInfo(
     signature: decoded.signature,
     ledger,
   })
+  const delegated = openDelegation({ payload, group, delegateKey: params.delegateKey })
   assertGroupInfoBoundToGroup(groupInfo, group)
-  if (ledger == null) return { groupInfo, ledger: [], signer }
+  if (ledger == null) return { groupInfo, ledger: [], signer, delegated }
 
   let tokens: Array<string>
   try {
@@ -646,7 +789,7 @@ export async function openRecoveryGroupInfo(
       cause,
     })
   }
-  return { groupInfo, ledger: tokens, signer }
+  return { groupInfo, ledger: tokens, signer, delegated }
 }
 
 function encodeLedgerTokens(tokens: Array<string>): Uint8Array {

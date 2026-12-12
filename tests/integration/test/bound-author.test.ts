@@ -2,7 +2,7 @@ import { capabilityDigest } from '@kokuin/capability'
 import { createControllerIdentity, createInception, didFromInception } from '@kokuin/controller'
 import type { OwnIdentity } from '@kokuin/token'
 import { randomIdentity } from '@kokuin/token'
-import type { ControllerBinding } from '@kumiai/mls'
+import type { ControllerBinding, HubAnchorKeys } from '@kumiai/mls'
 import { CAPABILITY_TOKENS_EXTENSION_TYPE, mintTrustedGrant, signLedgerEntry } from '@kumiai/mls'
 import { boundAuthor, independentPeer } from '@kumiai/mls-rpc-testing'
 import {
@@ -10,15 +10,19 @@ import {
   defaultProposalTypes,
   joinGroupWithExtensions,
   keyPackageDecoder,
+  mlsExporter,
   mlsMessageDecoder,
   privateKeyPackageDecoder,
   wireformats,
 } from 'ts-mls'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
-import { fixtureHead } from './fixtures/controller-head.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
-async function authorFixture() {
+async function authorFixture(hub?: {
+  anchor: HubAnchorKeys
+  epochKey: () => Promise<{ secretKey: Uint8Array; publicKey: Uint8Array }>
+}) {
   const seed = new Uint8Array(32).fill(31)
   const inception = await createInception({ seed, profile: 0 })
   const controllerID = didFromInception(inception.event)
@@ -48,6 +52,7 @@ async function authorFixture() {
     capabilityTokens: [root.token],
     log,
     groupID: 'author-external-tokens',
+    hub,
   })
   return { alice, root, author, credential, controllerID }
 }
@@ -159,3 +164,178 @@ function readTokens(bytes: Uint8Array): Array<string> {
   }
   return tokens
 }
+
+test("an independent responder's delegated reply opens", async () => {
+  const { hubKeyPairFromSeed, deriveChainID, deriveNodeID } = await import('@kumiai/hub-chain')
+  const { joinGroupExternal, createRecoveryRequest, openRecoveryGroupInfo, ledgerEntryDigest } =
+    await import('@kumiai/mls')
+  const anchor = {
+    genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(41)).publicKey,
+    initialControllerKey: null,
+  }
+  const { author, credential } = await authorFixture({
+    anchor,
+    epochKey: async () => {
+      const secretKey = await mlsExporter(
+        author.peer.state.keySchedule.exporterSecret,
+        'kumiai/hub-epoch-key/v1',
+        new Uint8Array(),
+        32,
+        author.peer.context.cipherSuite,
+      )
+      try {
+        return hubKeyPairFromSeed(secretKey)
+      } finally {
+        secretKey.fill(0)
+      }
+    },
+  })
+  const bob = randomIdentity()
+  const grant = await credential(bob)
+  const joiner = await independentPeer({
+    identity: bob,
+    controller: grant.binding,
+    capabilityTokens: [grant.token],
+  })
+  await author.peer.process(await joiner.external(await author.groupInfo(), false))
+  const { group, commitMessage } = await joinGroupExternal({
+    now: Date.now,
+    identity: bob,
+    controller: grant.binding,
+    resync: true,
+    credential: { id: bob.id, groupID: 'author-external-tokens' },
+    groupInfo: await author.groupInfo(),
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      capabilityTokens: [grant.token],
+      resolveLedgerEntries: async (ids) =>
+        ids.map((id) => {
+          const token = author.tokens.find((token) => ledgerEntryDigest(token) === id)
+          if (token == null) throw new Error('Missing token')
+          return token
+        }),
+    },
+  })
+  await author.peer.process(commitMessage)
+  const delegateKey = hubKeyPairFromSeed(new Uint8Array(32).fill(43)).publicKey
+  const request = await createRecoveryRequest({
+    group,
+    identity: bob,
+    requestID: 'delegated',
+    delegateKey,
+  })
+  const sealed = await author.sealGroupInfo(new TextEncoder().encode(request.request))
+  const result = await openRecoveryGroupInfo({
+    group,
+    sealed,
+    requestID: 'delegated',
+    ephemeralPrivateKey: request.ephemeralPrivateKey,
+    delegateKey,
+  })
+  expect(group.epoch).toBe(author.peer.state.groupContext.epoch)
+  const secretKey = await group.exportSecret({
+    label: 'kumiai/hub-epoch-key/v1',
+    context: new Uint8Array(),
+    length: 32,
+  })
+  const realKey = hubKeyPairFromSeed(secretKey)
+  secretKey.fill(0)
+  realKey.secretKey.fill(0)
+  expect(realKey.publicKey).not.toEqual(anchor.genesisKey)
+  const chainID = deriveChainID(anchor.genesisKey)
+  expect(result.delegated).toMatchObject({
+    chainID,
+    parentKey: realKey.publicKey,
+    parent: deriveNodeID({ chainID, publicKey: realKey.publicKey }),
+  })
+})
+
+test('a delegated request verifies for an independent responder', async () => {
+  const { createGroup, createRecoveryRequest } = await import('@kumiai/mls')
+  const { verifyToken, isVerifiedToken, decodeMultibase } = await import('@kokuin/token')
+  const { hubKeyPairFromSeed } = await import('@kumiai/hub-chain')
+  const identity = randomIdentity()
+  const { group } = await createGroup({
+    now: Date.now,
+    identity,
+    groupID: 'request-interop',
+    capabilityTokens: [],
+  })
+  const delegateKey = hubKeyPairFromSeed(new Uint8Array(32).fill(44)).publicKey
+  const { request } = await createRecoveryRequest({
+    group,
+    identity,
+    requestID: 'interop',
+    delegateKey,
+  })
+  const token = await verifyToken<{ delegateKey: string }>({ token: request })
+  expect(isVerifiedToken(token)).toBe(true)
+  expect(decodeMultibase(token.payload.delegateKey)).toEqual(delegateKey)
+})
+
+test('an independent responder refuses a non-member before deriving or signing', async () => {
+  const { hubKeyPairFromSeed } = await import('@kumiai/hub-chain')
+  const { createGroup, createRecoveryRequest } = await import('@kumiai/mls')
+  const key = hubKeyPairFromSeed(new Uint8Array(32).fill(45))
+  const epochKey = vi.fn(async () => ({ ...key, secretKey: key.secretKey.slice() }))
+  const { alice, author } = await authorFixture({
+    anchor: { genesisKey: key.publicKey, initialControllerKey: null },
+    epochKey,
+  })
+  const outsider = randomIdentity()
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: outsider,
+    groupID: 'author-external-tokens',
+    capabilityTokens: [],
+  })
+  const { request } = await createRecoveryRequest({
+    group,
+    identity: outsider,
+    requestID: 'outsider',
+    delegateKey: hubKeyPairFromSeed(new Uint8Array(32).fill(46)).publicKey,
+  })
+  const sign = vi.spyOn(alice, 'signToken')
+  await expect(author.sealGroupInfo(new TextEncoder().encode(request))).rejects.toThrow(
+    'not a member',
+  )
+  expect(epochKey).not.toHaveBeenCalled()
+  expect(sign).not.toHaveBeenCalled()
+})
+
+test.each([new Uint8Array(31), new Uint8Array(32)])(
+  "an independent requester's malformed delegate key is refused: %j",
+  async (delegateKey) => {
+    const { createGroup, sealGroupInfo } = await import('@kumiai/mls')
+    const { encodeMultibase, stringifyToken } = await import('@kokuin/token')
+    const identity = randomIdentity()
+    const { group } = await createGroup({
+      now: Date.now,
+      identity,
+      groupID: 'malformed-delegate',
+      capabilityTokens: [],
+    })
+    const requester = await independentPeer({ identity })
+    const { hpke } = requester.context.cipherSuite
+    const ephemeral = await hpke.generateKeyPair()
+    const request = stringifyToken(
+      await identity.signToken({
+        payload: {
+          type: 'kumiai.recovery-request',
+          groupID: group.groupID,
+          requestID: 'malformed',
+          ephemeralKey: encodeMultibase(await hpke.exportPublicKey(ephemeral.publicKey)),
+          delegateKey: encodeMultibase(delegateKey),
+        },
+        embedLongForm: true,
+      }),
+    )
+    const sign = vi.spyOn(identity, 'signToken')
+    const exporter = vi.spyOn(group, 'exportSecret')
+    await expect(sealGroupInfo({ group, identity, request })).rejects.toMatchObject({
+      reason: 'malformed',
+    })
+    expect(sign).not.toHaveBeenCalled()
+    expect(exporter).not.toHaveBeenCalled()
+  },
+)

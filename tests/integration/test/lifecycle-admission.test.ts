@@ -15,6 +15,7 @@ import {
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
 import { createGroupPeer } from '@kumiai/rpc'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import {
@@ -115,6 +116,7 @@ test('accepted adoption entries seal at the matching admission epoch once the de
     hub: hub.connect(identity),
     crypto,
     mls,
+    recoveryJournal: createMemoryRecoveryJournal(),
     journal: createMemoryCommitJournal(),
     anchorStore: createMemoryAnchorStore(),
     appCursorStore: createMemoryAppCursorStore(),

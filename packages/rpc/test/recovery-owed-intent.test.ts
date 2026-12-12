@@ -2,10 +2,12 @@ import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { RecoveryEvent } from '../src/peer.js'
+import { encodeOwedIntent } from '../src/recovery-record.js'
 import { commitTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
+import { readOwedIntent, readRecoveryRecord } from './fixtures/recovery-record.js'
 import { members, recovery } from './fixtures/unconfirmed-recovery.js'
 
 type HealOptions = { silentLedger?: boolean }
@@ -125,7 +127,9 @@ describe('durable owed entries', { concurrent: false }, () => {
     expect(s.bob.recoveryJournal?.crashed()).toBe(true)
     expect(s.bob.mls.epoch()).toBe(2)
     expect((await s.bob.anchorStore.load())?.pending).toBeUndefined()
-    expect(s.bob.recoveryJournal?.intent()?.awaitingBootstrap?.entries).toContain(s.owed)
+    expect(readOwedIntent(s.bob.recoveryJournal?.intent())?.awaitingBootstrap?.entries).toContain(
+      s.owed,
+    )
   })
 
   test('unadopted bootstrap entries remain in flight across successive restarts', async () => {
@@ -156,7 +160,7 @@ describe('durable owed entries', { concurrent: false }, () => {
       s.peers.push(bob)
       expect((await bob.peer.replay()).reenact).toBeUndefined()
       expect(events.filter((event) => event.phase === 'bootstrapped')).toEqual([])
-      expect(journal.intent()).toMatchObject({
+      expect(readOwedIntent(journal.intent())).toMatchObject({
         awaitingBootstrap: null,
         inFlight: expect.arrayContaining([s.owed]),
       })
@@ -169,8 +173,8 @@ describe('durable owed entries', { concurrent: false }, () => {
     const s = await healWithOwedEntry()
     await s.trigger()
     await s.completed()
-    expect(s.bob.recoveryJournal?.record()).toBeNull()
-    expect(s.bob.recoveryJournal?.intent()?.owed).toEqual([s.owed])
+    expect(readRecoveryRecord(s.bob.recoveryJournal?.record())).toBeNull()
+    expect(readOwedIntent(s.bob.recoveryJournal?.intent())?.owed).toEqual([s.owed])
     const restarted = await s.restart()
     expect((await restarted.peer.replay()).reenact).toEqual([s.owed])
   })
@@ -179,9 +183,9 @@ describe('durable owed entries', { concurrent: false }, () => {
     const s = await healWithOwedEntry()
     await s.trigger()
     await s.completed()
-    expect(s.bob.recoveryJournal?.intent()?.owed).toEqual([s.owed])
+    expect(readOwedIntent(s.bob.recoveryJournal?.intent())?.owed).toEqual([s.owed])
     expect((await s.bob.peer.replay()).reenact).toEqual([s.owed])
-    expect(s.bob.recoveryJournal?.intent()).toBeNull()
+    expect(readOwedIntent(s.bob.recoveryJournal?.intent())).toBeNull()
     expect((await s.bob.peer.replay()).reenact).toBeUndefined()
   })
 
@@ -191,7 +195,7 @@ describe('durable owed entries', { concurrent: false }, () => {
     await s.completed()
     s.bob.recoveryJournal?.failNext('clearIntent')
     expect((await s.bob.peer.replay()).reenact).toBeUndefined()
-    expect(s.bob.recoveryJournal?.intent()?.owed).toEqual([s.owed])
+    expect(readOwedIntent(s.bob.recoveryJournal?.intent())?.owed).toEqual([s.owed])
     expect((await s.bob.peer.replay()).reenact).toEqual([s.owed])
   })
 
@@ -212,7 +216,9 @@ describe('durable owed entries', { concurrent: false }, () => {
     await s.trigger()
     await s.completed()
     expect(s.bob.recoveryJournal?.crashed()).toBe(true)
-    expect(s.bob.recoveryJournal?.intent()?.awaitingBootstrap?.entries).toContain(s.owed)
+    expect(readOwedIntent(s.bob.recoveryJournal?.intent())?.awaitingBootstrap?.entries).toContain(
+      s.owed,
+    )
     const restarted = await s.restart()
     expect((await restarted.peer.replay()).reenact).toEqual([s.owed])
   })
@@ -226,7 +232,9 @@ describe('durable owed entries', { concurrent: false }, () => {
     expect(s.events).toContainEqual(
       expect.objectContaining({ phase: 'failed', reason: 'bootstrap-failed' }),
     )
-    expect(s.bob.recoveryJournal?.intent()?.awaitingBootstrap?.entries).toContain(s.owed)
+    expect(readOwedIntent(s.bob.recoveryJournal?.intent())?.awaitingBootstrap?.entries).toContain(
+      s.owed,
+    )
     const restarted = await s.restart()
     expect((await restarted.peer.replay()).reenact).toEqual([s.owed])
   })
@@ -303,13 +311,15 @@ describe('durable owed entries', { concurrent: false }, () => {
     expect([...recovered.reenact, ...(replayed.reenact ?? []), ...(final.reenact ?? [])]).toEqual([
       s.owed,
     ])
-    expect(s.bob.recoveryJournal?.intent()).toBeNull()
+    expect(readOwedIntent(s.bob.recoveryJournal?.intent())).toBeNull()
     expect(s.bob.recoveryJournal?.trace()).toContain('clearIntent')
   })
 
   test('a failing intent read at startup rejects replay instead of dropping owed entries', async () => {
     const s = await healWithOwedEntry()
-    await s.bob.recoveryJournal?.putIntent({ owed: [s.owed], awaitingBootstrap: null })
+    await s.bob.recoveryJournal?.putIntent(
+      encodeOwedIntent({ owed: [s.owed], awaitingBootstrap: null }),
+    )
     s.bob.recoveryJournal?.failNext('getIntent')
     const restarted = await s.restart()
     await expect(restarted.peer.replay()).rejects.toThrow('Recovery journal write refused')

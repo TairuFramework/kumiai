@@ -19,7 +19,7 @@ async function recoveryCandidate({
   responder,
   requestID = 'one',
 }: RecoveryCandidateParams) {
-  const request = await requester.createRecoveryRequest({ requestID })
+  const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
   const sealed = await responder.sealGroupInfo(request)
   const pending = await requester.applyRecovery({ sealed, requestID })
   if (pending == null || 'renewalRequired' in pending) throw new Error('No pending recovery')

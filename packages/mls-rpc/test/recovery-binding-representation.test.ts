@@ -44,7 +44,7 @@ test('recovery refuses an unusable binding offered again with retained history',
   expect(member.bindingOfDID(f.identity.id)?.head).toEqual(f.bound.binding.head)
   expect(await requester.prepareRecovery()).toBe('ready')
   const requestID = 'unusable-retained-binding'
-  const request = await requester.createRecoveryRequest({ requestID })
+  const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
   const sealed = await responder.sealGroupInfo(request)
   const pending = await requester.applyRecovery({ sealed, requestID })
   if (pending == null || 'renewalRequired' in pending) throw new Error('Missing recovery candidate')

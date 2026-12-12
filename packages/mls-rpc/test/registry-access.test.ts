@@ -502,7 +502,10 @@ test('adoption emits each revocation event once', async () => {
 test('access replace forwards its bound scope and the guard', async () => {
   const s = await boundSetup()
   const replace = vi.spyOn(s.registry, 'replaceHandle')
-  const request = await s.requester.createRecoveryRequest({ requestID: 'bound-store' })
+  const request = await s.requester.createRecoveryRequest({
+    purpose: 'rejoin',
+    requestID: 'bound-store',
+  })
   const sealed = await s.responder.sealGroupInfo(request)
   const pending = await s.requester.applyRecovery({ sealed, requestID: 'bound-store' })
   expect(pending).not.toBeNull()
@@ -520,7 +523,10 @@ test('composed recovery refuses a stale reply that drops a known root denial', a
   const s = await boundSetup(1000)
   const { requester, responder, buildRootDenial, buildRootAdmission } = s
   expect(await requester.prepareRecovery()).toBe('ready')
-  const request = await requester.createRecoveryRequest({ requestID: 'retain-root-denial' })
+  const request = await requester.createRecoveryRequest({
+    purpose: 'rejoin',
+    requestID: 'retain-root-denial',
+  })
   const staleReply = await responder.sealGroupInfo(request)
   const denied = randomIdentity()
   const denial = await buildRootDenial(denied.id)
@@ -548,7 +554,10 @@ test('composed recovery refuses a stale reply that drops a known root denial', a
 test('composed adoption refuses a candidate that lost a denial learnt meanwhile', async () => {
   const { requester, responder, buildRootDenial } = await boundSetup(1000)
   expect(await requester.prepareRecovery()).toBe('ready')
-  const request = await requester.createRecoveryRequest({ requestID: 'drop-known-effect' })
+  const request = await requester.createRecoveryRequest({
+    purpose: 'rejoin',
+    requestID: 'drop-known-effect',
+  })
   const pending = await requester.applyRecovery({
     sealed: await responder.sealGroupInfo(request),
     requestID: 'drop-known-effect',

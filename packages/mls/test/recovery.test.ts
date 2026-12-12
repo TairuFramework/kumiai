@@ -23,6 +23,7 @@ import {
   RecoveryRequestError,
   SealedGroupInfoError,
   sealGroupInfo,
+  verifyRecoveryRequest,
 } from '../src/recovery.js'
 import type { Invite } from '../src/types.js'
 import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
@@ -187,6 +188,8 @@ describe('sealed GroupInfo recovery', () => {
       identity: bob,
       requestID: 'req-1',
     })
+
+    expect((await verifyRecoveryRequest({ token: request })).delegateKey).toBeNull()
 
     const sealed = await sealGroupInfo({ group: aliceGroup, identity: alice, request })
     const groupInfo = await openSealedGroupInfo({

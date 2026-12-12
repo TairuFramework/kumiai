@@ -126,6 +126,7 @@ export function createWriteAheadHarness() {
                     ? ('live' as const)
                     : null,
               adoptedChild: nodeID === record.parentNodeID && adopted ? record.childNodeID : null,
+              head: null,
             })),
           }),
     }),

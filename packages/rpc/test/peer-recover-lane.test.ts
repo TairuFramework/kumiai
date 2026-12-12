@@ -22,20 +22,9 @@ import {
   memoryEntryID,
   memoryLedgerHead,
 } from './fixtures/memory-group-mls.js'
-import {
-  buildLedgerCommit,
-  makeMLSPeer as createPeer,
-  type MakeMLSPeerParams,
-  type TestPeer,
-} from './fixtures/peer.js'
+import { buildLedgerCommit, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 
-describe.each(['memory', 'absent'] as const)('recovery journal %s', (journal) => {
-  const makeMLSPeer = (params: MakeMLSPeerParams) =>
-    createPeer({
-      ...params,
-      options: { ...params.options, recoveryJournal: journal === 'absent' ? null : undefined },
-    })
-
+describe('recovery journal', () => {
   const flush = (ms = 40) => new Promise((r) => setTimeout(r, ms))
 
   const recovery = { timeoutMs: 120, getDelayMs: () => 5, deadlineMs: 600 }
@@ -838,7 +827,7 @@ describe.each(['memory', 'absent'] as const)('recovery journal %s', (journal) =>
         encodeRecoveryReply({ requestID: 'R', groupInfo: new Uint8Array([1]) }),
       )
       await flush()
-      const req1 = await requester.createRecoveryRequest({ requestID: 'R' })
+      const req1 = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID: 'R' })
       await inject(
         HANDSHAKE_KIND.recoveryRequest,
         encodeRecoveryRequest({ requestID: 'R', request: req1 }),
@@ -854,7 +843,7 @@ describe.each(['memory', 'absent'] as const)('recovery journal %s', (journal) =>
       }
       await flush(300)
 
-      const req2 = await requester.createRecoveryRequest({ requestID: 'R' })
+      const req2 = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID: 'R' })
       await inject(
         HANDSHAKE_KIND.recoveryRequest,
         encodeRecoveryRequest({ requestID: 'R', request: req2 }),

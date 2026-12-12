@@ -32,6 +32,7 @@ export async function adoptionChain(count: number) {
               nodeID,
               state: adopted.has(nodeID) ? ('superseded' as const) : ('live' as const),
               adoptedChild: adopted.get(nodeID) ?? null,
+              head: null,
             })),
           }),
     }

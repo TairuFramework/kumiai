@@ -346,7 +346,10 @@ test('a bootstrap whose host callback throws after the write still publishes the
     identity: group.committer.identity,
     entrySlot: group.committer.slot,
   })
-  const request = await requester.createRecoveryRequest({ requestID: 'tx-bootstrap' })
+  const request = await requester.createRecoveryRequest({
+    purpose: 'rejoin',
+    requestID: 'tx-bootstrap',
+  })
   const recovered = await requester.applyRecovery({
     sealed: await responder.sealGroupInfo(request),
     requestID: 'tx-bootstrap',

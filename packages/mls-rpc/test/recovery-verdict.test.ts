@@ -7,7 +7,7 @@ import { createRealBoundRecovery } from './fixtures/bound-group.js'
 test('retained revocation knowledge alone makes fixed-tree verdicts advisory', async () => {
   const s = await createRealBoundRecovery({})
   const requestID = 'retained-revocation'
-  const request = await s.requester.createRecoveryRequest({ requestID })
+  const request = await s.requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
   const pending = await s.requester.applyRecovery({
     sealed: await s.responder.sealGroupInfo(request),
     requestID,

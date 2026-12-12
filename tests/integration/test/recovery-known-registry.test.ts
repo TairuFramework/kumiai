@@ -170,7 +170,7 @@ test('the adapter refuses a reply whose ledger omits an own-ledger revocation', 
   s.install(removed.result.newGroup)
   expect(s.group().registry.devices.get(mallory.id)?.status).toBe('revoked')
   const requestID = 'known-revoked-verdict'
-  const request = await s.mls.createRecoveryRequest({ requestID })
+  const request = await s.mls.createRecoveryRequest({ purpose: 'rejoin', requestID })
   const pending = await s.mls.applyRecovery({
     sealed: await s.responder.sealGroupInfo(request),
     requestID,

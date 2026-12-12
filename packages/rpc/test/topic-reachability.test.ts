@@ -1,4 +1,4 @@
-import { FakeHub } from '@kumiai/rpc-testing'
+import { createMemoryRecoveryJournal, FakeHub } from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { createGroupPeer } from '../src/peer.js'
@@ -38,6 +38,7 @@ async function startPeerWithLocalDID(localDID: string) {
     crypto,
     mls,
     journal,
+    recoveryJournal: createMemoryRecoveryJournal(),
     anchorStore,
     appCursorStore,
     adoptJournalled: async (blob) => {

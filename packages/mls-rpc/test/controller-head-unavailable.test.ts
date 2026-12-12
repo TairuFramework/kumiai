@@ -16,6 +16,7 @@ import {
   HANDSHAKE_KIND,
 } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
@@ -158,6 +159,7 @@ test.each(['validation', 'persistence'] as const)(
       protocols: {},
       handlers: {},
       journal: createMemoryCommitJournal(),
+      recoveryJournal: createMemoryRecoveryJournal(),
       anchorStore: createMemoryAnchorStore(),
       appCursorStore: createMemoryAppCursorStore(),
       appOutbox,

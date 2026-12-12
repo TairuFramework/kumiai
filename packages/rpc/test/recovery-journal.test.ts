@@ -1,4 +1,4 @@
-import { fromUTF, toB64U } from '@sozai/codec'
+import { fromUTF } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
 import { digestAppliedCommit } from '../src/classify.js'
@@ -29,9 +29,9 @@ function message(sequenceID: string, bytes: Uint8Array = commit) {
 test('the adoption fingerprint is stable, key-bound and not the key', () => {
   const key = new Uint8Array(32).fill(1)
   const fingerprint = recoveryAdoptionFingerprint(key)
-  expect(recoveryAdoptionFingerprint(key)).toBe(fingerprint)
-  expect(recoveryAdoptionFingerprint(new Uint8Array(32).fill(2))).not.toBe(fingerprint)
-  expect(fingerprint).not.toContain(toB64U(key))
+  expect(recoveryAdoptionFingerprint(key)).toEqual(fingerprint)
+  expect(recoveryAdoptionFingerprint(new Uint8Array(32).fill(2))).not.toEqual(fingerprint)
+  expect(fingerprint).not.toEqual(key)
 })
 
 test('the first successor with the record digest is found', () => {

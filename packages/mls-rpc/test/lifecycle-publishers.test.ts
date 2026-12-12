@@ -22,6 +22,7 @@ import {
 } from '@kumiai/mls'
 import { createGroupPeer, type SignedRotation } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
+import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
 import {
@@ -524,6 +525,7 @@ for (const kind of ['renewal', 'lapse'] as const) {
         access: f.access,
         entrySlot: createLedgerEntrySlot(),
       }),
+      recoveryJournal: createMemoryRecoveryJournal(),
       journal: commitJournal,
       anchorStore: createMemoryAnchorStore(),
       appCursorStore: createMemoryAppCursorStore(),
