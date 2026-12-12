@@ -16,8 +16,13 @@ import type { FoldOk } from './controller-ingest.js'
 import { effectDelta } from './controller-ingest.js'
 import { currentChainSegment, foldControllerLog } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
-import { type ControllerHeadResolutionOptions, resolveControllerHead } from './embedded-resolver.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+  resolveControllerHead,
+} from './embedded-resolver.js'
 import { LeafBindingError, RevokeProofError } from './errors.js'
+import { recordedProjectionFold } from './recorded-fold.js'
 import type { ControllerProjection, DeviceRegistry, RevokedEffect } from './registry.js'
 import type { YieldOptions } from './types.js'
 
@@ -275,6 +280,10 @@ export type EffectProofContextParams = {
 }
 
 export async function effectProofContext({ controller, log, options }: EffectProofContextParams) {
+  options = {
+    ...options,
+    controllerHeadCache: options?.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const did = normalizeDID(controller)
   log = { ...log, chain: currentChainSegment(log.chain) }
   const proofs = await effectProofs({ did, log, options })
@@ -431,9 +440,7 @@ export type ProjectionFoldParams = {
 }
 
 export async function projectionFold({ controller, projection, options }: ProjectionFoldParams) {
-  const log = projection?.recordedLog
-  if (projection == null || log == null) return undefined
-  return foldControllerLog({ did: controller, log, options })
+  return recordedProjectionFold({ controller, projection, options })
 }
 
 export type EffectiveAttestingMembersParams = {
@@ -527,6 +534,7 @@ export async function effectiveAuthorityOf({
   | { status: 'removed' }
   | { status: 'unavailable' }
 > {
+  options.controllerHeadCache ??= createControllerHeadCache()
   const did = normalizeDID(controller)
   if (normalizeDID(leaf.binding.id) !== did) return { status: 'unavailable' }
   const roots = memberRootsOf({ tokens: options.tokens, binding: leaf.binding, leafDID: leaf.did })
@@ -614,6 +622,7 @@ export async function cascadeOf({
   removed: Array<RemovedEffect>
   removeLeafIndices: Array<number>
 }> {
+  options.controllerHeadCache ??= createControllerHeadCache()
   const revoked: Array<RevokedEffect> = claims
     .filter((claim) => claim.kind === 'deny')
     .map((claim) => ({ did: normalizeDID(claim.did) }))

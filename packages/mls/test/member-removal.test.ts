@@ -21,6 +21,7 @@ import {
   type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
+import type { CryptoProvider } from '@kokuin/crypto'
 import { type DIDString, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { toB64U } from '@sozai/codec'
@@ -56,6 +57,7 @@ import {
 } from './fixtures/capability-tokens.js'
 import { buildEpoch, type Epoch, type EpochMember } from './fixtures/controller-epoch.js'
 import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { countingProvider } from './fixtures/counting-provider.js'
 import { bundleBytes, engineState, restoreFromState, welcomeBytes } from './fixtures/engine.js'
 import {
   agent,
@@ -102,12 +104,13 @@ type Fixture = Epoch & {
 
 async function fixture(
   kind: 'direct' | 'parent' | 'membership' | 'holder' | 'root-holder' = 'direct',
+  crypto?: CryptoProvider,
 ): Promise<Fixture> {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const epoch = await buildEpoch({ members: 3, renewEvery: 2000 })
   const [a, b, c] = epoch.members
   if (a == null || b == null || c == null) throw new Error('Missing members')
-  const setup = await pipelineGroup({ controllerLog: epoch.log })
+  const setup = await pipelineGroup({ controllerLog: epoch.log, crypto })
   const grant = async ({ pin, audience, extra = {} }: GrantParams) =>
     stringifyToken(
       await pin.identity.signToken({
@@ -1387,4 +1390,18 @@ test('Welcome retains ledger-cited survivor tokens after their leaves leave', as
   expect(joined.group.capabilityTokenDigests().sort()).toEqual(
     added.newGroup.capabilityTokenDigests().sort(),
   )
+})
+
+test('survivor-bearing removal shares chain verification across distinct epoch views', async () => {
+  const counter = countingProvider()
+  const f = await fixture('direct', counter.crypto)
+  const survivor = await f.grant({ pin: f.b, audience: f.device })
+  for (let operation = 0; operation < 2; operation++) {
+    counter.counts.clear()
+    counter.hybridCounts.clear()
+    const result = built(await f.build([survivor]))
+    expect(result.newGroup.findMemberLeafIndex(f.device.id)).toBeDefined()
+    expect(counter.counts.size).toBeGreaterThan(0)
+    expect([...counter.counts.values()]).toEqual([1, 2, 2, 2, 2])
+  }
 })

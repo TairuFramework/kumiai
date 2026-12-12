@@ -10,7 +10,10 @@ import {
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
 import type { ControllerBinding } from './credential.js'
-import type { ControllerHeadResolutionOptions } from './embedded-resolver.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+} from './embedded-resolver.js'
 import type { YieldOptions } from './types.js'
 
 export const CHAIN_REVOKE_REFUSED = 'chain revoke refused'
@@ -167,6 +170,10 @@ export async function closureOf({
   targets,
   options,
 }: ClosureOfParams): Promise<ControllerLog | undefined> {
+  options = {
+    ...options,
+    controllerHeadCache: options?.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const folded = await foldControllerLog({ did, log, options })
   if (!folded.ok || folded.head.saturated) return undefined
   const applied = new Set(folded.applied)

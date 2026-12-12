@@ -82,6 +82,10 @@ export async function mergeLifecycleProofLogs({
   second,
   options,
 }: MergeLifecycleProofLogsParams): Promise<ControllerLog> {
+  options = {
+    ...options,
+    controllerHeadCache: options?.controllerHeadCache ?? createControllerHeadCache(),
+  }
   try {
     const merged = await mergeLogs({
       foldScope: options?.controllerHeadCache,
@@ -136,6 +140,10 @@ export async function authenticateLifecycleProof({
   registry,
   options,
 }: AuthenticateLifecycleProofParams): Promise<AuthenticatedProof> {
+  options = {
+    ...options,
+    controllerHeadCache: options?.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const controller = normalizeDID(controllerID)
   const subject = normalizeDID(verified.entry.subject)
   const value = verified.entry.value
@@ -456,6 +464,7 @@ export async function lifecycleProofEffects({
       controllerID: controller,
       prefix: candidate.controllers.get(controller)?.recordedLog?.chain ?? [],
       registry: candidate,
+      controllerHeadCache: options.controllerHeadCache,
       crypto: group.crypto,
       yield: options.yield,
     }).frozen()

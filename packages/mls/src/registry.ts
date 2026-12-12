@@ -20,7 +20,11 @@ import {
   revokeIndices,
 } from './controller-log.js'
 import type { MLSCredentialIdentity } from './credential.js'
-import { type ControllerHeadResolutionOptions, resolveControllerHead } from './embedded-resolver.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+  resolveControllerHead,
+} from './embedded-resolver.js'
 import { RecoveryKnowledgeError, RevokeProofError } from './errors.js'
 import type { FoldDrop, FoldInput } from './fold.js'
 import type { GroupHandle } from './group-handle.js'
@@ -271,6 +275,10 @@ export async function registryApply({
   controllerID,
   options,
 }: RegistryApplyParams): Promise<DeviceRegistry> {
+  options = {
+    ...options,
+    controllerHeadCache: options?.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const subject = normalizeDID(verified.entry.subject)
   const value = verified.entry.value
   const devices = new Map(state.devices)
@@ -554,6 +562,7 @@ export async function assertRetainsKnownEffects({
   candidate,
   ...options
 }: AssertRetainsKnownEffectsParams): Promise<void> {
+  options.controllerHeadCache ??= createControllerHeadCache()
   const did = normalizeDID(controller)
   const held = known.controllers.get(did)
   const offered = candidate.controllers.get(did)
@@ -631,6 +640,7 @@ export async function registryForLog({
   log,
   ...options
 }: RegistryForLogParams): Promise<DeviceRegistry> {
+  options.controllerHeadCache ??= createControllerHeadCache()
   const { log: recordedLog, after } = await ingestControllerLog({
     controller,
     recorded: undefined,
@@ -734,6 +744,7 @@ export async function foldControl({
   onDrop,
   ...options
 }: FoldControlParams): Promise<{ roster: RosterState; registry: DeviceRegistry }> {
+  options.controllerHeadCache ??= createControllerHeadCache()
   let roster = roleReducer.seed(anchor)
   let registry = registrySeed()
   for (const [position, { verified, entryID }] of entries.entries()) {

@@ -109,7 +109,12 @@ export async function controllerLogDelta({
     throw new RevokeProofError(
       isDetachedFoldReason(folded.reason) ? 'detached' : 'not-authority-signed',
     )
-  const pruned = await pruneLog({ ...options, did: controller, input: log })
+  const pruned = await pruneLog({
+    ...options,
+    foldScope: options.controllerHeadCache,
+    did: controller,
+    input: log,
+  })
   const incoming = await ingestControllerLog({
     controller,
     recorded: undefined,
@@ -576,6 +581,7 @@ export async function survivorTargets({
   add,
   ...options
 }: SurvivorTargetsParams): Promise<Array<{ did: string; leafKey: Uint8Array }>> {
+  const controllerHeadCache = createControllerHeadCache()
   const controller = group.anchor.controller
   if (controller == null) return []
   const descendants: Array<{ did: string; leafKey: Uint8Array }> = []
@@ -590,6 +596,7 @@ export async function survivorTargets({
         leafKey: binding.leafKey,
       },
       registry: group.registry,
+      controllerHeadCache,
       controller,
       resolveControllerChain: group.resolveControllerChain,
       crypto: group.crypto,

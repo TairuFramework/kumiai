@@ -184,6 +184,7 @@ export async function joinGroupExternal(
   if (!env.ok) throw new LeafBindingError('capability-invalid')
   const joined = await joinEngineExternal({
     ...params,
+    controllerHeadCache,
     authenticatedData: encodeControlEnvelope({
       ...env.envelope,
       tokens: options?.capabilityTokens ?? [],

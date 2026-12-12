@@ -1312,7 +1312,14 @@ export class GroupHandle {
   async encrypt({ plaintext, ...opts }: GroupHandleEncryptParams): Promise<Uint8Array> {
     return mutexFor(this).run(async () => {
       const own = ownLeaf(this.#checkpoint.state)
-      if (own != null && (await isLapsed({ group: this, leaf: own })))
+      if (
+        own != null &&
+        (await isLapsed({
+          group: this,
+          leaf: own,
+          options: { controllerHeadCache: createControllerHeadCache() },
+        }))
+      )
         throw new LeafLapsedError('lapsed')
       const result = await encryptApplication({
         context: this.#context,
@@ -1338,7 +1345,14 @@ export class GroupHandle {
     }
     return mutexFor(this).run(async () => {
       const own = ownLeaf(this.#checkpoint.state)
-      if (own != null && (await isLapsed({ group: this, leaf: own })))
+      if (
+        own != null &&
+        (await isLapsed({
+          group: this,
+          leaf: own,
+          options: { controllerHeadCache: createControllerHeadCache() },
+        }))
+      )
         throw new LeafLapsedError('lapsed')
       checkCanSendApplicationMessages(this.#checkpoint.state)
       const current = ownSenderGeneration(this.#checkpoint.state)

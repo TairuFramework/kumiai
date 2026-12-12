@@ -9,6 +9,7 @@ import {
   epochHeads,
   type SignedEvent,
 } from '@kokuin/controller'
+import type { CryptoProvider } from '@kokuin/crypto'
 import { createIdentity, type FullIdentity, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import {
   createApplicationMessage,
@@ -209,6 +210,7 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
 }
 
 export type PipelineGroupOptions = {
+  crypto?: CryptoProvider
   controllerLog?: ControllerLog
   leafLifetime?: number
   trustedGrantLifetime?: number
@@ -223,6 +225,7 @@ export async function pipelineGroup(options: PipelineGroupOptions = {}) {
       now: Date.now,
       identity,
       groupID: 'lifecycle-pipeline',
+      crypto: options.crypto,
       ...(options.standard
         ? {}
         : {

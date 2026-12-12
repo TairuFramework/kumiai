@@ -14,7 +14,10 @@ import {
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
 import { currentChainSegment, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
-import type { ControllerHeadResolutionOptions } from './embedded-resolver.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+} from './embedded-resolver.js'
 import { RevokeProofError } from './errors.js'
 import type { ControllerProjection } from './registry.js'
 import type { YieldOptions } from './types.js'
@@ -44,6 +47,7 @@ export async function ingestControllerLog({
   previous,
   ...options
 }: IngestControllerLogParams): Promise<IngestedControllerLog> {
+  options.controllerHeadCache ??= createControllerHeadCache()
   const did = normalizeDID(controller)
   let before: FoldOk | undefined
   if (recorded != null) {

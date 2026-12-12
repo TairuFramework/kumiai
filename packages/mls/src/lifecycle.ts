@@ -201,6 +201,10 @@ export async function isLapsed({
   registry = group.registry,
   options,
 }: IsLapsedParams): Promise<boolean> {
+  options = {
+    ...options,
+    controllerHeadCache: options?.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const controller = group.anchor.controller
   if (controller == null) return false
   const binding = identity(leafFacts(leaf)).controller
@@ -238,6 +242,7 @@ export async function leafExpiry({
   controller,
   ...options
 }: LeafExpiryParams): Promise<number | undefined> {
+  options.controllerHeadCache ??= createControllerHeadCache()
   const tokens = options.tokens
   const did = normalizeDID(controller)
   const projection = registry.controllers.get(did)
@@ -578,6 +583,10 @@ export async function validateEntry({
   previous,
   judging = { registry: group.registry, stage: 'full', mode: 'admit' },
 }: ValidateEntryParams): Promise<void> {
+  judging = {
+    ...judging,
+    controllerHeadCache: judging.controllerHeadCache ?? createControllerHeadCache(),
+  }
   await validateBoundLeaf({ group, leaf, previous, welcome: false, judging })
   if (judging.mode === 'admit')
     await checkAdmissionExpiry({
@@ -631,7 +640,7 @@ async function checkSurvivors({
   const denied = denySetOf(registry)
   const controller = group.anchor.controller
   const options = {
-    controllerHeadCache: policy?.controllerHeadCache,
+    controllerHeadCache: policy?.controllerHeadCache ?? createControllerHeadCache(),
     resolveControllerChain: group.resolveControllerChain,
     crypto: group.crypto,
     yield: policy?.yield,
@@ -697,8 +706,12 @@ async function checkSurvivors({
 
 export async function validateWelcomeTree(
   group: GroupHandle,
-  judging: JudgingContext = { registry: group.registry, stage: 'full', mode: 'rejudge' },
+  context: JudgingContext = { registry: group.registry, stage: 'full', mode: 'rejudge' },
 ): Promise<void> {
+  const judging = {
+    ...context,
+    controllerHeadCache: context.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const tokens = group.tokenLookup()
   for (const { leafIndex, leaf } of stateLeaves(engineStateFor(group))) {
     const own = leafIndex === group.ownLeafIndex

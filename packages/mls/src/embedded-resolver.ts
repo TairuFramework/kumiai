@@ -4,8 +4,13 @@ import {
   type ControllerResolver,
   createControllerResolver,
   digestOf,
+  type FoldLogParams,
+  type FoldResult,
+  isCanonicalizable,
+  isControllerLog,
   type SignedEvent,
 } from '@kokuin/controller'
+import { type CryptoProvider, nobleCrypto } from '@kokuin/crypto'
 import {
   type CryptoOptions,
   type DIDMethodResolver,
@@ -21,6 +26,7 @@ import {
 } from './controller-log.js'
 import type { ControllerHeadRef, ResolveControllerChain } from './credential.js'
 import { LeafBindingError } from './errors.js'
+import { recordedProjectionFold } from './recorded-fold.js'
 import { type DeviceRegistry, denySetOf, recordedLogOf } from './registry.js'
 import type { YieldOptions } from './types.js'
 
@@ -129,7 +135,57 @@ type HeadAnswerParams = {
 
 type RememberHeadAnswerParams = HeadAnswerParams & { chain: Array<SignedEvent> }
 
+type RecordedVerification = {
+  digest: string
+  did: string
+  log: ControllerLog
+  crypto: CryptoProvider
+  result: FoldResult
+}
+
 export class ControllerHeadCache extends ControllerFoldScope {
+  #recorded = new Map<string, RecordedVerification>()
+
+  rememberRecordedFold(params: RecordedVerification): void {
+    const recorded = this.#recorded.get(params.did)
+    if (recorded?.crypto === params.crypto && recorded.digest === params.digest) return
+    this.#recorded.set(params.did, {
+      ...params,
+      log: structuredClone(params.log),
+      result: structuredClone(params.result),
+    })
+  }
+
+  override async fold(params: FoldLogParams): Promise<FoldResult> {
+    if (!isControllerLog(params.input) || !isCanonicalizable({ value: params.input }))
+      return super.fold(params)
+    const recorded = this.#recorded.get(params.did)
+    if (recorded?.crypto === (params.crypto ?? nobleCrypto) && recorded.result.ok) {
+      if (digestOf(params.input) === recorded.digest) return structuredClone(recorded.result)
+      if (params.input.events.length === 0) {
+        const last = params.input.chain.at(-1)?.event
+        if (last == null) return super.fold(params)
+        const index = recorded.log.chain.findIndex(
+          ({ event }) => digestOf(event) === digestOf(last),
+        )
+        const cut = currentChainSegment(recorded.log.chain.slice(0, index + 1))
+        const states = recorded.result.states
+          .slice(0, index + 1)
+          .filter((state, position) => position === 0 || state.gen === last?.g)
+        const head = states.at(-1)
+        if (
+          head != null &&
+          states.length === cut.length &&
+          states.every((state, position) => state.digest === digestOf(cut[position]?.event)) &&
+          digestOf(params.input) === digestOf(asControllerLog(cut))
+        ) {
+          return structuredClone({ ok: true, states, head, applied: [], pending: 0, rejected: 0 })
+        }
+      }
+    }
+    return super.fold(params)
+  }
+
   #answers = new Map<ResolveControllerChain | undefined, Map<string, Array<SignedEvent>>>()
 
   answer({
@@ -175,7 +231,7 @@ export async function resolveControllerHead({
   head,
   registry,
   resolveControllerChain,
-  controllerHeadCache,
+  controllerHeadCache = createControllerHeadCache(),
   ...options
 }: ResolveControllerHeadParams): Promise<Array<SignedEvent>> {
   const controller = normalizeDID(controllerID)
@@ -191,6 +247,14 @@ export async function resolveControllerHead({
   if (chain == null) throw new ControllerHeadUnavailableError()
   const index = chain.findIndex(matches)
   if (index < 0) throw new LeafBindingError('controller-mismatch')
+  if (fromRecorded) {
+    const folded = await recordedProjectionFold({
+      controller,
+      projection: registry?.controllers.get(controller),
+      options: { ...options, controllerHeadCache },
+    })
+    if (!folded?.ok) throw new LeafBindingError('controller-mismatch')
+  }
   const cut = structuredClone(currentChainSegment(chain.slice(0, index + 1)))
   const folded = await foldChain({
     did: controller,

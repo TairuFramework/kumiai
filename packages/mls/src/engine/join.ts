@@ -26,6 +26,7 @@ import {
 } from '../anchor.js'
 import { decodeCapabilityTokens, tokenClosure, tokenSetOf } from '../capability-tokens.js'
 import { parseMLSCredentialIdentity } from '../credential.js'
+import type { ControllerHeadResolutionOptions } from '../embedded-resolver.js'
 import { LeafBindingError, UnsupportedCiphersuiteError } from '../errors.js'
 import { buildLeafCapabilities, resolveMLSContext } from '../group-context.js'
 import { defaultKeyPackageLifetime } from '../group-credential.js'
@@ -106,7 +107,9 @@ export async function joinEngineWelcome(
   return { state: state as NativeState, capabilityTokens }
 }
 
-export async function joinEngineExternal(params: JoinGroupExternalParams) {
+export async function joinEngineExternal(
+  params: JoinGroupExternalParams & ControllerHeadResolutionOptions,
+) {
   const {
     identity,
     groupInfo: groupInfoBytes,
@@ -236,6 +239,7 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
       credential: item.credential,
       signaturePublicKey: item.signaturePublicKey,
       deps: {
+        controllerHeadCache: params.controllerHeadCache,
         resolveControllerChain: options?.resolveControllerChain,
         tokens: () => ({
           held: new Map(),

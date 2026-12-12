@@ -20,6 +20,7 @@ import {
   tokenSetOf,
 } from '../capability-tokens.js'
 import type { ControllerBinding } from '../credential.js'
+import { createControllerHeadCache } from '../embedded-resolver.js'
 import { LeafBindingError } from '../errors.js'
 import { resolveMLSContext } from '../group-context.js'
 import { memberRootsOf } from '../member-root.js'
@@ -72,6 +73,7 @@ async function buildBundle({
   overrides,
   nowSeconds,
 }: BuildBundleParams): Promise<KeyPackageBundle> {
+  const controllerHeadCache = createControllerHeadCache()
   const lookup = {
     held: new Map<string, string>(),
     carried: tokenSetOf(options.capabilityTokens ?? []),
@@ -97,6 +99,7 @@ async function buildBundle({
     const registry =
       options.controllerLog != null
         ? await registryForLog({
+            controllerHeadCache,
             controller: options.controller.id,
             log: options.controllerLog,
             resolveControllerChain: options.resolveControllerChain,
@@ -107,6 +110,7 @@ async function buildBundle({
       credential,
       signaturePublicKey: identity.publicKey,
       deps: {
+        controllerHeadCache,
         tokens: () => lookup,
         resolveControllerChain: options.resolveControllerChain,
         crypto: options.crypto,

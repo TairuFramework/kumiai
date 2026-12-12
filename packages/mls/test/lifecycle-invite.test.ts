@@ -764,7 +764,7 @@ async function membershipLeaf(lease = 1000) {
   return { ...epoch, group, identity, member, binding, leaf, floor }
 }
 
-test('judging a head again verifies its chain in each operation', async () => {
+test('judging an unchanged recorded projection reuses its verified fold', async () => {
   const f = await membershipLeaf()
   let verified = 0
   const crypto: CryptoProvider = {
@@ -801,7 +801,7 @@ test('judging a head again verifies its chain in each operation', async () => {
   const first = verified
   expect(first).toBeGreaterThan(0)
   expect(await judge()).toBe(1000)
-  expect(verified).toBeGreaterThan(first)
+  expect(verified).toBe(first)
 
   const log = registry.controllers.get(normalizeDID(f.did))?.recordedLog
   if (log == null) throw new Error('Missing recorded log')

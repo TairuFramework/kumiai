@@ -14,7 +14,11 @@ import { readCapability } from './capability.js'
 import { resolveToken } from './capability-tokens.js'
 import { foldChain } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
-import { ControllerHeadUnavailableError, resolveControllerHead } from './embedded-resolver.js'
+import {
+  ControllerHeadUnavailableError,
+  createControllerHeadCache,
+  resolveControllerHead,
+} from './embedded-resolver.js'
 import { treeView } from './engine/tree.js'
 import type { GroupHandle } from './group-handle.js'
 import { engineStateFor } from './group-handle.js'
@@ -194,7 +198,11 @@ export async function recoverySignerEligible(
   const nowSeconds = params.now() / 1000
   const controller = group.anchor.controller
   if (controller == null) return false
-  const options = { resolveControllerChain: group.resolveControllerChain, crypto: group.crypto }
+  const options = {
+    resolveControllerChain: group.resolveControllerChain,
+    crypto: group.crypto,
+    controllerHeadCache: createControllerHeadCache(),
+  }
   try {
     const binding = group.bindingOfDID(signer)
     if (binding?.controller !== controller || binding.head == null) return false

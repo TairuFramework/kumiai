@@ -5,53 +5,32 @@ import {
   createRotate,
   didFromInception,
   digestOf,
+  pruneLog,
   type SignedEvent,
 } from '@kokuin/controller'
-import { type CryptoProvider, nobleCrypto, type VerifyItem } from '@kokuin/crypto'
+import type { CryptoProvider } from '@kokuin/crypto'
 import { randomIdentity, stringifyToken } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
 import { ingestControllerLog } from '../src/controller-ingest.js'
-import { foldControllerLog } from '../src/controller-log.js'
+import { closureOf, foldControllerLog } from '../src/controller-log.js'
 import { parseMLSCredentialIdentity } from '../src/credential.js'
 import { createControllerHeadCache, resolveControllerHead } from '../src/embedded-resolver.js'
 import { verifyLeafCredential } from '../src/engine/authentication.js'
 import { createKeyPackageBundle } from '../src/engine/key-package.js'
 import { commitInvite, createGroup, createInvite, processWelcome } from '../src/group.js'
+import { exportGroupInfo } from '../src/group-info.js'
+import { publishControllerLog, renewLeaf } from '../src/group-lifecycle.js'
 import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
+import { joinGroupExternal } from '../src/group-welcome.js'
 import { projectionFold } from '../src/member-root.js'
+import { recoverySignerEligible } from '../src/recovery-verdict.js'
 import { registryForLog } from '../src/registry.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { fixtureLookup } from './fixtures/capability-tokens.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { fixtureChain, fixtureResolveControllerChain } from './fixtures/controller-head.js'
-
-function countingProvider() {
-  const counts = new Map<string, number>()
-  function record(items: Array<VerifyItem>) {
-    for (const item of items) {
-      if (item.alg !== 'ML-DSA-65-Ed25519') continue
-      const message = new TextDecoder().decode(item.message)
-      if (!message.startsWith('{')) continue
-      const event = JSON.parse(message) as { t?: string }
-      if (!['icp', 'rot', 'add', 'rmv', 'rev', 'ren'].includes(event.t ?? '')) continue
-      const key = digestOf({ message, signature: [...item.signature], key: [...item.publicKey] })
-      counts.set(key, (counts.get(key) ?? 0) + 1)
-    }
-  }
-  const crypto: CryptoProvider = {
-    ...nobleCrypto,
-    async verify(item) {
-      record([item])
-      return nobleCrypto.verify(item)
-    },
-    async verifyBatch(items) {
-      record(items)
-      return nobleCrypto.verifyBatch(items)
-    },
-  }
-  return { crypto, counts }
-}
+import { countingProvider } from './fixtures/counting-provider.js'
 
 async function fixture() {
   const seed = new Uint8Array(32).fill(94)
@@ -86,7 +65,7 @@ test('public join operations verify each real hybrid event once and a second ope
   })
   const alice = randomIdentity()
   const bob = randomIdentity()
-  async function optionsFor(identity: typeof alice) {
+  async function optionsFor(identity: typeof alice, issuedAt = now()) {
     const token = stringifyToken(
       await createCapability({
         signer,
@@ -95,8 +74,8 @@ test('public join operations verify each real hybrid event once and a second ope
           aud: identity.id,
           act: 'authenticate',
           res: 'kumiai/mls-leaf',
-          iat: now(),
-          exp: now() + 3600,
+          iat: issuedAt,
+          exp: issuedAt + 3600,
           cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
         },
       }),
@@ -110,9 +89,17 @@ test('public join operations verify each real hybrid event once and a second ope
   }
   const aliceOptions = await optionsFor(alice)
   const bobOptions = await optionsFor(bob)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob, ...bobOptions })
+  const bundle = await createKeyPackageBundle({
+    now: Date.now,
+    identity: bob,
+    ...bobOptions,
+    controllerLog: { chain: f.chain, events: [] },
+  })
+  expect(counter.counts.size).toBe(f.chain.length)
+  expect([...counter.counts.values()].every((count) => count === 1)).toBe(true)
   counter.counts.clear()
-  function assertOnce() {
+  function assertOnce(allowRecorded = false) {
+    if (allowRecorded && counter.counts.size === 0) return
     expect(counter.counts.size).toBe(f.chain.length)
     expect([...counter.counts.values()]).toEqual(f.chain.map(() => 1))
     counter.counts.clear()
@@ -147,13 +134,13 @@ test('public join operations verify each real hybrid event once and a second ope
     keyPackage: bundle.publicPackage,
     invite,
   })
-  assertOnce()
+  assertOnce(true)
   await restored.processMessage({
     message: committed.commitMessage,
     resolveCarriedTokens: async () => committed.carriedTokens,
   })
   expect(restored.memberCount).toBe(2)
-  assertOnce()
+  assertOnce(true)
   const joined = await processWelcome({
     identity: bob,
     invite: committed.invite,
@@ -163,6 +150,40 @@ test('public join operations verify each real hybrid event once and a second ope
   })
   expect(joined.group.memberCount).toBe(2)
   assertOnce()
+  const { groupInfo } = await exportGroupInfo({ group: committed.newGroup })
+  counter.counts.clear()
+  await joinGroupExternal({
+    now: Date.now,
+    identity: alice,
+    credential: committed.newGroup.credential,
+    groupInfo,
+    resync: true,
+    controller: aliceOptions.controller,
+    options: aliceOptions,
+    ledgerEntries: committed.newGroup.ledgerTokens,
+  })
+  assertOnce()
+  const prior = f.chain.at(-1)
+  if (prior == null) throw new Error('Missing head')
+  f.chain.push(
+    await createRotate({
+      seed: f.seed,
+      profile: 0,
+      did: f.did,
+      prior: prior.event,
+      snapshot: { members: [], deny: [] },
+    }),
+  )
+  expect(await publishControllerLog({ group, log: { chain: f.chain, events: [] } })).not.toBeNull()
+  assertOnce()
+  const renewedOptions = await optionsFor(alice, now() + 1)
+  await renewLeaf({
+    group,
+    now: () => Date.now() + 1000,
+    binding: renewedOptions.controller,
+    capabilityTokens: renewedOptions.capabilityTokens,
+  })
+  assertOnce(true)
 })
 
 test('an already resolved head does not authenticate a changed recorded signature', async () => {
@@ -232,6 +253,11 @@ test('mutating a projection fold result or the source log cannot poison later ch
   const first = await projectionFold(params)
   if (!first?.ok) throw new Error('Missing folded state')
   const expected = structuredClone(first)
+  if (first.head.deny instanceof Set) first.head.deny.add('did:key:poison')
+  if (first.head.members instanceof Map) first.head.members.clear()
+  if (first.head.tombstones instanceof Map) first.head.tombstones.clear()
+  const nested = first.states[0]?.deny
+  if (nested instanceof Set) nested.add('did:key:nested-poison')
   first.head.keys.length = 0
   first.states.length = 0
   expect(await projectionFold(params)).toEqual(expected)
@@ -254,7 +280,12 @@ test('fold reuse separates signed logs, prefixes, controllers and providers', as
   expect([...counter.counts.values()]).toEqual([1, 1, 1])
   const prefix = { chain: f.chain.slice(0, 2), events: [] }
   expect((await foldControllerLog({ ...params, log: prefix })).ok).toBe(true)
-  expect([...counter.counts.values()]).toEqual([2, 2, 1])
+  expect([...counter.counts.values()]).toEqual([1, 1, 1])
+  const alteredPrefix = structuredClone(prefix)
+  const alteredHead = alteredPrefix.chain.at(-1)
+  if (alteredHead == null) throw new Error('Missing prefix head')
+  alteredHead.sigs = []
+  expect((await foldControllerLog({ ...params, log: alteredPrefix })).ok).toBe(false)
   const different = structuredClone(params.log)
   const last = different.chain.at(-1)
   if (last == null) throw new Error('Missing head')
@@ -274,6 +305,7 @@ test('epoch folding and ingestion share verification for the exact signed log', 
   const options = { crypto: counter.crypto, controllerHeadCache: createControllerHeadCache() }
   const input = { controller: f.did, recorded: undefined, proof: f.log, ...options }
   await ingestControllerLog(input)
+  await pruneLog({ did: f.did, input: f.log, ...options, foldScope: options.controllerHeadCache })
   await ingestControllerLog(input)
   expect((await foldControllerLog({ did: f.did, log: f.log, options })).ok).toBe(true)
   expect(counter.counts.size).toBe(2)
@@ -295,4 +327,155 @@ test('mutating an external answer or returned chain leaves the operation snapsho
   if (last == null) throw new Error('Missing answer head')
   last.sigs = []
   expect(await resolveControllerHead(params)).toEqual(f.chain)
+})
+
+test('encrypt reuses only unchanged recorded projections between operations', async () => {
+  const f = await fixture()
+  const counter = countingProvider()
+  const signer = await createControllerIdentity({
+    seed: f.seed,
+    profile: 0,
+    log: { chain: f.chain, events: [] },
+  })
+  const identity = randomIdentity()
+  const token = stringifyToken(
+    await createCapability({
+      signer,
+      payload: {
+        sub: f.did,
+        aud: identity.id,
+        act: 'authenticate',
+        res: 'kumiai/mls-leaf',
+        iat: now(),
+        exp: now() + 3600,
+        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: identity.publicKey }),
+      },
+    }),
+  )
+  const { group } = await createGroup({
+    identity,
+    now: Date.now,
+    groupID: 'encrypt-work',
+    crypto: counter.crypto,
+    controllerLog: { chain: f.chain, events: [] },
+    controller: { id: f.did, head: f.head, capabilityDigest: capabilityDigest(token) },
+    capabilityTokens: [token],
+    resolveControllerChain: async () => structuredClone(f.chain),
+  })
+  const projection = group.registry.controllers.get(f.did)
+  if (projection == null) throw new Error('Missing projection')
+  if (!(group.registry.controllers instanceof Map)) throw new Error('Missing mutable registry')
+  group.registry.controllers.set(f.did, structuredClone(projection))
+  counter.counts.clear()
+  await group.encrypt({ plaintext: new Uint8Array([1]) })
+  expect([...counter.counts.values()]).toEqual(f.chain.map(() => 1))
+  counter.counts.clear()
+  await group.encrypt({ plaintext: new Uint8Array([2]) })
+  expect(counter.counts.size).toBe(0)
+  await group.advanceSenderGeneration({ target: 3 })
+  expect(counter.counts.size).toBe(0)
+  expect(
+    await recoverySignerEligible({
+      group,
+      registry: group.registry,
+      signer: identity.id,
+      now: Date.now,
+    }),
+  ).toBe(true)
+  expect(counter.counts.size).toBe(0)
+  const recorded = group.registry.controllers.get(f.did)?.recordedLog
+  if (recorded == null) throw new Error('Missing log')
+  const prior = recorded.chain.at(-1)
+  if (prior == null) throw new Error('Missing head')
+  recorded.chain.push(
+    await createRotate({
+      seed: f.seed,
+      profile: 0,
+      did: f.did,
+      prior: prior.event,
+      snapshot: { members: [], deny: [] },
+    }),
+  )
+  await group.encrypt({ plaintext: new Uint8Array([3]) })
+  expect(counter.counts.size).toBe(recorded.chain.length)
+  expect([...counter.counts.values()].every((count) => count === 1)).toBe(true)
+  counter.counts.clear()
+  const signed = recorded.chain[1]
+  if (signed == null) throw new Error('Missing rotation')
+  signed.sigs = [...(f.chain[0]?.sigs ?? [])]
+  await expect(group.encrypt({ plaintext: new Uint8Array([4]) })).rejects.toThrow()
+  expect(counter.counts.size).toBeGreaterThan(0)
+})
+
+test('concurrent scoped folds verify once and retry after a provider throws', async () => {
+  const f = await fixture()
+  const counter = countingProvider()
+  const options = { crypto: counter.crypto, controllerHeadCache: createControllerHeadCache() }
+  const params = { did: f.did, log: { chain: f.chain, events: [] }, options }
+  const results = await Promise.all([foldControllerLog(params), foldControllerLog(params)])
+  expect(results[0]).toEqual(results[1])
+  expect([...counter.counts.values()]).toEqual([1, 1, 1])
+  let throws = true
+  const crypto: CryptoProvider = {
+    ...counter.crypto,
+    async verifyBatch(items) {
+      if (throws) {
+        throws = false
+        throw new Error('provider unavailable')
+      }
+      return counter.crypto.verifyBatch(items)
+    },
+  }
+  const retry = { ...params, options: { ...options, crypto } }
+  await expect(foldControllerLog(retry)).rejects.toThrow('provider unavailable')
+  expect((await foldControllerLog(retry)).ok).toBe(true)
+})
+
+test('recorded folds copy nested state and bind the complete log, controller and provider', async () => {
+  const f = await buildEpoch({ members: 1 })
+  const counter = countingProvider()
+  const registry = await registryForLog({ controller: f.did, log: f.log })
+  const projection = registry.controllers.get(f.did)
+  if (projection?.recordedLog == null) throw new Error('Missing projection')
+  const params = { controller: f.did, projection, options: { crypto: counter.crypto } }
+  const first = await projectionFold(params)
+  if (!first?.ok) throw new Error('Missing folded state')
+  const expected = structuredClone(first)
+  const member = [...first.head.members.values()][0]
+  if (member == null) throw new Error('Missing member')
+  member.effective = false
+  if (first.head.members instanceof Map) first.head.members.clear()
+  if (first.head.deny instanceof Set) first.head.deny.add('did:key:poison')
+  if (first.head.tombstones instanceof Map) first.head.tombstones.set(member.add, member)
+  expect(await projectionFold(params)).toEqual(expected)
+  expect([...counter.counts.values()]).toEqual([1, 1])
+  const other = countingProvider()
+  expect(await projectionFold({ ...params, options: { crypto: other.crypto } })).toEqual(expected)
+  expect([...other.counts.values()]).toEqual([1, 1])
+  expect((await projectionFold({ ...params, controller: 'did:kokuin:wrong' }))?.ok).toBe(false)
+  counter.counts.clear()
+  expect(await projectionFold(params)).toEqual(expected)
+  expect([...counter.counts.values()]).toEqual([1, 1])
+  counter.counts.clear()
+  const signed = projection.recordedLog.chain[0]
+  if (signed == null) throw new Error('Missing inception')
+  signed.recoveryKey = f.inception.event.k[0]
+  expect(await projectionFold(params)).toEqual(expected)
+  expect([...counter.counts.values()]).toEqual([1, 1])
+})
+
+test('standalone proof closure shares its fold with pruning', async () => {
+  const f = await buildEpoch({ members: 1 })
+  const member = f.members[0]
+  if (member == null) throw new Error('Missing member')
+  const counter = countingProvider()
+  expect(
+    await closureOf({
+      did: f.did,
+      log: f.log,
+      targets: [member.add],
+      options: { crypto: counter.crypto },
+    }),
+  ).toEqual(f.log)
+  expect([...counter.counts.values()]).toEqual([1, 1])
 })
