@@ -131,6 +131,8 @@ import {
   rendezvousTopic,
 } from './topic.js'
 
+const MIN_RECOVERY_REQUEST_KEY_LIFETIME_MS = 120_000
+
 export {
   DEFAULT_APP_LOG_RETENTION_SECONDS,
   DEFAULT_COMMIT_LOG_RETENTION_SECONDS,
@@ -711,6 +713,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   let refusalHeld = false
   const recoverySession = newPublishID()
   let freshSpent = false
+  let expiredRecoveryPublication: string | null = null
   type RecoveryCandidate = {
     record: OpenRecoveryRecord
     pending: PendingRecovery
@@ -718,6 +721,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     inFlight: Array<string>
     epochBeforeRejoin: number
     headBeforeRejoin: LogPosition | null
+    requestKeyExpiresAt: number
   }
   let pendingRecovery: RecoveryCandidate | null = null
   let openRecoveryRecord: OpenRecoveryRecord | null = null
@@ -2357,7 +2361,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             const previous = stored == null ? null : openRecord(stored)
             if (
               previous != null &&
-              (!previous.abandoned || previous.attempt.freshIn === recoverySession)
+              (!previous.abandoned ||
+                (previous.attempt.freshIn === recoverySession &&
+                  previous.publishID !== expiredRecoveryPublication))
             ) {
               return failed('unconfirmed', { advisory: [] })
             }
@@ -2371,10 +2377,15 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               assertLive()
             }
             const requestID = newPublishID()
+            const requestKeyLifetimeMs = Math.max(
+              MIN_RECOVERY_REQUEST_KEY_LIFETIME_MS,
+              recoveryDeadlineMs,
+            )
+            const requestKeyExpiresAt = monotonicNow() + requestKeyLifetimeMs
             const request = await port.createRecoveryRequest({
               purpose: 'rejoin',
               requestID,
-              deadlineMs: Math.max(0, deadline - monotonicNow()),
+              deadlineMs: requestKeyLifetimeMs,
             })
             assertLive()
             const outcome = await requestGroupInfo({
@@ -2451,7 +2462,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               inFlight,
               epochBeforeRejoin,
               headBeforeRejoin,
+              requestKeyExpiresAt,
             }
+            expiredRecoveryPublication = null
             pendingRecovery = candidate
           }
           const { record, pending } = candidate
@@ -2568,6 +2581,27 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             return failed('refused', {
               refusal: confirmation.refusal,
               responder: confirmation.responder,
+            })
+          }
+          if (
+            confirmation.kind === 'unconfirmed' &&
+            record.position != null &&
+            monotonicNow() >= publication.requestKeyExpiresAt
+          ) {
+            await runSerial(async () => {
+              if (retryRecoveryAdoption != null || pendingRecovery?.record !== record) return
+              try {
+                await recoveryJournal.markAbandoned({
+                  publishID: record.publishID,
+                  position: sequenceID,
+                })
+              } catch {
+                return
+              }
+              abandoned.set(sequenceID, record.identity)
+              record.abandoned = true
+              expiredRecoveryPublication = record.publishID
+              pendingRecovery = null
             })
           }
           if (confirmation.kind === 'error') throw confirmation.error

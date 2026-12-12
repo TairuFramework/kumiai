@@ -285,6 +285,13 @@ and emit `bootstrapped` with that failed attempt's ID. This closes the stranded 
 terminal event is required. It can arrive while the attempt is waiting on a port call; an observer
 that disposes the peer then ends the attempt with `failed` (`disposed`).
 
+An unconfirmed recovery retries confirmation of the same commit while its request key lives.
+The key is retained for 120 seconds, or the recovery deadline if longer. After expiry, an
+unconfirmed candidate with a known publication position is durably abandoned before a later
+attempt requests fresh GroupInfo and publishes a replacement. Without a responding member no
+replacement is published. A candidate whose local adoption has started is retained. Owed entries survive
+replacement; superseded and refused confirmations retain the one-fresh-publication session limit.
+
 Automatic healing and calls to `recover()` share one in-flight attempt. Joiners get its result or
 error; they do not start another attempt. Owed `reenact` entries are kept until the first
 `recover()`, `commit()` or `replay()` that drains them. A direct `recover()` can therefore return

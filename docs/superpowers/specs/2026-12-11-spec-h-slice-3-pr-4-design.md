@@ -260,5 +260,7 @@ the old escape, which published a new commit on every retry.
   confirmation in an unanchored group. It does not apply after an expiry.
 - A commit whose position is unknown is never abandoned this way: it is published again under its
   own `publishID` first.
-- A commit that was already confirmed is never abandoned this way, even if its adoption is still
-  being retried.
+- A commit whose local adoption has started is never abandoned this way, even if that adoption is
+  still being retried. Confirmation alone does not protect a commit. If the local handle moved before
+  adoption started, the confirmed candidate can never be adopted, and keeping it would stall the
+  requester for ever. Replacing it is safe, because no local state has changed yet.

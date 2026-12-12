@@ -1,3 +1,4 @@
+import { setTimeout as nativeDelay } from 'node:timers/promises'
 import { createNapiCrypto } from '@kokuin/crypto-napi'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
@@ -958,4 +959,72 @@ test('a lost verdict is retransmitted using the cached seal', async () => {
   expect(verdicts.length).toBeGreaterThanOrEqual(2)
   expect(verdicts[1]).toEqual(verdicts[0])
   expect(s.published.filter((kind) => kind === HANDSHAKE_KIND.commit)).toHaveLength(1)
+})
+
+test('an expired unconfirmed request recovers after the responder advances without a restart', async () => {
+  controlRecoveryClock()
+  const s = await setup({ timeoutMs: 60 })
+  const publish = s.aliceConnection.publish.bind(s.aliceConnection)
+  let dropping = true
+  let verdicts = 0
+  s.aliceConnection.publish = async (value) => {
+    if (decodeHandshakeFrame(value.payload).kind === HANDSHAKE_KIND.recoveryVerdict) {
+      verdicts++
+      if (dropping) return publish({ ...value, payload: new Uint8Array([0]) })
+    }
+    return publish(value)
+  }
+  const first = s.bob.recover()
+  await drainUntil({ done: () => verdicts > 0, description: 'first lost verdict' })
+  await vi.advanceTimersByTimeAsync(450)
+  expect((await first).advanced).toBe(false)
+  const identity = randomIdentity({ crypto })
+  const material = await createKeyPackageBundle(fixtureOptions({ now: Date.now, identity }))
+  const offered = await createInvite({
+    group: s.aliceGroup(),
+    identity: s.aliceID,
+    recipientDID: identity.id,
+    permission: 'member',
+  })
+  await s.alice.commit({
+    build: async () => {
+      const rotated = await commitInvite({
+        now: Date.now,
+        group: s.aliceGroup(),
+        keyPackage: material.publicPackage,
+        invite: offered.invite,
+      })
+      return {
+        commit: rotated.commitMessage,
+        tokens: [],
+        bodies: offered.invite.ledgerEntries,
+        kind: 'invite',
+        journal: encodeJournal(rotated.newGroup),
+        hubWitness: null,
+        onDiscarded: () => {},
+        onAccepted: () => guardedReplace({ access: s.aliceAccess, next: rotated.newGroup }),
+      }
+    },
+  })
+  await vi.advanceTimersByTimeAsync(121_000)
+  dropping = false
+  for (let round = 0; round < 3 && s.bobGroup().epoch !== s.aliceGroup().epoch; round++) {
+    let settled = false
+    const attempt = s.bob.recover().finally(() => {
+      settled = true
+    })
+    void attempt.catch(() => {})
+    await drainUntil({
+      done: async () => {
+        await nativeDelay(10)
+        await vi.advanceTimersByTimeAsync(60)
+        return settled
+      },
+      description: 'replacement recovery settles',
+    })
+    await attempt
+  }
+  expect(s.bobGroup().epoch).toBe(s.aliceGroup().epoch)
+  expect(s.events.some((event) => event.phase === 'succeeded')).toBe(true)
+  expect(s.published.filter((kind) => kind === HANDSHAKE_KIND.commit)).toHaveLength(2)
 })
