@@ -159,6 +159,7 @@ test('a restored real MLS handle is recognised as having adopted its recovery co
   await s.bob.peer.dispose()
   await completeRecovery(recovery)
   s.recoveryJournal.revive()
+  vi.setSystemTime(Date.now() + 601_000)
   const events: Array<RecoveryEvent> = []
   const received: Array<unknown> = []
   const restarted = makeMember({
