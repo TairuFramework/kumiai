@@ -384,6 +384,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
     async sealGroupInfo(request: Uint8Array): Promise<Uint8Array> {
       return await access.read((group) =>
         sealGroupInfo({
+          now: runtime.now,
           group,
           identity,
           request: new TextDecoder().decode(request),

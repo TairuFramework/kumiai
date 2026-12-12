@@ -10,6 +10,7 @@ import { createHandlers, createMemoryStore, HubClientRegistry } from '@kumiai/hu
 import { deriveHubEpochKey } from '@kumiai/mls'
 import { buildRealCommit, createRealGroupFactory } from '@kumiai/mls-rpc-testing'
 import { toB64, toB64U } from '@sozai/codec'
+import { createRuntime } from '@sozai/runtime'
 import { expect, test } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
@@ -268,4 +269,33 @@ test('a renewal-required application erases its delegate key', async () => {
   ).toEqual({ renewalRequired: true })
   expect(keys).toHaveLength(2)
   for (const key of keys) expect(key.every((byte) => byte === 0)).toBe(true)
+})
+
+test('delegation expiry uses the responder runtime clock', async () => {
+  const real = await createRealGroupFactory(createLedgerEntrySlot, {
+    hub: { genesisKey, initialControllerKey: null },
+  })(1, 'responder-clock')
+  const member = real.members[0]
+  if (member == null) throw new Error('Missing member')
+  const now = Math.floor(Date.now() / 1000) * 1000 + 301_000
+  const responder = createGroupMLS({
+    runtime: createRuntime({ now: () => now }),
+    identity: real.committer.identity,
+    access: simpleHandleAccess({ handle: () => real.committer.handle, adopt: () => {} }),
+    entrySlot: real.committer.slot,
+  })
+  const requester = createGroupMLS({
+    identity: member.identity,
+    access: simpleHandleAccess({ handle: () => member.handle, adopt: () => {} }),
+    entrySlot: member.slot,
+  })
+  const requestID = 'responder-clock'
+  const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
+  const candidate = await requester.applyRecovery({
+    requestID,
+    sealed: await responder.sealGroupInfo(request),
+  })
+  if (candidate == null || 'renewalRequired' in candidate) throw new Error('Missing candidate')
+  expect(candidate.delegated?.notAfter).toBe(Math.floor(now / 1000) + 600)
+  candidate.onDiscarded()
 })
