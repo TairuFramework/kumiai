@@ -129,7 +129,11 @@ async function seedRecord({
   await s.alice.peer.dispose()
   await s.bob.peer.dispose()
   const requestID = crypto.randomUUID()
-  const request = await s.alice.mls.createRecoveryRequest({ requestID, deadlineMs: 600 })
+  const request = await s.alice.mls.createRecoveryRequest({
+    purpose: 'rejoin',
+    requestID,
+    deadlineMs: 600,
+  })
   const sealed = await s.bob.mls.sealGroupInfo(request)
   const pending = await s.alice.mls.applyRecovery({ sealed, requestID })
   if (pending == null || 'renewalRequired' in pending) throw new Error('Missing recovery candidate')
@@ -369,7 +373,11 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
       await s.bob.peer.dispose()
       s.bob.mls.adopt(s.bob.mls.buildCommit([]))
       const requestID = crypto.randomUUID()
-      const request = await s.alice.mls.createRecoveryRequest({ requestID, deadlineMs: 600 })
+      const request = await s.alice.mls.createRecoveryRequest({
+        purpose: 'rejoin',
+        requestID,
+        deadlineMs: 600,
+      })
       const sealed = await s.bob.mls.sealGroupInfo(request)
       const pending = await s.alice.mls.applyRecovery({ sealed, requestID })
       if (pending == null || 'renewalRequired' in pending) throw new Error('Missing candidate')
@@ -848,7 +856,11 @@ describe('recovery restart reconciliation', { concurrent: false }, () => {
     })
     s.peers.push(carol)
     const requestID = crypto.randomUUID()
-    const request = await carol.mls.createRecoveryRequest({ requestID, deadlineMs: 600 })
+    const request = await carol.mls.createRecoveryRequest({
+      purpose: 'rejoin',
+      requestID,
+      deadlineMs: 600,
+    })
     const held = await s.bob.mls.sealGroupInfo(request)
     s.alice.recoveryJournal?.crashAt({ method: 'clear', applied: false })
     const attempt = s.alice.peer.recover().catch(() => undefined)

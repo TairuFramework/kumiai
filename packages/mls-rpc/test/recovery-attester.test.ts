@@ -82,7 +82,7 @@ test('applyRecovery refuses a reply whose attester did not sign the GroupInfo', 
   const refused = await sealAttestedReply({
     attester,
     requesterDID: member.identity.id,
-    request: await requester.createRecoveryRequest({ requestID: refusedID }),
+    request: await requester.createRecoveryRequest({ purpose: 'rejoin', requestID: refusedID }),
     groupInfo: committerInfo,
   })
   expect(await requester.applyRecovery({ sealed: refused, requestID: refusedID })).toBeNull()
@@ -91,7 +91,7 @@ test('applyRecovery refuses a reply whose attester did not sign the GroupInfo', 
   const accepted = await sealAttestedReply({
     attester,
     requesterDID: member.identity.id,
-    request: await requester.createRecoveryRequest({ requestID: acceptedID }),
+    request: await requester.createRecoveryRequest({ purpose: 'rejoin', requestID: acceptedID }),
     groupInfo: attesterInfo,
   })
   const pending = await requester.applyRecovery({ sealed: accepted, requestID: acceptedID })

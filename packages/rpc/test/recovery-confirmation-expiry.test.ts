@@ -87,7 +87,7 @@ test.each(['digest', 'position', 'advanced', 'derived-epoch', 'stranded'] as con
     const requestID = 'expired-outcome-request'
     const request = {
       requestID,
-      request: await s.alice.mls.createRecoveryRequest({ requestID }),
+      request: await s.alice.mls.createRecoveryRequest({ purpose: 'rejoin', requestID }),
       position,
       commitDigest: publishedCommitDigest(s.hub, position),
     }
@@ -157,7 +157,7 @@ test('a member commit applied by a responder cannot rebuild a confirmation', asy
   expect(s.bob.mls.epoch()).toBe(2)
   await vi.advanceTimersByTimeAsync(601)
   const requestID = 'member-commit-confirmation'
-  const request = await s.alice.mls.createRecoveryRequest({ requestID })
+  const request = await s.alice.mls.createRecoveryRequest({ purpose: 'rejoin', requestID })
   const derivations = vi.spyOn(s.bob.mls, 'confirmationKey')
   const sealed = vi.spyOn(s.bob.mls, 'sealRecoveryVerdict')
   s.restorePublish()

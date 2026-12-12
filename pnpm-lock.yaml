@@ -870,6 +870,9 @@ importers:
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
+      '@kumiai/hub-server':
+        specifier: workspace:^
+        version: link:../hub-server
       '@kumiai/mls-rpc-testing':
         specifier: workspace:^
         version: link:../mls-rpc-testing

@@ -19,6 +19,7 @@ import type { AppOutbox } from '../src/app-outbox.js'
 import {
   type GroupCrypto,
   type GroupMLS,
+  type HubAnchorKeys,
   isAppFrameStorageError,
   type PendingAppFrame,
 } from '../src/crypto.js'
@@ -231,7 +232,10 @@ test.each([
   expect(receiver.leaves()).toEqual(['alice', 'bob'])
 })
 
-async function createBoundRecovery(kind: 'root' | 'mbr' | 'membership' = 'root') {
+async function createBoundRecovery(
+  kind: 'root' | 'mbr' | 'membership' = 'root',
+  hubAnchor?: HubAnchorKeys,
+) {
   const newcomer = await createIdentity({
     keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(63) }],
     didMethod: 'peer:4',
@@ -282,6 +286,7 @@ async function createBoundRecovery(kind: 'root' | 'mbr' | 'membership' = 'root')
     ],
   }
   const options = {
+    hubAnchor,
     binding,
     controllerLog,
     signatureKey: 'bob-key',
@@ -291,6 +296,12 @@ async function createBoundRecovery(kind: 'root' | 'mbr' | 'membership' = 'root')
   const requester = createMemoryGroupMLS({ ...options, localDID: 'bob' })
   const responder = createMemoryGroupMLS({ ...options, localDID: 'alice' })
   return {
+    withoutDelegate: async (request: Uint8Array) => {
+      const { delegateKey: _delegateKey, ...payload } = JSON.parse(
+        new TextDecoder().decode(request),
+      )
+      return new TextEncoder().encode(JSON.stringify(payload))
+    },
     requesterDID: 'bob',
     denialAliases: { long: newcomerLongForm, short: newcomer.id },
     buildRecoveryCommit: async () => ({
@@ -388,6 +399,12 @@ testGroupMLSConformance({
     const ledgerTokens = [`ledger-a-${id}`, `ledger-b-${id}`]
     const members = dids.map((did) => ({
       did,
+      async hubEpochKey() {
+        return await createFakeCrypto({
+          epoch: await this.mls.readEpoch(),
+          hubAnchor: hub,
+        }).hubEpochKey()
+      },
       mls: createMemoryGroupMLS({
         hubAnchor: hub,
         groupID: id,
@@ -429,6 +446,12 @@ testGroupMLSConformance({
 
     return {
       groupID: id,
+      withoutDelegate: async (request) => {
+        const { delegateKey: _delegateKey, ...payload } = JSON.parse(
+          new TextDecoder().decode(request),
+        )
+        return new TextEncoder().encode(JSON.stringify(payload))
+      },
       sealVerdictPayload: async ({ member: index, request, verdict }) => {
         const member = members[index]
         if (member == null) throw new Error('missing member')
@@ -436,6 +459,7 @@ testGroupMLSConformance({
       },
       members: members.map((member) => ({
         did: member.did,
+        hubEpochKey: () => member.hubEpochKey(),
         mls: { ...member.mls, epoch: () => member.mls.epoch() + hintOffset },
       })),
       setEpochHintOffset: (offset) => {

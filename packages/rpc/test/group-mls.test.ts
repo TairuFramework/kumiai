@@ -131,7 +131,7 @@ describe('GroupMLS port', () => {
       localDID: 'stranded',
     })
 
-    const request = await stranded.createRecoveryRequest({ requestID: 'req-1' })
+    const request = await stranded.createRecoveryRequest({ purpose: 'rejoin', requestID: 'req-1' })
     const sealed = await live.sealGroupInfo(request)
     const pending = await stranded.applyRecovery({ sealed, requestID: 'req-1' })
 
@@ -171,7 +171,7 @@ describe('GroupMLS port', () => {
       recoverySecret: new Uint8Array(32).fill(1),
       localDID: 'stranded',
     })
-    const request = await stranded.createRecoveryRequest({ requestID: 'req-1' })
+    const request = await stranded.createRecoveryRequest({ purpose: 'rejoin', requestID: 'req-1' })
     const pending = await stranded.applyRecovery({
       sealed: await live.sealGroupInfo(request),
       requestID: 'req-1',
@@ -207,12 +207,12 @@ describe('GroupMLS port', () => {
       localDID: 'stranded',
     })
     const sealed = await live.sealGroupInfo(
-      await stranded.createRecoveryRequest({ requestID: 'req-1' }),
+      await stranded.createRecoveryRequest({ purpose: 'rejoin', requestID: 'req-1' }),
     )
 
-    await eve.createRecoveryRequest({ requestID: 'req-1' })
+    await eve.createRecoveryRequest({ purpose: 'rejoin', requestID: 'req-1' })
     expect(await eve.applyRecovery({ sealed, requestID: 'req-1' })).toBeNull()
-    await stranded.createRecoveryRequest({ requestID: 'req-2' })
+    await stranded.createRecoveryRequest({ purpose: 'rejoin', requestID: 'req-2' })
     expect(await stranded.applyRecovery({ sealed, requestID: 'req-2' })).toBeNull()
   })
 
@@ -228,7 +228,7 @@ describe('GroupMLS port', () => {
       localDID: 'stranded',
     })
 
-    const request = await stranded.createRecoveryRequest({ requestID: 'req-1' })
+    const request = await stranded.createRecoveryRequest({ purpose: 'rejoin', requestID: 'req-1' })
     const sealedGroupInfo = await live.sealGroupInfo(request)
     const sealedLedger = await live.sealLedger(request)
     expect(
@@ -253,7 +253,9 @@ describe('GroupMLS port', () => {
       localDID: 'mallory',
     })
     await expect(
-      live.sealLedger(await mallory.createRecoveryRequest({ requestID: 'req-1' })),
+      live.sealLedger(
+        await mallory.createRecoveryRequest({ purpose: 'ledger', requestID: 'req-1' }),
+      ),
     ).rejects.toThrow(/no leaf/)
   })
 
@@ -268,7 +270,9 @@ describe('GroupMLS port', () => {
       localDID: 'mallory',
     })
     await expect(
-      live.sealGroupInfo(await removed.createRecoveryRequest({ requestID: 'req-1' })),
+      live.sealGroupInfo(
+        await removed.createRecoveryRequest({ purpose: 'rejoin', requestID: 'req-1' }),
+      ),
     ).rejects.toThrow(/no leaf/)
   })
 

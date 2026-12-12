@@ -37,7 +37,7 @@ describe('recovery ordering', { concurrent: false }, () => {
       const alice = createMemoryGroupMLS({ ...options, localDID: 'alice' })
       const bob = createMemoryGroupMLS({ ...options, localDID: 'bob' })
       const requestID = 'precedence-ask'
-      const request = await bob.createRecoveryRequest({ requestID })
+      const request = await bob.createRecoveryRequest({ purpose: 'rejoin', requestID })
       const pending = await bob.applyRecovery({
         sealed: await alice.sealGroupInfo(request),
         requestID,

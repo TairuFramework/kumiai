@@ -1,5 +1,7 @@
 import type { SignedHubStatement } from '@kumiai/hub-chain'
 
+import type { RotationTranscript, SignedRotation } from './commit.js'
+
 export type GroupCryptoExportSecretParams = {
   label: string
   length?: number
@@ -166,7 +168,19 @@ export type PendingRecoveryConfirmationKeyParams = {
   commitDigest: string
 }
 
+export type PendingRecoveryDelegation = {
+  chainID: Uint8Array
+  parent: Uint8Array
+  child: Uint8Array
+  childKey: Uint8Array
+  delegation: Uint8Array
+  notAfter: number
+}
+
 export type PendingRecovery = {
+  delegated: PendingRecoveryDelegation | null
+  signRotation(transcript: RotationTranscript): Promise<SignedRotation>
+  onDiscarded(): void
   epoch: number
   markBindingUnusable(): void
   confirmationKey(params: PendingRecoveryConfirmationKeyParams): Promise<Uint8Array>
@@ -218,6 +232,7 @@ export type GroupMLSProcessCommitParams = {
 }
 
 export type GroupMLSCreateRecoveryRequestParams = {
+  purpose: 'rejoin' | 'ledger'
   requestID: string
   deadlineMs?: number
 }
@@ -260,6 +275,7 @@ export type GroupMLS = {
   readCommitHeader(commit: Uint8Array): Promise<CommitHeader | null>
   processCommit(params: GroupMLSProcessCommitParams): Promise<ProcessCommitResult>
   prepareRecovery(): Promise<'ready' | 'renewal-required'>
+  discardRecoveryRequest(requestID: string): void
   createRecoveryRequest(params: GroupMLSCreateRecoveryRequestParams): Promise<Uint8Array>
   sealGroupInfo(request: Uint8Array): Promise<Uint8Array>
   applyRecovery(params: GroupMLSApplyRecoveryParams): Promise<AppliedRecovery>

@@ -509,7 +509,10 @@ async function recoveryGroup(f: Epoch, log = f.log) {
     },
     publish: (message: Uint8Array) => source.processMessage({ message }),
     pending: async () => {
-      const request = await requester.createRecoveryRequest({ requestID: 'knowledge' })
+      const request = await requester.createRecoveryRequest({
+        purpose: 'rejoin',
+        requestID: 'knowledge',
+      })
       return requester.applyRecovery({
         sealed: await responder.sealGroupInfo(request),
         requestID: 'knowledge',
@@ -675,7 +678,10 @@ test('known removal survives adoption and restore', async () => {
 test('recovery adoption refuses knowledge bootstrapped after preparation, including retries', async () => {
   const f = await removal()
   const r = await recoveryGroup(f)
-  const request = await r.requester.createRecoveryRequest({ requestID: 'adoption-race' })
+  const request = await r.requester.createRecoveryRequest({
+    purpose: 'rejoin',
+    requestID: 'adoption-race',
+  })
   const sealed = await r.responder.sealGroupInfo(request)
   const partialLedger = r.group().ledgerTokens
   const removed = await mls.revokeWithProof({

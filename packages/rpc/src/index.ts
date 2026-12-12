@@ -130,6 +130,7 @@ export {
   type PendingAppFrame,
   type PendingAppFrames,
   type PendingRecovery,
+  type PendingRecoveryDelegation,
   type ProcessCommitResult,
   type RecoveryConfirmationKey,
   type RecoveryRefusalReason,

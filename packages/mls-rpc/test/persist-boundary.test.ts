@@ -131,7 +131,7 @@ test('recovery persists before adoption and bootstrap retries after a failed per
     entrySlot: group.committer.slot,
   })
   const requestID = 'persist-recovery-request'
-  const request = await requester.createRecoveryRequest({ requestID })
+  const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
   const sealed = await responder.sealGroupInfo(request)
   const pending = await requester.applyRecovery({ sealed, requestID })
   if (pending == null || 'renewalRequired' in pending) throw new Error('expected recovery')
@@ -179,7 +179,7 @@ test('a recovery key expires without another request', async () => {
   vi.useFakeTimers()
   try {
     const requestID = 'expires-without-sweep'
-    const request = await requester.createRecoveryRequest({ requestID })
+    const request = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID })
     const sealed = await responder.sealGroupInfo(request)
     await vi.advanceTimersByTimeAsync(120_001)
     expect(await requester.applyRecovery({ sealed, requestID })).toBeNull()
@@ -208,14 +208,14 @@ test('accepting an older recovery cannot delete a replacement request key', asyn
     entrySlot: group.committer.slot,
   })
   const id = 'reused-request-id'
-  const first = await requester.createRecoveryRequest({ requestID: id })
+  const first = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID: id })
   const firstPending = await requester.applyRecovery({
     sealed: await responder.sealGroupInfo(first),
     requestID: id,
   })
   if (firstPending == null || 'renewalRequired' in firstPending)
     throw new Error('expected first recovery')
-  const replacement = await requester.createRecoveryRequest({ requestID: id })
+  const replacement = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID: id })
   const replacementReply = await responder.sealGroupInfo(replacement)
   await firstPending.onAccepted()
   expect(await requester.applyRecovery({ sealed: replacementReply, requestID: id })).not.toBeNull()

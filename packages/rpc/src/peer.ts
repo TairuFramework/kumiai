@@ -1966,6 +1966,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
     const requestID = newPublishID()
     const request = await port.createRecoveryRequest({
+      purpose: 'ledger',
       requestID,
       deadlineMs: Math.max(recoveryTimeoutMs, recoveryDeadlineMs),
     })
@@ -2371,6 +2372,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             }
             const requestID = newPublishID()
             const request = await port.createRecoveryRequest({
+              purpose: 'rejoin',
               requestID,
               deadlineMs: Math.max(0, deadline - monotonicNow()),
             })

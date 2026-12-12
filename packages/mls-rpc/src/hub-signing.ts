@@ -3,6 +3,7 @@ import {
   deriveChainID,
   deriveNodeID,
   digestSignedHubStatement,
+  type HubKeyPair,
   type SignedHubStatement,
   signHubStatement,
 } from '@kumiai/hub-chain'
@@ -11,6 +12,7 @@ import {
   deriveHubEpochKey,
   type GroupHandle,
   HUB_CONTROLLER_EXTENSION_TYPE,
+  type RecoveryDelegation,
   readHubAnchorKeys,
   signHubDelegation,
 } from '@kumiai/mls'
@@ -20,6 +22,7 @@ import type {
   HubEpochKey,
   HubEpochSignature,
   PendingCommit,
+  PendingRecoveryDelegation,
   RotationTranscript,
   SignedRotation,
 } from '@kumiai/rpc'
@@ -226,6 +229,103 @@ export function withRotationSigner({
     onAccepted: async () => {
       signer.close()
       await pending.onAccepted()
+    },
+  }
+}
+
+export type CreateDelegatedRotationSignerParams = {
+  child: GroupHandle
+  delegation: RecoveryDelegation | null
+  key: HubKeyPair | null
+}
+
+type DelegationData = Pick<
+  PendingRecoveryDelegation,
+  'chainID' | 'parent' | 'delegation' | 'notAfter'
+>
+
+function copyDelegation({ chainID, parent, delegation, notAfter }: DelegationData): DelegationData {
+  return {
+    chainID: chainID.slice(),
+    parent: parent.slice(),
+    delegation: delegation.slice(),
+    notAfter,
+  }
+}
+
+export async function createDelegatedRotationSigner({
+  child,
+  delegation,
+  key,
+}: CreateDelegatedRotationSignerParams): Promise<
+  RotationSigner & { delegated: PendingRecoveryDelegation | null }
+> {
+  let closed = false
+  let claimed = false
+  const close = () => {
+    closed = true
+    key?.secretKey.fill(0)
+  }
+  const held = delegation == null ? null : copyDelegation(delegation)
+  const committerDID = normalizeDID(child.credential.id)
+  const childKey = held == null ? null : await readHubEpochKey(child)
+  const delegated =
+    held == null || childKey == null
+      ? null
+      : {
+          ...held,
+          child: deriveNodeID({ chainID: held.chainID, publicKey: childKey.publicKey }),
+          childKey: childKey.publicKey,
+        }
+  return {
+    delegated:
+      delegated == null
+        ? null
+        : {
+            ...copyDelegation(delegated),
+            child: delegated.child.slice(),
+            childKey: delegated.childKey.slice(),
+          },
+    close,
+    async signRotation(transcript) {
+      if (closed || claimed) throw new Error('signRotation: recovery signer is closed')
+      claimed = true
+      try {
+        const signingTranscript = { ...transcript, chainID: transcript.chainID.slice() }
+        if (delegated == null || key == null || childKey == null)
+          throw new Error('signRotation: missing recovery delegation')
+        if (!equalBytes(signingTranscript.chainID, delegated.chainID))
+          throw new Error('signRotation: delegation chain mismatch')
+        if (normalizeDID(signingTranscript.committerDID) !== committerDID)
+          throw new Error('signRotation: candidate DID mismatch')
+        await Promise.resolve()
+        if (closed) throw new Error('signRotation: recovery signer is closed')
+        const signed = signHubStatement({
+          secretKey: key.secretKey,
+          statement: {
+            kind: 'rotation',
+            chainID: delegated.chainID,
+            parent: delegated.parent,
+            epoch: childKey.epoch,
+            childKey: childKey.publicKey,
+            committerDID,
+            commitTopic: signingTranscript.commitTopic,
+            expectedHead: signingTranscript.expectedHead,
+            publishID: signingTranscript.publishID,
+            handover: null,
+          },
+        })
+        return {
+          epoch: childKey.epoch,
+          parent: delegated.parent.slice(),
+          child: delegated.child.slice(),
+          childKey: childKey.publicKey.slice(),
+          signed,
+          handover: null,
+        }
+      } finally {
+        close()
+      }
     },
   }
 }

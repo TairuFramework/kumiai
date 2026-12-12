@@ -827,7 +827,7 @@ describe('recovery journal', () => {
         encodeRecoveryReply({ requestID: 'R', groupInfo: new Uint8Array([1]) }),
       )
       await flush()
-      const req1 = await requester.createRecoveryRequest({ requestID: 'R' })
+      const req1 = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID: 'R' })
       await inject(
         HANDSHAKE_KIND.recoveryRequest,
         encodeRecoveryRequest({ requestID: 'R', request: req1 }),
@@ -843,7 +843,7 @@ describe('recovery journal', () => {
       }
       await flush(300)
 
-      const req2 = await requester.createRecoveryRequest({ requestID: 'R' })
+      const req2 = await requester.createRecoveryRequest({ purpose: 'rejoin', requestID: 'R' })
       await inject(
         HANDSHAKE_KIND.recoveryRequest,
         encodeRecoveryRequest({ requestID: 'R', request: req2 }),

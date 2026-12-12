@@ -36,6 +36,7 @@ import {
   createHubHandoverBuilder,
   createOverCapHandoverBuilder,
 } from './fixtures/hub-handover-builder.js'
+import { withoutRecoveryDelegate } from './fixtures/recovery-request.js'
 import { createManualScheduler, createRegistryGroup } from './fixtures/registry-world.js'
 
 const runtime = createRuntime()
@@ -268,8 +269,8 @@ testGroupMLSConformance({
   overCapHandover: true,
   label: 'createGroupMLS over registry HandleAccess',
   createBoundAdmission: (binding) => createRealBoundAdmission(boundAccess, binding),
-  createBoundRecovery: (binding) =>
-    createRealBoundRecovery({ makeAccess: boundAccess, options: {}, bindingKind: binding }),
+  createBoundRecovery: (binding, hub) =>
+    createRealBoundRecovery({ makeAccess: boundAccess, options: {}, bindingKind: binding, hub }),
   createGroup: async ({ size, id, hub }) => {
     const committerIdentity =
       hub == null
@@ -299,6 +300,13 @@ testGroupMLSConformance({
         })
         return {
           did: member.did,
+          hubEpochKey: () =>
+            createRegistryGroupCrypto({
+              registry: member.registry,
+              groupID: group.groupID,
+              initialEpoch: Number(real.handle.epoch),
+              runtime,
+            }).hubEpochKey(),
           mls: createGroupMLS({
             access: { ...access, epoch: () => access.epoch() + hintOffset },
             identity: real.identity,
@@ -306,6 +314,11 @@ testGroupMLSConformance({
           }),
         }
       }),
+      withoutDelegate: (request) => {
+        const member = group.real.members[1]
+        if (member == null) throw new Error('Missing requester')
+        return withoutRecoveryDelegate(request, member.identity)
+      },
       sealVerdictPayload: async ({ member: index, request, verdict }) => {
         const member = group.real.members[index]
         if (member == null) throw new Error('missing real member')

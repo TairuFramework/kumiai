@@ -1,8 +1,13 @@
 import {
+  decodeHubStatement,
+  decodeSignedHubStatement,
   deriveChainID,
+  deriveNodeID,
+  encodeSignedHubStatement,
   hubKeyPairFromSeed,
   type SignedHubStatement,
   signHubStatement,
+  verifyHubStatement,
 } from '@kumiai/hub-chain'
 import { describe, expect, test } from 'vitest'
 
@@ -59,6 +64,7 @@ export type ConformanceAppliedRecovery =
   | { renewalRequired: true }
   | null
 export type ConformanceBoundRecovery = {
+  withoutDelegate(request: Uint8Array): Promise<Uint8Array>
   requesterDID: string
   requester: ConformanceGroupMLS
   responder: ConformanceGroupMLS
@@ -79,7 +85,33 @@ export type ConformanceBoundAdmission = Pick<
     authority: 'effective' | 'removed' | 'unavailable' | 'foreign',
   ) => Promise<ConformanceCommit>
 }
+export type ConformanceRotationTranscript = {
+  chainID: Uint8Array
+  committerDID: string
+  commitTopic: string
+  expectedHead: string | null
+  publishID: string
+}
+export type ConformanceSignedRotation = {
+  epoch: number
+  parent: Uint8Array
+  child: Uint8Array
+  childKey: Uint8Array
+  signed: SignedHubStatement
+  handover: SignedHubStatement | null
+}
+export type ConformanceRecoveryDelegation = {
+  chainID: Uint8Array
+  parent: Uint8Array
+  child: Uint8Array
+  childKey: Uint8Array
+  delegation: Uint8Array
+  notAfter: number
+}
 export type ConformancePendingRecovery = {
+  delegated: ConformanceRecoveryDelegation | null
+  signRotation(transcript: ConformanceRotationTranscript): Promise<ConformanceSignedRotation>
+  onDiscarded(): void
   epoch: number
   markBindingUnusable: () => void
   confirmationKey: (params: ConformanceGroupMLSConfirmationKeyParams) => Promise<Uint8Array>
@@ -122,6 +154,7 @@ export type ConformanceGroupMLSProcessCommitParams = {
 }
 
 export type ConformanceGroupMLSCreateRecoveryRequestParams = {
+  purpose: 'rejoin' | 'ledger'
   requestID: string
   deadlineMs?: number
 }
@@ -172,6 +205,7 @@ export type ConformanceGroupMLS = {
   createRecoveryRequest: (
     params: ConformanceGroupMLSCreateRecoveryRequestParams,
   ) => Promise<Uint8Array>
+  discardRecoveryRequest(requestID: string): void
   sealGroupInfo: (request: Uint8Array) => Promise<Uint8Array>
   applyRecovery: (
     params: ConformanceGroupMLSApplyRecoveryParams,
@@ -186,6 +220,7 @@ export type ConformanceGroupMLS = {
 }
 
 export type ConformanceMLSMember = {
+  hubEpochKey(): Promise<{ epoch: number; publicKey: Uint8Array }>
   did: string
   mls: ConformanceGroupMLS
 }
@@ -203,6 +238,7 @@ export type ConformanceMLSGroupSealVerdictPayloadParams = {
 
 export type ConformanceMLSGroup = {
   groupID: string
+  withoutDelegate(request: Uint8Array): Promise<Uint8Array>
   sealVerdictPayload: (params: ConformanceMLSGroupSealVerdictPayloadParams) => Promise<Uint8Array>
   members: Array<ConformanceMLSMember>
   setEpochHintOffset: (offset: number) => void
@@ -243,6 +279,7 @@ export type GroupMLSConformanceParams = {
   ) => Promise<ConformanceBoundAdmission>
   createBoundRecovery: (
     binding?: 'root' | 'mbr' | 'membership',
+    hub?: ConformanceHubAnchorKeys,
   ) => Promise<ConformanceBoundRecovery>
 }
 
@@ -411,7 +448,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           expect(await responder.hubController()).toEqual(expected)
           expect((await lagging.hubController())?.index).toBe(0)
           const requestID = 'controller-recovery'
-          const request = await lagging.createRecoveryRequest({ requestID })
+          const request = await lagging.createRecoveryRequest({ purpose: 'rejoin', requestID })
           const pending = await lagging.applyRecovery({
             sealed: await responder.sealGroupInfo(request),
             requestID,
@@ -1137,6 +1174,200 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
     })
 
     describe('the recovery round trip', () => {
+      for (const scenario of [
+        'a recovery exposes its delegated parent and child',
+        'a delegated rotation verifies under the delegate key',
+        'a delegated rotation signs once',
+        'a consumed delegated request refuses every later reply',
+        'a delegated signer isolates exposed arrays',
+        'a delegated signer refuses a wrong chain',
+        'a delegated signer refuses a wrong DID',
+        'concurrent delegated signing produces one signature',
+        'a discarded recovery cannot sign',
+        'a discarded request cannot be applied',
+        'an unanchored recovery carries no delegation',
+      ]) {
+        test(scenario, async () => {
+          const anchored = scenario !== 'an unanchored recovery carries no delegation'
+          const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(19)).publicKey
+          const chainID = deriveChainID(genesisKey)
+          const group = await createGroup({
+            size: 2,
+            id: scenario,
+            ...(anchored ? { hub: { genesisKey, initialControllerKey: null } } : {}),
+          })
+          try {
+            const alice = memberAt(group.members, 0)
+            const bob = memberAt(group.members, 1)
+            const requestID = 'delegated-exchange'
+            const request = await bob.mls.createRecoveryRequest({ requestID, purpose: 'rejoin' })
+            const sealed = await alice.mls.sealGroupInfo(request)
+            if (scenario === 'a discarded request cannot be applied') {
+              bob.mls.discardRecoveryRequest(requestID)
+              bob.mls.discardRecoveryRequest(requestID)
+              expect(await bob.mls.applyRecovery({ sealed, requestID })).toBeNull()
+              return
+            }
+            if (scenario === 'a consumed delegated request refuses every later reply') {
+              const plain = await alice.mls.sealGroupInfo(await group.withoutDelegate(request))
+              expect(
+                await bob.mls.applyRecovery({ sealed: new Uint8Array([0]), requestID }),
+              ).toBeNull()
+              expect(await bob.mls.applyRecovery({ sealed: plain, requestID })).toBeNull()
+              expect(await bob.mls.applyRecovery({ sealed, requestID })).toBeNull()
+              const verdict = {
+                groupID: group.groupID,
+                requestID,
+                position: 'position',
+                commitDigest: 'digest',
+                verdict: 'refused' as const,
+                reason: 'invalid' as const,
+              }
+              const opened = await bob.mls.openRecoveryVerdict({
+                requestID,
+                sealed: await alice.mls.sealRecoveryVerdict({ request, verdict }),
+              })
+              expect(opened?.verdict).toEqual(verdict)
+              return
+            }
+            const pending = await bob.mls.applyRecovery({ sealed, requestID })
+            if (pending == null || 'renewalRequired' in pending)
+              throw new Error('Missing candidate')
+            try {
+              const transcript = {
+                chainID,
+                committerDID: bob.did,
+                commitTopic: 'A'.repeat(43),
+                expectedHead: 'previous-publication',
+                publishID: 'delegated-exchange',
+              }
+              if (!anchored) {
+                expect(pending.delegated).toBeNull()
+                await expect(pending.signRotation(transcript)).rejects.toThrow(/delegation/i)
+                return
+              }
+              const delegated = pending.delegated
+              if (delegated == null) throw new Error('Missing delegation')
+              expect(delegated.child).toEqual(
+                deriveNodeID({ chainID, publicKey: delegated.childKey }),
+              )
+              expect(delegated.chainID).toEqual(chainID)
+              const delegation = decodeHubStatement(
+                decodeSignedHubStatement(delegated.delegation).statement,
+              )
+              if (delegation.kind !== 'delegation') throw new Error('Expected delegation')
+              expect(delegated.parent).toEqual(delegation.parent)
+              if (scenario === 'a discarded recovery cannot sign') {
+                pending.onDiscarded()
+                await expect(pending.signRotation(transcript)).rejects.toThrow()
+                return
+              }
+              if (
+                scenario === 'a delegated signer refuses a wrong chain' ||
+                scenario === 'a delegated signer refuses a wrong DID'
+              ) {
+                await expect(
+                  pending.signRotation({
+                    ...transcript,
+                    ...(scenario.endsWith('chain')
+                      ? { chainID: new Uint8Array(32) }
+                      : { committerDID: alice.did }),
+                  }),
+                ).rejects.toThrow()
+                return
+              }
+              const original = structuredClone(delegated)
+              const expectedTranscript = structuredClone(transcript)
+              if (scenario === 'a delegated signer isolates exposed arrays') {
+                for (const value of Object.values(delegated))
+                  if (value instanceof Uint8Array) value.fill(0)
+              }
+              const signing = pending.signRotation(transcript)
+              if (scenario === 'a delegated signer isolates exposed arrays')
+                transcript.chainID.fill(0)
+              if (scenario === 'concurrent delegated signing produces one signature') {
+                const results = await Promise.allSettled([
+                  signing,
+                  pending.signRotation(transcript),
+                ])
+                expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected'])
+              }
+              const rotation = await signing
+              const statement = verifyHubStatement({
+                signed: rotation.signed,
+                publicKey: delegation.delegateKey,
+                kind: 'rotation',
+              })
+              expect(statement).toEqual({
+                kind: 'rotation',
+                chainID: original.chainID,
+                parent: original.parent,
+                epoch: pending.epoch,
+                childKey: original.childKey,
+                committerDID: bob.did,
+                commitTopic: expectedTranscript.commitTopic,
+                expectedHead: expectedTranscript.expectedHead,
+                publishID: expectedTranscript.publishID,
+                handover: null,
+              })
+              expect(rotation).toEqual({
+                epoch: pending.epoch,
+                parent: original.parent,
+                child: original.child,
+                childKey: original.childKey,
+                signed: rotation.signed,
+                handover: null,
+              })
+              expect(original.notAfter).toBe(delegation.notAfter)
+              expect(original.delegation).toEqual(
+                encodeSignedHubStatement(decodeSignedHubStatement(original.delegation)),
+              )
+              for (const value of [rotation.parent, rotation.child, rotation.childKey])
+                value.fill(0)
+              expect(
+                verifyHubStatement({
+                  signed: rotation.signed,
+                  publicKey: delegation.delegateKey,
+                  kind: 'rotation',
+                }),
+              ).toEqual(statement)
+              await expect(pending.signRotation(transcript)).rejects.toThrow()
+              await pending.onAccepted()
+              const candidateKey = await bob.hubEpochKey()
+              expect(original.childKey).toEqual(candidateKey.publicKey)
+              expect(original.child).toEqual(
+                deriveNodeID({ chainID: original.chainID, publicKey: candidateKey.publicKey }),
+              )
+            } finally {
+              pending.onDiscarded()
+            }
+          } finally {
+            await group.dispose?.()
+          }
+        })
+      }
+
+      test('an invalid delegation is refused before binding renewal', async () => {
+        const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(19)).publicKey
+        const { requester, responder, withoutDelegate } = await params.createBoundRecovery('root', {
+          genesisKey,
+          initialControllerKey: null,
+        })
+        const requestID = 'invalid-before-renewal'
+        const request = await requester.createRecoveryRequest({ requestID, purpose: 'rejoin' })
+        const candidate = await requester.applyRecovery({
+          requestID,
+          sealed: await responder.sealGroupInfo(request),
+        })
+        if (candidate == null || 'renewalRequired' in candidate)
+          throw new Error('Missing candidate')
+        candidate.markBindingUnusable()
+        candidate.onDiscarded()
+        const replacement = await requester.createRecoveryRequest({ requestID, purpose: 'rejoin' })
+        const reply = await responder.sealGroupInfo(await withoutDelegate(replacement))
+        expect(await requester.applyRecovery({ requestID, sealed: reply })).toBeNull()
+      })
+
       test('verified requests name their signed identity, group and request without disclosing a private key', async () => {
         await withGroup({
           size: 2,
@@ -1144,7 +1375,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           run: async (group) => {
             const alice = memberAt(group.members, 0)
             const bob = memberAt(group.members, 1)
-            const request = await bob.mls.createRecoveryRequest({ requestID: 'verified-ask' })
+            const request = await bob.mls.createRecoveryRequest({
+              purpose: 'rejoin',
+              requestID: 'verified-ask',
+            })
             expect(await alice.mls.verifyRecoveryRequest(request)).toEqual({
               groupID: group.groupID,
               requestID: 'verified-ask',
@@ -1160,7 +1394,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const { requester, responder, ratchet, replaceBinding } =
             await params.createBoundRecovery(binding)
           expect(await requester.prepareRecovery()).toBe('ready')
-          const request = await requester.createRecoveryRequest({ requestID: 'mark-binding' })
+          const request = await requester.createRecoveryRequest({
+            purpose: 'rejoin',
+            requestID: 'mark-binding',
+          })
           const pending = await requester.applyRecovery({
             sealed: await responder.sealGroupInfo(request),
             requestID: 'mark-binding',
@@ -1185,7 +1422,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const { requester, requesterDID, responder } = await params.createBoundRecovery(binding)
           expect(dids(await responder.rosterEntries())).toContain(requesterDID)
           expect(await requester.prepareRecovery()).toBe('ready')
-          const request = await requester.createRecoveryRequest({ requestID: 'member-binding' })
+          const request = await requester.createRecoveryRequest({
+            purpose: 'rejoin',
+            requestID: 'member-binding',
+          })
           const pending = await requester.applyRecovery({
             sealed: await responder.sealGroupInfo(request),
             requestID: 'member-binding',
@@ -1241,7 +1481,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         const { requester, responder, buildManagementCommit, buildAdmission } =
           await params.createBoundAdmission()
         expect(await requester.prepareRecovery()).toBe('ready')
-        const request = await requester.createRecoveryRequest({ requestID: 'retain-denial' })
+        const request = await requester.createRecoveryRequest({
+          purpose: 'rejoin',
+          requestID: 'retain-denial',
+        })
         const staleReply = await responder.sealGroupInfo(request)
         const fresh = await requester.applyRecovery({
           sealed: staleReply,
@@ -1334,7 +1577,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const epoch = await requester.readEpoch()
           const roster = await requester.rosterEntries()
           const ledger = await requester.getLedger()
-          const request = await requester.createRecoveryRequest({ requestID: 'removed-root' })
+          const request = await requester.createRecoveryRequest({
+            purpose: 'rejoin',
+            requestID: 'removed-root',
+          })
           const sealed = await responder.sealGroupInfo(request)
           const candidate = await requester.applyRecovery({ sealed, requestID: 'removed-root' })
           expect(candidate == null || 'renewalRequired' in candidate).toBe(true)
@@ -1403,13 +1649,13 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const bob = memberAt(group.members, 1)
             const first = await bob.mls.applyRecovery({
               sealed: await alice.mls.sealGroupInfo(
-                await bob.mls.createRecoveryRequest({ requestID: 'one' }),
+                await bob.mls.createRecoveryRequest({ purpose: 'rejoin', requestID: 'one' }),
               ),
               requestID: 'one',
             })
             const second = await bob.mls.applyRecovery({
               sealed: await alice.mls.sealGroupInfo(
-                await bob.mls.createRecoveryRequest({ requestID: 'two' }),
+                await bob.mls.createRecoveryRequest({ purpose: 'rejoin', requestID: 'two' }),
               ),
               requestID: 'two',
             })
@@ -1441,7 +1687,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const alice = memberAt(group.members, 0)
             const bob = memberAt(group.members, 1)
             const before = await bob.mls.readEpoch()
-            const request = await bob.mls.createRecoveryRequest({ requestID: 'confirm' })
+            const request = await bob.mls.createRecoveryRequest({
+              purpose: 'rejoin',
+              requestID: 'confirm',
+            })
             const pending = await bob.mls.applyRecovery({
               sealed: await alice.mls.sealGroupInfo(request),
               requestID: 'confirm',
@@ -1489,7 +1738,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           run: async (group) => {
             const alice = memberAt(group.members, 0)
             const bob = memberAt(group.members, 1)
-            const request = await bob.mls.createRecoveryRequest({ requestID: 'verdict' })
+            const request = await bob.mls.createRecoveryRequest({
+              purpose: 'rejoin',
+              requestID: 'verdict',
+            })
             const reply = await alice.mls.sealGroupInfo(request)
             const pending = await bob.mls.applyRecovery({ sealed: reply, requestID: 'verdict' })
             if (pending == null || 'renewalRequired' in pending)
@@ -1542,7 +1794,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           run: async (group) => {
             const alice = memberAt(group.members, 0)
             const bob = memberAt(group.members, 1)
-            const request = await bob.mls.createRecoveryRequest({ requestID: 'malformed' })
+            const request = await bob.mls.createRecoveryRequest({
+              purpose: 'rejoin',
+              requestID: 'malformed',
+            })
             const verdict = {
               groupID: group.groupID,
               requestID: 'malformed',
@@ -1573,7 +1828,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const epochBefore = await bob.mls.readEpoch()
             expect(await bob.mls.prepareRecovery()).toBe('ready')
             expect(await bob.mls.readEpoch()).toBe(epochBefore)
-            const request = await bob.mls.createRecoveryRequest({ requestID: 'req-1' })
+            const request = await bob.mls.createRecoveryRequest({
+              purpose: 'rejoin',
+              requestID: 'req-1',
+            })
             const sealed = await alice.mls.sealGroupInfo(request)
             const pending = await bob.mls.applyRecovery({ sealed, requestID: 'req-1' })
 
@@ -1601,7 +1859,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             })
             expect(dids(await alice.mls.rosterEntries())).not.toContain(bob.did)
 
-            const request = await bob.mls.createRecoveryRequest({ requestID: 'req-removed' })
+            const request = await bob.mls.createRecoveryRequest({
+              purpose: 'rejoin',
+              requestID: 'req-removed',
+            })
             await expect(alice.mls.sealGroupInfo(request)).rejects.toThrow()
           },
         })
@@ -1615,7 +1876,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const alice = memberAt(group.members, 0)
             const bob = memberAt(group.members, 1)
 
-            const request = await bob.mls.createRecoveryRequest({ requestID: 'req-a' })
+            const request = await bob.mls.createRecoveryRequest({
+              purpose: 'rejoin',
+              requestID: 'req-a',
+            })
             const sealed = await alice.mls.sealGroupInfo(request)
 
             await expect(
@@ -1649,7 +1913,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const alice = memberAt(group.members, 0)
             const bob = memberAt(group.members, 1)
 
-            const request = await bob.mls.createRecoveryRequest({ requestID: 'gather-1' })
+            const request = await bob.mls.createRecoveryRequest({
+              purpose: 'ledger',
+              requestID: 'gather-1',
+            })
             const sealed = await alice.mls.sealLedger(request)
             const opened = await bob.mls.openSealedLedger({ sealed, requestID: 'gather-1' })
 
@@ -1669,7 +1936,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const removal = await group.buildCommit({ removes: 1 })
             await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
 
-            const request = await bob.mls.createRecoveryRequest({ requestID: 'gather-removed' })
+            const request = await bob.mls.createRecoveryRequest({
+              purpose: 'ledger',
+              requestID: 'gather-removed',
+            })
             await expect(alice.mls.sealLedger(request)).rejects.toThrow()
           },
         })
@@ -1684,7 +1954,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const bob = memberAt(group.members, 1)
             const carol = memberAt(group.members, 2)
 
-            const request = await carol.mls.createRecoveryRequest({ requestID: 'gather-many' })
+            const request = await carol.mls.createRecoveryRequest({
+              purpose: 'ledger',
+              requestID: 'gather-many',
+            })
             const fromAlice = await alice.mls.sealLedger(request)
             const fromBob = await bob.mls.sealLedger(request)
 
@@ -1706,7 +1979,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const alice = memberAt(group.members, 0)
             const bob = memberAt(group.members, 1)
 
-            const request = await bob.mls.createRecoveryRequest({ requestID: 'gather-a' })
+            const request = await bob.mls.createRecoveryRequest({
+              purpose: 'ledger',
+              requestID: 'gather-a',
+            })
             const sealed = await alice.mls.sealLedger(request)
             await expect(
               bob.mls.openSealedLedger({ sealed, requestID: 'gather-b' }).catch(() => null),

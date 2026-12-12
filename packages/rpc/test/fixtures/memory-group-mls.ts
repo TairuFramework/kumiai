@@ -4,6 +4,11 @@ import {
   assertHubPublicKey,
   decodeSignedHubStatement,
   deriveChainID,
+  deriveNodeID,
+  encodeSignedHubStatement,
+  type HubKeyPair,
+  hubKeyPairFromSeed,
+  signHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
 import { XWING_KEM } from '@kumiai/mls'
@@ -24,6 +29,7 @@ import type {
   RecoveryVerdict,
   RosterEntry,
 } from '../../src/crypto.js'
+import { fakeEpochSecret } from './fake-crypto.js'
 
 export type MemoryGroupMLS = GroupMLS & {
   snapshot: () => MemoryGroupMLSSnapshot
@@ -152,6 +158,7 @@ export type MemoryGroupMLSRestartOverrides = {
 }
 
 export type MemoryGroupMLSOptions = {
+  recoveryDelegateKey?: () => HubKeyPair
   hubAnchor?: HubAnchorKeys | null
   restore?: MemoryGroupMLSSnapshot
   lineage?: string
@@ -285,6 +292,8 @@ export function decodeMemoryCommit(commit: Uint8Array): MemoryCommit | null {
 }
 
 type MemoryGroupInfo = {
+  delegation?: string
+  parentKey?: string
   lineage: string
   to: string
   requestID: string
@@ -296,6 +305,7 @@ type MemoryGroupInfo = {
 }
 
 type MemoryRecoveryRequest = {
+  delegateKey?: string
   groupID: string
   requestID: string
   requesterDID: string
@@ -538,11 +548,22 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
 
   const tagFor = (key: Uint8Array, requestID: string): string =>
     encodeMultibase(hmac(sha256, key, fromUTF(requestID)))
-  const ephemeralKeys = new Map<string, { key: Uint8Array; expiresAt: number }>()
+  const ephemeralKeys = new Map<
+    string,
+    {
+      key: Uint8Array
+      delegate: HubKeyPair | null
+      requiresDelegate: boolean
+      expiresAt: number
+      timer: ReturnType<typeof setTimeout>
+    }
+  >()
   const sweepRecoveryKeys = (): void => {
     for (const [requestID, held] of ephemeralKeys) {
       if (held.expiresAt <= Date.now()) {
+        clearTimeout(held.timer)
         held.key.fill(0)
+        held.delegate?.secretKey.fill(0)
         ephemeralKeys.delete(requestID)
       }
     }
@@ -1000,17 +1021,48 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       for (const token of tokens) bodies.set(memoryEntryID(token), token)
       ledger = entryIDs
     },
-    async createRecoveryRequest({ requestID }) {
+    discardRecoveryRequest(requestID) {
+      const held = ephemeralKeys.get(requestID)
+      if (held != null) clearTimeout(held.timer)
+      held?.key.fill(0)
+      held?.delegate?.secretKey.fill(0)
+      ephemeralKeys.delete(requestID)
+    },
+    async createRecoveryRequest({ requestID, purpose, deadlineMs }) {
       const requesterDID = localDID ?? ''
       const privateKey = randomBytes(XWING_KEM.privateKeyLength)
       sweepRecoveryKeys()
+      const previous = ephemeralKeys.get(requestID)
+      if (previous != null) clearTimeout(previous.timer)
       ephemeralKeys.get(requestID)?.key.fill(0)
-      ephemeralKeys.set(requestID, { key: privateKey, expiresAt: Date.now() + 120_000 })
+      ephemeralKeys.get(requestID)?.delegate?.secretKey.fill(0)
+      const delegate =
+        purpose === 'rejoin' && hubAnchor != null
+          ? (options.recoveryDelegateKey?.() ?? hubKeyPairFromSeed(randomBytes(32)))
+          : null
+      const retentionMS = Math.max(120_000, deadlineMs ?? 0)
+      const timer = setTimeout(() => {
+        const held = ephemeralKeys.get(requestID)
+        if (held?.key !== privateKey) return
+        held.key.fill(0)
+        held.delegate?.secretKey.fill(0)
+        ephemeralKeys.delete(requestID)
+      }, retentionMS)
+      const nodeTimer = timer as unknown as { unref?: () => void }
+      nodeTimer.unref?.()
+      ephemeralKeys.set(requestID, {
+        key: privateKey,
+        delegate,
+        requiresDelegate: delegate != null,
+        timer,
+        expiresAt: Date.now() + retentionMS,
+      })
       return fromUTF(
         JSON.stringify({
           groupID,
           requestID,
           requesterDID,
+          ...(delegate == null ? {} : { delegateKey: toB64U(delegate.publicKey) }),
           ephemeralKey: toB64U(await XWING_KEM.publicKeyFromPrivate(privateKey)),
         } satisfies MemoryRecoveryRequest),
       )
@@ -1054,11 +1106,39 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     },
     async sealGroupInfo(request: Uint8Array) {
       const to = authorize({ request, label: 'sealGroupInfo' })
+      const parentKey = hubKeyPairFromSeed(
+        fakeEpochSecret({ epoch, label: 'kumiai/hub-epoch-key/v1' }),
+      )
+      let delegation: string | undefined
+      try {
+        if (to.delegateKey != null && hubAnchor != null) {
+          const chainID = deriveChainID(hubAnchor.genesisKey)
+          delegation = toB64U(
+            encodeSignedHubStatement(
+              signHubStatement({
+                secretKey: parentKey.secretKey,
+                statement: {
+                  kind: 'delegation',
+                  chainID,
+                  parent: deriveNodeID({ chainID, publicKey: parentKey.publicKey }),
+                  delegateKey: fromB64U(to.delegateKey),
+                  requesterDID: normalizeDID(to.requesterDID),
+                  notAfter: Math.floor(Date.now() / 1000) + 600,
+                  nonce: randomBytes(32),
+                },
+              }),
+            ),
+          )
+        }
+      } finally {
+        parentKey.secretKey.fill(0)
+      }
       return sealReply({
         domain: SEAL_DOMAIN.groupInfo,
         to,
         payload: fromUTF(
           JSON.stringify({
+            ...(delegation == null ? {} : { delegation, parentKey: toB64U(parentKey.publicKey) }),
             to: to.requesterDID,
             requestID: to.requestID,
             epoch,
@@ -1094,111 +1174,209 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       sealed,
       requestID,
     }): Promise<PendingRecovery | { renewalRequired: true } | null> {
-      const info = await open(sealed, requestID)
-      if (info == null) return null
-      if (controllerLog != null) {
-        if (info.controllerLog == null) return null
-        const { events: knownEvents, ...knownState } = controllerLog
-        const { events: offeredEvents, ...offeredState } = info.controllerLog
-        if (
-          !isDeepStrictEqual(knownState, offeredState) ||
-          !Array.isArray(offeredEvents) ||
-          !knownEvents.every((known) => {
-            return offeredEvents.some((event) => isDeepStrictEqual(known, event))
-          })
-        )
-          return null
-      }
-      if (!prepared) await prepare()
-      if (
-        (binding != null || info.controllerLog != null) &&
-        !usable(preparedBinding, info.controllerLog)
-      ) {
-        preparedBinding = await askBinding()
-        if (!usable(preparedBinding, info.controllerLog)) return { renewalRequired: true }
-      }
-      const candidateBinding =
-        preparedBinding == null ? undefined : structuredClone(preparedBinding)
-      const candidateBindingID = candidateBinding == null ? undefined : bindingID(candidateBinding)
-      let accepted = false
-      let tuple: { position: string; commitDigest: string; tag: string } | undefined
-      const commit = encodeMemoryCommit({
-        epoch: info.epoch,
-        committerDID: localDID ?? '',
-        entryIDs: [],
-        options: {
-          head: info.head,
-          external: true,
-          nonce: requestID,
-          ...(candidateBinding == null || localDID == null
-            ? {}
-            : {
-                bindings: { [localDID]: candidateBinding },
-                signatureKeys:
-                  options.signatureKey == null ? undefined : { [localDID]: options.signatureKey },
-              }),
-        },
-      })
-      return {
-        commit,
-        epoch: info.epoch + 1,
-        markBindingUnusable: () => {
-          if (candidateBindingID == null) return
-          const id = candidateBindingID
-          unusable.delete(id)
-          unusable.add(id)
-          while (unusable.size > 16) {
-            const oldest = unusable.values().next().value
-            if (oldest != null) unusable.delete(oldest)
-          }
-        },
-        confirmationKey: async ({ position, commitDigest }) => {
-          if (tuple != null && (tuple.position !== position || tuple.commitDigest !== commitDigest))
-            throw new Error('Pending recovery already bound to another commit')
-          const key = confirmationKeyAt({
-            at: info.epoch + 1,
-            position,
-            digest: commitDigest,
-            lineage: nextLineage(info.lineage, commit),
-          })
-          tuple = { position, commitDigest, tag: tagFor(key, requestID) }
-          return key
-        },
-        judgeVerdict: async ({ signer, verdict }) => {
+      sweepRecoveryKeys()
+      const held = ephemeralKeys.get(requestID)
+      if (held?.requiresDelegate && held.delegate == null) return null
+      const delegate = held?.delegate ?? null
+      if (held != null) held.delegate = null
+      let transferred = false
+      try {
+        const info = await open(sealed, requestID)
+        if (info == null) return null
+        if (controllerLog != null) {
+          if (info.controllerLog == null) return null
+          const { events: knownEvents, ...knownState } = controllerLog
+          const { events: offeredEvents, ...offeredState } = info.controllerLog
           if (
-            tuple == null ||
-            !isRecoveryVerdict(verdict) ||
-            verdict.groupID !== groupID ||
-            verdict.requestID !== requestID ||
-            verdict.position !== tuple.position ||
-            verdict.commitDigest !== tuple.commitDigest
+            !isDeepStrictEqual(knownState, offeredState) ||
+            !Array.isArray(offeredEvents) ||
+            !knownEvents.every((known) => {
+              return offeredEvents.some((event) => isDeepStrictEqual(known, event))
+            })
           )
-            return 'advisory'
-          if (verdict.verdict === 'confirmed')
-            return verdict.epoch === info.epoch + 1 && verdict.tag === tuple.tag
-              ? 'authoritative'
-              : 'advisory'
-          return info.members.includes(signer) ? 'authoritative' : 'advisory'
-        },
-        onAccepted: async () => {
-          if (accepted) return
-          if (failRecoveryAdopt) {
-            failRecoveryAdopt = false
-            throw new Error('the process died in the acceptance window')
+            return null
+        }
+        let closed = false
+        let claimed = false
+        const close = () => {
+          closed = true
+          delegate?.secretKey.fill(0)
+        }
+        let delegated: PendingRecovery['delegated'] = null
+        if (delegate != null) {
+          if (info.delegation == null || info.parentKey == null || hubAnchor == null) return null
+          const chainID = deriveChainID(hubAnchor.genesisKey)
+          const signed = decodeSignedHubStatement(fromB64U(info.delegation))
+          const statement = verifyHubStatement({
+            signed,
+            publicKey: fromB64U(info.parentKey),
+            kind: 'delegation',
+          })
+          if (
+            !equalBytes(statement.chainID, chainID) ||
+            !equalBytes(
+              statement.parent,
+              deriveNodeID({ chainID, publicKey: fromB64U(info.parentKey) }),
+            ) ||
+            !equalBytes(statement.delegateKey, delegate.publicKey) ||
+            statement.requesterDID !== normalizeDID(localDID ?? '')
+          )
+            return null
+          const child = hubKeyPairFromSeed(
+            fakeEpochSecret({ epoch: info.epoch + 1, label: 'kumiai/hub-epoch-key/v1' }),
+          )
+          child.secretKey.fill(0)
+          delegated = {
+            chainID,
+            parent: statement.parent,
+            child: deriveNodeID({ chainID, publicKey: child.publicKey }),
+            childKey: child.publicKey,
+            delegation: fromB64U(info.delegation),
+            notAfter: statement.notAfter,
           }
-          ledger = []
-          ledgerHead = info.head
-          if (localDID != null) {
-            slotRemoveDID(localDID)
-            slotAdd(localDID)
-          }
-          lineage = info.lineage
-          advance(info.epoch + 1, commit)
-          binding = candidateBinding
-          controllerLog = structuredClone(info.controllerLog)
-          hubControllerHistory = info.hubControllerHistory.map((key) => fromB64U(key))
-          accepted = true
-        },
+        } else if (info.delegation != null || info.parentKey != null) return null
+        if (!prepared) await prepare()
+        if (
+          (binding != null || info.controllerLog != null) &&
+          !usable(preparedBinding, info.controllerLog)
+        ) {
+          preparedBinding = await askBinding()
+          if (!usable(preparedBinding, info.controllerLog)) return { renewalRequired: true }
+        }
+        const candidateBinding =
+          preparedBinding == null ? undefined : structuredClone(preparedBinding)
+        const candidateBindingID =
+          candidateBinding == null ? undefined : bindingID(candidateBinding)
+        let accepted = false
+        let tuple: { position: string; commitDigest: string; tag: string } | undefined
+        const commit = encodeMemoryCommit({
+          epoch: info.epoch,
+          committerDID: localDID ?? '',
+          entryIDs: [],
+          options: {
+            head: info.head,
+            external: true,
+            nonce: requestID,
+            ...(candidateBinding == null || localDID == null
+              ? {}
+              : {
+                  bindings: { [localDID]: candidateBinding },
+                  signatureKeys:
+                    options.signatureKey == null ? undefined : { [localDID]: options.signatureKey },
+                }),
+          },
+        })
+        transferred = true
+        return {
+          delegated: structuredClone(delegated),
+          onDiscarded: close,
+          signRotation: async (transcript) => {
+            if (closed || claimed) throw new Error('Recovery signer closed')
+            claimed = true
+            try {
+              const signingTranscript = structuredClone(transcript)
+              if (delegated == null || delegate == null)
+                throw new Error('Missing recovery delegation')
+              if (
+                !equalBytes(signingTranscript.chainID, delegated.chainID) ||
+                normalizeDID(signingTranscript.committerDID) !== normalizeDID(localDID ?? '')
+              )
+                throw new Error('Invalid recovery transcript')
+              await Promise.resolve()
+              if (closed) throw new Error('Recovery signer closed')
+              const signed = signHubStatement({
+                secretKey: delegate.secretKey,
+                statement: {
+                  kind: 'rotation',
+                  chainID: signingTranscript.chainID,
+                  commitTopic: signingTranscript.commitTopic,
+                  expectedHead: signingTranscript.expectedHead,
+                  publishID: signingTranscript.publishID,
+                  committerDID: normalizeDID(localDID ?? ''),
+                  parent: delegated.parent,
+                  epoch: info.epoch + 1,
+                  childKey: delegated.childKey,
+                  handover: null,
+                },
+              })
+              return {
+                epoch: info.epoch + 1,
+                parent: delegated.parent.slice(),
+                child: delegated.child.slice(),
+                childKey: delegated.childKey.slice(),
+                handover: null,
+                signed,
+              }
+            } finally {
+              close()
+            }
+          },
+          commit,
+          epoch: info.epoch + 1,
+          markBindingUnusable: () => {
+            if (candidateBindingID == null) return
+            const id = candidateBindingID
+            unusable.delete(id)
+            unusable.add(id)
+            while (unusable.size > 16) {
+              const oldest = unusable.values().next().value
+              if (oldest != null) unusable.delete(oldest)
+            }
+          },
+          confirmationKey: async ({ position, commitDigest }) => {
+            if (
+              tuple != null &&
+              (tuple.position !== position || tuple.commitDigest !== commitDigest)
+            )
+              throw new Error('Pending recovery already bound to another commit')
+            const key = confirmationKeyAt({
+              at: info.epoch + 1,
+              position,
+              digest: commitDigest,
+              lineage: nextLineage(info.lineage, commit),
+            })
+            tuple = { position, commitDigest, tag: tagFor(key, requestID) }
+            return key
+          },
+          judgeVerdict: async ({ signer, verdict }) => {
+            if (
+              tuple == null ||
+              !isRecoveryVerdict(verdict) ||
+              verdict.groupID !== groupID ||
+              verdict.requestID !== requestID ||
+              verdict.position !== tuple.position ||
+              verdict.commitDigest !== tuple.commitDigest
+            )
+              return 'advisory'
+            if (verdict.verdict === 'confirmed')
+              return verdict.epoch === info.epoch + 1 && verdict.tag === tuple.tag
+                ? 'authoritative'
+                : 'advisory'
+            return info.members.includes(signer) ? 'authoritative' : 'advisory'
+          },
+          onAccepted: async () => {
+            close()
+            if (accepted) return
+            if (failRecoveryAdopt) {
+              failRecoveryAdopt = false
+              throw new Error('the process died in the acceptance window')
+            }
+            ledger = []
+            ledgerHead = info.head
+            if (localDID != null) {
+              slotRemoveDID(localDID)
+              slotAdd(localDID)
+            }
+            lineage = info.lineage
+            advance(info.epoch + 1, commit)
+            binding = candidateBinding
+            controllerLog = structuredClone(info.controllerLog)
+            hubControllerHistory = info.hubControllerHistory.map((key) => fromB64U(key))
+            accepted = true
+          },
+        }
+      } finally {
+        if (!transferred) delegate?.secretKey.fill(0)
       }
     },
     async hubController() {
