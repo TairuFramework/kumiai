@@ -2,9 +2,14 @@ import type { InceptionEvent } from '@kokuin/controller'
 import { createInception, didFromInception, digestOf, type SignedEvent } from '@kokuin/controller'
 import { expect, test, vi } from 'vitest'
 
+import * as controllerHeads from '../src/embedded-resolver.js'
 import { createControllerHeadCache, resolveControllerHead } from '../src/embedded-resolver.js'
-import { registryForLog } from '../src/registry.js'
+import { signLedgerEntry } from '../src/ledger.js'
+import { isDeviceValue, registryForLog, revocationOf } from '../src/registry.js'
+import { rememberRawToken } from './fixtures/capability-tokens.js'
 import { rotateChain } from './fixtures/controller-chain.js'
+import { fixtureHead } from './fixtures/controller-head.js'
+import { belowGateWelcome } from './fixtures/lifecycle-pipeline.js'
 
 async function fixture(seedByte = 122) {
   const seed = new Uint8Array(32).fill(seedByte)
@@ -475,31 +480,77 @@ import { exportGroupInfo } from '../src/group-info.js'
 import { joinGroupExternal } from '../src/group-welcome.js'
 
 test('a reset survivor and a cascade use the resolved chain', async () => {
-  const f = await groups()
+  const f = await inviteFixture()
   const reset = await createReset({ seed: new Uint8Array(32).fill(122), profile: 0, gen: 1 })
   const chain = [required(f.chain[0]), reset]
   f.answers.set(f.controllerID, chain)
   const renewed = await renewLeaf({
     now: Date.now,
-    group: f.own,
+    group: f.committed.newGroup,
     binding: await f.binding(f.alice, chain),
     capabilityTokens: f.tokens.slice(-1),
   })
+  const child = await createIdentity({
+    keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(61) }],
+    didMethod: 'key',
+  })
+  const parent = required(
+    f.tokens.find((token) => capabilityDigest(token) === f.bound.capabilityDigest),
+  )
+  const childToken = stringifyToken(
+    await f.bob.signToken({
+      payload: {
+        sub: f.controllerID,
+        aud: child.id,
+        act: 'authenticate',
+        res: 'kumiai/mls-leaf',
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 500,
+        cnf: audienceConfirmation({ alg: 'EdDSA', publicKey: child.publicKey }),
+        capDigest: capabilityDigest(parent),
+      },
+      embedLongForm: true,
+    }),
+  )
+  for (const token of [...f.tokens, childToken]) rememberRawToken(token)
+  const added = await belowGateWelcome({
+    group: renewed.newGroup,
+    identity: child,
+    binding: {
+      id: f.controllerID,
+      head: fixtureHead(chain),
+      capabilityDigest: capabilityDigest(childToken),
+    },
+  })
+  expect(added.author.findMemberLeafIndex(child.id)).toBeDefined()
   const before = f.calls()
   const result = await revokeWithProof({
-    group: renewed.newGroup,
+    group: added.author,
     reset: true,
     log: { chain, events: [] },
   })
   expect(result.status).toBe('built')
   if (result.status !== 'built') throw new Error('Missing reset')
   expect(result.result.newGroup.findMemberLeafIndex(f.alice.id)).toBeDefined()
+  expect(result.result.newGroup.findMemberLeafIndex(f.bob.id)).toBeUndefined()
+  expect(result.result.newGroup.findMemberLeafIndex(child.id)).toBeUndefined()
+  expect(revocationOf({ group: result.result.newGroup, did: child.id })?.cascadedFrom).toBe(
+    f.bob.id,
+  )
   expect(result.result.newGroup.registry.controllers.get(f.controllerID)?.genFloor).toBe(1)
   expect(f.calls()).toBeGreaterThan(before)
 })
 test('stale-leaf replacement resolves the replacement and the old leaves', async () => {
   const f = await inviteFixture()
-  const bound = await f.binding(f.bob, f.admissionChain)
+  const rotation = await rotateChain({
+    seed: new Uint8Array(32).fill(122),
+    profile: 0,
+    did: f.controllerID,
+    chain: f.admissionChain,
+  })
+  const replacementChain = [...f.admissionChain, rotation]
+  f.answers.set(f.controllerID, replacementChain)
+  const bound = await f.binding(f.bob, replacementChain)
   const bundle = await createKeyPackageBundle({
     identity: f.bob,
     now: Date.now,
@@ -511,15 +562,27 @@ test('stale-leaf replacement resolves the replacement and the old leaves', async
     group: f.committed.newGroup,
     identity: f.alice,
     recipientDID: f.bob.id,
+    controllerLog: { chain: replacementChain, events: [] },
   })
-  const replacement = await commitInvite({
-    now: Date.now,
-    group: f.committed.newGroup,
-    invite,
-    keyPackage: bundle.publicPackage,
-  })
-  expect(replacement.newGroup.listMembers().filter(({ id }) => id === f.bob.id)).toHaveLength(1)
-  expect(replacement.newGroup.bindingOfDID(f.bob.id)?.head).toEqual(bound.head)
+  const resolve = vi.spyOn(controllerHeads, 'resolveControllerHead')
+  try {
+    const replacement = await commitInvite({
+      now: Date.now,
+      group: f.committed.newGroup,
+      invite,
+      keyPackage: bundle.publicPackage,
+    })
+    expect(resolve).toHaveBeenCalledWith(
+      expect.objectContaining({ controllerID: f.controllerID, head: f.bound.head }),
+    )
+    expect(resolve).toHaveBeenCalledWith(
+      expect.objectContaining({ controllerID: f.controllerID, head: bound.head }),
+    )
+    expect(replacement.newGroup.listMembers().filter(({ id }) => id === f.bob.id)).toHaveLength(1)
+    expect(replacement.newGroup.bindingOfDID(f.bob.id)?.head).toEqual(bound.head)
+  } finally {
+    resolve.mockRestore()
+  }
 })
 test('external recovery resolves through the source handle and the pending handle', async () => {
   const f = await groups()
@@ -933,3 +996,106 @@ test.each(['rebind', 'scoped clone'] as const)(
     })
   },
 )
+
+test.each([true, false])(
+  'external recovery uses supplied ledger controller logs with an unavailable host (held=%s)',
+  async (held) => {
+    const f = await groups()
+    const { groupInfo } = await exportGroupInfo({ group: f.own })
+    const resolveControllerChain = vi.fn(async () => null)
+    const result = joinGroupExternal({
+      now: Date.now,
+      identity: f.alice,
+      groupInfo,
+      credential: f.own.credential,
+      resync: true,
+      controller: f.bound,
+      ledgerEntries: held ? f.own.ledgerTokens : [],
+      options: { capabilityTokens: f.tokens, resolveControllerChain },
+    })
+    if (held) {
+      const joined = await result
+      expect(joined.group.bindingOfDID(f.alice.id)?.head).toEqual(f.bound.head)
+      expect(joined.group.registry.controllers.get(f.controllerID)?.recordedLog?.chain).toEqual(
+        f.chain,
+      )
+      expect(resolveControllerChain).not.toHaveBeenCalled()
+    } else await expect(result).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+  },
+)
+
+test.each(['valid', 'damaged', 'unrelated'] as const)(
+  'ledger chain source %s falls back safely and leaves policy unchanged',
+  async (kind) => {
+    const f = await fixture()
+    const cache = createControllerHeadCache()
+    const chain = structuredClone(kind === 'unrelated' ? (await fixture(123)).chain : f.chain)
+    if (kind === 'damaged') required(chain[2]).sigs[0] = required(required(chain[1]).sigs[0])
+    cache.addChainSource(chain)
+    const registry = await registryForLog({
+      controller: f.controllerID,
+      log: { chain: f.chain.slice(0, 1), events: [] },
+    })
+    const before = structuredClone(registry)
+    expect(await resolveControllerHead({ ...f, registry, controllerHeadCache: cache })).toEqual(
+      f.chain.slice(0, 3),
+    )
+    expect(f.calls()).toBe(kind === 'valid' ? 0 : 1)
+    expect(registry).toEqual(before)
+    if (kind === 'damaged') {
+      const onlyDamaged = createControllerHeadCache()
+      onlyDamaged.addChainSource(chain)
+      await expect(
+        resolveControllerHead({
+          ...f,
+          controllerHeadCache: onlyDamaged,
+          resolveControllerChain: async () => null,
+        }),
+      ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+    }
+  },
+)
+test('a recorded head takes precedence over supplied ledger chains', async () => {
+  const f = await fixture()
+  const cache = createControllerHeadCache()
+  const changed = structuredClone(f.chain)
+  required(changed[2]).sigs[0] = required(required(changed[1]).sigs[0])
+  cache.addChainSource(changed)
+  const registry = await registryForLog({
+    controller: f.controllerID,
+    log: { chain: f.chain, events: [] },
+  })
+  expect(await resolveControllerHead({ ...f, registry, controllerHeadCache: cache })).toEqual(
+    f.chain.slice(0, 3),
+  )
+  expect(f.calls()).toBe(0)
+})
+
+test('external recovery refuses a supplied ledger controller log with a changed signature', async () => {
+  const f = await groups()
+  const seed = required(
+    f.own.ledger.find(({ verified }) => verified.entry.type === 'kumiai.device'),
+  )
+  const entry = structuredClone(seed.verified.entry)
+  if (!isDeviceValue(entry.value) || entry.value.proof == null)
+    throw new Error('Missing seed proof')
+  required(entry.value.proof.chain[2]).sigs[0] = required(
+    required(entry.value.proof.chain[1]).sigs[0],
+  )
+  const damaged = await signLedgerEntry({ identity: f.alice, entry })
+  const { groupInfo } = await exportGroupInfo({ group: f.own })
+  const resolveControllerChain = vi.fn(async () => null)
+  await expect(
+    joinGroupExternal({
+      now: Date.now,
+      identity: f.alice,
+      groupInfo,
+      credential: f.own.credential,
+      resync: true,
+      controller: f.bound,
+      ledgerEntries: f.own.ledgerTokens.map((token) => (token === seed.token ? damaged : token)),
+      options: { capabilityTokens: f.tokens, resolveControllerChain },
+    }),
+  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+  expect(resolveControllerChain).toHaveBeenCalled()
+})

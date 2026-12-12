@@ -1178,7 +1178,6 @@ export class GroupHandle {
       try {
         await opts?.persist?.(this)
       } catch (error) {
-        if (error instanceof ControllerHeadUnavailableError) throw error
         this.#capabilityTokens = previous.capabilityTokens
         this.#checkpoint.state = previous.state
         this.#ledger = previous.ledger
@@ -1292,7 +1291,6 @@ export class GroupHandle {
       try {
         await options.persist(this)
       } catch (error) {
-        if (error instanceof ControllerHeadUnavailableError) throw error
         this.#checkpoint = prior
         transition.onPersistFailed()
         throw error
@@ -1380,7 +1378,6 @@ export class GroupHandle {
       try {
         await persist(this)
       } catch (error) {
-        if (error instanceof ControllerHeadUnavailableError) throw error
         this.#checkpoint = prior
         transition.onPersistFailed()
         throw error

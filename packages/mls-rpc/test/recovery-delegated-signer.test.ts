@@ -308,3 +308,29 @@ test('delegation expiry uses the responder runtime clock', async () => {
   expect(candidate.delegated?.notAfter).toBe(Math.floor(now / 1000) + 600)
   candidate.onDiscarded()
 })
+
+test('delegated recovery resolves original leaf heads from the reply ledger when the host has no chain', async () => {
+  const fixture = await createRealBoundRecovery({
+    hub: { genesisKey, initialControllerKey: null },
+    recoveryDelegateKey: () => hubKeyPairFromSeed(new Uint8Array(32).fill(6)),
+    makeAccess: async (member) => {
+      member.handle = member.handle.clone({ resolveControllerChain: async () => null })
+      return simpleHandleAccess({
+        handle: () => member.handle,
+        adopt: (next) => {
+          member.handle = next
+        },
+      })
+    },
+  })
+  const requestID = 'ledger-controller-head'
+  const request = await fixture.requester.createRecoveryRequest({ requestID, purpose: 'rejoin' })
+  const pending = await fixture.requester.applyRecovery({
+    requestID,
+    sealed: await fixture.responder.sealGroupInfo(request),
+  })
+  expect(pending).not.toBeNull()
+  if (pending == null || 'renewalRequired' in pending) throw new Error('Missing recovery candidate')
+  expect(pending.delegated).not.toBeNull()
+  pending.onDiscarded()
+})

@@ -145,6 +145,15 @@ type RecordedVerification = {
 
 export class ControllerHeadCache extends ControllerFoldScope {
   #recorded = new Map<string, RecordedVerification>()
+  #chainSources: Array<Array<SignedEvent>> = []
+
+  addChainSource(chain: ReadonlyArray<SignedEvent>): void {
+    this.#chainSources.push(structuredClone([...chain]))
+  }
+
+  chainSources(): ReadonlyArray<ReadonlyArray<SignedEvent>> {
+    return this.#chainSources
+  }
 
   rememberRecordedFold(params: RecordedVerification): void {
     const recorded = this.#recorded.get(params.did)
@@ -240,9 +249,27 @@ export async function resolveControllerHead({
     signed.event.s === head.sequence && digestOf(signed.event) === head.digest
   const answerParams = { controllerID: controller, head, resolveControllerChain }
   const fromRecorded = recorded?.chain.some(matches) === true
+  let supplied: Array<SignedEvent> | undefined
+  if (!fromRecorded) {
+    for (const source of controllerHeadCache.chainSources()) {
+      const index = source.findIndex(matches)
+      if (index < 0) continue
+      const cut = structuredClone(currentChainSegment(source.slice(0, index + 1)))
+      const folded = await foldChain({
+        did: controller,
+        chain: cut,
+        options: { ...options, controllerHeadCache },
+      })
+      if (folded.ok) {
+        supplied = cut
+        break
+      }
+    }
+  }
   const chain = fromRecorded
     ? recorded.chain
-    : (controllerHeadCache?.answer(answerParams) ??
+    : (supplied ??
+      controllerHeadCache?.answer(answerParams) ??
       (await resolveControllerChain?.({ controllerID: controller, head })))
   if (chain == null) throw new ControllerHeadUnavailableError()
   const index = chain.findIndex(matches)

@@ -1,6 +1,7 @@
 import { randomIdentity } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
+import { ControllerHeadUnavailableError } from '../src/embedded-resolver.js'
 import { createGroup, GroupHandle } from '../src/index.js'
 import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineCheckpoint, engineState } from './fixtures/engine.js'
@@ -42,15 +43,24 @@ test('the ts-mls state object carries no reservation', async () => {
   expect(engineCheckpoint(handle).reservation).not.toBeNull()
 })
 
-test('a reserve whose persist fails leaves no reservation', async () => {
-  const handle = await group()
-  await expect(
-    handle.reserveHandshakeGeneration(() => {
-      throw new Error('disk failed')
-    }),
-  ).rejects.toThrow('disk failed')
-  expect(engineCheckpoint(handle).reservation).toBeNull()
-})
+test.each(['reserve', 'self-removal'] as const)(
+  'a %s whose persist fails restores the checkpoint',
+  async (operation) => {
+    const handle = await group()
+    const before = structuredClone(engineCheckpoint(handle))
+    const failure = new ControllerHeadUnavailableError()
+    const persist = () => {
+      throw failure
+    }
+    await expect(
+      operation === 'reserve'
+        ? handle.reserveHandshakeGeneration(persist)
+        : handle.proposeSelfRemoval({ persist }),
+    ).rejects.toBe(failure)
+    expect(structuredClone(engineCheckpoint(handle))).toEqual(before)
+    expect(engineCheckpoint(handle).reservation).toBeNull()
+  },
+)
 
 test('a consume whose persist fails keeps the consumed evidence', async () => {
   const handle = await group()
