@@ -6,6 +6,8 @@ A SQL `HubStore` for Kumiai hubs, registered as a Hozon store. It runs on any Ho
 Use `@kumiai/hub-http` to host a hub over HTTP. Use this package directly when composing a hub
 server with a custom transport or when you need the store API separately.
 
+**Deployment: hub stores must start fresh. There is no migration or old-schema reader.** Do not open an existing hub database with this release. The coordinated 0.14 contract changes do not activate bound peers.
+
 ## Exports
 
 - `createHubStoreDefinition(options?)` -- the Hozon `StoreDefinition`, named `'kumiai-hub'`
@@ -32,7 +34,6 @@ definition. Close the `HozonDB` when the host shuts down.
 | ------------------------ | ------------------- | -------------------------------------------------------------------------------- |
 | `defaultRetention`       | `0`                 | Floor, in seconds, on how long a topic's frames are kept.                        |
 | `maxRetention`           | `2592000` (30 days) | Ceiling, in seconds, a subscribe may request. Above it the subscribe is refused. |
-| `tombstoneRetention`    | `2592000` (30 days) | Removal history horizon in seconds, measured from each removed frame's original storage time. |
 | `maxDepth`               | `1000`              | Retained log frames per topic. The oldest log frames are evicted first.          |
 | `maxKeyPackagesPerDID`   | `100`               | Ordinary key packages one DID may hold. An upload past it is refused.            |
 | `maxSubscriptionsPerDID` | `1000`              | Distinct topics one DID may subscribe to.                                        |
@@ -51,49 +52,55 @@ one Postgres database cannot both accept a publish at the same head.
 
 Concurrent retries of one publish ID wait for the accepting transaction and return its sequence ID with `deduped: true`.
 
-## Chain storage and migration
+## Chain storage - fresh databases only
 
-`getHubStore` returns a `SQLHubStore` supporting every required chain method on `HubStore`.
-These include registration, topic binding, chain views, node and proof reads, proof recording, pending deliveries, rotation lookup and controller adoption.
-The [store contract](../hub-protocol/README.md#chain-store-contract) lists their inputs and results.
-Hosts implementing `HubStore` must add these methods when upgrading.
+`getHubStore` returns a `SQLHubStore` implementing the complete
+[store contract](../hub-protocol/README.md#chain-store-contract). The schema includes cumulative
+proof history H, proof summaries with `epochProven`, `rendezvous`, distinct-event `revision`,
+chain version, durable outgoing commit heads, accepted identities and permanent topic/node log
+removal maxima. It supports no migration from old hub schemas and no old-schema reader.
 
-Migration `3-hub-chain` adds chain, node, path-head, handover, nonce, binding, proof and proof-history tables.
-Stored messages carry nullable node tags. `PublishResult.nodeID` returns the accepted tag, including on deduplicated retries.
-`fetch` and `fetchPending` populate `StoredMessage.nodeID`. Wire receive frames do not expose these tags.
-Existing unbound messages survive the upgrade.
-The database applies this migration through the registered store definition.
+Member inserts require declared `ChainPublish.nodeID`, exact proof at it and a live node. Node
+existence and proof precede topic/publish-ID receipt lookup; lookup precedes liveness, so accepted
+old-node retries keep the original tag and receipt after adoption without another insert/fan-out.
+Bind accepts any live proved node. Dead/superseded proofs still add reads. Unknown node, missing
+proof, superseded insert and dead insert retain their distinct errors. Rotations keep explicit
+parent CAS, signatures, delegation, witness eligibility, controller authority and exact replay.
 
-`getChainView({ chainID })` returns the chain, nodes and durable commit heads, or null.
-`fetchPending({ recipientDID, chainID, from?, limit })` pages unacked chain deliveries in ascending sequence order, with inclusive `from`.
-`listPendingChains({ recipientDID })` lists distinct chains with pending deliveries.
-Held frames remain unacked delivery rows and survive reopening the store.
+`fetchTopic({..., read: {chainID, node?, expect}})` requires subscription and returns exact-node
+or union-H log frames, filtering before pagination and metadata. Missing bound member/commit read
+authority fails closed. `expect` is `{version, proof: {did, revision}}`; stale/wrong identity,
+version, revision or expected binding gives `StaleViewError` inside the read snapshot. H lookup
+uses indexed predicates, without materialising the chain or copying H. Proofs imply no ancestors,
+intervals or acceptance cutoffs. Missing/unknown frame tags do not match. Wire envelopes expose
+stored tags as `node`, decoded to `StoredMessage.nodeID`; `PublishResult.nodeID` preserves tags
+on deduplicated receipts even after payload deletion.
 
-`fetchTopic({ ..., scope })` returns path-visible messages, head, oldest retained sequence and removal gap.
-`fetchTopic({ ..., liveHead: { chainID, node, expect } })` returns only the live-path commit head without requiring subscription.
-The host must authorise these parameters before calling the store.
-The [path-scoped fetch contract](../hub-protocol/README.md#path-scoped-topic-fetch) defines cutoffs, pagination and gap fallback.
+Normal `head` is the greatest authorised log position retained or removed. Commit reads aggregate
+outgoing parent heads for the authorised nodes, without a child's own acceptance sequence.
+`oldest` is first retained authorised frame, independent of `after`; `gap` tests authorised removals
+after `after`, or any when omitted. Trim, depth and purge update permanent monotone per-topic/node
+maxima atomically; rollback/reopen and concurrent deletions cannot lower them. Mailbox ack and
+unsubscribe cleanup create no log gap. Unbound topic-level removal state remains separate.
+No bound tombstone horizon, floor or conservative fallback remains.
 
-Migration `4-hub-path-reads` adds `hub_publish_ids.node_id`, `hub_removed_frames` and `hub_topics.tombstone_floor`.
-Migration 4 initialises the floor from existing `removed_through` markers because earlier removals have no node attribution.
-Those removals use conservative gap detection. Historical member-topic heads cannot be reconstructed exactly from deleted attribution.
-Removal tombstones cover tagged log frames deleted by trim, depth eviction and purge.
-Purge prunes tombstones using `tombstoneRetention` and advances the floor. Older reads use conservative topic-level gap detection.
-Spec H is unreleased. Existing chain-bound data written under migration 3 has no supported upgrade path.
+`fetchTopic({..., liveHead: {chainID, node, expect}})` returns frame-free adopted-tip metadata
+without subscription. `chain.info({chainID, nodes: [P]})` instead returns the explicit-parent
+rotation CAS. Union/exact fetch heads and liveHead must never be substituted for CAS.
 
-Chain state, proof history, spent delegation nonces and accepted-rotation identities persist across reopen.
-Trim and purge preserve chain authority and rotation replay, including the original accepted sequence.
-The `hub_chain_heads` table preserves path heads after frame deletion, independently of database collation.
-Node records retain nullable delegation bytes for verification from genesis.
-Postgres topic occupancy uses persistent per-topic write-conflict rows.
-Registration and binding no longer fence the global publish and subscription sequence rows.
-SQLite serialises writers and refuses stale snapshot upgrades.
-Publish and subscribe recheck topic bindings before writing.
-Chain writes serialise authority checks and updates in one transaction.
-Callers supplying repeatable-read transactions must retry the whole transaction after serialisation failures.
+`fetchPending({recipientDID, chainID, expect, from?, limit})` filters surviving unacked deliveries
+by H or rendezvous authority before limit/hasMore, in sequence order with inclusive `from`.
+It requires the recipient's version/revision expectation, but no current subscription. Retained
+rows survive reopen; explicit unsubscribe deletes them, idle subscription reaping leaves them.
+`listPendingChains({recipientDID})` identifies chains with queued deliveries.
 
-Unbound publish deduplication uses the topic and publish ID together.
-Accepted rotations instead use chain and publish ID, with exact signed statement and issuer matching.
+Chain state, proof history, spent delegation nonces and accepted rotations survive trim/purge.
+`hub_chain_heads` preserves explicit-parent heads independently of payloads and collation.
+Node records retain nullable delegation bytes for verification from genesis. Topic fences and
+shared/exclusive chain locks preserve repeatable-read write conflicts. Callers supplying such
+transactions must retry the whole transaction after serialisation failure. Lock order remains
+chain, sorted topics, then sequence counters. Sequence allocation occurs immediately before
+insertion; the global sequence row remains a hub-wide publish throughput ceiling.
 
 ## Subscription reaping
 
@@ -122,42 +129,43 @@ Only `outcome: 'inserted'` contributes payload bytes. Deduplicated and no-recipi
 
 ## Chain hot path
 
-Migration `5-hub-hot-path` adds `ChainRecord.version` and persistent `hub_topic_fences` rows, respecting the database prefix.
-Registration starts the version at 1. Accepted rotations and effective adoptions increment it atomically with their authority changes.
-Rotation replays, no-op adoptions and proof changes leave it unchanged.
-`getChainVersion({ chainID })` returns the version or null. `getChainView` returns the view and version from one snapshot.
-`getChain` is a plain read without a locking transaction.
+`getChainVersion({chainID})` returns a version or null; `getChainView` reads view/version in one
+snapshot. Registration starts at 1; accepted rotations and effective adoptions increment it.
+Replays, no-op adoptions and proofs leave it unchanged. Proof revision independently increments
+only for new H entries or first rendezvous authority. A duplicate proof cannot mask an intervening
+addition. Member publishes read chain/proof/declared node; rendezvous omits the node lookup.
+PostgreSQL uses shared chain locks for those publishes and exclusive locks for rotation/adoption.
+Binding may scan H for a live node; adoption can still traverse the tree.
 
-Member publishes read the chain, proof and target node rather than loading the full view.
-Rendezvous publishes omit the target node read. Postgres takes `FOR SHARE` on the chain for both publish kinds.
-Rotation and adoption retain `FOR UPDATE`. Proof recording retains its full view and exclusive lock.
+Normal reads use indexed H membership and bounded frame batches. Union scans and metadata
+aggregation may inspect many rows/maxima and are not constant work. Snapshot expectations include
+binding, chain version and reader revision. No compatibility fallback or historical read policy
+survives. The portable rules run in hub conformance on memory, decorated memory, SQLite and
+PostgreSQL; database races, restart, bounded-work and query-plan tests add backend evidence.
 
-Publish, subscribe, register and bind insert or actually update each affected topic fence before checking occupancy or bindings.
-This creates repeatable-read write conflicts even when an operation waits for another writer.
-An advisory lock or `INSERT ... DO NOTHING` alone cannot provide that guarantee.
-Lock order remains chain, sorted topics, then sequence counters.
+## Delivery and storage limits
 
+Held, unproved rows remain in storage until explicit acknowledgement, unsubscribe cleanup,
+trim/depth or retention deletion removes them; later proof releases only surviving rows. They use
+no receive credit or buffer while held. Receipts are per DID, so one same-DID device's explicit
+mailbox acknowledgement affects the others. Mailboxes guarantee live completion or expiry:
+passing the sealing epoch can lose a message even on one device. A future-node frame already
+transmitted may return on reconnect; duplicate proof need not resend it on the same channel.
+No mailbox drain barrier is supplied.
 
-`FetchTopicParams.expectedBinding` optionally supplies the server's assumed binding.
-Explicit `null` requires an unbound topic. The store checks it inside the frame-read snapshot and throws internal `StaleViewError` on mismatch.
-Publish deduplication is scoped to `(topicID, publishID)` in both SQL and memory implementations.
-
-`FetchTopicParams.scope` includes `expect: { version, proof: { did, firstNode, latestNode } }`.
-`liveHead` includes the chain ID, live node and the same expectation.
-The store validates both the chain version and proof tuple inside its read snapshot.
-A proof can move without changing the version.
-Expectation mismatches throw `StaleViewError` without returning data.
-A version match proves node completeness: every node insert increments the version atomically, and nodes are never deleted.
-Scoped fetch filters off-path or unknown-node frames through `isFrameVisible`, failing closed.
-Missing node tags fail closed with `NodeUnknownError`.
-`fetch` and `fetchPending` return `StoredMessage.binding` from the same snapshot, including null for unbound topics.
-Rendezvous bindings remain explicit even when a message has a null node tag.
-
-Sequence allocation happens immediately before message insertion.
-The global `hub_sequence` row still serialises hub-wide publishes until transaction commit.
-Topic fences and shared chain locks remove other contention, but do not remove this throughput ceiling.
+Default log depth is 1,000 per topic and maximum requested retention is 30 days, configurable.
+Depth does not bound mailboxes or recipient bytes. Purge uses max(requested age, store default,
+subscriber retention); `createHub` defaults hourly with a seven-day age floor and can disable it.
+SQL's default 90-day idle subscription reaper stops new fan-out but leaves queued rows deliverable
+under proof without re-subscription until payload expiry; memory has no reaper. A subscribed frame
+can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
+There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
+inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
 
 ## Hot-path benchmark
+
+The dated figures below precede the exact-node read amendment. Current bounded-read tests supply
+work counts and query plans for the final contract; no new latency measurements are claimed here.
 
 Run `CI=true pnpm --filter @kumiai/hub-store bench --maxWorkers=2` with Docker or `HOZON_POSTGRES_URL` available.
 The benchmark command builds the server and its workspace dependencies before loading their package exports.

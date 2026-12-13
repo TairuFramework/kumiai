@@ -4,6 +4,8 @@ The hub's wire definition and storage contract: an `@enkaku` `ProtocolDefinition
 over opaque topic IDs, the `HubStore` interface a host implements behind it, and the named errors
 that cross the wire. Types, schemas and pure chain rules - no client, no server, no storage.
 
+**Deployment: hub stores must start fresh. There is no migration or old-schema reader.** Do not open an existing hub database with this release. The coordinated 0.14 contract changes do not activate bound peers.
+
 ## Exports
 
 - `hubProtocol` / `HubProtocol` - the enkaku protocol definition: `hub/v1/publish`,
@@ -40,7 +42,7 @@ Keys and signed statements use base64 on the wire. Chain IDs, node IDs and tags 
 Tags contain 43 characters, and bind accepts one through 64 tags.
 Statement inputs have a 4096-character limit.
 Registration binds the genesis commit and rendezvous topics. Identical genesis registration succeeds again.
-Member-topic binding requires the caller's latest epoch proof to identify a live node.
+Member-topic binding requires any live node in cumulative proof history H, checked atomically.
 
 An epoch proof records membership and may trigger witness adoption.
 Its result names the proven node and the parent's adopted child, which may be null.
@@ -58,7 +60,7 @@ It is null for an unknown node or a caller without a recorded epoch or rendezvou
 State and `adoptedChild` remain visible regardless of the caller's proof.
 Control accepts a signed controller adoption. Only controller adoption advances `controllerSeq`.
 
-Publish accepts optional `rotation`, `handover`, `delegation` and `proof` statements.
+Publish accepts optional `node`, `rotation`, `handover`, `delegation` and `proof`. Topic fetch accepts optional `node`.
 Subscribe and topic fetch accept optional `proof` for recording a proof with the request.
 These wire fields are also available on the corresponding `HubClient` methods.
 Topic-fetch messages and receive frames carry optional `transition` objects.
@@ -74,7 +76,13 @@ Procedure access rules still apply. Unbound topics retain the host hook and its 
 A failed binding lookup or missing bound chain row fails closed with an internal error.
 Neither condition falls back to the host hook.
 
-Member publishing requires the caller's latest proven node to be live.
+Member publishing requires explicit `node: N` from the handle sealing the bytes. N must exist
+on this chain and belong to the caller's H. After those checks, a topic/publish-ID retry returns
+the original receipt before liveness checks, preserving the original tag without another frame
+or fan-out. A new ID requires live N: superseded gives `StaleEpochError`, dead gives
+`SupersededError`. Unknown N gives `NodeUnknownError`; missing proof gives `ProofRequiredError`.
+Missing member `node`, or `node` on unbound, rendezvous or rotation publishes, gives
+`InvalidStatementError`, including accepted rotation replay. Inline proof never selects the tag.
 Rendezvous publishing accepts a recorded rendezvous proof or epoch proof.
 Commit publishing requires a signed rotation, `publishID` and `expectedHead`, including an explicit null head when appropriate.
 The publish ID and expected head must match the signed rotation.
@@ -89,23 +97,30 @@ Rotation replay matches the chain, publish ID, signed rotation bytes and authent
 It returns the original sequence after adoption, expiry, trim or purge without another frame or fan-out.
 A different statement or issuer under the same rotation publish ID is rejected.
 
-Bound member and commit reads require a recorded epoch proof. Rendezvous reads accept a rendezvous proof or epoch proof.
-Normal topic fetch requires a subscription and filters frames by the latest proven path.
-The read floor is the epoch of the DID's immutable first proven node.
-A path includes the proven node and ancestors at or above that floor.
-Ancestor frames are visible only through the next child's `acceptedSeq`. Sibling branches are invisible.
-Visibility follows the latest proof, including a proof moving backwards or onto another branch.
+H is cumulative exact-node possession per hub audience, chain and authenticated DID. Dead and
+superseded proofs add reads; duplicates select nothing and revoke nothing. Proofs imply no
+ancestor, descendant, sibling, intervening epoch or acceptance-position cut. Adoption retains H.
+Subscribe to member/commit topics requires any epoch proof, including dead or superseded;
+rendezvous-only authority is insufficient. Binding instead requires any live node in H.
 
-`hub/v1/topic/fetch` accepts `liveHead?: true` on the bound commit topic only.
-A rendezvous proof or epoch proof authorises this request without a subscription, even when the epoch proof is stale.
-It returns the adopted live path's head with `messages: []`, `oldest: null` and `gap: false`.
-`HubClient.fetchTopic({ topicID, liveHead: true })` exposes this wire option.
+Normal topic fetch requires subscription. Omit `node` for union H, or supply `node: N` for an
+exact read requiring N in H (`ProofRequiredError` otherwise, without disclosing existence).
+Filter before pagination and metadata. A selector on unbound, rendezvous or `liveHead` fetch gives
+`InvalidPayloadError`. Wire fetch/receive frames expose optional `node`, decoded to
+`StoredMessage.nodeID`; member frames carry the declared sealing node, commits the rotation parent,
+and unbound/rendezvous frames omit the field. Transitions and log positions remain independent.
 
-`readScope(view, proof)` returns a `ReadScope`, or null without a latest node proof.
-`classifyFrame({ view, scope, frame })` returns `write`, `hold` or `drop` for a tagged frame.
-Visible frames are written. Descendant frames at or above the floor are held. Other frames are dropped.
-Unknown node tags throw `NodeUnknownError`. `isFrameVisible` selects only `write` frames.
-`liveTip(view)` follows `adoptedChild` links from the root.
+`hub/v1/topic/fetch` accepts `liveHead?: true` only on bound commit topics. Rendezvous or epoch
+proof authorises it without subscription, returning only the adopted tip's durable head with
+`messages: []`, `oldest: null`, `gap: false`. It grants no commit frames. `liveTip(view)` follows
+adopted children. Ordinary rotation CAS uses `chain.info({chainID, nodes: [P]})`'s explicit-parent
+head; delegated recovery uses its authenticated delegated-parent head. Neither union fetch head
+nor liveHead supplies CAS. Read possession does not grant live writes or witness/controller authority.
+
+Removed callers retain proved history, including late parent and sibling commits. Re-admitted
+DIDs gain only individually proved epochs. Dead-branch callers retain proved dead history but
+cannot write there. Same-DID devices share H without revoking one another's reads. Child-only or
+Welcome readers gain no unproved parent history. MLS opening still requires the sealing keys.
 
 ## Chain errors
 
@@ -149,7 +164,7 @@ The classifier describes retry handling. It does not retry requests.
 | `getTopicBinding({ topicID })` | `TopicBinding` or null |
 | `getChain({ chainID })` | `ChainInfo` or null |
 | `getChainView({ chainID })` | `ChainView` or null |
-| `fetchPending({ recipientDID, chainID, from?, limit })` | `FetchResult` |
+| `fetchPending({ recipientDID, chainID, expect, from?, limit })` | `FetchResult` |
 | `listPendingChains({ recipientDID })` | Distinct chain IDs with pending deliveries |
 | `getNode({ chainID, nodeID })` | `ChainNodeRecord` or null |
 | `recordProof({ chainID, did, nodeID })` | `RecordedProof` |
@@ -163,31 +178,65 @@ All methods return promises. Store records use base64url IDs and `Uint8Array` ke
 `ChainNodeState` is `live`, `superseded` or `dead`. `ChainTopicKind` is `commit`, `rendezvous` or `member`.
 Chain state and accepted-rotation identity survive frame deletion.
 `ChainView` contains the chain record, nodes and durable commit heads by node.
-`fetchPending` returns unacked deliveries across the chain's bound topics, including rendezvous topics, in ascending sequence order.
+`fetchPending` filters unacked deliveries by H or rendezvous authority before `limit` and `hasMore`.
+It requires `expect: {version, proof: {did, revision}}` matching the recipient in the snapshot,
+without requiring a current subscription. SQL idle reaping leaves queued rows; explicit unsubscribe
+cleans them up. No-chain stores return an empty pending page, ignoring the expectation.
 Its optional `from` is inclusive. `cursor` names the last returned sequence, and `hasMore` indicates another page.
 `StoredMessage.nodeID` is optional in the type. Store fetches populate it for delivery classification.
 `PublishResult.nodeID` is required and preserves the accepted tag on deduplicated receipts, even after frame deletion.
-Member frames carry the publisher's proven node. Rotations carry their parent node. Unbound and rendezvous frames carry null.
-Node tags are store metadata and do not appear on wire receive frames.
+Member frames carry their declared sealing node. Rotations carry their parent node. Unbound and rendezvous store frames carry null; their wire envelopes omit `node`.
 Run `testHubChainConformance` from `@kumiai/hub-conformance` alongside the existing store suite for every implementation and double.
 
-## Path-scoped topic fetch
+## Exact and union topic fetch
 
-`FetchTopicParams.scope?: ReadScope` selects visible log frames after `after`, filling `limit` across hidden rows.
-`oldest` is the lowest visible retained sequence, or null.
-On the commit topic, `head` is the durable path head for `scope.node`, even after all frames disappear.
-On member topics, `head` is the highest visible sequence among retained frames and removal tombstones.
+`FetchTopicParams.read?: BoundRead` carries `{chainID, node?, expect}`. Bound member/commit reads
+require it; omission gives `ProofRequiredError`. Rendezvous may use it without a selector.
+Unbound fetch carries neither descriptor nor selector. `expectedBinding` checks the assumed
+binding (explicit null means unbound). `ViewExpectation` is `{version, proof: {did, revision}}`.
+`ChainProofRecord` contains `{chainID, did, epochProven, rendezvous, revision}`. Revision starts
+at 1 and advances only for distinct H additions or first rendezvous authority. Duplicates do not
+advance it; chain mutations change version separately. Stores check binding, subscription and
+expectation in one read snapshot; wrong DID, stale revision/version or binding mismatch gives
+`StaleViewError` without returning data. Malformed internal descriptors give `InvalidStatementError`.
 
-Trim, depth eviction and purge record tombstones for removed tagged log frames. Mailbox acknowledgement and unsubscribe cleanup do not.
-Within the tombstone horizon, `gap` means a visible removed frame exists after `after`, or anywhere when `after` is omitted.
-`tombstoneRetention` defaults to 2,592,000 seconds (30 days), measured from the removed frame's original storage time.
-Purge prunes expired tombstones and advances the topic's `tombstone_floor`.
-With a floor set, omitted `after` or `after` below the floor uses the conservative topic-level removal rule.
-At or above the floor, gap detection remains exact for the scope. Conservative gaps can require resynchronisation unnecessarily.
+`head` is the greatest authorised log position, retained or removed, or null. Commit reads
+aggregate outgoing per-parent heads for H, without substituting a child's acceptance position.
+`oldest` is the first retained authorised frame independent of `after`. `gap` means an authorised
+log removal strictly after `after`, or any authorised removal when omitted. Hidden epochs create
+no gap. Trim, depth and purge retain permanent monotone topic/node removal maxima; mailbox
+cleanup does not. Unbound topic-level removal metadata remains. There is no bound tombstone
+horizon, floor or conservative fallback.
 
-`FetchTopicParams.liveHead?: { chainID }` returns only the adopted live path's durable commit head, without checking subscription.
-The server authorises the wire request and supplies this store parameter.
-Without `scope` or `liveHead`, topic fetch retains its topic-level behaviour.
+`liveHead?: {chainID, node, expect}` is the authorised store descriptor for frame-free adopted-tip
+metadata; its internal node is not a caller selector. Mutation and info retain tree rules.
+Normal reads use indexed H in the snapshot, not a materialised path or copied proof history.
+Missing or unknown bound tags never match H. The server reports and skips a malformed returned
+row without acknowledgement, so it cannot stall valid rows.
+
+The receive pump scans only with both chain version and a proof summary. Missing either causes
+no scan, write or ack. Proof notifications, including duplicates, restart from the beginning
+independently of receive `after`. Credit waits revalidate generation/version/revision and release
+unused reservations on restart. Held rows are never automatically acknowledged; already sent IDs
+need not repeat on that channel. Later proofs can release older positions, so delivery across
+proof additions is not globally increasing.
+
+Held, unproved rows remain in storage until explicit acknowledgement, unsubscribe cleanup,
+trim/depth or retention deletion removes them; later proof releases only surviving rows. They use
+no receive credit or buffer while held. Receipts are per DID, so one same-DID device's explicit
+mailbox acknowledgement affects the others. Mailboxes guarantee live completion or expiry:
+passing the sealing epoch can lose a message even on one device. A future-node frame already
+transmitted may return on reconnect; duplicate proof need not resend it on the same channel.
+No mailbox drain barrier is supplied.
+
+Default log depth is 1,000 per topic and maximum requested retention is 30 days, configurable.
+Depth does not bound mailboxes or recipient bytes. Purge uses max(requested age, store default,
+subscriber retention); `createHub` defaults hourly with a seven-day age floor and can disable it.
+SQL's default 90-day idle subscription reaper stops new fan-out but leaves queued rows deliverable
+under proof without re-subscription until payload expiry; memory has no reaper. A subscribed frame
+can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
+There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
+inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
 
 ## Retention is a class and a duration, and they are independent
 
@@ -315,6 +364,10 @@ The handler may shorten pages further to bound response bytes.
 After a non-empty wire page, stop only when its final sequence equals `head`.
 Otherwise fetch again after that final sequence, regardless of page length or the count limit.
 An empty page always ends the walk. `liveHead` returns no messages and never requires a continuation fetch.
-Scoped heads can exceed visible history, including when a reader's first proof starts at a child.
-Such readers may receive an empty page below `head` with `gap: false`.
-Bound-topic retention decisions must trust the explicit `gap` value.
+Exact-node and union reads compute metadata from authorised nodes before pagination.
+Without authorised removals, a complete non-empty page ends at `head`.
+Normal commit heads aggregate only authorised outgoing-parent records.
+A newly proved child with no outgoing commit has a null normal commit head.
+Its acceptance position is a fallback only for explicit-parent info and frame-free `liveHead`.
+Authorised removals can leave a page below `head`. Permanent topic/node removal maxima determine `gap`.
+Hidden epochs and mailbox cleanup create no log gap. Trust explicit `gap` for bound-topic retention decisions.

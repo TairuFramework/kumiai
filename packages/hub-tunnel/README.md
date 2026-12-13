@@ -1,6 +1,8 @@
 # @kumiai/hub-tunnel
 
-Peer-to-peer transport tunneled through a hub relay. Carries any `@enkaku` protocol over a pluggable `Encryptor` (BYO key exchange).
+Peer-to-peer transport tunnelled through a hub relay. Carries any `@enkaku` protocol over a pluggable `Encryptor` (BYO key exchange).
+
+**Deployment: hub stores must start fresh. There is no migration or old-schema reader.** Do not open an existing hub database with this release. The coordinated 0.14 contract changes do not activate bound peers.
 
 ## Log hub surface
 
@@ -10,16 +12,30 @@ Peer-to-peer transport tunneled through a hub relay. Carries any `@enkaku` proto
 
 | Type | Fields |
 | --- | --- |
-| `HubPublishParams` | `senderDID`, `topicID`, byte `payload`, optional `retain`, `expectedHead`, `publishID`, `transition` and `proof` |
+| `HubPublishParams` | `senderDID`, `topicID`, byte `payload`, optional `node`, `retain`, `expectedHead`, `publishID`, `transition` and `proof` |
 | `HubSubscribeOptions` | Optional `retention` and `proof` |
-| `HubFetchTopicParams` | `subscriberDID`, `topicID`, optional `after`, `limit`, `proof`, `liveHead: true` and `bound: true` |
+| `HubFetchTopicParams` | `subscriberDID`, `topicID`, optional `node`, `after`, `limit`, `proof`, `liveHead: true` and `bound: true` |
 | `HubPublishTransition` | Byte `rotation`, nullable byte `handover` and `delegation` |
 | `HubProofFactory` | `() => Promise<string>`, returning a base64 proof statement |
 
 `HubBaseSubscribeParams` combines `subscriberDID` and `topicID` with `HubSubscribeOptions`.
 Publish, subscribe and fetch proofs use factories. `bound` is a local pacing hint.
-`liveHead` selects a bound commit topic's live head.
-`HubFetchTopicResult.messages` contains `StoredMessage` values, including optional byte-valued transitions.
+`node` on member publication identifies the handle sealing those exact bytes, independent of
+inline proof. New inserts require exact proof and a live node; old-ID retries retain their receipt
+after node/proof checks before liveness. Rotations retain their explicit parent and do not accept
+node. Unbound and rendezvous publications also reject node.
+Normal member/commit fetch requires subscription: omitted node reads union H, supplied node reads
+only that proved node. H is cumulative per audience/chain/DID, including dead/superseded nodes,
+without ancestor/interval/cutoff grants. Binding needs any live node in H; subscribing needs any
+epoch proof. Rendezvous retains its exemption and rejects selectors.
+`liveHead` returns only adopted-tip metadata under rendezvous-or-epoch authority, without
+subscription, with empty messages, null oldest and false gap. It rejects explicit node.
+Obtain rotation CAS from `chain.info({chainID, nodes: [P]})` for the explicit parent or the
+authenticated delegated-parent head, never from union fetch/liveHead.
+`HubFetchTopicResult.messages` contains `StoredMessage` values, including `nodeID` decoded from wire `node`, optional byte-valued transitions and log positions.
+Shared hubs, views and muxes preserve these fields and caller nodes. Normal head/oldest/gap use
+the same authority before pagination; permanent per-topic/node removal maxima report log loss.
+Mailbox cleanup cannot create a log gap. Unsupported-chain doubles reject node-bearing calls.
 
 `HubChainCapability` exposes the hub DID as `audience` and methods `register`, `bind`, `prove`,
 `info` and `control`. Each method takes its exported `HubChain*Params` object and returns a promise.
@@ -27,7 +43,7 @@ Register accepts byte `genesisKey` and `genesis`. Prove accepts byte `proof`. Co
 Bind uses string `chainID` and `tags`. Info uses `chainID` and optional `nodes` with at most two identifiers.
 
 `HubChainInfo` returns byte `genesis`, nullable byte `controllerKey`, `controllerSeq`, `controllerIndex`,
-byte `handovers` and optional node statuses. Node statuses contain `nodeID`, nullable `state` and nullable `adoptedChild`.
+byte `handovers` and optional node statuses. Node statuses contain `nodeID`, nullable `state` and nullable `adoptedChild`, plus nullable explicit-parent CAS `head`.
 The controller index identifies the current key in the controller history.
 
 ## Sharing a host receive lane
@@ -80,3 +96,42 @@ The five operations use byte statements and proofs. Sign `prove` bytes for the a
 the caller; requests invalidated by connection replacement reject without replay. An approved
 hub identity change is a new proof audience. Hosts must account for that change in durable state.
 Receive channels remain unsigned; MLS and signed transition checks authenticate delivered content.
+
+## Delivery and activation limits
+
+Held, unproved rows remain in storage until explicit acknowledgement, unsubscribe cleanup,
+trim/depth or retention deletion removes them; later proof releases only surviving rows. They use
+no receive credit or buffer while held. Receipts are per DID, so one same-DID device's explicit
+mailbox acknowledgement affects the others. Mailboxes guarantee live completion or expiry:
+passing the sealing epoch can lose a message even on one device. A future-node frame already
+transmitted may return on reconnect; duplicate proof need not resend it on the same channel.
+No mailbox drain barrier is supplied.
+
+Default log depth is 1,000 per topic and maximum requested retention is 30 days, configurable.
+Depth does not bound mailboxes or recipient bytes. Purge uses max(requested age, store default,
+subscriber retention); `createHub` defaults hourly with a seven-day age floor and can disable it.
+SQL's default 90-day idle subscription reaper stops new fan-out but leaves queued rows deliverable
+under proof without re-subscription until payload expiry; memory has no reaper. A subscribed frame
+can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
+There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
+inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
+
+Bound-peer activation remains PR 5 work: prove every installed epoch and durably record
+`proved: {audience, chainID, nodeID, epoch}` before relying on it or clearing its journal. Capture
+the node with the handle sealing each protocol, inbox, reply and durable-outbox publication; keep
+it with those exact bytes on retry. A rebuild captures a new node; an inline proof cannot choose it.
+App anchors span MLS epochs and cannot stand in for sealing identity. Qualify app and commit cursors
+by log source for every group, including unanchored groups; anchored groups also require audience,
+chain and installed node. Use `node = installedNode` on every anchored drain, drain before advance,
+stop parent pages on handle advance and use only exact-key durable coverage as `after`.
+Hub/loopback and distinct-hub switches never reuse another source's position. Source identity
+must be settled with the Kubun adoption session; no format is chosen here. Keep durable pending
+records, delivery deduplication, at-least-once delivery and the commit strand flag.
+
+PR 5 also owns authenticated status-based sibling handling and the continuous installed-node
+watcher, including silent controller adoption; it must not infer loss from sequence or epoch
+ordering. Recovery confirms before installed-child adoption/proof, with no candidate proof.
+Guarded reads and recovery-ordering amendments retain their separate pending approval; this hub
+change resolves neither vanished-binding known-success evidence/provenance/lifetime nor missing
+historical topics or durable inbox receipts. The complete handoff and activation matrix are in
+[the persistent slice 3 plan](../../docs/agents/plans/next/2026-12-09-spec-h-slice-3-peer-integration.md).

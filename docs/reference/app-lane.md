@@ -5,13 +5,13 @@ The app lane is the one lane whose topic rotates. Everything here follows from t
 ## The anchor
 
 The app topic is derived from an **anchor**: a `{secret, epoch}` pair, where `secret` is
-`exportSecret()` at `epoch` — the **per-epoch** secret, never the recovery secret.
+`exportSecret()` at `epoch` - the **per-epoch** secret, never the recovery secret.
 
 **Load-bearing:** a removed member keeps the recovery secret for life, and every topic ID it ever
 derived. Epoch numbers are counters it can enumerate. So a topic derived from anything it keeps
 cuts nobody off; only the per-epoch secret does. This is the whole of the removal boundary.
 
-**The anchor sits at the last roster change** — an Add _or_ a Remove — and nowhere else. Two
+**The anchor sits at the last roster change** - an Add _or_ a Remove - and nowhere else. Two
 constraints meet only there:
 - A **Remove** must move it: the evicted member holds every topic ID it ever derived, so the group
   must leave them.
@@ -24,7 +24,7 @@ seeding at its own add epoch included. Nothing is exchanged.
 
 A **rejoin** (external commit) moves it for the Add reason, from a member the roster diff cannot
 see: the rejoiner keeps its DID _and_ its leaf index (ts-mls's resync blanks the leaf and the new
-one takes the leftmost blank — the one it just blanked). No diff over any state reads true, so the
+one takes the leftmost blank - the one it just blanked). No diff over any state reads true, so the
 commit says so itself: the header carries `external`.
 
 A **stale-leaf replacement** (a Remove and an Add of the same DID in one commit) moves it for the
@@ -36,7 +36,7 @@ commit only drops admissions. The lane rotates on `rosterChanged || admitted || 
 
 **The anchor is persisted, not derived.** A rebooted handle has ratcheted past the anchor epoch and
 can never re-export its secret. A peer that re-seeded from its live handle would be right at genesis
-and wrong ever after — deriving its own topics, invisible to everyone who stayed up, silently.
+and wrong ever after - deriving its own topics, invisible to everyone who stayed up, silently.
 
 A **segment** is the run of epochs between two roster changes: one stable topic.
 
@@ -46,9 +46,9 @@ A retained app frame is readable at exactly one moment: **the epoch it was seale
 commit that leaves it. After that apply the handle holds different key material and those bytes are
 ciphertext forever.
 
-So the drain is **interleaved with the commit walk, ahead of each apply** — never after it. It pulls
+So the drain is **interleaved with the commit walk, ahead of each apply** - never after it. It pulls
 the segment's topic on **every drain**, not once per segment: the log is not the same log at every
-epoch inside the segment — it grows, and a frame published while this peer walks is one a single
+epoch inside the segment - it grows, and a frame published while this peer walks is one a single
 pull could never see. Frames already seen are deduped by their `logPosition`, the place in the
 topic's log that the hub reports on a log-class push. The pull buffers the frames sealed and
 dispenses each epoch's as the walk passes through. The binding is per **frame-epoch**, not per
@@ -60,7 +60,7 @@ frames are not echoed back to it, as the live fan-out would not.
 > material for 4 past epochs (`retainKeysForEpochs`, default 4; eviction _zeroes_ it), and it does
 > reach this port: a frame sealed at epoch 3 opens against a handle that `processMessage` carried
 > to epoch 4, while the same read six transitions on is refused with ts-mls's own "Cannot process
-> message, epoch too old" — measured, and the correction of an earlier claim here that the window
+> message, epoch too old" - measured, and the correction of an earlier claim here that the window
 > was unreachable. (That claim held only for a handle **replaced wholesale**, as when a member
 > adopts the derived handle of a commit it authored: that handle starts with no history, which is
 > the case it was measured on.) Leaning on the window is wrong anyway, because it is spent by
@@ -73,10 +73,10 @@ frames are not echoed back to it, as the live fan-out would not.
 >
 > - **Past-epoch reads are application-messages-only, by explicit design.** A commit or proposal
 >   from a former epoch throws rather than being processed, so a retained frame can never re-drive
->   group state — the window lets a peer read payloads it missed, never catch up through them.
+>   group state - the window lets a peer read payloads it missed, never catch up through them.
 > - **A freshly joined handle's window is empty**, not partially filled. The join path, the create
->   path, and the **external-commit** path all initialize the history map from scratch, so a member
->   that resyncs by external commit — which is how a stranded peer rejoins — can read nothing
+>   path, and the **external-commit** path all initialise the history map from scratch, so a member
+>   that resyncs by external commit - which is how a stranded peer rejoins - can read nothing
 >   sealed before that rejoin, in principle and not merely in practice.
 > - **Within a single epoch the ordering slack is also bounded**: a kumiai context keeps the 256
 >   most recent skipped generations, caps forward jumps at 512 and retains one past epoch
@@ -86,57 +86,112 @@ frames are not echoed back to it, as the live fan-out would not.
 
 > None of this is tunable from `@kumiai/mls` today: `resolveMLSContext` always applies
 > `KUMIAI_KEY_RETENTION_CONFIG`, and `GroupOptions` exposes no knob. Widening the window would be a
-> code change here, not a caller option — and would trade a hard bound for a tunable one while
+> code change here, not a caller option - and would trade a hard bound for a tunable one while
 > keeping stale key material alive longer, which is the wrong direction.
 
-**`unwrap` throwing is ordinary control flow** on every read path — it is how a frame says "not my
+**`unwrap` throwing is ordinary control flow** on every read path - it is how a frame says "not my
 epoch". An implementation that opens strictly at the current epoch is a correct implementation of
 the port.
 
-## Bound path reads and held frames
+## Bound exact-node reads and held frames
 
-On chain-bound topics, hub reads use the DID's latest proven node and the epoch of its immutable first proven node.
-The path includes that node and its ancestors at or above the read floor.
-Ancestor frames are visible only through the accepted sequence of the next child on that path. Sibling frames are invisible.
+**Deployment: hub stores must start fresh. There is no migration or old-schema reader.** Do not open an existing hub database with this release. The coordinated 0.14 contract changes do not activate bound peers.
 
-A later proof can move backwards or onto another branch, changing visibility without changing the floor.
-These hub checks govern frame visibility.
-MLS opening still determines ciphertext authenticity and readability at the sealing epoch.
+H records cumulative exact possession per hub audience, chain and DID. Every installed epoch
+must be proved, including dead/superseded nodes; duplicates select nothing and revoke nothing.
+There is no implicit ancestor, interval, sibling or acceptance-position cut. Removed callers keep
+proved parent history including late parent and sibling commits, but gain no unproved child data.
+Re-admitted DIDs read only proved old/new epochs. Same-DID devices share H; a child-only/Welcome
+reader gains no unproved parent history. MLS opening still needs the sealing key.
 
-Normal topic fetch requires subscription and returns only path-visible log frames, paging across hidden rows to fill the requested limit.
-`oldest` names the first visible retained frame. Member-topic `head` includes visible retained frames and removal tombstones.
-The commit-topic head is durable path state and survives deletion of every retained frame.
+Bound member publication carries `node` captured with the sealing handle for protocol, inbox,
+reply and durable-outbox bytes. Preserve it across retries; resealing captures a new node. App
+anchors can span epochs and cannot supply it; inline proof cannot select it. Node existence and
+exact possession precede receipt lookup; a known topic/publish-ID returns its original receipt
+before liveness checks. New IDs require live nodes (`StaleEpochError` for superseded,
+`SupersededError` for dead). Missing member nodes and node on unbound/rendezvous/rotation publishes
+give `InvalidStatementError`; unknown and unproved nodes give `NodeUnknownError` and
+`ProofRequiredError`. Binding needs any live node in H; member/commit subscriptions need any
+epoch proof. R-only authority grants no member/commit frames.
 
-Trim, depth eviction and purge preserve tagged removal tombstones for exact scoped gap detection within the configured horizon.
-`tombstoneRetention` defaults to 30 days from each removed frame's original storage time.
-Purge prunes expired tombstones and advances a topic floor. Omitted cursors or cursors below that floor use conservative topic-level gap detection.
-A conservative gap can require resynchronisation despite no visible frame having been lost.
+Normal fetch requires subscription. Omit `node` for union H or supply an exact proved node;
+filter before pagination and metadata. Unproved selectors give `ProofRequiredError`, while
+selectors on unbound/rendezvous/liveHead fetch give `InvalidPayloadError`. Bound member/commit
+fetch/receive envelopes expose wire `node`, decoded to `StoredMessage.nodeID`, alongside existing
+transition and log-position metadata. Unbound/rendezvous envelopes omit node.
 
-Receive holds descendant frames at or above the floor as unacked store delivery rows until a proof makes them visible.
-Held frames survive reconnect and do not count against `receiveBufferLimit`. Sibling and pre-floor frames are dropped and acknowledged.
-A per-chain pump rechecks the latest proof before writing, sharing channel-wide credit with other chains and unbound traffic.
-Visible frames retain sequence order within a chain. There is no ordering guarantee across chains or against unbound topics.
+`head` is greatest authorised retained/removed log position, `oldest` the first retained authorised
+frame independent of `after`, and `gap` an authorised removal strictly after `after`, or any when
+omitted. Hidden epochs cause no gap. Permanent topic/node removal maxima survive trim/depth/purge
+and restart; mailbox cleanup creates no log loss. No bound tombstone horizon/fallback remains.
+A normal commit head aggregates authorised outgoing-parent heads, without substituting its own
+acceptance position. Obtain rotation CAS from `chain.info({chainID, nodes: [P]})` for explicit P;
+delegated recovery uses its authenticated delegated-parent head. Neither union fetch nor liveHead
+supplies CAS. `liveHead: true` remains a subscription-free R-or-epoch metadata exemption returning
+empty messages, null oldest, false gap and the adopted tip's durable head.
 
-Ack timeout releases credit without resending bound frames on that channel. Reconnect can redeliver unacked frames, including held frames behind `after`.
-Rendezvous frames require a rendezvous proof or epoch proof and bypass node visibility rules.
+The store receives `read: {chainID, node?, expect: {version, proof: {did, revision}}}`.
+Revision advances only for distinct H additions or first R authority, independently of chain
+version. Stale identity/version/revision/binding fails inside the read snapshot. Refresh preserves
+selectors on every batch/byte-limit branch. Pending scans require version/proof summary, filter
+before limit/hasMore and do not require a current subscription. Without version or summary the
+pump does no scan/write/ack. No-chain stores return empty pending pages.
+Proof notifications restart scans independently of receive `after`; credit waits revalidate and
+release unused reservations before restart. Malformed returned tags are reported/skipped without
+ack, preventing one bad row from stalling valid rows. All valid unproved rows stay held.
+Later proof can release older positions, so delivery across proofs is not globally increasing.
 
-The wire request `hub/v1/topic/fetch` accepts `liveHead: true` on the bound commit topic for recovery.
-A rendezvous proof or epoch proof authorises it without subscription, including when the epoch proof is stale.
-It follows adopted children from the root and returns only that live path's durable head.
-Its result has empty messages, null oldest and no gap. A normal fetch instead follows the reader's proven path.
+Held, unproved rows remain in storage until explicit acknowledgement, unsubscribe cleanup,
+trim/depth or retention deletion removes them; later proof releases only surviving rows. They use
+no receive credit or buffer while held. Receipts are per DID, so one same-DID device's explicit
+mailbox acknowledgement affects the others. Mailboxes guarantee live completion or expiry:
+passing the sealing epoch can lose a message even on one device. A future-node frame already
+transmitted may return on reconnect; duplicate proof need not resend it on the same channel.
+No mailbox drain barrier is supplied.
 
-`HubClient.fetchTopic({ topicID, liveHead: true })` exposes this option. Peer integration will connect rpc's recovery probe.
+Default log depth is 1,000 per topic and maximum requested retention is 30 days, configurable.
+Depth does not bound mailboxes or recipient bytes. Purge uses max(requested age, store default,
+subscriber retention); `createHub` defaults hourly with a seven-day age floor and can disable it.
+SQL's default 90-day idle subscription reaper stops new fan-out but leaves queued rows deliverable
+under proof without re-subscription until payload expiry; memory has no reaper. A subscribed frame
+can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
+There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
+inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
+
+## Bound-peer activation prerequisites
+
+Bound-peer activation remains PR 5 work: prove every installed epoch and durably record
+`proved: {audience, chainID, nodeID, epoch}` before relying on it or clearing its journal. Capture
+the node with the handle sealing each protocol, inbox, reply and durable-outbox publication; keep
+it with those exact bytes on retry. A rebuild captures a new node; an inline proof cannot choose it.
+App anchors span MLS epochs and cannot stand in for sealing identity. Qualify app and commit cursors
+by log source for every group, including unanchored groups; anchored groups also require audience,
+chain and installed node. Use `node = installedNode` on every anchored drain, drain before advance,
+stop parent pages on handle advance and use only exact-key durable coverage as `after`.
+Hub/loopback and distinct-hub switches never reuse another source's position. Source identity
+must be settled with the Kubun adoption session; no format is chosen here. Keep durable pending
+records, delivery deduplication, at-least-once delivery and the commit strand flag.
+
+PR 5 also owns authenticated status-based sibling handling and the continuous installed-node
+watcher, including silent controller adoption; it must not infer loss from sequence or epoch
+ordering. Recovery confirms before installed-child adoption/proof, with no candidate proof.
+Guarded reads and recovery-ordering amendments retain their separate pending approval; this hub
+change resolves neither vanished-binding known-success evidence/provenance/lifetime nor missing
+historical topics or durable inbox receipts. The complete handoff and activation matrix are in
+[the persistent slice 3 plan](../agents/plans/next/2026-12-09-spec-h-slice-3-peer-integration.md).
 
 ## The cursor, and why the port has `frameEpoch`
 
-The drain holds a **durable read position per topic** (`AppCursorStore`). Without one it re-reads a
-topic from the hub's oldest retained frame on every restart — for a roster-stable group, that is its
-entire history, every time — and it has no place to notice the retention floor passing it.
+The shipped unbound drain holds a **durable read position per topic** (`AppCursorStore`). PR 5
+must replace this topic-only key with the source/authority-qualified key above before bound
+activation. Without one it re-reads a
+topic from the hub's oldest retained frame on every restart - for a roster-stable group, that is its
+entire history, every time - and it has no place to notice the retention floor passing it.
 
 **The advance rule is the safety property: a cursor may only pass a frame that is DELIVERED or
 DEAD.** It advances over the contiguous run of finished frames and stops dead at the first that is
 not, because a position is a place in the _log_, and passing it passes everything before it. A frame
-sealed _ahead_ of the walk is neither — it opens once the walk gets there — so the cursor waits
+sealed _ahead_ of the walk is neither - it opens once the walk gets there - so the cursor waits
 behind it. Passing it would drop it on the next restart, which is the loss the whole lane exists to
 stop. A future claim stays retained even when the hub temporarily omits the commit that would
 produce its epoch. A forged claim can hold the cursor until an operator calls `dropAppFrame`;
@@ -144,11 +199,11 @@ durable peers report that wait once through `onAppDeliveryStalled`.
 
 That rule needs a distinction `unwrap` cannot make. It throws "not my epoch" and cannot say _which_:
 sealed-ahead (opens later) and sealed-below (never opens again) are the same exception. So
-`GroupCrypto.frameEpoch(bytes)` reads the epoch from the frame's own **cleartext**, pre-open — as
+`GroupCrypto.frameEpoch(bytes)` reads the epoch from the frame's own **cleartext**, pre-open - as
 `readCommitHeader` is pre-apply. One line for a host, over `@kumiai/mls`'s `readMessageEpoch`.
 
 **Trust boundary:** `frameEpoch` is the _publisher's_ word, carried in the clear and relayed by an
-untrusted hub. It decides only what to try and what to pass — **never** what is authentic. `unwrap`
+untrusted hub. It decides only what to try and what to pass - **never** what is authentic. `unwrap`
 is the only authority on opening, and a frame claiming this epoch that will not open is treated as
 any other frame that will not open.
 
@@ -254,7 +309,9 @@ Persisted notices can be lost on crash or dispose. Notices are not replayed, so 
 Each write must be durable before resolution. Clearing entries preserves the cursor. Group deletion clears both.
 The peer writes a cursor only after MLS state for its paired epoch is durable.
 Hosts must finish MLS persistence before successful commit processing or adoption returns.
-Startup seeds the commit walk only when the stored epoch equals `GroupMLS.readEpoch()`.
+The shipped unbound peer seeds the commit walk when the stored epoch equals `GroupMLS.readEpoch()`.
+PR 5 additionally requires the current log source for all groups and audience/chain/installed-node
+authority for anchored groups; no topic-only fallback survives activation.
 An epoch mismatch discards the cursor and starts from the oldest retained frame.
 A matching cursor lets undelivered entries resume without a recovery rejoin, costing at most one duplicate per entry.
 A stranded peer keeps the durable position before the frame that stranded it and records `stranded: true`.
