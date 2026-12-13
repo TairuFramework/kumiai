@@ -81,7 +81,6 @@ along with any authorisation or retry layered onto it later.
 
 ## Proofs and chain transport
 
-
 `HubClient` accepts base64 statement strings in `PublishParams.proof`, `SubscribeParams.proof`
 and `FetchTopicParams.proof`. Publish also accepts base64 `rotation`, `handover` and `delegation`.
 `registerChain`, `bindChain`, `proveChain`, `chainInfo` and `controlChain` expose the chain procedures.
