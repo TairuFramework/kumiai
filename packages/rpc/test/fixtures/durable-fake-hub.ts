@@ -73,7 +73,7 @@ export class DurableFakeHub implements LogHub {
 
   async publish(params: HubPublishParams): Promise<{ sequenceID: string }> {
     if (params.proof != null) await params.proof()
-    if (params.proof != null || params.transition != null) {
+    if (params.node !== undefined || params.proof != null || params.transition != null) {
       throw new Error('This double does not support chain publishes')
     }
     if (params.publishID != null) {
@@ -121,7 +121,12 @@ export class DurableFakeHub implements LogHub {
 
   async fetchTopic(params: HubFetchTopicParams): Promise<HubFetchTopicResult> {
     if (params.proof != null) await params.proof()
-    if (params.proof != null || params.liveHead === true || params.bound === true) {
+    if (
+      params.node !== undefined ||
+      params.proof != null ||
+      params.liveHead === true ||
+      params.bound === true
+    ) {
       throw new Error('This double does not support chain fetches')
     }
     if (!this.#topics.get(params.topicID)?.has(params.subscriberDID)) {

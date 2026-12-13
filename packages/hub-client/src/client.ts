@@ -69,6 +69,7 @@ export type ControlChainParams = DataOf<HubProtocol['hub/v1/chain/control']['par
 export type ControlChainResult = DataOf<HubProtocol['hub/v1/chain/control']['result']>
 
 export type PublishParams = {
+  node?: string
   topicID: string
   payload: Uint8Array
   retain?: 'log' | 'mailbox'
@@ -91,6 +92,7 @@ export type UploadLastResortKeyPackageParams = { keyPackage: string }
 export type FetchKeyPackagesParams = { did: string; count?: number }
 
 export type FetchTopicParams = {
+  node?: string
   topicID: string
   after?: string
   limit?: number
@@ -171,6 +173,7 @@ export class HubClient {
         param: {
           topicID: params.topicID,
           payload: toB64(params.payload),
+          node: params.node,
           retain: params.retain,
           ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
           publishID: params.publishID,
@@ -196,6 +199,7 @@ export class HubClient {
       param: {
         topicID: params.topicID,
         after: params.after,
+        node: params.node,
         limit: params.limit,
         proof: params.proof,
         liveHead: params.liveHead,

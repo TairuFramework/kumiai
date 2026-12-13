@@ -596,6 +596,7 @@ class HubLikeAdapter {
           senderDID: value.senderDID,
           topicID: value.topicID,
           payload: fromB64(value.payload),
+          ...(value.node != null ? { nodeID: value.node } : {}),
           ...(value.transition != null ? { transition: decodeTransition(value.transition) } : {}),
           ...(value.logPosition != null ? { logPosition: value.logPosition } : {}),
         })
@@ -796,6 +797,7 @@ class HubLikeAdapter {
     publishID,
     transition,
     proof,
+    node,
   }: HubPublishParams): Promise<{ sequenceID: string }> => {
     if (senderDID !== this.#localDID) {
       this.#logger?.warn('hub-like publish senderDID does not match localDID', {
@@ -814,6 +816,7 @@ class HubLikeAdapter {
           .request('hub/v1/publish', {
             param: {
               topicID,
+              ...(node != null ? { node } : {}),
               payload: toB64(payload),
               retain,
               expectedHead,
@@ -838,6 +841,7 @@ class HubLikeAdapter {
     proof,
     liveHead,
     bound,
+    node,
   }: HubFetchTopicParams): Promise<HubFetchTopicResult> => {
     const client = await this.#ready()
     const result = await pacedRequest({
@@ -850,6 +854,7 @@ class HubLikeAdapter {
           .request('hub/v1/topic/fetch', {
             param: {
               topicID,
+              ...(node != null ? { node } : {}),
               after,
               limit,
               ...(liveHead != null ? { liveHead } : {}),
@@ -866,6 +871,7 @@ class HubLikeAdapter {
         senderDID: message.senderDID,
         topicID: message.topicID,
         payload: fromB64(message.payload),
+        ...(message.node != null ? { nodeID: message.node } : {}),
         ...(message.transition != null ? { transition: decodeTransition(message.transition) } : {}),
         logPosition: message.sequenceID,
       })),

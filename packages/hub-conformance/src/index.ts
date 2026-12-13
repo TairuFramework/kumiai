@@ -9,6 +9,7 @@ import {
 import { describe, expect, test } from 'vitest'
 
 export type HubStoreConformanceParams = {
+  supportsChains?: boolean
   createStore: () => HubStore | Promise<HubStore>
   maxRetention: number
   setTime?: (milliseconds: number) => void
@@ -31,6 +32,59 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
     params
 
   describe('HubStore conformance', () => {
+    if (params.supportsChains === false) {
+      test('unsupported stores return empty pending regardless of expectation', async () => {
+        const store = await createStore()
+        await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
+        const published = await store.publish({
+          senderDID: ALICE,
+          topicID: TOPIC,
+          payload: payload(1),
+        })
+        for (const expectView of [
+          { version: 99, proof: { did: BOB, revision: 17 } },
+          { version: -1, proof: { did: CAROL, revision: -1 } },
+        ]) {
+          const page = await store.fetchPending({
+            recipientDID: BOB,
+            chainID: 'unsupported',
+            expect: expectView,
+            limit: 2,
+          })
+          expect(page).toMatchObject({ messages: [], cursor: null })
+          expect(page.hasMore).toBeUndefined()
+        }
+        expect(
+          (await store.fetch({ recipientDID: BOB })).messages.map((message) => message.sequenceID),
+        ).toContain(published.sequenceID)
+      })
+    }
+
+    test('unbound store frames carry null node IDs and exhausted pages omit hasMore', async () => {
+      const store = await createStore()
+      await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
+      const first = await store.publish({
+        senderDID: ALICE,
+        topicID: TOPIC,
+        payload: payload(1),
+        retain: 'log',
+      })
+      const topic = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
+      expect(topic.messages[0]).toHaveProperty('nodeID', null)
+      for (const unboundOnly of [undefined, true] as const) {
+        const page = await store.fetch({ recipientDID: BOB, unboundOnly, limit: 1 })
+        expect(page.messages.map((message) => message.sequenceID)).toEqual([first.sequenceID])
+        expect(page.hasMore).toBeUndefined()
+        const empty = await store.fetch({
+          recipientDID: BOB,
+          unboundOnly,
+          after: first.sequenceID,
+          limit: 1,
+        })
+        expect(empty).toEqual({ messages: [], cursor: null })
+      }
+    })
+
     test('unbound pages respect the exclusive cursor and count and finish at the retained head', async () => {
       const store = await createStore()
       const subscription = { subscriberDID: BOB, topicID: TOPIC }

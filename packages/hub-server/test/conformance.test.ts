@@ -37,3 +37,34 @@ describe.each([false, true])('store conformance (decorated: %s)', (decorate) => 
     maxSubscriptionsPerDID: MAX_SUBSCRIPTIONS,
   })
 })
+
+describe('strict store without chain support', () => {
+  testHubStoreConformance({
+    supportsChains: false,
+    maxRetention: MAX_RETENTION,
+    createStore: () => {
+      const base = createMemoryStore()
+      const unsupported = async () => {
+        throw new Error('Chains are unsupported')
+      }
+      return {
+        ...base,
+        registerChain: unsupported,
+        bindTopics: unsupported,
+        recordProof: unsupported,
+        recordRendezvousProof: unsupported,
+        adoptByController: unsupported,
+        getChainVersion: async () => null,
+        getChainView: async () => null,
+        getChain: async () => null,
+        getNode: async () => null,
+        getProof: async () => null,
+        getTopicBinding: async () => null,
+        findAcceptedRotation: async () => null,
+        listPendingChains: async () => [],
+        fetchPending: async () => ({ messages: [], cursor: null }),
+      }
+    },
+    setTime: (milliseconds) => vi.setSystemTime(milliseconds),
+  })
+})

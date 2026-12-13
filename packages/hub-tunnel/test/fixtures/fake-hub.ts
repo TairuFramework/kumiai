@@ -100,7 +100,7 @@ export class FakeHub {
 
   async publish(params: FakeHubPublishParams): Promise<{ sequenceID: string }> {
     if (params.proof != null) await params.proof()
-    if (params.proof != null || params.transition != null) {
+    if (params.node !== undefined || params.proof != null || params.transition != null) {
       throw new Error('This double does not support chain publishes')
     }
     const sequenceID = String(++this.#sequence).padStart(12, '0')

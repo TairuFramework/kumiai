@@ -7,14 +7,14 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { HubStoreErrorEvent } from '../src/handlers.js'
 import { createHub, type HubPurgeOptions } from '../src/hub.js'
 import { createMemoryStore } from '../src/memoryStore.js'
-import { createReapingStore } from './helpers/reaping-store.js'
+import { createReapingStore, type ReapedSubscription } from './helpers/reaping-store.js'
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 function setup(
   params: {
-    reaper?: (params: { olderThan: number }) => Promise<Array<unknown>>
+    reaper?: (params: { olderThan: number }) => Promise<Array<ReapedSubscription>>
     purge?: HubPurgeOptions
     store?: HubStore
     failPurge?: boolean
@@ -70,7 +70,7 @@ test.each([
 )
 
 test('dispose waits for an in-flight subscription purge', async () => {
-  const gate = Promise.withResolvers<Array<unknown>>()
+  const gate = Promise.withResolvers<Array<ReapedSubscription>>()
   const reaper = vi.fn(() => gate.promise)
   const { hub, transports } = setup({ reaper })
   try {

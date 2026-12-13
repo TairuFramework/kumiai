@@ -21,10 +21,16 @@ type PrepareChainParams = {
 type ReceiveAck = DataOf<HubProtocol['hub/v1/receive']['send']>
 type ReceiveFrame = DataOf<HubProtocol['hub/v1/receive']['receive']>
 
-type ChainTarget = { chainID: string; topicID: string; readTopicID: string }
+type ChainTarget = { nodeID: string; chainID: string; topicID: string; readTopicID: string }
 
 function rowCounter() {
-  const tables = ['hub_chains', 'hub_chain_proofs', 'hub_chain_nodes', 'hub_chain_heads']
+  const tables = [
+    'hub_chains',
+    'hub_chain_proofs',
+    'hub_chain_proof_nodes',
+    'hub_chain_nodes',
+    'hub_chain_heads',
+  ]
   const selected = new WeakMap<object, Array<string>>()
   let rows = 0
   const plugin: Parameters<Kysely<HubTables>['withPlugin']>[0] = {
@@ -78,7 +84,7 @@ for (const backend of databases) {
     const targets = new Map<number, ChainTarget>()
     const concurrent: Array<ChainTarget> = []
     let store: HubStore
-    let fetchScoped: () => Promise<unknown>
+    let fetchBound: () => Promise<unknown>
     let pump: () => Promise<void>
 
     function publish(target: ChainTarget) {
@@ -87,7 +93,7 @@ for (const backend of databases) {
         topicID: target.topicID,
         payload: new Uint8Array(256),
         retain: 'log',
-        chain: { kind: 'member', chainID: target.chainID },
+        chain: { kind: 'member', chainID: target.chainID, nodeID: target.nodeID },
       }
       return store.publish(params)
     }
@@ -119,9 +125,7 @@ for (const backend of databases) {
         concurrent.push(next)
       }
       const reader = 'did:key:benchmark-reader'
-      const proof = await setup.getProof({ chainID: target.chainID, did: DID })
-      if (proof?.latestNode == null) throw new Error('Missing benchmark proof')
-      await setup.recordProof({ chainID: target.chainID, did: reader, nodeID: proof.latestNode })
+      await setup.recordProof({ chainID: target.chainID, did: reader, nodeID: target.nodeID })
       await setup.subscribe({
         subscriberDID: reader,
         topicID: target.readTopicID,
@@ -142,7 +146,7 @@ for (const backend of databases) {
           perTopic: { rate: Number.POSITIVE_INFINITY, burst: Number.POSITIVE_INFINITY },
         },
       })
-      fetchScoped = async () =>
+      fetchBound = async () =>
         handlers['hub/v1/topic/fetch'](context({ topicID: target.readTopicID, limit: 1 }))
       pump = async () => {
         const abort = new AbortController()
@@ -178,7 +182,7 @@ for (const backend of databases) {
           await done
         }
       }
-      await fetchScoped()
+      await fetchBound()
       await pump()
       for (const [length, chain] of targets) {
         counter.reset()
@@ -196,8 +200,8 @@ for (const backend of databases) {
         `${backend.name} eight chains: ${counter.rows()} authority rows/batch (8 publishes)`,
       )
       counter.reset()
-      await fetchScoped()
-      console.log(`${backend.name} scoped fetch: ${counter.rows()} authority rows/operation`)
+      await fetchBound()
+      console.log(`${backend.name} bound fetch: ${counter.rows()} authority rows/operation`)
       counter.reset()
       await pump()
       console.log(`${backend.name} pump: ${counter.rows()} authority rows/operation`)
@@ -228,8 +232,8 @@ for (const backend of databases) {
         await Promise.all(concurrent.map(publish))
       }).run(options)
     })
-    test('scoped fetch 1000 nodes, warm cache, limit 1', async ({ bench }) => {
-      await bench('scoped fetch 1000 nodes, warm cache, limit 1', fetchScoped).run(options)
+    test('bound fetch 1000 nodes, warm cache, limit 1', async ({ bench }) => {
+      await bench('bound fetch 1000 nodes, warm cache, limit 1', fetchBound).run(options)
     })
     test('receive pump 1000 nodes, warm cache, one frame', async ({ bench }) => {
       await bench('receive pump 1000 nodes, warm cache, one frame', pump).run(options)
@@ -308,5 +312,10 @@ async function prepareChain({
   const result = await store.publish(rotation)
   parent = { ...rotation.chain.child, acceptedSeq: result.sequenceID }
   await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: parent.nodeID })
-  return { chainID: chain.chainID, topicID: topicIDs[2], readTopicID: topicIDs[3] }
+  return {
+    nodeID: parent.nodeID,
+    chainID: chain.chainID,
+    topicID: topicIDs[2],
+    readTopicID: topicIDs[3],
+  }
 }

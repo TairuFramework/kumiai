@@ -77,7 +77,7 @@ encoded transport configure its byte limits themselves; for HTTP, use `maxRespon
 
 There is no accessor for the wrapped client. Injected clients remain accessible to their host.
 Reaching it back through `HubClient` bought nothing and let a caller bypass the typed surface -
-along with any authorization or retry layered onto it later.
+along with any authorisation or retry layered onto it later.
 
 ## Proofs and chain transport
 
@@ -98,7 +98,26 @@ It decodes received and fetched transitions into `StoredMessage.transition`.
 
 `fetchTopic({ subscriberDID, topicID, bound: true })` charges one request-pacer token.
 An omitted `bound` charges zero tokens. `bound` is a local hint and never a wire field.
-`liveHead: true` requests the bound commit topic's live head.
+`publish({..., node?: string})` and `fetchTopic({..., node?: string})` forward caller nodes.
+Bound member publication requires the node from its sealing handle, retained with exact retry
+bytes. A new ID needs exact proof and liveness; accepted retries return their original receipt
+after node/proof checks but before liveness. Missing member nodes or nodes on unbound,
+rendezvous or rotation publishes give `InvalidStatementError`.
+
+H is cumulative per audience/chain/DID, including dead/superseded proofs, with no ancestor or
+interval grant. Binding accepts any live proved node; member/commit subscriptions need any epoch
+proof. Normal fetch still requires subscription: omit node for union H or specify an exact proved
+node. Hidden frames are filtered before pagination, head/oldest/gap. An unproved selector gives
+`ProofRequiredError`; a selector on unbound, rendezvous or liveHead gives `InvalidPayloadError`.
+Fetch and receive expose wire `node`; the adapter maps it to `StoredMessage.nodeID`, preserving
+transitions and log positions. Unbound/rendezvous envelopes omit node.
+
+`liveHead: true` requests frame-free bound commit metadata under rendezvous or epoch authority,
+without subscription: empty messages, null oldest, false gap. Normal commit heads aggregate only
+authorised outgoing parents; a child's acceptance is not its normal head. Rotation CAS comes from
+`chain.info({chainID, nodes: [P]})`, or the authenticated delegated-parent head, never a union
+fetch head or liveHead. Permanent topic/node removal maxima govern normal gap/head metadata;
+mailbox cleanup creates no log gap.
 
 `HubLikeEvent` includes `{ type: 'subscriptionFailed', topicID, error }` on the `status` event stream.
 It reports failed subscription restoration, including proof-factory failures, with the original proof error or decoded hub error.
@@ -150,7 +169,7 @@ alongside the delivery-queue `sequenceID`; advance a log cursor with the former 
 
 A host running a group peer and external directed tunnels shares one receive lane per DID.
 Adapt this client's channel to a `LogHub` or `MailboxHub`, then wrap that adapter once with
-[`createSharedHub` from `@kumiai/hub-tunnel`](../hub-tunnel/README.md#sharing-a-host-receive-lane).
+`createSharedHub` from `@kumiai/hub-tunnel`.
 Give each peer a separate `shared.createView()` and external tunnels `shared.hub`.
 The wrapper handles local fan-out, topic filtering, acknowledgement ownership and consumer teardown.
 
@@ -251,3 +270,22 @@ provides no confidentiality or prevention of that first execution.
 Both `HubClient` HTTP parameters and `createHTTPHubClient` accept Enkaku's `verifyReply` selector,
 disabled by default. Use `isVerifiableHubProcedure` from `@kumiai/hub-protocol` to select requests
 without selecting the receive channel. The server must enable `signReply` separately.
+
+## Delivery and storage limits
+
+Held, unproved rows remain in storage until explicit acknowledgement, unsubscribe cleanup,
+trim/depth or retention deletion removes them; later proof releases only surviving rows. They use
+no receive credit or buffer while held. Receipts are per DID, so one same-DID device's explicit
+mailbox acknowledgement affects the others. Mailboxes guarantee live completion or expiry:
+passing the sealing epoch can lose a message even on one device. A future-node frame already
+transmitted may return on reconnect; duplicate proof need not resend it on the same channel.
+No mailbox drain barrier is supplied.
+
+Default log depth is 1,000 per topic and maximum requested retention is 30 days, configurable.
+Depth does not bound mailboxes or recipient bytes. Purge uses max(requested age, store default,
+subscriber retention); `createHub` defaults hourly with a seven-day age floor and can disable it.
+SQL's default 90-day idle subscription reaper stops new fan-out but leaves queued rows deliverable
+under proof without re-subscription until payload expiry; memory has no reaper. A subscribed frame
+can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
+There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
+inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.

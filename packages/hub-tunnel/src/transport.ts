@@ -46,6 +46,7 @@ export type HubPublishTransition = {
 }
 
 export type HubPublishParams = MailboxPublishParams & {
+  node?: string
   retain?: 'log' | 'mailbox'
   expectedHead?: string | null
   publishID?: string
@@ -59,6 +60,7 @@ export type HubSubscribeOptions = {
 }
 
 export type HubFetchTopicParams = {
+  node?: string
   subscriberDID: string
   topicID: string
   after?: string

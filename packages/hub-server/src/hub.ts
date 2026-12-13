@@ -85,6 +85,8 @@ export function createHub(params: CreateHubParams): HubInstance {
           debounceMs: params.wake.debounceMs,
           onError: ({ did, error }) => storeErrorReporter({ method: 'wake', did, error }),
         })
+  const wakeChecksInFlight = new Set<Promise<void>>()
+  let wakeClosed = false
   const handlers = createHandlers({
     serverDID: params.identity.id,
     now: params.now,
@@ -100,7 +102,18 @@ export function createHub(params: CreateHubParams): HubInstance {
     wake:
       params.wake == null
         ? undefined
-        : { registry: params.wake.registry, dispatcher: wakeDispatcher },
+        : {
+            registry: params.wake.registry,
+            dispatcher: wakeDispatcher,
+            schedule: (run) => {
+              if (wakeClosed) return
+              const task = run()
+              wakeChecksInFlight.add(task)
+              void task.finally(() => {
+                wakeChecksInFlight.delete(task)
+              })
+            },
+          },
   })
   const limits: Partial<ResourceLimits> = {
     ...params.limits,
@@ -153,9 +166,11 @@ export function createHub(params: CreateHubParams): HubInstance {
 
   let teardown: Promise<void> | undefined
   function stopBackground(): Promise<void> {
+    wakeClosed = true
     teardown ??= (async () => {
       if (purgeTimer != null) clearInterval(purgeTimer)
       await Promise.all(purgesInFlight)
+      await Promise.all(wakeChecksInFlight)
       await wakeDispatcher?.dispose()
     })()
     return teardown

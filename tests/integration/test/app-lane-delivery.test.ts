@@ -56,6 +56,8 @@ test('the app-lane invite build publishes its preservation clock and delivers th
   const aliceSlot = createLedgerEntrySlot()
   const carolSlot = createLedgerEntrySlot()
   const bobSlot = createLedgerEntrySlot()
+  const aliceReceiveEnded = vi.fn()
+  const carolReceiveEnded = vi.fn()
   const { group } = await createGroup(
     fixtureOptions({
       now: Date.now,
@@ -117,12 +119,14 @@ test('the app-lane invite build publishes its preservation clock and delivers th
     identity: aliceID,
     group: withCarol.newGroup,
     entrySlot: aliceSlot,
+    onReceiveEnded: aliceReceiveEnded,
   })
   const carol = makeMember({
     hub,
     identity: carolID,
     group: carolGroup,
     entrySlot: carolSlot,
+    onReceiveEnded: carolReceiveEnded,
   })
   try {
     await flush()
@@ -181,8 +185,17 @@ test('the app-lane invite build publishes its preservation clock and delivers th
       senderDID: bobID.id,
     })
   } finally {
+    expect(aliceReceiveEnded).not.toHaveBeenCalled()
+    expect(carolReceiveEnded).not.toHaveBeenCalled()
     await alice.disconnect()
     await carol.disconnect()
+    await vi.waitFor(() => {
+      expect(aliceReceiveEnded).toHaveBeenCalledExactlyOnceWith({})
+      expect(carolReceiveEnded).toHaveBeenCalledExactlyOnceWith({})
+    })
+    await alice.peer.dispose()
+    await carol.peer.dispose()
+    await hub.dispose()
   }
 })
 

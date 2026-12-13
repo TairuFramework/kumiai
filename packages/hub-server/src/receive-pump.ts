@@ -1,11 +1,5 @@
-import type {
-  ChainProofRecord,
-  ChainView,
-  HubStore,
-  ReadScope,
-  StoredMessage,
-} from '@kumiai/hub-protocol'
-import { classifyFrame, NodeUnknownError, readScope } from '@kumiai/hub-protocol'
+import type { FetchResult, HubStore, StoredMessage, ViewExpectation } from '@kumiai/hub-protocol'
+import { NodeUnknownError, StaleViewError } from '@kumiai/hub-protocol'
 
 import type { ChainCache } from './chain-cache.js'
 
@@ -30,8 +24,17 @@ export class ReceiveCredit {
     this.#params = params
   }
 
-  acquire(bytes: number): Promise<boolean> {
-    if (this.#closed) return Promise.resolve(false)
+  acquire(bytes: number): boolean | Promise<boolean> {
+    if (this.#closed) return false
+    if (
+      this.#waiters.length === 0 &&
+      (this.#frames === 0 ||
+        (this.#frames < this.#params.frames && this.#bytes + bytes <= this.#params.bytes))
+    ) {
+      this.#frames++
+      this.#bytes += bytes
+      return true
+    }
 
     return new Promise((resolve) => {
       this.#waiters.push({ bytes, resolve })
@@ -103,16 +106,12 @@ export type ReceivePumpParams = {
 
 export class ReceivePump {
   #params: ReceivePumpParams
-  #view: ChainView | null = null
-  #scope: ReadScope | null = null
-  #proved = false
-  #proof: ChainProofRecord | null = null
   #generation = 0
-  #loadedGeneration = -1
   #running = false
   #rerun = false
   #delivered = new Set<string>()
   #acked = new Set<string>()
+  #scan: { generation: number; expect: ViewExpectation; from?: string } | undefined
 
   constructor(params: ReceivePumpParams) {
     this.#params = params
@@ -147,64 +146,12 @@ export class ReceivePump {
       })
   }
 
-  async #reload(): Promise<void> {
-    const { store, cache, did, chainID } = this.#params
-    do {
-      const generation = this.#generation
-      let view = await cache.view(chainID)
-      if (!this.#params.active()) return
-      const proof = await store.getProof({ chainID, did })
-      if (!this.#params.active()) return
-      if (generation !== this.#generation) continue
-      let scope: ReadScope | null = null
-      if (view != null && proof != null) {
-        try {
-          scope = readScope(view, proof)
-        } catch (error) {
-          if (!(error instanceof NodeUnknownError)) throw error
-          view = await cache.view(chainID)
-          if (!this.#params.active()) return
-          scope = view == null ? null : readScope(view, proof)
-        }
-      }
-      this.#proof = proof
-      this.#view = view
-      this.#scope = scope
-      this.#proved = proof != null && (proof.rendezvous || proof.latestNode != null)
-      this.#loadedGeneration = generation
-    } while (this.#loadedGeneration !== this.#generation && this.#params.active())
-  }
-
-  async #classify(message: StoredMessage): Promise<'write' | 'hold' | 'drop'> {
-    if (this.#loadedGeneration !== this.#generation) await this.#reload()
-    if (!this.#params.active() || this.#view == null || !this.#proved) return 'hold'
-    if (message.nodeID === null) {
-      const binding =
-        message.binding === undefined
-          ? await this.#params.cache.binding(message.topicID)
-          : message.binding
-      if (binding?.kind !== 'rendezvous') throw new NodeUnknownError('Missing bound frame node')
-      return 'write'
-    }
-    if (message.nodeID === undefined) throw new NodeUnknownError('Missing bound frame node')
-    if (this.#scope == null) return 'hold'
-
-    try {
-      return classifyFrame({
-        view: this.#view,
-        scope: this.#scope,
-        frame: { nodeID: message.nodeID, sequenceID: message.sequenceID },
-      })
-    } catch (error) {
-      if (!(error instanceof NodeUnknownError)) throw error
-      await this.#reload()
-      if (!this.#params.active() || this.#view == null || this.#scope == null) return 'hold'
-      return classifyFrame({
-        view: this.#view,
-        scope: this.#scope,
-        frame: { nodeID: message.nodeID, sequenceID: message.sequenceID },
-      })
-    }
+  async #expectation(): Promise<ViewExpectation | null> {
+    const { store, did, chainID } = this.#params
+    const version = await store.getChainVersion({ chainID })
+    if (!this.#params.active() || version == null) return null
+    const proof = await store.getProof({ chainID, did })
+    return proof == null ? null : { version, proof: { did, revision: proof.revision } }
   }
 
   async #run(): Promise<void> {
@@ -212,19 +159,46 @@ export class ReceivePump {
     do {
       this.#rerun = false
       const generation = this.#generation
-      await this.#reload()
+      const expect = await this.#expectation()
       if (!params.active()) return
+      if (expect == null) continue
       const acked = new Set(this.#acked)
       const stillPending = new Set<string>()
-      let from: string | undefined
+      const previous = this.#scan
+      let from =
+        previous?.generation === generation &&
+        previous.expect.version === expect.version &&
+        previous.expect.proof.revision === expect.proof.revision
+          ? previous.from
+          : undefined
+      this.#scan = undefined
       scan: while (params.active()) {
-        const page = await params.store.fetchPending({
-          recipientDID: params.did,
-          chainID: params.chainID,
-          limit: 50,
-          ...(from == null ? {} : { from }),
-        })
+        if (generation !== this.#generation) break
+        let page: FetchResult
+        try {
+          page = await params.store.fetchPending({
+            recipientDID: params.did,
+            chainID: params.chainID,
+            expect,
+            limit: 50,
+            ...(from == null ? {} : { from }),
+          })
+        } catch (error) {
+          if (!(error instanceof StaleViewError)) throw error
+          this.#rerun = true
+          break
+        }
         if (!params.active()) return
+        const currentPage = await this.#expectation()
+        if (!params.active()) return
+        if (
+          generation !== this.#generation ||
+          currentPage?.version !== expect.version ||
+          currentPage?.proof.revision !== expect.proof.revision
+        ) {
+          this.#rerun = true
+          break
+        }
         for (const message of page.messages) {
           if (!params.active()) return
           if (acked.has(message.sequenceID)) stillPending.add(message.sequenceID)
@@ -234,56 +208,29 @@ export class ReceivePump {
             this.#acked.has(message.sequenceID)
           )
             continue
-          let classification: 'write' | 'hold' | 'drop'
-          try {
-            classification = await this.#classify(message)
-          } catch (error) {
-            if (!(error instanceof NodeUnknownError)) throw error
-            if (params.active()) params.report(error)
+          const binding =
+            message.binding === undefined
+              ? await params.cache.binding(message.topicID)
+              : message.binding
+          if (!params.active()) return
+          if (binding?.kind !== 'rendezvous' && message.nodeID == null) {
+            params.report(new NodeUnknownError('Missing bound frame node'))
             continue
           }
-          if (!params.active()) return
           if (generation !== this.#generation) break scan
-          if (classification === 'hold') continue
-          if (classification === 'drop') {
-            const proof = this.#proof
-            const current = await params.store.getProof({
-              chainID: params.chainID,
-              did: params.did,
-            })
-            if (!params.active()) return
-            if (
-              generation !== this.#generation ||
-              current?.firstNode !== proof?.firstNode ||
-              current?.latestNode !== proof?.latestNode ||
-              current?.rendezvous !== proof?.rendezvous
-            ) {
-              this.#rerun = true
-              break scan
-            }
-            await params.store.ack({
-              recipientDID: params.did,
-              sequenceIDs: [message.sequenceID],
-            })
-            continue
-          }
-          const proof = this.#proof
           const bytes = params.bytes(message)
-          if (!(await params.credit.acquire(bytes))) return
-          if (!params.active()) return
+          const acquired = params.credit.acquire(bytes)
+          const waited = typeof acquired !== 'boolean'
+          if (!(await acquired)) return
           let transferred = false
           try {
-            if (generation !== this.#generation) break scan
-            const current = await params.store.getProof({
-              chainID: params.chainID,
-              did: params.did,
-            })
+            if (!params.active()) return
+            const current = waited ? await this.#expectation() : expect
             if (!params.active()) return
             if (
               generation !== this.#generation ||
-              current?.firstNode !== proof?.firstNode ||
-              current?.latestNode !== proof?.latestNode ||
-              current?.rendezvous !== proof?.rendezvous
+              current?.version !== expect.version ||
+              current?.proof.revision !== expect.proof.revision
             ) {
               this.#rerun = true
               break scan
@@ -291,17 +238,13 @@ export class ReceivePump {
             this.#delivered.add(message.sequenceID)
             transferred = true
             await params.write(message, bytes)
-          } catch (error) {
-            if (!(error instanceof NodeUnknownError)) throw error
-            if (params.active()) params.report(error)
           } finally {
             if (!transferred && params.active()) params.credit.release(bytes)
           }
         }
-        if (!page.hasMore || page.cursor == null) {
-          for (const id of acked) {
-            if (!stillPending.has(id)) this.#acked.delete(id)
-          }
+        if (!page.hasMore || page.cursor == null || page.cursor === from) {
+          this.#scan = { generation, expect, from: page.scannedThrough ?? page.cursor ?? from }
+          for (const id of acked) if (!stillPending.has(id)) this.#acked.delete(id)
           break
         }
         from = page.cursor

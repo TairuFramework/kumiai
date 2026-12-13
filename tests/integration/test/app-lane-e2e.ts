@@ -40,6 +40,7 @@ import type {
   JournalEntry,
   PendingAppFrame,
   PendingCommit,
+  ReceiveLaneEnded,
   RecoveryEvent,
 } from '@kumiai/rpc'
 import { createGroupPeer } from '@kumiai/rpc'
@@ -179,6 +180,7 @@ export type MakeMemberParams = {
   recoveryBinding?: GroupMLSParams['recoveryBinding']
   recovery?: { timeoutMs?: number; deadlineMs?: number; getDelayMs?: () => number }
   onRecovery?: (event: RecoveryEvent) => void | Promise<void>
+  onReceiveEnded?: (event: ReceiveLaneEnded) => void
 }
 
 export function makeMember(params: MakeMemberParams): Member {
@@ -233,6 +235,7 @@ export function makeMember(params: MakeMemberParams): Member {
   const peer = createGroupPeer<Protocols>({
     appOutboxLimit: 128,
     onRecovery: params.onRecovery,
+    onReceiveEnded: params.onReceiveEnded,
     recovery: params.recovery,
     hub: connection,
     crypto,

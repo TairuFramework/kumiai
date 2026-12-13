@@ -9,13 +9,13 @@ client registry for push fan-out, and an in-memory `HubStore` for development an
   Returns `{ registry, server, dispose }`.
 - `createHandlers({ registry, store, serverDID, ... })` - the handlers alone, for a host assembling its own
   server.
-- `createMemoryStore({ maxDepth?, retention?, tombstoneRetention? })` - an in-memory `HubStore`. For testing and
+- `createMemoryStore({ maxDepth?, retention? })` - an in-memory `HubStore`. For testing and
   development. It also runs the `@kumiai/hub-conformance` suites in this repo.
-- `HubClientRegistry` — the live-connection table.
+- `HubClientRegistry` - the live-connection table.
 - `createRateLimiter`, `DEFAULT_RATE_LIMITS`, `DEFAULT_KEYPACKAGE_FETCH_LIMITS`,
   `DEFAULT_RECEIVE_WINDOW`, `DEFAULT_RECEIVE_WINDOW_BYTES`, `DEFAULT_RECEIVE_ACK_TIMEOUT`,
   `DEFAULT_HUB_ACCESS_RULES`.
-- `HubStoreErrorEvent`, `HubStoreErrorHook` — the `onStoreError` event and hook types.
+- `HubStoreErrorEvent`, `HubStoreErrorHook` - the `onStoreError` event and hook types.
 
 `createHub` accepts `replay` with a cache and tuning (`maxAge`, `leeway`, `maxEntries`).
 The hub always enables replay checks and rejects stale tokens. Supply a persistent `replay.cache`
@@ -30,7 +30,7 @@ const { server } = createHub({ transport, identity, store: createMemoryStore() }
 ## The hub is blind, and identity comes only from the signature
 
 Topic IDs are opaque and payloads are ciphertext the hub never opens. Every handler takes the caller
-DID from the **verified issuer** of the signed message, never from a wire field — so
+DID from the **verified issuer** of the signed message, never from a wire field - so
 `hub/v1/topic/fetch` cannot be pointed at someone else's subscription, and a publish cannot claim
 another sender. The `identity` param is required for that reason.
 
@@ -51,7 +51,7 @@ does not start refusing a procedure that used to be ungated.
 
 `createHub` serves `hub/v1/chain/register`, `hub/v1/chain/bind`, `hub/v1/chain/prove`,
 `hub/v1/chain/info` and `hub/v1/chain/control` through the supplied store.
-The [protocol reference](../hub-protocol/README.md#chain-calls) lists their inputs, results and errors.
+The `@kumiai/hub-protocol` reference lists their inputs, results and errors.
 `createMemoryStore` supports the required chain methods, including rotation replay and adoption.
 Custom stores must implement the extended `HubStore` contract.
 
@@ -65,30 +65,38 @@ Chain proofs, signatures, liveness and controller authority determine access ins
 Unbound topics retain the host hook and the allow-all default when omitted.
 A binding lookup failure or missing bound chain row produces an internal error and never falls back to the hook.
 
-Member publishing needs the latest proven node to be live.
+Bound member publishing requires explicit sealing `node`, exact recorded proof at it and liveness.
+After node/proof checks, a topic/publish-ID retry returns its original receipt before checking
+liveness. New IDs at superseded/dead nodes give `StaleEpochError`/`SupersededError`; unknown or
+unproved nodes give `NodeUnknownError`/`ProofRequiredError`. Missing member nodes or nodes on
+unbound, rendezvous or rotation publishes give `InvalidStatementError`. Inline proof cannot
+choose a sealing node. Bind accepts any live node in H, not the most recent proof.
 Commit publishing requires a rotation with matching `publishID` and `expectedHead`, and omitted or log retention.
 Rendezvous publishing accepts a recorded rendezvous proof or epoch proof.
 Publish accepts optional `rotation`, `handover`, `delegation` and `proof`. Subscribe and topic fetch accept optional `proof`.
 Accepted rotation replay returns its original sequence without another frame or fan-out, including after trim or purge.
 
-Subscribe and normal topic fetch require an epoch proof on bound member and commit topics.
-Topic fetch requires subscription and returns only frames visible along the latest proven path, starting at the first proof's epoch.
-Ancestor visibility ends at the next child's accepted sequence. Sibling frames are invisible.
-Rendezvous reads accept a rendezvous proof or epoch proof and bypass node visibility rules.
+H is cumulative per audience, chain and DID, including dead/superseded proofs; no proof revokes
+another node or implies ancestors, intervals or acceptance cutoffs. Member/commit subscriptions
+need any epoch proof. Normal fetch requires subscription and `node?: string`: omitted means union
+H, supplied means that exact proved node. Filter before pagination and metadata. A selector on
+unbound, rendezvous or liveHead fetch gives `InvalidPayloadError`. Fetch/receive wire envelopes
+carry `node`, decoded to `StoredMessage.nodeID`, plus existing transition and log-position metadata.
 
-The wire `hub/v1/topic/fetch` option `liveHead: true` is restricted to the bound commit topic.
-It accepts a rendezvous proof or epoch proof, including stale proofs, without subscription.
-It returns only the adopted live-path head, with empty messages, null oldest and no gap.
-`HubClient.fetchTopic({ topicID, liveHead: true })` exposes this wire option.
+`head`, `oldest` and `gap` use the same authority. Bound log removals retain permanent topic/node
+maxima, never ageing tombstones; mailbox cleanup cannot create a log gap. A child acceptance is
+not its ordinary commit head. `chain.info({chainID, nodes: [P]})` supplies P's rotation CAS;
+neither union fetch nor `liveHead` replaces it. `liveHead: true` remains commit-only,
+rendezvous-or-epoch authorised and subscription-free, with no frames, null oldest and false gap.
 
 The memory store implements `getChainView`, `fetchPending` and `listPendingChains`, plus scoped and live-head topic fetch.
 `PublishResult.nodeID` preserves the accepted tag on retries. Store delivery reads populate `StoredMessage.nodeID`.
-The [store contract](../hub-protocol/README.md#chain-store-contract) defines these methods for custom implementations.
+The `@kumiai/hub-protocol` store contract defines these methods for custom implementations.
 
 ## Durable subscription, ephemeral connection
 
 Subscription state lives in the store. `HubClientRegistry` holds only currently-connected clients and
-their live `hub/v1/receive` writers, so it routes push fan-out and nothing else — a restart loses no
+their live `hub/v1/receive` writers, so it routes push fan-out and nothing else - a restart loses no
 subscription.
 
 Binding a receive channel **evicts** whatever held the lane for that DID. A reconnect happens because
@@ -102,18 +110,18 @@ exempt from `controllerTimeoutMs` and from the `maxConcurrentHandlers` cap. A ho
 
 ## What live fan-out does and does not push
 
-A **deduped** publish fans out to nobody. It appended nothing — the frame was already accepted and
+A **deduped** publish fans out to nobody. It appended nothing - the frame was already accepted and
 already delivered to whoever was subscribed then, and its sequenceID may since have been acked and
-its delivery row removed — so re-running the loop would push a frame every current subscriber has
+its delivery row removed - so re-running the loop would push a frame every current subscriber has
 already applied, named by a dead sequenceID. Fan-out is for a genuine append only.
 
-The sender is excluded from its own fan-out. `hub/v1/topic/fetch` makes no such exclusion — a topic's
-log holds every log-class frame including the caller's own — so a reader that must not see its own
+The sender is excluded from its own fan-out. `hub/v1/topic/fetch` makes no such exclusion - a topic's
+log holds every log-class frame including the caller's own - so a reader that must not see its own
 messages twice filters them itself, as `@kumiai/rpc`'s drain does.
 
 A pushed frame carries `logPosition` **only** when it is log-class, and the key is spread in rather
 than assigned, because `logPosition: undefined` becomes a present key with a falsy value once it is
-off the wire — and the entire point of the field is that a reader can tell "no place in any log" from
+off the wire - and the entire point of the field is that a reader can tell "no place in any log" from
 a place.
 
 ## The receive channel is paced by acks
@@ -133,8 +141,8 @@ same backlog. Keep the byte window well below the transport's session buffer.
 
 The channel is ordered, so an ack for a frame proves the client has read every frame written before
 it: for the window, an ack releases that frame and all earlier ones. The store still frees only the
-deliveries actually acked. A client can leave frames unacked for good — a topic it subscribed to but
-reads with `hub/v1/topic/fetch`, or one no consumer on the device claims — and those frames must not
+deliveries actually acked. A client can leave frames unacked for good - a topic it subscribed to but
+reads with `hub/v1/topic/fetch`, or one no consumer on the device claims - and those frames must not
 hold the window, or they would come back first on every connect and stall it.
 
 A full window that sees no ack at all for `receiveAckTimeout` ms (`DEFAULT_RECEIVE_ACK_TIMEOUT`,
@@ -147,18 +155,13 @@ the channel down.
 ## Held frames and chain delivery
 
 Each chain has one receive pump per channel, reading unacked deliveries in sequence order.
-Visible frames are written. Descendant frames at or above the read floor remain unacked in the store until a proof makes them visible.
-Sibling and pre-floor frames are dropped and acknowledged. Held frames do not occupy the live buffer or count towards `receiveBufferLimit`.
-
-The chain layer's `ReadAction` selects subscribe, topic fetch, live head or receive delivery checks.
-`ReadAuthorization` distinguishes unbound, denied, rendezvous, live-head and scoped access.
-After recording an explicit or inline proof, the layer calls `onProved({ did, chainID })`.
-`HubClientRegistry.onProved(did, chainID)` wakes that DID's receive pump, including after proofs that move backwards.
-Each pump run checks the stored chain version and reader proof, reusing the cached view when its version matches.
-Held frames released by another instance's proof arrive on the receiving instance's next pump run or on reconnect.
-
-Classification uses the latest proof before writing. Missing or persistently unknown member or commit node tags fail closed and report store errors.
-Rendezvous frames require a rendezvous proof or epoch proof and bypass node classification.
+Only exact tags in H are written; all other valid rows remain unacknowledged in the store.
+Held frames occupy no receive credit or buffer. `ReadAction` and `ReadAuthorization` distinguish
+unbound, denied, bound and live-head access. `onProved({did, chainID})` wakes the DID's pump after
+every successful proof, including duplicates. Runs use version/revision expectations and indexed
+H, without loading the full chain view. Missing or unknown tags never match H; malformed returned
+rows are reported and skipped without ack so they cannot stall valid rows. Rendezvous keeps its
+epoch-or-R exemption. Proof on another hub instance releases held rows on the next scan/reconnect.
 
 All chain pumps and unbound delivery share channel-wide credit with FIFO waiters.
 Each pump scan writes frames in sequence order within a chain. A held frame released by a later proof can follow later-sequence frames of that chain already written. No ordering is promised across chains or against unbound topics.
@@ -171,7 +174,7 @@ Delivery remains at least once across channels.
 Two different knobs, easily confused. `createHub`'s `purge.olderThan` (default 7 days) is the **age
 bound** the scheduled sweep applies to a topic no subscriber asked to keep longer; the sweep runs on
 `purge.interval` (default 1 hour) and stops with the server. The **ceiling** on what a subscriber may
-request belongs to the store, because the store is what refuses the subscribe —
+request belongs to the store, because the store is what refuses the subscribe  -
 `createMemoryStore`'s is 30 days, finite by design, since an unbounded ceiling lets any subscriber
 pin a topic's frames forever with `subscribe({ retention: 2 ** 31 })`. A subscribe above the ceiling
 is refused with `RetentionExceededError`, never clamped.
@@ -185,10 +188,8 @@ Both operations report failures through `onStoreError` independently. Disposal w
 Mailbox frames on the same topic are not counted, so a member cannot evict the log with a mailbox
 flood.
 
-`createMemoryStore` accepts `tombstoneRetention` in seconds, defaulting to 2,592,000 (30 days).
-Trim, depth eviction and purge retain tagged log removal tombstones for exact scoped gaps within that horizon.
-The horizon starts at each removed frame's original storage time. Purge prunes expired tombstones and advances the topic floor.
-Reads before that floor use conservative topic-level gap detection.
+Bound log trim, depth and purge retain permanent monotone topic/node removal maxima.
+Mailbox cleanup creates no log loss. Unbound topic-level removal metadata remains separate.
 
 Rate limits share a per-DID budget (20/s, burst 50), with a per-topic publish budget (100/s, burst 200), merged over `DEFAULT_RATE_LIMITS`.
 All five chain procedures (`register`, `bind`, `prove`, `info` and `control`) consume the DID budget before statement processing.
@@ -204,17 +205,17 @@ A request over a limit is refused with `HUB_RATE_LIMITED` (`RateLimitedError`) b
 
 Four store operations are deliberately not allowed to fail the request they happen in:
 - the **last-resort key-package top-up**, read after `fetchKeyPackages` has already consumed
-  destructively — surfacing it would destroy packages nobody received, and the client's retry
+  destructively - surfacing it would destroy packages nobody received, and the client's retry
   would burn the next batch
 - an **ack**, where the frame simply stays pending and the client re-acks next round
 - a scheduled **purge**, retried on the next interval
 - the **subscriber read for live fan-out**, which runs after the publish committed its append and
-  delivery rows — every subscriber still receives the frame by pulling, and failing the request
+  delivery rows - every subscriber still receives the frame by pulling, and failing the request
   would instead lose the live push for good, since the caller's `publishID` retry dedups and skips
   fan-out
 
 All four are correct, and all four were silent. `createHandlers` and `createHub` take
-`onStoreError`, called with an event discriminated on `method` — the `HubStore` method that threw —
+`onStoreError`, called with an event discriminated on `method` - the `HubStore` method that threw  -
 carrying the subject that method has: `did` for `ack` and `fetchLastResortKeyPackage`, `topicID` for
 `getSubscribers`, neither for `purge`. Wire it to whatever an operator watches:
 
@@ -227,7 +228,7 @@ const { server } = createHub({
 })
 ```
 
-Fire-and-forget — a throw from the hook is swallowed rather than allowed to fail the request.
+Fire-and-forget - a throw from the hook is swallowed rather than allowed to fail the request.
 Unwired, the failure is reported through `@sozai/log` under `['kumiai', 'hub-server']` at `error`
 rather than passing silently. Pass an empty handler to silence it deliberately.
 
@@ -258,30 +259,32 @@ It never caches unbound results. A later binding must take effect before the hos
 Handlers pass their resolved binding into chain authorisation to avoid duplicate lookups.
 Fetch and pending rows carry `StoredMessage.binding` from the store snapshot, including explicit rendezvous bindings for null-node frames.
 
-Chain views are cached by chain ID and `ChainRecord.version`.
-`createChainCache({ store, maxViews })` retains at most 256 chain views by default, evicting the least recently used chain.
-Concurrent loads for the same chain and version share one in-flight request.
-Every hot-path view read checks `getChainVersion` and reloads the full view when the version changes.
-Registration, accepted rotations and effective adoptions advance the version. Proof changes do not.
-The server therefore reads the current reader proof separately on every scoped action and pump run.
-Caches need no cross-instance notifications because version and proof reads observe stored authority.
+Mutation, info and liveHead retain chain views cached by chain ID and `ChainRecord.version`.
+Registration, accepted rotations and effective adoptions advance version; proofs do not.
+Normal fetch and receive use lightweight version/proof summaries and indexed H in the store,
+without loading the whole tree or copying proof history. `ChainProofRecord` contains
+`epochProven`, `rendezvous` and `revision` with chain/DID identity. Only distinct proof additions
+or first rendezvous authority advance revision; duplicates select nothing.
 
+Fetch passes `read: {chainID, node?, expect: {version, proof: {did, revision}}}` and its binding
+expectation to the store snapshot. A mismatch gives `StaleViewError`; bounded reauthorisation
+retains the selector across every batching/byte-limit branch. Changed bindings fail closed.
+Proof additions preserve authorised prefixes. Subscription loss before a first batch fails;
+after accumulated batches only the safe prefix remains. Unbound host-hook caching stays separate.
 
-Fetch passes its assumed topic binding, including an explicit unbound expectation, into the store snapshot.
-A changed binding triggers the same bounded reauthorisation as a changed view.
-
-Scoped fetch and live-head fetch pass their computed scope or live node with the version and exact reader proof tuple.
-The store validates these expectations inside its snapshot and returns no data on `StaleViewError`.
-The handler recomputes authorisation and retries once. A second stale result fails closed with authorisation denied.
-
-The receive pump reloads when a frame references an unknown node and never writes or acknowledges that frame using stale state.
-Before writing after a credit wait, or dropping and acknowledging a frame, it rechecks the reader proof tuple.
-A moved proof triggers another authorisation pass. Frames outside the reader's path remain filtered.
+The pump requires both chain version and proof summary before scanning. Each pending scan checks
+the recipient's expectation and filters before limit/hasMore without requiring current
+subscription. Proof notifications, including duplicates, restart scans independently of receive
+`after`. A credit wait rechecks generation/version/revision and releases untransferred credit on
+restart. Malformed returned bound tags are reported and skipped without acknowledgement.
+Unproved, sibling and dead-branch rows stay pending. Already transmitted IDs need not repeat on
+the same channel; later proof can release an older position, so cross-proof delivery is not
+monotone. No-chain stores return an empty pending page and leave ordinary unbound fetch unchanged.
 
 SQL stores use persistent per-topic fences for publish, subscribe, register and bind, preserving repeatable-read write-conflict safety.
 Member publishes take shared chain locks. Rotation and adoption retain exclusive locks.
 Sequence allocation happens late, but the global publish sequence remains a hub-wide throughput ceiling.
-The [store benchmark](../hub-store/README.md#hot-path-benchmark) records the workload and paired measurements.
+The `@kumiai/hub-store` benchmark records the workload and paired measurements.
 
 ## Signed request replies
 
@@ -310,6 +313,30 @@ Otherwise the handler refuses the response. The next request observes the update
 After a non-empty page, stop only when the final sequence equals `head`.
 Otherwise fetch again after that sequence. An empty page always ends the walk.
 Page length and the requested count limit do not establish exhaustion.
-A complete scoped commit page can end below `head` without retention loss, particularly with a first proof at a child.
-Bound-topic readers must trust explicit `gap` for retention decisions.
+Exact-node and union reads compute metadata from authorised nodes before pagination.
+Without authorised removals, a complete non-empty page ends at `head`.
+Normal commit heads aggregate only authorised outgoing-parent records.
+A newly proved child with no outgoing commit has a null normal commit head.
+Its acceptance position is a fallback only for explicit-parent info and frame-free `liveHead`.
+Authorised removals can leave a page below `head`. Permanent topic/node removal maxima determine `gap`.
+Hidden epochs and mailbox cleanup create no log gap. Trust explicit `gap` for bound-topic retention decisions.
 The current unbound RPC peer retains its existing empty-page retention inference until bound-topic integration.
+
+## Delivery and storage limits
+
+Held, unproved rows remain in storage until explicit acknowledgement, unsubscribe cleanup,
+trim/depth or retention deletion removes them; later proof releases only surviving rows. They use
+no receive credit or buffer while held. Receipts are per DID, so one same-DID device's explicit
+mailbox acknowledgement affects the others. Mailboxes guarantee live completion or expiry:
+passing the sealing epoch can lose a message even on one device. A future-node frame already
+transmitted may return on reconnect; duplicate proof need not resend it on the same channel.
+No mailbox drain barrier is supplied.
+
+Default log depth is 1,000 per topic and maximum requested retention is 30 days, configurable.
+Depth does not bound mailboxes or recipient bytes. Purge uses max(requested age, store default,
+subscriber retention); `createHub` defaults hourly with a seven-day age floor and can disable it.
+SQL's default 90-day idle subscription reaper stops new fan-out but leaves queued rows deliverable
+under proof without re-subscription until payload expiry; memory has no reaper. A subscribed frame
+can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
+There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
+inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.

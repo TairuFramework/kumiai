@@ -121,6 +121,8 @@ describe('HubClient', () => {
     expect(msg.done).toBe(false)
     expect(msg.value?.topicID).toBe(TOPIC)
     expect(msg.value?.payload).toBe(encodePayload('hello'))
+    const unboundWireFrame = msg.value
+    expect(unboundWireFrame?.node).toBeUndefined()
 
     channel.close()
     await expect(channel).rejects.toEqual('Close')

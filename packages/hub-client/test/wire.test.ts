@@ -16,7 +16,7 @@ function reply(init: RequestInit | undefined, value: unknown): string {
 }
 
 describe('HubClient topic fetch requests', () => {
-  test.each([{ topicID, liveHead: true as const }, { topicID }])(
+  test.each([{ topicID, liveHead: true as const }, { topicID }, { topicID, node: 'P'.repeat(43) }])(
     'serialises topic fetch options %j',
     async (params) => {
       const page = { messages: [], head: '1', oldest: null, gap: false }
@@ -255,6 +255,44 @@ test.each([{}, { unexpected: [] }])('validates the receive channel result %j', a
     const channel = client.receive()
     if ('unexpected' in value) await expect(channel).rejects.toBeInstanceOf(HubProtocolError)
     else await expect(channel).resolves.toEqual({})
+  } finally {
+    await client.dispose()
+  }
+})
+
+test('HubClient forwards caller nodes on publication and accepts tagged frames', async () => {
+  const node = 'P'.repeat(43)
+  const frame = { ...message, node }
+  const page = { messages: [frame], head: '1', oldest: '1', gap: false }
+  const requests: Array<{ prc: string; prm: { node?: string } }> = []
+  const client = new HubClient({
+    url: 'https://hub.example/rpc',
+    fetch: async (_input, init) => {
+      const request = JSON.parse(String(init?.body)) as {
+        payload: { prc: string; prm: { node?: string }; rid: string }
+      }
+      requests.push(request.payload)
+      if (request.payload.prc === 'hub/v1/receive') {
+        return new Response(
+          `data: ${JSON.stringify({ payload: { typ: 'receive', rid: request.payload.rid, val: frame } })}\n\n`,
+          { headers: { 'enkaku-session-id': 'node-session' } },
+        )
+      }
+      return new Response(
+        reply(init, request.payload.prc === 'hub/v1/publish' ? { sequenceID: '1' } : page),
+      )
+    },
+  })
+  try {
+    await client.publish({ topicID, payload: new Uint8Array([1]), node })
+    expect(requests[0]?.prm.node).toBe(node)
+    expect((await client.fetchTopic({ topicID, node })).messages[0]).toEqual(frame)
+    expect(requests[1]?.prm.node).toBe(node)
+    const channel = client.receive()
+    void channel.catch(() => {})
+    const reader = channel.readable.getReader()
+    expect((await reader.read()).value).toEqual(frame)
+    reader.releaseLock()
   } finally {
     await client.dispose()
   }

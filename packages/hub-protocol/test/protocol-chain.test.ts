@@ -310,3 +310,20 @@ describe('chain transport fields', () => {
     }
   })
 })
+
+test('node envelopes validate without changing unbound shapes', () => {
+  const frame = { sequenceID: '1', senderDID: 'did:key:sender', topicID: ID, payload: GENESIS }
+  for (const [schema, value] of [
+    [hubProtocol['hub/v1/publish'].param, { topicID: ID, payload: GENESIS }],
+    [hubProtocol['hub/v1/topic/fetch'].param, { topicID: ID }],
+    [hubProtocol['hub/v1/topic/fetch'].result.properties.messages.items, frame],
+    [hubProtocol['hub/v1/receive'].receive, frame],
+  ] as const) {
+    const validate = createValidator(schema)
+    expect(validate(value).issues).toBeUndefined()
+    expect(validate({ ...value, node: ID }).issues).toBeUndefined()
+    for (const node of ['', ID.slice(1), `${ID}A`, '+'.repeat(43), null, 1]) {
+      expect(validate({ ...value, node }).issues).toBeDefined()
+    }
+  }
+})
