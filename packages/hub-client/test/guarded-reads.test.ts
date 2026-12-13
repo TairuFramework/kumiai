@@ -19,6 +19,7 @@ import { TopicSubscriptions } from '../src/topic-subscriptions.js'
 
 const chainID = 'C'.repeat(43)
 const topicID = 'T'.repeat(43)
+const owningChainID = 'D'.repeat(43)
 
 test.each([false, true])(
   'bound read guards fail before proof hooks or storage effects',
@@ -43,7 +44,7 @@ test.each([false, true])(
         fetchTopic: frameReads,
         subscribe: subscriptionWrites,
         getTopicBinding: async () =>
-          differentChain ? { chainID: 'D'.repeat(43), kind: 'member' } : null,
+          differentChain ? { chainID: owningChainID, kind: 'member' } : null,
       },
       authorize: hooks,
       purge: false,
@@ -57,8 +58,18 @@ test.each([false, true])(
     })
     const params = { topicID, requireBound: chainID, proof: 'invalid-inline-proof' }
     try {
-      await expect(client.fetchTopic(params)).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
-      await expect(client.subscribe(params)).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
+      for (const operation of [() => client.fetchTopic(params), () => client.subscribe(params)]) {
+        const error = await operation().catch((error: unknown) => error)
+        expect(error).toMatchObject({
+          code: 'HUB_TOPIC_NOT_BOUND',
+          message: 'Topic is not bound to the expected chain',
+        })
+        expect(error).toHaveProperty('data', {})
+        const disclosure = JSON.stringify(error)
+        for (const value of [owningChainID, 'member', 'frames']) {
+          expect(disclosure).not.toContain(value)
+        }
+      }
       expect({
         hooks: hooks.mock.calls.length,
         inlineProofs: inlineProofs.mock.calls.length,
@@ -120,5 +131,68 @@ test('guard survives reconnect and stale view refresh', async () => {
   } finally {
     await client.dispose()
     await transports.dispose()
+  }
+})
+
+test('conflicting explicit guards reject without changing retained subscriptions', async () => {
+  const transports = new DirectTransports<
+    AnyServerMessageOf<HubProtocol>,
+    AnyClientMessageOf<HubProtocol>
+  >()
+  const server = randomIdentity()
+  const client = new Client<HubProtocol>({
+    identity: randomIdentity(),
+    serverID: server.id,
+    transport: transports.client,
+  })
+  const request = vi.spyOn(client, 'request')
+  const proof = vi.fn(async () => 'retained-proof')
+  const topics = new TopicSubscriptions({
+    getClient: () => client,
+    getConnection: () => 0,
+    isDisposed: () => false,
+    signal: new AbortController().signal,
+    pacer: { acquire: async () => {} },
+  })
+  const serving = (async () => {
+    for await (const message of transports.server) {
+      if (message.payload.typ !== 'request') continue
+      await transports.server.write(
+        await server.signToken({
+          payload: {
+            typ: 'result',
+            rid: message.payload.rid,
+            val: { subscribed: true, generation: '1' },
+          },
+        }),
+      )
+    }
+  })()
+  try {
+    await expect(topics.subscribe(topicID, { requireBound: chainID, proof })).resolves.toBe(true)
+    await expect(topics.subscribe(topicID, { requireBound: owningChainID })).rejects.toBeInstanceOf(
+      TopicNotBoundError,
+    )
+    expect(() => topics.retain(topicID, { requireBound: owningChainID })).toThrow(
+      TopicNotBoundError,
+    )
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(proof).toHaveBeenCalledTimes(1)
+    await expect(topics.subscribe(topicID)).resolves.toBe(true)
+    await topics.resubscribe(topicID)
+    expect(request).toHaveBeenCalledTimes(3)
+    for (const [, options] of request.mock.calls) {
+      expect(options?.param).toMatchObject({
+        topicID,
+        requireBound: chainID,
+        proof: 'retained-proof',
+      })
+    }
+    expect(topics.release(topicID)).toBe(false)
+    expect(topics.release(topicID)).toBe(true)
+  } finally {
+    await client.dispose()
+    await transports.dispose()
+    await serving
   }
 })

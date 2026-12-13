@@ -1,5 +1,5 @@
 import { type Client, RequestError, ServerAuthenticationError } from '@enkaku/client'
-import type { HubProtocol } from '@kumiai/hub-protocol'
+import { type HubProtocol, TopicNotBoundError } from '@kumiai/hub-protocol'
 import type { HubSubscribeOptions } from '@kumiai/hub-tunnel'
 import { createKeyedQueue } from '@sozai/async'
 import type { Logger } from '@sozai/log'
@@ -127,10 +127,10 @@ export class TopicSubscriptions {
     const connection = this.#getConnection()
     this.#subscribingTopics.set(topicID, (this.#subscribingTopics.get(topicID) ?? 0) + 1)
     try {
-      this.#pendingRemovals.delete(topicID)
       await this.#topicOperations.run(topicID, async () => {
         const previousOptions = this.#topicOptions.get(topicID)
         const retainedOptions = this.#retainOptions(topicID, options)
+        this.#pendingRemovals.delete(topicID)
         try {
           await pacedRequest({
             pacer: this.#pacer,
@@ -163,6 +163,7 @@ export class TopicSubscriptions {
       return true
     } catch (error) {
       if (isSubscriptionProofFailure(error)) throw error.error
+      if (error instanceof TopicNotBoundError) throw error
       const hubError = asHubError(error)
       if (error instanceof ServerAuthenticationError) {
         this.#armTopic(topicID)
@@ -269,6 +270,13 @@ export class TopicSubscriptions {
 
   #retainOptions(topicID: string, options?: HubSubscribeOptions): HubSubscribeOptions | undefined {
     const previous = this.#topicOptions.get(topicID)
+    if (
+      previous?.requireBound != null &&
+      options?.requireBound != null &&
+      previous.requireBound !== options.requireBound
+    ) {
+      throw new TopicNotBoundError('Conflicting expected chain for retained topic')
+    }
     const retained = {
       ...options,
       ...(previous?.requireBound == null ? {} : { requireBound: previous.requireBound }),
