@@ -26,12 +26,12 @@ import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { agent, bindingFor } from './fixtures/controller.js'
-import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { fixtureChain, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 
-test.each(['validation', 'persistence'] as const)(
-  'an unavailable head during %s stays unprocessed and leaves the receive cursor unmoved',
+test.each(['validation', 'persistence', 'evidence', 'tampered', 'wrong', 'short'] as const)(
+  'commit companion head resolution: %s',
   async (phase) => {
     const alice = agent(41)
     const bob = agent(51)
@@ -87,9 +87,22 @@ test.each(['validation', 'persistence'] as const)(
       invite,
       keyPackage: bundle.publicPackage,
     })
+    const evidence = fixtureChain(binding.head)
+    const last = evidence.at(-1)
+    if (last == null) throw new Error('Missing evidence')
+    if (phase === 'tampered') {
+      const signature = last.sigs[0]
+      if (signature == null) throw new Error('Missing signature')
+      last.sigs[0] = `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`
+    }
+    if (phase === 'wrong') last.event.crit = !last.event.crit
+    if (phase === 'short') last.event.s++
+    const controllerChains = ['evidence', 'tampered', 'wrong', 'short'].includes(phase)
+      ? [evidence]
+      : []
     const receiver = receiverGroup.clone({
       resolveControllerChain:
-        phase === 'validation' ? async () => null : fixtureResolveControllerChain,
+        phase === 'persistence' ? fixtureResolveControllerChain : async () => null,
     })
     const before = serializeGroupState(receiver)
     const registry = structuredClone(receiver.registry)
@@ -122,10 +135,26 @@ test.each(['validation', 'persistence'] as const)(
       access,
       entrySlot,
     })
+    if (phase === 'evidence') {
+      const result = await mls.processCommit({
+        commit: committed.commitMessage,
+        context: {
+          resolveControllerChains: async () => controllerChains,
+          resolveLedgerEntries: async () => committed.newGroup.ledgerTokens,
+          resolveCarriedTokens: async () => committed.carriedTokens,
+        },
+      })
+      expect(result.advanced).toBe(true)
+      expect(result.controllerChains).toEqual(controllerChains)
+      expect(receiver.registry).toEqual(registry)
+      expect(receiver.listMembers().some((member) => member.id === bob.id)).toBe(true)
+      return
+    }
     await expect(
       mls.processCommit({
         commit: committed.commitMessage,
         context: {
+          resolveControllerChains: async () => controllerChains,
           resolveLedgerEntries: async () => committed.newGroup.ledgerTokens,
           resolveCarriedTokens: async () => committed.carriedTokens,
         },
@@ -136,6 +165,7 @@ test.each(['validation', 'persistence'] as const)(
       encodeLedgerEntries({
         entries: committed.newGroup.ledgerTokens,
         tokens: committed.carriedTokens,
+        controllerChains,
       }),
     )
     const hub = new FakeHub()

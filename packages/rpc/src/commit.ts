@@ -1,3 +1,4 @@
+import type { SignedEvent } from '@kokuin/controller'
 import type { SignedHubStatement } from '@kumiai/hub-chain'
 import { HeadMismatchError } from '@kumiai/hub-protocol'
 import type { HubPublishTransition } from '@kumiai/hub-tunnel'
@@ -5,6 +6,7 @@ import type { HubPublishTransition } from '@kumiai/hub-tunnel'
 export type CommitKind = 'ledger' | 'invite' | 'remove'
 
 export type PendingCommit = {
+  controllerChains?: Array<Array<SignedEvent>>
   commit: Uint8Array
   tokens: Array<string>
   bodies: Array<string>
@@ -17,6 +19,7 @@ export type PendingCommit = {
 }
 
 export type JournalEntry = {
+  controllerChains?: Array<Array<SignedEvent>>
   publishID: string
   expectedHead: string | null
   transition?: HubPublishTransition

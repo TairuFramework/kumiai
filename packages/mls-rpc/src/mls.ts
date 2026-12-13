@@ -335,6 +335,9 @@ export function createGroupMLSWithKeySource({
           }
           return {
             advanced: result.advanced,
+            ...(result.controllerChains?.length
+              ? { controllerChains: result.controllerChains }
+              : {}),
             epochBefore: result.epochBefore,
             epochAfter: result.epochAfter,
           }

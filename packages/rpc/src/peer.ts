@@ -1,4 +1,5 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import type { SignedEvent } from '@kokuin/controller'
 import { normalizeDID } from '@kokuin/token'
 import { defaultJitter, encodeEventFrame } from '@kumiai/broadcast'
 import { deriveBoundTopicID, encodeSignedHubStatement } from '@kumiai/hub-chain'
@@ -1681,6 +1682,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   }
 
   type FrameCommitParams = {
+    controllerChains?: Array<Array<SignedEvent>>
     commit: Uint8Array
     bodies: Array<string>
     tokens: Array<string>
@@ -1692,11 +1694,13 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     bodies,
     tokens,
     framedAt,
+    controllerChains,
   }: FrameCommitParams): Promise<{ payload: Uint8Array; epoch: number }> => {
     const { sealed: sealedEntries, epoch } = await sealCommitCompanion({
       sealEntries: crypto.sealEntries,
       entries: bodies,
       tokens,
+      controllerChains,
     })
     if (framedAt != null && epoch !== framedAt) {
       throw new Error(
@@ -1757,6 +1761,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
     const { payload } = await frameCommit({
       commit: entry.commit,
+      controllerChains: entry.controllerChains,
       bodies: entry.bodies,
       tokens: entry.tokens,
       framedAt: entry.epoch,
@@ -2194,7 +2199,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
   const commitHeld = async (
     buildInput: () => Promise<PendingCommit>,
-    options?: { holdLogSends?: true },
+    options?: { holdLogSends?: true; controllerChains?: Array<Array<SignedEvent>> },
   ): Promise<LaneResult> => {
     const build = wrapCommitBuild(boundary, buildInput)
     await ready
@@ -2273,6 +2278,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           const expectedHead = commitLogHead
           const { payload, epoch: framedEpoch } = await frameCommit({
             commit: pending.commit,
+            controllerChains: [
+              ...(options?.controllerChains ?? []),
+              ...(pending.controllerChains ?? []),
+            ],
             bodies: pending.bodies,
             tokens: pending.tokens,
             framedAt: crypto.frameEpoch(pending.commit),
@@ -2285,6 +2294,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             expectedHead,
             epoch: framedEpoch,
             commit: pending.commit,
+            controllerChains: [
+              ...(options?.controllerChains ?? []),
+              ...(pending.controllerChains ?? []),
+            ],
             bodies: pending.bodies,
             tokens: pending.tokens,
             kind: pending.kind,

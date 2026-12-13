@@ -25,7 +25,7 @@ import {
   parseMLSCredentialIdentity,
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
-import type { ControllerHeadResolutionOptions } from './embedded-resolver.js'
+import type { ControllerHeadCache, ControllerHeadResolutionOptions } from './embedded-resolver.js'
 import { ControllerHeadUnavailableError, createControllerHeadCache } from './embedded-resolver.js'
 import { credentialContext } from './engine/authentication.js'
 import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
@@ -570,6 +570,7 @@ export type GroupHandleDecryptStagedParams = {
 }
 
 export type GroupHandleProcessMessageParams = YieldOptions & {
+  controllerHeadCache?: ControllerHeadCache
   message: Uint8Array
   resolveCarriedTokens?: () => Promise<Array<string>>
   commitPolicy?: CommitPolicy
@@ -1842,7 +1843,7 @@ export class GroupHandle {
     message,
     ...opts
   }: GroupHandleProcessMessageParams): Promise<Uint8Array | null> {
-    const controllerHeadCache = createControllerHeadCache()
+    const controllerHeadCache = opts.controllerHeadCache ?? createControllerHeadCache()
     const decoded = decodeFrame(message)
     if (decoded == null) throw new Error('processMessage: failed to decode MLSMessage')
     return mutexFor(this).run(async () => {

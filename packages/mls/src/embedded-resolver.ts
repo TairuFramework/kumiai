@@ -133,7 +133,7 @@ type HeadAnswerParams = {
   resolveControllerChain?: ResolveControllerChain
 }
 
-type RememberHeadAnswerParams = HeadAnswerParams & { chain: Array<SignedEvent> }
+type RememberHeadAnswerParams = HeadAnswerParams & { chain: Array<SignedEvent>; supplied?: true }
 
 type RecordedVerification = {
   digest: string
@@ -195,6 +195,12 @@ export class ControllerHeadCache extends ControllerFoldScope {
     return super.fold(params)
   }
 
+  #verifiedSources = new Map<string, Array<SignedEvent>>()
+
+  verifiedChains(): Array<Array<SignedEvent>> {
+    return structuredClone([...this.#verifiedSources.values()])
+  }
+
   #answers = new Map<ResolveControllerChain | undefined, Map<string, Array<SignedEvent>>>()
 
   answer({
@@ -207,7 +213,13 @@ export class ControllerHeadCache extends ControllerFoldScope {
     return chain == null ? undefined : structuredClone(chain)
   }
 
-  remember({ controllerID, head, resolveControllerChain, chain }: RememberHeadAnswerParams): void {
+  remember({
+    controllerID,
+    head,
+    resolveControllerChain,
+    chain,
+    supplied,
+  }: RememberHeadAnswerParams): void {
     const key = JSON.stringify([controllerID, head.sequence, head.digest])
     let answers = this.#answers.get(resolveControllerChain)
     if (answers == null) {
@@ -215,6 +227,7 @@ export class ControllerHeadCache extends ControllerFoldScope {
       this.#answers.set(resolveControllerChain, answers)
     }
     answers.set(key, structuredClone(chain))
+    if (supplied) this.#verifiedSources.set(key, structuredClone(chain))
   }
 }
 
@@ -289,6 +302,10 @@ export async function resolveControllerHead({
     options: { ...options, controllerHeadCache },
   })
   if (!folded.ok) throw new LeafBindingError('controller-mismatch')
-  controllerHeadCache?.remember({ ...answerParams, chain: cut })
+  controllerHeadCache?.remember({
+    ...answerParams,
+    chain: cut,
+    ...(supplied == null ? {} : { supplied: true }),
+  })
   return structuredClone(cut)
 }

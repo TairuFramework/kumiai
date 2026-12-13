@@ -1,3 +1,4 @@
+import type { SignedEvent } from '@kokuin/controller'
 import type { SignedHubStatement } from '@kumiai/hub-chain'
 
 import type { RotationTranscript, SignedRotation } from './commit.js'
@@ -64,6 +65,7 @@ export type RecoveryVerdict = {
 )
 export type OpenedRecoveryVerdict = { signer: string; verdict: RecoveryVerdict }
 export type ProcessCommitResult = {
+  controllerChains?: Array<Array<SignedEvent>>
   advanced: boolean
   epochBefore: number
   epochAfter: number
@@ -158,6 +160,7 @@ export type CommitHeader = {
 }
 
 export type CommitContext = {
+  resolveControllerChains?: () => Promise<Array<Array<SignedEvent>>>
   senderDID?: string
   resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
   resolveCarriedTokens?: () => Promise<Array<string>>

@@ -187,49 +187,61 @@ test('a leaf credential carries a head reference and no log', async () => {
   expect(parsed.controller?.head).toEqual(f.bound.head)
   expect(parsed.controller).not.toHaveProperty('prefix')
 })
-test('refuses a head older than the recorded generation floor', async () => {
-  const f = await groups()
-  const registry = structuredClone(f.own.registry)
-  required(registry.controllers.get(f.controllerID)).genFloor = 1
-  await expect(
-    verifyLeafCredential({
-      credential: makeEngineCredential({ identity: f.alice, controller: f.bound }),
-      signaturePublicKey: f.alice.publicKey,
-      deps: {
-        tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
-        judging: () => ({ registry, stage: 'full', mode: 'admit' }),
-      },
-    }),
-  ).rejects.toMatchObject({ reason: 'generation-floor' })
-})
+test.each([false, true])(
+  'refuses a head older than the recorded generation floor with evidence %s',
+  async (evidence) => {
+    const f = await groups()
+    const registry = structuredClone(f.own.registry)
+    required(registry.controllers.get(f.controllerID)).genFloor = 1
+    const controllerHeadCache = createControllerHeadCache()
+    if (evidence) controllerHeadCache.addChainSource(f.chain)
+    await expect(
+      verifyLeafCredential({
+        credential: makeEngineCredential({ identity: f.alice, controller: f.bound }),
+        signaturePublicKey: f.alice.publicKey,
+        deps: {
+          controllerHeadCache,
+          tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
+          judging: () => ({ registry, stage: 'full', mode: 'admit' }),
+        },
+      }),
+    ).rejects.toMatchObject({ reason: 'generation-floor' })
+  },
+)
 
 import { tokenSetOf } from '../src/capability-tokens.js'
 
-test('refuses a grant signed by a key the recorded head denies, reached through an old head', async () => {
-  const f = await groups()
-  const old = await f.binding(f.bob, f.chain.slice(0, 1))
-  const rotation = await rotateChain({
-    seed: new Uint8Array(32).fill(122),
-    profile: 0,
-    did: f.controllerID,
-    chain: f.chain,
-    deny: [keyTarget(required((required(f.chain[0]).event as InceptionEvent).k[0]))],
-  })
-  const registry = await registryForLog({
-    controller: f.controllerID,
-    log: { chain: [...f.chain, rotation], events: [] },
-  })
-  await expect(
-    verifyLeafCredential({
-      credential: makeEngineCredential({ identity: f.bob, controller: old }),
-      signaturePublicKey: f.bob.publicKey,
-      deps: {
-        tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
-        judging: () => ({ registry, stage: 'full', mode: 'admit' }),
-      },
-    }),
-  ).rejects.toMatchObject({ reason: 'denied-issuer' })
-})
+test.each([false, true])(
+  'refuses a grant signed by a denied key with evidence %s',
+  async (evidence) => {
+    const f = await groups()
+    const old = await f.binding(f.bob, f.chain.slice(0, 1))
+    const rotation = await rotateChain({
+      seed: new Uint8Array(32).fill(122),
+      profile: 0,
+      did: f.controllerID,
+      chain: f.chain,
+      deny: [keyTarget(required((required(f.chain[0]).event as InceptionEvent).k[0]))],
+    })
+    const registry = await registryForLog({
+      controller: f.controllerID,
+      log: { chain: [...f.chain, rotation], events: [] },
+    })
+    const controllerHeadCache = createControllerHeadCache()
+    if (evidence) controllerHeadCache.addChainSource(f.chain.slice(0, 1))
+    await expect(
+      verifyLeafCredential({
+        credential: makeEngineCredential({ identity: f.bob, controller: old }),
+        signaturePublicKey: f.bob.publicKey,
+        deps: {
+          controllerHeadCache,
+          tokens: () => ({ held: tokenSetOf(f.tokens), carried: new Map() }),
+          judging: () => ({ registry, stage: 'full', mode: 'admit' }),
+        },
+      }),
+    ).rejects.toMatchObject({ reason: 'denied-issuer' })
+  },
+)
 test('member resolution refuses a head the recorded log does not contain', async () => {
   const f = await fixture()
   const registry = await registryForLog({
@@ -1040,6 +1052,7 @@ test.each(['valid', 'damaged', 'unrelated'] as const)(
     expect(await resolveControllerHead({ ...f, registry, controllerHeadCache: cache })).toEqual(
       f.chain.slice(0, 3),
     )
+    expect(cache.verifiedChains()).toEqual(kind === 'valid' ? [f.chain.slice(0, 3)] : [])
     expect(f.calls()).toBe(kind === 'valid' ? 0 : 1)
     expect(registry).toEqual(before)
     if (kind === 'damaged') {
