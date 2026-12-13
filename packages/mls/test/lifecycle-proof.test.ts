@@ -9,6 +9,7 @@ import {
   deriveKeyMaterial,
   digestOf,
   epochHeads,
+  isControllerLog,
   type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
@@ -326,12 +327,21 @@ describe('authenticated proof attachment', () => {
       } else {
         const unknown = {
           ...rev,
-          event: { ...rev.event, t: 'future', crit: false },
+          event: {
+            v: rev.event.v,
+            t: 'future' as never,
+            i: rev.event.i,
+            g: rev.event.g,
+            s: rev.event.s,
+            p: rev.event.p,
+            crit: false,
+          },
           sigs: [],
-        } as unknown as SignedEvent
+        } satisfies SignedEvent
         proof = [inception, unknown, rev]
         expect((await foldChain({ did: controllerID, chain: proof })).ok).toBe(true)
       }
+      expect(isControllerLog(asControllerLog(proof))).toBe(kind !== 'capability')
       await expect(
         verifyLifecycleProof({
           group,
@@ -347,7 +357,7 @@ describe('authenticated proof attachment', () => {
             },
           }),
         }),
-      ).rejects.toMatchObject({ reason: 'not-authority-signed' })
+      ).rejects.toMatchObject({ reason: kind === 'capability' ? 'no-rev' : 'not-authority-signed' })
     },
   )
 
@@ -1513,10 +1523,11 @@ describe('deny-gaining rotate proofs', () => {
     ).toHaveLength(1 + 1)
   })
 
-  test.each([false, true])('rejects chain revoke proofs with crit=%s', async (crit) => {
+  test.each([false, true])('rejects malformed chain revoke proofs with crit=%s', async (crit) => {
+    expect(isControllerLog(asControllerLog([inception, chainRevoke(crit)]))).toBe(false)
     await expect(
       async () => await authenticate({ proof: [inception, chainRevoke(crit)] }),
-    ).rejects.toThrow(expect.objectContaining({ reason: 'not-authority-signed' }))
+    ).rejects.toThrow(expect.objectContaining({ reason: 'no-rev' }))
   })
 
   test('a reset carrying a denial cannot prove a revoke without recorded history', async () => {

@@ -496,8 +496,16 @@ test('strips skipped events, and rejects wrong-controller, detached and higher-g
   const rev = await revoke([inception], target)
   const skipped = {
     ...rev,
-    event: { ...rev.event, t: 'future', crit: false },
-  } as unknown as SignedEvent
+    event: {
+      v: rev.event.v,
+      t: 'future' as never,
+      i: rev.event.i,
+      g: rev.event.g,
+      s: rev.event.s,
+      p: rev.event.p,
+      crit: false,
+    },
+  } satisfies SignedEvent
   const padded = [inception, skipped, rev]
   const built = await revokeWithProof({ group, deny: [target], log: asControllerLog(padded) })
   expect(built.status).toBe('built')
