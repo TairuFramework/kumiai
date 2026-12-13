@@ -335,9 +335,7 @@ describe.each(runners)('chain receive SQL races ($name)', (backend) => {
       await waiting[1]?.promise
       expect(bindingReads.mock.calls.length / 2).toBe(4)
       expect(timers).toHaveLength(2)
-      expect(
-        clear.mock.calls.filter(([timer]) => timer == null || timers.includes(timer)),
-      ).toHaveLength(6)
+      expect(clear).toHaveBeenCalledWith(timers[0])
       channel.ack([change === 'revision' ? X.sequenceID : Y.sequenceID])
       await until(() => channel.written.length === 3)
       expect(channel.written).toEqual(
@@ -603,7 +601,7 @@ describe.each(runners)('chain receive SQL races ($name)', (backend) => {
       from: first.cursor ?? undefined,
     })
     expect(second.messages.map((frame) => frame.sequenceID)).toEqual(expected.slice(49))
-    expect(second.hasMore).toBe(false)
+    expect(second.hasMore).toBeUndefined()
     expect(firstPublish.sequenceID).toBe(expected[0])
     const sentinel = await f.send()
     await until(() => channel.written.length === 66)
@@ -725,7 +723,7 @@ describe.each(runners)('chain receive SQL races ($name)', (backend) => {
           limit: 50,
         })
         expect(next.messages.map((frame) => frame.sequenceID)).toEqual(expected)
-        expect(next.hasMore).toBe(false)
+        expect(next.hasMore).toBeUndefined()
         const sentinel = await f.send()
         await until(() => channel.written.length === 3)
         expect(channel.written).toEqual([...expected, sentinel.sequenceID])

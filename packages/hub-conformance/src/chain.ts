@@ -517,9 +517,11 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       expect(await store.getChainVersion({ chainID })).toBeGreaterThan(params.expect.version)
       await expect(store.fetchPending(params)).rejects.toThrow(StaleViewError)
       expect(await store.fetch({ recipientDID: did })).toEqual(mailbox)
-      expect(await store.fetchPending({ ...params, expect: (await read({ did })).expect })).toEqual(
-        before,
-      )
+      const after = await store.fetchPending({ ...params, expect: (await read({ did })).expect })
+      expect(after.messages).toEqual(before.messages)
+      expect(after.cursor).toBe(before.cursor)
+      expect(after.hasMore).toBe(before.hasMore)
+      expect(after.scannedThrough).toBeTypeOf('string')
     })
 
     test('pending pages filter before limit and hasMore', async () => {
@@ -1241,6 +1243,119 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await expect(
         store.fetchTopic({ subscriberDID: DID, topicID, expectedBinding: null }),
       ).rejects.toThrow(StaleViewError)
+    })
+
+    test('member replay refuses a different proved sender before and after payload deletion', async () => {
+      const { store, chain, root, topicID } = await readSetup()
+      const input = declaredMember({ chainID: chain.chainID, topicID, nodeID: root.nodeID })
+      const accepted = await store.publish(input)
+      const senderDID = 'did:key:other-member'
+      await store.recordProof({ chainID: chain.chainID, did: senderDID, nodeID: root.nodeID })
+      const conflicting = { ...input, senderDID }
+      await expect(store.publish(conflicting)).rejects.toThrow(InvalidStatementError)
+      await store.trim({ topicID, before: '999999999999' })
+      await expect(store.publish(conflicting)).rejects.toThrow(InvalidStatementError)
+      await expect(store.publish(input)).resolves.toMatchObject({
+        sequenceID: accepted.sequenceID,
+        nodeID: root.nodeID,
+        deduped: true,
+      })
+    })
+
+    test('unbound-only delivery pages filter bound rows before pagination', async () => {
+      const { store, root, topicID, publish } = await readSetup()
+      const did = DID
+      const unbound = 'unbound-only-topic'
+      await store.subscribe({ subscriberDID: did, topicID: unbound })
+      const visible: Array<string> = []
+      for (let index = 0; index < 4; index++) {
+        await publish(root.nodeID)
+        visible.push(
+          (
+            await store.publish({
+              senderDID: 'did:key:unbound-writer',
+              retain: 'log',
+              topicID: unbound,
+              payload: new Uint8Array([index]),
+            })
+          ).sequenceID,
+        )
+      }
+      const first = await store.fetch({ recipientDID: did, unboundOnly: true, limit: 2 })
+      expect(first.messages.map((message) => message.sequenceID)).toEqual(visible.slice(0, 2))
+      expect(first).toMatchObject({ cursor: visible[1], hasMore: true })
+      const second = await store.fetch({
+        recipientDID: did,
+        unboundOnly: true,
+        after: first.cursor ?? undefined,
+        limit: 2,
+      })
+      expect(second.messages.map((message) => message.sequenceID)).toEqual(visible.slice(2))
+      expect(second.hasMore).toBeUndefined()
+      expect(second.messages.every((message) => message.topicID !== topicID)).toBe(true)
+      expect(
+        (await store.fetchTopic({ subscriberDID: did, topicID: unbound })).messages[0],
+      ).toHaveProperty('nodeID', null)
+      expect(
+        (await store.fetch({ recipientDID: did, unboundOnly: true, after: visible[3] })).hasMore,
+      ).toBeUndefined()
+    })
+
+    test.each(['member', 'rendezvous'] as const)(
+      'stale expectation precedes invalid %s liveHead shape',
+      async (kind) => {
+        const { store, chain, root, topicID } = await readSetup()
+        const liveHead = {
+          chainID: chain.chainID,
+          node: root.nodeID,
+          expect: await expectation({ store, chainID: chain.chainID, did: DID }),
+        }
+        const topic = kind === 'member' ? topicID : chain.rendezvousTopicID
+        await expect(
+          store.fetchTopic({ subscriberDID: DID, topicID: topic, liveHead }),
+        ).rejects.toThrow(InvalidStatementError)
+        await expect(
+          store.fetchTopic({
+            subscriberDID: DID,
+            topicID: topic,
+            liveHead: {
+              ...liveHead,
+              expect: { ...liveHead.expect, version: liveHead.expect.version + 1 },
+            },
+          }),
+        ).rejects.toThrow(StaleViewError)
+      },
+    )
+
+    test('pending scan watermark advances through a held-only tail in the same snapshot', async () => {
+      const { store, chain, root, topicID, publish } = await readSetup()
+      const recipientDID = 'did:key:held-tail'
+      await store.recordRendezvousProof({ chainID: chain.chainID, did: recipientDID })
+      await store.subscribe({
+        subscriberDID: recipientDID,
+        topicID,
+        chain: { chainID: chain.chainID, kind: 'member' },
+      })
+      const held = await publish(root.nodeID)
+      const page = await store.fetchPending({
+        recipientDID,
+        chainID: chain.chainID,
+        expect: await expectation({ store, chainID: chain.chainID, did: recipientDID }),
+        limit: 2,
+      })
+      expect(page.messages).toEqual([])
+      expect(page.cursor).toBeNull()
+      expect(page.hasMore).toBeUndefined()
+      expect(page.scannedThrough).toBeTypeOf('string')
+      expect((page.scannedThrough ?? '') >= held.sequenceID).toBe(true)
+      await store.recordProof({ chainID: chain.chainID, did: recipientDID, nodeID: root.nodeID })
+      const released = await store.fetchPending({
+        recipientDID,
+        chainID: chain.chainID,
+        expect: await expectation({ store, chainID: chain.chainID, did: recipientDID }),
+        limit: 2,
+      })
+      expect(released.messages.map((message) => message.sequenceID)).toEqual([held.sequenceID])
     })
 
     test('publish dedup is bound to the topic before checking its head', async () => {
@@ -2792,12 +2907,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const afterBobProof = await memberState(store, data)
       await expect(
         store.publish({ ...input, senderDID: 'did:key:bob', chain: { ...input.chain, nodeID: C } }),
-      ).resolves.toMatchObject({
-        sequenceID: first.sequenceID,
-        nodeID: root.nodeID,
-        deduped: true,
-        storedBytes: 0,
-      })
+      ).rejects.toBeInstanceOf(InvalidStatementError)
       await expect(
         store.publish({ ...input, publishID: crypto.randomUUID() }),
       ).rejects.toBeInstanceOf(StaleEpochError)
@@ -3175,6 +3285,53 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
     })
 
     for (const state of ['superseded', 'dead'] as const) {
+      test(`binding names the first of multiple ${state} proof nodes in JavaScript order`, async () => {
+        const { store, chain, root, topicIDs, adopt } = await setup()
+        const did = 'did:key:binding-reader'
+        const nodeIDs: Array<string> = []
+        let parent = root
+        let expectedHead: string | null = null
+        for (const [index, seed] of [34, 36, 20].entries()) {
+          const rotation = rotationFixture({ chain, parent, seed, expectedHead })
+          const result = await store.publish(rotation)
+          const childID = rotation.chain.child.nodeID
+          if (index < 2) nodeIDs.push(childID)
+          if (state === 'superseded' || index === 2) {
+            await adopt({
+              parentID: parent.nodeID,
+              childID,
+              seq: state === 'superseded' ? index + 1 : 1,
+            })
+          }
+          if (state === 'superseded') {
+            const child = await store.getNode({ chainID: chain.chainID, nodeID: childID })
+            if (child == null) throw new Error('Missing child')
+            parent = child
+            await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: childID })
+          }
+          expectedHead = result.sequenceID
+        }
+        expect(nodeIDs.map((nodeID) => nodeID[0])).toEqual(['V', 'a'])
+        for (const nodeID of [...nodeIDs].reverse()) {
+          await store.recordProof({ chainID: chain.chainID, did, nodeID })
+          expect((await store.getNode({ chainID: chain.chainID, nodeID }))?.state).toBe(state)
+        }
+        const input = { chainID: chain.chainID, did, topicIDs: topicIDs.slice(2) }
+        const error =
+          state === 'dead' ? new SupersededError(nodeIDs[0]) : new StaleEpochError(nodeIDs[0])
+        const binding = store.bindTopics(input)
+        await expect(binding).rejects.toBeInstanceOf(error.constructor)
+        await expect(binding).rejects.toHaveProperty('message', error.message)
+        if (state === 'dead') {
+          await store.recordProof({ chainID: chain.chainID, did, nodeID: root.nodeID })
+          await expect(store.bindTopics(input)).rejects.toThrow(new StaleEpochError(root.nodeID))
+        }
+        expect(await store.getTopicBinding({ topicID: topicIDs[2] })).toBeNull()
+        expect(await store.getTopicBinding({ topicID: topicIDs[3] })).toBeNull()
+      })
+    }
+
+    for (const state of ['superseded', 'dead'] as const) {
       test(`refuses binding at a ${state} proof node`, async () => {
         const store = await createStore()
         const { chain, root, topicIDs } = fixture()
@@ -3184,7 +3341,9 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         ).toBe(false)
         await expect(
           store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: topicIDs.slice(2) }),
-        ).rejects.toThrow(state === 'dead' ? SupersededError : StaleEpochError)
+        ).rejects.toThrow(
+          state === 'dead' ? new SupersededError(root.nodeID) : new StaleEpochError(root.nodeID),
+        )
         expect(await store.getTopicBinding({ topicID: topicIDs[2] })).toBeNull()
       })
     }

@@ -80,6 +80,7 @@ export type FetchTopicResult = {
 }
 
 export type FetchParams = {
+  unboundOnly?: true
   recipientDID: string
   after?: string
   limit?: number
@@ -95,6 +96,7 @@ export type FetchPendingParams = {
 }
 
 export type FetchResult = {
+  scannedThrough?: string
   messages: Array<StoredMessage>
   cursor: string | null
   hasMore?: boolean

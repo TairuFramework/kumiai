@@ -114,7 +114,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   const nodeRemovals = new Map<string, Map<string, string>>()
   const removedThrough = new Map<string, string>()
   const deliveries = new Map<string, Array<string>>()
-  const publishRecords = new Map<string, { sequenceID: string; nodeID: string | null }>()
+  const publishRecords = new Map<
+    string,
+    { sequenceID: string; nodeID: string | null; senderDID: string }
+  >()
   const subscriptions = new Map<string, Map<string, { retention: number; generation: string }>>()
   let subscriptionCounter = 0n
   const subsByDID = new Map<string, Set<string>>()
@@ -311,10 +314,13 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       const proven = proofNodes.get(chainID)?.get(did)
       if (proven == null || proven.size === 0) throw new ProofRequiredError(did)
       const chainNodes = nodes.get(chainID)
-      const possessed = [...proven].map((nodeID) => chainNodes?.get(nodeID))
+      const possessed = [...proven].sort().map((nodeID) => chainNodes?.get(nodeID))
       if (!possessed.some((node) => node?.state === 'live')) {
-        if (possessed.some((node) => node?.state === 'superseded')) throw new StaleEpochError(did)
-        throw new SupersededError(did)
+        const superseded = possessed.find((node) => node?.state === 'superseded')
+        if (superseded != null) throw new StaleEpochError(superseded.nodeID)
+        const dead = possessed.find((node) => node?.state === 'dead')
+        if (dead == null) throw new NodeUnknownError(chainID)
+        throw new SupersededError(dead.nodeID)
       }
       for (const topicID of topicIDs) {
         const binding = bindings.get(topicID)
@@ -521,6 +527,8 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       if (rotation == null && params.publishID != null) {
         const accepted = publishRecords.get(JSON.stringify([params.topicID, params.publishID]))
         if (accepted !== undefined) {
+          if (input?.kind === 'member' && accepted.senderDID !== params.senderDID)
+            throw new InvalidStatementError('Publish replay sender mismatch')
           return {
             sequenceID: accepted.sequenceID,
             nodeID: accepted.nodeID,
@@ -552,6 +560,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       const sequenceID = formatSequenceID(counter)
       if (rotation == null && params.publishID != null) {
         publishRecords.set(JSON.stringify([params.topicID, params.publishID]), {
+          senderDID: params.senderDID,
           sequenceID,
           nodeID,
         })
@@ -659,7 +668,18 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
         did: params.recipientDID,
         expect: params.expect,
       })
-      const available = (deliveries.get(params.recipientDID) ?? []).filter((sequenceID) => {
+      const pending = deliveries.get(params.recipientDID) ?? []
+      let start = 0
+      if (params.from != null) {
+        let end = pending.length
+        while (start < end) {
+          const middle = Math.floor((start + end) / 2)
+          const sequenceID = pending[middle]
+          if (sequenceID != null && sequenceID < params.from) start = middle + 1
+          else end = middle
+        }
+      }
+      const available = pending.slice(start).filter((sequenceID) => {
         const entry = entries.get(sequenceID)
         return (
           entry != null &&
@@ -667,9 +687,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
           (bindings.get(entry.topicID)?.kind === 'rendezvous'
             ? proof.rendezvous || proof.epochProven
             : entry.nodeID != null &&
-              proofNodes.get(params.chainID)?.get(params.recipientDID)?.has(entry.nodeID) ===
-                true) &&
-          (params.from == null || sequenceID >= params.from)
+              proofNodes.get(params.chainID)?.get(params.recipientDID)?.has(entry.nodeID) === true)
         )
       })
       const messages = available.slice(0, params.limit).flatMap((sequenceID) => {
@@ -686,6 +704,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
       return {
         messages,
         cursor: messages.at(-1)?.sequenceID ?? null,
+        scannedThrough: formatSequenceID(counter),
         ...(available.length > params.limit ? { hasMore: true } : {}),
       }
     },
@@ -725,7 +744,10 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
         }
       }
 
-      const available = pending.slice(startIndex)
+      const available = pending.slice(startIndex).filter((sequenceID) => {
+        const entry = entries.get(sequenceID)
+        return !params.unboundOnly || (entry != null && !bindings.has(entry.topicID))
+      })
       const limit = params.limit ?? available.length
       const selected = available.slice(0, limit)
       const hasMore = available.length > limit
@@ -765,8 +787,6 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
         throw new StaleViewError('Topic binding changed')
       if (binding != null && state == null)
         throw new ProofRequiredError('Bound read requires authority')
-      if (params.liveHead != null && binding?.kind !== 'commit')
-        throw new InvalidStatementError('Live head requires commit binding')
       const proof =
         state == null
           ? null
@@ -776,6 +796,8 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
               expect: state.expect,
             })
       if (params.liveHead != null) {
+        if (binding?.kind !== 'commit')
+          throw new InvalidStatementError('Live head requires commit binding')
         if (!proof?.epochProven && !proof?.rendezvous)
           throw new ProofRequiredError('Missing read authority')
         return {

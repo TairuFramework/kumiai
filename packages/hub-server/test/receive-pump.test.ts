@@ -201,6 +201,169 @@ async function until(check: () => boolean | Promise<boolean>) {
 }
 
 describe('chain receive pump', () => {
+  test('plain triggers resume beyond delivered pages and a held-only tail', async () => {
+    const f = await fixture()
+    const visible = await f.send(120)
+    await f.rotate()
+    const held = await f.send(80)
+    const scans = vi.fn(f.store.fetchPending)
+    const store: HubStore = { ...f.store, fetchPending: scans }
+    const credit = new ReceiveCredit({ frames: 1000, bytes: 10000, timeout: 60000, onTimeout() {} })
+    onTestFinished(() => credit.close())
+    const written: Array<string> = []
+    const pump = new ReceivePump({
+      store,
+      cache: createChainCache({ store }),
+      chainID,
+      did: WITNESS,
+      credit,
+      bytes: () => 1,
+      write: async (message) => {
+        written.push(message.sequenceID)
+      },
+      report: (error) => {
+        throw error
+      },
+      finish() {},
+      active: () => true,
+    })
+    pump.trigger()
+    await until(() => written.length === visible.length)
+    await nextTurn()
+    expect(scans).toHaveBeenCalledTimes(3)
+    const cursors: Array<string | undefined> = []
+    const expectedCursors: Array<string | undefined> = []
+    for (let index = 0; index < 5; index++) {
+      const previous = held.at(-1)
+      held.push(...(await f.send()))
+      pump.trigger()
+      await nextTurn()
+      cursors.push(scans.mock.calls.at(-1)?.[0].from)
+      expectedCursors.push(previous)
+    }
+    console.info('Pump plain-trigger work counts', {
+      startupPages: 3,
+      plainTriggers: 5,
+      totalPages: scans.mock.calls.length,
+    })
+    expect(scans).toHaveBeenCalledTimes(8)
+    expect(cursors).toEqual(expectedCursors)
+    expect(written).toEqual(visible)
+    await f.advance()
+    pump.trigger()
+    await until(() => written.length === visible.length + held.length)
+    await nextTurn()
+    expect(written).toEqual([...visible, ...held])
+    const beforeDuplicate = scans.mock.calls.length
+    pump.proved()
+    await nextTurn()
+    expect(scans.mock.calls[beforeDuplicate]?.[0].from).toBeUndefined()
+    expect(written).toEqual([...visible, ...held])
+    console.info('Pump work counts', {
+      startupPages: 3,
+      plainTriggers: 5,
+      pagesBeforeProof: 8,
+      cursors,
+    })
+  })
+
+  test('reconnect legacy drain loads only unbound rows alongside a held backlog', async () => {
+    const base = createMemoryStore()
+    const fetch = vi.fn(base.fetch)
+    const store: HubStore = { ...base, fetch }
+    const f = await fixture({ store })
+    await f.rotate()
+    await f.send(120)
+    await base.subscribe({ subscriberDID: WITNESS, topicID: 'unbound' })
+    const visible: Array<string> = []
+    for (let index = 0; index < 2; index++)
+      visible.push(
+        (await base.publish({ senderDID: DID, topicID: 'unbound', payload: new Uint8Array([1]) }))
+          .sequenceID,
+      )
+    const channel = f.open()
+    await until(() => channel.written.length === 2)
+    await nextTurn()
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual(visible)
+    const rows = (await Promise.all(fetch.mock.results.map((result) => result.value))).reduce(
+      (count, page) => count + page.messages.length,
+      0,
+    )
+    console.info('Legacy reconnect work counts', {
+      held: 120,
+      storeCalls: fetch.mock.calls.length,
+      loadedRows: rows,
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(rows).toBe(2)
+  })
+
+  test('uncontended credit reuses the page summary for forty frames', async () => {
+    const f = await fixture()
+    const ids = await f.send(40)
+    const getChainVersion = vi.fn(f.store.getChainVersion)
+    const getProof = vi.fn(f.store.getProof)
+    const store: HubStore = { ...f.store, getChainVersion, getProof }
+    const credit = new ReceiveCredit({ frames: 50, bytes: 10000, timeout: 60000, onTimeout() {} })
+    onTestFinished(() => credit.close())
+    const written: Array<string> = []
+    const pump = new ReceivePump({
+      store,
+      cache: createChainCache({ store }),
+      chainID,
+      did: WITNESS,
+      credit,
+      bytes: () => 1,
+      write: async (message) => {
+        written.push(message.sequenceID)
+      },
+      report: (error) => {
+        throw error
+      },
+      finish() {},
+      active: () => true,
+    })
+    pump.trigger()
+    await until(() => written.length === ids.length)
+    expect(written).toEqual(ids)
+    expect(getChainVersion).toHaveBeenCalledTimes(2)
+    expect(getProof).toHaveBeenCalledTimes(2)
+    console.info('Pump summary work counts', {
+      frames: ids.length,
+      versions: getChainVersion.mock.calls.length,
+      proofs: getProof.mock.calls.length,
+    })
+  })
+
+  test('direct live delivery refuses bound frames without chain routing', async () => {
+    const f = await fixture()
+    await f.rotate()
+    const channel = f.open()
+    await until(() => f.registry.isOnline(WITNESS))
+    await nextTurn()
+    const send = f.registry.getClient(WITNESS)?.sendMessage
+    if (send == null) throw new Error('Missing receive writer')
+    for (const nodeID of [undefined, childID, rootID]) {
+      send({
+        sequenceID: `direct-${nodeID}`,
+        senderDID: DID,
+        topicID: memberTopic,
+        nodeID,
+        payload: new Uint8Array([1]),
+      })
+    }
+    send({
+      sequenceID: 'unbound-barrier',
+      senderDID: DID,
+      topicID: 'unbound',
+      payload: new Uint8Array([1]),
+    })
+    await until(() => channel.written.some((frame) => frame.sequenceID === 'unbound-barrier'))
+    expect(channel.written.map((frame) => frame.sequenceID)).toEqual(['unbound-barrier'])
+    await f.send(1, rootID)
+    await until(() => channel.written.length === 2)
+  })
+
   test('a bound publish notification delayed past the drain does not redeliver the pending frame', async () => {
     const base = createMemoryStore()
     const committed = Promise.withResolvers<void>()
@@ -1497,7 +1660,7 @@ describe('channel receive credit', () => {
     })
     expect(await credit.acquire(1)).toBe(true)
     let acquired = false
-    const waiter = credit.acquire(1).then((ok) => {
+    const waiter = Promise.resolve(credit.acquire(1)).then((ok) => {
       acquired = ok
     })
     await vi.advanceTimersByTimeAsync(20)
@@ -1514,11 +1677,11 @@ describe('channel receive credit', () => {
     onTestFinished(() => credit.close())
     expect(await credit.acquire(6)).toBe(true)
     const order: Array<string> = []
-    const large = credit.acquire(8).then((ok) => {
+    const large = Promise.resolve(credit.acquire(8)).then((ok) => {
       if (ok) order.push('large')
       return ok
     })
-    const small = credit.acquire(1).then((ok) => {
+    const small = Promise.resolve(credit.acquire(1)).then((ok) => {
       if (ok) order.push('small')
       return ok
     })

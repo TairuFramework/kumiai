@@ -636,15 +636,18 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
             .onRef('node.chain_id', '=', 'proof.chain_id')
             .onRef('node.node_id', '=', 'proof.node_id'),
         )
-        .select('node.state')
-        .distinct()
+        .select(['node.state', 'node.node_id'])
         .where('proof.chain_id', '=', chainID)
         .where('proof.did', '=', did)
         .execute()
       if (possessed.length === 0) throw new ProofRequiredError(did)
       if (!possessed.some((node) => node.state === 'live')) {
-        if (possessed.some((node) => node.state === 'superseded')) throw new StaleEpochError(did)
-        throw new SupersededError(did)
+        possessed.sort((a, b) => (a.node_id < b.node_id ? -1 : a.node_id > b.node_id ? 1 : 0))
+        const superseded = possessed.find((node) => node.state === 'superseded')
+        if (superseded != null) throw new StaleEpochError(superseded.node_id)
+        const dead = possessed.find((node) => node.state === 'dead')
+        if (dead == null) throw new NodeUnknownError(chainID)
+        throw new SupersededError(dead.node_id)
       }
       for (const topicID of sortedTopicIDs) {
         const binding = await trx
@@ -955,11 +958,13 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       if (rotation == null && publishParams.publishID != null) {
         const existing = await trx
           .selectFrom('hub_publish_ids')
-          .select(['sequence_id', 'node_id'])
+          .select(['sequence_id', 'node_id', 'sender_did'])
           .where('topic_id', '=', topicID)
           .where('publish_id', '=', publishParams.publishID)
           .executeTakeFirst()
         if (existing != null) {
+          if (input?.kind === 'member' && existing.sender_did !== senderDID)
+            throw new InvalidStatementError('Publish replay sender mismatch')
           if (existing.sequence_id == null) throw new Error('Incomplete publish-id record')
           return {
             sequenceID: existing.sequence_id,
@@ -979,6 +984,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
             topic_id: topicID,
             publish_id: publishParams.publishID,
             sequence_id: null,
+            sender_did: senderDID,
             node_id: nodeID,
             recorded_at: wallNow(),
           })
@@ -1216,7 +1222,17 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
       const cursor = messages.at(-1)?.sequenceID ?? null
 
-      return { messages, cursor, hasMore }
+      const sequence = await trx
+        .selectFrom('hub_sequence')
+        .select('counter')
+        .where('id', '=', 0)
+        .executeTakeFirstOrThrow()
+      return {
+        messages,
+        cursor,
+        scannedThrough: String(sequence.counter).padStart(12, '0'),
+        ...(hasMore ? { hasMore: true } : {}),
+      }
     })
   }
 
@@ -1255,6 +1271,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       .where('hub_deliveries.recipient_did', '=', fetchParams.recipientDID)
       .orderBy('hub_messages.sequence_id', 'asc')
 
+    if (fetchParams.unboundOnly) query = query.where('hub_chain_bindings.topic_id', 'is', null)
+
     if (fetchParams.after != null) {
       query = query.where('hub_messages.sequence_id', '>', fetchParams.after)
     }
@@ -1287,7 +1305,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
 
     const cursor = messages.at(-1)?.sequenceID ?? null
 
-    return { messages, cursor, hasMore }
+    return { messages, cursor, ...(hasMore ? { hasMore: true } : {}) }
   }
 
   async function fetchTopic(fetchParams: FetchTopicParams): Promise<FetchTopicResult> {
@@ -1454,7 +1472,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         senderDID: row.sender_did,
         topicID: row.topic_id,
         payload: toBytes(row.payload),
-        ...(binding == null ? {} : { nodeID: row.node_id }),
+        nodeID: row.node_id,
         ...transitionFields(row),
         logPosition: row.sequence_id,
       }))

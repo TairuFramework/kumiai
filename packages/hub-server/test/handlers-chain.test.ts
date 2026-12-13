@@ -1467,8 +1467,15 @@ describe('chain handlers', () => {
       ...base,
       async fetch(params) {
         for (let index = 0; index < 2; index++) {
+          const published = await base.publish({
+            senderDID: DID,
+            topicID: memberTopic,
+            payload: root.publicKey,
+            chain: { chainID, kind: 'member', nodeID: rootID },
+          })
           registry.getClient(WITNESS)?.sendMessage?.({
-            sequenceID: `live-${index}`,
+            chainID,
+            sequenceID: published.sequenceID,
             senderDID: DID,
             topicID: memberTopic,
             payload: root.publicKey,
@@ -2623,13 +2630,11 @@ describe('chain handlers', () => {
     async (hasProof) => {
       const base = createMemoryStore()
       const abort = new AbortController()
-      let fetches = 0
       const store: HubStore = {
         ...base,
         async fetch(params) {
           const result = await base.fetch({ ...params, limit: 1 })
-          fetches++
-          if (!hasProof && fetches === 2) abort.abort()
+          if (!hasProof) abort.abort()
           return result
         },
       }

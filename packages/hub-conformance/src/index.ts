@@ -52,13 +52,38 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
             limit: 2,
           })
           expect(page).toMatchObject({ messages: [], cursor: null })
-          expect(page.hasMore ?? false).toBe(false)
+          expect(page.hasMore).toBeUndefined()
         }
         expect(
           (await store.fetch({ recipientDID: BOB })).messages.map((message) => message.sequenceID),
         ).toContain(published.sequenceID)
       })
     }
+
+    test('unbound store frames carry null node IDs and exhausted pages omit hasMore', async () => {
+      const store = await createStore()
+      await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
+      const first = await store.publish({
+        senderDID: ALICE,
+        topicID: TOPIC,
+        payload: payload(1),
+        retain: 'log',
+      })
+      const topic = await store.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
+      expect(topic.messages[0]).toHaveProperty('nodeID', null)
+      for (const unboundOnly of [undefined, true] as const) {
+        const page = await store.fetch({ recipientDID: BOB, unboundOnly, limit: 1 })
+        expect(page.messages.map((message) => message.sequenceID)).toEqual([first.sequenceID])
+        expect(page.hasMore).toBeUndefined()
+        const empty = await store.fetch({
+          recipientDID: BOB,
+          unboundOnly,
+          after: first.sequenceID,
+          limit: 1,
+        })
+        expect(empty).toEqual({ messages: [], cursor: null })
+      }
+    })
 
     test('unbound pages respect the exclusive cursor and count and finish at the retained head', async () => {
       const store = await createStore()

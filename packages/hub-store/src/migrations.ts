@@ -321,6 +321,7 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
 
         await db.schema
           .createTable('hub_publish_ids')
+          .addColumn('sender_did', t.text, (col) => col.notNull())
           .addColumn('topic_id', t.text, (col) => col.notNull())
           .addColumn('publish_id', t.text, (col) => col.notNull())
           .addColumn('sequence_id', t.text)

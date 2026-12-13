@@ -63,6 +63,7 @@ export type HubTables = {
     counter: number
   }
   hub_publish_ids: {
+    sender_did: string
     topic_id: string
     publish_id: string
     sequence_id: string | null

@@ -887,7 +887,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           topicID,
           binding,
         })
-        if (allowed.kind !== 'unbound') return allowed.kind !== 'denied'
+        if (allowed.kind !== 'unbound') return false
         const key = `${clientDID} ${topicID}`
         const now = monotonicNow()
         const cached = authCache.get(key)
@@ -1121,6 +1121,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         while (!tornDown) {
           const result = await store.fetch({
             recipientDID: clientDID,
+            unboundOnly: true,
             after: cursor ?? undefined,
             limit: 50,
           })

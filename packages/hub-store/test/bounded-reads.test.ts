@@ -123,6 +123,61 @@ function rowCounter() {
 describe.each(databases)('bounded chain reads ($name)', ({ name, backend }) => {
   afterEach(() => backend.cleanup())
 
+  test('legacy unbound-only query excludes held rows before its limit', async () => {
+    const db = await backend.open()
+    db.register(createHubStoreDefinition())
+    const store = await getHubStore(db)
+    const tables = await hubTables(db)
+    const { chain, root, topicIDs } = chainFixture()
+    await store.registerChain({ chain, root })
+    await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: root.nodeID })
+    const topicID = topicIDs[2]
+    await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicID] })
+    const recipientDID = 'did:key:recipient'
+    await store.subscribe({
+      subscriberDID: recipientDID,
+      topicID,
+      chain: { chainID: chain.chainID, kind: 'member' },
+    })
+    const rows = Array.from({ length: 120 }, (_, index) => ({
+      sequence_id: String(index + 1).padStart(12, '0'),
+      sender_did: DID,
+      topic_id: topicID,
+      payload: new Uint8Array([1]),
+      stored_at: 1,
+      retain: 'mailbox',
+      node_id: root.nodeID,
+    }))
+    await tables.insertInto('hub_messages').values(rows).execute()
+    await tables
+      .insertInto('hub_deliveries')
+      .values(rows.map(({ sequence_id }) => ({ sequence_id, recipient_did: recipientDID })))
+      .execute()
+    await tables.updateTable('hub_sequence').set({ counter: 120 }).where('id', '=', 0).execute()
+    await store.subscribe({ subscriberDID: recipientDID, topicID: 'unbound' })
+    const visible = await store.publish({
+      senderDID: DID,
+      topicID: 'unbound',
+      payload: new Uint8Array([1]),
+    })
+    const counter = readWorkCounter(tables)
+    const reader = createHubStore({ db: tables.withPlugin(counter.plugin), adapter: db.adapter })
+    const page = await reader.fetch({ recipientDID, unboundOnly: true, limit: 50 })
+    console.info('Legacy SQL work counts', {
+      backend: name,
+      held: 120,
+      queries: counter.queries.length,
+      loadedRows: counter.queries[0]?.rows,
+    })
+    expect(page.messages.map((message) => message.sequenceID)).toEqual([visible.sequenceID])
+    expect(page.hasMore).toBeUndefined()
+    expect(counter.queries).toHaveLength(1)
+    expect(counter.queries[0]?.rows).toBe(1)
+    expect(normaliseSQL(counter.queries[0]?.sql ?? '')).toContain(
+      'hub_chain_bindings.topic_id is null',
+    )
+  })
+
   test('ordinary reads do not materialise trees or H', async () => {
     const db = await backend.open()
     db.register(createHubStoreDefinition())
@@ -323,7 +378,9 @@ describe.each(databases)('bounded chain reads ($name)', ({ name, backend }) => {
           expect(counter.queries.flatMap((query) => query.parameters).some(Array.isArray)).toBe(
             false,
           )
-          const pageRows = counter.queries.at(-1)?.rows
+          const pageRows = counter.queries.findLast((query) =>
+            query.source.includes(mode === 'pending' ? 'hub_deliveries' : 'hub_messages'),
+          )?.rows
           expect(pageRows).toBeLessThanOrEqual(
             mode === 'pending' ? requestedLimit + 1 : metadata ? 0 : requestedLimit,
           )

@@ -24,8 +24,17 @@ export class ReceiveCredit {
     this.#params = params
   }
 
-  acquire(bytes: number): Promise<boolean> {
-    if (this.#closed) return Promise.resolve(false)
+  acquire(bytes: number): boolean | Promise<boolean> {
+    if (this.#closed) return false
+    if (
+      this.#waiters.length === 0 &&
+      (this.#frames === 0 ||
+        (this.#frames < this.#params.frames && this.#bytes + bytes <= this.#params.bytes))
+    ) {
+      this.#frames++
+      this.#bytes += bytes
+      return true
+    }
 
     return new Promise((resolve) => {
       this.#waiters.push({ bytes, resolve })
@@ -102,6 +111,7 @@ export class ReceivePump {
   #rerun = false
   #delivered = new Set<string>()
   #acked = new Set<string>()
+  #scan: { generation: number; expect: ViewExpectation; from?: string } | undefined
 
   constructor(params: ReceivePumpParams) {
     this.#params = params
@@ -154,7 +164,14 @@ export class ReceivePump {
       if (expect == null) continue
       const acked = new Set(this.#acked)
       const stillPending = new Set<string>()
-      let from: string | undefined
+      const previous = this.#scan
+      let from =
+        previous?.generation === generation &&
+        previous.expect.version === expect.version &&
+        previous.expect.proof.revision === expect.proof.revision
+          ? previous.from
+          : undefined
+      this.#scan = undefined
       scan: while (params.active()) {
         if (generation !== this.#generation) break
         let page: FetchResult
@@ -202,11 +219,13 @@ export class ReceivePump {
           }
           if (generation !== this.#generation) break scan
           const bytes = params.bytes(message)
-          if (!(await params.credit.acquire(bytes))) return
+          const acquired = params.credit.acquire(bytes)
+          const waited = typeof acquired !== 'boolean'
+          if (!(await acquired)) return
           let transferred = false
           try {
             if (!params.active()) return
-            const current = await this.#expectation()
+            const current = waited ? await this.#expectation() : expect
             if (!params.active()) return
             if (
               generation !== this.#generation ||
@@ -224,6 +243,7 @@ export class ReceivePump {
           }
         }
         if (!page.hasMore || page.cursor == null || page.cursor === from) {
+          this.#scan = { generation, expect, from: page.scannedThrough ?? page.cursor ?? from }
           for (const id of acked) if (!stillPending.has(id)) this.#acked.delete(id)
           break
         }
