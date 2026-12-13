@@ -2725,47 +2725,51 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       ).resolves.toBeUndefined()
     })
 
-    test('binding finds any live proof', async () => {
-      for (const deadLast of [false, true]) {
-        for (const lateP of [false, true]) {
-          const { store, chain, root, rotation, proof, topicIDs, adopt } = await setup()
-          await store.publish(rotation)
-          const C = rotation.chain.child
+    test.each([
+      { deadLast: false, lateP: false },
+      { deadLast: false, lateP: true },
+      { deadLast: true, lateP: false },
+      { deadLast: true, lateP: true },
+    ])(
+      'binding finds any live proof (deadLast $deadLast, lateP $lateP)',
+      async ({ deadLast, lateP }) => {
+        const { store, chain, root, rotation, proof, topicIDs, adopt } = await setup()
+        await store.publish(rotation)
+        const C = rotation.chain.child
+        await store.recordProof({ ...proof, nodeID: C.nodeID })
+        if (deadLast) {
+          const sibling = rotationFixture({
+            chain,
+            parent: root,
+            seed: 22,
+            expectedHead: (
+              await store.getChainView({ chainID: chain.chainID })
+            )?.commitHeadByNode.get(root.nodeID),
+          })
+          await store.publish(sibling)
+          await store.recordProof({ ...proof, nodeID: sibling.chain.child.nodeID })
+          await adopt({ childID: C.nodeID })
           await store.recordProof({ ...proof, nodeID: C.nodeID })
-          if (deadLast) {
-            const sibling = rotationFixture({
-              chain,
-              parent: root,
-              seed: 22,
-              expectedHead: (
-                await store.getChainView({ chainID: chain.chainID })
-              )?.commitHeadByNode.get(root.nodeID),
-            })
-            await store.publish(sibling)
-            await store.recordProof({ ...proof, nodeID: sibling.chain.child.nodeID })
-            await adopt({ childID: C.nodeID })
-            await store.recordProof({ ...proof, nodeID: C.nodeID })
-            const did = 'did:key:live-child'
-            await store.recordProof({ ...proof, did, nodeID: C.nodeID })
-            await store.recordProof({ ...proof, did, nodeID: sibling.chain.child.nodeID })
-            if (lateP) await store.recordProof({ ...proof, did, nodeID: C.nodeID })
-            await expect(
-              store.bindTopics({ chainID: chain.chainID, did, topicIDs: [topicIDs[2]] }),
-            ).resolves.toBeUndefined()
-          } else {
-            const parent = await store.getNode({ chainID: chain.chainID, nodeID: C.nodeID })
-            if (parent == null) throw new Error('Missing child')
-            const next = rotationFixture({ chain, parent, seed: 21 })
-            await store.publish(next)
-            await adopt({ parentID: C.nodeID, childID: next.chain.child.nodeID })
-            if (lateP) await store.recordProof(proof)
-            await expect(
-              store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] }),
-            ).resolves.toBeUndefined()
-          }
+          const did = 'did:key:live-child'
+          await store.recordProof({ ...proof, did, nodeID: C.nodeID })
+          await store.recordProof({ ...proof, did, nodeID: sibling.chain.child.nodeID })
+          if (lateP) await store.recordProof({ ...proof, did, nodeID: C.nodeID })
+          await expect(
+            store.bindTopics({ chainID: chain.chainID, did, topicIDs: [topicIDs[2]] }),
+          ).resolves.toBeUndefined()
+        } else {
+          const parent = await store.getNode({ chainID: chain.chainID, nodeID: C.nodeID })
+          if (parent == null) throw new Error('Missing child')
+          const next = rotationFixture({ chain, parent, seed: 21 })
+          await store.publish(next)
+          await adopt({ parentID: C.nodeID, childID: next.chain.child.nodeID })
+          if (lateP) await store.recordProof(proof)
+          await expect(
+            store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] }),
+          ).resolves.toBeUndefined()
         }
-      }
-    })
+      },
+    )
 
     test('member refusals leave no state', async () => {
       const data = await setup()
