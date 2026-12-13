@@ -1,4 +1,9 @@
-import { controlRecoveryClock, drainUntil, FakeHub } from '@kumiai/rpc-testing'
+import {
+  controlRecoveryClock,
+  createMemoryRecoveryJournal,
+  drainUntil,
+  FakeHub,
+} from '@kumiai/rpc-testing'
 import { describe, expect, test } from 'vitest'
 
 import { RecoveryRequiredError } from '../src/commit.js'
@@ -505,18 +510,30 @@ describe('recovery journal', () => {
   })
 })
 
-test('commit cursor mismatches retain the durable strand', async () => {
-  for (const mismatch of [
-    { source: 'loopback:other', epoch: 1 },
-    { source: 'loopback:test', epoch: 9 },
-    {
-      source: 'loopback:test',
-      epoch: 1,
-      authority: { audience: 'hub', chainID: 'chain', nodeID: 'node' },
-    },
-  ]) {
+const cursorMismatches = [
+  { source: 'loopback:other', epoch: 1 },
+  { source: 'loopback:test', epoch: 9 },
+  {
+    source: 'loopback:test',
+    epoch: 1,
+    authority: { audience: 'hub', chainID: 'chain', nodeID: 'node' },
+  },
+]
+
+test.each(cursorMismatches)(
+  'commit cursor mismatches retain the durable strand',
+  async (mismatch) => {
     const hub = new FakeHub()
     const store = createMemoryAppOutbox()
+    const journal = createMemoryRecoveryJournal()
+    await journal.put({
+      publishID: 'old',
+      identity: new Uint8Array([1]),
+      content: new Uint8Array([2]),
+    })
+    await journal.markAbandoned({ publishID: 'old', position: '000000000001' })
+    await journal.clear('old')
+    const abandoned = await journal.abandoned()
     const cursor = { ...mismatch, position: '000000000007' }
     await store.putCommitCursor(cursor)
     const fetches: Array<string | undefined> = []
@@ -532,6 +549,7 @@ test('commit cursor mismatches retain the durable strand', async () => {
       recoverySecret: secret,
       options: {
         appOutbox: store,
+        recoveryJournal: journal,
         recovery: { getDelayMs: () => 60_000 },
       },
     })
@@ -541,6 +559,48 @@ test('commit cursor mismatches retain the durable strand', async () => {
     const stored = await store.getCommitCursor()
     expect(stored?.stranded).toBe(true)
     expect(stored).toEqual({ ...cursor, stranded: true })
+    expect(await journal.abandoned()).toEqual(abandoned)
+    await bob.peer.dispose()
+    await bob.peer.drained()
+  },
+)
+
+test.each(
+  cursorMismatches.flatMap((mismatch) => [false, true].map((landed) => ({ mismatch, landed }))),
+)('rejected mismatch strand survives later cursor writes: %j', async ({ mismatch, landed }) => {
+  const hub = new FakeHub()
+  const store = createMemoryAppOutbox()
+  const cursor = { ...mismatch, position: '000000000041' }
+  await store.putCommitCursor(cursor)
+  const put = store.putCommitCursor.bind(store)
+  let attempts = 0
+  store.putCommitCursor = async (next) => {
+    attempts++
+    if (attempts === 1) {
+      if (landed) await put(next)
+      throw new Error('Uncertain cursor write')
+    }
+    await put(next)
+  }
+  const secret = new Uint8Array(32).fill(124)
+  const bob = makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: secret,
+    options: {
+      appOutbox: store,
+      acceptsCommitter: (did) => did !== 'mallory',
+      recovery: { getDelayMs: () => 60_000 },
+    },
+  })
+  try {
+    await bob.peer.resync()
+    await publishCommit({ hub, senderDID: 'mallory', recoverySecret: secret, epoch: 1 })
+    await bob.peer.resync()
+    expect(bob.mls.seen()).toBeGreaterThan(0)
+    expect(attempts).toBeGreaterThan(1)
+    expect(await store.getCommitCursor()).toEqual({ ...cursor, stranded: true })
+  } finally {
     await bob.peer.dispose()
     await bob.peer.drained()
   }

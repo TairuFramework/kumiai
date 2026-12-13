@@ -484,4 +484,8 @@ test('anchored cursor fixtures require authority', async () => {
   const exact = { ...key, authority: { audience: 'hub', chainID: 'chain', nodeID: 'node' } }
   await store.save({ ...exact, position: '0001' })
   expect(await store.load(exact)).toBe('0001')
+  const reopened = await store.reopen()
+  await expect(reopened.load(key)).rejects.toThrow(/authority/)
+  await expect(reopened.save({ ...key, position: '0002' })).rejects.toThrow(/authority/)
+  expect(await reopened.load(exact)).toBe('0001')
 })

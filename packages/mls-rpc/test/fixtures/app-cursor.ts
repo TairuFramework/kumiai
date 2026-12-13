@@ -1,4 +1,4 @@
-import type { ConformanceAppCursorKey } from '@kumiai/rpc-conformance'
+import type { ConformanceAppCursorKey, ConformanceAppCursorStore } from '@kumiai/rpc-conformance'
 import { createMemoryPeerStoresFixture } from '@kumiai/rpc-testing'
 
 export type MemoryAppCursorStore = ReturnType<typeof createMemoryAppCursorStore>
@@ -12,13 +12,11 @@ export function createMemoryAppCursorStore(options: { anchored?: boolean } = {})
   }
   const positions = new Map<string, string>()
   const writes = new Map<string, Array<string>>()
-  return {
+  const guard = (store: ConformanceAppCursorStore) => ({
     load: async (key: ConformanceAppCursorKey) => {
       validate(key)
       return store.load(key)
     },
-    reopen: async () => (await fixture.reopen()).appCursorStore,
-    rejectNext: fixture.rejectCursor,
     save: async (params: ConformanceAppCursorKey & { position: string }) => {
       validate(params)
       await store.save(params)
@@ -27,6 +25,11 @@ export function createMemoryAppCursorStore(options: { anchored?: boolean } = {})
       log.push(params.position)
       writes.set(params.topicID, log)
     },
+  })
+  return {
+    ...guard(store),
+    reopen: async () => guard((await fixture.reopen()).appCursorStore),
+    rejectNext: fixture.rejectCursor,
     stored: (topicID: string) => positions.get(topicID) ?? null,
     history: (topicID: string) => [...(writes.get(topicID) ?? [])],
   }

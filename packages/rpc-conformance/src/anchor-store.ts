@@ -37,27 +37,32 @@ export function testAnchorStoreConformance(params: AnchorStoreConformanceParams)
         forced: true,
         advance: 'digest',
       }
+      const expected = structuredClone({ anchor, proved, pending })
       await store.save({ anchor, proved, pending })
+      proved.nodeID = 'changed input'
       anchor.secret.fill(9)
       pending.rosterBefore.push('mallory')
       pending.admissionsBefore.push('bad')
       const reopened = await store.reopen()
       const loaded = await reopened.load()
-      expect(loaded?.proved).toEqual(proved)
+      expect(loaded).toEqual(expected)
       expect(loaded?.anchor.secret).toEqual(new Uint8Array([1, 2]))
       expect(loaded?.pending?.rosterBefore).toEqual(['alice'])
       expect(loaded?.pending?.admissionsBefore).toEqual(['grant'])
       if (loaded == null) throw new Error('missing slot')
       loaded.anchor.secret.fill(8)
       if (loaded.proved != null) loaded.proved.nodeID = 'mutated'
-      expect((await reopened.load())?.proved).toEqual(proved)
+      loaded.pending?.rosterBefore.push('changed output')
+      loaded.pending?.admissionsBefore?.push('changed output')
+      expect(await reopened.load()).toEqual(expected)
+      expect(await (await store.reopen()).load()).toEqual(expected)
       loaded.proved = null
       await store.save({
         ...(await store.load()),
         anchor: { secret: new Uint8Array([3]), epoch: 4 },
-        proved,
+        proved: expected.proved,
       })
-      expect((await store.load())?.proved).toEqual(proved)
+      expect((await store.load())?.proved).toEqual(expected.proved)
     })
     test('the single slot durably preserves and replaces the anchor and one rotation record', async () => {
       const store = params.createStore()

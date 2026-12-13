@@ -6,6 +6,7 @@ import {
   testRegistrationStoreConformance,
 } from '@kumiai/rpc-conformance'
 import { createMemoryPeerStoresFixture } from '@kumiai/rpc-testing'
+import { expect, test } from 'vitest'
 
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
@@ -72,4 +73,16 @@ testAnchorStoreConformance({
       reopen: async () => (await fixture.reopen()).anchorStore,
     }
   },
+})
+
+test('anchored cursor authority validation survives reopen', async () => {
+  const store = createMemoryAppCursorStore({ anchored: true })
+  const key = { source: 'hub:store', topicID: 'topic' }
+  const exact = { ...key, authority: { audience: 'hub', chainID: 'chain', nodeID: 'node' } }
+  for (const view of [store, await store.reopen()]) {
+    await expect(view.load(key)).rejects.toThrow(/authority/)
+    await expect(view.save({ ...key, position: '0001' })).rejects.toThrow(/authority/)
+    await view.save({ ...exact, position: '0001' })
+    expect(await view.load(exact)).toBe('0001')
+  }
 })

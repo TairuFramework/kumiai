@@ -682,8 +682,13 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
   let reconciledHead: LogPosition | null = null
   let durableCursor: CommitCursor | null = null
+  let strandWritePending = false
   const persistStrand = async (position?: LogPosition): Promise<void> => {
     if (mls == null || params.appOutbox == null) return
+    if (strandWritePending && durableCursor != null) {
+      await params.appOutbox.putCommitCursor(durableCursor)
+      strandWritePending = false
+    }
     const epoch = await mls.readEpoch()
     if (
       durableCursor != null &&
@@ -712,6 +717,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (
       mls == null ||
       position == null ||
+      strandWritePending ||
+      durableCursor?.source !== logSource ||
+      durableCursor.authority != null ||
+      durableCursor.epoch !== (await mls.readEpoch()) ||
       ![...abandoned.keys()].some((abandonedPosition) => abandonedPosition < position)
     )
       return
@@ -733,6 +742,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       }
       await params.appOutbox.putCommitCursor(cursor)
       durableCursor = cursor
+      strandWritePending = false
     }
     await pruneAbandoned()
     reconciledHead = position
@@ -1688,9 +1698,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           }
         } else if (cursor != null) {
           durableCursor = { ...cursor, stranded: true }
-          await params.appOutbox.putCommitCursor(durableCursor)
           stranded = true
           healRequested = true
+          strandWritePending = true
+          await params.appOutbox.putCommitCursor(durableCursor)
+          strandWritePending = false
         }
       }
       if (await replayJournal()) await rebuildEpoch()
