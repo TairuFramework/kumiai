@@ -565,6 +565,55 @@ test.each(cursorMismatches)(
   },
 )
 
+test('rejected future epoch coverage cannot prune after ordinary catch-up', async () => {
+  const hub = new FakeHub()
+  const store = createMemoryAppOutbox()
+  const journal = createMemoryRecoveryJournal()
+  await journal.put({
+    publishID: 'old',
+    identity: new Uint8Array([1]),
+    content: new Uint8Array([2]),
+  })
+  await journal.markAbandoned({ publishID: 'old', position: '000000000010' })
+  await journal.clear('old')
+  const abandoned = await journal.abandoned()
+  await store.putCommitCursor({
+    source: 'loopback:test',
+    position: '000000000041',
+    epoch: 2,
+  })
+  const secret = new Uint8Array(32).fill(125)
+  const bob = makeMLSPeer({
+    hub,
+    localDID: 'bob',
+    recoverySecret: secret,
+    options: {
+      epoch: 1,
+      appOutbox: store,
+      recoveryJournal: journal,
+      recovery: { getDelayMs: () => 60_000 },
+    },
+  })
+  try {
+    await bob.peer.resync()
+    expect(bob.mls.epoch()).toBe(1)
+    expect(await journal.abandoned()).toEqual(abandoned)
+    const position = await publishCommit({
+      hub,
+      senderDID: 'alice',
+      recoverySecret: secret,
+      epoch: 1,
+    })
+    expect(position.sequenceID).toBe('000000000001')
+    await bob.peer.resync()
+    expect(bob.mls.epoch()).toBe(2)
+    expect(await journal.abandoned()).toEqual(abandoned)
+  } finally {
+    await bob.peer.dispose()
+    await bob.peer.drained()
+  }
+})
+
 test.each(
   cursorMismatches.flatMap((mismatch) => [false, true].map((landed) => ({ mismatch, landed }))),
 )('rejected mismatch strand survives later cursor writes: %j', async ({ mismatch, landed }) => {

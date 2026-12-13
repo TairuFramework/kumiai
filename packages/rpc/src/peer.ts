@@ -682,6 +682,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
   let reconciledHead: LogPosition | null = null
   let durableCursor: CommitCursor | null = null
+  let cursorCoverageRejected = false
   let strandWritePending = false
   const persistStrand = async (position?: LogPosition): Promise<void> => {
     if (mls == null || params.appOutbox == null) return
@@ -717,6 +718,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (
       mls == null ||
       position == null ||
+      cursorCoverageRejected ||
       strandWritePending ||
       durableCursor?.source !== logSource ||
       durableCursor.authority != null ||
@@ -742,6 +744,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       }
       await params.appOutbox.putCommitCursor(cursor)
       durableCursor = cursor
+      cursorCoverageRejected = false
       strandWritePending = false
     }
     await pruneAbandoned()
@@ -1698,6 +1701,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           }
         } else if (cursor != null) {
           durableCursor = { ...cursor, stranded: true }
+          cursorCoverageRejected = true
           stranded = true
           healRequested = true
           strandWritePending = true
