@@ -27,6 +27,7 @@ import {
   NotSubscribedError,
   ProofRequiredError,
   StaleViewError,
+  TopicNotBoundError,
   wakeRecipientKeyProblem,
 } from '@kumiai/hub-protocol'
 import { fromB64, toB64 } from '@sozai/codec'
@@ -375,6 +376,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
   }
 
   async function authorizeRead(params: {
+    requireBound?: string
     node?: string
     action: ReadAction
     did: string
@@ -386,9 +388,12 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     try {
       const binding =
         params.binding === undefined ? await cache.binding(params.topicID) : params.binding
-      if (binding !== null && params.rateLimitMessage)
+      if ((binding !== null || params.requireBound !== undefined) && params.rateLimitMessage)
         consumeDID(params.did, params.rateLimitMessage)
+      if (params.requireBound !== undefined && binding?.chainID !== params.requireBound)
+        throw new TopicNotBoundError('Topic is not bound to the expected chain')
       return await chain.authorizeRead({
+        requireBound: params.requireBound,
         binding,
         action: params.action,
         node: params.node,
@@ -647,6 +652,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const clientDID = getClientDID(ctx)
       const allowed = await authorizeRead({
         action: 'subscribe',
+        requireBound: ctx.param.requireBound,
         did: clientDID,
         topicID,
         proof: ctx.param.proof,
@@ -668,6 +674,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       if (allowed.kind === 'unbound') consumeDID(clientDID, 'Subscribe rate limit exceeded for DID')
       try {
         const generation = await store.subscribe({
+          requireBound: ctx.param.requireBound,
           subscriberDID: clientDID,
           topicID,
           retention,
@@ -685,6 +692,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const subscriberDID = getClientDID(ctx)
       let allowed = await authorizeRead({
         action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
+        requireBound: ctx.param.requireBound,
         did: subscriberDID,
         topicID,
         node: ctx.param.node,
@@ -723,6 +731,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             let result: FetchTopicResult
             try {
               result = await store.fetchTopic({
+                requireBound: ctx.param.requireBound,
                 expectedBinding: allowed.kind === 'unbound' ? null : allowed.binding,
                 subscriberDID,
                 topicID,
@@ -747,6 +756,13 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
                 throw error
               if (error instanceof StaleViewError) {
                 const binding = await store.getTopicBinding({ topicID })
+                if (
+                  ctx.param.requireBound !== undefined &&
+                  binding?.chainID !== ctx.param.requireBound
+                )
+                  throw new TopicNotBoundError('Topic is not bound to the expected chain', {
+                    cause: error,
+                  })
                 const sameBinding =
                   allowed.kind === 'unbound'
                     ? binding === null
@@ -758,6 +774,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
                   })
                 const refreshed = await authorizeRead({
                   action: 'topic/fetch',
+                  requireBound: ctx.param.requireBound,
                   did: subscriberDID,
                   topicID,
                   node: ctx.param.node,
@@ -827,6 +844,12 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             if (attempt === 1)
               rethrowAsHandlerError(new AuthorizationDeniedError('Chain view changed during fetch'))
             const binding = await store.getTopicBinding({ topicID })
+            if (ctx.param.requireBound !== undefined && binding?.chainID !== ctx.param.requireBound)
+              rethrowAsHandlerError(
+                new TopicNotBoundError('Topic is not bound to the expected chain', {
+                  cause: error,
+                }),
+              )
             if (
               allowed.kind !== 'unbound' &&
               (binding?.chainID !== allowed.binding.chainID ||
@@ -837,6 +860,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
               )
             allowed = await authorizeRead({
               action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
+              requireBound: ctx.param.requireBound,
               binding,
               did: subscriberDID,
               topicID,

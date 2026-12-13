@@ -380,7 +380,12 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           await store.subscribe({ subscriberDID: did, topicID, chain: { chainID, kind } })
           for (const nodeID of reverse ? [N8, N1, N8, N1] : [N1, N8, N1, N8])
             await store.recordProof({ chainID, did, nodeID })
-          const params = { subscriberDID: did, topicID, read: await read({ did }) }
+          const params = {
+            subscriberDID: did,
+            topicID,
+            requireBound: chainID,
+            read: await read({ did }),
+          }
           const union = await store.fetchTopic(params)
           expect(union.messages.map((message) => message.nodeID)).toEqual([N1, N8])
           expect(union).toMatchObject({ head: ids[7], oldest: ids[0], gap: false })
@@ -422,7 +427,12 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           commitFrames[7],
         )
         const did = 'did:key:exact-false'
-        const params = { subscriberDID: did, topicID, read: await read({ did }) }
+        const params = {
+          subscriberDID: did,
+          topicID,
+          requireBound: chainID,
+          read: await read({ did }),
+        }
         await adopt({ parentID: root.nodeID, childID: nodes[1]?.nodeID })
         const renewed = { ...params, read: await read({ did }) }
         expect((await store.fetchTopic(renewed)).messages.map((message) => message.nodeID)).toEqual(
@@ -463,6 +473,76 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         expect((await store.fetchTopic({ ...renewed, after: ids[0] })).gap).toBe(true)
       },
     )
+
+    test('matching guards retain exact possession and rendezvous limits', async () => {
+      const { store, chain, root, rotation, topicID, read, publish } = await readSetup()
+      const chainID = chain.chainID
+      const installedNode = root.nodeID
+      await publish(installedNode)
+      await store.publish(rotation)
+      await publish(rotation.chain.child.nodeID)
+      const params = {
+        subscriberDID: DID,
+        topicID,
+        requireBound: chainID,
+        read: await read({ did: DID, node: installedNode }),
+      }
+      const memberFrames = (await store.fetchTopic(params)).messages
+      expect(memberFrames.map((frame) => frame.nodeID)).toEqual([installedNode])
+      for (const guardedTopic of ['absent', topicID]) {
+        const requireBound = guardedTopic === topicID ? 'different-chain' : chainID
+        await expect(
+          store.fetchTopic({ ...params, topicID: guardedTopic, requireBound }),
+        ).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
+        await expect(
+          store.subscribe({
+            subscriberDID: DID,
+            topicID: guardedTopic,
+            requireBound,
+            chain: { chainID, kind: 'member' },
+          }),
+        ).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
+      }
+      await expect(
+        store.fetchTopic({ subscriberDID: DID, topicID, requireBound: chainID }),
+      ).rejects.toThrow(ProofRequiredError)
+      await store.unsubscribe({ subscriberDID: DID, topicID })
+      await expect(store.fetchTopic(params)).rejects.toThrow(NotSubscribedError)
+      const did = 'did:key:rendezvous-only'
+      await store.recordRendezvousProof({ chainID, did })
+      const expectRead = await expectation({ store, chainID, did })
+      await store.subscribe({
+        subscriberDID: did,
+        topicID: chain.rendezvousTopicID,
+        requireBound: chainID,
+        chain: { chainID, kind: 'rendezvous' },
+      })
+      await expect(
+        store.fetchTopic({
+          subscriberDID: did,
+          topicID: chain.rendezvousTopicID,
+          requireBound: chainID,
+          read: { chainID, expect: expectRead },
+        }),
+      ).resolves.toMatchObject({ gap: false })
+      await expect(
+        store.fetchTopic({
+          subscriberDID: did,
+          topicID: chain.commitTopicID,
+          requireBound: chainID,
+          liveHead: { chainID, node: root.nodeID, expect: expectRead },
+        }),
+      ).resolves.toMatchObject({ messages: [] })
+      const rOnlyCommitError = await store
+        .fetchTopic({
+          subscriberDID: did,
+          topicID: chain.commitTopicID,
+          requireBound: chainID,
+          read: { chainID, expect: expectRead },
+        })
+        .catch((error: unknown) => error)
+      expect(rOnlyCommitError).toHaveProperty('code', 'HUB_PROOF_REQUIRED')
+    })
 
     test('stale revision, version, identity, binding and subscription fail closed', async () => {
       const { store, chain, root, rotation, topicID, read, publish } = await readSetup()

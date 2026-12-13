@@ -177,6 +177,19 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
 const invalid = { code: 'HUB_INVALID_STATEMENT' }
 
 describe('chain handlers', () => {
+  test('guard schema limits and errors round trip', async () => {
+    for (const action of ['hub/v1/topic/fetch', 'hub/v1/subscribe'] as const) {
+      const { handlers } = await setup({ rateLimits: { perDID: { rate: 0, burst: 1 } } })
+      const param = { topicID: memberTopic, requireBound: chainID, proof: 'invalid' }
+      await expect(handlers[action](context(param))).rejects.toMatchObject({
+        code: 'HUB_TOPIC_NOT_BOUND',
+      })
+      await expect(handlers[action](context(param))).rejects.toMatchObject({
+        code: 'HUB_RATE_LIMITED',
+      })
+    }
+  })
+
   test.each(['mailbox', 'log', 'commit'] as const)(
     'wake hints require possession of the frame node (%s)',
     async (kind) => {
@@ -683,7 +696,7 @@ describe('chain handlers', () => {
     'unsubscribe-after',
     'binding-before',
     'binding-after',
-  ] as const)('exact selector survives every fetch refresh (%s)', async (change) => {
+  ] as const)('guard survives reconnect and stale view refresh (%s)', async (change) => {
     const base = createMemoryStore()
     const requests: Array<FetchTopicParams> = []
     let armed = false
@@ -757,11 +770,13 @@ describe('chain handlers', () => {
       chain: { chainID, kind: 'member', nodeID: childID },
     })
     armed = true
-    const fetch = handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic, node: rootID }))
+    const fetch = handlers['hub/v1/topic/fetch'](
+      context({ topicID: memberTopic, node: rootID, requireBound: chainID }),
+    )
     if (change === 'unsubscribe-before')
       await expect(fetch).rejects.toMatchObject({ code: 'HUB_NOT_SUBSCRIBED' })
     else if (change.startsWith('binding'))
-      await expect(fetch).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
+      await expect(fetch).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
     else {
       const result = await fetch
       expect(result.messages.length).toBeGreaterThan(0)
@@ -773,6 +788,7 @@ describe('chain handlers', () => {
       expect(JSON.stringify(result).length).toBeLessThan(7_162_000)
     }
     expect(requests.every((params) => params.read?.node === rootID)).toBe(true)
+    expect(requests.every((params) => params.requireBound === chainID)).toBe(true)
     if (change.endsWith('after')) expect(requests.length).toBeGreaterThanOrEqual(2)
   })
 
@@ -825,7 +841,7 @@ describe('chain handlers', () => {
     expect(encoder.encode(JSON.stringify(candidate)).byteLength).toBeLessThanOrEqual(maximum)
     expect(encoder.encode(JSON.stringify(withNodes)).byteLength).toBeGreaterThan(maximum)
     const result = await handlers['hub/v1/topic/fetch'](
-      context({ topicID: memberTopic, node: rootID }),
+      context({ topicID: memberTopic, node: rootID, requireBound: chainID }),
     )
     expect(result.messages.map((message) => message.sequenceID)).toEqual(ids.slice(0, 1))
     expect(result).toMatchObject({ head: ids[1], oldest: ids[0], gap: false })
@@ -2397,6 +2413,7 @@ describe('chain handlers', () => {
     async (kind) => {
       const { handlers, prove, publish } = await setup()
       await prove()
+      await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
       const bytes =
         kind === 'rendezvous'
           ? signed(
@@ -2450,12 +2467,28 @@ describe('chain handlers', () => {
           {
             topicID: commitTopic,
             liveHead: true,
+            requireBound: chainID,
             proof: toB64(bytes),
           },
           WITNESS,
         ),
       )
       expect(page).toEqual({ messages: [], head: second.sequenceID, oldest: null, gap: false })
+      if (kind === 'rendezvous') {
+        for (const topicID of [commitTopic, memberTopic]) {
+          await expect(
+            handlers['hub/v1/subscribe'](context({ topicID, requireBound: chainID }, WITNESS)),
+          ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+          await expect(
+            handlers['hub/v1/topic/fetch'](context({ topicID, requireBound: chainID }, WITNESS)),
+          ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
+        }
+        await expect(
+          handlers['hub/v1/subscribe'](
+            context({ topicID: rendezvousTopic, requireBound: chainID }, WITNESS),
+          ),
+        ).resolves.toMatchObject({ subscribed: true })
+      }
     },
   )
 

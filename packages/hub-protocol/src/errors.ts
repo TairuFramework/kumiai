@@ -16,6 +16,7 @@ export const HUB_ERROR_CODES = {
   nodeUnknown: 'HUB_NODE_UNKNOWN',
   controllerStale: 'HUB_CONTROLLER_STALE',
   epochKeyMismatch: 'HUB_EPOCH_KEY_MISMATCH',
+  topicNotBound: 'HUB_TOPIC_NOT_BOUND',
   proofRequired: 'HUB_PROOF_REQUIRED',
   invalidStatement: 'HUB_INVALID_STATEMENT',
 } as const
@@ -34,6 +35,7 @@ export function hubRetryKind(code: HubErrorCode): HubRetryKind | null {
     case HUB_ERROR_CODES.headMismatch:
       return 'rebuild'
     case HUB_ERROR_CODES.nodeUnknown:
+    case HUB_ERROR_CODES.topicNotBound:
       return 'conditional'
     default:
       return null
@@ -180,6 +182,14 @@ export class EpochKeyMismatchError extends HubError {
   }
 }
 
+export class TopicNotBoundError extends HubError {
+  override name = 'TopicNotBoundError'
+
+  override get code(): HubErrorCode {
+    return HUB_ERROR_CODES.topicNotBound
+  }
+}
+
 export class ProofRequiredError extends HubError {
   override name = 'ProofRequiredError'
 
@@ -214,6 +224,7 @@ export function hubErrorCodeOf(error: unknown): HubErrorCode | null {
   if (error instanceof NodeUnknownError) return HUB_ERROR_CODES.nodeUnknown
   if (error instanceof ControllerStaleError) return HUB_ERROR_CODES.controllerStale
   if (error instanceof EpochKeyMismatchError) return HUB_ERROR_CODES.epochKeyMismatch
+  if (error instanceof TopicNotBoundError) return HUB_ERROR_CODES.topicNotBound
   if (error instanceof ProofRequiredError) return HUB_ERROR_CODES.proofRequired
   if (error instanceof InvalidStatementError) return HUB_ERROR_CODES.invalidStatement
   return null
@@ -260,6 +271,8 @@ export function hubErrorFromCode({ code, message }: HubErrorFromCodeParams): Hub
       return new ControllerStaleError(message)
     case HUB_ERROR_CODES.epochKeyMismatch:
       return new EpochKeyMismatchError(message)
+    case HUB_ERROR_CODES.topicNotBound:
+      return new TopicNotBoundError(message)
     case HUB_ERROR_CODES.proofRequired:
       return new ProofRequiredError(message)
     case HUB_ERROR_CODES.invalidStatement:

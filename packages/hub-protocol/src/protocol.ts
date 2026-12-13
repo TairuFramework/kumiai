@@ -173,6 +173,7 @@ export const hubProtocol = {
     param: {
       type: 'object',
       properties: {
+        requireBound: topicIDSchema,
         topicID: topicIDSchema,
         retention: { type: 'integer', minimum: 0 },
         proof: statementSchema,
@@ -218,6 +219,7 @@ export const hubProtocol = {
     param: {
       type: 'object',
       properties: {
+        requireBound: topicIDSchema,
         topicID: topicIDSchema,
         node: topicIDSchema,
         after: sequenceIDSchema,

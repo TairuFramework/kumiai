@@ -4,6 +4,7 @@ import {
   testLogHubConformance,
 } from '@kumiai/hub-conformance'
 import type { HubStore, StoredMessage } from '@kumiai/hub-protocol'
+import { TopicNotBoundError } from '@kumiai/hub-protocol'
 
 import { createMemoryStore } from '../src/memoryStore.js'
 
@@ -41,6 +42,8 @@ function createStoreAsLogHub(options: {
   return {
     info: async () => ({ storeID: await store.storeID() }),
     subscribe: async ({ subscriberDID, topicID, ...subscribeOptions }) => {
+      if (subscribeOptions.requireBound !== undefined)
+        throw new TopicNotBoundError('Topic is not bound to the expected chain')
       if (subscribeOptions.proof != null) {
         await subscribeOptions.proof()
         throw new Error('Store adapter does not support chain proofs')
@@ -57,6 +60,8 @@ function createStoreAsLogHub(options: {
       return await store.publish(params)
     },
     fetchTopic: async (params) => {
+      if (params.requireBound !== undefined)
+        throw new TopicNotBoundError('Topic is not bound to the expected chain')
       if (params.proof != null) await params.proof()
       if (
         params.node !== undefined ||

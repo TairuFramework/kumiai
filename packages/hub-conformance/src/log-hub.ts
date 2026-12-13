@@ -24,6 +24,7 @@ export type ConformancePublishParams = {
 }
 
 export type ConformanceMailboxHubSubscribeParams = {
+  requireBound?: string
   subscriberDID: string
   topicID: string
   retention?: number
@@ -54,6 +55,7 @@ export type ConformanceMailboxHub = {
 }
 
 export type ConformanceFetchTopicParams = {
+  requireBound?: string
   node?: string
   subscriberDID: string
   topicID: string
@@ -416,6 +418,19 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
         }),
       ).rejects.toBe(error)
       expect(await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).toEqual(before)
+    })
+
+    test('bound read guards fail before proof hooks or storage effects', async () => {
+      const hub = await createHub({ maxRetention, maxDepth })
+      const requireBound = 'C'.repeat(43)
+      await expect(
+        hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC, requireBound }),
+      ).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
+      await expect(
+        Promise.resolve().then(() =>
+          hub.subscribe({ subscriberDID: BOB, topicID: TOPIC, requireBound }),
+        ),
+      ).rejects.toMatchObject({ code: 'HUB_TOPIC_NOT_BOUND' })
     })
 
     test('fetch propagates a rejecting proof factory', async () => {

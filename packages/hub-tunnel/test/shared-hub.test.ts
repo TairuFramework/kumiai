@@ -88,6 +88,7 @@ test('forwards new publish and fetch fields (regression guard)', async () => {
     proof,
     liveHead: true,
     bound: true,
+    requireBound: 'C'.repeat(43),
   }
   try {
     for (const hub of [f.hub, f.createView()]) {
@@ -95,11 +96,17 @@ test('forwards new publish and fetch fields (regression guard)', async () => {
       expect(vi.mocked(f.upstream.publish).mock.lastCall?.[0]).toBe(publication)
       await hub.fetchTopic(fetch)
       expect(vi.mocked(f.upstream.fetchTopic).mock.lastCall?.[0]).toBe(fetch)
-      await hub.subscribe({ subscriberDID: 'did:key:member', topicID: 'topic:control', proof })
+      await hub.subscribe({
+        subscriberDID: 'did:key:member',
+        topicID: 'topic:control',
+        proof,
+        requireBound: 'C'.repeat(43),
+      })
       expect(f.upstream.subscribe).toHaveBeenLastCalledWith({
         subscriberDID: 'did:key:member',
         topicID: 'topic:control',
         proof,
+        requireBound: 'C'.repeat(43),
       })
     }
     expect(proof).not.toHaveBeenCalled()

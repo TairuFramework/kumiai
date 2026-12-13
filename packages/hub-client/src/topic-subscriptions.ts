@@ -269,7 +269,11 @@ export class TopicSubscriptions {
 
   #retainOptions(topicID: string, options?: HubSubscribeOptions): HubSubscribeOptions | undefined {
     const previous = this.#topicOptions.get(topicID)
-    const retained = previous?.proof == null ? options : { ...options, proof: previous.proof }
+    const retained = {
+      ...options,
+      ...(previous?.requireBound == null ? {} : { requireBound: previous.requireBound }),
+      ...(previous?.proof == null ? {} : { proof: previous.proof }),
+    }
     this.#topicOptions.set(topicID, retained)
     return retained
   }
@@ -326,7 +330,12 @@ export class TopicSubscriptions {
     }
     this.#assertCurrent(client, connection)
     const { generation } = await client.request('hub/v1/subscribe', {
-      param: { topicID, retention: options?.retention, ...(proof != null ? { proof } : {}) },
+      param: {
+        topicID,
+        requireBound: options?.requireBound,
+        retention: options?.retention,
+        ...(proof != null ? { proof } : {}),
+      },
     })
     this.#assertCurrent(client, connection)
     this.#topicGenerations.set(topicID, generation)

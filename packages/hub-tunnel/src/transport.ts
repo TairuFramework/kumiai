@@ -55,11 +55,13 @@ export type HubPublishParams = MailboxPublishParams & {
 }
 
 export type HubSubscribeOptions = {
+  requireBound?: string
   retention?: number
   proof?: HubProofFactory
 }
 
 export type HubFetchTopicParams = {
+  requireBound?: string
   node?: string
   subscriberDID: string
   topicID: string

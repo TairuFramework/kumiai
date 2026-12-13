@@ -942,6 +942,7 @@ class HubLikeAdapter {
     proof,
     liveHead,
     bound,
+    requireBound,
     node,
   }: HubFetchTopicParams): Promise<HubFetchTopicResult> => {
     const client = await this.#ready()
@@ -958,6 +959,7 @@ class HubLikeAdapter {
             param: {
               topicID,
               ...(node != null ? { node } : {}),
+              ...(requireBound != null ? { requireBound } : {}),
               after,
               limit,
               ...(liveHead != null ? { liveHead } : {}),
@@ -967,7 +969,7 @@ class HubLikeAdapter {
           .finally(() => this.#assertCurrent(client, connection))
           .catch(rethrowHubError)
       },
-      tokens: bound === true ? 1 : 0,
+      tokens: bound === true || requireBound != null ? 1 : 0,
     }).catch(rethrowRequestProofFailure)
     return {
       messages: result.messages.map((message) => ({

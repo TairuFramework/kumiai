@@ -206,6 +206,7 @@ function hubLikeOverRelay(limits: HubLimits & { authenticated?: boolean }): Conf
           node: params.node,
           liveHead: params.liveHead,
           bound: params.bound,
+          requireBound: params.requireBound,
           ...(params.after != null ? { after: params.after } : {}),
           ...(params.limit != null ? { limit: params.limit } : {}),
         })

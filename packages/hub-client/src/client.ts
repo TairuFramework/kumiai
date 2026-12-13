@@ -82,6 +82,7 @@ export type PublishParams = {
 }
 
 export type SubscribeParams = {
+  requireBound?: string
   topicID: string
   retention?: number
   proof?: string
@@ -92,6 +93,7 @@ export type UploadLastResortKeyPackageParams = { keyPackage: string }
 export type FetchKeyPackagesParams = { did: string; count?: number }
 
 export type FetchTopicParams = {
+  requireBound?: string
   node?: string
   topicID: string
   after?: string
@@ -193,7 +195,12 @@ export class HubClient {
   subscribe(params: SubscribeParams): RequestCall<{ subscribed: boolean; generation: string }> {
     return validateCall(
       this.#client.request('hub/v1/subscribe', {
-        param: { topicID: params.topicID, retention: params.retention, proof: params.proof },
+        param: {
+          topicID: params.topicID,
+          retention: params.retention,
+          proof: params.proof,
+          requireBound: params.requireBound,
+        },
       }),
     )
   }
@@ -202,6 +209,7 @@ export class HubClient {
     const call = this.#client.request('hub/v1/topic/fetch', {
       param: {
         topicID: params.topicID,
+        requireBound: params.requireBound,
         after: params.after,
         node: params.node,
         limit: params.limit,

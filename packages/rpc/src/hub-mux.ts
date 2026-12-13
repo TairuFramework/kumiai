@@ -80,6 +80,7 @@ export type MuxPublishParams = {
 }
 
 export type MuxFetchTopicParams = {
+  requireBound?: string
   node?: string
   topicID: string
   after?: string
@@ -548,6 +549,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
         subscriberDID: localDID,
         topicID: params.topicID,
         ...(params.node != null ? { node: params.node } : {}),
+        ...(params.requireBound != null ? { requireBound: params.requireBound } : {}),
         ...(params.after != null ? { after: params.after } : {}),
         ...(params.limit != null ? { limit: params.limit } : {}),
         ...(params.proof != null ? { proof: params.proof } : {}),

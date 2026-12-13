@@ -25,6 +25,7 @@ import {
   SubscriptionQuotaExceededError,
   SupersededError,
   TopicInUseError,
+  TopicNotBoundError,
   WakeNotSupportedError,
 } from '../src/errors.js'
 
@@ -147,6 +148,7 @@ describe('hub retry classification and typed errors', () => {
     HUB_NODE_UNKNOWN: NodeUnknownError,
     HUB_CONTROLLER_STALE: ControllerStaleError,
     HUB_EPOCH_KEY_MISMATCH: EpochKeyMismatchError,
+    HUB_TOPIC_NOT_BOUND: TopicNotBoundError,
     HUB_PROOF_REQUIRED: ProofRequiredError,
     HUB_INVALID_STATEMENT: InvalidStatementError,
   }
@@ -169,6 +171,7 @@ describe('hub retry classification and typed errors', () => {
       HUB_CONTROLLER_STALE: 'refresh',
       HUB_HEAD_MISMATCH: 'rebuild',
       HUB_NODE_UNKNOWN: 'conditional',
+      HUB_TOPIC_NOT_BOUND: 'conditional',
     }
     expect(hubRetryKind(code)).toBe(expected[code] ?? null)
   })

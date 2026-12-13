@@ -56,6 +56,7 @@ import {
   SubscriptionQuotaExceededError,
   SupersededError,
   TopicInUseError,
+  TopicNotBoundError,
 } from '@kumiai/hub-protocol'
 import { equalBytes } from '@sozai/bytes'
 import { EventEmitter } from '@sozai/event'
@@ -776,6 +777,8 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
 
     async fetchTopic(params: FetchTopicParams): Promise<FetchTopicResult> {
       const binding = bindings.get(params.topicID) ?? null
+      if (params.requireBound !== undefined && binding?.chainID !== params.requireBound)
+        throw new TopicNotBoundError('Topic is not bound to the expected chain')
       if (
         params.expectedBinding !== undefined &&
         (binding?.chainID !== params.expectedBinding?.chainID ||
@@ -911,6 +914,11 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     },
 
     async subscribe(params: SubscribeParams): Promise<string> {
+      if (
+        params.requireBound !== undefined &&
+        bindings.get(params.topicID)?.chainID !== params.requireBound
+      )
+        throw new TopicNotBoundError('Topic is not bound to the expected chain')
       assertBinding(params.topicID, params.chain)
       const requested = params.retention ?? defaultRetention
       if (requested > maxRetention) {

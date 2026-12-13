@@ -29,6 +29,7 @@ import {
   InvalidStatementError,
   liveTip,
   NodeUnknownError,
+  TopicNotBoundError,
 } from '@kumiai/hub-protocol'
 import { equalBytes } from '@sozai/bytes'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
@@ -77,6 +78,7 @@ export type ReadAuthorization =
   | { kind: 'liveHead'; binding: TopicBinding; node: string; expect: ViewExpectation }
   | { kind: 'bound'; binding: TopicBinding; read: BoundRead }
 export type AuthorizeReadParams = {
+  requireBound?: string
   node?: string
   action: ReadAction
   did: string
@@ -479,6 +481,8 @@ export function createChainLayer({
         binding: params.binding,
         checkChain: false,
       })
+      if (params.requireBound !== undefined && binding?.chainID !== params.requireBound)
+        throw new TopicNotBoundError('Topic is not bound to the expected chain')
       if (action === 'liveHead' && binding?.kind !== 'commit') {
         throw new InvalidPayloadError('Live head requires the commit topic')
       }

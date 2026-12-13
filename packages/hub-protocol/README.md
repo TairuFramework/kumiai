@@ -380,3 +380,21 @@ The SQL `hub_meta` identity survives reopen; a memory store generates a new ID
 for each construction. IDs support equality and linkability only: cloning or
 restoring an ID does not certify unchanged data. Restart the hub when replacing
 or recreating its database so old connections and queued work are dropped.
+
+
+Guarded topic reads accept `requireBound?: string` on fetch and subscribe. The value
+is the expected chain ID (43 base64url characters). An absent binding or a binding
+to another chain returns `HUB_TOPIC_NOT_BOUND` (`TopicNotBoundError`), with retry
+kind `conditional`. The refusal contains no binding owner, kind or frames.
+Authenticated guard failures consume the bound-read DID budget exactly once,
+before inline proofs, host authorization hooks, frame reads or subscription writes.
+Stores repeat the check within their read snapshot or subscription transaction;
+fetch refreshes and retained subscriptions preserve the guard.
+
+A matching guard discloses only that the topic belongs to the supplied chain. It
+does not grant possession: exact node proofs, subscription requirements, explicit
+gaps and rendezvous limits still apply. Rendezvous proofs permit rendezvous reads
+and commit live-head lookup, but do not grant member or commit frame reads or
+subscriptions. `expectedBinding`, read expectations and subscription `chain`
+remain independent snapshot and authority checks. The `bound: true` transport
+option remains a pacing hint. Omitting `requireBound` preserves existing behavior.

@@ -1,4 +1,8 @@
-import { RetentionExceededError, type StoredMessage } from '@kumiai/hub-protocol'
+import {
+  RetentionExceededError,
+  type StoredMessage,
+  TopicNotBoundError,
+} from '@kumiai/hub-protocol'
 import { EventEmitter } from '@sozai/event'
 
 import type {
@@ -76,6 +80,8 @@ export class FakeHub {
   }
 
   subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void | Promise<void> {
+    if (options.requireBound !== undefined)
+      throw new TopicNotBoundError('Topic is not bound to the expected chain')
     if (options.proof != null) {
       return options.proof().then(() => {
         throw new Error('This double does not support chain proofs')
