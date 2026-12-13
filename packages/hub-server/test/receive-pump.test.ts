@@ -149,11 +149,12 @@ async function fixture(options: Partial<CreateHandlersParams> = {}) {
     topicID: memberTopic,
     chain: { chainID, kind: 'member' },
   })
-  const send = async (count = 1) => {
+  let sealingNode = rootID
+  const send = async (count = 1, node = sealingNode) => {
     const ids: Array<string> = []
     for (let i = 0; i < count; i++) {
       const result = await f.handlers['hub/v1/publish'](
-        context({ topicID: memberTopic, payload: toB64(new Uint8Array([i])) }),
+        context({ topicID: memberTopic, node, payload: toB64(new Uint8Array([i])) }),
       )
       ids.push(result.sequenceID)
     }
@@ -162,6 +163,7 @@ async function fixture(options: Partial<CreateHandlersParams> = {}) {
   const rotate = async () => {
     await f.publish()
     await f.prove(proof({ node: fromB64U(childID) }, child))
+    sealingNode = childID
   }
   const advance = () =>
     f.prove(proof({ requesterDID: WITNESS, node: fromB64U(childID) }, child), WITNESS)
@@ -381,7 +383,7 @@ describe('chain receive pump', () => {
       senderDID: DID,
       topicID: memberTopic,
       payload: root.publicKey,
-      chain: { chainID, kind: 'member' },
+      chain: { chainID, kind: 'member', nodeID: toB64U(siblingBytes) },
     })
     const version = await store.getChainVersion({ chainID })
     const credit = new ReceiveCredit({ frames: 1, bytes: 100, timeout: 60000, onTimeout() {} })
@@ -639,7 +641,7 @@ describe('chain receive pump', () => {
     await f.rotate()
     const held = await f.send()
     await f.prove(proof())
-    const visible = await f.send()
+    const visible = await f.send(1, rootID)
     const channel = f.open()
     await until(() => channel.written.length === 1)
     expect(channel.written.map((frame) => frame.sequenceID)).toEqual(visible)
@@ -843,7 +845,7 @@ describe('chain receive pump', () => {
       },
     })
     await f.store.recordProof({ chainID, did: DID, nodeID: siblingID })
-    const ids = await f.send()
+    const ids = await f.send(1, siblingID)
     await f.advance()
     const channel = f.open()
     await until(
@@ -870,7 +872,7 @@ describe('chain receive pump', () => {
     const f = await fixture({ store, receiveWindow: 1 })
     await f.rotate()
     await base.recordProof({ chainID, did: DID, nodeID: rootID })
-    await f.send()
+    await f.send(1, rootID)
     await f.advance()
     await base.subscribe({ subscriberDID: WITNESS, topicID: 'unbound-drop-credit' })
     const channel = f.open()
@@ -971,7 +973,7 @@ describe('chain receive pump', () => {
         senderDID: DID,
         topicID: memberTopic,
         payload: root.publicKey,
-        chain: { chainID, kind: 'member' },
+        chain: { chainID, kind: 'member', nodeID: rootID },
       })
       prior.push(result.sequenceID)
     }
@@ -1025,7 +1027,7 @@ describe('chain receive pump', () => {
         senderDID: DID,
         topicID: secondTopic,
         payload: root.publicKey,
-        chain: { chainID: secondID, kind: 'member' },
+        chain: { chainID: secondID, kind: 'member', nodeID: secondRootID },
       })
       await f.store.publish({ senderDID: DID, topicID: 'unbound', payload: root.publicKey })
     }
@@ -1041,7 +1043,7 @@ describe('chain receive pump', () => {
     expect(new Set(channel.written.map((frame) => frame.sequenceID)).size).toBe(6)
     await f.send(5)
     await f.handlers['hub/v1/publish'](
-      context({ topicID: secondTopic, payload: toB64(root.publicKey) }),
+      context({ topicID: secondTopic, node: secondRootID, payload: toB64(root.publicKey) }),
     )
     await f.handlers['hub/v1/publish'](
       context({ topicID: 'unbound', payload: toB64(root.publicKey) }),

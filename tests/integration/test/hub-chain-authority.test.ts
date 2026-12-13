@@ -198,7 +198,11 @@ test('witness and controller adoptions enforce chain authority over the wire', a
     })
     await expect(
       a.client
-        .publish({ topicID: memberTopic, payload: fromUTF('stale message') })
+        .publish({
+          topicID: memberTopic,
+          node: toB64U(rootNode),
+          payload: fromUTF('stale message'),
+        })
         .catch((error: { code: string; message: string }) => {
           throw hubErrorFromCode(error) ?? error
         }),

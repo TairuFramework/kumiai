@@ -447,9 +447,9 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const senderDID = getClientDID(ctx)
       let authorization: PublishAuthorization
       try {
-        if (ctx.param.node !== undefined)
-          throw new InvalidStatementError('Node publication is not supported')
         const binding = await cache.binding(topicID)
+        if (ctx.param.node !== undefined && binding?.kind !== 'member')
+          throw new InvalidStatementError('Node requires a member topic')
         const replay = await chain.findReplay({
           binding,
           did: senderDID,
@@ -469,6 +469,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             })
         }
         authorization = await chain.authorizePublish({
+          node: ctx.param.node,
           binding,
           did: senderDID,
           topicID,

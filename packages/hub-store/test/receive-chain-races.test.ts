@@ -105,9 +105,11 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     await base.subscribe({ subscriberDID: READER, topicID, chain: { chainID, kind: 'member' } })
     await base.subscribe({ subscriberDID: DID, topicID, chain: { chainID, kind: 'member' } })
     const rotation = rotationFixture({ chain, parent: root })
+    let sealingNode = root.nodeID
     const rotate = async () => {
       await base.publish(rotation)
       await base.recordProof({ chainID, did: DID, nodeID: rotation.chain.child.nodeID })
+      sealingNode = rotation.chain.child.nodeID
     }
     const advance = () => {
       const proof = encodeSignedHubStatement(
@@ -129,6 +131,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
       handlers['hub/v1/publish'](
         context({
           topicID,
+          node: sealingNode,
           payload: toB64(new Uint8Array([42])),
           retain: 'log',
         }),
@@ -301,6 +304,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
         return f.handlers['hub/v1/publish'](
           context({
             topicID: i % 2 === 0 ? f.topicID : topicID,
+            node: f.rotation.chain.child.nodeID,
             payload: toB64(new Uint8Array([i])),
             retain: 'log',
           }),
@@ -364,7 +368,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
             topicID: f.topicID,
             payload: new Uint8Array([42]),
             retain: 'log',
-            chain: { chainID: f.chainID, kind: 'member' },
+            chain: { chainID: f.chainID, kind: 'member', nodeID: f.rotation.chain.child.nodeID },
           })
           const { rows } = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(trx)
           const row = rows[0]
@@ -385,7 +389,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
               topicID: f.extraTopicID,
               payload: new Uint8Array([43]),
               retain: 'log',
-              chain: { chainID: f.chainID, kind: 'member' },
+              chain: { chainID: f.chainID, kind: 'member', nodeID: f.rotation.chain.child.nodeID },
             })
             await secondCommit.wait()
             return result
@@ -494,7 +498,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
         topicID: f.topicID,
         payload: new Uint8Array([43]),
         retain: 'log',
-        chain: { chainID: f.chainID, kind: 'member' },
+        chain: { chainID: f.chainID, kind: 'member', nodeID: f.rotation.chain.child.nodeID },
       })
       await f.other.recordProof({
         chainID: f.chainID,

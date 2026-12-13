@@ -425,6 +425,7 @@ test('regression guard: a joiner proves and subscribes over the wire and keeps r
   await s.a.adapter.publish({
     senderDID: s.alice.identity.id,
     topicID: s.memberTopic,
+    node: toB64U(s.rootNode),
     payload: fromUTF('before'),
   })
   await expect.poll(() => received.size).toBe(1)
@@ -444,6 +445,7 @@ test('regression guard: a joiner proves and subscribes over the wire and keeps r
   await s.a.adapter.publish({
     senderDID: s.alice.identity.id,
     topicID: s.memberTopic,
+    node: toB64U(s.rootNode),
     payload: fromUTF('after'),
   })
   await expect.poll(() => received.size).toBe(2)

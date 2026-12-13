@@ -577,22 +577,23 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       await lockChain(trx, chainID)
       const sortedTopicIDs = [...new Set(topicIDs)].sort()
       await fenceTopics(trx, sortedTopicIDs)
-      const proof = await trx
-        .selectFrom('hub_chain_proofs')
-        .select('latest_node')
-        .where('chain_id', '=', chainID)
-        .where('did', '=', did)
-        .executeTakeFirst()
-      if (proof?.latest_node == null) throw new ProofRequiredError(did)
-      const node = await trx
-        .selectFrom('hub_chain_nodes')
-        .selectAll()
-        .where('chain_id', '=', chainID)
-        .where('node_id', '=', proof.latest_node)
-        .executeTakeFirst()
-      if (node == null) throw new NodeUnknownError(proof.latest_node)
-      if (node.state === 'superseded') throw new StaleEpochError(node.node_id)
-      if (node.state === 'dead') throw new SupersededError(node.node_id)
+      const possessed = await trx
+        .selectFrom('hub_chain_proof_nodes as proof')
+        .innerJoin('hub_chain_nodes as node', (join) =>
+          join
+            .onRef('node.chain_id', '=', 'proof.chain_id')
+            .onRef('node.node_id', '=', 'proof.node_id'),
+        )
+        .select('node.state')
+        .distinct()
+        .where('proof.chain_id', '=', chainID)
+        .where('proof.did', '=', did)
+        .execute()
+      if (possessed.length === 0) throw new ProofRequiredError(did)
+      if (!possessed.some((node) => node.state === 'live')) {
+        if (possessed.some((node) => node.state === 'superseded')) throw new StaleEpochError(did)
+        throw new SupersededError(did)
+      }
       for (const topicID of sortedTopicIDs) {
         const binding = await trx
           .selectFrom('hub_chain_bindings')
@@ -795,6 +796,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       if (input != null && chain == null) throw new NodeUnknownError(input.chainID)
       let view: ChainView | null = null
       let nodeID: string | null = null
+      let memberNode: ChainNodeRecord | null = null
       if (input != null && chain != null) {
         if (rotation != null) {
           const accepted =
@@ -862,42 +864,39 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
           }
           nodeID = parent.nodeID
         } else {
-          const proof = await trx
-            .selectFrom('hub_chain_proofs')
-            .selectAll()
-            .where('chain_id', '=', input.chainID)
-            .where('did', '=', senderDID)
-            .executeTakeFirst()
           if (input.kind === 'member') {
-            if (proof?.latest_node == null) throw new ProofRequiredError(senderDID)
-            const node = await readNode({ trx, chainID: input.chainID, nodeID: proof.latest_node })
-            if (node == null) throw new NodeUnknownError(proof.latest_node)
-            if (node.state === 'superseded') throw new StaleEpochError(node.nodeID)
-            if (node.state === 'dead') throw new SupersededError(node.nodeID)
-            nodeID = node.nodeID
-          } else if (proof == null || (proof.rendezvous === 0 && proof.latest_node == null))
-            throw new ProofRequiredError(senderDID)
+            const node = await readNode({ trx, chainID: input.chainID, nodeID: input.nodeID })
+            if (node == null) throw new NodeUnknownError(input.nodeID)
+            const membership = await trx
+              .selectFrom('hub_chain_proof_nodes')
+              .select('node_id')
+              .where('chain_id', '=', input.chainID)
+              .where('did', '=', senderDID)
+              .where('node_id', '=', input.nodeID)
+              .executeTakeFirst()
+            if (membership == null) throw new ProofRequiredError(senderDID)
+            nodeID = input.nodeID
+            memberNode = node
+          } else {
+            const proof = await trx
+              .selectFrom('hub_chain_proofs')
+              .selectAll()
+              .where('chain_id', '=', input.chainID)
+              .where('did', '=', senderDID)
+              .executeTakeFirst()
+            if (proof == null || (proof.rendezvous === 0 && proof.latest_node == null))
+              throw new ProofRequiredError(senderDID)
+          }
         }
       }
       if (rotation == null && publishParams.publishID != null) {
-        const claimed = await trx
-          .insertInto('hub_publish_ids')
-          .values({
-            topic_id: topicID,
-            publish_id: publishParams.publishID,
-            sequence_id: null,
-            node_id: nodeID,
-            recorded_at: wallNow(),
-          })
-          .onConflict((oc) => oc.columns(['topic_id', 'publish_id']).doNothing())
+        const existing = await trx
+          .selectFrom('hub_publish_ids')
+          .select(['sequence_id', 'node_id'])
+          .where('topic_id', '=', topicID)
+          .where('publish_id', '=', publishParams.publishID)
           .executeTakeFirst()
-        if (Number(claimed.numInsertedOrUpdatedRows ?? 0n) === 0) {
-          const existing = await trx
-            .selectFrom('hub_publish_ids')
-            .select(['sequence_id', 'node_id'])
-            .where('topic_id', '=', topicID)
-            .where('publish_id', '=', publishParams.publishID)
-            .executeTakeFirstOrThrow()
+        if (existing != null) {
           if (existing.sequence_id == null) throw new Error('Incomplete publish-id record')
           return {
             sequenceID: existing.sequence_id,
@@ -907,6 +906,20 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
             storedBytes: 0,
           }
         }
+      }
+      if (memberNode?.state === 'superseded') throw new StaleEpochError(memberNode.nodeID)
+      if (memberNode?.state === 'dead') throw new SupersededError(memberNode.nodeID)
+      if (rotation == null && publishParams.publishID != null) {
+        await trx
+          .insertInto('hub_publish_ids')
+          .values({
+            topic_id: topicID,
+            publish_id: publishParams.publishID,
+            sequence_id: null,
+            node_id: nodeID,
+            recorded_at: wallNow(),
+          })
+          .execute()
       }
 
       const topicRow = await trx

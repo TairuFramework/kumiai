@@ -171,7 +171,7 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
 const invalid = { code: 'HUB_INVALID_STATEMENT' }
 
 describe('chain handlers', () => {
-  test('node refusals do no binding, proof, replay or frame store work', async () => {
+  test('node fetch refusals do no binding, proof, replay or frame store work', async () => {
     const { store, handlers } = await setup()
     const methods = [
       'getTopicBinding',
@@ -185,17 +185,6 @@ describe('chain handlers', () => {
     const calls = methods.map((method) => vi.spyOn(store, method))
     try {
       await expect(
-        handlers['hub/v1/publish'](
-          context({
-            topicID: commitTopic,
-            payload: toB64(root.publicKey),
-            node: rootID,
-            proof: '!',
-            rotation: '!',
-          }),
-        ),
-      ).rejects.toMatchObject({ code: 'HUB_INVALID_STATEMENT' })
-      await expect(
         handlers['hub/v1/topic/fetch'](
           context({ topicID: memberTopic, node: rootID, proof: '!', liveHead: true }),
         ),
@@ -204,6 +193,108 @@ describe('chain handlers', () => {
     } finally {
       for (const call of calls) call.mockRestore()
     }
+  })
+
+  test('inline C proof never chooses P publication node', async () => {
+    const { store, handlers, prove, publish } = await setup()
+    await prove()
+    await prove(proof({ requesterDID: WITNESS }), WITNESS)
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }, WITNESS))
+    await publish()
+    const result = await handlers['hub/v1/publish'](
+      context({
+        topicID: memberTopic,
+        payload: toB64(child.publicKey),
+        retain: 'log',
+        node: childID,
+        proof: toB64(proof({ node: fromB64U(childID) }, child)),
+      }),
+    )
+    const atPWithInlineC = await handlers['hub/v1/publish'](
+      context({
+        topicID: memberTopic,
+        payload: toB64(root.publicKey),
+        retain: 'log',
+        node: rootID,
+        proof: toB64(proof({ node: fromB64U(childID) }, child)),
+      }),
+    )
+    await prove()
+    const atP = await handlers['hub/v1/publish'](
+      context({
+        topicID: memberTopic,
+        payload: toB64(root.publicKey),
+        retain: 'log',
+        node: rootID,
+      }),
+    )
+    const atCAfterLateP = await handlers['hub/v1/publish'](
+      context({
+        topicID: memberTopic,
+        payload: toB64(child.publicKey),
+        retain: 'log',
+        node: childID,
+      }),
+    )
+    const frames = (await store.fetch({ recipientDID: WITNESS })).messages
+    expect(frames.find((frame) => frame.sequenceID === result.sequenceID)?.nodeID).toBe(childID)
+    expect(frames.find((frame) => frame.sequenceID === atP.sequenceID)?.nodeID).toBe(rootID)
+    expect
+      .soft(frames.find((frame) => frame.sequenceID === atPWithInlineC.sequenceID)?.nodeID)
+      .toBe(rootID)
+    expect
+      .soft(frames.find((frame) => frame.sequenceID === atCAfterLateP.sequenceID)?.nodeID)
+      .toBe(childID)
+  })
+
+  test('node is valid only on member publishes', async () => {
+    const { store, handlers, prove, publish } = await setup()
+    await prove()
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    const insert = vi.spyOn(store, 'publish')
+    for (const params of [
+      { topicID: memberTopic },
+      { topicID: 'unbound', node: rootID },
+      { topicID: rendezvousTopic, node: rootID },
+      {
+        topicID: commitTopic,
+        node: rootID,
+        rotation: toB64(rotation()),
+        publishID: 'rotation-1',
+        expectedHead: null,
+      },
+    ]) {
+      await expect(
+        handlers['hub/v1/publish'](context({ payload: toB64(root.publicKey), ...params })),
+      ).rejects.toMatchObject(invalid)
+    }
+    expect(insert).not.toHaveBeenCalled()
+    await publish()
+    insert.mockClear()
+    const record = vi.spyOn(store, 'recordProof')
+    await expect(
+      handlers['hub/v1/publish'](
+        context({
+          topicID: commitTopic,
+          payload: toB64(child.publicKey),
+          rotation: toB64(rotation()),
+          publishID: 'rotation-1',
+          node: rootID,
+          get proof() {
+            throw new Error('Unexpected proof access')
+          },
+          get handover() {
+            throw new Error('Unexpected handover access')
+          },
+          get delegation() {
+            throw new Error('Unexpected delegation access')
+          },
+        }),
+      ),
+    ).rejects.toMatchObject(invalid)
+    expect(insert).not.toHaveBeenCalled()
+    expect(record).not.toHaveBeenCalled()
   })
 
   test.each([
@@ -363,6 +454,7 @@ describe('chain handlers', () => {
       await handlers['hub/v1/publish'](
         context({
           topicID: memberTopic,
+          node: rootID,
           payload: toB64(root.publicKey),
           retain: 'log',
         }),
@@ -439,7 +531,7 @@ describe('chain handlers', () => {
       topicID: memberTopic,
       payload: root.publicKey,
       retain: 'log',
-      chain: { chainID, kind: 'member' },
+      chain: { chainID, kind: 'member', nodeID: rootID },
     })
     await f.handlers['hub/v1/publish'](
       context(
@@ -492,7 +584,7 @@ describe('chain handlers', () => {
       topicID: memberTopic,
       payload: root.publicKey,
       retain: 'log',
-      chain: { chainID, kind: 'member' },
+      chain: { chainID, kind: 'member', nodeID: rootID },
     })
     await publish()
     await base.publish({
@@ -500,7 +592,7 @@ describe('chain handlers', () => {
       topicID: memberTopic,
       payload: root.publicKey,
       retain: 'log',
-      chain: { chainID, kind: 'member' },
+      chain: { chainID, kind: 'member', nodeID: rootID },
     })
     moveProof = true
     const result = await handlers['hub/v1/topic/fetch'](
@@ -547,7 +639,7 @@ describe('chain handlers', () => {
           topicID: memberTopic,
           payload: root.publicKey,
           retain: 'log',
-          chain: { chainID, kind: 'member' },
+          chain: { chainID, kind: 'member', nodeID: rootID },
         })
       }
       await publish()
@@ -557,7 +649,7 @@ describe('chain handlers', () => {
           topicID: memberTopic,
           payload: root.publicKey,
           retain: 'log',
-          chain: { chainID, kind: 'member' },
+          chain: { chainID, kind: 'member', nodeID: rootID },
         })
       }
       const previous = await base.fetchTopic({
@@ -735,7 +827,10 @@ describe('chain handlers', () => {
       await publish()
     } else {
       await handlers['hub/v1/publish'](
-        context({ topicID: memberTopic, payload: toB64(root.publicKey) }),
+        context({
+          topicID: memberTopic,
+          payload: toB64(root.publicKey),
+        }),
       )
     }
 
@@ -852,7 +947,12 @@ describe('chain handlers', () => {
     bindingReads = 0
     chainReads = 0
     await handlers['hub/v1/publish'](
-      context({ topicID: memberTopic, payload: toB64(root.publicKey), publishID: 'member' }),
+      context({
+        topicID: memberTopic,
+        node: rootID,
+        payload: toB64(root.publicKey),
+        publishID: 'member',
+      }),
     )
     expect(bindingReads).toBe(1)
     expect(chainReads).toBe(0)
@@ -955,7 +1055,12 @@ describe('chain handlers', () => {
     await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
     await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }))
     await handlers['hub/v1/publish'](
-      context({ topicID: memberTopic, payload: toB64(child.publicKey), retain: 'log' }),
+      context({
+        topicID: memberTopic,
+        node: rootID,
+        payload: toB64(child.publicKey),
+        retain: 'log',
+      }),
     )
     await handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic }))
     expect(seen).toEqual([])
@@ -1431,6 +1536,7 @@ describe('chain handlers', () => {
     const before = await handlers['hub/v1/publish'](
       context({
         topicID: memberTopic,
+        node: rootID,
         payload: toB64(root.publicKey),
         retain: 'log',
         proof: toB64(proof()),
@@ -1455,7 +1561,12 @@ describe('chain handlers', () => {
       }),
     )
     await handlers['hub/v1/publish'](
-      context({ topicID: memberTopic, payload: toB64(child.publicKey), retain: 'log' }),
+      context({
+        topicID: memberTopic,
+        node: childID,
+        payload: toB64(child.publicKey),
+        retain: 'log',
+      }),
     )
     const memberPage = await handlers['hub/v1/topic/fetch'](
       context({ topicID: memberTopic }, WITNESS),
@@ -1477,6 +1588,7 @@ describe('chain handlers', () => {
     const before = await handlers['hub/v1/publish'](
       context({
         topicID: memberTopic,
+        node: rootID,
         payload: toB64(root.publicKey),
         retain: 'log',
       }),
@@ -1485,6 +1597,7 @@ describe('chain handlers', () => {
     await handlers['hub/v1/publish'](
       context({
         topicID: memberTopic,
+        node: rootID,
         payload: toB64(root.publicKey),
         retain: 'log',
       }),
@@ -1542,6 +1655,7 @@ describe('chain handlers', () => {
     await handlers['hub/v1/publish'](
       context({
         topicID: memberTopic,
+        node: childID,
         payload: toB64(child.publicKey),
         retain: 'log',
       }),
@@ -1658,6 +1772,7 @@ describe('chain handlers', () => {
             )
       await chain.prove({ did: DID, proof: bytes })
       await chain.authorizePublish({
+        node: rootID,
         did: DID,
         topicID: memberTopic,
         binding: { chainID, kind: 'member' },
@@ -1815,7 +1930,9 @@ describe('chain handlers', () => {
         chain: { chainID, kind: 'member' },
       })
       for (const payload of [root.publicKey, child.publicKey]) {
-        await handlers['hub/v1/publish'](context({ topicID: memberTopic, payload: toB64(payload) }))
+        await handlers['hub/v1/publish'](
+          context({ topicID: memberTopic, node: rootID, payload: toB64(payload) }),
+        )
       }
       const frames: Array<unknown> = []
       await handlers['hub/v1/receive']({

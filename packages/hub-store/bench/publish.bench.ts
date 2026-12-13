@@ -21,10 +21,16 @@ type PrepareChainParams = {
 type ReceiveAck = DataOf<HubProtocol['hub/v1/receive']['send']>
 type ReceiveFrame = DataOf<HubProtocol['hub/v1/receive']['receive']>
 
-type ChainTarget = { chainID: string; topicID: string; readTopicID: string }
+type ChainTarget = { nodeID: string; chainID: string; topicID: string; readTopicID: string }
 
 function rowCounter() {
-  const tables = ['hub_chains', 'hub_chain_proofs', 'hub_chain_nodes', 'hub_chain_heads']
+  const tables = [
+    'hub_chains',
+    'hub_chain_proofs',
+    'hub_chain_proof_nodes',
+    'hub_chain_nodes',
+    'hub_chain_heads',
+  ]
   const selected = new WeakMap<object, Array<string>>()
   let rows = 0
   const plugin: Parameters<Kysely<HubTables>['withPlugin']>[0] = {
@@ -87,7 +93,7 @@ for (const backend of databases) {
         topicID: target.topicID,
         payload: new Uint8Array(256),
         retain: 'log',
-        chain: { kind: 'member', chainID: target.chainID },
+        chain: { kind: 'member', chainID: target.chainID, nodeID: target.nodeID },
       }
       return store.publish(params)
     }
@@ -308,5 +314,10 @@ async function prepareChain({
   const result = await store.publish(rotation)
   parent = { ...rotation.chain.child, acceptedSeq: result.sequenceID }
   await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: parent.nodeID })
-  return { chainID: chain.chainID, topicID: topicIDs[2], readTopicID: topicIDs[3] }
+  return {
+    nodeID: parent.nodeID,
+    chainID: chain.chainID,
+    topicID: topicIDs[2],
+    readTopicID: topicIDs[3],
+  }
 }

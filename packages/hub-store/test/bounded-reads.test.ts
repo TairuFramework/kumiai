@@ -18,7 +18,13 @@ if (icuURL != null) {
 }
 
 function rowCounter() {
-  const tables = ['hub_chains', 'hub_chain_proofs', 'hub_chain_nodes', 'hub_chain_heads']
+  const tables = [
+    'hub_chains',
+    'hub_chain_proofs',
+    'hub_chain_proof_nodes',
+    'hub_chain_nodes',
+    'hub_chain_heads',
+  ]
   const counts = new Map<string, number>()
   const selected = new WeakMap<object, Array<string>>()
   const plugin: Parameters<Kysely<HubTables>['withPlugin']>[0] = {
@@ -72,9 +78,10 @@ describe.each(databases)('bounded chain reads ($name)', ({ backend }) => {
           topicID: topicIDs[2],
           payload: new Uint8Array([1]),
           retain: 'log',
-          chain: { kind: 'member', chainID: chain.chainID },
+          chain: { kind: 'member', chainID: chain.chainID, nodeID: rotation.chain.child.nodeID },
         })
-        expect(counter.rows('hub_chain_proofs')).toBe(1)
+        expect(counter.rows('hub_chain_proofs')).toBe(0)
+        expect(counter.rows('hub_chain_proof_nodes')).toBe(1)
         expect(counter.rows('hub_chains')).toBeLessThanOrEqual(1)
         expect.soft(counter.rows('hub_chain_nodes')).toBeLessThanOrEqual(1)
         expect.soft(counter.rows('hub_chain_heads')).toBe(0)

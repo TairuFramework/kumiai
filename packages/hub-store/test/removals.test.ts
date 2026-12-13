@@ -32,7 +32,11 @@ describe.each(runners)('removed log frames ($name)', (backend) => {
     })
     const topicID = fixture.topicIDs[2]
     await store.bindTopics({ chainID: fixture.chain.chainID, did: DID, topicIDs: [topicID] })
-    const chain = { chainID: fixture.chain.chainID, kind: 'member' as const }
+    const chain = {
+      chainID: fixture.chain.chainID,
+      kind: 'member' as const,
+      nodeID: fixture.root.nodeID,
+    }
     await store.subscribe({ topicID, subscriberDID: 'did:key:bob', chain })
     const publish = (retain: 'log' | 'mailbox' = 'log') => {
       return store.publish({

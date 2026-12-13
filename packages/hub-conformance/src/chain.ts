@@ -268,7 +268,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           topicID,
           payload: new Uint8Array([1]),
           retain: 'log',
-          chain: { chainID: chain.chainID, kind: 'member' },
+          chain: { chainID: chain.chainID, kind: 'member', nodeID },
         })
       }
       let readerIndex = 0
@@ -606,7 +606,9 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           senderDID: 'did:key:binding-writer',
           topicID,
           payload: new Uint8Array([1]),
-          ...(binding ? { chain: binding } : {}),
+          ...(binding
+            ? { chain: binding.kind === 'member' ? { ...binding, nodeID: root.nodeID } : binding }
+            : {}),
         })
       }
       const result =
@@ -680,7 +682,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
     })
 
     test('fetch refuses an unbound expectation after a topic becomes bound', async () => {
-      const { store, chain, topicIDs } = await setup()
+      const { store, chain, root, topicIDs } = await setup()
       const topicID = topicIDs[2]
       await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicID] })
       await store.subscribe({
@@ -693,7 +695,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         topicID,
         payload: new Uint8Array([1]),
         retain: 'log',
-        chain: { chainID: chain.chainID, kind: 'member' },
+        chain: { chainID: chain.chainID, kind: 'member', nodeID: root.nodeID },
       })
       await expect(
         store.fetchTopic({ subscriberDID: DID, topicID, expectedBinding: null }),
@@ -1104,7 +1106,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         payload: new Uint8Array([1]),
         retain: 'log' as const,
         publishID: crypto.randomUUID(),
-        chain: { kind: 'member' as const, chainID: chain.chainID },
+        chain: { kind: 'member' as const, chainID: chain.chainID, nodeID: root.nodeID },
       }
       const first = await store.publish(member)
       expect(first.nodeID).toBe(root.nodeID)
@@ -1112,9 +1114,15 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       expect(accepted.nodeID).toBe(root.nodeID)
       await store.recordProof({ ...proof, nodeID: rotation.chain.child.nodeID })
       expect((await store.publish(member)).nodeID).toBe(root.nodeID)
-      expect((await store.publish({ ...member, publishID: crypto.randomUUID() })).nodeID).toBe(
-        rotation.chain.child.nodeID,
-      )
+      expect(
+        (
+          await store.publish({
+            ...member,
+            publishID: crypto.randomUUID(),
+            chain: { ...member.chain, nodeID: rotation.chain.child.nodeID },
+          })
+        ).nodeID,
+      ).toBe(rotation.chain.child.nodeID)
       expect((await store.publish(rotation)).nodeID).toBe(root.nodeID)
       expect(
         (
@@ -1156,7 +1164,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           retain:
             removal === 'final mailbox acknowledgement' ? ('mailbox' as const) : ('log' as const),
           publishID: crypto.randomUUID(),
-          chain: { kind: 'member' as const, chainID: chain.chainID },
+          chain: { kind: 'member' as const, chainID: chain.chainID, nodeID: root.nodeID },
         }
         const first = await store.publish(member)
         expect(first.nodeID).toBe(root.nodeID)
@@ -1215,11 +1223,15 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           chain:
             topicID === 'unbound'
               ? undefined
-              : {
-                  kind: topicID === topicIDs[2] ? 'member' : 'rendezvous',
-                  chainID:
-                    topicID === other.chain.rendezvousTopicID ? other.chain.chainID : chain.chainID,
-                },
+              : topicID === topicIDs[2]
+                ? { kind: 'member', chainID: chain.chainID, nodeID: root.nodeID }
+                : {
+                    kind: 'rendezvous',
+                    chainID:
+                      topicID === other.chain.rendezvousTopicID
+                        ? other.chain.chainID
+                        : chain.chainID,
+                  },
         })
       }
 
@@ -1447,7 +1459,11 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
             senderDID: DID,
             topicID: topicIDs[2],
             payload: new Uint8Array([1]),
-            chain: { kind: 'member', chainID: chain.chainID },
+            chain: {
+              kind: 'member',
+              chainID: chain.chainID,
+              nodeID: state === 'dead' ? sibling.chain.child.nodeID : root.nodeID,
+            },
           }),
         ).rejects.toThrow(state === 'dead' ? SupersededError : StaleEpochError)
       })
@@ -1690,7 +1706,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       test(`${operation} requires matching binding chain and kind`, async () => {
         const { store, chain } = await setup()
         for (const authority of [
-          { chainID: chain.chainID, kind: 'member' as const },
+          { chainID: chain.chainID, kind: 'member' as const, nodeID: chain.rootID },
           { chainID: fixture(10).chain.chainID, kind: 'rendezvous' as const },
         ]) {
           const topicID = chain.rendezvousTopicID
@@ -1803,6 +1819,339 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await adopt({ ...target, controllerKey: chain.controllerKey })
     })
 
+    async function memberState(store: HubStore, data: ReturnType<typeof fixture>) {
+      return {
+        view: await store.getChainView({ chainID: data.chain.chainID }),
+        pending: await store.fetch({ recipientDID: 'did:key:bob' }),
+        frames: await Promise.all(
+          data.topicIDs.map(async (topicID) => ({
+            binding: await store.getTopicBinding({ topicID }),
+            frame: (await store.getSubscribers({ topicID })).includes('did:key:bob')
+              ? await store.fetchTopic({ subscriberDID: 'did:key:bob', topicID })
+              : null,
+          })),
+        ),
+        occupancy: await store.occupancy?.(),
+      }
+    }
+
+    function declaredMember(params: { chainID: string; topicID: string; nodeID: string }) {
+      return {
+        senderDID: DID,
+        topicID: params.topicID,
+        payload: new Uint8Array([1, 2]),
+        retain: 'log' as const,
+        publishID: crypto.randomUUID(),
+        attribution: { account: DID, actor: DID, via: 'direct' as const },
+        chain: { kind: 'member' as const, chainID: params.chainID, nodeID: params.nodeID },
+      }
+    }
+
+    test('shared DID inserts at its declared sealing node', async () => {
+      const data = await setup()
+      const { store, chain, root, rotation, topicIDs, proof } = data
+      const topicID = topicIDs[2]
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicID] })
+      await store.subscribe({
+        subscriberDID: 'did:key:bob',
+        topicID,
+        chain: { chainID: chain.chainID, kind: 'member' },
+      })
+      await store.publish(rotation)
+      const P = root.nodeID
+      const C = rotation.chain.child.nodeID
+      await store.recordProof({ ...proof, nodeID: C })
+      const input = declaredMember({ chainID: chain.chainID, topicID, nodeID: P })
+      const pResult = await store.publish(input)
+      await store.recordProof(proof)
+      const cResult = await store.publish({
+        ...input,
+        publishID: crypto.randomUUID(),
+        chain: { ...input.chain, nodeID: C },
+      })
+      const frames = (await store.fetch({ recipientDID: 'did:key:bob' })).messages
+      const fetchedP = frames.find((frame) => frame.sequenceID === pResult.sequenceID)
+      const fetchedC = frames.find((frame) => frame.sequenceID === cResult.sequenceID)
+      expect([pResult.nodeID, cResult.nodeID, fetchedP?.nodeID, fetchedC?.nodeID]).toEqual([
+        P,
+        C,
+        P,
+        C,
+      ])
+      const parent = await store.getNode({ chainID: chain.chainID, nodeID: C })
+      if (parent == null) throw new Error('Missing child')
+      const next = rotationFixture({ chain, parent, seed: 21 })
+      await store.publish(next)
+      await data.adopt({ parentID: C, childID: next.chain.child.nodeID })
+      expect((await store.publish({ ...input, publishID: crypto.randomUUID() })).nodeID).toBe(P)
+      await expect(
+        store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[3]] }),
+      ).resolves.toBeUndefined()
+    })
+
+    test('binding finds any live proof', async () => {
+      for (const deadLast of [false, true]) {
+        for (const lateP of [false, true]) {
+          const { store, chain, root, rotation, proof, topicIDs, adopt } = await setup()
+          await store.publish(rotation)
+          const C = rotation.chain.child
+          await store.recordProof({ ...proof, nodeID: C.nodeID })
+          if (deadLast) {
+            const sibling = rotationFixture({
+              chain,
+              parent: root,
+              seed: 22,
+              expectedHead: (
+                await store.getChainView({ chainID: chain.chainID })
+              )?.commitHeadByNode.get(root.nodeID),
+            })
+            await store.publish(sibling)
+            await store.recordProof({ ...proof, nodeID: sibling.chain.child.nodeID })
+            await adopt({ childID: C.nodeID })
+            await store.recordProof({ ...proof, nodeID: C.nodeID })
+            const did = 'did:key:live-child'
+            await store.recordProof({ ...proof, did, nodeID: C.nodeID })
+            await store.recordProof({ ...proof, did, nodeID: sibling.chain.child.nodeID })
+            if (lateP) await store.recordProof({ ...proof, did, nodeID: C.nodeID })
+            await expect(
+              store.bindTopics({ chainID: chain.chainID, did, topicIDs: [topicIDs[2]] }),
+            ).resolves.toBeUndefined()
+          } else {
+            const parent = await store.getNode({ chainID: chain.chainID, nodeID: C.nodeID })
+            if (parent == null) throw new Error('Missing child')
+            const next = rotationFixture({ chain, parent, seed: 21 })
+            await store.publish(next)
+            await adopt({ parentID: C.nodeID, childID: next.chain.child.nodeID })
+            if (lateP) await store.recordProof(proof)
+            await expect(
+              store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] }),
+            ).resolves.toBeUndefined()
+          }
+        }
+      }
+    })
+
+    test('member refusals leave no state', async () => {
+      const data = await setup()
+      const { store, chain, root, rotation, topicIDs, proof, adopt } = data
+      const topicID = topicIDs[2]
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicID] })
+      await store.subscribe({
+        subscriberDID: 'did:key:bob',
+        topicID,
+        chain: { chainID: chain.chainID, kind: 'member' },
+      })
+      const first = await store.publish(rotation)
+      const sibling = rotationFixture({
+        chain,
+        parent: root,
+        seed: 22,
+        expectedHead: first.sequenceID,
+      })
+      await store.publish(sibling)
+      await store.recordProof({ ...proof, nodeID: sibling.chain.child.nodeID })
+      await adopt()
+      const input = declaredMember({ chainID: chain.chainID, topicID, nodeID: root.nodeID })
+      for (const [nodeID, error] of [
+        ['unknown', NodeUnknownError],
+        [rotation.chain.child.nodeID, ProofRequiredError],
+        [root.nodeID, StaleEpochError],
+        [sibling.chain.child.nodeID, SupersededError],
+      ] as const) {
+        for (const publishID of [input.publishID, undefined]) {
+          const beforeRejectedAttempt = await memberState(store, data)
+          await expect(
+            store.publish({ ...input, publishID, chain: { ...input.chain, nodeID } }),
+          ).rejects.toBeInstanceOf(error)
+          const afterRejectedAttempt = await memberState(store, data)
+          expect(afterRejectedAttempt).toEqual(beforeRejectedAttempt)
+        }
+      }
+      for (const [did, nodes, rendezvous, error] of [
+        ['did:key:none', [], false, ProofRequiredError],
+        ['did:key:r-only', [], true, ProofRequiredError],
+        ['did:key:dead', [sibling.chain.child.nodeID], false, SupersededError],
+        ['did:key:mixed', [root.nodeID, sibling.chain.child.nodeID], false, StaleEpochError],
+      ] as const) {
+        for (const nodeID of nodes) await store.recordProof({ ...proof, did, nodeID })
+        if (rendezvous) await store.recordRendezvousProof({ chainID: chain.chainID, did })
+        const beforeRejectedAttempt = await memberState(store, data)
+        await expect(
+          store.bindTopics({ chainID: chain.chainID, did, topicIDs: [topicIDs[3]] }),
+        ).rejects.toBeInstanceOf(error)
+        await expect(
+          store.publish({
+            ...input,
+            senderDID: did,
+            chain: { ...input.chain, nodeID: nodes[0] ?? root.nodeID },
+          }),
+        ).rejects.toBeInstanceOf(
+          nodes.length === 0
+            ? ProofRequiredError
+            : nodes[0] === root.nodeID
+              ? StaleEpochError
+              : SupersededError,
+        )
+        expect(await store.getTopicBinding({ topicID: topicIDs[3] })).toBeNull()
+        expect(await memberState(store, data)).toEqual(beforeRejectedAttempt)
+      }
+      await store.recordProof({ ...proof, nodeID: rotation.chain.child.nodeID })
+      await expect(
+        store.publish({ ...input, chain: { ...input.chain, nodeID: rotation.chain.child.nodeID } }),
+      ).resolves.toMatchObject({ deduped: false })
+    })
+
+    test('member retry survives epoch advance', async () => {
+      const data = await setup()
+      const { store, chain, root, rotation, topicIDs, proof, adopt } = data
+      const topicID = topicIDs[2]
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicID] })
+      await store.subscribe({
+        subscriberDID: 'did:key:bob',
+        topicID,
+        chain: { chainID: chain.chainID, kind: 'member' },
+      })
+      const input = declaredMember({ chainID: chain.chainID, topicID, nodeID: root.nodeID })
+      const first = await store.publish(input)
+      const accepted = await store.publish(rotation)
+      const sibling = rotationFixture({
+        chain,
+        parent: root,
+        seed: 22,
+        expectedHead: accepted.sequenceID,
+      })
+      await store.publish(sibling)
+      await store.recordProof({ ...proof, nodeID: sibling.chain.child.nodeID })
+      const deadInput = {
+        ...input,
+        publishID: crypto.randomUUID(),
+        chain: { ...input.chain, nodeID: sibling.chain.child.nodeID },
+      }
+      const deadFirst = await store.publish(deadInput)
+      await adopt()
+      const C = rotation.chain.child.nodeID
+      await expect(
+        store.publish({ ...input, payload: new Uint8Array([9]) }),
+      ).resolves.toMatchObject({
+        sequenceID: first.sequenceID,
+        nodeID: root.nodeID,
+        deduped: true,
+        storedBytes: 0,
+      })
+      await expect(
+        store.publish({ ...input, chain: { ...input.chain, nodeID: C } }),
+      ).rejects.toBeInstanceOf(ProofRequiredError)
+      await store.recordProof({ ...proof, nodeID: C })
+      const beforeRetry = await memberState(store, data)
+      for (const nodeID of [root.nodeID, C]) {
+        const retry = await store.publish({
+          ...input,
+          payload: new Uint8Array([9]),
+          chain: { ...input.chain, nodeID },
+        })
+        expect(retry).toMatchObject({
+          sequenceID: first.sequenceID,
+          nodeID: root.nodeID,
+          deduped: true,
+          storedBytes: 0,
+        })
+        expect(await memberState(store, data)).toEqual(beforeRetry)
+      }
+      expect(
+        beforeRetry.pending.messages.find((frame) => frame.sequenceID === first.sequenceID)
+          ?.payload,
+      ).toEqual(input.payload)
+      await expect(
+        store.publish({ ...input, chain: { ...input.chain, nodeID: 'unknown' } }),
+      ).rejects.toBeInstanceOf(NodeUnknownError)
+      await expect(store.publish({ ...input, senderDID: 'did:key:bob' })).rejects.toBeInstanceOf(
+        ProofRequiredError,
+      )
+      await store.recordProof({ ...proof, did: 'did:key:bob', nodeID: C })
+      await expect(
+        store.publish({ ...input, senderDID: 'did:key:bob', chain: { ...input.chain, nodeID: C } }),
+      ).resolves.toMatchObject({
+        sequenceID: first.sequenceID,
+        nodeID: root.nodeID,
+        deduped: true,
+        storedBytes: 0,
+      })
+      await expect(
+        store.publish({ ...input, publishID: crypto.randomUUID() }),
+      ).rejects.toBeInstanceOf(StaleEpochError)
+      expect(await memberState(store, data)).toEqual(beforeRetry)
+      const parent = await store.getNode({ chainID: chain.chainID, nodeID: C })
+      if (parent == null) throw new Error('Missing child')
+      const recovery = rotationFixture({ chain, parent, seed: 23 })
+      await store.publish(recovery)
+      await adopt({ parentID: C, childID: recovery.chain.child.nodeID, seq: 2 })
+      await store.recordProof({ ...proof, nodeID: recovery.chain.child.nodeID })
+      const beforeRecoveryRetry = await memberState(store, data)
+      await expect(store.publish(input)).resolves.toMatchObject({
+        sequenceID: first.sequenceID,
+        nodeID: root.nodeID,
+        deduped: true,
+        storedBytes: 0,
+      })
+      await expect(
+        store.publish({ ...input, publishID: crypto.randomUUID() }),
+      ).rejects.toBeInstanceOf(StaleEpochError)
+      await expect(
+        store.publish({ ...deadInput, payload: new Uint8Array([9]) }),
+      ).resolves.toMatchObject({
+        sequenceID: deadFirst.sequenceID,
+        nodeID: sibling.chain.child.nodeID,
+        deduped: true,
+        storedBytes: 0,
+      })
+      await expect(
+        store.publish({ ...deadInput, publishID: crypto.randomUUID() }),
+      ).rejects.toBeInstanceOf(SupersededError)
+      expect(await memberState(store, data)).toEqual(beforeRecoveryRetry)
+    })
+
+    test('adoption and member insert have a serial outcome', async () => {
+      const { store, chain, root, rotation, topicIDs, adopt } = await setup()
+      const topics = topicIDs.slice(2)
+      await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: topics })
+      for (const topicID of topics) {
+        await store.subscribe({
+          subscriberDID: 'did:key:bob',
+          topicID,
+          chain: { chainID: chain.chainID, kind: 'member' },
+        })
+      }
+      await store.publish(rotation)
+      const inputs = topics.map((topicID) =>
+        declaredMember({ chainID: chain.chainID, topicID, nodeID: root.nodeID }),
+      )
+      const results = await Promise.allSettled([
+        ...inputs.map((input) => store.publish(input)),
+        adopt(),
+      ])
+      expect(results.at(-1)?.status).toBe('fulfilled')
+      const frames = (await store.fetch({ recipientDID: 'did:key:bob' })).messages
+      const inserts = results.slice(0, -1)
+      expect(frames).toHaveLength(inserts.filter((insert) => insert.status === 'fulfilled').length)
+      for (const [index, insert] of inserts.entries()) {
+        const input = inputs[index]
+        if (input == null) throw new Error('Missing member input')
+        if (insert.status === 'fulfilled') {
+          expect(insert.value).toMatchObject({ nodeID: root.nodeID })
+          expect(frames.find((frame) => frame.topicID === input.topicID)).toMatchObject({
+            nodeID: root.nodeID,
+            payload: input.payload,
+          })
+        } else {
+          expect(insert.reason).toBeInstanceOf(StaleEpochError)
+          expect(frames.some((frame) => frame.topicID === input.topicID)).toBe(false)
+        }
+        await expect(
+          store.publish({ ...input, publishID: crypto.randomUUID() }),
+        ).rejects.toBeInstanceOf(StaleEpochError)
+      }
+    })
+
     test('member publish requires a live epoch proof', async () => {
       const store = await createStore()
       const { chain, root, topicIDs } = fixture()
@@ -1822,7 +2171,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         topicID: topicIDs[2],
         payload: new Uint8Array([1]),
         retain: 'log',
-        chain: { kind: 'member', chainID: chain.chainID },
+        chain: { kind: 'member', chainID: chain.chainID, nodeID: root.nodeID },
       }
       await expect(store.publish(input)).rejects.toThrow(ProofRequiredError)
       await store.recordRendezvousProof({ chainID: chain.chainID, did: DID })
@@ -1855,14 +2204,14 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
     })
 
     test('a member mailbox publish without recipients leaves no retained frame', async () => {
-      const { store, chain, topicIDs } = await setup()
+      const { store, chain, root, topicIDs } = await setup()
       await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] })
       await expect(
         store.publish({
           senderDID: DID,
           topicID: topicIDs[2],
           payload: new Uint8Array([1]),
-          chain: { kind: 'member', chainID: chain.chainID },
+          chain: { kind: 'member', chainID: chain.chainID, nodeID: root.nodeID },
         }),
       ).resolves.toMatchObject({ outcome: 'no-recipients' })
       await store.subscribe({

@@ -58,6 +58,7 @@ export type ChainInfoResult = {
   nodes?: Array<ChainNodeStatus>
 }
 export type AuthorizePublishParams = {
+  node?: string
   did: string
   topicID: string
   binding: TopicBinding | null
@@ -229,6 +230,8 @@ export function createChainLayer({
   async function authorizePublish(params: AuthorizePublishParams): Promise<PublishAuthorization> {
     const { did, topicID } = params
     const binding = await resolveBinding(params)
+    if (params.node !== undefined && binding?.kind !== 'member')
+      throw new InvalidStatementError('Node requires a member topic')
     if (binding === null) return { bound: false }
     const { chainID } = binding
     const rotation = params.rotation
@@ -237,8 +240,14 @@ export function createChainLayer({
       if (rotation !== undefined || delegation !== undefined || handover !== undefined) {
         throw new InvalidStatementError('Rotation requires the commit topic')
       }
+      if (binding.kind === 'member') {
+        if (params.node === undefined)
+          throw new InvalidStatementError('Member publication requires a node')
+        if (proof !== undefined) await prove({ did, proof })
+        return { bound: true, chain: { kind: 'member', chainID, nodeID: params.node } }
+      }
       if (proof !== undefined) await prove({ did, proof })
-      return { bound: true, chain: { kind: binding.kind, chainID } }
+      return { bound: true, chain: { kind: 'rendezvous', chainID } }
     }
     if (
       rotation === undefined ||

@@ -648,7 +648,12 @@ test('existing member frames carry their stored node and rendezvous frames omit 
       await f.api.subscribe({ topicID })
       await f.receiver.subscribe({ subscriberDID: f.receiverIdentity.id, topicID })
       const next = iterator.next()
-      await f.api.publish({ topicID, payload: new Uint8Array([1]), retain: 'log' })
+      await f.api.publish({
+        topicID,
+        ...(topicID === memberTopic ? { node: f.nodeID } : {}),
+        payload: new Uint8Array([1]),
+        retain: 'log',
+      })
       const frame = (await next).value
       const page = await f.api.fetchTopic({ topicID })
       if (topicID === memberTopic) {

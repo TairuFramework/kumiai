@@ -250,7 +250,7 @@ export type ChainInfo = {
 export type RecordedProof = { node: string; live: boolean; adoptedChild: string | null }
 
 export type ChainPublish =
-  | { kind: 'member'; chainID: string }
+  | { kind: 'member'; chainID: string; nodeID: string }
   | { kind: 'rendezvous'; chainID: string }
   | {
       kind: 'rotation'

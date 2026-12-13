@@ -863,7 +863,7 @@ describe.skipIf(postgres == null)(
           senderDID: DID,
           payload: new Uint8Array([1]),
           retain: 'log',
-          chain: { kind: 'member', chainID: chain.chainID },
+          chain: { kind: 'member', chainID: chain.chainID, nodeID: chain.rootID },
         })
       const earlier = publish(
         createHubStore({ db: firstTables.withPlugin(chainCut.plugin), adapter }),
@@ -971,7 +971,7 @@ describe.skipIf(postgres == null)(
             senderDID: DID,
             payload: new Uint8Array([42]),
             retain: 'log',
-            chain: { kind: 'member', chainID: chain.chainID },
+            chain: { kind: 'member', chainID: chain.chainID, nodeID: chain.rootID },
           })
         const results = await race({
           first: adoptionFirst ? adoption : publish,

@@ -297,12 +297,14 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
     },
 
     async bindTopics({ chainID, did, topicIDs }: BindTopicsParams): Promise<void> {
-      const latest = proofs.get(chainID)?.get(did)?.latestNode
-      if (latest == null) throw new ProofRequiredError(did)
-      const node = nodes.get(chainID)?.get(latest)
-      if (node == null) throw new NodeUnknownError(latest)
-      if (node.state === 'superseded') throw new StaleEpochError(latest)
-      if (node.state === 'dead') throw new SupersededError(latest)
+      const proven = proofNodes.get(chainID)?.get(did)
+      if (proven == null || proven.size === 0) throw new ProofRequiredError(did)
+      const chainNodes = nodes.get(chainID)
+      const possessed = [...proven].map((nodeID) => chainNodes?.get(nodeID))
+      if (!possessed.some((node) => node?.state === 'live')) {
+        if (possessed.some((node) => node?.state === 'superseded')) throw new StaleEpochError(did)
+        throw new SupersededError(did)
+      }
       for (const topicID of topicIDs) {
         const binding = bindings.get(topicID)
         if (binding?.chainID === chainID) continue
@@ -490,16 +492,17 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
             throw new InvalidStatementError('Spent delegation nonce')
           nodeID = parent.nodeID
         } else {
-          const proof = proofs.get(input.chainID)?.get(params.senderDID)
           if (input.kind === 'member') {
-            if (proof?.latestNode == null) throw new ProofRequiredError(params.senderDID)
-            const node = view.nodes.get(proof.latestNode)
-            if (node == null) throw new NodeUnknownError(proof.latestNode)
-            if (node.state === 'superseded') throw new StaleEpochError(node.nodeID)
-            if (node.state === 'dead') throw new SupersededError(node.nodeID)
-            nodeID = node.nodeID
-          } else if (proof == null || (!proof.rendezvous && proof.latestNode == null))
-            throw new ProofRequiredError(params.senderDID)
+            const node = view.nodes.get(input.nodeID)
+            if (node == null) throw new NodeUnknownError(input.nodeID)
+            if (!proofNodes.get(input.chainID)?.get(params.senderDID)?.has(input.nodeID))
+              throw new ProofRequiredError(params.senderDID)
+            nodeID = input.nodeID
+          } else {
+            const proof = proofs.get(input.chainID)?.get(params.senderDID)
+            if (proof == null || (!proof.rendezvous && proof.latestNode == null))
+              throw new ProofRequiredError(params.senderDID)
+          }
         }
       }
 
@@ -514,6 +517,12 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
             storedBytes: 0,
           }
         }
+      }
+
+      if (input?.kind === 'member') {
+        const node = view?.nodes.get(input.nodeID)
+        if (node?.state === 'superseded') throw new StaleEpochError(input.nodeID)
+        if (node?.state === 'dead') throw new SupersededError(input.nodeID)
       }
 
       if (rotation == null && params.expectedHead !== undefined) {
