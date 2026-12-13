@@ -1,6 +1,6 @@
 import type { EventEmitter } from '@sozai/event'
 
-import type { ChainView, ReadScope } from './chain-rules.js'
+import type { ChainView } from './chain-rules.js'
 
 export type StoredTransition = {
   rotation: Uint8Array
@@ -57,12 +57,14 @@ export type SubscribeParams = {
 
 export type ViewExpectation = {
   version: number
-  proof: { did: string; firstNode: string | null; latestNode: string | null }
+  proof: { did: string; revision: number }
 }
+
+export type BoundRead = { chainID: string; node?: string; expect: ViewExpectation }
 
 export type FetchTopicParams = {
   expectedBinding?: TopicBinding | null
-  scope?: ReadScope & { expect: ViewExpectation }
+  read?: BoundRead
   liveHead?: { chainID: string; node: string; expect: ViewExpectation }
   subscriberDID: string
   topicID: string
@@ -87,6 +89,7 @@ export type FetchParams = {
 export type FetchPendingParams = {
   recipientDID: string
   chainID: string
+  expect: ViewExpectation
   from?: string
   limit: number
 }
@@ -222,9 +225,9 @@ export type ChainRecord = {
 export type ChainProofRecord = {
   chainID: string
   did: string
-  firstNode: string | null
-  latestNode: string | null
+  epochProven: boolean
   rendezvous: boolean
+  revision: number
 }
 
 export type RegisterChainParams = { chain: ChainRecord; root: ChainNodeRecord }

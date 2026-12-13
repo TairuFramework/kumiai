@@ -20,10 +20,10 @@ import {
   hubErrorCodeOf,
   InvalidPayloadError,
   InvalidStatementError,
-  isFrameVisible,
   KeyPackageFetchLimitError,
   keyPackageDigest,
   MAX_TOPIC_PAGE_SIZE,
+  NodeUnknownError,
   NotSubscribedError,
   ProofRequiredError,
   StaleViewError,
@@ -82,6 +82,7 @@ function normalizeAuthorizeDecision(decision: AuthorizeDecision): {
 export type HubStoreErrorEvent =
   | { method: 'purge'; error: unknown }
   | { method: 'purgeSubscriptions'; error: unknown }
+  | { method: 'fetchTopic'; did: string; error: unknown }
   | { method: 'receive'; did: string; error: unknown }
   | { method: 'ack'; did: string; error: unknown }
   | { method: 'fetchLastResortKeyPackage'; did: string; error: unknown }
@@ -95,6 +96,7 @@ const TOPIC_PAGE_BYTES = Math.floor(((16 * 1024 * 1024 - 64 * 1024) * 3) / 7)
 const topicPageEncoder = new TextEncoder()
 
 const STORE_ERROR_CONSEQUENCE: Record<HubStoreErrorEvent['method'], string> = {
+  fetchTopic: 'A malformed bound frame was excluded from the fetch response.',
   fetchLastResortKeyPackage:
     'The fetch returned what the pool could serve, without the last-resort top-up. A read that ' +
     'keeps failing means the availability floor the last-resort slot exists to provide is absent, ' +
@@ -127,6 +129,7 @@ function subjectOf(event: HubStoreErrorEvent): string {
       return ''
     case 'getSubscribers':
       return ` on topic ${event.topicID}`
+    case 'fetchTopic':
     case 'receive':
     case 'ack':
     case 'fetchLastResortKeyPackage':
@@ -360,6 +363,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
   }
 
   async function authorizeRead(params: {
+    node?: string
     action: ReadAction
     did: string
     topicID: string
@@ -375,6 +379,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       return await chain.authorizeRead({
         binding,
         action: params.action,
+        node: params.node,
         did: params.did,
         topicID: params.topicID,
         get proof() {
@@ -628,14 +633,15 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       }
     }) as RequestHandler<HubProtocol, 'hub/v1/subscribe'>,
     'hub/v1/topic/fetch': (async (ctx) => {
-      if (ctx.param.node !== undefined)
-        rethrowAsHandlerError(new InvalidPayloadError('Node selection is not supported'))
+      if (ctx.param.node !== undefined && ctx.param.liveHead === true)
+        rethrowAsHandlerError(new InvalidPayloadError('Live head has no node selector'))
       const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       const subscriberDID = getClientDID(ctx)
       let allowed = await authorizeRead({
         action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
         did: subscriberDID,
         topicID,
+        node: ctx.param.node,
         proof: ctx.param.proof,
         rateLimitMessage: 'Fetch rate limit exceeded for DID',
       })
@@ -662,7 +668,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             node?: string
             transition?: { rotation: string; handover?: string; delegation?: string }
           }> = []
-          const used: Array<StoredMessage> = []
           let metadata: FetchTopicResult | undefined
           let gap = false
           let bytes = 0
@@ -677,7 +682,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
                 topicID,
                 after: cursor,
                 limit: batchLimit,
-                ...(allowed.kind === 'scoped' ? { scope: allowed.scope } : {}),
+                ...(allowed.kind === 'bound' ? { read: allowed.read } : {}),
                 ...(allowed.kind === 'liveHead'
                   ? {
                       liveHead: {
@@ -696,30 +701,24 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
                 throw error
               if (error instanceof StaleViewError) {
                 const binding = await store.getTopicBinding({ topicID })
-                const refreshed = await authorizeRead({
-                  action: 'topic/fetch',
-                  did: subscriberDID,
-                  topicID,
-                  binding,
-                })
                 const sameBinding =
                   allowed.kind === 'unbound'
                     ? binding === null
                     : binding?.chainID === allowed.binding.chainID &&
                       binding?.kind === allowed.binding.kind
-                const visible =
-                  refreshed.kind === 'unbound' ||
-                  (refreshed.kind === 'scoped' &&
-                    used.every((message) => {
-                      return (
-                        message.nodeID != null &&
-                        isFrameVisible({
-                          scope: refreshed.scope,
-                          frame: { nodeID: message.nodeID, sequenceID: message.sequenceID },
-                        })
-                      )
-                    }))
-                if (!sameBinding || !visible)
+                if (!sameBinding)
+                  throw new AuthorizationDeniedError('Topic binding changed during fetch', {
+                    cause: error,
+                  })
+                const refreshed = await authorizeRead({
+                  action: 'topic/fetch',
+                  did: subscriberDID,
+                  topicID,
+                  node: ctx.param.node,
+                  binding,
+                })
+                const visible = refreshed.kind === 'unbound' || refreshed.kind === 'bound'
+                if (!visible)
                   throw new AuthorizationDeniedError('Chain read no longer authorised', {
                     cause: error,
                   })
@@ -736,6 +735,19 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
               JSON.stringify({ messages: [], head: result.head, oldest: result.oldest, gap }),
             ).byteLength
             for (const message of result.messages) {
+              if (
+                allowed.kind === 'bound' &&
+                allowed.binding.kind !== 'rendezvous' &&
+                message.nodeID == null
+              ) {
+                storeErrorReporter({
+                  method: 'fetchTopic',
+                  did: subscriberDID,
+                  error: new NodeUnknownError('Missing bound frame node'),
+                })
+                cursor = message.sequenceID
+                continue
+              }
               const encoded = {
                 sequenceID: message.sequenceID,
                 senderDID: message.senderDID,
@@ -756,7 +768,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
                 }
               }
               messages.push(encoded)
-              used.push(message)
               bytes += size
               cursor = message.sequenceID
               metadata = result
@@ -768,12 +779,23 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           if (error instanceof StaleViewError) {
             if (attempt === 1)
               rethrowAsHandlerError(new AuthorizationDeniedError('Chain view changed during fetch'))
+            const binding = await store.getTopicBinding({ topicID })
+            if (
+              allowed.kind !== 'unbound' &&
+              (binding?.chainID !== allowed.binding.chainID ||
+                binding?.kind !== allowed.binding.kind)
+            )
+              rethrowAsHandlerError(
+                new AuthorizationDeniedError('Topic binding changed during fetch'),
+              )
             allowed = await authorizeRead({
               action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
+              binding,
               did: subscriberDID,
               topicID,
+              node: ctx.param.node,
             })
-            if (allowed.kind !== 'scoped' && allowed.kind !== 'liveHead')
+            if (allowed.kind !== 'bound' && allowed.kind !== 'liveHead')
               rethrowAsHandlerError(new AuthorizationDeniedError('Chain read no longer authorised'))
             continue
           }

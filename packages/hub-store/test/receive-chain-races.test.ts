@@ -1,11 +1,6 @@
 import { type Kysely, sql } from '@hozon/db'
 import { encodeSignedHubStatement, hubKeyPairFromSeed, signHubStatement } from '@kumiai/hub-chain'
-import {
-  type HubStore,
-  type ReadScope,
-  readScope,
-  type ViewExpectation,
-} from '@kumiai/hub-protocol'
+import type { BoundRead, HubStore } from '@kumiai/hub-protocol'
 import { createHandlers, HubClientRegistry } from '@kumiai/hub-server'
 import { fromB64U, toB64 } from '@sozai/codec'
 import { afterEach, describe, expect, onTestFinished, test } from 'vitest'
@@ -47,7 +42,7 @@ async function until(check: () => boolean | Promise<boolean>) {
 describe.each(backends())('chain receive SQL races ($name)', (backend) => {
   afterEach(() => backend.cleanup())
 
-  async function fixture() {
+  async function fixture(options: { receiveWindow?: number } = {}) {
     const open = await backend.createReopenable()
     const db = open()
     db.register(createHubStoreDefinition())
@@ -89,7 +84,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
       store,
       registry,
       now: () => NOW,
-      receiveWindow: 200,
+      receiveWindow: options.receiveWindow ?? 200,
       rateLimits: {
         perDID: { rate: 10000, burst: 10000 },
         perTopic: { rate: 10000, burst: 10000 },
@@ -127,11 +122,11 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
       )
       return handlers['hub/v1/chain/prove'](context({ proof: toB64(proof) }, READER))
     }
-    const send = () =>
+    const send = (node = sealingNode) =>
       handlers['hub/v1/publish'](
         context({
           topicID,
-          node: sealingNode,
+          node,
           payload: toB64(new Uint8Array([42])),
           retain: 'log',
         }),
@@ -139,11 +134,16 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     function connect(after?: string) {
       const abort = new AbortController()
       const written: Array<string> = []
+      let feed!: ReadableStreamDefaultController<{ ack: Array<string> }>
       const done = handlers['hub/v1/receive']({
         message: { payload: { iss: READER } },
         param: { after },
         signal: abort.signal,
-        readable: new ReadableStream(),
+        readable: new ReadableStream({
+          start(controller) {
+            feed = controller
+          },
+        }),
         writable: new WritableStream({
           write(frame) {
             written.push(frame.sequenceID)
@@ -154,22 +154,15 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
         abort.abort()
         await done
       })
-      return { written, abort, done }
+      return { written, abort, done, ack: (ids: Array<string>) => feed.enqueue({ ack: ids }) }
     }
-    async function scope(): Promise<ReadScope & { expect: ViewExpectation }> {
-      const view = await base.getChainView({ chainID })
+    async function read(): Promise<BoundRead> {
+      const version = await base.getChainVersion({ chainID })
       const proof = await base.getProof({ chainID, did: READER })
-      if (view == null || proof == null) throw new Error('Missing reader chain state')
-      const scope = readScope(view, proof)
-      if (scope == null) throw new Error('Missing reader scope')
-      return {
-        ...scope,
-        expect: {
-          version: view.chain.version,
-          proof: { did: proof.did, firstNode: proof.firstNode, latestNode: proof.latestNode },
-        },
-      }
+      if (version == null || proof == null) throw new Error('Missing reader authority')
+      return { chainID, expect: { version, proof: { did: READER, revision: proof.revision } } }
     }
+
     return {
       db,
       base,
@@ -188,9 +181,69 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
       advance,
       send,
       connect,
-      scope,
+      read,
     }
   }
+
+  test('proof during credit wait releases an older held row', async () => {
+    const f = await fixture({ receiveWindow: 1 })
+    await f.rotate()
+    const X = await f.send()
+    const Y = await f.send(f.root.nodeID)
+    const Z = await f.send(f.root.nodeID)
+    const channel = f.connect(Z.sequenceID)
+    await until(() => channel.written.length === 1)
+    expect(channel.written).toEqual([Y.sequenceID])
+    expect(
+      (await f.other.fetch({ recipientDID: READER })).messages.map((message) => message.sequenceID),
+    ).toContain(X.sequenceID)
+    await f.advance()
+    channel.ack([Y.sequenceID])
+    await until(() => channel.written.length === 2)
+    expect(channel.written).toEqual([Y.sequenceID, X.sequenceID])
+    expect(
+      (await f.other.fetch({ recipientDID: READER })).messages.map((message) => message.sequenceID),
+    ).toContain(X.sequenceID)
+    await f.advance()
+    channel.ack([X.sequenceID])
+    await until(() => channel.written.length === 3)
+    expect(channel.written).toEqual([Y.sequenceID, X.sequenceID, Z.sequenceID])
+    expect(f.errors).toEqual([])
+  })
+
+  test('idle reaping preserves authorised pending but unsubscribe deletes it', async () => {
+    const f = await fixture()
+    const readable = await f.send()
+    await f.rotate()
+    const held = await f.send()
+    await f.base.purgeSubscriptions({ olderThan: -1 })
+    expect(await f.base.getSubscribers({ topicID: f.topicID })).toEqual([])
+    await f.advance()
+    const page = await f.base.fetchPending({
+      recipientDID: READER,
+      chainID: f.chainID,
+      expect: (await f.read()).expect,
+      limit: 50,
+    })
+    expect(page.messages.map((message) => message.sequenceID)).toEqual([
+      readable.sequenceID,
+      held.sequenceID,
+    ])
+    await f.base.subscribe({
+      subscriberDID: READER,
+      topicID: f.topicID,
+      chain: { chainID: f.chainID, kind: 'member' },
+    })
+    await f.base.unsubscribe({ subscriberDID: READER, topicID: f.topicID })
+    expect(
+      await f.base.fetchPending({
+        recipientDID: READER,
+        chainID: f.chainID,
+        expect: (await f.read()).expect,
+        limit: 50,
+      }),
+    ).toMatchObject({ messages: [], cursor: null })
+  })
 
   test('a prove committing between a live trigger and classification delivers the frame once', async () => {
     const f = await fixture()
@@ -207,9 +260,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     f.gates.proof = proof
     const proving = f.advance()
     await proof.entered
-    expect((await f.base.getProof({ chainID: f.chainID, did: READER }))?.latestNode).toBe(
-      f.rotation.chain.child.nodeID,
-    )
+    expect((await f.base.getProof({ chainID: f.chainID, did: READER }))?.revision).toBe(2)
     proof.release()
     await proving
     page.release()
@@ -238,6 +289,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     const pending = await f.other.fetchPending({
       recipientDID: READER,
       chainID: f.chainID,
+      expect: (await f.read()).expect,
       limit: 100,
     })
     expect(pending.messages).toHaveLength(56)
@@ -320,6 +372,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     const first = await f.other.fetchPending({
       recipientDID: READER,
       chainID: f.chainID,
+      expect: (await f.read()).expect,
       limit: 50,
     })
     expect(first.messages.map((frame) => frame.sequenceID)).toEqual(expected.slice(0, 50))
@@ -328,6 +381,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     const second = await f.other.fetchPending({
       recipientDID: READER,
       chainID: f.chainID,
+      expect: (await f.read()).expect,
       limit: 50,
       from: first.cursor ?? undefined,
     })
@@ -409,8 +463,14 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
           .toEqual([expect.stringContaining('hub_sequence')])
         expect(channel.written).toEqual([])
         expect(
-          (await f.other.fetchPending({ recipientDID: READER, chainID: f.chainID, limit: 50 }))
-            .messages,
+          (
+            await f.other.fetchPending({
+              recipientDID: READER,
+              chainID: f.chainID,
+              expect: (await f.read()).expect,
+              limit: 50,
+            })
+          ).messages,
         ).toEqual([])
         firstCommit.release()
         const first = await publishing[0]
@@ -418,7 +478,12 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
         if (first == null) throw new Error('Missing first publish result')
         expect(
           (
-            await f.other.fetchPending({ recipientDID: READER, chainID: f.chainID, limit: 50 })
+            await f.other.fetchPending({
+              recipientDID: READER,
+              chainID: f.chainID,
+              expect: (await f.read()).expect,
+              limit: 50,
+            })
           ).messages.map((frame) => frame.sequenceID),
         ).toEqual([first.sequenceID])
         secondCommit.release()
@@ -429,6 +494,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
         const page = await f.other.fetchPending({
           recipientDID: READER,
           chainID: f.chainID,
+          expect: (await f.read()).expect,
           limit: 1,
         })
         expect(page.messages.map((frame) => frame.sequenceID)).toEqual([first.sequenceID])
@@ -437,6 +503,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
         const next = await f.other.fetchPending({
           recipientDID: READER,
           chainID: f.chainID,
+          expect: (await f.read()).expect,
           from: page.cursor ?? undefined,
           limit: 50,
         })
@@ -454,12 +521,54 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     },
   )
 
-  test('scoped fetchTopic keeps one snapshot while publish trim and prove commit', async () => {
+  test.runIf(backend.name === 'postgres')(
+    'bound reads refuse a weaker caller transaction',
+    async () => {
+      const f = await fixture()
+      await f.send()
+      const read = await f.read()
+      const tables = await hubTables(f.db)
+      await tables.transaction().execute(async (trx) => {
+        const store = createHubStore({ db: trx, adapter: f.db.adapter })
+        const message = 'A bound read needs a repeatable read transaction'
+        await expect(
+          store.fetchTopic({ subscriberDID: READER, topicID: f.topicID, read }),
+        ).rejects.toThrow(message)
+        await expect(
+          store.fetchTopic({
+            subscriberDID: READER,
+            topicID: f.rotation.topicID,
+            liveHead: { ...read, node: f.rotation.chain.parentID },
+          }),
+        ).rejects.toThrow(message)
+        await expect(
+          store.fetchPending({
+            recipientDID: READER,
+            chainID: f.chainID,
+            expect: read.expect,
+            limit: 2,
+          }),
+        ).rejects.toThrow(message)
+        await store.subscribe({ subscriberDID: READER, topicID: 'caller-unbound' })
+        await store.publish({
+          senderDID: DID,
+          topicID: 'caller-unbound',
+          payload: new Uint8Array([1]),
+          retain: 'log',
+        })
+        expect(
+          (await store.fetchTopic({ subscriberDID: READER, topicID: 'caller-unbound' })).messages,
+        ).toHaveLength(1)
+      })
+    },
+  )
+
+  test('bound fetchTopic in a repeatable read caller transaction keeps one snapshot while publish trim and prove commit', async () => {
     const f = await fixture()
     const first = await f.send()
     const second = await f.send()
-    const scope = await f.scope()
-    const params = { subscriberDID: READER, topicID: f.topicID, scope }
+    const read = await f.read()
+    const params = { subscriberDID: READER, topicID: f.topicID, read }
     const before = await f.base.fetchTopic(params)
     const gate = barrier()
     const selected = new WeakSet<object>()
@@ -469,7 +578,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
         if (
           !paused &&
           node.kind === 'SelectQueryNode' &&
-          JSON.stringify(node).includes('hub_removed_frames')
+          JSON.stringify(node).includes('hub_node_removals')
         ) {
           selected.add(queryId)
           paused = true
@@ -482,8 +591,13 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
       },
     }
     const tables = await hubTables(f.db)
-    const reader = createHubStore({ db: tables.withPlugin(plugin), adapter: f.db.adapter })
-    const reading = reader.fetchTopic(params)
+    const reading = tables
+      .transaction()
+      .setIsolationLevel('repeatable read')
+      .execute(async (trx) => {
+        const reader = createHubStore({ db: trx.withPlugin(plugin), adapter: f.db.adapter })
+        return await reader.fetchTopic(params)
+      })
     await gate.entered
     try {
       await f.other.trim({ topicID: f.topicID, before: second.sequenceID })
@@ -511,7 +625,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
         first.sequenceID,
         second.sequenceID,
       ])
-      const after = await f.base.fetchTopic({ ...params, scope: await f.scope() })
+      const after = await f.base.fetchTopic({ ...params, read: await f.read() })
       expect(after.messages.map((frame) => frame.sequenceID)).toEqual([
         second.sequenceID,
         third.sequenceID,

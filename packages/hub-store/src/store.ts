@@ -48,7 +48,6 @@ import {
   ControllerStaleError,
   HeadMismatchError,
   InvalidStatementError,
-  isFrameVisible,
   isWitness,
   KeyPackageQuotaExceededError,
   NodeUnknownError,
@@ -72,7 +71,6 @@ import type { HubTables } from './tables.js'
 
 export type HubStoreOptions = {
   now?: Now
-  tombstoneRetention?: number
   defaultRetention?: number
   maxRetention?: number
   maxDepth?: number
@@ -129,7 +127,6 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   const { db, adapter, options = {} } = params
   const wallNow = options.now ?? (() => Date.now())
   const nowSeconds = (): number => Math.floor(wallNow() / 1000)
-  const tombstoneRetention = options.tombstoneRetention ?? 2_592_000
   const defaultRetention = options.defaultRetention ?? 0
   const maxRetention = options.maxRetention ?? 30 * 24 * 60 * 60
   const maxDepth = options.maxDepth ?? 1000
@@ -142,6 +139,48 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     return db.isTransaction
       ? fn(db)
       : db.transaction().setIsolationLevel('repeatable read').execute(fn)
+  }
+
+  async function boundTransaction(trx: Kysely<HubTables>): Promise<void> {
+    if (db.isTransaction && adapter.kind === 'postgres') {
+      const result = await sql<{
+        isolation: string
+      }>`SELECT current_setting('transaction_isolation') AS isolation`.execute(trx)
+      if (!['repeatable read', 'serializable'].includes(result.rows[0]?.isolation ?? ''))
+        throw new Error('A bound read needs a repeatable read transaction')
+    }
+  }
+
+  async function validateRead({
+    trx,
+    chainID,
+    did,
+    expect,
+  }: {
+    trx: Kysely<HubTables>
+    chainID: string
+    did: string
+    expect: FetchPendingParams['expect']
+  }) {
+    const chain = await trx
+      .selectFrom('hub_chains')
+      .select('version')
+      .where('chain_id', '=', chainID)
+      .executeTakeFirst()
+    const proof = await trx
+      .selectFrom('hub_chain_proofs')
+      .selectAll()
+      .where('chain_id', '=', chainID)
+      .where('did', '=', did)
+      .executeTakeFirst()
+    if (
+      chain?.version !== expect.version ||
+      expect.proof.did !== did ||
+      proof == null ||
+      proof.revision !== expect.proof.revision
+    )
+      throw new StaleViewError('Chain version or reader proof changed')
+    return proof
   }
 
   async function deleteFrames(
@@ -166,22 +205,35 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   }
 
   async function recordRemovals({ executor, rows }: RecordRemovalsParams): Promise<void> {
-    const tagged = rows.flatMap((row) => {
-      if (row.node_id == null) return []
-      return [
-        {
-          topic_id: row.topic_id,
-          node_id: row.node_id,
-          sequence_id: row.sequence_id,
-          stored_at: row.stored_at,
-        },
-      ]
-    })
-    for (let index = 0; index < tagged.length; index += DELETE_CHUNK_SIZE) {
-      await executor
-        .insertInto('hub_removed_frames')
-        .values(tagged.slice(index, index + DELETE_CHUNK_SIZE))
-        .execute()
+    const maxima = new Map<string, Map<string, string>>()
+    for (const row of rows) {
+      if (row.node_id == null) continue
+      const topic = maxima.get(row.topic_id) ?? new Map<string, string>()
+      const previous = topic.get(row.node_id)
+      if (previous == null || row.sequence_id > previous) topic.set(row.node_id, row.sequence_id)
+      maxima.set(row.topic_id, topic)
+    }
+    for (const [topicID, nodes] of maxima) {
+      for (const [nodeID, position] of nodes) {
+        await executor
+          .insertInto('hub_node_removals')
+          .values({ topic_id: topicID, node_id: nodeID, removed_through: position })
+          .onConflict((oc) =>
+            oc.columns(['topic_id', 'node_id']).doUpdateSet((eb) => ({
+              removed_through: eb
+                .case()
+                .when(
+                  eb.ref('excluded.removed_through'),
+                  '>',
+                  eb.ref('hub_node_removals.removed_through'),
+                )
+                .then(eb.ref('excluded.removed_through'))
+                .else(eb.ref('hub_node_removals.removed_through'))
+                .end(),
+            })),
+          )
+          .execute()
+      }
     }
   }
 
@@ -702,21 +754,24 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         await adopt({ trx, view, childID: nodeID })
         adoptedChild = nodeID
       }
-      await trx
-        .insertInto('hub_chain_proofs')
-        .values({ chain_id: chainID, did, first_node: nodeID, latest_node: nodeID, rendezvous: 0 })
-        .onConflict((oc) =>
-          oc.columns(['chain_id', 'did']).doUpdateSet((eb) => ({
-            first_node: eb.fn.coalesce('hub_chain_proofs.first_node', eb.val(nodeID)),
-            latest_node: nodeID,
-          })),
-        )
-        .execute()
-      await trx
+      const inserted = await trx
         .insertInto('hub_chain_proof_nodes')
         .values({ chain_id: chainID, did, node_id: nodeID })
         .onConflict((oc) => oc.columns(['chain_id', 'did', 'node_id']).doNothing())
-        .execute()
+        .returning('node_id')
+        .executeTakeFirst()
+      if (inserted != null) {
+        await trx
+          .insertInto('hub_chain_proofs')
+          .values({ chain_id: chainID, did, epoch_proven: 1, revision: 1, rendezvous: 0 })
+          .onConflict((oc) =>
+            oc.columns(['chain_id', 'did']).doUpdateSet((eb) => ({
+              epoch_proven: 1,
+              revision: eb('hub_chain_proofs.revision', '+', 1),
+            })),
+          )
+          .execute()
+      }
       return { node: nodeID, live: node.state === 'live', adoptedChild }
     })
   }
@@ -727,8 +782,16 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       if (chain == null) throw new NodeUnknownError(chainID)
       await trx
         .insertInto('hub_chain_proofs')
-        .values({ chain_id: chainID, did, first_node: null, latest_node: null, rendezvous: 1 })
-        .onConflict((oc) => oc.columns(['chain_id', 'did']).doUpdateSet({ rendezvous: 1 }))
+        .values({ chain_id: chainID, did, epoch_proven: 0, revision: 1, rendezvous: 1 })
+        .onConflict((oc) =>
+          oc
+            .columns(['chain_id', 'did'])
+            .doUpdateSet((eb) => ({
+              rendezvous: 1,
+              revision: eb('hub_chain_proofs.revision', '+', 1),
+            }))
+            .where('hub_chain_proofs.rendezvous', '=', 0),
+        )
         .execute()
     })
   }
@@ -745,8 +808,8 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       : {
           chainID,
           did,
-          firstNode: row.first_node,
-          latestNode: row.latest_node,
+          epochProven: row.epoch_proven !== 0,
+          revision: row.revision,
           rendezvous: row.rendezvous !== 0,
         }
   }
@@ -884,7 +947,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
               .where('chain_id', '=', input.chainID)
               .where('did', '=', senderDID)
               .executeTakeFirst()
-            if (proof == null || (proof.rendezvous === 0 && proof.latest_node == null))
+            if (proof == null || (proof.rendezvous === 0 && proof.epoch_proven === 0))
               throw new ProofRequiredError(senderDID)
           }
         }
@@ -1065,60 +1128,90 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   }
 
   async function fetchPending(fetchParams: FetchPendingParams): Promise<FetchResult> {
-    let query = db
-      .selectFrom('hub_deliveries')
-      .innerJoin('hub_messages', 'hub_messages.sequence_id', 'hub_deliveries.sequence_id')
-      .innerJoin('hub_chain_bindings', 'hub_chain_bindings.topic_id', 'hub_messages.topic_id')
-      .leftJoin('hub_chains as message_chain', (join) => {
-        return join
-          .onRef('message_chain.commit_topic_id', '=', 'hub_messages.topic_id')
-          .on('hub_messages.node_id', 'is not', null)
+    return await readSnapshot(async (trx) => {
+      await boundTransaction(trx)
+      const proof = await validateRead({
+        trx,
+        chainID: fetchParams.chainID,
+        did: fetchParams.recipientDID,
+        expect: fetchParams.expect,
       })
-      .leftJoin('hub_chain_nodes as transition_node', (join) => {
-        return join
-          .onRef('transition_node.chain_id', '=', 'message_chain.chain_id')
-          .onRef('transition_node.accepted_seq', '=', 'hub_messages.sequence_id')
-      })
-      .select([
-        'hub_messages.sequence_id',
-        'hub_messages.sender_did',
-        'hub_messages.topic_id',
-        'hub_messages.payload',
-        'hub_messages.retain',
-        'hub_messages.node_id',
-        'hub_chain_bindings.chain_id',
-        'hub_chain_bindings.kind',
-        'transition_node.rotation',
-        'transition_node.handover',
-        'transition_node.delegation',
-      ])
-      .where('hub_deliveries.recipient_did', '=', fetchParams.recipientDID)
-      .where('hub_chain_bindings.chain_id', '=', fetchParams.chainID)
-      .orderBy('hub_messages.sequence_id', 'asc')
+      let query = trx
+        .selectFrom('hub_deliveries')
+        .innerJoin('hub_messages', 'hub_messages.sequence_id', 'hub_deliveries.sequence_id')
+        .innerJoin('hub_chain_bindings', 'hub_chain_bindings.topic_id', 'hub_messages.topic_id')
+        .leftJoin('hub_chains as message_chain', (join) => {
+          return join
+            .onRef('message_chain.commit_topic_id', '=', 'hub_messages.topic_id')
+            .on('hub_messages.node_id', 'is not', null)
+        })
+        .leftJoin('hub_chain_nodes as transition_node', (join) => {
+          return join
+            .onRef('transition_node.chain_id', '=', 'message_chain.chain_id')
+            .onRef('transition_node.accepted_seq', '=', 'hub_messages.sequence_id')
+        })
+        .select([
+          'hub_messages.sequence_id',
+          'hub_messages.sender_did',
+          'hub_messages.topic_id',
+          'hub_messages.payload',
+          'hub_messages.retain',
+          'hub_messages.node_id',
+          'hub_chain_bindings.chain_id',
+          'hub_chain_bindings.kind',
+          'transition_node.rotation',
+          'transition_node.handover',
+          'transition_node.delegation',
+        ])
+        .where('hub_deliveries.recipient_did', '=', fetchParams.recipientDID)
+        .where('hub_chain_bindings.chain_id', '=', fetchParams.chainID)
+        .where((eb) =>
+          eb.or([
+            eb.and([
+              eb('hub_chain_bindings.kind', '=', 'rendezvous'),
+              eb.val(proof.rendezvous !== 0 || proof.epoch_proven !== 0),
+            ]),
+            eb.and([
+              eb('hub_chain_bindings.kind', 'in', ['member', 'commit']),
+              eb.exists(
+                eb
+                  .selectFrom('hub_chain_proof_nodes as p')
+                  .select('p.node_id')
+                  .whereRef('p.chain_id', '=', 'hub_chain_bindings.chain_id')
+                  .whereRef('p.did', '=', 'hub_deliveries.recipient_did')
+                  .whereRef('p.node_id', '=', 'hub_messages.node_id'),
+              ),
+            ]),
+          ]),
+        )
+        .orderBy('hub_messages.sequence_id', 'asc')
 
-    if (fetchParams.from != null) {
-      query = query.where('hub_messages.sequence_id', '>=', fetchParams.from)
-    }
+      if (fetchParams.from != null) {
+        query = query.where('hub_messages.sequence_id', '>=', fetchParams.from)
+      }
 
-    const rows = await query.limit(fetchParams.limit + 1).execute()
-    const hasMore = rows.length > fetchParams.limit
-    const resultRows = rows.slice(0, fetchParams.limit)
+      const rows = await query.limit(fetchParams.limit + 1).execute()
+      const hasMore = rows.length > fetchParams.limit
+      const resultRows = rows.slice(0, fetchParams.limit)
 
-    const messages: Array<StoredMessage> = resultRows.map((row) => ({
-      sequenceID: row.sequence_id,
-      nodeID: row.node_id,
-      binding:
-        row.chain_id == null || row.kind == null ? null : { chainID: row.chain_id, kind: row.kind },
-      senderDID: row.sender_did,
-      topicID: row.topic_id,
-      payload: toBytes(row.payload),
-      ...transitionFields(row),
-      ...(row.retain === 'log' ? { logPosition: row.sequence_id } : {}),
-    }))
+      const messages: Array<StoredMessage> = resultRows.map((row) => ({
+        sequenceID: row.sequence_id,
+        nodeID: row.node_id,
+        binding:
+          row.chain_id == null || row.kind == null
+            ? null
+            : { chainID: row.chain_id, kind: row.kind },
+        senderDID: row.sender_did,
+        topicID: row.topic_id,
+        payload: toBytes(row.payload),
+        ...transitionFields(row),
+        ...(row.retain === 'log' ? { logPosition: row.sequence_id } : {}),
+      }))
 
-    const cursor = messages.at(-1)?.sequenceID ?? null
+      const cursor = messages.at(-1)?.sequenceID ?? null
 
-    return { messages, cursor, hasMore }
+      return { messages, cursor, hasMore }
+    })
   }
 
   async function fetch(fetchParams: FetchParams): Promise<FetchResult> {
@@ -1192,263 +1285,179 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
   }
 
   async function fetchTopic(fetchParams: FetchTopicParams): Promise<FetchTopicResult> {
-    const { subscriberDID, topicID, after } = fetchParams
-
+    const { subscriberDID, topicID, after, read, liveHead } = fetchParams
     return await readSnapshot(async (trx) => {
-      if (fetchParams.expectedBinding !== undefined) {
-        const binding = await trx
-          .selectFrom('hub_chain_bindings')
-          .select(['chain_id', 'kind'])
-          .where('topic_id', '=', topicID)
-          .executeTakeFirst()
-        if (
-          binding?.chain_id !== fetchParams.expectedBinding?.chainID ||
-          binding?.kind !== fetchParams.expectedBinding?.kind
-        )
-          throw new StaleViewError('Topic binding changed')
-      }
-      const state = fetchParams.liveHead ?? fetchParams.scope
-      let commitTopicID: string | null = null
-      if (state != null) {
-        const chain = await trx
-          .selectFrom('hub_chains')
-          .select(['version', 'commit_topic_id'])
-          .where('chain_id', '=', state.chainID)
-          .executeTakeFirst()
-        const proof = await trx
-          .selectFrom('hub_chain_proofs')
-          .select(['first_node', 'latest_node'])
-          .where('chain_id', '=', state.chainID)
-          .where('did', '=', subscriberDID)
-          .executeTakeFirst()
-        const expected = state.expect
-        if (
-          chain?.version !== expected.version ||
-          expected.proof.did !== subscriberDID ||
-          proof == null ||
-          proof.first_node !== expected.proof.firstNode ||
-          proof.latest_node !== expected.proof.latestNode
-        ) {
-          throw new StaleViewError('Chain version or reader proof changed')
-        }
-        commitTopicID = chain.commit_topic_id
-      }
-      async function nodeHead(nodeID: string): Promise<string | null> {
-        if (state == null) return null
+      if (read != null || liveHead != null) await boundTransaction(trx)
+      const binding = await trx
+        .selectFrom('hub_chain_bindings')
+        .select(['chain_id', 'kind'])
+        .where('topic_id', '=', topicID)
+        .executeTakeFirst()
+      if (
+        fetchParams.expectedBinding !== undefined &&
+        (binding?.chain_id !== fetchParams.expectedBinding?.chainID ||
+          binding?.kind !== fetchParams.expectedBinding?.kind)
+      )
+        throw new StaleViewError('Topic binding changed')
+      if (read != null && liveHead != null)
+        throw new InvalidStatementError('Conflicting read descriptors')
+      const state = liveHead ?? read
+      if (state != null && binding?.chain_id !== state.chainID)
+        throw new StaleViewError('Topic binding changed')
+      if (binding != null && state == null)
+        throw new ProofRequiredError('Bound read requires authority')
+      const proof =
+        state == null
+          ? null
+          : await validateRead({
+              trx,
+              chainID: state.chainID,
+              did: subscriberDID,
+              expect: state.expect,
+            })
+      if (liveHead != null) {
+        if (binding?.kind !== 'commit')
+          throw new InvalidStatementError('Live head requires commit binding')
+        if (proof == null || (proof.epoch_proven === 0 && proof.rendezvous === 0))
+          throw new ProofRequiredError('Missing read authority')
         const head = await trx
           .selectFrom('hub_chain_heads')
           .select('seq')
-          .where('chain_id', '=', state.chainID)
-          .where('node_id', '=', nodeID)
+          .where('chain_id', '=', liveHead.chainID)
+          .where('node_id', '=', liveHead.node)
           .executeTakeFirst()
-        if (head != null) return head.seq
-        const node = await trx
-          .selectFrom('hub_chain_nodes')
-          .select('accepted_seq')
-          .where('chain_id', '=', state.chainID)
-          .where('node_id', '=', nodeID)
-          .executeTakeFirst()
-        return node?.accepted_seq ?? null
-      }
-      if (fetchParams.liveHead != null) {
+        const node =
+          head == null
+            ? await trx
+                .selectFrom('hub_chain_nodes')
+                .select('accepted_seq')
+                .where('chain_id', '=', liveHead.chainID)
+                .where('node_id', '=', liveHead.node)
+                .executeTakeFirst()
+            : null
         return {
           messages: [],
-          head: await nodeHead(fetchParams.liveHead.node),
+          head: head?.seq ?? node?.accepted_seq ?? null,
           oldest: null,
           gap: false,
         }
       }
-
+      const exact = binding != null && binding.kind !== 'rendezvous'
+      if (binding?.kind === 'rendezvous') {
+        if (read?.node != null) throw new InvalidStatementError('Rendezvous has no node selector')
+        if (proof == null || (proof.epoch_proven === 0 && proof.rendezvous === 0))
+          throw new ProofRequiredError('Missing rendezvous authority')
+      } else if (exact) {
+        if (proof == null || proof.epoch_proven === 0)
+          throw new ProofRequiredError('Missing epoch authority')
+        if (read?.node != null) {
+          const possession = await trx
+            .selectFrom('hub_chain_proof_nodes')
+            .select('node_id')
+            .where('chain_id', '=', binding.chain_id)
+            .where('did', '=', subscriberDID)
+            .where('node_id', '=', read.node)
+            .executeTakeFirst()
+          if (possession == null) throw new ProofRequiredError('Missing exact node authority')
+        }
+      }
       const subscription = await trx
         .selectFrom('hub_subscriptions')
         .select('subscriber_did')
         .where('topic_id', '=', topicID)
         .where('subscriber_did', '=', subscriberDID)
         .executeTakeFirst()
-      if (subscription == null) {
+      if (subscription == null)
         throw new NotSubscribedError(`${subscriberDID} is not subscribed to ${topicID}`)
+      const authority = (alias: string) => {
+        const membership = sql<boolean>`EXISTS (SELECT 1 FROM ${sql.table('hub_chain_proof_nodes')} AS p WHERE p.chain_id = ${binding?.chain_id} AND p.did = ${subscriberDID} AND p.node_id = ${sql.ref(`${alias}.node_id`)})`
+        return read?.node == null
+          ? membership
+          : sql<boolean>`${membership} AND ${sql.ref(`${alias}.node_id`)} = ${read.node}`
       }
-
-      const topicRow = await trx
-        .selectFrom('hub_topics')
-        .select(['head', 'removed_through'])
-        .where('topic_id', '=', topicID)
-        .executeTakeFirst()
-      const head = topicRow?.head ?? null
-      const removedThrough = topicRow?.removed_through ?? null
-
-      const scope = fetchParams.scope
-      if (scope != null) {
-        const visible = (row: { node_id: string | null; sequence_id: string }) => {
-          if (row.node_id == null) throw new NodeUnknownError('Missing frame node')
-          return isFrameVisible({
-            scope,
-            frame: { nodeID: row.node_id, sequenceID: row.sequence_id },
-          })
-        }
-        type ScanParams = {
-          removed?: boolean
-          direction: 'asc' | 'desc'
-          after?: string
-          limit?: number
-        }
-        async function scanTags(params: ScanParams) {
-          const found: Array<{ node_id: string | null; sequence_id: string }> = []
-          let cursor: string | undefined
-          while (params.limit == null || found.length < params.limit) {
-            const pageSize = 256
-            let query = trx
-              .selectFrom(params.removed ? 'hub_removed_frames' : 'hub_messages')
-              .select(['node_id', 'sequence_id'])
-              .where('topic_id', '=', topicID)
-              .orderBy('sequence_id', params.direction)
-              .limit(pageSize)
-            if (!params.removed) query = query.where('retain', '=', 'log')
-            if (params.after != null) query = query.where('sequence_id', '>', params.after)
-            if (cursor != null)
-              query = query.where('sequence_id', params.direction === 'asc' ? '>' : '<', cursor)
-            const rows = await query.execute()
-            for (const row of rows) {
-              if (visible(row)) found.push(row)
-              if (params.limit != null && found.length >= params.limit) return found
-            }
-            if (rows.length < pageSize) break
-            cursor = rows.at(-1)?.sequence_id
-          }
-          return found
-        }
-        const floorRow = await trx
-          .selectFrom('hub_topics')
-          .select('tombstone_floor')
-          .where('topic_id', '=', topicID)
-          .executeTakeFirst()
-        const floor = floorRow?.tombstone_floor
-        const gap =
-          floor == null || (after != null && after >= floor)
-            ? (await scanTags({ removed: true, direction: 'asc', after, limit: 1 })).length > 0
-            : removedThrough != null && (after == null || removedThrough > after)
-        const oldest = (await scanTags({ direction: 'asc', limit: 1 }))[0]?.sequence_id ?? null
-        let visibleHead: string | null = null
-        if (topicID !== commitTopicID) {
-          const retainedHead =
-            (await scanTags({ direction: 'desc', limit: 1 }))[0]?.sequence_id ?? null
-          const removedHead =
-            (await scanTags({ removed: true, direction: 'desc', limit: 1 }))[0]?.sequence_id ?? null
-          visibleHead =
-            retainedHead == null
-              ? removedHead
-              : removedHead == null || retainedHead > removedHead
-                ? retainedHead
-                : removedHead
-        }
-        const selected = await scanTags({ direction: 'asc', after, limit: fetchParams.limit })
-        const messages: Array<StoredMessage> = []
-        for (let offset = 0; offset < selected.length; offset += 256) {
-          const ids = selected.slice(offset, offset + 256).map((row) => row.sequence_id)
-          const rows = await trx
-            .selectFrom('hub_messages')
-            .leftJoin(
-              'hub_chains as message_chain',
-              'message_chain.commit_topic_id',
-              'hub_messages.topic_id',
-            )
-            .leftJoin('hub_chain_nodes as transition_node', (join) => {
-              return join
-                .onRef('transition_node.chain_id', '=', 'message_chain.chain_id')
-                .onRef('transition_node.accepted_seq', '=', 'hub_messages.sequence_id')
-            })
-            .select([
-              'hub_messages.sequence_id',
-              'hub_messages.sender_did',
-              'hub_messages.topic_id',
-              'hub_messages.payload',
-              'hub_messages.node_id',
-              'transition_node.rotation',
-              'transition_node.handover',
-              'transition_node.delegation',
-            ])
-            .where('hub_messages.topic_id', '=', topicID)
-            .where('hub_messages.sequence_id', 'in', ids)
-            .orderBy('hub_messages.sequence_id', 'asc')
-            .execute()
-          for (const row of rows) {
-            messages.push({
-              sequenceID: row.sequence_id,
-              senderDID: row.sender_did,
-              topicID: row.topic_id,
-              payload: toBytes(row.payload),
-              ...transitionFields(row),
-              nodeID: row.node_id,
-              logPosition: row.sequence_id,
-            })
-          }
-        }
-        return {
-          messages,
-          head: topicID === commitTopicID ? await nodeHead(scope.node) : visibleHead,
-          oldest,
-          gap,
-        }
-      }
-
-      const commitChain = await trx
-        .selectFrom('hub_chains')
-        .select('chain_id')
-        .where('commit_topic_id', '=', topicID)
-        .executeTakeFirst()
-      const oldestRow = await trx
+      const bounds = await trx
         .selectFrom('hub_messages')
-        .select((eb) => eb.fn.min('sequence_id').as('oldest'))
+        .select((eb) => [
+          eb.fn.min<string>('sequence_id').as('oldest'),
+          eb.fn.max<string>('sequence_id').as('head'),
+        ])
         .where('topic_id', '=', topicID)
         .where('retain', '=', 'log')
+        .$if(exact, (query) => query.where(authority('hub_messages')))
         .executeTakeFirst()
-      const oldest = (oldestRow?.oldest as string | null | undefined) ?? null
-
+      let head: string | null
+      let removed: string | null
+      if (exact) {
+        const loss = await trx
+          .selectFrom('hub_node_removals')
+          .select((eb) => eb.fn.max<string>('removed_through').as('head'))
+          .where('topic_id', '=', topicID)
+          .where(authority('hub_node_removals'))
+          .executeTakeFirst()
+        removed = loss?.head ?? null
+        if (binding?.kind === 'commit') {
+          const commit = await trx
+            .selectFrom('hub_chain_heads')
+            .select((eb) => eb.fn.max<string>('seq').as('head'))
+            .where('chain_id', '=', binding.chain_id)
+            .where(authority('hub_chain_heads'))
+            .executeTakeFirst()
+          head = commit?.head ?? null
+        } else {
+          head =
+            [bounds?.head, removed]
+              .filter((value): value is string => value != null)
+              .sort()
+              .at(-1) ?? null
+        }
+      } else {
+        const topic = await trx
+          .selectFrom('hub_topics')
+          .select(['head', 'removed_through'])
+          .where('topic_id', '=', topicID)
+          .executeTakeFirst()
+        head = topic?.head ?? null
+        removed = topic?.removed_through ?? null
+      }
       let query = trx
         .selectFrom('hub_messages')
+        .leftJoin('hub_chain_nodes as transition_node', (join) =>
+          join
+            .on('transition_node.chain_id', '=', binding?.chain_id ?? '')
+            .onRef('transition_node.accepted_seq', '=', 'hub_messages.sequence_id'),
+        )
         .select([
           'hub_messages.sequence_id',
           'hub_messages.sender_did',
           'hub_messages.topic_id',
           'hub_messages.payload',
+          'hub_messages.node_id',
+          'transition_node.rotation',
+          'transition_node.handover',
+          'transition_node.delegation',
         ])
-        .$if(commitChain != null, (query) => {
-          if (commitChain == null) throw new Error('Missing commit chain')
-          return query
-            .leftJoin('hub_chain_nodes as transition_node', (join) => {
-              return join
-                .on('transition_node.chain_id', '=', commitChain.chain_id)
-                .onRef('transition_node.accepted_seq', '=', 'hub_messages.sequence_id')
-            })
-            .select([
-              'transition_node.rotation',
-              'transition_node.handover',
-              'transition_node.delegation',
-            ])
-        })
         .where('hub_messages.topic_id', '=', topicID)
-        .where('retain', '=', 'log')
+        .where('hub_messages.retain', '=', 'log')
+        .$if(exact, (query) => query.where(authority('hub_messages')))
         .orderBy('hub_messages.sequence_id', 'asc')
-      if (after != null) {
-        query = query.where('hub_messages.sequence_id', '>', after)
-      }
-      if (fetchParams.limit != null) {
-        query = query.limit(fetchParams.limit)
-      }
+      if (after != null) query = query.where('hub_messages.sequence_id', '>', after)
+      if (fetchParams.limit != null) query = query.limit(fetchParams.limit)
       const rows = await query.execute()
-
       const messages: Array<StoredMessage> = rows.map((row) => ({
         sequenceID: row.sequence_id,
         senderDID: row.sender_did,
         topicID: row.topic_id,
         payload: toBytes(row.payload),
+        ...(binding == null ? {} : { nodeID: row.node_id }),
         ...transitionFields(row),
         logPosition: row.sequence_id,
       }))
-
-      const gap = removedThrough != null && (after == null || removedThrough > after)
-
-      return { messages, head, oldest, gap }
+      return {
+        messages,
+        head,
+        oldest: bounds?.oldest ?? null,
+        gap: removed != null && (after == null || removed > after),
+      }
     })
   }
 
@@ -1579,36 +1588,6 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         return frameIDs
       })
       removed.push(...ids)
-    }
-    const tombstoneTopics = await db
-      .selectFrom('hub_removed_frames')
-      .select('topic_id')
-      .distinct()
-      .orderBy('topic_id', 'asc')
-      .execute()
-    for (const { topic_id } of tombstoneTopics) {
-      await withStoreTransaction(db, async (trx) => {
-        await lockTopic(trx, topic_id)
-        const pruned = await trx
-          .deleteFrom('hub_removed_frames')
-          .where('topic_id', '=', topic_id)
-          .where('stored_at', '<', now - tombstoneRetention * 1000)
-          .returning('sequence_id')
-          .execute()
-        const floor = pruned
-          .map((row) => row.sequence_id)
-          .sort()
-          .at(-1)
-        if (floor == null) return
-        await trx
-          .updateTable('hub_topics')
-          .set({ tombstone_floor: floor })
-          .where('topic_id', '=', topic_id)
-          .where((eb) => {
-            return eb.or([eb('tombstone_floor', 'is', null), eb('tombstone_floor', '<', floor)])
-          })
-          .execute()
-      })
     }
     removed.sort()
 

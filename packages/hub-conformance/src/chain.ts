@@ -15,8 +15,8 @@ import {
   HeadMismatchError,
   InvalidStatementError,
   NodeUnknownError,
+  NotSubscribedError,
   ProofRequiredError,
-  readScope,
   StaleEpochError,
   StaleViewError,
   SupersededError,
@@ -28,7 +28,6 @@ import { describe, expect, test } from 'vitest'
 export type ChainConformanceStoreOptions = {
   now?: () => number
   maxDepth?: number
-  tombstoneRetention?: number
 }
 
 export type HubChainConformanceParams = {
@@ -219,6 +218,23 @@ type AdoptFixtureParams = {
   parentID?: string
 }
 
+async function expectation({
+  store,
+  chainID,
+  did,
+}: {
+  store: HubStore
+  chainID: string
+  did: string
+}) {
+  const [version, proof] = await Promise.all([
+    store.getChainVersion({ chainID }),
+    store.getProof({ chainID, did }),
+  ])
+  if (version == null || proof == null) throw new Error('Missing reader authority')
+  return { version, proof: { did, revision: proof.revision } }
+}
+
 export function testHubChainConformance({ createStore }: HubChainConformanceParams): void {
   describe('HubStore chain conformance', () => {
     async function setup(options?: ChainConformanceStoreOptions) {
@@ -246,7 +262,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       return { store, ...data, proof, rotation, adopt, node }
     }
 
-    async function scopedSetup(options?: ChainConformanceStoreOptions) {
+    async function readSetup(options?: ChainConformanceStoreOptions) {
       const data = await setup(options)
       const { store, chain, root, topicIDs } = data
       const topicID = topicIDs[2]
@@ -271,11 +287,16 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           chain: { chainID: chain.chainID, kind: 'member', nodeID },
         })
       }
+      const read = async ({ did, node }: { did: string; node?: string }) => ({
+        chainID: chain.chainID,
+        ...(node == null ? {} : { node }),
+        expect: await expectation({ store, chainID: chain.chainID, did }),
+      })
       let readerIndex = 0
-      const scope = async (nodeID = root.nodeID, firstNode = root.nodeID) => {
-        const did = firstNode === root.nodeID ? DID : `did:key:reader-${readerIndex++}`
+      const makeReader = async (nodeID = root.nodeID, initialNode = root.nodeID) => {
+        const did = initialNode === root.nodeID ? DID : `did:key:reader-${readerIndex++}`
         const chainID = chain.chainID
-        await store.recordProof({ chainID, did, nodeID: firstNode })
+        await store.recordProof({ chainID, did, nodeID: initialNode })
         await store.recordProof({ chainID, did, nodeID })
         await store.subscribe({ subscriberDID: did, topicID, chain: { chainID, kind: 'member' } })
         await store.subscribe({
@@ -283,29 +304,490 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           topicID: chain.commitTopicID,
           chain: { chainID, kind: 'commit' },
         })
-        const view = await store.getChainView({ chainID })
-        const proof = await store.getProof({ chainID, did })
-        const version = await store.getChainVersion({ chainID })
-        if (view == null || proof == null || version == null)
-          throw new Error('Missing reader state')
-        const result = readScope(view, proof)
-        if (result == null) throw new Error('Missing read scope')
-        return {
-          subscriberDID: did,
-          scope: {
-            ...result,
-            expect: {
-              version,
-              proof: { did, firstNode: proof.firstNode, latestNode: proof.latestNode },
-            },
-          },
-        }
+        return { subscriberDID: did, read: await read({ did }) }
       }
-      return { ...data, topicID, publish, scope }
+      return { ...data, topicID, publish, makeReader, read }
     }
 
+    test.each(['member', 'commit'] as const)(
+      'exact possession before pagination and metadata (%s)',
+      async (kind) => {
+        const { store, chain, root, topicID: memberTopic, publish, read, adopt } = await readSetup()
+        const chainID = chain.chainID
+        const nodes = [root]
+        const memberFrames: Array<string> = []
+        const commitFrames: Array<string> = []
+        let parent = root
+        for (let index = 0; index < 8; index++) {
+          await store.recordProof({ chainID, did: DID, nodeID: parent.nodeID })
+          memberFrames.push((await publish(parent.nodeID)).sequenceID)
+          const rotation = rotationFixture({ chain, parent, seed: 40 + index })
+          const accepted = await store.publish(rotation)
+          commitFrames.push(accepted.sequenceID)
+          parent = { ...rotation.chain.child, acceptedSeq: accepted.sequenceID }
+          nodes.push(parent)
+        }
+        const N1 = root.nodeID
+        const N8 = nodes[7]?.nodeID
+        if (N8 == null) throw new Error('Missing eighth node')
+        const topicID = kind === 'member' ? memberTopic : chain.commitTopicID
+        const ids = kind === 'member' ? memberFrames : commitFrames
+        for (const reverse of [false, true]) {
+          const did = `did:key:exact-${reverse}`
+          await store.subscribe({ subscriberDID: did, topicID, chain: { chainID, kind } })
+          for (const nodeID of reverse ? [N8, N1, N8, N1] : [N1, N8, N1, N8])
+            await store.recordProof({ chainID, did, nodeID })
+          const params = { subscriberDID: did, topicID, read: await read({ did }) }
+          const union = await store.fetchTopic(params)
+          expect(union.messages.map((message) => message.nodeID)).toEqual([N1, N8])
+          expect(union).toMatchObject({ head: ids[7], oldest: ids[0], gap: false })
+          const summary = await store.getProof({ chainID, did })
+          const exact = { ...params, read: await read({ did, node: N1 }) }
+          const atN1 = await store.fetchTopic(exact)
+          expect(atN1.messages.map((message) => message.nodeID)).toEqual([N1])
+          expect(atN1).toMatchObject({ head: ids[0], oldest: ids[0], gap: false })
+          const atN8 = await store.fetchTopic({
+            ...params,
+            read: await read({ did, node: N8 }),
+          })
+          expect(atN8.messages.map((message) => message.nodeID)).toEqual([N8])
+          expect(atN8).toMatchObject({ head: ids[7], oldest: ids[7], gap: false })
+          expect(await store.getProof({ chainID, did })).toEqual(summary)
+          for (const after of [ids[0], ids[3], ids[6]]) {
+            const page = await store.fetchTopic({ ...params, after, limit: 1 })
+            expect(page.messages.map((message) => message.nodeID)).toEqual([N8])
+            expect(page.oldest).toBe(ids[0])
+          }
+          await store.trim({ topicID, before: ids[0] ?? '' })
+          expect((await store.fetchTopic(params)).gap).toBe(false)
+        }
+        const childOnly = 'did:key:welcome-only'
+        await store.recordProof({ chainID, did: childOnly, nodeID: parent.nodeID })
+        await store.subscribe({
+          subscriberDID: childOnly,
+          topicID: chain.commitTopicID,
+          chain: { chainID, kind: 'commit' },
+        })
+        expect(
+          await store.fetchTopic({
+            subscriberDID: childOnly,
+            topicID: chain.commitTopicID,
+            read: await read({ did: childOnly }),
+          }),
+        ).toEqual({ messages: [], head: null, oldest: null, gap: false })
+        expect((await store.getChain({ chainID, nodes: [parent.nodeID] }))?.nodes?.[0]?.head).toBe(
+          commitFrames[7],
+        )
+        const did = 'did:key:exact-false'
+        const params = { subscriberDID: did, topicID, read: await read({ did }) }
+        await adopt({ parentID: root.nodeID, childID: nodes[1]?.nodeID })
+        const renewed = { ...params, read: await read({ did }) }
+        expect((await store.fetchTopic(renewed)).messages.map((message) => message.nodeID)).toEqual(
+          [N1, N8],
+        )
+        await store.trim({ topicID, before: ids[1] ?? '' })
+        const removedN1 = await store.fetchTopic({
+          ...renewed,
+          read: await read({ did, node: N1 }),
+        })
+        expect(removedN1).toEqual({ messages: [], head: ids[0], oldest: null, gap: true })
+        const retainedN8 = await store.fetchTopic({
+          ...renewed,
+          read: await read({ did, node: N8 }),
+        })
+        expect(retainedN8.messages.map((message) => message.nodeID)).toEqual([N8])
+        expect(retainedN8).toMatchObject({ head: ids[7], oldest: ids[7], gap: false })
+        await store.trim({ topicID, before: '999999999999' })
+        expect(await store.fetchTopic(renewed)).toEqual({
+          messages: [],
+          head: ids[7],
+          oldest: null,
+          gap: true,
+        })
+        for (const [node, head, gap] of [
+          [N1, ids[0], false],
+          [N8, ids[7], true],
+        ] as const) {
+          expect(
+            await store.fetchTopic({
+              ...renewed,
+              after: ids[0],
+              read: await read({ did, node }),
+            }),
+          ).toEqual({ messages: [], head, oldest: null, gap })
+        }
+        expect((await store.fetchTopic({ ...renewed, after: ids[7] })).gap).toBe(false)
+        expect((await store.fetchTopic({ ...renewed, after: ids[0] })).gap).toBe(true)
+      },
+    )
+
+    test('stale revision, version, identity, binding and subscription fail closed', async () => {
+      const { store, chain, root, rotation, topicID, read, publish } = await readSetup()
+      const chainID = chain.chainID
+      await store.publish(rotation)
+      await publish(root.nodeID)
+      const params = { subscriberDID: DID, topicID, read: await read({ did: DID }) }
+      await store.recordProof({ chainID, did: DID, nodeID: root.nodeID })
+      await expect(store.fetchTopic(params)).resolves.toMatchObject({ gap: false })
+      await store.recordProof({ chainID, did: DID, nodeID: rotation.chain.child.nodeID })
+      await store.recordProof({ chainID, did: DID, nodeID: root.nodeID })
+      await expect(store.fetchTopic(params)).rejects.toThrow(StaleViewError)
+      const fresh = await read({ did: DID })
+      await expect(
+        store.fetchTopic({
+          ...params,
+          read: {
+            ...fresh,
+            expect: { ...fresh.expect, proof: { ...fresh.expect.proof, did: 'did:key:other' } },
+          },
+        }),
+      ).rejects.toThrow(StaleViewError)
+      await expect(
+        store.fetchTopic({ ...params, read: fresh, expectedBinding: { chainID, kind: 'commit' } }),
+      ).rejects.toThrow(StaleViewError)
+      const summary = await store.getProof({ chainID, did: DID })
+      await expect(
+        store.fetchTopic({ ...params, read: { ...fresh, node: 'unknown-without-proof' } }),
+      ).rejects.toThrow(ProofRequiredError)
+      expect(await store.getProof({ chainID, did: DID })).toEqual(summary)
+      await expect(store.fetchTopic({ subscriberDID: DID, topicID })).rejects.toThrow(
+        ProofRequiredError,
+      )
+      await store.unsubscribe({ subscriberDID: DID, topicID })
+      await expect(store.fetchTopic({ ...params, read: fresh })).rejects.toThrow(NotSubscribedError)
+    })
+
+    test('pending rejects a same-chain stale version without deleting deliveries', async () => {
+      const { store, chain, root, rotation, topicID, publish, read } = await readSetup()
+      const chainID = chain.chainID
+      const did = 'did:key:pending-version'
+      await store.recordProof({ chainID, did, nodeID: root.nodeID })
+      await store.subscribe({ subscriberDID: did, topicID, chain: { chainID, kind: 'member' } })
+      const ids = [(await publish(root.nodeID)).sequenceID, (await publish(root.nodeID)).sequenceID]
+      const params = { recipientDID: did, chainID, limit: 50, expect: (await read({ did })).expect }
+      const before = await store.fetchPending(params)
+      expect(before.messages.map((message) => message.sequenceID)).toEqual(ids)
+      const summary = await store.getProof({ chainID, did })
+      const mailbox = await store.fetch({ recipientDID: did })
+      await store.publish(rotation)
+      expect(await store.getProof({ chainID, did })).toEqual(summary)
+      expect(await store.getChainVersion({ chainID })).toBeGreaterThan(params.expect.version)
+      await expect(store.fetchPending(params)).rejects.toThrow(StaleViewError)
+      expect(await store.fetch({ recipientDID: did })).toEqual(mailbox)
+      expect(await store.fetchPending({ ...params, expect: (await read({ did })).expect })).toEqual(
+        before,
+      )
+    })
+
+    test('pending pages filter before limit and hasMore', async () => {
+      const { store, chain, root, rotation, topicID, publish, read } = await readSetup()
+      const chainID = chain.chainID
+      const did = 'did:key:pending-exact'
+      for (const [topic, kind] of [
+        [topicID, 'member'],
+        [chain.commitTopicID, 'commit'],
+        [chain.rendezvousTopicID, 'rendezvous'],
+      ] as const)
+        await store.subscribe({ subscriberDID: did, topicID: topic, chain: { chainID, kind } })
+      const olderHeld = (await publish(root.nodeID)).sequenceID
+      await store.publish(rotation)
+      for (let index = 0; index < 110; index++) await publish(root.nodeID)
+      const R = await store.publish({
+        senderDID: DID,
+        topicID: chain.rendezvousTopicID,
+        payload: new Uint8Array([1]),
+        chain: { chainID, kind: 'rendezvous' },
+      })
+      const child = rotation.chain.child.nodeID
+      const readable1 = (await publish(child)).sequenceID
+      await publish(root.nodeID)
+      const readable2 = (await publish(child)).sequenceID
+      const readable3 = (await publish(child)).sequenceID
+      const heldInput = { recipientDID: did, chainID, limit: 2 }
+      await expect(
+        store.fetchPending({
+          ...heldInput,
+          expect: {
+            version: (await store.getChainVersion({ chainID })) ?? 0,
+            proof: { did, revision: 0 },
+          },
+        }),
+      ).rejects.toThrow(StaleViewError)
+      await store.recordRendezvousProof({ chainID, did })
+      expect(
+        (
+          await store.fetchPending({ ...heldInput, expect: (await read({ did })).expect })
+        ).messages.map((message) => message.sequenceID),
+      ).toEqual([R.sequenceID])
+      await store.recordProof({ chainID, did, nodeID: child })
+      await store.ack({ recipientDID: did, sequenceIDs: [R.sequenceID] })
+      const params = { ...heldInput, expect: (await read({ did })).expect }
+      const first = await store.fetchPending(params)
+      expect(first.messages.map((message) => message.sequenceID)).toEqual([readable1, readable2])
+      expect(first).toMatchObject({ cursor: readable2, hasMore: true })
+      const inclusive = await store.fetchPending({ ...params, from: readable2 })
+      expect(inclusive.messages.map((message) => message.sequenceID)).toEqual([
+        readable2,
+        readable3,
+      ])
+      expect(inclusive.hasMore ?? false).toBe(false)
+      await expect(
+        store.fetchPending({
+          ...params,
+          expect: { ...params.expect, proof: { ...params.expect.proof, did: DID } },
+        }),
+      ).rejects.toThrow(StaleViewError)
+      await store.recordProof({ chainID, did, nodeID: root.nodeID })
+      await expect(store.fetchPending(params)).rejects.toThrow(StaleViewError)
+      const released = await store.fetchPending({
+        ...params,
+        limit: 200,
+        expect: (await read({ did })).expect,
+      })
+      expect(released.messages.map((message) => message.sequenceID)).toContain(olderHeld)
+      expect(
+        (await store.fetch({ recipientDID: did })).messages.map((message) => message.sequenceID),
+      ).toContain(olderHeld)
+      await store.unsubscribe({ subscriberDID: did, topicID })
+      const remaining = await store.fetchPending({
+        ...params,
+        limit: 200,
+        expect: (await read({ did })).expect,
+      })
+      expect(remaining.messages.every((message) => message.topicID !== topicID)).toBe(true)
+    }, 60_000)
+
+    test.each(['witness', 'controller'] as const)(
+      'proved parent retains winning sibling without reproof (%s)',
+      async (adoption) => {
+        const { store, chain, root, rotation, adopt, read, topicID, publish } = await readSetup()
+        const chainID = chain.chainID
+        const first = await store.publish(rotation)
+        const sibling = rotationFixture({
+          chain,
+          parent: root,
+          seed: 21,
+          expectedHead: first.sequenceID,
+        })
+        const second = await store.publish(sibling)
+        const atA = await publish(rotation.chain.child.nodeID)
+        const atB = await publish(sibling.chain.child.nodeID)
+        const atP = await publish(root.nodeID)
+        for (const [did, possessed] of [
+          ['did:key:parent-reader', [root.nodeID]],
+          ['did:key:child-reader', [rotation.chain.child.nodeID]],
+          ['did:key:same-epoch-reader', [rotation.chain.child.nodeID, sibling.chain.child.nodeID]],
+        ] as const) {
+          for (const nodeID of possessed) await store.recordProof({ chainID, did, nodeID })
+          for (const [topic, kind] of [
+            [chain.commitTopicID, 'commit'],
+            [topicID, 'member'],
+          ] as const)
+            await store.subscribe({ subscriberDID: did, topicID: topic, chain: { chainID, kind } })
+        }
+        const did = 'did:key:parent-reader'
+        const before = await store.getProof({ chainID, did })
+        if (adoption === 'controller') await adopt({ childID: sibling.chain.child.nodeID })
+        else {
+          await store.recordProof({
+            chainID,
+            did: 'did:key:independent-witness',
+            nodeID: root.nodeID,
+          })
+          await store.recordProof({
+            chainID,
+            did: 'did:key:independent-witness',
+            nodeID: sibling.chain.child.nodeID,
+          })
+        }
+        expect(await store.getProof({ chainID, did })).toEqual(before)
+        const parent = await store.fetchTopic({
+          subscriberDID: did,
+          topicID: chain.commitTopicID,
+          read: await read({ did }),
+        })
+        expect(parent.messages.map((message) => message.sequenceID)).toEqual([
+          first.sequenceID,
+          second.sequenceID,
+        ])
+        expect(parent.head).toBe(second.sequenceID)
+        expect(
+          (
+            await store.fetchTopic({ subscriberDID: did, topicID, read: await read({ did }) })
+          ).messages.map((message) => message.sequenceID),
+        ).toEqual([atP.sequenceID])
+        const childDID = 'did:key:child-reader'
+        expect(
+          await store.fetchTopic({
+            subscriberDID: childDID,
+            topicID: chain.commitTopicID,
+            read: await read({ did: childDID }),
+          }),
+        ).toEqual({ messages: [], head: null, oldest: null, gap: false })
+        expect(
+          (
+            await store.fetchTopic({
+              subscriberDID: childDID,
+              topicID,
+              read: await read({ did: childDID }),
+            })
+          ).messages.map((message) => message.sequenceID),
+        ).toEqual([atA.sequenceID])
+        const sameDID = 'did:key:same-epoch-reader'
+        expect(
+          (
+            await store.fetchTopic({
+              subscriberDID: sameDID,
+              topicID,
+              read: await read({ did: sameDID }),
+            })
+          ).messages.map((message) => message.sequenceID),
+        ).toEqual([atA.sequenceID, atB.sequenceID])
+        const foreign = fixture(30)
+        await store.registerChain(foreign)
+        await store.recordProof({
+          chainID: foreign.chain.chainID,
+          did,
+          nodeID: foreign.root.nodeID,
+        })
+        await expect(
+          store.fetchTopic({
+            subscriberDID: did,
+            topicID,
+            read: {
+              chainID: foreign.chain.chainID,
+              expect: await expectation({ store, chainID: foreign.chain.chainID, did }),
+            },
+          }),
+        ).rejects.toThrow(StaleViewError)
+      },
+    )
+
+    test.each(['trim', 'depth', 'purge', 'unsubscribe'] as const)(
+      'pending proof releases only surviving rows after %s',
+      async (removal) => {
+        const { store, chain, root, rotation, topicID, publish, read } = await readSetup({
+          maxDepth: removal === 'depth' ? 1 : 1000,
+        })
+        const chainID = chain.chainID
+        await store.publish(rotation)
+        const did = 'did:key:held-recipient'
+        const otherDID = 'did:key:other-recipient'
+        await store.recordProof({ chainID, did, nodeID: rotation.chain.child.nodeID })
+        for (const subscriberDID of [did, otherDID])
+          await store.subscribe({ subscriberDID, topicID, chain: { chainID, kind: 'member' } })
+        const removed = await publish(root.nodeID)
+        const mailbox = await store.publish({
+          senderDID: DID,
+          topicID,
+          payload: new Uint8Array([1]),
+          chain: { chainID, kind: 'member', nodeID: root.nodeID },
+        })
+        await publish(rotation.chain.child.nodeID)
+        if (removal === 'trim') await store.trim({ topicID, before: '999999999999' })
+        if (removal === 'purge') await store.purge({ olderThan: 0 })
+        if (removal === 'unsubscribe') await store.unsubscribe({ subscriberDID: did, topicID })
+        await store.recordProof({ chainID, did, nodeID: root.nodeID })
+        const released = await store.fetchPending({
+          recipientDID: did,
+          chainID,
+          expect: (await read({ did })).expect,
+          limit: 50,
+        })
+        expect(released.messages.map((message) => message.sequenceID)).not.toContain(
+          removed.sequenceID,
+        )
+        if (removal === 'trim' || removal === 'depth')
+          expect(released.messages.map((message) => message.sequenceID)).toContain(
+            mailbox.sequenceID,
+          )
+        else expect(released.messages).toEqual([])
+        if (removal === 'unsubscribe')
+          expect(
+            (await store.fetch({ recipientDID: otherDID })).messages.map(
+              (message) => message.sequenceID,
+            ),
+          ).toContain(mailbox.sequenceID)
+      },
+    )
+
+    test('records cumulative authority with distinct-event revisions', async () => {
+      const { store, chain, root, rotation, adopt } = await setup()
+      const chainID = chain.chainID
+      const did = 'did:key:cumulative'
+      const input = { chainID, did }
+      expect(await store.getProof(input)).toBeNull()
+      await store.recordRendezvousProof(input)
+      const afterR = await store.getProof(input)
+      expect(afterR).toEqual({ chainID, did, epochProven: false, rendezvous: true, revision: 1 })
+      await store.recordRendezvousProof(input)
+      expect(await store.getProof(input)).toEqual(afterR)
+      await store.recordProof({ ...input, nodeID: root.nodeID })
+      const afterP = await store.getProof(input)
+      expect(afterP).toEqual({ chainID, did, epochProven: true, rendezvous: true, revision: 2 })
+      await store.recordProof({ ...input, nodeID: root.nodeID })
+      expect(await store.getProof(input)).toEqual(afterP)
+      const first = await store.publish(rotation)
+      const sibling = rotationFixture({
+        chain,
+        parent: root,
+        seed: 21,
+        expectedHead: first.sequenceID,
+      })
+      await store.publish(sibling)
+      await store.recordProof({ ...input, nodeID: rotation.chain.child.nodeID })
+      const afterC = await store.getProof(input)
+      expect(afterC).toMatchObject({ revision: 3 })
+      await store.recordProof({ ...input, nodeID: root.nodeID })
+      expect(await store.getProof(input)).toEqual(afterC)
+      const beforeAdoption = await store.getProof(input)
+      const parent = { ...rotation.chain.child, acceptedSeq: first.sequenceID }
+      const grandchild = rotationFixture({
+        chain,
+        parent,
+        seed: 22,
+        delegationNonce: crypto.randomUUID(),
+      })
+      await store.publish(grandchild)
+      await adopt({ parentID: parent.nodeID, childID: grandchild.chain.child.nodeID })
+      expect(await store.getProof(input)).toEqual(beforeAdoption)
+      const reply = await store.recordProof({ ...input, nodeID: sibling.chain.child.nodeID })
+      expect(reply.node).toBe(sibling.chain.child.nodeID)
+      expect(reply.live).toBe(false)
+      expect(await store.getProof(input)).toMatchObject({ revision: 4 })
+      const reverse = { chainID, did: 'did:key:reverse' }
+      await store.recordProof({ ...reverse, nodeID: rotation.chain.child.nodeID })
+      await store.recordProof({ ...reverse, nodeID: root.nodeID })
+      await store.recordProof({ ...reverse, nodeID: rotation.chain.child.nodeID })
+      expect(await store.getProof(reverse)).toEqual({
+        ...reverse,
+        epochProven: true,
+        rendezvous: false,
+        revision: 2,
+      })
+    })
+
+    test('witnesses use history before the incoming proof', async () => {
+      const { store, chain, root, rotation, proof, node } = await setup()
+      await store.publish(rotation)
+      const childID = rotation.chain.child.nodeID
+      await store.recordProof({ ...proof, nodeID: childID })
+      expect(await node(root.nodeID)).toMatchObject({ state: 'live', adoptedChild: null })
+      const did = 'did:key:child-first'
+      await store.recordProof({ ...proof, did, nodeID: childID })
+      expect(await node(root.nodeID)).toMatchObject({ state: 'live', adoptedChild: null })
+      await store.recordProof({ ...proof, did })
+      const before = await store.getProof({ chainID: chain.chainID, did })
+      const version = await store.getChainVersion({ chainID: chain.chainID })
+      await store.recordProof({ ...proof, did, nodeID: childID })
+      expect(await node(root.nodeID)).toMatchObject({ state: 'superseded', adoptedChild: childID })
+      expect(await node(childID)).toMatchObject({ state: 'live' })
+      expect(await store.getProof({ chainID: chain.chainID, did })).toEqual(before)
+      expect(await store.getChainVersion({ chainID: chain.chainID })).toBe((version ?? 0) + 1)
+    })
+
     test('fetchTopic projects each child’s transition onto its own rotation frame', async () => {
-      const { store, chain, root, rotation, scope } = await scopedSetup()
+      const { store, chain, root, rotation, makeReader } = await readSetup()
       const first = await store.publish(rotation)
       const sibling = rotationFixture({
         chain,
@@ -321,7 +803,12 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         delegationNonce: crypto.randomUUID(),
       })
       await store.publish(child)
-      const params = { subscriberDID: DID, topicID: chain.commitTopicID }
+      await store.recordProof({
+        chainID: chain.chainID,
+        did: DID,
+        nodeID: rotation.chain.child.nodeID,
+      })
+      const params = { ...(await makeReader()), topicID: chain.commitTopicID }
       const frames = (await store.fetchTopic(params)).messages
       expect(frames.map((frame) => frame.transition)).toEqual(
         [rotation, sibling, child].map((frame) => ({
@@ -332,12 +819,13 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       )
       expect(frames[0]?.transition?.rotation).not.toEqual(frames[1]?.transition?.rotation)
       expect(frames[2]?.transition?.rotation).not.toEqual(frames[0]?.transition?.rotation)
-      const scoped = await store.fetchTopic({
+      const bound = await store.fetchTopic({
         topicID: chain.commitTopicID,
-        ...(await scope(child.chain.child.nodeID)),
+        ...(await makeReader(child.chain.child.nodeID)),
       })
-      expect(scoped.messages.map((frame) => frame.transition?.rotation)).toEqual([
+      expect(bound.messages.map((frame) => frame.transition?.rotation)).toEqual([
         rotation.chain.child.rotation,
+        sibling.chain.child.rotation,
         child.chain.child.rotation,
       ])
     })
@@ -360,7 +848,12 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
       const second = await store.publish(sibling)
       await store.recordProof({ ...proof, did: recipientDID, nodeID: rotation.chain.child.nodeID })
-      const result = await store.fetchPending({ recipientDID, chainID: chain.chainID, limit: 10 })
+      const result = await store.fetchPending({
+        recipientDID,
+        chainID: chain.chainID,
+        expect: await expectation({ store, chainID: chain.chainID, did: recipientDID }),
+        limit: 10,
+      })
       expect(
         result.messages.find((frame) => frame.sequenceID === second.sequenceID)?.transition,
       ).toEqual({
@@ -370,10 +863,10 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
     })
 
-    test.each(['fetch', 'fetchPending', 'fetchTopic', 'scoped fetchTopic'] as const)(
+    test.each(['fetch', 'fetchPending', 'fetchTopic', 'bound fetchTopic'] as const)(
       '%s returns transition buffers as copies',
       async (method) => {
-        const { store, chain, root, scope } = await scopedSetup()
+        const { store, chain, root, makeReader } = await readSetup()
         const rotation = rotationFixture({
           chain,
           parent: root,
@@ -393,12 +886,12 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
             return await store.fetchPending({
               recipientDID: 'did:key:bob',
               chainID: chain.chainID,
+              expect: await expectation({ store, chainID: chain.chainID, did: 'did:key:bob' }),
               limit: 10,
             })
           return await store.fetchTopic({
-            subscriberDID: DID,
             topicID: chain.commitTopicID,
-            ...(method === 'scoped fetchTopic' ? await scope() : {}),
+            ...(await makeReader()),
           })
         }
         const expected = {
@@ -417,8 +910,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       },
     )
 
-    test('member, inbox, rendezvous frames, tombstones and an empty liveHead carry no transition', async () => {
-      const { store, chain, root, rotation, topicID, publish, scope } = await scopedSetup()
+    test('member, inbox, rendezvous frames, removal maxima and an empty liveHead carry no transition', async () => {
+      const { store, chain, root, rotation, topicID, publish, makeReader } = await readSetup()
       await store.publish(rotation)
       await store.recordProof({
         chainID: chain.chainID,
@@ -451,15 +944,15 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       for (const frame of ordinary) expect(frame).not.toHaveProperty('transition')
       const member = await store.fetchTopic({
         topicID,
-        ...(await scope(rotation.chain.child.nodeID)),
+        ...(await makeReader(rotation.chain.child.nodeID)),
       })
       expect(member.messages).toHaveLength(1)
       expect(member.messages[0]).not.toHaveProperty('transition')
-      const reader = await scope(root.nodeID)
+      const reader = await makeReader(root.nodeID)
       const empty = await store.fetchTopic({
         subscriberDID: DID,
         topicID: chain.commitTopicID,
-        liveHead: reader.scope,
+        liveHead: { ...reader.read, node: root.nodeID },
       })
       expect(empty.messages).toEqual([])
       expect(empty).not.toHaveProperty('transition')
@@ -520,7 +1013,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
     })
 
     test('getChain reports the commit head publication compares', async () => {
-      const { store, chain, root, rotation, scope } = await scopedSetup()
+      const { store, chain, root, rotation, makeReader } = await readSetup()
       const statuses = async (nodes: Array<string>) => {
         return (await store.getChain({ chainID: chain.chainID, nodes }))?.nodes
       }
@@ -551,11 +1044,11 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         { nodeID: child.nodeID, state: 'live', adoptedChild: null, head: grandchild.sequenceID },
         { nodeID: root.nodeID, state: 'live', adoptedChild: null, head: first.sequenceID },
       ])
-      const reader = await scope()
+      const reader = await makeReader()
       const live = await store.fetchTopic({
         topicID: chain.commitTopicID,
         subscriberDID: reader.subscriberDID,
-        liveHead: { chainID: chain.chainID, node: root.nodeID, expect: reader.scope.expect },
+        liveHead: { chainID: chain.chainID, node: root.nodeID, expect: reader.read.expect },
       })
       expect(grandchild.sequenceID).not.toBe(live.head)
 
@@ -614,7 +1107,12 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const result =
         method === 'fetch'
           ? await store.fetch({ recipientDID: DID })
-          : await store.fetchPending({ recipientDID: DID, chainID: chain.chainID, limit: 50 })
+          : await store.fetchPending({
+              recipientDID: DID,
+              chainID: chain.chainID,
+              expect: await expectation({ store, chainID: chain.chainID, did: DID }),
+              limit: 50,
+            })
       expect(
         result.messages.map(({ topicID, binding, nodeID }) => ({ topicID, binding, nodeID })),
       ).toEqual(
@@ -702,7 +1200,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       ).rejects.toThrow(StaleViewError)
     })
 
-    test('publish dedup is scoped to the topic before checking its head', async () => {
+    test('publish dedup is bound to the topic before checking its head', async () => {
       const store = await createStore()
       const input = {
         senderDID: DID,
@@ -717,18 +1215,18 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       ).rejects.toThrow(HeadMismatchError)
     })
 
-    test('scoped fetch refuses a stale chain version', async () => {
-      const { store, rotation, topicID, scope } = await scopedSetup()
-      const reader = await scope()
+    test('bound fetch refuses a stale chain version', async () => {
+      const { store, rotation, topicID, makeReader } = await readSetup()
+      const reader = await makeReader()
       await store.publish(rotation)
       await expect(store.fetchTopic({ topicID, ...reader })).rejects.toThrow(StaleViewError)
     })
 
     test.each([false, true])(
-      'a frame on a node created after the expectation is refused (tombstone %s)',
+      'a frame on a node created after the expectation is refused (removed %s)',
       async (removed) => {
-        const { store, rotation, topicID, publish, scope } = await scopedSetup()
-        const reader = await scope()
+        const { store, rotation, topicID, publish, makeReader } = await readSetup()
+        const reader = await makeReader()
         await store.publish(rotation)
         await publish(rotation.chain.child.nodeID)
         if (removed) await store.trim({ topicID, before: '999999999999' })
@@ -737,7 +1235,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
     )
 
     test('a known sibling frame is filtered, not refused', async () => {
-      const { store, chain, root, rotation, topicID, publish, scope } = await scopedSetup()
+      const { store, chain, root, rotation, topicID, publish, makeReader } = await readSetup()
       const accepted = await store.publish(rotation)
       const sibling = rotationFixture({
         chain,
@@ -748,34 +1246,34 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await store.publish(sibling)
       await publish(sibling.chain.child.nodeID)
       expect(
-        (await store.fetchTopic({ topicID, ...(await scope(rotation.chain.child.nodeID)) }))
+        (await store.fetchTopic({ topicID, ...(await makeReader(rotation.chain.child.nodeID)) }))
           .messages,
       ).toEqual([])
     })
 
-    test.each(['scoped fetch', 'liveHead'] as const)('%s refuses a moved proof', async (kind) => {
-      const { store, chain, rotation, topicID, scope } = await scopedSetup()
+    test.each(['bound fetch', 'liveHead'] as const)('%s refuses a moved proof', async (kind) => {
+      const { store, chain, rotation, topicID, makeReader } = await readSetup()
       await store.publish(rotation)
-      const reader = await scope()
+      const reader = await makeReader()
       await store.recordProof({
         chainID: chain.chainID,
         did: reader.subscriberDID,
         nodeID: rotation.chain.child.nodeID,
       })
       expect(await store.getChainVersion({ chainID: chain.chainID })).toBe(
-        reader.scope.expect.version,
+        reader.read.expect.version,
       )
       await expect(
         store.fetchTopic({
           subscriberDID: reader.subscriberDID,
-          topicID: kind === 'scoped fetch' ? topicID : chain.commitTopicID,
-          ...(kind === 'scoped fetch'
-            ? { scope: reader.scope }
+          topicID: kind === 'bound fetch' ? topicID : chain.commitTopicID,
+          ...(kind === 'bound fetch'
+            ? { read: reader.read }
             : {
                 liveHead: {
                   chainID: chain.chainID,
-                  node: reader.scope.node,
-                  expect: reader.scope.expect,
+                  node: fixture().root.nodeID,
+                  expect: reader.read.expect,
                 },
               }),
         }),
@@ -783,8 +1281,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
     })
 
     test('liveHead refuses a stale version', async () => {
-      const { store, chain, rotation, scope } = await scopedSetup()
-      const reader = await scope()
+      const { store, chain, rotation, makeReader } = await readSetup()
+      const reader = await makeReader()
       await store.publish(rotation)
       await expect(
         store.fetchTopic({
@@ -792,15 +1290,15 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           topicID: chain.commitTopicID,
           liveHead: {
             chainID: chain.chainID,
-            node: reader.scope.node,
-            expect: reader.scope.expect,
+            node: fixture().root.nodeID,
+            expect: reader.read.expect,
           },
         }),
       ).rejects.toThrow(StaleViewError)
     })
 
     test('a reader starting at a child can exhaust the commit log below its head without a gap', async () => {
-      const { store, chain, rotation, scope } = await scopedSetup()
+      const { store, chain, rotation, makeReader } = await readSetup()
       const earlier = await store.publish({
         senderDID: DID,
         topicID: 'padding',
@@ -808,7 +1306,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         retain: 'log',
       })
       const accepted = await store.publish(rotation)
-      const reader = await scope(rotation.chain.child.nodeID, rotation.chain.child.nodeID)
+      const reader = await makeReader(rotation.chain.child.nodeID, rotation.chain.child.nodeID)
       const result = await store.fetchTopic({
         topicID: chain.commitTopicID,
         ...reader,
@@ -817,15 +1315,15 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
       expect(result).toEqual({
         messages: [],
-        head: accepted.sequenceID,
+        head: null,
         oldest: null,
         gap: false,
       })
       expect(accepted.sequenceID > earlier.sequenceID).toBe(true)
     })
 
-    test('scoped fetch fills pages across sibling and late ancestor frames and honours the floor', async () => {
-      const { store, chain, root, rotation, topicID, publish, scope } = await scopedSetup()
+    test('bound fetch fills pages across sibling and late ancestor frames and keeps every explicitly proved node', async () => {
+      const { store, chain, root, rotation, topicID, publish, makeReader } = await readSetup()
       const early = await publish(root.nodeID)
       const accepted = await store.publish(rotation)
       const child = rotation.chain.child.nodeID
@@ -837,19 +1335,19 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
       await store.publish(sibling)
       await publish(sibling.chain.child.nodeID)
-      await publish(root.nodeID)
+      const late1 = await publish(root.nodeID)
       const first = await publish(child)
       await publish(sibling.chain.child.nodeID)
       const second = await publish(child)
-      await publish(root.nodeID)
-      const params = { topicID, ...(await scope(child)), limit: 2 }
+      const late2 = await publish(root.nodeID)
+      const params = { topicID, ...(await makeReader(child)), limit: 2 }
       const result = await store.fetchTopic(params)
       expect(result.messages.map((message) => message.sequenceID)).toEqual([
         early.sequenceID,
-        first.sequenceID,
+        late1.sequenceID,
       ])
       expect(result).toMatchObject({
-        head: second.sequenceID,
+        head: late2.sequenceID,
         oldest: early.sequenceID,
         gap: false,
       })
@@ -857,8 +1355,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         (await store.fetchTopic({ ...params, after: early.sequenceID })).messages.map(
           (message) => message.sequenceID,
         ),
-      ).toEqual([first.sequenceID, second.sequenceID])
-      const floored = await store.fetchTopic({ ...params, ...(await scope(child, child)) })
+      ).toEqual([late1.sequenceID, first.sequenceID])
+      const floored = await store.fetchTopic({ ...params, ...(await makeReader(child, child)) })
       expect(floored.messages.map((message) => message.sequenceID)).toEqual([
         first.sequenceID,
         second.sequenceID,
@@ -868,12 +1366,19 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         oldest: first.sequenceID,
         gap: false,
       })
-      const hidden = await store.fetchTopic({ ...params, ...(await scope(root.nodeID, child)) })
-      expect(hidden).toEqual({ messages: [], head: null, oldest: null, gap: false })
+      const hidden = await store.fetchTopic({
+        ...params,
+        ...(await makeReader(root.nodeID, child)),
+      })
+      expect(hidden.messages.map((message) => message.sequenceID)).toEqual([
+        early.sequenceID,
+        late1.sequenceID,
+      ])
+      expect(hidden).toMatchObject({ head: late2.sequenceID, oldest: early.sequenceID, gap: false })
     })
 
-    test('scoped fetch fills its limit across multiple internal pages of hidden frames', async () => {
-      const { store, chain, root, rotation, topicID, publish, scope } = await scopedSetup()
+    test('bound fetch fills its limit across multiple internal pages of hidden frames', async () => {
+      const { store, chain, root, rotation, topicID, publish, makeReader } = await readSetup()
       const accepted = await store.publish(rotation)
       const sibling = rotationFixture({
         chain,
@@ -891,7 +1396,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const second = await publish(rotation.chain.child.nodeID)
       const result = await store.fetchTopic({
         topicID,
-        ...(await scope(rotation.chain.child.nodeID)),
+        ...(await makeReader(rotation.chain.child.nodeID)),
         limit: 2,
       })
       expect(result.messages.map((message) => message.sequenceID)).toEqual([
@@ -905,8 +1410,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
     }, 60_000)
 
-    test('a removed ancestor frame at 120 above cutoff 100 does not create a gap after 90', async () => {
-      const { store, root, rotation, topicID, publish, scope } = await scopedSetup()
+    test('a removed proved parent frame at 120 creates a gap after 90 without an epoch cutoff', async () => {
+      const { store, root, rotation, topicID, publish, makeReader } = await readSetup()
       for (let index = 1; index < 100; index += 1) {
         await store.publish({
           senderDID: DID,
@@ -930,22 +1435,22 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await store.trim({ topicID, before: '000000000121' })
       const result = await store.fetchTopic({
         topicID,
-        ...(await scope(rotation.chain.child.nodeID)),
+        ...(await makeReader(rotation.chain.child.nodeID)),
         after: '000000000090',
       })
-      expect(result.gap).toBe(false)
+      expect(result.gap).toBe(true)
       const floored = await store.fetchTopic({
         topicID,
-        ...(await scope(rotation.chain.child.nodeID, rotation.chain.child.nodeID)),
+        ...(await makeReader(rotation.chain.child.nodeID, rotation.chain.child.nodeID)),
         after: '000000000090',
       })
       expect(floored.gap).toBe(false)
     })
 
     test.each(['trim', 'eviction', 'purge'] as const)(
-      '%s gaps and member heads follow visible tombstones, including without after',
+      '%s gaps and member heads follow authorised removal maxima, including without after',
       async (removal) => {
-        const { store, chain, root, rotation, topicID, publish, scope } = await scopedSetup({
+        const { store, chain, root, rotation, topicID, publish, makeReader } = await readSetup({
           maxDepth: 1,
         })
         const accepted = await store.publish(rotation)
@@ -957,7 +1462,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         })
         await store.publish(sibling)
         const hidden = await publish(sibling.chain.child.nodeID)
-        const childScope = await scope(rotation.chain.child.nodeID)
+        const childScope = await makeReader(rotation.chain.child.nodeID)
         if (removal === 'trim') await store.trim({ topicID, before: '999999999999' })
         if (removal === 'purge') await store.purge({ olderThan: 0 })
         expect(await store.fetchTopic({ topicID, ...childScope })).toEqual({
@@ -969,7 +1474,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         const visible = await publish(rotation.chain.child.nodeID)
         const params = {
           topicID,
-          ...(await scope(rotation.chain.child.nodeID)),
+          ...(await makeReader(rotation.chain.child.nodeID)),
         }
         expect(await store.fetchTopic(params)).toMatchObject({
           gap: false,
@@ -987,25 +1492,25 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         })
         expect((await store.fetchTopic({ ...params, after: hidden.sequenceID })).gap).toBe(true)
         expect((await store.fetchTopic({ ...params, after: visible.sequenceID })).gap).toBe(false)
-        expect((await store.fetchTopic({ ...params, ...(await scope(root.nodeID)) })).gap).toBe(
-          false,
-        )
+        expect(
+          (await store.fetchTopic({ ...params, ...(await makeReader(root.nodeID)) })).gap,
+        ).toBe(true)
       },
     )
 
-    test('full commit trim preserves the scoped durable head and rotation CAS', async () => {
-      const { store, chain, rotation, scope } = await scopedSetup()
+    test('full commit trim preserves the bound durable head and rotation CAS', async () => {
+      const { store, chain, rotation, makeReader } = await readSetup()
       const accepted = await store.publish(rotation)
       const root = fixture().root
-      await store.publish(
+      const sibling = await store.publish(
         rotationFixture({ chain, parent: root, seed: 21, expectedHead: accepted.sequenceID }),
       )
       await store.trim({ topicID: chain.commitTopicID, before: '999999999999' })
       const result = await store.fetchTopic({
         topicID: chain.commitTopicID,
-        ...(await scope(rotation.chain.child.nodeID)),
+        ...(await makeReader(rotation.chain.child.nodeID)),
       })
-      expect(result).toEqual({ messages: [], head: accepted.sequenceID, oldest: null, gap: true })
+      expect(result).toEqual({ messages: [], head: sibling.sequenceID, oldest: null, gap: true })
       const parent = await store.getNode({
         chainID: chain.chainID,
         nodeID: rotation.chain.child.nodeID,
@@ -1014,6 +1519,11 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: parent.nodeID })
       await expect(
         store.publish(rotationFixture({ chain, parent, seed: 23, expectedHead: result.head })),
+      ).rejects.toThrow(HeadMismatchError)
+      await expect(
+        store.publish(
+          rotationFixture({ chain, parent, seed: 23, expectedHead: accepted.sequenceID }),
+        ),
       ).resolves.toMatchObject({ outcome: 'inserted' })
     })
 
@@ -1043,32 +1553,59 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
             node: rotation.chain.child.nodeID,
             expect: {
               version,
-              proof: { did, firstNode: proof.firstNode, latestNode: proof.latestNode },
+              proof: { did, revision: proof.revision },
             },
           },
         }),
       ).toEqual({ messages: [], head: first.sequenceID, oldest: null, gap: false })
     })
 
-    test('pruned tombstones use conservative gaps below the floor and exact gaps at or above it', async () => {
+    test.each(['trim', 'depth', 'purge'] as const)(
+      'loss maxima survive the former horizon (%s)',
+      async (removal) => {
+        let now = 1_800_000_000_000
+        const { store, chain, root, rotation, topicID, publish, read } = await readSetup({
+          now: () => now,
+          maxDepth: removal === 'depth' ? 1 : 1000,
+        })
+        await store.publish(rotation)
+        const pRemoved = await publish(root.nodeID)
+        const unproved = await publish(rotation.chain.child.nodeID)
+        if (removal === 'trim') await store.trim({ topicID, before: unproved.sequenceID })
+        if (removal === 'purge') await store.purge({ olderThan: 0 })
+        const params = { subscriberDID: DID, topicID, read: await read({ did: DID }) }
+        const expected = { messages: [], head: pRemoved.sequenceID, oldest: null, gap: true }
+        expect(await store.fetchTopic(params)).toEqual(expected)
+        now += 31 * 24 * 60 * 60 * 1000
+        await store.purge({ olderThan: 0 })
+        expect(await store.fetchTopic(params)).toEqual(expected)
+        expect((await store.fetchTopic({ ...params, after: pRemoved.sequenceID })).gap).toBe(false)
+        expect((await store.fetchTopic({ ...params, after: '000000000000' })).gap).toBe(true)
+        expect((await store.getProof({ chainID: chain.chainID, did: DID }))?.revision).toBe(1)
+      },
+    )
+
+    test('loss maxima survive the former horizon', async () => {
       let now = 1_800_000_000_000
-      const { store, root, rotation, topicID, publish, scope } = await scopedSetup({
+      const { store, root, rotation, topicID, publish, makeReader } = await readSetup({
         now: () => now,
-        tombstoneRetention: 10,
       })
       const before = await publish(root.nodeID)
       await store.publish(rotation)
       const floor = await publish(root.nodeID)
       await store.trim({ topicID, before: '999999999999' })
-      now += 11_000
+      now += 31 * 24 * 60 * 60 * 1000
       await store.purge({ olderThan: 0 })
       const params = {
         topicID,
-        ...(await scope(rotation.chain.child.nodeID, rotation.chain.child.nodeID)),
+        ...(await makeReader(rotation.chain.child.nodeID, rotation.chain.child.nodeID)),
       }
-      expect((await store.fetchTopic(params)).gap).toBe(true)
-      expect((await store.fetchTopic({ ...params, after: before.sequenceID })).gap).toBe(true)
+      expect((await store.fetchTopic(params)).gap).toBe(false)
+      expect((await store.fetchTopic({ ...params, after: before.sequenceID })).gap).toBe(false)
       expect((await store.fetchTopic({ ...params, after: floor.sequenceID })).gap).toBe(false)
+      const rootReader = { topicID, ...(await makeReader(root.nodeID)) }
+      expect((await store.fetchTopic(rootReader)).gap).toBe(true)
+      expect((await store.fetchTopic({ ...rootReader, after: floor.sequenceID })).gap).toBe(false)
       const hidden = await publish(root.nodeID)
       await store.trim({ topicID, before: '999999999999' })
       expect((await store.fetchTopic({ ...params, after: floor.sequenceID })).gap).toBe(false)
@@ -1177,9 +1714,19 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           await store.purge({ olderThan: 0 })
         }
         expect((await store.fetch({ recipientDID })).messages).toEqual([])
-        expect((await store.fetchTopic({ topicID, subscriberDID: recipientDID })).messages).toEqual(
-          [],
-        )
+        await store.recordProof({ chainID: chain.chainID, did: recipientDID, nodeID: root.nodeID })
+        expect(
+          (
+            await store.fetchTopic({
+              topicID,
+              subscriberDID: recipientDID,
+              read: {
+                chainID: chain.chainID,
+                expect: await expectation({ store, chainID: chain.chainID, did: recipientDID }),
+              },
+            })
+          ).messages,
+        ).toEqual([])
         const replay = {
           sequenceID: first.sequenceID,
           nodeID: root.nodeID,
@@ -1242,7 +1789,13 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       const second = await publish(chain.rendezvousTopicID)
       const third = await store.publish(rotation)
       await store.ack({ recipientDID, sequenceIDs: [acked.sequenceID] })
-      const params = { recipientDID, chainID: chain.chainID, limit: 2 }
+      await store.recordProof({ chainID: chain.chainID, did: recipientDID, nodeID: root.nodeID })
+      const params = {
+        recipientDID,
+        chainID: chain.chainID,
+        expect: await expectation({ store, chainID: chain.chainID, did: recipientDID }),
+        limit: 2,
+      }
       const page = await store.fetchPending(params)
       expect(page.messages.map((message) => [message.sequenceID, message.nodeID])).toEqual([
         [first.sequenceID, root.nodeID],
@@ -1267,10 +1820,18 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       )
       expect(await store.listPendingChains({ recipientDID })).toHaveLength(2)
       expect(await store.listPendingChains({ recipientDID: DID })).toEqual([])
-      expect((await store.fetchPending({ ...params, recipientDID: DID })).messages).toEqual([])
       expect(
-        (await store.fetchPending({ ...params, chainID: fixture(30).chain.chainID })).messages,
+        (
+          await store.fetchPending({
+            ...params,
+            recipientDID: DID,
+            expect: await expectation({ store, chainID: chain.chainID, did: DID }),
+          })
+        ).messages,
       ).toEqual([])
+      await expect(
+        store.fetchPending({ ...params, chainID: fixture(30).chain.chainID }),
+      ).rejects.toThrow(StaleViewError)
       await store.ack({
         recipientDID,
         sequenceIDs: [first.sequenceID, second.sequenceID, third.sequenceID, otherFrame.sequenceID],
@@ -1306,7 +1867,16 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         chain: { chainID: chain.chainID, kind: 'commit' },
       })
       expect(
-        (await store.fetchTopic({ subscriberDID: DID, topicID: chain.commitTopicID })).messages,
+        (
+          await store.fetchTopic({
+            subscriberDID: DID,
+            topicID: chain.commitTopicID,
+            read: {
+              chainID: chain.chainID,
+              expect: await expectation({ store, chainID: chain.chainID, did: DID }),
+            },
+          })
+        ).messages,
       ).toEqual([])
       expect(await store.publish(rotation)).toMatchObject({
         sequenceID: accepted.sequenceID,
@@ -1314,7 +1884,16 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       })
       expect(await node(rotation.chain.child.nodeID)).toEqual(storedNode)
       expect(
-        (await store.fetchTopic({ subscriberDID: DID, topicID: chain.commitTopicID })).messages,
+        (
+          await store.fetchTopic({
+            subscriberDID: DID,
+            topicID: chain.commitTopicID,
+            read: {
+              chainID: chain.chainID,
+              expect: await expectation({ store, chainID: chain.chainID, did: DID }),
+            },
+          })
+        ).messages,
       ).toEqual([])
     })
 
@@ -1433,7 +2012,16 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         chain: { chainID: chain.chainID, kind: 'commit' },
       })
       expect(
-        (await store.fetchTopic({ subscriberDID: DID, topicID: chain.commitTopicID })).head,
+        (
+          await store.fetchTopic({
+            subscriberDID: DID,
+            topicID: chain.commitTopicID,
+            read: {
+              chainID: chain.chainID,
+              expect: await expectation({ store, chainID: chain.chainID, did: DID }),
+            },
+          })
+        ).head,
       ).toBe(first.sequenceID)
     })
 
@@ -1522,8 +2110,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await store.recordProof(witness)
       await store.recordProof({ ...witness, nodeID: elsewhere.chain.child.nodeID })
       expect(await store.getProof(witness)).toMatchObject({
-        firstNode: root.nodeID,
-        latestNode: elsewhere.chain.child.nodeID,
+        epochProven: true,
+        revision: 2,
       })
       await store.recordProof({ ...witness, nodeID: rotation.chain.child.nodeID })
       expect((await node(root.nodeID))?.adoptedChild).toBe(rotation.chain.child.nodeID)
@@ -1764,9 +2352,9 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         await expect(
           store.recordProof({ chainID: chain.chainID, did, nodeID: sibling.chain.child.nodeID }),
         ).resolves.toMatchObject({ live: false })
-        expect((await store.getProof({ chainID: chain.chainID, did }))?.latestNode).toBe(
-          sibling.chain.child.nodeID,
-        )
+        expect(await store.getProof({ chainID: chain.chainID, did })).toMatchObject({
+          epochProven: true,
+        })
       }
     })
 
@@ -1827,7 +2415,33 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
           data.topicIDs.map(async (topicID) => ({
             binding: await store.getTopicBinding({ topicID }),
             frame: (await store.getSubscribers({ topicID })).includes('did:key:bob')
-              ? await store.fetchTopic({ subscriberDID: 'did:key:bob', topicID })
+              ? await store
+                  .fetchTopic({
+                    subscriberDID: 'did:key:bob',
+                    topicID,
+                    read: {
+                      chainID: data.chain.chainID,
+                      expect: {
+                        version:
+                          (await store.getChainVersion({ chainID: data.chain.chainID })) ?? 0,
+                        proof: {
+                          did: 'did:key:bob',
+                          revision:
+                            (
+                              await store.getProof({
+                                chainID: data.chain.chainID,
+                                did: 'did:key:bob',
+                              })
+                            )?.revision ?? 0,
+                        },
+                      },
+                    },
+                  })
+                  .catch((error: unknown) => {
+                    if (error instanceof StaleViewError || error instanceof ProofRequiredError)
+                      return error.name
+                    throw error
+                  })
               : null,
           })),
         ),
@@ -2068,6 +2682,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         ProofRequiredError,
       )
       await store.recordProof({ ...proof, did: 'did:key:bob', nodeID: C })
+      const afterBobProof = await memberState(store, data)
       await expect(
         store.publish({ ...input, senderDID: 'did:key:bob', chain: { ...input.chain, nodeID: C } }),
       ).resolves.toMatchObject({
@@ -2079,7 +2694,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await expect(
         store.publish({ ...input, publishID: crypto.randomUUID() }),
       ).rejects.toBeInstanceOf(StaleEpochError)
-      expect(await memberState(store, data)).toEqual(beforeRetry)
+      expect(await memberState(store, data)).toEqual(afterBobProof)
       const parent = await store.getNode({ chainID: chain.chainID, nodeID: C })
       if (parent == null) throw new Error('Missing child')
       const recovery = rotationFixture({ chain, parent, seed: 23 })
@@ -2220,7 +2835,14 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
         chain: { kind: 'member', chainID: chain.chainID },
       })
       await expect(
-        store.fetchTopic({ subscriberDID: DID, topicID: topicIDs[2] }),
+        store.fetchTopic({
+          subscriberDID: DID,
+          topicID: topicIDs[2],
+          read: {
+            chainID: chain.chainID,
+            expect: await expectation({ store, chainID: chain.chainID, did: DID }),
+          },
+        }),
       ).resolves.toMatchObject({ messages: [], head: null })
     })
 
@@ -2498,7 +3120,7 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       expect(await store.getTopicBinding({ topicID: first.topicIDs[2] })).toBeNull()
     })
 
-    test('records first, latest and historical proof nodes', async () => {
+    test('records rendezvous and historical epoch authority without duplicate revisions', async () => {
       const store = await createStore()
       const { chain, root } = fixture()
       const input = { chainID: chain.chainID, did: DID }
@@ -2507,8 +3129,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await store.recordRendezvousProof(input)
       expect(await store.getProof(input)).toEqual({
         ...input,
-        firstNode: null,
-        latestNode: null,
+        epochProven: false,
+        revision: 1,
         rendezvous: true,
       })
       await store.recordProof({ ...input, nodeID: root.nodeID })
@@ -2516,8 +3138,8 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       await store.recordRendezvousProof(input)
       expect(await store.getProof(input)).toEqual({
         ...input,
-        firstNode: root.nodeID,
-        latestNode: root.nodeID,
+        epochProven: true,
+        revision: 2,
         rendezvous: true,
       })
       expect(await store.getProof({ ...input, did: 'did:key:bob' })).toBeNull()

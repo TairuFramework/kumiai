@@ -9,6 +9,7 @@ import {
 import { describe, expect, test } from 'vitest'
 
 export type HubStoreConformanceParams = {
+  supportsChains?: boolean
   createStore: () => HubStore | Promise<HubStore>
   maxRetention: number
   setTime?: (milliseconds: number) => void
@@ -31,6 +32,34 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
     params
 
   describe('HubStore conformance', () => {
+    if (params.supportsChains === false) {
+      test('unsupported stores return empty pending regardless of expectation', async () => {
+        const store = await createStore()
+        await store.subscribe({ subscriberDID: BOB, topicID: TOPIC })
+        const published = await store.publish({
+          senderDID: ALICE,
+          topicID: TOPIC,
+          payload: payload(1),
+        })
+        for (const expectView of [
+          { version: 99, proof: { did: BOB, revision: 17 } },
+          { version: -1, proof: { did: CAROL, revision: -1 } },
+        ]) {
+          const page = await store.fetchPending({
+            recipientDID: BOB,
+            chainID: 'unsupported',
+            expect: expectView,
+            limit: 2,
+          })
+          expect(page).toMatchObject({ messages: [], cursor: null })
+          expect(page.hasMore ?? false).toBe(false)
+        }
+        expect(
+          (await store.fetch({ recipientDID: BOB })).messages.map((message) => message.sequenceID),
+        ).toContain(published.sequenceID)
+      })
+    }
+
     test('unbound pages respect the exclusive cursor and count and finish at the retained head', async () => {
       const store = await createStore()
       const subscription = { subscriberDID: BOB, topicID: TOPIC }

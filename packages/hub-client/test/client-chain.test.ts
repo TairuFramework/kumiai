@@ -594,7 +594,7 @@ test.each([false, true])(
   5000,
 )
 
-test('node-bearing server requests refuse before proof decoding, replay and scans', async () => {
+test('node-bearing requests enforce publication rules and exact read possession', async () => {
   const f = await chainFixture()
   try {
     await f.api.proveChain({ proof: f.proof() })
@@ -617,11 +617,16 @@ test('node-bearing server requests refuse before proof decoding, replay and scan
         }),
       ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidStatement })
     }
-    for (const options of [{}, { proof: '!' }, { liveHead: true as const }]) {
-      await expect(
-        f.api.fetchTopic({ topicID: f.topicID, node: 'P'.repeat(43), ...options }),
-      ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidPayload })
-    }
+    await expect(
+      f.api.fetchTopic({ topicID: f.topicID, node: 'P'.repeat(43) }),
+    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.proofRequired })
+    await expect(
+      f.api.fetchTopic({ topicID: f.topicID, node: 'P'.repeat(43), proof: '!' }),
+    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidStatement })
+    await expect(
+      f.api.fetchTopic({ topicID: f.topicID, node: f.nodeID, liveHead: true }),
+    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidPayload })
+    expect(await f.api.fetchTopic({ topicID: f.topicID, node: f.nodeID })).toEqual(before)
     expect(await f.api.fetchTopic({ topicID: f.topicID })).toEqual(before)
     expect(before.messages[0]).toMatchObject({ sequenceID: published.sequenceID, node: f.nodeID })
     expect(await f.api.chainInfo({ chainID: toB64U(f.chainID) })).toEqual(info)

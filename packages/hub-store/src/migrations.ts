@@ -61,29 +61,16 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
     '4-hub-path-reads': {
       async up(db) {
         await db.schema.alterTable('hub_publish_ids').addColumn('node_id', t.text).execute()
-        await db.schema.alterTable('hub_topics').addColumn('tombstone_floor', t.text).execute()
-        await db
-          .updateTable('hub_topics')
-          .set((eb) => ({ tombstone_floor: eb.ref('removed_through') }))
-          .where('removed_through', 'is not', null)
-          .execute()
         await db.schema
-          .createTable('hub_removed_frames')
+          .createTable('hub_node_removals')
           .addColumn('topic_id', t.text, (col) => col.notNull())
           .addColumn('node_id', t.text, (col) => col.notNull())
-          .addColumn('sequence_id', t.text, (col) => col.notNull())
-          .addColumn('stored_at', t.bigint, (col) => col.notNull())
-          .addPrimaryKeyConstraint(`${p}_hub_removed_frames_pk`, ['topic_id', 'sequence_id'])
-          .execute()
-        await db.schema
-          .createIndex(`${p}_hub_removed_frames_node`)
-          .on('hub_removed_frames')
-          .columns(['topic_id', 'node_id', 'sequence_id'])
+          .addColumn('removed_through', t.text, (col) => col.notNull())
+          .addPrimaryKeyConstraint(`${p}_hub_node_removals_pk`, ['topic_id', 'node_id'])
           .execute()
       },
       async down(db) {
-        await db.schema.dropTable('hub_removed_frames').execute()
-        await db.schema.alterTable('hub_topics').dropColumn('tombstone_floor').execute()
+        await db.schema.dropTable('hub_node_removals').execute()
         await db.schema.alterTable('hub_publish_ids').dropColumn('node_id').execute()
       },
     },
@@ -162,12 +149,17 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
           .addPrimaryKeyConstraint(`${p}_hub_chain_bindings_pk`, ['topic_id'])
           .execute()
         await db.schema
+          .createIndex(`${p}_hub_chain_bindings_chain`)
+          .on('hub_chain_bindings')
+          .columns(['chain_id', 'topic_id'])
+          .execute()
+        await db.schema
           .createTable('hub_chain_proofs')
           .addColumn('chain_id', t.text, (col) => col.notNull())
           .addColumn('did', t.text, (col) => col.notNull())
-          .addColumn('first_node', t.text)
-          .addColumn('latest_node', t.text)
+          .addColumn('epoch_proven', t.bigint, (col) => col.notNull().defaultTo(0))
           .addColumn('rendezvous', t.bigint, (col) => col.notNull())
+          .addColumn('revision', t.bigint, (col) => col.notNull().defaultTo(0))
           .addPrimaryKeyConstraint(`${p}_hub_chain_proofs_pk`, ['chain_id', 'did'])
           .execute()
         await db.schema
@@ -274,7 +266,7 @@ export function hubStoreMigrations(ctx: MigrationContext): Record<string, Migrat
         await db.schema
           .createIndex(`${p}_hub_deliveries_recipient`)
           .on('hub_deliveries')
-          .column('recipient_did')
+          .columns(['recipient_did', 'sequence_id'])
           .execute()
 
         await db.schema

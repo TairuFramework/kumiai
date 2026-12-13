@@ -145,8 +145,8 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
     )
     expect(await store.getProof(proof)).toEqual({
       ...proof,
-      firstNode: root.nodeID,
-      latestNode: descendantNode.nodeID,
+      epochProven: true,
+      revision: 3,
       rendezvous: true,
     })
     expect(await store.getTopicBinding({ topicID: topicIDs[2] })).toEqual({
@@ -183,15 +183,41 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
       chain: { chainID: chain.chainID, kind: 'commit' },
     })
     expect(
-      (await store.fetchTopic({ subscriberDID: DID, topicID: chain.commitTopicID })).messages.map(
-        (frame) => frame.sequenceID,
-      ),
+      (
+        await store.fetchTopic({
+          subscriberDID: DID,
+          topicID: chain.commitTopicID,
+          read: {
+            chainID: chain.chainID,
+            expect: {
+              version: (await store.getChainVersion({ chainID: chain.chainID })) ?? 0,
+              proof: { did: DID, revision: (await store.getProof(proof))?.revision ?? 0 },
+            },
+          },
+        })
+      ).messages.map((frame) => frame.sequenceID),
+    ).toEqual([a.sequenceID])
+    await store.recordProof({ ...proof, nodeID: childNode.nodeID })
+    const version = await store.getChainVersion({ chainID: chain.chainID })
+    const summary = await store.getProof(proof)
+    if (version == null || summary == null) throw new Error('Missing reopened reader authority')
+    expect(
+      (
+        await store.fetchTopic({
+          subscriberDID: DID,
+          topicID: chain.commitTopicID,
+          read: {
+            chainID: chain.chainID,
+            expect: { version, proof: { did: DID, revision: summary.revision } },
+          },
+        })
+      ).messages.map((frame) => frame.sequenceID),
     ).toEqual([a.sequenceID, b.sequenceID])
     expect(await store.getChain({ chainID: chain.chainID })).toEqual(expectedChain)
     expect(await store.getProof(witness)).toEqual({
       ...witness,
-      firstNode: descendantNode.nodeID,
-      latestNode: root.nodeID,
+      epochProven: true,
+      revision: 2,
       rendezvous: false,
     })
     const fresh = rotationFixture({

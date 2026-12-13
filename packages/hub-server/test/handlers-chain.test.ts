@@ -9,13 +9,13 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import type { HubStore } from '@kumiai/hub-protocol'
-import { StaleViewError } from '@kumiai/hub-protocol'
+import type { FetchTopicParams, HubStore } from '@kumiai/hub-protocol'
+import { NodeUnknownError, StaleViewError } from '@kumiai/hub-protocol'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createChainLayer } from '../src/chain.js'
-import type { CreateHandlersParams } from '../src/handlers.js'
+import type { CreateHandlersParams, HubStoreErrorEvent } from '../src/handlers.js'
 import { createHandlers } from '../src/handlers.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 import { HubClientRegistry } from '../src/registry.js'
@@ -194,6 +194,234 @@ describe('chain handlers', () => {
       for (const call of calls) call.mockRestore()
     }
   })
+
+  test.each([
+    'proof-before',
+    'proof-after',
+    'adopt-before',
+    'adopt-after',
+    'unsubscribe-before',
+    'unsubscribe-after',
+    'binding-before',
+    'binding-after',
+  ] as const)('exact selector survives every fetch refresh (%s)', async (change) => {
+    const base = createMemoryStore()
+    const requests: Array<FetchTopicParams> = []
+    let armed = false
+    let changed = false
+    let bindingChanged = false
+    const mutation = async () => {
+      if (change.startsWith('proof')) await base.recordProof({ chainID, did: DID, nodeID: childID })
+      if (change.startsWith('adopt'))
+        await base.adoptByController({
+          chainID,
+          parentID: rootID,
+          childID,
+          seq: 1,
+          controllerKey: controller.publicKey,
+        })
+      if (change.startsWith('unsubscribe'))
+        await base.unsubscribe({ subscriberDID: DID, topicID: memberTopic })
+      if (change.startsWith('binding')) bindingChanged = true
+    }
+    const store: HubStore = {
+      ...base,
+      getTopicBinding: async (params) =>
+        bindingChanged && params.topicID === memberTopic
+          ? { chainID: 'different-chain', kind: 'member' }
+          : base.getTopicBinding(params),
+      fetchTopic: async (params) => {
+        if (!armed) return base.fetchTopic(params)
+        requests.push(params)
+        if (bindingChanged) throw new StaleViewError('Topic binding changed')
+        if (!changed && (change.endsWith('before') || requests.length === 2)) {
+          changed = true
+          await mutation()
+          if (bindingChanged) throw new StaleViewError('Topic binding changed')
+        }
+        return base.fetchTopic(params)
+      },
+    }
+    const { handlers, prove, publish } = await setup({ store })
+    await prove()
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }))
+    const ids: Array<string> = []
+    for (let index = 0; index < 20; index++)
+      ids.push(
+        (
+          await base.publish({
+            senderDID: DID,
+            topicID: memberTopic,
+            payload: new Uint8Array(300_000),
+            retain: 'log',
+            chain: { chainID, kind: 'member', nodeID: rootID },
+          })
+        ).sequenceID,
+      )
+    await publish()
+    if (!change.startsWith('proof')) await prove(proof({ node: fromB64U(childID) }, child))
+    const last = await base.publish({
+      senderDID: DID,
+      topicID: memberTopic,
+      payload: root.publicKey,
+      retain: 'log',
+      chain: { chainID, kind: 'member', nodeID: rootID },
+    })
+    const writer = 'did:key:child-writer'
+    await base.recordProof({ chainID, did: writer, nodeID: childID })
+    await base.publish({
+      senderDID: writer,
+      topicID: memberTopic,
+      payload: child.publicKey,
+      retain: 'log',
+      chain: { chainID, kind: 'member', nodeID: childID },
+    })
+    armed = true
+    const fetch = handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic, node: rootID }))
+    if (change === 'unsubscribe-before')
+      await expect(fetch).rejects.toMatchObject({ code: 'HUB_NOT_SUBSCRIBED' })
+    else if (change.startsWith('binding'))
+      await expect(fetch).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
+    else {
+      const result = await fetch
+      expect(result.messages.length).toBeGreaterThan(0)
+      expect(result.messages.length).toBeLessThan(ids.length)
+      expect(result.messages.every((message) => message.node === rootID)).toBe(true)
+      expect(result.head).toBe(last.sequenceID)
+      expect(result.oldest).toBe(ids[0])
+      expect(result.gap).toBe(false)
+      expect(JSON.stringify(result).length).toBeLessThan(7_162_000)
+    }
+    expect(requests.every((params) => params.read?.node === rootID)).toBe(true)
+    if (change.endsWith('after')) expect(requests.length).toBeGreaterThanOrEqual(2)
+  })
+
+  test('encoded node fields cross the fetch response byte boundary', async () => {
+    const { store, handlers, prove } = await setup()
+    await prove()
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }))
+    const maximum = Math.floor(((16 * 1024 * 1024 - 64 * 1024) * 3) / 7)
+    const encoder = new TextEncoder()
+    const wire = (sequenceID: string, payload: Uint8Array) => ({
+      sequenceID,
+      senderDID: DID,
+      topicID: memberTopic,
+      payload: toB64(payload),
+    })
+    const empty = JSON.stringify({
+      messages: [wire('000000000001', new Uint8Array()), wire('000000000002', new Uint8Array())],
+      head: '000000000002',
+      oldest: '000000000001',
+      gap: false,
+    })
+    const payloadBytes = Math.floor((maximum - encoder.encode(empty).byteLength - 4) / 4) * 3
+    const firstPayload = new Uint8Array(2_600_001)
+    const secondPayload = new Uint8Array(payloadBytes - firstPayload.byteLength)
+    const ids: Array<string> = []
+    for (const payload of [firstPayload, secondPayload]) {
+      ids.push(
+        (
+          await store.publish({
+            senderDID: DID,
+            topicID: memberTopic,
+            payload,
+            retain: 'log',
+            chain: { chainID, kind: 'member', nodeID: rootID },
+          })
+        ).sequenceID,
+      )
+    }
+    const candidate = {
+      messages: [wire(ids[0] ?? '', firstPayload), wire(ids[1] ?? '', secondPayload)],
+      head: ids[1],
+      oldest: ids[0],
+      gap: false,
+    }
+    const withNodes = {
+      ...candidate,
+      messages: candidate.messages.map((message) => ({ ...message, node: rootID })),
+    }
+    expect(encoder.encode(JSON.stringify(candidate)).byteLength).toBeLessThanOrEqual(maximum)
+    expect(encoder.encode(JSON.stringify(withNodes)).byteLength).toBeGreaterThan(maximum)
+    const result = await handlers['hub/v1/topic/fetch'](
+      context({ topicID: memberTopic, node: rootID }),
+    )
+    expect(result.messages.map((message) => message.sequenceID)).toEqual(ids.slice(0, 1))
+    expect(result).toMatchObject({ head: ids[1], oldest: ids[0], gap: false })
+    expect(encoder.encode(JSON.stringify(result)).byteLength).toBe(
+      encoder.encode(JSON.stringify({ ...withNodes, messages: withNodes.messages.slice(0, 1) }))
+        .byteLength,
+    )
+    expect(encoder.encode(JSON.stringify(result)).byteLength).toBeLessThanOrEqual(maximum)
+  })
+
+  test.each([
+    ['member', undefined],
+    ['member', null],
+    ['commit', undefined],
+    ['commit', null],
+  ] as const)(
+    'fetch skips a missing %s node %s and returns later valid rows',
+    async (kind, nodeID) => {
+      const base = createMemoryStore()
+      let invalidID: string | undefined
+      const errors: Array<HubStoreErrorEvent> = []
+      const store: HubStore = {
+        ...base,
+        fetchTopic: async (params) => {
+          const page = await base.fetchTopic(params)
+          return {
+            ...page,
+            messages: page.messages.map((message) =>
+              message.sequenceID === invalidID ? { ...message, nodeID } : message,
+            ),
+          }
+        },
+      }
+      const { handlers, prove, publish } = await setup({
+        store,
+        onStoreError: (event) => errors.push(event),
+      })
+      await prove()
+      const topicID = kind === 'member' ? memberTopic : commitTopic
+      if (kind === 'member')
+        await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+      await handlers['hub/v1/subscribe'](context({ topicID }))
+      const ids: Array<string> = []
+      for (let index = 0; index < 17; index++) {
+        const accepted =
+          kind === 'member'
+            ? await base.publish({
+                senderDID: DID,
+                topicID,
+                payload: root.publicKey,
+                retain: 'log',
+                chain: { chainID, kind: 'member', nodeID: rootID },
+              })
+            : await publish({
+                expectedHead: ids.at(-1) ?? null,
+                publishID: `malformed-${index}`,
+                rotation: toB64(
+                  rotation({
+                    childKey: key(30 + index).publicKey,
+                    expectedHead: ids.at(-1) ?? null,
+                    publishID: `malformed-${index}`,
+                  }),
+                ),
+              })
+        ids.push(accepted.sequenceID)
+      }
+      invalidID = ids[0]
+      const ack = vi.spyOn(store, 'ack')
+      const result = await handlers['hub/v1/topic/fetch'](context({ topicID, node: rootID }))
+      expect(result.messages.map((message) => message.sequenceID)).toEqual(ids.slice(1))
+      expect(errors).toHaveLength(1)
+      expect(errors[0]?.error).toBeInstanceOf(NodeUnknownError)
+      expect(ack).not.toHaveBeenCalled()
+    },
+  )
 
   test('inline C proof never chooses P publication node', async () => {
     const { store, handlers, prove, publish } = await setup()
@@ -395,7 +623,7 @@ describe('chain handlers', () => {
         WITNESS,
       )
       expect(await store.getProof({ chainID, did: WITNESS })).toMatchObject({
-        latestNode: null,
+        epochProven: false,
         rendezvous: true,
       })
     }
@@ -556,7 +784,7 @@ describe('chain handlers', () => {
     expect(result.messages).toEqual([])
   })
 
-  test('a stale scoped fetch recomputes scope after a proof moves through another chain layer', async () => {
+  test('a stale read refreshes cumulative authority after proof through another chain layer', async () => {
     const base = createMemoryStore()
     const other = createChainLayer({
       store: base,
@@ -598,12 +826,15 @@ describe('chain handlers', () => {
     const result = await handlers['hub/v1/topic/fetch'](
       context({ topicID: memberTopic, proof: toB64(proof()) }),
     )
-    expect(result.messages.map((message) => message.sequenceID)).toEqual([early.sequenceID])
-    expect((await base.getProof({ chainID, did: DID }))?.latestNode).toBe(childID)
+    expect(result.messages.map((message) => message.sequenceID)).toEqual([
+      early.sequenceID,
+      '000000000003',
+    ])
+    expect((await base.getProof({ chainID, did: DID }))?.revision).toBe(2)
   })
 
   test.each([true, false])(
-    'a later view change returns prior frames only when still visible: %s',
+    'a later adoption preserves the authorised prefix (long prefix: %s)',
     async (visible) => {
       const base = createMemoryStore()
       const other = createChainLayer({
@@ -656,20 +887,26 @@ describe('chain handlers', () => {
         subscriberDID: DID,
         topicID: memberTopic,
         limit: 16,
+        read: {
+          chainID,
+          expect: {
+            version: (await base.getChainVersion({ chainID })) ?? 0,
+            proof: {
+              did: DID,
+              revision: (await base.getProof({ chainID, did: DID }))?.revision ?? 0,
+            },
+          },
+        },
       })
       const fetching = handlers['hub/v1/topic/fetch'](context({ topicID: memberTopic }))
-      if (visible) {
-        await expect(fetching).resolves.toMatchObject({
-          head: previous.head,
-          oldest: previous.oldest,
-          gap: false,
-        })
-        expect((await fetching).messages.map((message) => message.sequenceID)).toEqual(
-          previous.messages.map((message) => message.sequenceID),
-        )
-      } else {
-        await expect(fetching).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
-      }
+      await expect(fetching).resolves.toMatchObject({
+        head: previous.head,
+        oldest: previous.oldest,
+        gap: false,
+      })
+      expect((await fetching).messages.map((message) => message.sequenceID)).toEqual(
+        previous.messages.map((message) => message.sequenceID),
+      )
       expect(reads).toBe(2)
     },
   )
@@ -738,7 +975,7 @@ describe('chain handlers', () => {
     ).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
   })
 
-  test('reuses chain views across bound subscribes, scoped fetches and receive gates', async () => {
+  test('bound subscribes, fetches and receive gates avoid chain views', async () => {
     const base = createMemoryStore()
     const registry = new HubClientRegistry()
     let viewReads = 0
@@ -797,7 +1034,7 @@ describe('chain handlers', () => {
       }),
     } as never)
     expect(frames).toHaveLength(2)
-    expect(viewReads).toBe(1)
+    expect(viewReads).toBe(0)
   })
 
   test.each([
@@ -1468,37 +1705,34 @@ describe('chain handlers', () => {
     expect(seen).toEqual([])
   })
 
-  test.each(['version', 'view'] as const)(
-    'a binding with no chain %s fails closed',
-    async (missing) => {
-      const base = createMemoryStore()
-      const store: HubStore = {
-        ...base,
-        ...(missing === 'version'
-          ? { getChainVersion: async () => null }
-          : { getChainView: async () => null }),
-      }
-      const seen: Array<string> = []
-      const { handlers, prove } = await setup({
-        store,
-        authorize: (req) => {
-          seen.push(req.action)
-          return true
-        },
-      })
-      await prove()
-      const procedures =
-        missing === 'version'
-          ? (['hub/v1/publish', 'hub/v1/subscribe', 'hub/v1/topic/fetch'] as const)
-          : (['hub/v1/subscribe', 'hub/v1/topic/fetch'] as const)
-      for (const prc of procedures) {
-        await expect(
-          handlers[prc](context({ topicID: commitTopic, payload: toB64(root.publicKey) })),
-        ).rejects.toThrow(`Missing chain row for bound topic ${commitTopic}`)
-      }
-      expect(seen).toEqual([])
-    },
-  )
+  test.each(['version'] as const)('a binding with no chain %s fails closed', async (missing) => {
+    const base = createMemoryStore()
+    const store: HubStore = {
+      ...base,
+      ...(missing === 'version'
+        ? { getChainVersion: async () => null }
+        : { getChainView: async () => null }),
+    }
+    const seen: Array<string> = []
+    const { handlers, prove } = await setup({
+      store,
+      authorize: (req) => {
+        seen.push(req.action)
+        return true
+      },
+    })
+    await prove()
+    const procedures =
+      missing === 'version'
+        ? (['hub/v1/publish', 'hub/v1/subscribe', 'hub/v1/topic/fetch'] as const)
+        : (['hub/v1/subscribe', 'hub/v1/topic/fetch'] as const)
+    for (const prc of procedures) {
+      await expect(
+        handlers[prc](context({ topicID: commitTopic, payload: toB64(root.publicKey) })),
+      ).rejects.toThrow(`Missing chain row for bound topic ${commitTopic}`)
+    }
+    expect(seen).toEqual([])
+  })
 
   test('rendezvous accepts a rendezvous proof', async () => {
     const { handlers } = await setup()
@@ -1579,7 +1813,7 @@ describe('chain handlers', () => {
     expect(commitPage.head).toBe(removing.sequenceID)
   })
 
-  test('fetch cuts ancestor frames at the accepted sequence of the proven child', async () => {
+  test('fetch retains proved parent frames after child acceptance', async () => {
     const { handlers, prove, publish } = await setup()
     await prove()
     await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
@@ -1594,7 +1828,7 @@ describe('chain handlers', () => {
       }),
     )
     await publish()
-    await handlers['hub/v1/publish'](
+    const later = await handlers['hub/v1/publish'](
       context({
         topicID: memberTopic,
         node: rootID,
@@ -1611,8 +1845,11 @@ describe('chain handlers', () => {
         WITNESS,
       ),
     )
-    expect(page.messages.map((message) => message.sequenceID)).toEqual([before.sequenceID])
-    expect(page.head).toBe(before.sequenceID)
+    expect(page.messages.map((message) => message.sequenceID)).toEqual([
+      before.sequenceID,
+      later.sequenceID,
+    ])
+    expect(page.head).toBe(later.sequenceID)
   })
 
   test('a sibling-branch member cannot fetch frames from the adopted branch', async () => {
