@@ -9,7 +9,6 @@ import {
 } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
-import type { ControllerBinding } from './credential.js'
 import {
   type ControllerHeadResolutionOptions,
   createControllerHeadCache,
@@ -25,10 +24,6 @@ export function asControllerLog(chain: ReadonlyArray<SignedEvent>): ControllerLo
 export function currentChainSegment(chain: ReadonlyArray<SignedEvent>): Array<SignedEvent> {
   const generation = chain.at(-1)?.event.g
   return chain.filter(({ event }, index) => index === 0 || event.g === generation)
-}
-
-export function currentControllerBinding(binding: ControllerBinding): ControllerBinding {
-  return { ...binding, head: { ...binding.head } }
 }
 
 export function hasChainRevoke(chain: ReadonlyArray<unknown>): boolean {
