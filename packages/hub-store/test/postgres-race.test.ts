@@ -622,7 +622,9 @@ type AuthorityRaceParams = {
   first: (store: HubStore) => Promise<unknown>
   second: (store: HubStore) => Promise<unknown>
   firstRead?: string
+  firstKind?: string
   secondLock?: 'share' | 'update'
+  secondQuery?: RegExp
   firstTables: Kysely<HubTables>
   secondTables: Kysely<HubTables>
   observer: Kysely<HubTables>
@@ -642,7 +644,9 @@ async function authorityRace({
   first,
   second,
   firstRead = 'hub_chain_heads',
+  firstKind = 'SelectQueryNode',
   secondLock = 'update',
+  secondQuery,
   firstTables,
   secondTables,
   observer,
@@ -650,7 +654,7 @@ async function authorityRace({
 }: AuthorityRaceParams) {
   const { reached, released, plugin } = queryBarrier({
     table: firstRead,
-    kind: 'SelectQueryNode',
+    kind: firstKind,
   })
   const firstRun = outcome(first(createHubStore({ db: firstTables.withPlugin(plugin), adapter })))
   void firstRun.then((result) => {
@@ -692,9 +696,10 @@ async function authorityRace({
       )
       .toBe(true)
     expect(waitingQuery).toMatch(
-      new RegExp(
-        String.raw`select \* from "[^"]*hub_chains" where "chain_id" = \$1 for ${secondLock}$`,
-      ),
+      secondQuery ??
+        new RegExp(
+          String.raw`select \* from "[^"]*hub_chains" where "chain_id" = \$1 for ${secondLock}$`,
+        ),
     )
     released.resolve()
     return await Promise.all([firstRun, secondRun])
@@ -743,7 +748,10 @@ describe.skipIf(postgres == null)(
         return rows.map((row) => ({ ...row, payload: new Uint8Array(row.payload) }))
       }
       const race = (
-        operations: Pick<AuthorityRaceParams, 'first' | 'second' | 'firstRead' | 'secondLock'>,
+        operations: Pick<
+          AuthorityRaceParams,
+          'first' | 'second' | 'firstRead' | 'firstKind' | 'secondLock' | 'secondQuery'
+        >,
       ) => {
         return authorityRace({
           ...operations,
@@ -782,6 +790,53 @@ describe.skipIf(postgres == null)(
         adapter: firstDB.adapter,
       }
     }
+
+    test.each([true, false])(
+      'removal maximum updates are atomic and monotone (lower first: %s)',
+      async (lowerFirst) => {
+        const { store, chain, root, topicIDs, race, observer } = await setup()
+        const topicID = topicIDs[2]
+        await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicID] })
+        const ids: Array<string> = []
+        for (let value = 0; value < 3; value++)
+          ids.push(
+            (
+              await store.publish({
+                senderDID: DID,
+                topicID,
+                payload: new Uint8Array([value]),
+                retain: 'log',
+                chain: { chainID: chain.chainID, kind: 'member', nodeID: root.nodeID },
+              })
+            ).sequenceID,
+          )
+        const lower = ids[1]
+        const last = ids[2]
+        if (lower == null || last == null) throw new Error('Missing removal positions')
+        const results = await race({
+          first: (target) => target.trim({ topicID, before: lowerFirst ? lower : '999999999999' }),
+          second: async (target) => {
+            expect(await observer.selectFrom('hub_node_removals').selectAll().execute()).toEqual([])
+            expect(
+              await observer
+                .selectFrom('hub_messages')
+                .select('sequence_id')
+                .orderBy('sequence_id')
+                .execute(),
+            ).toEqual(ids.map((sequenceID) => ({ sequence_id: sequenceID })))
+            await target.trim({ topicID, before: lowerFirst ? '999999999999' : lower })
+          },
+          firstRead: 'hub_node_removals',
+          firstKind: 'InsertQueryNode',
+          secondQuery: /hub_topics.*for update$/,
+        })
+        expect(results.map((result) => result.ok)).toEqual([true, true])
+        expect(await observer.selectFrom('hub_node_removals').selectAll().execute()).toEqual([
+          { topic_id: topicID, node_id: root.nodeID, removed_through: last },
+        ])
+        expect(await observer.selectFrom('hub_messages').selectAll().execute()).toEqual([])
+      },
+    )
 
     test('a later publisher cannot expose a higher sequence while an earlier one is uncommitted', async () => {
       const { store, firstTables, secondTables, observer, adapter } = await setup()
@@ -959,18 +1014,37 @@ describe.skipIf(postgres == null)(
       })
 
       test('adoption and member publish at the parent serialise', async () => {
-        const { chain, root, topicIDs, store, node, frames, race, controller, assertController } =
-          await setup()
+        const {
+          chain,
+          root,
+          topicIDs,
+          store,
+          node,
+          frames,
+          race,
+          controller,
+          assertController,
+          firstTables,
+        } = await setup()
         await store.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: [topicIDs[2]] })
         const child = rotationFixture({ chain, parent: root })
         const accepted = await store.publish(child)
         const adoption = (target: HubStore) => controller(target, child.chain.child.nodeID)
+        const original = await store.publish({
+          topicID: topicIDs[2],
+          senderDID: DID,
+          payload: new Uint8Array([41]),
+          retain: 'log',
+          publishID: 'before-adoption',
+          chain: { kind: 'member', chainID: chain.chainID, nodeID: root.nodeID },
+        })
         const publish = (target: HubStore) =>
           target.publish({
             topicID: topicIDs[2],
             senderDID: DID,
             payload: new Uint8Array([42]),
             retain: 'log',
+            publishID: 'racing-member',
             chain: { kind: 'member', chainID: chain.chainID, nodeID: chain.rootID },
           })
         const results = await race({
@@ -993,14 +1067,63 @@ describe.skipIf(postgres == null)(
           acceptedSeq: accepted.sequenceID,
         })
         const persisted = await frames()
-        expect(persisted).toHaveLength(adoptionFirst ? 1 : 2)
+        expect(persisted).toHaveLength(adoptionFirst ? 2 : 3)
         if (!adoptionFirst)
-          expect(persisted[1]).toMatchObject({
+          expect(persisted[2]).toMatchObject({
             topic_id: topicIDs[2],
             node_id: root.nodeID,
             payload: new Uint8Array([42]),
           })
+        const beforeRetry = await frames()
+        expect(
+          await store.publish({
+            topicID: topicIDs[2],
+            senderDID: DID,
+            payload: new Uint8Array([41]),
+            retain: 'log',
+            publishID: 'before-adoption',
+            chain: { kind: 'member', chainID: chain.chainID, nodeID: root.nodeID },
+          }),
+        ).toMatchObject({
+          sequenceID: original.sequenceID,
+          nodeID: root.nodeID,
+          deduped: true,
+          storedBytes: 0,
+        })
+        expect(await frames()).toEqual(beforeRetry)
+        const claims = await firstTables
+          .selectFrom('hub_publish_ids')
+          .selectAll()
+          .where('publish_id', '=', 'racing-member')
+          .execute()
+        expect(claims).toHaveLength(adoptionFirst ? 0 : 1)
         await assertController(1)
+      })
+
+      test('adoption and binding with only a parent proof serialise', async () => {
+        const { chain, root, topicIDs, store, race, controller, firstTables } = await setup()
+        const child = rotationFixture({ chain, parent: root })
+        await store.publish(child)
+        const adoption = (target: HubStore) => controller(target, child.chain.child.nodeID)
+        const binding = (target: HubStore) =>
+          target.bindTopics({ chainID: chain.chainID, did: DID, topicIDs: topicIDs.slice(2) })
+        const results = await race({
+          first: adoptionFirst ? adoption : binding,
+          second: adoptionFirst ? binding : adoption,
+          firstRead: adoptionFirst ? 'hub_chain_heads' : 'hub_chain_proof_nodes',
+        })
+        expect(results[0]?.ok).toBe(true)
+        expect(results[1]).toMatchObject(
+          adoptionFirst ? { ok: false, error: expect.any(StaleEpochError) } : { ok: true },
+        )
+        for (const topicID of topicIDs.slice(2))
+          expect(await store.getTopicBinding({ topicID })).toEqual(
+            adoptionFirst ? null : { chainID: chain.chainID, kind: 'member' },
+          )
+        expect(
+          await firstTables.selectFrom('hub_messages').select('sequence_id').execute(),
+        ).toHaveLength(1)
+        expect(await firstTables.selectFrom('hub_publish_ids').selectAll().execute()).toEqual([])
       })
     })
 

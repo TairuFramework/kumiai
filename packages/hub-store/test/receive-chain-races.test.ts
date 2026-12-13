@@ -3,13 +3,17 @@ import { encodeSignedHubStatement, hubKeyPairFromSeed, signHubStatement } from '
 import type { BoundRead, HubStore } from '@kumiai/hub-protocol'
 import { createHandlers, HubClientRegistry } from '@kumiai/hub-server'
 import { fromB64U, toB64 } from '@sozai/codec'
-import { afterEach, describe, expect, onTestFinished, test } from 'vitest'
+import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore } from '../src/index.js'
 import { createHubStore } from '../src/store.js'
 import type { HubTables } from '../src/tables.js'
 import { chainFixture, DID, rotationFixture } from './chainFixtures.js'
-import { backends, hubTables } from './databases.js'
+import { backends, hubTables, icuBackend } from './databases.js'
+
+const runners = backends()
+const icu = icuBackend()
+if (icu != null) runners.push(icu)
 
 const READER = 'did:key:reader'
 const SERVER = 'did:key:hub'
@@ -39,10 +43,17 @@ async function until(check: () => boolean | Promise<boolean>) {
   await expect.poll(check, { timeout: 5000 }).toBe(true)
 }
 
-describe.each(backends())('chain receive SQL races ($name)', (backend) => {
+describe.each(runners)('chain receive SQL races ($name)', (backend) => {
   afterEach(() => backend.cleanup())
 
-  async function fixture(options: { receiveWindow?: number } = {}) {
+  async function fixture(
+    options: {
+      receiveWindow?: number
+      readerProof?: boolean
+      receiveAckTimeout?: number
+      decorate?: (store: HubStore) => HubStore
+    } = {},
+  ) {
     const open = await backend.createReopenable()
     const db = open()
     db.register(createHubStoreDefinition())
@@ -81,10 +92,11 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     const registry = new HubClientRegistry()
     const handlers = createHandlers({
       serverDID: SERVER,
-      store,
+      store: options.decorate?.(store) ?? store,
       registry,
       now: () => NOW,
       receiveWindow: options.receiveWindow ?? 200,
+      receiveAckTimeout: options.receiveAckTimeout,
       rateLimits: {
         perDID: { rate: 10000, burst: 10000 },
         perTopic: { rate: 10000, burst: 10000 },
@@ -95,9 +107,11 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     const chainID = chain.chainID
     const topicID = topicIDs[2]
     await base.registerChain({ chain, root })
-    for (const did of [DID, READER]) await base.recordProof({ chainID, did, nodeID: root.nodeID })
+    for (const did of options.readerProof === false ? [DID] : [DID, READER])
+      await base.recordProof({ chainID, did, nodeID: root.nodeID })
     await base.bindTopics({ chainID, did: DID, topicIDs: [topicID] })
-    await base.subscribe({ subscriberDID: READER, topicID, chain: { chainID, kind: 'member' } })
+    if (options.readerProof !== false)
+      await base.subscribe({ subscriberDID: READER, topicID, chain: { chainID, kind: 'member' } })
     await base.subscribe({ subscriberDID: DID, topicID, chain: { chainID, kind: 'member' } })
     const rotation = rotationFixture({ chain, parent: root })
     let sealingNode = root.nodeID
@@ -131,7 +145,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
           retain: 'log',
         }),
       )
-    function connect(after?: string) {
+    function connect(after?: string, onWrite?: () => void) {
       const abort = new AbortController()
       const written: Array<string> = []
       let feed!: ReadableStreamDefaultController<{ ack: Array<string> }>
@@ -147,6 +161,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
         writable: new WritableStream({
           write(frame) {
             written.push(frame.sequenceID)
+            onWrite?.()
           },
         }),
       } as never) as Promise<void>
@@ -165,6 +180,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
 
     return {
       db,
+      otherDB,
       base,
       other,
       gates,
@@ -211,6 +227,130 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     expect(f.errors).toEqual([])
   })
 
+  test.each(['revision', 'version'] as const)(
+    'another SQL connection changes only %s during blocked credit and restarts the pending scan',
+    async (change) => {
+      const scans = vi.fn<HubStore['fetchPending']>()
+      const bindingReads = vi.fn()
+      const f = await fixture({
+        receiveWindow: 1,
+        readerProof: false,
+        receiveAckTimeout: 60000,
+        decorate(store) {
+          let first = true
+          scans.mockImplementation(async (params) => {
+            const limit = first ? 1 : params.limit
+            first = false
+            const page = await store.fetchPending({ ...params, limit })
+            return {
+              ...page,
+              messages: page.messages.map((message) => ({
+                ...message,
+                get binding() {
+                  bindingReads()
+                  return message.binding
+                },
+              })),
+            }
+          })
+          return { ...store, fetchPending: scans }
+        },
+      })
+      await f.rotate()
+      const chain = await f.other.getChain({ chainID: f.chainID })
+      if (chain?.controllerKey == null) throw new Error('Missing controller key')
+      await f.other.recordProof({
+        chainID: f.chainID,
+        did: READER,
+        nodeID: f.rotation.chain.child.nodeID,
+      })
+      if (change === 'version')
+        await f.other.recordProof({ chainID: f.chainID, did: READER, nodeID: f.root.nodeID })
+      await f.other.subscribe({
+        subscriberDID: READER,
+        topicID: f.topicID,
+        chain: { chainID: f.chainID, kind: 'member' },
+      })
+      const X = await f.send(f.root.nodeID)
+      const Y = await f.send()
+      const Z = await f.send()
+      const before = await f.read()
+      const beforeProof = await f.other.getProof({ chainID: f.chainID, did: READER })
+      const waiting = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+      const timers: Array<Parameters<typeof clearTimeout>[0]> = []
+      const originalTimeout = setTimeout
+      const timeout = vi
+        .spyOn(global, 'setTimeout')
+        .mockImplementation((callback, delay, ...args) => {
+          const timer = originalTimeout(callback, delay, ...args)
+          if (delay === 60000) {
+            waiting[timers.length]?.resolve()
+            timers.push(timer)
+          }
+          return timer
+        })
+      const clear = vi.spyOn(global, 'clearTimeout')
+      onTestFinished(() => {
+        timeout.mockRestore()
+        clear.mockRestore()
+      })
+      const secondWrite = Promise.withResolvers<void>()
+      const channel = f.connect(undefined, () => {
+        if (channel.written.length === 2) secondWrite.resolve()
+      })
+      await waiting[0]?.promise
+      const firstID = change === 'revision' ? Y.sequenceID : X.sequenceID
+      expect(channel.written).toEqual([firstID])
+      expect(bindingReads.mock.calls.length / 2).toBe(2)
+      expect(scans).toHaveBeenCalledTimes(2)
+      expect(scans.mock.calls[1]?.[0].from).toBe(firstID)
+      if (change === 'revision') {
+        await f.other.recordProof({ chainID: f.chainID, did: READER, nodeID: f.root.nodeID })
+        expect(await f.other.getChainVersion({ chainID: f.chainID })).toBe(before.expect.version)
+        expect((await f.other.getProof({ chainID: f.chainID, did: READER }))?.revision).toBe(
+          before.expect.proof.revision + 1,
+        )
+      } else {
+        await f.other.adoptByController({
+          chainID: f.chainID,
+          parentID: f.root.nodeID,
+          childID: f.rotation.chain.child.nodeID,
+          seq: 1,
+          controllerKey: chain.controllerKey,
+        })
+        expect(await f.other.getProof({ chainID: f.chainID, did: READER })).toEqual(beforeProof)
+        expect(await f.other.getChainVersion({ chainID: f.chainID })).toBeGreaterThan(
+          before.expect.version,
+        )
+      }
+      const fresh = await f.read()
+      channel.ack([firstID])
+      await Promise.race([waiting[1]?.promise, secondWrite.promise])
+      expect(channel.written).toEqual(
+        change === 'revision' ? [Y.sequenceID, X.sequenceID] : [X.sequenceID, Y.sequenceID],
+      )
+      expect(scans).toHaveBeenCalledTimes(3)
+      expect(scans.mock.calls[2]?.[0].expect).toEqual(fresh.expect)
+      expect(scans.mock.calls[2]?.[0].from).toBeUndefined()
+      await waiting[1]?.promise
+      expect(bindingReads.mock.calls.length / 2).toBe(4)
+      expect(timers).toHaveLength(2)
+      expect(
+        clear.mock.calls.filter(([timer]) => timer == null || timers.includes(timer)),
+      ).toHaveLength(6)
+      channel.ack([change === 'revision' ? X.sequenceID : Y.sequenceID])
+      await until(() => channel.written.length === 3)
+      expect(channel.written).toEqual(
+        change === 'revision'
+          ? [Y.sequenceID, X.sequenceID, Z.sequenceID]
+          : [X.sequenceID, Y.sequenceID, Z.sequenceID],
+      )
+      expect(new Set(channel.written).size).toBe(3)
+      expect(bindingReads.mock.calls.length / 2).toBe(4)
+      expect(f.errors).toEqual([])
+    },
+  )
+
   test('idle reaping preserves authorised pending but unsubscribe deletes it', async () => {
     const f = await fixture()
     const readable = await f.send()
@@ -218,6 +358,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     const held = await f.send()
     await f.base.purgeSubscriptions({ olderThan: -1 })
     expect(await f.base.getSubscribers({ topicID: f.topicID })).toEqual([])
+    const future = await f.send()
     await f.advance()
     const page = await f.base.fetchPending({
       recipientDID: READER,
@@ -229,6 +370,16 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
       readable.sequenceID,
       held.sequenceID,
     ])
+    expect(page.messages).not.toContainEqual(
+      expect.objectContaining({ sequenceID: future.sequenceID }),
+    )
+    const channel = f.connect()
+    await until(() => channel.written.length === 2)
+    expect(channel.written).toEqual([readable.sequenceID, held.sequenceID])
+    channel.abort.abort()
+    await channel.done
+    await f.base.unsubscribe({ subscriberDID: READER, topicID: f.topicID })
+    expect((await f.base.fetch({ recipientDID: READER })).messages).toEqual([])
     await f.base.subscribe({
       subscriberDID: READER,
       topicID: f.topicID,
@@ -243,6 +394,72 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
         limit: 50,
       }),
     ).toMatchObject({ messages: [], cursor: null })
+  })
+
+  test('two connections expose proof and delivery changes only after commit and restore them on rollback', async () => {
+    const f = await fixture()
+    await f.rotate()
+    const held = await f.send()
+    const before = await f.read()
+    const pending = () =>
+      f.base.fetchPending({
+        recipientDID: READER,
+        chainID: f.chainID,
+        expect: before.expect,
+        limit: 50,
+      })
+    expect((await pending()).messages).toEqual([])
+    const tables = await hubTables(f.otherDB)
+    const entered = barrier()
+    const rollback = new Error('rollback proof and delivery')
+    const writing = tables.transaction().execute(async (trx) => {
+      const writer = createHubStore({ db: trx, adapter: f.otherDB.adapter })
+      await writer.recordProof({
+        chainID: f.chainID,
+        did: READER,
+        nodeID: f.rotation.chain.child.nodeID,
+      })
+      await writer.publish({
+        senderDID: DID,
+        topicID: f.topicID,
+        payload: new Uint8Array([43]),
+        retain: 'log',
+        publishID: 'rolled-back-message',
+        chain: { chainID: f.chainID, kind: 'member', nodeID: f.rotation.chain.child.nodeID },
+      })
+      await entered.wait()
+      throw rollback
+    })
+    const failed = expect(writing).rejects.toThrow(rollback)
+    await entered.entered
+    try {
+      expect(await f.read()).toEqual(before)
+      expect((await pending()).messages).toEqual([])
+      expect(
+        (await f.base.fetch({ recipientDID: READER })).messages.map((frame) => frame.sequenceID),
+      ).toEqual([held.sequenceID])
+    } finally {
+      entered.release()
+      await failed
+    }
+    expect(await f.read()).toEqual(before)
+    expect((await pending()).messages).toEqual([])
+    expect(
+      await tables
+        .selectFrom('hub_publish_ids')
+        .selectAll()
+        .where('publish_id', '=', 'rolled-back-message')
+        .execute(),
+    ).toEqual([])
+    await f.other.recordProof({
+      chainID: f.chainID,
+      did: READER,
+      nodeID: f.rotation.chain.child.nodeID,
+    })
+    const channel = f.connect(held.sequenceID)
+    await until(() => channel.written.length === 1)
+    expect(channel.written).toEqual([held.sequenceID])
+    expect(f.errors).toEqual([])
   })
 
   test('a prove committing between a live trigger and classification delivers the frame once', async () => {
@@ -277,7 +494,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
     await f.rotate()
     await f.advance()
     const ids: Array<string> = []
-    for (let i = 0; i < 55; i++) ids.push((await f.send()).sequenceID)
+    for (let i = 0; i < 51; i++) ids.push((await f.send()).sequenceID)
     const page = barrier()
     f.gates.page = page
     const channel = f.connect()
@@ -292,7 +509,7 @@ describe.each(backends())('chain receive SQL races ($name)', (backend) => {
       expect: (await f.read()).expect,
       limit: 100,
     })
-    expect(pending.messages).toHaveLength(56)
+    expect(pending.messages).toHaveLength(52)
     publish.release()
     ids.push((await publishing).sequenceID)
     page.release()

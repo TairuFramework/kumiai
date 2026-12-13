@@ -8,7 +8,7 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import { type HubStore, NodeUnknownError, NotSubscribedError } from '@kumiai/hub-protocol'
+import { type HubStore, NodeUnknownError } from '@kumiai/hub-protocol'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
@@ -560,33 +560,58 @@ describe('chain receive pump', () => {
     'idle reaping preserves authorised pending but unsubscribe deletes it (decorated: %s)',
     async (decorate) => {
       const base = createMemoryStore()
-      let reaped = false
-      const strict: HubStore = {
-        ...base,
-        getSubscribers: async (params) => (reaped ? [] : base.getSubscribers(params)),
-        fetchTopic: async (params) => {
-          if (reaped) throw new NotSubscribedError('Subscription was reaped')
-          return base.fetchTopic(params)
-        },
-      }
+      const supplied = { ...base, ack: vi.fn(base.ack) }
       const store = createReapingStore({
-        store: decorate ? Object.freeze(strict) : strict,
+        store: decorate ? Object.freeze(supplied) : supplied,
         purgeSubscriptions: async () => {
-          reaped = true
           return [{ topicID: memberTopic, subscriberDID: WITNESS }]
         },
       })
       const f = await fixture({ store })
-      const readable = await f.send()
+      const retry = {
+        senderDID: DID,
+        topicID: memberTopic,
+        payload: new Uint8Array([42]),
+        publishID: 'reaped-retry',
+        chain: { chainID, kind: 'member' as const, nodeID: rootID },
+      }
+      const readable = [(await store.publish(retry)).sequenceID]
       await f.rotate()
       const held = await f.send()
       await store.purgeSubscriptions?.({ olderThan: 0 })
       expect(await store.getSubscribers({ topicID: memberTopic })).toEqual([])
+      expect(await store.publish(retry)).toMatchObject({
+        sequenceID: readable[0],
+        deduped: true,
+        storedBytes: 0,
+      })
+      const acknowledging = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      onTestFinished(() => release.resolve())
+      supplied.ack.mockImplementationOnce(async (input) => {
+        acknowledging.resolve()
+        await release.promise
+        return await base.ack(input)
+      })
+      const publishing = f.send()
+      await acknowledging.promise
+      const pendingDuringPublish = store.fetch({ recipientDID: WITNESS })
+      release.resolve()
+      const future = await publishing
+      expect((await pendingDuringPublish).messages.map((message) => message.sequenceID)).toEqual([
+        ...readable,
+        ...held,
+      ])
       await f.advance()
       const channel = f.open()
-      await until(() => channel.written.length === 2)
+      await until(() => channel.written.length >= 2)
       expect(channel.written.map((message) => message.sequenceID)).toEqual([...readable, ...held])
       expect((await base.fetch({ recipientDID: WITNESS })).messages).toHaveLength(2)
+      expect(
+        (await store.fetch({ recipientDID: WITNESS })).messages.map(
+          (message) => message.sequenceID,
+        ),
+      ).not.toContain(future[0])
       channel.abort.abort()
       await channel.done
       await store.unsubscribe({ subscriberDID: WITNESS, topicID: memberTopic })
@@ -595,6 +620,18 @@ describe('chain receive pump', () => {
       await until(() => f.registry.isOnline(WITNESS))
       expect((await base.fetch({ recipientDID: WITNESS })).messages).toEqual([])
       expect(renewed.written).toEqual([])
+      renewed.abort.abort()
+      await renewed.done
+      await store.subscribe({
+        subscriberDID: WITNESS,
+        topicID: memberTopic,
+        chain: { chainID, kind: 'member' },
+      })
+      expect(await store.getSubscribers({ topicID: memberTopic })).toEqual([WITNESS])
+      const next = await f.send()
+      const subscribed = f.open()
+      await until(() => subscribed.written.length === 1)
+      expect(subscribed.written.map((message) => message.sequenceID)).toEqual(next)
     },
   )
 

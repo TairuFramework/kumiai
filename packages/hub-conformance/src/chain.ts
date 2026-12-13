@@ -1498,6 +1498,70 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       },
     )
 
+    test('removal maximum updates are atomic and monotone', async () => {
+      const { store, root, topicID, publish, read } = await readSetup()
+      const first = await publish(root.nodeID)
+      const middle = await publish(root.nodeID)
+      const last = await publish(root.nodeID)
+      await Promise.all([
+        store.trim({ topicID, before: middle.sequenceID }),
+        store.trim({ topicID, before: '999999999999' }),
+      ])
+      const params = { subscriberDID: DID, topicID, read: await read({ did: DID }) }
+      expect(await store.fetchTopic(params)).toEqual({
+        messages: [],
+        head: last.sequenceID,
+        oldest: null,
+        gap: true,
+      })
+      expect((await store.fetchTopic({ ...params, after: first.sequenceID })).gap).toBe(true)
+      expect((await store.fetchTopic({ ...params, after: last.sequenceID })).gap).toBe(false)
+    })
+
+    test.each(['ack', 'unsubscribe'] as const)(
+      'mailbox %s removes a pending frame without changing log loss metadata',
+      async (operation) => {
+        const { store, chain, root, topicID, publish, read } = await readSetup()
+        const log = await publish(root.nodeID)
+        const params = { subscriberDID: DID, topicID, read: await read({ did: DID }) }
+        const before = await store.fetchTopic(params)
+        expect(before).toMatchObject({ head: log.sequenceID, oldest: log.sequenceID, gap: false })
+        const senderDID = 'did:key:mailbox-sender'
+        await store.recordProof({ chainID: chain.chainID, did: senderDID, nodeID: root.nodeID })
+        const mailbox = await store.publish({
+          senderDID,
+          topicID,
+          payload: new Uint8Array([2]),
+          retain: 'mailbox',
+          chain: { chainID: chain.chainID, kind: 'member', nodeID: root.nodeID },
+        })
+        const pending = () => store.fetch({ recipientDID: DID })
+        expect((await pending()).messages).toContainEqual(
+          expect.objectContaining({ sequenceID: mailbox.sequenceID }),
+        )
+        if (operation === 'ack')
+          await store.ack({ recipientDID: DID, sequenceIDs: [mailbox.sequenceID] })
+        else {
+          await store.unsubscribe({ subscriberDID: DID, topicID })
+          await store.subscribe({
+            subscriberDID: DID,
+            topicID,
+            chain: { chainID: chain.chainID, kind: 'member' },
+          })
+        }
+        expect((await pending()).messages).not.toContainEqual(
+          expect.objectContaining({ sequenceID: mailbox.sequenceID }),
+        )
+        expect(await store.fetchTopic(params)).toEqual(before)
+        expect(await store.fetchTopic({ ...params, after: log.sequenceID })).toEqual({
+          messages: [],
+          head: log.sequenceID,
+          oldest: log.sequenceID,
+          gap: false,
+        })
+      },
+    )
+
     test('full commit trim preserves the bound durable head and rotation CAS', async () => {
       const { store, chain, rotation, makeReader } = await readSetup()
       const accepted = await store.publish(rotation)
