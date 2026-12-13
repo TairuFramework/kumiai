@@ -123,11 +123,10 @@ export async function restoreGroupState(params: RestoreGroupStateParams): Promis
   return restoreGroupStateWithHandle({ params, createHandle: createGroupHandle })
 }
 
-/** Restore recorded control only, returning a handle that cannot send, admit or be adopted. */
 export async function restoreGroupStateForDeletion(
   params: RestoreGroupStateForDeletionParams,
 ): Promise<GroupHandle> {
-  return deletionView(
+  return deletionOnlyView(
     await restoreGroupStateWithHandle({ params, createHandle: createRecordedControlGroupHandle }),
   )
 }
@@ -251,7 +250,7 @@ const DELETION_READS = new Set<PropertyKey>([
   'bindingOfDID',
 ])
 
-function deletionView(group: GroupHandle): GroupHandle {
+function deletionOnlyView(group: GroupHandle): GroupHandle {
   return new Proxy(group, {
     get(target, property) {
       const value: unknown = Reflect.get(target, property, target)

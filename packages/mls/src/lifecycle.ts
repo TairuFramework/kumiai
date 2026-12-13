@@ -713,7 +713,13 @@ export async function validateWelcomeTree(
     controllerHeadCache: context.controllerHeadCache ?? createControllerHeadCache(),
   }
   const tokens = group.tokenLookup()
-  const validate = async ({ leafIndex, leaf }: { leafIndex: number; leaf: OwnedLeaf }) => {
+  const validateWithSingleOperationResolver = async ({
+    leafIndex,
+    leaf,
+  }: {
+    leafIndex: number
+    leaf: OwnedLeaf
+  }) => {
     const own = leafIndex === group.ownLeafIndex
     await validateBoundLeaf({
       group,
@@ -730,8 +736,7 @@ export async function validateWelcomeTree(
       })
   }
   const leaves = stateLeaves(engineStateFor(group))
-  // The host resolver may share a transaction that permits only one outstanding operation.
-  for (const leaf of leaves) await validate(leaf)
+  for (const leaf of leaves) await validateWithSingleOperationResolver(leaf)
   if (judging.stage === 'full')
     await checkSurvivors({
       tokens,

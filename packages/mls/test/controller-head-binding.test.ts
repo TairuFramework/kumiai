@@ -721,7 +721,7 @@ async function aheadReceiver() {
   return { ...f, chain, receiver: renewed.newGroup, committed, authorBefore, renewed }
 }
 
-test('late head unavailability rolls back receiver acceptance and preserves the original error', async () => {
+test('late head unavailability with a cold cache rolls back receiver acceptance and preserves the original error', async () => {
   const f = await aheadReceiver()
   const epoch = f.receiver.epoch
   const receiver = f.receiver.clone({
@@ -732,18 +732,19 @@ test('late head unavailability rolls back receiver acceptance and preserves the 
   const admission = receiver.sendAdmission()
   const isLapsed = lifecycle.isLapsed
   let original: unknown
-  // Force a cold acceptance lookup to exercise rollback independently of verified-head caching.
-  const recomputation = vi.spyOn(lifecycle, 'isLapsed').mockImplementation(async (params) => {
-    try {
-      return await isLapsed({
-        ...params,
-        options: { ...params.options, controllerHeadCache: undefined },
-      })
-    } catch (error) {
-      original = error
-      throw error
-    }
-  })
+  const coldAcceptanceLookup = vi
+    .spyOn(lifecycle, 'isLapsed')
+    .mockImplementation(async (params) => {
+      try {
+        return await isLapsed({
+          ...params,
+          options: { ...params.options, controllerHeadCache: undefined },
+        })
+      } catch (error) {
+        original = error
+        throw error
+      }
+    })
   try {
     const error = await receiver
       .processMessage({
@@ -757,7 +758,7 @@ test('late head unavailability rolls back receiver acceptance and preserves the 
     expect(receiver.registry).toEqual(registry)
     expect(receiver.sendAdmission()).toEqual(admission)
   } finally {
-    recomputation.mockRestore()
+    coldAcceptanceLookup.mockRestore()
   }
 })
 
