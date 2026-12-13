@@ -9,6 +9,7 @@ import {
 } from '@kumiai/mls'
 import {
   commitTopic,
+  createCommitEntryResolvers,
   createGroupPeer,
   encodeCommitFrame,
   encodeHandshakeFrame,
@@ -19,7 +20,6 @@ import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
 import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
-import { createCommitEntryResolvers } from '../../rpc/lib/ledger-entries.js'
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'

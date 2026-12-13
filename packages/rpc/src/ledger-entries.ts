@@ -184,7 +184,7 @@ export type CreateLedgerEntryResolverParams = {
   openEntries: GroupCrypto['openEntries']
 }
 
-type CommitEntryResolvers = {
+export type CommitEntryResolvers = {
   resolveLedgerEntries: (ids: Array<string>) => Promise<Array<string>>
   resolveCarriedTokens: () => Promise<Array<string>>
   resolveControllerChains: () => Promise<Array<Array<SignedEvent>>>
