@@ -520,7 +520,7 @@ const cursorMismatches = [
   },
 ]
 
-test.each(cursorMismatches)(
+test.each([...cursorMismatches, { source: 'loopback:test', epoch: 1, stranded: true as const }])(
   'commit cursor mismatches retain the durable strand',
   async (mismatch) => {
     const hub = new FakeHub()
@@ -583,6 +583,12 @@ test('rejected future epoch coverage cannot prune after ordinary catch-up', asyn
     epoch: 2,
   })
   const secret = new Uint8Array(32).fill(125)
+  const fetches: Array<string | undefined> = []
+  const fetch = hub.fetchTopic.bind(hub)
+  hub.fetchTopic = async (params) => {
+    if (params.topicID === commitTopic(secret)) fetches.push(params.after)
+    return fetch(params)
+  }
   const bob = makeMLSPeer({
     hub,
     localDID: 'bob',
@@ -608,6 +614,36 @@ test('rejected future epoch coverage cannot prune after ordinary catch-up', asyn
     await bob.peer.resync()
     expect(bob.mls.epoch()).toBe(2)
     expect(await journal.abandoned()).toEqual(abandoned)
+    const strandedCursor = {
+      source: 'loopback:test',
+      position: '000000000041',
+      epoch: 2,
+      stranded: true,
+    }
+    expect(await store.getCommitCursor()).toEqual(strandedCursor)
+    await bob.peer.dispose()
+    await bob.peer.drained()
+    fetches.length = 0
+    const restarted = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: {
+        restartOf: bob,
+        recovery: { getDelayMs: () => 60_000 },
+      },
+    })
+    try {
+      await restarted.peer.resync()
+      expect(restarted.mls.epoch()).toBe(2)
+      expect(await journal.abandoned()).toEqual(abandoned)
+      expect(await store.getCommitCursor()).toEqual(strandedCursor)
+      expect(fetches.length).toBeGreaterThan(0)
+      expect(fetches[0]).toBeUndefined()
+    } finally {
+      await restarted.peer.dispose()
+      await restarted.peer.drained()
+    }
   } finally {
     await bob.peer.dispose()
     await bob.peer.drained()

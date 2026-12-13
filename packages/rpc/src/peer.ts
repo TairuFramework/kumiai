@@ -682,7 +682,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
   let reconciledHead: LogPosition | null = null
   let durableCursor: CommitCursor | null = null
-  let cursorCoverageRejected = false
   let strandWritePending = false
   const persistStrand = async (position?: LogPosition): Promise<void> => {
     if (mls == null || params.appOutbox == null) return
@@ -718,7 +717,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (
       mls == null ||
       position == null ||
-      cursorCoverageRejected ||
+      durableCursor?.stranded === true ||
       strandWritePending ||
       durableCursor?.source !== logSource ||
       durableCursor.authority != null ||
@@ -744,7 +743,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       }
       await params.appOutbox.putCommitCursor(cursor)
       durableCursor = cursor
-      cursorCoverageRejected = false
       strandWritePending = false
     }
     await pruneAbandoned()
@@ -1688,6 +1686,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           cursor != null &&
           cursor.source === logSource &&
           cursor.authority == null &&
+          cursor.stranded !== true &&
           cursor.epoch === (await mls.readEpoch())
         ) {
           durableCursor = cursor
@@ -1695,18 +1694,15 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             reconciledHead = asLogPosition(cursor.position)
             floor = { epoch: cursor.epoch, position: reconciledHead, covered: true }
           }
-          if (cursor.stranded === true) {
-            stranded = true
-            healRequested = true
-          }
         } else if (cursor != null) {
           durableCursor = { ...cursor, stranded: true }
-          cursorCoverageRejected = true
           stranded = true
           healRequested = true
-          strandWritePending = true
-          await params.appOutbox.putCommitCursor(durableCursor)
-          strandWritePending = false
+          if (cursor.stranded !== true) {
+            strandWritePending = true
+            await params.appOutbox.putCommitCursor(durableCursor)
+            strandWritePending = false
+          }
         }
       }
       if (await replayJournal()) await rebuildEpoch()
