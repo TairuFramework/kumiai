@@ -34,6 +34,7 @@ export function mapCommitTopic({
   const errors: Array<unknown> = []
   const processed: Array<GroupMLSProcessCommitParams> = []
   const hub: LogHub = {
+    info: adapter.info?.bind(adapter),
     events: adapter.events,
     chain: adapter.chain,
     subscribe: (params) => adapter.subscribe({ ...params, topicID: outbound(params.topicID) }),

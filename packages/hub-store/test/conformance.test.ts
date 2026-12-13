@@ -146,6 +146,7 @@ describe.each(backends())('$name', (backend) => {
   })
 
   testLogHubConformance({
+    supportsInfo: true,
     label: backend.name,
     unsupportedChain: true,
     createHub: async (limits) => logHubOver(await storeFor(backend, limits)),

@@ -215,6 +215,7 @@ function hubLikeOverRelay(limits: HubLimits & { authenticated?: boolean }): Conf
 }
 
 testLogHubConformance({
+  supportsInfo: true,
   createHub: hubLikeOverRelay,
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
@@ -251,6 +252,7 @@ describe('hub-like over a relay', () => {
 })
 
 testLogHubConformance({
+  supportsInfo: true,
   createHub: (limits) => hubLikeOverRelay({ ...limits, authenticated: true }),
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,

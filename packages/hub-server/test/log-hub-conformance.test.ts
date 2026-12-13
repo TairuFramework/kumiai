@@ -77,6 +77,7 @@ function createStoreAsLogHub(options: {
 }
 
 testLogHubConformance({
+  supportsInfo: true,
   label: 'createMemoryStore',
   unsupportedChain: true,
   createHub: createStoreAsLogHub,

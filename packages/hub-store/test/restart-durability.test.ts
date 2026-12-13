@@ -7,7 +7,7 @@ import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import type { BoundRead, HubProtocol, HubStore } from '@kumiai/hub-protocol'
 import { ControllerStaleError, InvalidStatementError } from '@kumiai/hub-protocol'
-import { createHub, type HubInstance } from '@kumiai/hub-server'
+import { type CreateHubParams, createHub, type HubInstance } from '@kumiai/hub-server'
 import { toB64U } from '@sozai/codec'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 
@@ -48,12 +48,22 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
     await backend.cleanup()
   })
 
-  async function startHub(identity: OwnIdentity): Promise<RunningHub> {
+  async function startHub(
+    identity: OwnIdentity,
+    onInvocation?: CreateHubParams['onInvocation'],
+  ): Promise<RunningHub> {
     const db = open()
     db.register(createHubStoreDefinition())
     const store = await getHubStore(db)
     const initial: HubTransports = new DirectTransports()
-    const hub = createHub({ identity, store, transport: initial.server, purge: false })
+    const hub = createHub({
+      identity,
+      store,
+      transport: initial.server,
+      purge: false,
+      onInvocation,
+      limits: { cleanupTimeoutMs: 100 },
+    })
     const r: RunningHub = { hub, store, db, transports: [initial] }
     running.push(r)
     return r
@@ -62,7 +72,7 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
   async function stopHub(r: RunningHub): Promise<void> {
     const index = running.indexOf(r)
     if (index !== -1) running.splice(index, 1)
-    await r.hub.server.dispose()
+    await r.hub.dispose()
     await Promise.all(r.transports.map((transports) => transports.dispose()))
     await r.db.close()
   }
@@ -82,12 +92,72 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
 
   test('store identity lasts for exactly one log lifetime', async () => {
     const identity = randomIdentity()
+    const member = randomIdentity()
     const first = await startHub(identity)
-    const originalID = await first.store.storeID()
+    const before = connect({ r: first, identity: member, serverID: identity.id })
+    const originalID = (await before.request('hub/v1/info', { param: {} })).storeID
     expect(originalID).toEqual(expect.stringMatching(/^[\x21-\x7e]+$/))
+    expect(originalID).toBe(await first.store.storeID())
     await stopHub(first)
-    const reopened = (await startHub(identity)).store
-    expect(await reopened.storeID()).toBe(originalID)
+    const reopened = await startHub(identity)
+    const after = connect({ r: reopened, identity: member, serverID: identity.id })
+    expect(await after.request('hub/v1/info', { param: {} })).toEqual({ storeID: originalID })
+    expect(await reopened.store.storeID()).toBe(originalID)
+  })
+
+  test('restarted replacement closes old connections and queued requests', async () => {
+    const identity = randomIdentity()
+    const member = randomIdentity()
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const first = await startHub(identity, async ({ procedure }) => {
+      if (procedure !== 'hub/v1/publish') return
+      entered.resolve()
+      await release.promise
+    })
+    const firstClient = connect({ r: first, identity: member, serverID: identity.id })
+    const clients = [firstClient, connect({ r: first, identity: member, serverID: identity.id })]
+    const originalID = await first.store.storeID()
+    for (const client of clients) {
+      expect(await client.request('hub/v1/info', { param: {} })).toEqual({ storeID: originalID })
+    }
+    const topicID = createHash('sha256').update('replacement-topic').digest('base64url')
+    const held = firstClient.request('hub/v1/publish', {
+      param: { topicID, payload: btoa('old queued work'), retain: 'log' },
+      signal: AbortSignal.timeout(5000),
+    })
+    const rejected = expect(held).rejects.toThrow()
+    try {
+      await entered.promise
+      await stopHub(first)
+      open = await backend.createReopenable()
+      const replacement = await startHub(identity)
+      const current = connect({ r: replacement, identity: member, serverID: identity.id })
+      const info = await current.request('hub/v1/info', { param: {} })
+      expect(info.storeID).not.toBe(originalID)
+      expect(info.storeID).toBe(await replacement.store.storeID())
+      release.resolve()
+      await rejected
+      for (const client of clients) {
+        await expect(
+          client.request('hub/v1/info', { param: {}, signal: AbortSignal.timeout(1000) }),
+        ).rejects.toThrow()
+        await expect(
+          client.request('hub/v1/publish', {
+            param: { topicID, payload: btoa('stale connection'), retain: 'log' },
+            signal: AbortSignal.timeout(1000),
+          }),
+        ).rejects.toThrow()
+      }
+      await current.request('hub/v1/subscribe', { param: { topicID } })
+      expect(await current.request('hub/v1/topic/fetch', { param: { topicID } })).toMatchObject({
+        messages: [],
+        head: null,
+      })
+    } finally {
+      release.resolve()
+      await rejected
+    }
   })
 
   test('reopen preserves exact proofs held deliveries heads and loss maxima', async () => {

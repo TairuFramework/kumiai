@@ -76,6 +76,8 @@ export type MailboxHubConformanceParams<Hub extends ConformanceMailboxHub> = {
   maxDepth: number
   label: string
   unsupportedChain?: true
+  supportsInfo: boolean
+  expectedStoreID?: (hub: Hub) => Promise<string>
 }
 
 const ALICE = 'did:key:alice'
@@ -139,8 +141,16 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
   describe(`${label}: MailboxHub conformance`, () => {
     test('shared and wire hub views preserve store identity', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
-      if (hub.info == null) return
+      if (!params.supportsInfo) {
+        expect(hub.info).toBeUndefined()
+        return
+      }
+      expect(hub.info).toEqual(expect.any(Function))
+      if (hub.info == null) throw new Error('Missing store identity capability')
       const original = await hub.info()
+      if (params.expectedStoreID != null) {
+        expect(original.storeID).toBe(await params.expectedStoreID(hub))
+      }
       expect(original.storeID).toEqual(expect.any(String))
       expect(original.storeID.length).toBeGreaterThan(0)
       expect(await hub.info()).toEqual(original)
@@ -682,10 +692,12 @@ export type MailboxAckConformanceParamsRedeliverParams<Hub extends ConformanceMa
   subscriberDID: string
 }
 
-export type MailboxAckConformanceParams<Hub extends ConformanceMailboxHub> =
-  MailboxHubConformanceParams<Hub> & {
-    redeliver: (params: MailboxAckConformanceParamsRedeliverParams<Hub>) => void | Promise<void>
-  }
+export type MailboxAckConformanceParams<Hub extends ConformanceMailboxHub> = Omit<
+  MailboxHubConformanceParams<Hub>,
+  'supportsInfo' | 'expectedStoreID'
+> & {
+  redeliver: (params: MailboxAckConformanceParamsRedeliverParams<Hub>) => void | Promise<void>
+}
 
 export type AckConformanceParams<Hub extends ConformanceLogHub> = MailboxAckConformanceParams<Hub>
 
@@ -716,7 +728,7 @@ export function testMailboxAckConformance<Hub extends ConformanceMailboxHub>(
 }
 
 export function testLogAckConformance<Hub extends ConformanceLogHub>(
-  params: MailboxHubConformanceParams<Hub>,
+  params: Omit<MailboxHubConformanceParams<Hub>, 'supportsInfo' | 'expectedStoreID'>,
 ): void {
   const { createHub, maxRetention, maxDepth, label } = params
 

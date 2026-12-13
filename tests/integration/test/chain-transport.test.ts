@@ -284,6 +284,8 @@ async function peerFixture({
     localTopic,
     boundTopic: s.topicID,
   })
+  expect(hub.info).toEqual(expect.any(Function))
+  expect(await hub.info?.()).toEqual(await connection.raw.info())
   const peer = createGroupPeer<Protocols>({
     hub,
     crypto,
