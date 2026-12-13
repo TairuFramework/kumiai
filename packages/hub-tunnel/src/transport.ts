@@ -91,7 +91,14 @@ export type HubBaseReceiveParams = {
   subscriberDID: string
 } & HubReceiveOptions
 
+export type HubConnectionGate = {
+  expectedStoreID: string
+  ready(): Promise<void>
+  drained(): Promise<void>
+}
+
 export type HubBase = {
+  readonly connectionGate?: HubConnectionGate
   info?: () => Promise<{ storeID: string }>
   subscribe: (params: HubBaseSubscribeParams) => Promise<void> | void
   unsubscribe?: (params: HubBaseUnsubscribeParams) => Promise<void> | void

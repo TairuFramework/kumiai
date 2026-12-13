@@ -6,6 +6,7 @@ import type { DeviceHub } from './hub-like.js'
 export type SenderScopedHubViewParams = {
   hub: DeviceHub
   peerDID: string
+  hubStoreID?: string
   publishTimeoutMs?: number
 }
 
@@ -13,13 +14,19 @@ export function createSenderScopedHubView({
   hub,
   peerDID,
   publishTimeoutMs,
+  hubStoreID,
 }: SenderScopedHubViewParams): MailboxHub {
+  if (hubStoreID != null && hub.connectionGate?.expectedStoreID !== hubStoreID) {
+    throw new Error('Hub view store expectation conflicts with the connection gate')
+  }
   const publish = (
     params: MailboxPublishParams,
   ): Promise<Awaited<ReturnType<DeviceHub['publish']>>> =>
     publishWithin({ sent: hub.publish(params), timeoutMs: publishTimeoutMs, peerDID })
 
   const view: MailboxHub = {
+    connectionGate: hub.connectionGate,
+    ...(hub.info == null ? {} : { info: hub.info.bind(hub) }),
     publish,
     subscribe: ({ subscriberDID, topicID, ...options }) =>
       hub.subscribe({ subscriberDID, topicID, ...options }),

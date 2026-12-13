@@ -124,3 +124,17 @@ The SQL `hub_meta` identity survives reopen; a memory store generates a new ID
 for each construction. IDs support equality and linkability only: cloning or
 restoring an ID does not certify unchanged data. Restart the hub when replacing
 or recreating its database so old connections and queued work are dropped.
+
+
+Checked connections accept an immutable `hubStoreID` expectation. The adapter authenticates
+`hub/v1/info` on each new connection before receiving, acknowledging, replaying subscriptions,
+or dispatching requests and proof factories. Work prepared for a replaced connection cannot
+authorize its replacement. Construction can happen offline; `connectionGate.ready()` opens
+and checks the current connection, and `connectionGate.drained()` waits for started identity,
+pacing, proof and replay work. A store mismatch raises `HubStoreChangedError` and permanently
+closes the adapter; create a new adapter to use a different store.
+
+Shared and scoped views preserve `info` and the same `connectionGate`, including mailbox-only
+views and hubs without lifecycle events. Omitted view expectations inherit the underlying
+gate. An explicit `hubStoreID` must match that gate at construction; conflicting or ungated
+expectations reject before topic use. Views never change the underlying expectation.

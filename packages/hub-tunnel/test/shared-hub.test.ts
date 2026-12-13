@@ -353,3 +353,30 @@ test('shared and wire hub views preserve store identity', async () => {
     f.dispose()
   }
 })
+
+test('shared views inherit one checked store expectation without requiring events', async () => {
+  const upstream = new FakeHub()
+  const gate = Object.freeze({
+    expectedStoreID: 'store',
+    ready: vi.fn(async () => {}),
+    drained: vi.fn(async () => {}),
+  })
+  const shared = createSharedHub({
+    hub: {
+      ...upstream,
+      connectionGate: gate,
+      publish: upstream.publish.bind(upstream),
+      subscribe: upstream.subscribe.bind(upstream),
+      receive: upstream.receive.bind(upstream),
+    },
+    hubStoreID: 'store',
+  })
+  expect(shared.hub.connectionGate).toBe(gate)
+  expect(shared.createView().connectionGate).toBe(gate)
+  expect(shared.createView({ hubStoreID: 'store' }).connectionGate).toBe(gate)
+  expect(() => shared.createView({ hubStoreID: 'other' })).toThrow('expectation')
+  expect(gate.expectedStoreID).toBe('store')
+  await shared.createView().connectionGate?.ready()
+  expect(gate.ready).toHaveBeenCalledOnce()
+  shared.dispose()
+})

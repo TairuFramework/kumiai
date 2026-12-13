@@ -38,6 +38,7 @@ for (const disposed of [false, true]) {
     let pace = true
     const adapter = createHubLike({
       runtime: createRuntime(),
+      hubStoreID: await store.storeID(),
       localDID: randomIdentity().id,
       authenticatedHub: {
         identity: randomIdentity(),

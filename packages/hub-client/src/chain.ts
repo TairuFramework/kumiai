@@ -10,22 +10,28 @@ import type { RequestPacer } from './request-pacer.js'
 
 type CreateChainParams = {
   ready: () => Promise<Client<HubProtocol>>
-  assertCurrent: (client: Client<HubProtocol>) => void
+  track: <T>(task: Promise<T>) => Promise<T>
+  assertCurrent: (client: Client<HubProtocol>, connection: number) => void
+  getConnection: () => number
   getAudience: () => string
   pacer: RequestPacer
   signal: AbortSignal
 }
 
 export function createChain(params: CreateChainParams): HubChainCapability {
-  async function request<Result>(invoke: (client: HubClient) => Promise<Result>): Promise<Result> {
+  function request<Result>(invoke: (client: HubClient) => Promise<Result>): Promise<Result> {
+    return params.track(run(invoke))
+  }
+  async function run<Result>(invoke: (client: HubClient) => Promise<Result>): Promise<Result> {
     const client = await params.ready()
+    const connection = params.getConnection()
     return await pacedRequest({
       pacer: params.pacer,
       signal: params.signal,
       request: async () => {
-        params.assertCurrent(client)
+        params.assertCurrent(client, connection)
         return await invoke(new HubClient({ client }))
-          .finally(() => params.assertCurrent(client))
+          .finally(() => params.assertCurrent(client, connection))
           .catch(rethrowHubError)
       },
     })

@@ -24,6 +24,7 @@ export type AuthenticatedHubParams = {
 }
 
 type HubLikeBaseParams = {
+  hubStoreID?: string
   runtime: Runtime
   localDID: string
   onAccessDenied?: () => Promise<boolean>

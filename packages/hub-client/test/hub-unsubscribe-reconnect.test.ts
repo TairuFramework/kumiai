@@ -225,6 +225,7 @@ describe('durable hub unsubscribe across reconnect', () => {
     const topic = fixture.otherTopic('rejected-retention-without-holder')
     const client = fixture.createClient()
     const subscriptions = new TopicSubscriptions({
+      getConnection: () => 0,
       pacer: createRequestPacer({ ...HUB_REQUEST_PACE, monotonicNow: () => performance.now() }),
       signal: new AbortController().signal,
       getClient: () => client,
@@ -956,7 +957,7 @@ describe('durable hub unsubscribe across reconnect', () => {
     }
   })
 
-  test('a removal paced across recovery is attempted once on the current connection after refusal', async () => {
+  test('a removal paced across recovery rejects while fresh cleanup is attempted once after refusal', async () => {
     const fixture = await setup()
     const held = fixture.holdPacing()
     let attempts = 0
@@ -977,7 +978,9 @@ describe('durable hub unsubscribe across reconnect', () => {
       outage.recover()
       await vi.waitFor(() => expect(connected).toBe(true))
       held.gate.release()
-      expect(await removing).toBeInstanceOf(AuthorizationDeniedError)
+      expect(await removing).toMatchObject({
+        message: 'hub-like connection replaced during subscribe',
+      })
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(attempts).toBe(1)
       const next = await fixture.reconnect()

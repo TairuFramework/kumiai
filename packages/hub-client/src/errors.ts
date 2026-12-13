@@ -48,3 +48,22 @@ export class HubIdentityChangedError extends Error {
     return this.#actual
   }
 }
+
+export class HubStoreChangedError extends Error {
+  #expectedStoreID: string
+  #observedStoreID: string
+
+  constructor(params: { expectedStoreID: string; observedStoreID: string }) {
+    super(`Hub store changed from ${params.expectedStoreID} to ${params.observedStoreID}`)
+    this.name = 'HubStoreChangedError'
+    this.#expectedStoreID = params.expectedStoreID
+    this.#observedStoreID = params.observedStoreID
+  }
+  get expectedStoreID(): string {
+    return this.#expectedStoreID
+  }
+
+  get observedStoreID(): string {
+    return this.#observedStoreID
+  }
+}
