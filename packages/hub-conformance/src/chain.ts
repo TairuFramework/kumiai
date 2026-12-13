@@ -309,6 +309,49 @@ export function testHubChainConformance({ createStore }: HubChainConformancePara
       return { ...data, topicID, publish, makeReader, read }
     }
 
+    test('bound member head mismatch does not disclose an unproved head', async () => {
+      const { store, chain, root, topicID, publish, read, rotation } = await readSetup()
+      const visible = await publish(root.nodeID)
+      await store.publish(rotation)
+      const hidden = await publish(rotation.chain.child.nodeID)
+      const page = await store.fetchTopic({
+        subscriberDID: DID,
+        topicID,
+        read: await read({ did: DID }),
+      })
+      expect(page.head).toBe(visible.sequenceID)
+      expect(page.messages.map((message) => message.sequenceID)).toEqual([visible.sequenceID])
+      for (const expectedHead of [null, visible.sequenceID]) {
+        const result = store.publish({
+          senderDID: DID,
+          topicID,
+          payload: new Uint8Array([2]),
+          retain: 'log',
+          expectedHead,
+          chain: { chainID: chain.chainID, kind: 'member', nodeID: root.nodeID },
+        })
+        await expect(result).rejects.toBeInstanceOf(HeadMismatchError)
+        await expect(result).rejects.toMatchObject({ message: 'Head mismatch' })
+        await expect(result).rejects.not.toThrow(hidden.sequenceID)
+      }
+    })
+
+    test('bound commit head mismatch does not disclose an unproved head', async () => {
+      const store = await createStore()
+      const { chain, root } = fixture()
+      await store.registerChain({ chain, root })
+      const hidden = await store.publish(
+        rotationFixture({ chain, parent: root, delegationNonce: 'first-delegation' }),
+      )
+      expect(await store.getProof({ chainID: chain.chainID, did: DID })).toBeNull()
+      const result = store.publish(
+        rotationFixture({ chain, parent: root, seed: 21, delegationNonce: 'second-delegation' }),
+      )
+      await expect(result).rejects.toBeInstanceOf(HeadMismatchError)
+      await expect(result).rejects.toMatchObject({ message: 'Head mismatch' })
+      await expect(result).rejects.not.toThrow(hidden.sequenceID)
+    })
+
     test.each(['member', 'commit'] as const)(
       'exact possession before pagination and metadata (%s)',
       async (kind) => {

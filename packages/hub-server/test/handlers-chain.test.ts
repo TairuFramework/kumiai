@@ -1,4 +1,7 @@
-import { createIdentity, encodePeer4 } from '@kokuin/token'
+import { Client } from '@enkaku/client'
+import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
+import { DirectTransports } from '@enkaku/transport'
+import { createIdentity, encodePeer4, randomIdentity } from '@kokuin/token'
 import type { HubKeyPair, HubStatement } from '@kumiai/hub-chain'
 import {
   deriveBoundTopicID,
@@ -9,16 +12,19 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import type { FetchTopicParams, HubStore } from '@kumiai/hub-protocol'
+import type { FetchTopicParams, HubProtocol, HubStore } from '@kumiai/hub-protocol'
 import { NodeUnknownError, StaleViewError } from '@kumiai/hub-protocol'
+import { createMemoryWakeRegistry } from '@kumiai/hub-wake'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createChainLayer } from '../src/chain.js'
 import type { CreateHandlersParams, HubStoreErrorEvent } from '../src/handlers.js'
 import { createHandlers } from '../src/handlers.js'
+import { createHub } from '../src/hub.js'
 import { createMemoryStore } from '../src/memoryStore.js'
 import { HubClientRegistry } from '../src/registry.js'
+import type { WakeDispatcher } from '../src/wake.js'
 
 const DID = 'did:key:publisher'
 const WITNESS = 'did:key:witness'
@@ -171,6 +177,479 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
 const invalid = { code: 'HUB_INVALID_STATEMENT' }
 
 describe('chain handlers', () => {
+  test.each(['mailbox', 'log', 'commit'] as const)(
+    'wake hints require possession of the frame node (%s)',
+    async (kind) => {
+      const notify = vi.fn()
+      const { handlers, prove, publish } = await setup({
+        wake: {
+          registry: createMemoryWakeRegistry(),
+          dispatcher: Object.freeze({ notify, online: () => {}, dispose: async () => {} }),
+        },
+      })
+      await prove()
+      await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+      const accepted = await publish()
+      const childNode = fromB64U(childID)
+      await prove(proof({ node: childNode }, child))
+      const rootOnlyDID = 'did:key:root-only'
+      const childOnlyDID = 'did:key:child-only'
+      await prove(proof({ requesterDID: rootOnlyDID }), rootOnlyDID)
+      await prove(proof({ requesterDID: childOnlyDID, node: childNode }, child), childOnlyDID)
+      const topicID = kind === 'commit' ? commitTopic : memberTopic
+      for (const did of [rootOnlyDID, childOnlyDID]) {
+        await handlers['hub/v1/subscribe'](context({ topicID }, did))
+      }
+      const result = await handlers['hub/v1/publish'](
+        context(
+          kind === 'commit'
+            ? {
+                topicID,
+                payload: toB64(key(12).publicKey),
+                rotation: toB64(
+                  rotation(
+                    {
+                      parent: childNode,
+                      epoch: 9,
+                      childKey: key(12).publicKey,
+                      expectedHead: accepted.sequenceID,
+                      publishID: 'rotation-2',
+                    },
+                    child,
+                  ),
+                ),
+                expectedHead: accepted.sequenceID,
+                publishID: 'rotation-2',
+              }
+            : { topicID, payload: toB64(child.publicKey), node: childID, retain: kind },
+        ),
+      )
+      await vi.waitFor(() =>
+        expect(notify.mock.calls).toEqual([
+          [{ did: childOnlyDID, topicID, sequenceID: result.sequenceID }],
+        ]),
+      )
+    },
+  )
+
+  test.each([false, true])(
+    'wake checks let later recipients and the receipt complete while a read is held (proved=%s)',
+    async (proved) => {
+      const entered = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const notify = vi.fn()
+      const tasks: Array<Promise<void>> = []
+      const dispatcher: WakeDispatcher = Object.freeze({
+        notify,
+        online: () => {},
+        dispose: async () => {},
+      })
+      const { store, handlers, registry, prove, publish } = await setup({
+        wake: {
+          registry: createMemoryWakeRegistry(),
+          dispatcher,
+          schedule: (run) => void tasks.push(run()),
+        },
+      })
+      await prove()
+      await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+      await publish()
+      const childNode = fromB64U(childID)
+      await prove(proof({ node: childNode }, child))
+      const heldDID = 'did:key:held'
+      const laterDID = 'did:key:later'
+      for (const did of [heldDID, laterDID, WITNESS]) {
+        await prove(
+          proof(
+            { requesterDID: did, node: did === heldDID && !proved ? rootBytes : childNode },
+            did === heldDID && !proved ? root : child,
+          ),
+          did,
+        )
+        await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }, did))
+      }
+      const fetchPending = store.fetchPending.bind(store)
+      vi.spyOn(store, 'fetchPending').mockImplementation(async (params) => {
+        if (params.recipientDID === heldDID) {
+          entered.resolve()
+          await resume.promise
+        }
+        return fetchPending(params)
+      })
+      const abort = new AbortController()
+      const frames: Array<{ sequenceID: string }> = []
+      const receiving = handlers['hub/v1/receive']({
+        message: { payload: { iss: WITNESS } },
+        param: {},
+        signal: abort.signal,
+        readable: new ReadableStream({ start: (controller) => controller.close() }),
+        writable: new WritableStream({
+          write: (frame) => {
+            frames.push(frame)
+          },
+        }),
+      } as never)
+      await vi.waitFor(() => expect(registry.isWriterBound(WITNESS)).toBe(true))
+      const receipt = vi.fn()
+      const publication = Promise.resolve(
+        handlers['hub/v1/publish'](
+          context({ topicID: memberTopic, payload: toB64(child.publicKey), node: childID }),
+        ),
+      ).then((result) => {
+        receipt(result)
+        return result
+      })
+      try {
+        await entered.promise
+        await vi.waitFor(() => {
+          expect(receipt).toHaveBeenCalledOnce()
+          expect(frames).toHaveLength(1)
+          expect(notify).toHaveBeenCalledOnce()
+        })
+        const result = await publication
+        expect(tasks).toHaveLength(2)
+        expect(frames[0]?.sequenceID).toBe(result.sequenceID)
+        expect(notify).toHaveBeenCalledWith({
+          did: laterDID,
+          topicID: memberTopic,
+          sequenceID: result.sequenceID,
+        })
+        resume.resolve()
+        await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(proved ? 2 : 1))
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(notify.mock.calls).toEqual([
+          [{ did: laterDID, topicID: memberTopic, sequenceID: result.sequenceID }],
+          ...(proved
+            ? [[{ did: heldDID, topicID: memberTopic, sequenceID: result.sequenceID }]]
+            : []),
+        ])
+      } finally {
+        resume.resolve()
+        await publication
+        abort.abort()
+        await receiving
+        await Promise.all(tasks)
+        await dispatcher.dispose()
+      }
+    },
+  )
+
+  test.each(['version', 'revision'] as const)(
+    'wake checks refresh a stale %s after the pending-read barrier',
+    async (change) => {
+      const entered = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const notify = vi.fn()
+      const onStoreError = vi.fn()
+      const tasks: Array<Promise<void>> = []
+      const dispatcher: WakeDispatcher = Object.freeze({
+        notify,
+        online: () => {},
+        dispose: async () => {},
+      })
+      const { store, handlers, prove, publish } = await setup({
+        wake: {
+          registry: createMemoryWakeRegistry(),
+          dispatcher,
+          schedule: (run) => void tasks.push(run()),
+        },
+        onStoreError,
+      })
+      await prove()
+      await prove(proof({ requesterDID: WITNESS }), WITNESS)
+      await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+      await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }, WITNESS))
+      const fetchPending = store.fetchPending.bind(store)
+      const reads = vi.spyOn(store, 'fetchPending').mockImplementationOnce(async (params) => {
+        entered.resolve()
+        await resume.promise
+        return fetchPending(params)
+      })
+      const publication = handlers['hub/v1/publish'](
+        context({ topicID: memberTopic, payload: toB64(root.publicKey), node: rootID }),
+      )
+      try {
+        await entered.promise
+        if (change === 'version') await publish()
+        else await store.recordRendezvousProof({ chainID, did: WITNESS })
+        resume.resolve()
+        const result = await publication
+        await vi.waitFor(() =>
+          expect(notify).toHaveBeenCalledWith({
+            did: WITNESS,
+            topicID: memberTopic,
+            sequenceID: result.sequenceID,
+          }),
+        )
+        expect(tasks).toHaveLength(1)
+        expect(reads).toHaveBeenCalledTimes(2)
+        expect(reads.mock.calls[1]?.[0]).toMatchObject({
+          recipientDID: WITNESS,
+          chainID,
+          from: result.sequenceID,
+          limit: 1,
+          expect: {
+            version: await store.getChainVersion({ chainID }),
+            proof: {
+              did: WITNESS,
+              revision: (await store.getProof({ chainID, did: WITNESS }))?.revision,
+            },
+          },
+        })
+        expect(onStoreError).toHaveBeenCalledExactlyOnceWith({
+          method: 'wake',
+          did: WITNESS,
+          error: expect.any(StaleViewError),
+        })
+      } finally {
+        resume.resolve()
+        await publication
+        await Promise.all(tasks)
+        await dispatcher.dispose()
+      }
+    },
+  )
+
+  test.each(['failure', 'stale'] as const)('wake checks fail closed on %s', async (kind) => {
+    const notify = vi.fn()
+    const onStoreError = vi.fn()
+    const tasks: Array<Promise<void>> = []
+    const dispatcher: WakeDispatcher = Object.freeze({
+      notify,
+      online: () => {},
+      dispose: async () => {},
+    })
+    const { store, handlers, prove } = await setup({
+      wake: {
+        registry: createMemoryWakeRegistry(),
+        dispatcher,
+        schedule: (run) => void tasks.push(run()),
+      },
+      onStoreError,
+    })
+    await prove()
+    await prove(proof({ requesterDID: WITNESS }), WITNESS)
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }, WITNESS))
+    const error =
+      kind === 'stale' ? new StaleViewError('Changed snapshot') : new Error('Store failed')
+    const reads = vi.spyOn(store, 'fetchPending').mockRejectedValue(error)
+    await handlers['hub/v1/publish'](
+      context({ topicID: memberTopic, payload: toB64(root.publicKey), node: rootID }),
+    )
+    await vi.waitFor(() => expect(onStoreError).toHaveBeenCalledTimes(kind === 'stale' ? 3 : 1))
+    expect(tasks).toHaveLength(1)
+    await Promise.all(tasks)
+    await dispatcher.dispose()
+    expect(reads).toHaveBeenCalledTimes(kind === 'stale' ? 3 : 1)
+    expect(notify).not.toHaveBeenCalled()
+    for (const [event] of onStoreError.mock.calls) {
+      expect(event).toEqual({ method: 'wake', did: WITNESS, error })
+    }
+  })
+
+  test.each(['proof', 'pending', 'rejection'] as const)(
+    'hub disposal waits for a held wake %s read before stopping the dispatcher',
+    async (stage) => {
+      const entered = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const stopped = vi.fn()
+      const onStoreError = vi.fn()
+      const hubIdentity = randomIdentity()
+      const publisherIdentity = randomIdentity()
+      const { store: base, handlers, prove } = await setup({ serverDID: hubIdentity.id })
+      await prove(proof({ audience: hubIdentity.id }))
+      await prove(
+        proof({ audience: hubIdentity.id, requesterDID: publisherIdentity.id }),
+        publisherIdentity.id,
+      )
+      await prove(proof({ audience: hubIdentity.id, requesterDID: WITNESS }), WITNESS)
+      await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+      await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }, WITNESS))
+      const error = new Error('Held read failed')
+      const pendingRead = vi.fn(async (params: Parameters<HubStore['fetchPending']>[0]) => {
+        entered.resolve()
+        await resume.promise
+        expect(stopped).not.toHaveBeenCalled()
+        if (stage === 'rejection') throw error
+        return base.fetchPending(params)
+      })
+      const store: HubStore = {
+        ...base,
+        async getProof(params) {
+          if (stage === 'proof' && params.did === WITNESS) {
+            entered.resolve()
+            await resume.promise
+          }
+          expect(stopped).not.toHaveBeenCalled()
+          return base.getProof(params)
+        },
+        fetchPending: pendingRead,
+      }
+      const wakeRegistry = createMemoryWakeRegistry()
+      const getRegistration = vi.fn((did: string) => wakeRegistry.get(did))
+      const transports = new DirectTransports<
+        AnyServerMessageOf<HubProtocol>,
+        AnyClientMessageOf<HubProtocol>
+      >()
+      const hub = createHub({
+        identity: hubIdentity,
+        now: () => NOW,
+        transport: transports.server,
+        store,
+        purge: false,
+        wake: {
+          registry: { ...wakeRegistry, get: getRegistration },
+          sender: { send: async () => 'delivered' },
+        },
+        onStoreError,
+      })
+      const publisher = new Client<HubProtocol>({
+        identity: publisherIdentity,
+        serverID: hubIdentity.id,
+        transport: transports.client,
+      })
+      try {
+        const publication = publisher.request('hub/v1/publish', {
+          param: { topicID: memberTopic, payload: toB64(root.publicKey), node: rootID },
+        })
+        await entered.promise
+        await publication
+        const disposing = hub.dispose()
+        expect(hub.dispose()).toBe(disposing)
+        const disposed = disposing.then(stopped)
+        try {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          expect(stopped).not.toHaveBeenCalled()
+          expect(getRegistration).not.toHaveBeenCalled()
+        } finally {
+          resume.resolve()
+          await disposed
+        }
+        expect(stopped).toHaveBeenCalledOnce()
+        expect(pendingRead).toHaveBeenCalledOnce()
+        if (stage === 'rejection') {
+          expect(getRegistration).not.toHaveBeenCalled()
+          expect(onStoreError).toHaveBeenCalledExactlyOnceWith({
+            method: 'wake',
+            did: WITNESS,
+            error,
+          })
+        } else {
+          expect(getRegistration).toHaveBeenCalledExactlyOnceWith(WITNESS)
+          expect(onStoreError).not.toHaveBeenCalled()
+        }
+        await hub.dispose()
+        expect(stopped).toHaveBeenCalledOnce()
+      } finally {
+        resume.resolve()
+        await hub.dispose()
+        await transports.dispose()
+      }
+    },
+  )
+
+  test('hub disposal closes wake admission before a second publication', async () => {
+    const entered = Promise.withResolvers<void>()
+    const resumeFirst = Promise.withResolvers<void>()
+    const resumeSecond = Promise.withResolvers<void>()
+    const stopped = vi.fn()
+    const onStoreError = vi.fn()
+    const readsAfterTeardown: Array<string> = []
+    const hubIdentity = randomIdentity()
+    const publisherIdentity = randomIdentity()
+    const { store: base, handlers, prove } = await setup({ serverDID: hubIdentity.id })
+    await prove(proof({ audience: hubIdentity.id }))
+    await prove(
+      proof({ audience: hubIdentity.id, requesterDID: publisherIdentity.id }),
+      publisherIdentity.id,
+    )
+    await prove(proof({ audience: hubIdentity.id, requesterDID: WITNESS }), WITNESS)
+    await handlers['hub/v1/chain/bind'](context({ chainID, tags: [memberTag] }))
+    await handlers['hub/v1/subscribe'](context({ topicID: memberTopic }, WITNESS))
+    const proofRead = vi.fn(async (params: Parameters<HubStore['getProof']>[0]) => {
+      if (proofRead.mock.calls.length === 1) {
+        entered.resolve()
+        await resumeFirst.promise
+      } else {
+        await resumeSecond.promise
+      }
+      if (stopped.mock.calls.length !== 0) readsAfterTeardown.push('getProof')
+      return base.getProof(params)
+    })
+    const pendingRead = vi.fn(async (params: Parameters<HubStore['fetchPending']>[0]) => {
+      if (stopped.mock.calls.length !== 0) readsAfterTeardown.push('fetchPending')
+      return base.fetchPending(params)
+    })
+    const store: HubStore = {
+      ...base,
+      getProof: (params) => (params.did === WITNESS ? proofRead(params) : base.getProof(params)),
+      getChainVersion(params) {
+        if (stopped.mock.calls.length !== 0) readsAfterTeardown.push('getChainVersion')
+        return base.getChainVersion(params)
+      },
+      fetchPending: pendingRead,
+    }
+    const wakeRegistry = createMemoryWakeRegistry()
+    const getRegistration = vi.fn((did: string) => wakeRegistry.get(did))
+    const transports = new DirectTransports<
+      AnyServerMessageOf<HubProtocol>,
+      AnyClientMessageOf<HubProtocol>
+    >()
+    const hub = createHub({
+      identity: hubIdentity,
+      now: () => NOW,
+      transport: transports.server,
+      store,
+      purge: false,
+      wake: {
+        registry: { ...wakeRegistry, get: getRegistration },
+        sender: { send: async () => 'delivered' },
+      },
+      onStoreError,
+    })
+    const publisher = new Client<HubProtocol>({
+      identity: publisherIdentity,
+      serverID: hubIdentity.id,
+      transport: transports.client,
+    })
+    try {
+      const first = publisher.request('hub/v1/publish', {
+        param: { topicID: memberTopic, payload: toB64(root.publicKey), node: rootID },
+      })
+      await entered.promise
+      await first
+      const disposing = hub.dispose()
+      const disposed = disposing.then(stopped)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(stopped).not.toHaveBeenCalled()
+      const second = await publisher.request('hub/v1/publish', {
+        param: { topicID: memberTopic, payload: toB64(child.publicKey), node: rootID },
+      })
+      expect(second.sequenceID).toEqual(expect.any(String))
+      expect(stopped).not.toHaveBeenCalled()
+      resumeFirst.resolve()
+      await disposed
+      expect(stopped).toHaveBeenCalledOnce()
+      resumeSecond.resolve()
+      if (proofRead.mock.calls.length > 1) {
+        await vi.waitFor(() => expect(pendingRead).toHaveBeenCalledTimes(2))
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(readsAfterTeardown).toEqual([])
+      expect(proofRead).toHaveBeenCalledOnce()
+      expect(pendingRead).toHaveBeenCalledOnce()
+      expect(getRegistration).toHaveBeenCalledExactlyOnceWith(WITNESS)
+      expect(onStoreError).not.toHaveBeenCalled()
+    } finally {
+      resumeFirst.resolve()
+      resumeSecond.resolve()
+      await hub.dispose()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      await transports.dispose()
+    }
+  })
+
   test('node fetch refusals do no binding, proof, replay or frame store work', async () => {
     const { store, handlers } = await setup()
     const methods = [
@@ -367,6 +846,7 @@ describe('chain handlers', () => {
     async (kind, nodeID) => {
       const base = createMemoryStore()
       let invalidID: string | undefined
+      let allMalformed = false
       const errors: Array<HubStoreErrorEvent> = []
       const store: HubStore = {
         ...base,
@@ -375,7 +855,7 @@ describe('chain handlers', () => {
           return {
             ...page,
             messages: page.messages.map((message) =>
-              message.sequenceID === invalidID ? { ...message, nodeID } : message,
+              allMalformed || message.sequenceID === invalidID ? { ...message, nodeID } : message,
             ),
           }
         },
@@ -419,6 +899,9 @@ describe('chain handlers', () => {
       expect(result.messages.map((message) => message.sequenceID)).toEqual(ids.slice(1))
       expect(errors).toHaveLength(1)
       expect(errors[0]?.error).toBeInstanceOf(NodeUnknownError)
+      allMalformed = true
+      const skipped = await handlers['hub/v1/topic/fetch'](context({ topicID, node: rootID }))
+      expect(skipped).toEqual({ messages: [], head: ids.at(-1), oldest: ids[0], gap: false })
       expect(ack).not.toHaveBeenCalled()
     },
   )

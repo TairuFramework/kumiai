@@ -91,6 +91,7 @@ export type HubStoreErrorEvent =
 
 export type HubStoreErrorHook = (event: HubStoreErrorEvent) => void
 
+const WAKE_READ_ATTEMPTS = 3
 const TOPIC_BATCH_SIZE = 16
 const TOPIC_PAGE_BYTES = Math.floor(((16 * 1024 * 1024 - 64 * 1024) * 3) / 7)
 const topicPageEncoder = new TextEncoder()
@@ -209,7 +210,11 @@ export type CreateHandlersParams = {
   receiveAckTimeout?: number
   receiveAuthCacheTTL?: number
   onStoreError?: HubStoreErrorHook
-  wake?: { registry: WakeRegistry; dispatcher?: WakeDispatcher }
+  wake?: {
+    registry: WakeRegistry
+    dispatcher?: WakeDispatcher
+    schedule?: (run: () => Promise<void>) => void
+  }
 }
 
 function getClientDID(ctx: { message: { payload: Record<string, unknown> } }): string {
@@ -308,6 +313,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
   const receiveWindowBytes = params.receiveWindowBytes ?? DEFAULT_RECEIVE_WINDOW_BYTES
   const receiveAckTimeout = params.receiveAckTimeout ?? DEFAULT_RECEIVE_ACK_TIMEOUT
   const storeErrorReporter = createStoreErrorReporter(params.onStoreError)
+  const wakeDispatcher = params.wake?.dispatcher
 
   const fetchLimits: KeyPackageFetchLimits = {
     ...DEFAULT_KEYPACKAGE_FETCH_LIMITS,
@@ -584,12 +590,42 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
               ...(authorization.bound ? { chainID: authorization.chain.chainID } : {}),
               ...logPosition,
             })
-          } else {
-            try {
-              params.wake?.dispatcher?.notify({ did: recipientDID, topicID, sequenceID })
-            } catch (error) {
-              storeErrorReporter({ method: 'wake', did: recipientDID, error })
+          } else if (wakeDispatcher != null) {
+            const run = async () => {
+              try {
+                if (authorization.bound && authorization.chain.kind !== 'rendezvous') {
+                  for (let attempt = 0; attempt < WAKE_READ_ATTEMPTS; attempt++) {
+                    const allowed = await authorizeRead({
+                      action: 'receive/deliver',
+                      did: recipientDID,
+                      topicID,
+                    })
+                    if (allowed.kind !== 'bound') return
+                    try {
+                      const pending = await store.fetchPending({
+                        recipientDID,
+                        chainID: allowed.read.chainID,
+                        expect: allowed.read.expect,
+                        from: sequenceID,
+                        limit: 1,
+                      })
+                      if (!pending.messages.some((message) => message.sequenceID === sequenceID))
+                        return
+                      break
+                    } catch (error) {
+                      storeErrorReporter({ method: 'wake', did: recipientDID, error })
+                      if (!(error instanceof StaleViewError) || attempt + 1 === WAKE_READ_ATTEMPTS)
+                        return
+                    }
+                  }
+                }
+                wakeDispatcher.notify({ did: recipientDID, topicID, sequenceID })
+              } catch (error) {
+                storeErrorReporter({ method: 'wake', did: recipientDID, error })
+              }
             }
+            if (params.wake?.schedule != null) params.wake.schedule(run)
+            else void run()
           }
         }
       }
@@ -746,6 +782,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
                   error: new NodeUnknownError('Missing bound frame node'),
                 })
                 cursor = message.sequenceID
+                metadata ??= result
                 continue
               }
               const encoded = {
@@ -942,6 +979,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           frame.payload.length +
           frame.senderDID.length +
           frame.topicID.length +
+          (frame.node?.length ?? 0) +
           256 +
           (frame.transition?.rotation.length ?? 0) +
           (frame.transition?.handover?.length ?? 0) +

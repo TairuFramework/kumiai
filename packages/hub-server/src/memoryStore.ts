@@ -496,7 +496,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
           )
             throw new InvalidStatementError('Invalid rotation inputs')
           if (pathHead(view, parent.nodeID) !== params.expectedHead)
-            throw new HeadMismatchError(parent.nodeID)
+            throw new HeadMismatchError('Head mismatch')
           if (
             rotation.delegationNonce != null &&
             nonces.get(input.chainID)?.has(rotation.delegationNonce)
@@ -541,7 +541,9 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
         const head = heads.get(params.topicID) ?? null
         if (head !== params.expectedHead) {
           throw new HeadMismatchError(
-            `Publish to ${params.topicID} expected head ${params.expectedHead ?? 'null'}, but the head is ${head ?? 'null'}`,
+            input == null
+              ? `Publish to ${params.topicID} expected head ${params.expectedHead ?? 'null'}, but the head is ${head ?? 'null'}`
+              : 'Head mismatch',
           )
         }
       }

@@ -808,9 +808,9 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       : {
           chainID,
           did,
-          epochProven: row.epoch_proven !== 0,
+          epochProven: row.epoch_proven === 1,
           revision: row.revision,
-          rendezvous: row.rendezvous !== 0,
+          rendezvous: row.rendezvous === 1,
         }
   }
 
@@ -915,7 +915,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
           )
             throw new InvalidStatementError('Invalid rotation inputs')
           if (pathHead(view, parent.nodeID) !== publishParams.expectedHead)
-            throw new HeadMismatchError(parent.nodeID)
+            throw new HeadMismatchError('Head mismatch')
           if (rotation.delegationNonce != null) {
             const spent = await trx
               .insertInto('hub_chain_nonces')
@@ -947,7 +947,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
               .where('chain_id', '=', input.chainID)
               .where('did', '=', senderDID)
               .executeTakeFirst()
-            if (proof == null || (proof.rendezvous === 0 && proof.epoch_proven === 0))
+            if (proof == null || (proof.rendezvous !== 1 && proof.epoch_proven !== 1))
               throw new ProofRequiredError(senderDID)
           }
         }
@@ -998,7 +998,9 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         currentHead !== publishParams.expectedHead
       ) {
         throw new HeadMismatchError(
-          `head mismatch: expected ${String(publishParams.expectedHead)}, current ${String(currentHead)}`,
+          input == null
+            ? `head mismatch: expected ${String(publishParams.expectedHead)}, current ${String(currentHead)}`
+            : 'Head mismatch',
         )
       }
 
@@ -1072,7 +1074,9 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
             .executeTakeFirst()
           if (Number(inserted.numInsertedOrUpdatedRows ?? 0n) === 0) {
             throw new HeadMismatchError(
-              'head mismatch: expected null, a concurrent publish set the head first',
+              input == null
+                ? 'head mismatch: expected null, a concurrent publish set the head first'
+                : 'Head mismatch',
             )
           }
         } else {
@@ -1084,7 +1088,9 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
             .executeTakeFirst()
           if (Number(updated.numUpdatedRows ?? 0n) === 0) {
             throw new HeadMismatchError(
-              `head mismatch: expected ${publishParams.expectedHead}, a concurrent publish advanced it`,
+              input == null
+                ? `head mismatch: expected ${publishParams.expectedHead}, a concurrent publish advanced it`
+                : 'Head mismatch',
             )
           }
         }
@@ -1169,7 +1175,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
           eb.or([
             eb.and([
               eb('hub_chain_bindings.kind', '=', 'rendezvous'),
-              eb.val(proof.rendezvous !== 0 || proof.epoch_proven !== 0),
+              eb.val(proof.rendezvous === 1 || proof.epoch_proven === 1),
             ]),
             eb.and([
               eb('hub_chain_bindings.kind', 'in', ['member', 'commit']),
@@ -1318,7 +1324,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       if (liveHead != null) {
         if (binding?.kind !== 'commit')
           throw new InvalidStatementError('Live head requires commit binding')
-        if (proof == null || (proof.epoch_proven === 0 && proof.rendezvous === 0))
+        if (proof == null || (proof.epoch_proven !== 1 && proof.rendezvous !== 1))
           throw new ProofRequiredError('Missing read authority')
         const head = await trx
           .selectFrom('hub_chain_heads')
@@ -1345,10 +1351,10 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       const exact = binding != null && binding.kind !== 'rendezvous'
       if (binding?.kind === 'rendezvous') {
         if (read?.node != null) throw new InvalidStatementError('Rendezvous has no node selector')
-        if (proof == null || (proof.epoch_proven === 0 && proof.rendezvous === 0))
+        if (proof == null || (proof.epoch_proven !== 1 && proof.rendezvous !== 1))
           throw new ProofRequiredError('Missing rendezvous authority')
       } else if (exact) {
-        if (proof == null || proof.epoch_proven === 0)
+        if (proof == null || proof.epoch_proven !== 1)
           throw new ProofRequiredError('Missing epoch authority')
         if (read?.node != null) {
           const possession = await trx
