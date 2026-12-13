@@ -2,8 +2,6 @@
 
 Peer-to-peer transport tunnelled through a hub relay. Carries any `@enkaku` protocol over a pluggable `Encryptor` (BYO key exchange).
 
-**Deployment: hub stores must start fresh. There is no migration or old-schema reader.** Do not open an existing hub database with this release. The coordinated 0.14 contract changes do not activate bound peers.
-
 ## Log hub surface
 
 `LogHub` extends `HubBase` with `publish`, `fetchTopic` and optional `chain: HubChainCapability`.

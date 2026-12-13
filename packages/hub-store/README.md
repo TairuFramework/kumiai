@@ -6,8 +6,6 @@ A SQL `HubStore` for Kumiai hubs, registered as a Hozon store. It runs on any Ho
 Use `@kumiai/hub-http` to host a hub over HTTP. Use this package directly when composing a hub
 server with a custom transport or when you need the store API separately.
 
-**Deployment: hub stores must start fresh. There is no migration or old-schema reader.** Do not open an existing hub database with this release. The coordinated 0.14 contract changes do not activate bound peers.
-
 ## Exports
 
 - `createHubStoreDefinition(options?)` -- the Hozon `StoreDefinition`, named `'kumiai-hub'`
@@ -52,13 +50,13 @@ one Postgres database cannot both accept a publish at the same head.
 
 Concurrent retries of one publish ID wait for the accepting transaction and return its sequence ID with `deduped: true`.
 
-## Chain storage - fresh databases only
+## Chain storage
 
 `getHubStore` returns a `SQLHubStore` implementing the complete
 `@kumiai/hub-protocol` store contract. The schema includes cumulative
 proof history H, proof summaries with `epochProven`, `rendezvous`, distinct-event `revision`,
 chain version, durable outgoing commit heads, accepted identities and permanent topic/node log
-removal maxima. It supports no migration from old hub schemas and no old-schema reader.
+removal maxima.
 
 Member inserts require declared `ChainPublish.nodeID`, exact proof at it and a live node. Node
 existence and proof precede topic/publish-ID receipt lookup; lookup precedes liveness, so accepted

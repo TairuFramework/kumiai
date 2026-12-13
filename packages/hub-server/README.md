@@ -3,8 +3,6 @@
 The hub server: `@kumiai/hub-protocol`'s procedure handlers wired to an `@enkaku` server, a live
 client registry for push fan-out, and an in-memory `HubStore` for development and tests.
 
-**Deployment: hub stores must start fresh. There is no migration or old-schema reader.** Do not open an existing hub database with this release. The coordinated 0.14 contract changes do not activate bound peers.
-
 ## Exports
 
 - `createHub({ transport, store, identity, ... })` -- handlers, registry, access rules, rate limits and an optional scheduled purge.

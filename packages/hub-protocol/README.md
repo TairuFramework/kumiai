@@ -4,8 +4,6 @@ The hub's wire definition and storage contract: an `@enkaku` `ProtocolDefinition
 over opaque topic IDs, the `HubStore` interface a host implements behind it, and the named errors
 that cross the wire. Types, schemas and pure chain rules - no client, no server, no storage.
 
-**Deployment: hub stores must start fresh. There is no migration or old-schema reader.** Do not open an existing hub database with this release. The coordinated 0.14 contract changes do not activate bound peers.
-
 ## Exports
 
 - `hubProtocol` / `HubProtocol` - the enkaku protocol definition: `hub/v1/publish`,

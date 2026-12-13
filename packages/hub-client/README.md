@@ -81,8 +81,6 @@ along with any authorisation or retry layered onto it later.
 
 ## Proofs and chain transport
 
-**Deployment: hub stores must start fresh. There is no migration or old-schema reader.** Do not open an existing hub database with this release. The coordinated 0.14 contract changes do not activate bound peers.
-
 
 `HubClient` accepts base64 statement strings in `PublishParams.proof`, `SubscribeParams.proof`
 and `FetchTopicParams.proof`. Publish also accepts base64 `rotation`, `handover` and `delegation`.

@@ -3,8 +3,6 @@
 The contract suites cover the `HubStore` storage and chain authority contracts of `@kumiai/hub-protocol`,
 and the `LogHub` / `MailboxHub` seam. Callers run these vitest suites inside their own test run.
 
-**Deployment: hub stores must start fresh. There is no migration or old-schema reader.** Do not open an existing hub database with this release. The coordinated 0.14 contract changes do not activate bound peers.
-
 ## The rule
 
 **Every hub implementation passes these, and so does every double that stands in for one.** A double

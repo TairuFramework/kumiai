@@ -95,8 +95,6 @@ the port.
 
 ## Bound exact-node reads and held frames
 
-**Deployment: hub stores must start fresh. There is no migration or old-schema reader.** Do not open an existing hub database with this release. The coordinated 0.14 contract changes do not activate bound peers.
-
 H records cumulative exact possession per hub audience, chain and DID. Every installed epoch
 must be proved, including dead/superseded nodes; duplicates select nothing and revoke nothing.
 There is no implicit ancestor, interval, sibling or acceptance-position cut. Removed callers keep
