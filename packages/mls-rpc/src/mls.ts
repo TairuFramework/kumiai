@@ -295,8 +295,19 @@ export function createGroupMLSWithKeySource({
       let carriedTokens: Array<string> | undefined
       let controllerChains: Array<Array<SignedEvent>> | undefined
       try {
-        carriedTokens = eligible.external ? [] : await context.resolveCarriedTokens?.()
-        controllerChains = eligible.external ? [] : await context.resolveControllerChains?.()
+        if (eligible.external) {
+          carriedTokens = []
+          controllerChains = []
+        } else {
+          const [tokens, chains] = await Promise.allSettled([
+            Promise.resolve().then(() => context.resolveCarriedTokens?.()),
+            Promise.resolve().then(() => context.resolveControllerChains?.()),
+          ])
+          if (tokens.status === 'rejected') throw tokens.reason
+          if (chains.status === 'rejected') throw chains.reason
+          carriedTokens = tokens.value
+          controllerChains = chains.value
+        }
       } catch (error) {
         if (!(error instanceof MalformedCommitCompanionError)) throw error
         const epoch = await access.read((group) => Number(group.epoch))

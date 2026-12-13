@@ -374,3 +374,43 @@ test('a valid commit with a companion handle read fault leaves the receive curso
     await peer.dispose()
   }
 })
+
+test('processCommit starts both companion reads and preserves token error precedence', async () => {
+  const f = await createDelegatedGroup()
+  const built = await renewLeaf({
+    now: Date.now,
+    group: f.member,
+    binding: f.bound.binding,
+    capabilityTokens: f.bound.capabilityTokens,
+  })
+  const access = simpleHandleAccess({ handle: () => f.source, adopt: () => {} })
+  const mls = createGroupMLS({ access, identity: f.creator, entrySlot: createLedgerEntrySlot() })
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const tokenError = new Error('tokens')
+  const chainError = new Error('chains')
+  let chainsStarted = false
+  const processing = mls.processCommit({
+    commit: built.commitMessage,
+    context: {
+      resolveCarriedTokens: async () => {
+        started.resolve()
+        await release.promise
+        throw tokenError
+      },
+      resolveControllerChains: async () => {
+        chainsStarted = true
+        throw chainError
+      },
+    },
+  })
+  const rejected = expect(processing).rejects.toBe(tokenError)
+  try {
+    await started.promise
+    await Promise.resolve()
+    expect(chainsStarted).toBe(true)
+  } finally {
+    release.resolve()
+    await rejected
+  }
+})

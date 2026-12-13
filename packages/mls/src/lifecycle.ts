@@ -713,7 +713,7 @@ export async function validateWelcomeTree(
     controllerHeadCache: context.controllerHeadCache ?? createControllerHeadCache(),
   }
   const tokens = group.tokenLookup()
-  for (const { leafIndex, leaf } of stateLeaves(engineStateFor(group))) {
+  const validate = async ({ leafIndex, leaf }: { leafIndex: number; leaf: OwnedLeaf }) => {
     const own = leafIndex === group.ownLeafIndex
     await validateBoundLeaf({
       group,
@@ -728,6 +728,16 @@ export async function validateWelcomeTree(
         registry: judging.registry,
         options: judging,
       })
+  }
+  const leaves = stateLeaves(engineStateFor(group))
+  if (judging.controllerHeadCache.chainSources().length > 0) {
+    // Supplied evidence is remembered in leaf order for the next companion.
+    for (const leaf of leaves) await validate(leaf)
+  } else {
+    const results = await Promise.allSettled(leaves.map(validate))
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason
+    }
   }
   if (judging.stage === 'full')
     await checkSurvivors({

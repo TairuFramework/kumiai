@@ -115,18 +115,14 @@ export async function controllerLogDelta({
     did: controller,
     input: log,
   })
-  const incoming = await ingestControllerLog({
-    controller,
-    recorded: undefined,
-    proof: pruned,
-    ...options,
-  })
-  const previous = await ingestControllerLog({
-    controller,
-    recorded: undefined,
-    proof: recorded,
-    ...options,
-  })
+  const [incomingResult, previousResult] = await Promise.allSettled([
+    ingestControllerLog({ controller, recorded: undefined, proof: pruned, ...options }),
+    ingestControllerLog({ controller, recorded: undefined, proof: recorded, ...options }),
+  ])
+  if (incomingResult.status === 'rejected') throw incomingResult.reason
+  if (previousResult.status === 'rejected') throw previousResult.reason
+  const incoming = incomingResult.value
+  const previous = previousResult.value
   const reset = incoming.after.head.gen > previous.after.head.gen
   const priorSegment = previous.log.chain
   const nextSegment = incoming.log.chain

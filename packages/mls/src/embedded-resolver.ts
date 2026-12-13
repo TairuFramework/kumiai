@@ -203,6 +203,42 @@ export class ControllerHeadCache extends ControllerFoldScope {
 
   #answers = new Map<ResolveControllerChain | undefined, Map<string, Array<SignedEvent>>>()
 
+  #lookups = new Map<ResolveControllerChain, Map<string, Promise<Array<SignedEvent> | null>>>()
+
+  loadAnswer({
+    controllerID,
+    head,
+    resolveControllerChain,
+  }: HeadAnswerParams): Promise<Array<SignedEvent> | null> {
+    if (resolveControllerChain == null) return Promise.resolve(null)
+    const key = JSON.stringify([controllerID, head.sequence, head.digest])
+    let lookups = this.#lookups.get(resolveControllerChain)
+    if (lookups == null) {
+      lookups = new Map()
+      this.#lookups.set(resolveControllerChain, lookups)
+    }
+    let pending = lookups.get(key)
+    if (pending == null) {
+      pending = Promise.resolve()
+        .then(() => resolveControllerChain({ controllerID, head }))
+        .then((chain) => structuredClone(chain))
+      lookups.set(key, pending)
+    }
+    return pending
+  }
+
+  releaseAnswer({
+    controllerID,
+    head,
+    resolveControllerChain,
+    pending,
+  }: HeadAnswerParams & { pending: Promise<Array<SignedEvent> | null> }): void {
+    if (resolveControllerChain == null) return
+    const key = JSON.stringify([controllerID, head.sequence, head.digest])
+    const lookups = this.#lookups.get(resolveControllerChain)
+    if (lookups?.get(key) === pending) lookups.delete(key)
+  }
+
   answer({
     controllerID,
     head,
@@ -279,33 +315,40 @@ export async function resolveControllerHead({
       }
     }
   }
-  const chain = fromRecorded
-    ? recorded.chain
-    : (supplied ??
-      controllerHeadCache?.answer(answerParams) ??
-      (await resolveControllerChain?.({ controllerID: controller, head })))
-  if (chain == null) throw new ControllerHeadUnavailableError()
-  const index = chain.findIndex(matches)
-  if (index < 0) throw new LeafBindingError('controller-mismatch')
-  if (fromRecorded) {
-    const folded = await recordedProjectionFold({
-      controller,
-      projection: registry?.controllers.get(controller),
+  let pending: Promise<Array<SignedEvent> | null> | undefined
+  try {
+    let chain = fromRecorded
+      ? recorded.chain
+      : (supplied ?? controllerHeadCache.answer(answerParams))
+    if (chain == null) {
+      pending = controllerHeadCache.loadAnswer(answerParams)
+      chain = (await pending) ?? undefined
+    }
+    if (chain == null) throw new ControllerHeadUnavailableError()
+    const index = chain.findIndex(matches)
+    if (index < 0) throw new LeafBindingError('controller-mismatch')
+    if (fromRecorded) {
+      const folded = await recordedProjectionFold({
+        controller,
+        projection: registry?.controllers.get(controller),
+        options: { ...options, controllerHeadCache },
+      })
+      if (!folded?.ok) throw new LeafBindingError('controller-mismatch')
+    }
+    const cut = structuredClone(currentChainSegment(chain.slice(0, index + 1)))
+    const folded = await foldChain({
+      did: controller,
+      chain: cut,
       options: { ...options, controllerHeadCache },
     })
-    if (!folded?.ok) throw new LeafBindingError('controller-mismatch')
+    if (!folded.ok) throw new LeafBindingError('controller-mismatch')
+    controllerHeadCache?.remember({
+      ...answerParams,
+      chain: cut,
+      ...(supplied == null ? {} : { supplied: true }),
+    })
+    return structuredClone(cut)
+  } finally {
+    if (pending != null) controllerHeadCache.releaseAnswer({ ...answerParams, pending })
   }
-  const cut = structuredClone(currentChainSegment(chain.slice(0, index + 1)))
-  const folded = await foldChain({
-    did: controller,
-    chain: cut,
-    options: { ...options, controllerHeadCache },
-  })
-  if (!folded.ok) throw new LeafBindingError('controller-mismatch')
-  controllerHeadCache?.remember({
-    ...answerParams,
-    chain: cut,
-    ...(supplied == null ? {} : { supplied: true }),
-  })
-  return structuredClone(cut)
 }

@@ -1112,3 +1112,252 @@ test('external recovery refuses a supplied ledger controller log with a changed 
   ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
   expect(resolveControllerChain).toHaveBeenCalled()
 })
+
+import { validateWelcomeTree } from '../src/lifecycle.js'
+
+test('Welcome starts independent controller resolutions before either completes', async () => {
+  const f = await inviteFixture(true)
+  const firstStarted = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const started: Array<string> = []
+  f.committed.newGroup.setControllerChainResolver(async (params) => {
+    started.push(params.controllerID)
+    firstStarted.resolve()
+    await release.promise
+    return f.resolveControllerChain(params)
+  })
+  const validating = validateWelcomeTree(f.committed.newGroup)
+  try {
+    await firstStarted.promise
+    await Promise.resolve()
+    expect(started).toEqual([f.foreignControllerID, f.controllerID])
+  } finally {
+    release.resolve()
+    await validating
+  }
+})
+
+test('Welcome reports the first leaf error when a later resolution fails first', async () => {
+  const f = await inviteFixture(true)
+  const firstStarted = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const firstError = new Error('first controller')
+  const laterError = new Error('later controller')
+  const started: Array<string> = []
+  f.committed.newGroup.setControllerChainResolver(async (params) => {
+    started.push(params.controllerID)
+    if (params.controllerID === f.foreignControllerID) {
+      firstStarted.resolve()
+      await release.promise
+      throw firstError
+    }
+    throw laterError
+  })
+  const validating = validateWelcomeTree(f.committed.newGroup)
+  const rejected = expect(validating).rejects.toBe(firstError)
+  try {
+    await firstStarted.promise
+    await Promise.resolve()
+    expect(started).toEqual([f.foreignControllerID, f.controllerID])
+  } finally {
+    release.resolve()
+    await rejected
+  }
+})
+
+test('concurrent identical head lookups share the resolver and return independent copies', async () => {
+  const f = await fixture()
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let calls = 0
+  const resolveControllerChain = async () => {
+    calls++
+    started.resolve()
+    await release.promise
+    return f.chain
+  }
+  const params = { ...f, resolveControllerChain, controllerHeadCache: createControllerHeadCache() }
+  const first = resolveControllerHead(params)
+  await started.promise
+  const second = resolveControllerHead(params)
+  try {
+    expect(calls).toBe(1)
+  } finally {
+    release.resolve()
+    const [a, b] = await Promise.all([first, second])
+    expect(a).toEqual(b)
+    expect(a).not.toBe(b)
+    expect(a[0]).not.toBe(b[0])
+  }
+})
+
+import * as controllerIngest from '../src/controller-ingest.js'
+import * as controllerLogs from '../src/controller-log.js'
+import { controllerLogDelta } from '../src/group-lifecycle.js'
+import { assertRetainsKnownEffects } from '../src/registry.js'
+
+test('controller log delta ingests the incoming and recorded logs concurrently', async () => {
+  const f = await groups()
+  const log = {
+    chain: [
+      ...f.chain,
+      await rotateChain({
+        seed: new Uint8Array(32).fill(122),
+        profile: 0,
+        did: f.controllerID,
+        chain: f.chain,
+      }),
+    ],
+    events: [],
+  }
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const ingest = controllerIngest.ingestControllerLog
+  const proofs: Array<number> = []
+  const spy = vi
+    .spyOn(controllerIngest, 'ingestControllerLog')
+    .mockImplementation(async (params) => {
+      proofs.push(params.proof.chain.length)
+      started.resolve()
+      await release.promise
+      return ingest(params)
+    })
+  const delta = controllerLogDelta({ group: f.own, log })
+  try {
+    await started.promise
+    await Promise.resolve()
+    expect(proofs).toEqual([log.chain.length, f.chain.length])
+  } finally {
+    release.resolve()
+    try {
+      expect((await delta)?.chain).toEqual(log.chain.slice(f.chain.length))
+    } finally {
+      spy.mockRestore()
+    }
+  }
+})
+
+test('retained-effect checking starts both folds and preserves the first provider failure', async () => {
+  const f = await groups()
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const firstError = new Error('known fold')
+  const secondError = new Error('candidate fold')
+  let calls = 0
+  const spy = vi.spyOn(controllerLogs, 'foldControllerLog').mockImplementation(async () => {
+    calls++
+    if (calls === 1) {
+      started.resolve()
+      await release.promise
+      throw firstError
+    }
+    throw secondError
+  })
+  const checking = assertRetainsKnownEffects({
+    controller: f.controllerID,
+    known: f.own.registry,
+    candidate: f.own.registry,
+  })
+  const rejected = expect(checking).rejects.toBe(firstError)
+  try {
+    await started.promise
+    await Promise.resolve()
+    expect(calls).toBe(2)
+  } finally {
+    release.resolve()
+    try {
+      await rejected
+    } finally {
+      spy.mockRestore()
+    }
+  }
+})
+
+test('Welcome keeps supplied evidence verification and remembering in leaf order', async () => {
+  const f = await inviteFixture(true)
+  const cache = createControllerHeadCache()
+  for (const chain of f.answers.values()) cache.addChainSource(chain)
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let calls = 0
+  const resolve = controllerHeads.resolveControllerHead
+  const spy = vi
+    .spyOn(controllerHeads, 'resolveControllerHead')
+    .mockImplementation(async (params) => {
+      calls++
+      started.resolve()
+      await release.promise
+      return resolve(params)
+    })
+  const validating = validateWelcomeTree(f.committed.newGroup, {
+    controllerHeadCache: cache,
+    registry: f.committed.newGroup.registry,
+    stage: 'full',
+    mode: 'rejudge',
+  })
+  try {
+    await started.promise
+    await Promise.resolve()
+    expect(calls).toBe(1)
+  } finally {
+    release.resolve()
+    try {
+      await validating
+      expect(
+        cache
+          .verifiedChains()
+          .map((chain) => didFromInception(required(chain[0]).event as InceptionEvent)),
+      ).toEqual([f.foreignControllerID, f.controllerID])
+    } finally {
+      spy.mockRestore()
+    }
+  }
+})
+
+test('failed in-flight lookups are retried and resolver identities stay isolated', async () => {
+  const f = await fixture()
+  const cache = createControllerHeadCache()
+  let calls = 0
+  const failure = new Error('fetch failed')
+  const resolveControllerChain = async () => {
+    if (++calls === 1) throw failure
+    return f.chain
+  }
+  const params = { ...f, controllerHeadCache: cache, resolveControllerChain }
+  await expect(resolveControllerHead(params)).rejects.toBe(failure)
+  await expect(resolveControllerHead(params)).resolves.toEqual(f.chain.slice(0, 3))
+  expect(calls).toBe(2)
+  await expect(
+    resolveControllerHead({ ...params, resolveControllerChain: async () => null }),
+  ).rejects.toMatchObject({ reason: 'controller-head-unavailable' })
+})
+
+test('identical lookups stay shared while the returned chain is being verified', async () => {
+  const f = await fixture()
+  const cache = createControllerHeadCache()
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const fold = controllerLogs.foldChain
+  const spy = vi.spyOn(controllerLogs, 'foldChain').mockImplementation(async (params) => {
+    started.resolve()
+    await release.promise
+    return fold(params)
+  })
+  const params = { ...f, controllerHeadCache: cache }
+  const first = resolveControllerHead(params)
+  await started.promise
+  const second = resolveControllerHead(params)
+  try {
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(f.calls()).toBe(1)
+  } finally {
+    release.resolve()
+    try {
+      const [a, b] = await Promise.all([first, second])
+      expect(a).toEqual(b)
+    } finally {
+      spy.mockRestore()
+    }
+  }
+})

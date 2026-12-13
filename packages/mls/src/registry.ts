@@ -566,14 +566,17 @@ export async function assertRetainsKnownEffects({
   const did = normalizeDID(controller)
   const held = known.controllers.get(did)
   const offered = candidate.controllers.get(did)
-  const before =
-    held?.recordedLog == null
-      ? undefined
-      : await foldControllerLog({ did, log: held.recordedLog, options })
-  const after =
-    offered?.recordedLog == null
-      ? undefined
-      : await foldControllerLog({ did, log: offered.recordedLog, options })
+  const folded = await Promise.allSettled(
+    [held, offered].map((projection) =>
+      projection?.recordedLog == null
+        ? undefined
+        : foldControllerLog({ did, log: projection.recordedLog, options }),
+    ),
+  )
+  const [before, after] = folded.map((result) => {
+    if (result.status === 'rejected') throw result.reason
+    return result.value
+  })
   if (before?.ok && (!after?.ok || after.head.saturated))
     throw new RecoveryKnowledgeError('epoch-event')
   if (held?.recordedLog != null && offered?.recordedLog != null) {
