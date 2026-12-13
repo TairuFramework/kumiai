@@ -10,11 +10,12 @@ import { fromUTF, toUTF } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
 import { createHubMux } from '../src/hub-mux.js'
+import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 10))
 
 describe('createHubMux', () => {
-  test('publish and fetch forward chain fields unchanged', async () => {
+  test('forwards node without selecting one', async () => {
     const base = new FakeHub()
     let published: HubPublishParams | undefined
     let fetched: HubFetchTopicParams | undefined
@@ -45,6 +46,7 @@ describe('createHubMux', () => {
       await expect(
         mux.publish({
           topicID: 'topic:chain',
+          node: 'P'.repeat(43),
           payload,
           retain: 'log',
           expectedHead: null,
@@ -56,6 +58,7 @@ describe('createHubMux', () => {
       expect(published).toEqual({
         senderDID: 'bob',
         topicID: 'topic:chain',
+        node: 'P'.repeat(43),
         payload,
         retain: 'log',
         expectedHead: null,
@@ -68,6 +71,7 @@ describe('createHubMux', () => {
       await expect(
         mux.fetchTopic({
           topicID: 'topic:chain',
+          node: 'P'.repeat(43),
           after: '0000000000000001',
           limit: 2,
           proof,
@@ -78,6 +82,7 @@ describe('createHubMux', () => {
       expect(fetched).toEqual({
         subscriberDID: 'bob',
         topicID: 'topic:chain',
+        node: 'P'.repeat(43),
         after: '0000000000000001',
         limit: 2,
         proof,
@@ -90,6 +95,59 @@ describe('createHubMux', () => {
       await mux.fetchTopic({ topicID: 'topic:plain' })
       expect(fetched).toEqual({ subscriberDID: 'bob', topicID: 'topic:plain' })
     } finally {
+      await mux.dispose()
+    }
+  })
+
+  test('listeners and mailbox sinks preserve node transition logPosition and acknowledgements', async () => {
+    const base = new DurableFakeHub()
+    const transition = { rotation: new Uint8Array([1]), handover: null, delegation: null }
+    let delivered: StoredMessage | undefined
+    const hub: LogHub = {
+      subscribe: (params) => base.subscribe(params),
+      publish: (params) => base.publish(params),
+      fetchTopic: (params) => base.fetchTopic(params),
+      receive: (params) => {
+        const subscription = base.receive(params)
+        return {
+          ...subscription,
+          async *[Symbol.asyncIterator]() {
+            for await (const message of subscription) {
+              delivered = { ...message, nodeID: 'P'.repeat(43), transition, logPosition: '42' }
+              yield delivered
+            }
+          },
+        }
+      },
+    }
+    const mux = createHubMux({ hub, localDID: 'bob' })
+    let seen: StoredMessage | undefined
+    let listenerAck: (() => void) | undefined
+    mux.onInbound({
+      topicID: 'topic:node',
+      listener: (message, ack) => {
+        seen = message
+        listenerAck = ack
+      },
+    })
+    const sink = mux.mailbox.receive({ subscriberDID: 'bob', topicID: 'topic:node' })
+    try {
+      const next = sink[Symbol.asyncIterator]().next()
+      const published = await base.publish({
+        senderDID: 'alice',
+        topicID: 'topic:node',
+        payload: new Uint8Array([2]),
+      })
+      const received = (await next).value
+      expect(received).toBe(delivered)
+      expect(seen).toBe(delivered)
+      expect(received).toMatchObject({ nodeID: 'P'.repeat(43), transition, logPosition: '42' })
+      listenerAck?.()
+      expect(base.ackedCount('bob')).toBe(0)
+      await sink.ack?.(published.sequenceID)
+      expect(base.ackedCount('bob')).toBe(1)
+    } finally {
+      sink.return?.()
       await mux.dispose()
     }
   })

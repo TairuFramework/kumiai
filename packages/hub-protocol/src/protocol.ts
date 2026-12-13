@@ -135,6 +135,7 @@ export const hubProtocol = {
       type: 'object',
       properties: {
         topicID: topicIDSchema,
+        node: topicIDSchema,
         payload: { type: 'string', contentEncoding: 'base64', maxLength: MAX_PAYLOAD_LENGTH },
         retain: { type: 'string', enum: ['log', 'mailbox'] },
         expectedHead: { type: ['string', 'null'], maxLength: 64 },
@@ -208,6 +209,7 @@ export const hubProtocol = {
       type: 'object',
       properties: {
         topicID: topicIDSchema,
+        node: topicIDSchema,
         after: sequenceIDSchema,
         limit: { type: 'integer', minimum: 1, maximum: MAX_TOPIC_PAGE_SIZE },
         proof: statementSchema,
@@ -228,6 +230,7 @@ export const hubProtocol = {
               sequenceID: { type: 'string' },
               senderDID: { type: 'string' },
               topicID: topicIDSchema,
+              node: topicIDSchema,
               payload: { type: 'string', contentEncoding: 'base64' },
               transition: transitionSchema,
             },
@@ -272,6 +275,7 @@ export const hubProtocol = {
         sequenceID: { type: 'string' },
         senderDID: { type: 'string' },
         topicID: topicIDSchema,
+        node: topicIDSchema,
         payload: { type: 'string', contentEncoding: 'base64' },
         transition: transitionSchema,
         logPosition: { type: 'string', maxLength: 64 },

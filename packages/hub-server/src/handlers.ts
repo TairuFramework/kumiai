@@ -254,6 +254,7 @@ type ReceiveFrame = {
   topicID: string
   payload: string
   logPosition?: string
+  node?: string
   transition?: { rotation: string; handover?: string; delegation?: string }
 }
 
@@ -272,6 +273,7 @@ function toReceiveFrame(message: StoredMessage): ReceiveFrame {
     senderDID: message.senderDID,
     topicID: message.topicID,
     payload: toB64(message.payload),
+    ...(message.nodeID != null ? { node: message.nodeID } : {}),
     ...(message.logPosition != null ? { logPosition: message.logPosition } : {}),
     ...(message.transition === undefined
       ? {}
@@ -445,6 +447,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const senderDID = getClientDID(ctx)
       let authorization: PublishAuthorization
       try {
+        if (ctx.param.node !== undefined)
+          throw new InvalidStatementError('Node publication is not supported')
         const binding = await cache.binding(topicID)
         const replay = await chain.findReplay({
           binding,
@@ -623,6 +627,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       }
     }) as RequestHandler<HubProtocol, 'hub/v1/subscribe'>,
     'hub/v1/topic/fetch': (async (ctx) => {
+      if (ctx.param.node !== undefined)
+        rethrowAsHandlerError(new InvalidPayloadError('Node selection is not supported'))
       const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       const subscriberDID = getClientDID(ctx)
       let allowed = await authorizeRead({
@@ -652,6 +658,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             senderDID: string
             topicID: string
             payload: string
+            node?: string
             transition?: { rotation: string; handover?: string; delegation?: string }
           }> = []
           const used: Array<StoredMessage> = []
@@ -733,6 +740,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
                 senderDID: message.senderDID,
                 topicID: message.topicID,
                 payload: toB64(message.payload),
+                ...(message.nodeID != null ? { node: message.nodeID } : {}),
                 ...(message.transition === undefined
                   ? {}
                   : { transition: encodeTransition(message.transition) }),

@@ -12,7 +12,7 @@ import {
 import type { HubStore } from '@kumiai/hub-protocol'
 import { StaleViewError } from '@kumiai/hub-protocol'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { createChainLayer } from '../src/chain.js'
 import type { CreateHandlersParams } from '../src/handlers.js'
@@ -171,6 +171,41 @@ async function setup(overrides: Partial<CreateHandlersParams> = {}) {
 const invalid = { code: 'HUB_INVALID_STATEMENT' }
 
 describe('chain handlers', () => {
+  test('node refusals do no binding, proof, replay or frame store work', async () => {
+    const { store, handlers } = await setup()
+    const methods = [
+      'getTopicBinding',
+      'getProof',
+      'recordProof',
+      'findAcceptedRotation',
+      'publish',
+      'fetchTopic',
+      'fetchPending',
+    ] as const
+    const calls = methods.map((method) => vi.spyOn(store, method))
+    try {
+      await expect(
+        handlers['hub/v1/publish'](
+          context({
+            topicID: commitTopic,
+            payload: toB64(root.publicKey),
+            node: rootID,
+            proof: '!',
+            rotation: '!',
+          }),
+        ),
+      ).rejects.toMatchObject({ code: 'HUB_INVALID_STATEMENT' })
+      await expect(
+        handlers['hub/v1/topic/fetch'](
+          context({ topicID: memberTopic, node: rootID, proof: '!', liveHead: true }),
+        ),
+      ).rejects.toMatchObject({ code: 'HUB_INVALID_PAYLOAD' })
+      for (const call of calls) expect(call).not.toHaveBeenCalled()
+    } finally {
+      for (const call of calls) call.mockRestore()
+    }
+  })
+
   test.each([
     ['controllerIndex stays 0 with an unadopted handover', 0],
     ['controllerIndex is 1 after a handover is adopted', 1],

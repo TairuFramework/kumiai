@@ -51,13 +51,18 @@ function createStoreAsLogHub(options: {
     },
     publish: async (params) => {
       if (params.proof != null) await params.proof()
-      if (params.proof != null || params.transition != null)
+      if (params.node !== undefined || params.proof != null || params.transition != null)
         throw new Error('Store adapter does not support chain publishes')
       return await store.publish(params)
     },
     fetchTopic: async (params) => {
       if (params.proof != null) await params.proof()
-      if (params.proof != null || params.liveHead === true || params.bound === true)
+      if (
+        params.node !== undefined ||
+        params.proof != null ||
+        params.liveHead === true ||
+        params.bound === true
+      )
         throw new Error('Store adapter does not support chain fetches')
       return await store.fetchTopic({
         subscriberDID: params.subscriberDID,
