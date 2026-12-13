@@ -55,7 +55,7 @@ Concurrent retries of one publish ID wait for the accepting transaction and retu
 ## Chain storage - fresh databases only
 
 `getHubStore` returns a `SQLHubStore` implementing the complete
-[store contract](../hub-protocol/README.md#chain-store-contract). The schema includes cumulative
+`@kumiai/hub-protocol` store contract. The schema includes cumulative
 proof history H, proof summaries with `epochProven`, `rendezvous`, distinct-event `revision`,
 chain version, durable outgoing commit heads, accepted identities and permanent topic/node log
 removal maxima. It supports no migration from old hub schemas and no old-schema reader.

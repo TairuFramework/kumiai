@@ -101,11 +101,10 @@ Run both store suites on memory, frozen memory through the reaping decorator, SQ
 PostgreSQL. Seam suites run against real adapters and every double. Separate-connection races,
 reopen, bounded-read/query-plan tests and authenticated integration remain necessary.
 
-[`hub-proof-authority.test.ts`](../../tests/integration/test/hub-proof-authority.test.ts) covers
+Authenticated integration covers
 same-DID P/C/late-P authority, other-DID/controller adoption, sparse nodes 1/8, exact/union
 pagination, parent CAS versus read heads, R/liveHead, receipt/replay and held rows below receive
-`after`, on memory, SQLite and PostgreSQL. Peer activation and reachable cursor/sibling/watch
-scenarios remain prerequisites in the persistent slice 3 plan; no bound peer is activated here.
+`after`, on memory, SQLite and PostgreSQL.
 
 ## Store suites and hub seam suites
 

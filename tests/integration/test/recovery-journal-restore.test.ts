@@ -123,6 +123,7 @@ async function setup() {
     recovery,
   })
   const recoveryJournal = createMemoryRecoveryJournal()
+  const receiveEnded = vi.fn()
   const bob = makeMember({
     hub: observedHub,
     identity: bobID,
@@ -130,6 +131,7 @@ async function setup() {
     entrySlot,
     recovery,
     recoveryJournal,
+    onReceiveEnded: receiveEnded,
   })
   cleanup.push(async () => {
     await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
@@ -137,7 +139,16 @@ async function setup() {
   })
   await Promise.all([alice.peer.resync(), bob.peer.resync()])
   await Promise.all(subscribes)
-  return { hub: observedHub, alice, bob, entrySlot, recovery, recoveryJournal, publications }
+  return {
+    hub: observedHub,
+    alice,
+    bob,
+    entrySlot,
+    recovery,
+    recoveryJournal,
+    publications,
+    receiveEnded,
+  }
 }
 
 test('a restored real MLS handle is recognised as having adopted its recovery commit', async () => {
@@ -155,7 +166,13 @@ test('a restored real MLS handle is recognised as having adopted its recovery co
   if (record == null) throw new Error('Missing adopted recovery record')
   expect(record.fingerprint).toEqual(expect.any(Uint8Array))
   expect(s.bob.handle().epoch).toBe(BigInt(record.attempt.epoch))
+  expect(s.receiveEnded).not.toHaveBeenCalled()
   await s.bob.disconnect()
+  await drainUntil({
+    done: () => s.receiveEnded.mock.calls.length > 0,
+    description: 'receive lane ending after the simulated crash',
+  })
+  expect(s.receiveEnded).toHaveBeenCalledExactlyOnceWith({})
   await s.bob.peer.dispose()
   await completeRecovery(recovery)
   s.recoveryJournal.revive()

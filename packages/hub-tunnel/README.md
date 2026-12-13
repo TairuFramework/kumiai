@@ -97,7 +97,7 @@ the caller; requests invalidated by connection replacement reject without replay
 hub identity change is a new proof audience. Hosts must account for that change in durable state.
 Receive channels remain unsigned; MLS and signed transition checks authenticate delivered content.
 
-## Delivery and activation limits
+## Delivery and storage limits
 
 Held, unproved rows remain in storage until explicit acknowledgement, unsubscribe cleanup,
 trim/depth or retention deletion removes them; later proof releases only surviving rows. They use
@@ -115,23 +115,3 @@ under proof without re-subscription until payload expiry; memory has no reaper. 
 can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
 There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
 inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
-
-Bound-peer activation remains PR 5 work: prove every installed epoch and durably record
-`proved: {audience, chainID, nodeID, epoch}` before relying on it or clearing its journal. Capture
-the node with the handle sealing each protocol, inbox, reply and durable-outbox publication; keep
-it with those exact bytes on retry. A rebuild captures a new node; an inline proof cannot choose it.
-App anchors span MLS epochs and cannot stand in for sealing identity. Qualify app and commit cursors
-by log source for every group, including unanchored groups; anchored groups also require audience,
-chain and installed node. Use `node = installedNode` on every anchored drain, drain before advance,
-stop parent pages on handle advance and use only exact-key durable coverage as `after`.
-Hub/loopback and distinct-hub switches never reuse another source's position. Source identity
-must be settled with the Kubun adoption session; no format is chosen here. Keep durable pending
-records, delivery deduplication, at-least-once delivery and the commit strand flag.
-
-PR 5 also owns authenticated status-based sibling handling and the continuous installed-node
-watcher, including silent controller adoption; it must not infer loss from sequence or epoch
-ordering. Recovery confirms before installed-child adoption/proof, with no candidate proof.
-Guarded reads and recovery-ordering amendments retain their separate pending approval; this hub
-change resolves neither vanished-binding known-success evidence/provenance/lifetime nor missing
-historical topics or durable inbox receipts. The complete handoff and activation matrix are in
-[the persistent slice 3 plan](../../docs/agents/plans/next/2026-12-09-spec-h-slice-3-peer-integration.md).

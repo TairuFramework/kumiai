@@ -53,7 +53,7 @@ does not start refusing a procedure that used to be ungated.
 
 `createHub` serves `hub/v1/chain/register`, `hub/v1/chain/bind`, `hub/v1/chain/prove`,
 `hub/v1/chain/info` and `hub/v1/chain/control` through the supplied store.
-The [protocol reference](../hub-protocol/README.md#chain-calls) lists their inputs, results and errors.
+The `@kumiai/hub-protocol` reference lists their inputs, results and errors.
 `createMemoryStore` supports the required chain methods, including rotation replay and adoption.
 Custom stores must implement the extended `HubStore` contract.
 
@@ -93,7 +93,7 @@ rendezvous-or-epoch authorised and subscription-free, with no frames, null oldes
 
 The memory store implements `getChainView`, `fetchPending` and `listPendingChains`, plus scoped and live-head topic fetch.
 `PublishResult.nodeID` preserves the accepted tag on retries. Store delivery reads populate `StoredMessage.nodeID`.
-The [store contract](../hub-protocol/README.md#chain-store-contract) defines these methods for custom implementations.
+The `@kumiai/hub-protocol` store contract defines these methods for custom implementations.
 
 ## Durable subscription, ephemeral connection
 
@@ -286,7 +286,7 @@ monotone. No-chain stores return an empty pending page and leave ordinary unboun
 SQL stores use persistent per-topic fences for publish, subscribe, register and bind, preserving repeatable-read write-conflict safety.
 Member publishes take shared chain locks. Rotation and adoption retain exclusive locks.
 Sequence allocation happens late, but the global publish sequence remains a hub-wide throughput ceiling.
-The [store benchmark](../hub-store/README.md#hot-path-benchmark) records the workload and paired measurements.
+The `@kumiai/hub-store` benchmark records the workload and paired measurements.
 
 ## Signed request replies
 
@@ -342,25 +342,3 @@ under proof without re-subscription until payload expiry; memory has no reaper. 
 can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
 There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
 inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
-
-## Peer activation prerequisites
-
-Bound-peer activation remains PR 5 work: prove every installed epoch and durably record
-`proved: {audience, chainID, nodeID, epoch}` before relying on it or clearing its journal. Capture
-the node with the handle sealing each protocol, inbox, reply and durable-outbox publication; keep
-it with those exact bytes on retry. A rebuild captures a new node; an inline proof cannot choose it.
-App anchors span MLS epochs and cannot stand in for sealing identity. Qualify app and commit cursors
-by log source for every group, including unanchored groups; anchored groups also require audience,
-chain and installed node. Use `node = installedNode` on every anchored drain, drain before advance,
-stop parent pages on handle advance and use only exact-key durable coverage as `after`.
-Hub/loopback and distinct-hub switches never reuse another source's position. Source identity
-must be settled with the Kubun adoption session; no format is chosen here. Keep durable pending
-records, delivery deduplication, at-least-once delivery and the commit strand flag.
-
-PR 5 also owns authenticated status-based sibling handling and the continuous installed-node
-watcher, including silent controller adoption; it must not infer loss from sequence or epoch
-ordering. Recovery confirms before installed-child adoption/proof, with no candidate proof.
-Guarded reads and recovery-ordering amendments retain their separate pending approval; this hub
-change resolves neither vanished-binding known-success evidence/provenance/lifetime nor missing
-historical topics or durable inbox receipts. The complete handoff and activation matrix are in
-[the persistent slice 3 plan](../../docs/agents/plans/next/2026-12-09-spec-h-slice-3-peer-integration.md).
