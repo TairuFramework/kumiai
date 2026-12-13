@@ -47,6 +47,7 @@ export type CreateAuthenticatedHubLikeParams = HubLikeBaseParams & {
 }
 
 export type HubReceiveMessage = {
+  node?: string
   sequenceID: string
   senderDID: string
   topicID: string

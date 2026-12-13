@@ -23,11 +23,10 @@ export type HubTables = {
     stored_at: number
     retain: string
   }
-  hub_removed_frames: {
+  hub_node_removals: {
     topic_id: string
     node_id: string
-    sequence_id: string
-    stored_at: number
+    removed_through: string
   }
   hub_deliveries: {
     sequence_id: string
@@ -53,7 +52,6 @@ export type HubTables = {
   hub_topics: {
     topic_id: string
     head: string
-    tombstone_floor: ColumnType<string | null, string | null | undefined, string | null>
     removed_through: ColumnType<string | null, string | null | undefined, string | null>
   }
   hub_subscription_sequence: {
@@ -65,6 +63,7 @@ export type HubTables = {
     counter: number
   }
   hub_publish_ids: {
+    sender_did: string
     topic_id: string
     publish_id: string
     sequence_id: string | null
@@ -128,9 +127,9 @@ export type HubTables = {
   hub_chain_proofs: {
     chain_id: string
     did: string
-    first_node: string | null
-    latest_node: string | null
+    epoch_proven: number
     rendezvous: number
+    revision: number
   }
   hub_chain_proof_nodes: {
     chain_id: string

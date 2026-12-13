@@ -5,7 +5,7 @@ import { DirectTransports } from '@enkaku/transport'
 import type { HozonDB } from '@hozon/db'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
-import type { HubProtocol, HubStore } from '@kumiai/hub-protocol'
+import type { BoundRead, HubProtocol, HubStore } from '@kumiai/hub-protocol'
 import { ControllerStaleError, InvalidStatementError } from '@kumiai/hub-protocol'
 import { createHub, type HubInstance } from '@kumiai/hub-server'
 import { toB64U } from '@sozai/codec'
@@ -13,7 +13,11 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore } from '../src/index.js'
 import { chainFixture, DID, rotationFixture } from './chainFixtures.js'
-import { backends } from './databases.js'
+import { backends, hubTables, icuBackend } from './databases.js'
+
+const runners = backends()
+const icu = icuBackend()
+if (icu != null) runners.push(icu)
 
 const RECEIVE_TIMEOUT_MS = 5000
 
@@ -29,7 +33,7 @@ type RunningHub = {
   transports: Array<HubTransports>
 }
 
-describe.each(backends())('hub restart durability ($name)', (backend) => {
+describe.each(runners)('hub restart durability ($name)', (backend) => {
   let open: () => HozonDB
   const running: Array<RunningHub> = []
 
@@ -75,6 +79,167 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
     r.hub.server.handle(transports.server)
     return new Client<HubProtocol>({ transport: transports.client, identity, serverID })
   }
+
+  test('reopen preserves exact proofs held deliveries heads and loss maxima', async () => {
+    const identity = randomIdentity()
+    const first = await startHub(identity)
+    const { chain, root, topicIDs } = chainFixture()
+    const chainID = chain.chainID
+    const reader = { chainID, did: 'did:key:reader' }
+    const writer = { chainID, did: DID }
+    const topicID = topicIDs[2]
+    const mailboxTopic = topicIDs[3]
+    const store = first.store
+    await store.registerChain({ chain, root })
+    await store.recordProof({ ...writer, nodeID: root.nodeID })
+    await store.bindTopics({ ...writer, topicIDs: [topicID, mailboxTopic] })
+    await store.recordRendezvousProof(reader)
+    await store.recordRendezvousProof(reader)
+    await store.recordProof({ ...reader, nodeID: root.nodeID })
+    for (const topic of [topicID, mailboxTopic, chain.commitTopicID]) {
+      await store.subscribe({
+        subscriberDID: reader.did,
+        topicID: topic,
+        chain: { chainID, kind: topic === chain.commitTopicID ? 'commit' : 'member' },
+      })
+    }
+    const publish = (
+      target: HubStore,
+      { nodeID, mailbox = false }: { nodeID: string; mailbox?: boolean },
+    ) =>
+      target.publish({
+        senderDID: DID,
+        topicID: mailbox ? mailboxTopic : topicID,
+        payload: new Uint8Array([42]),
+        retain: mailbox ? 'mailbox' : 'log',
+        chain: { chainID, kind: 'member', nodeID },
+      })
+    const rootFrame = await publish(store, { nodeID: root.nodeID })
+    const rootMail = await publish(store, { nodeID: root.nodeID, mailbox: true })
+    const rotation = rotationFixture({ chain, parent: root, delegationNonce: 'reopen-nonce' })
+    const { sequenceID: acceptedPosition } = await store.publish(rotation)
+    const child = { ...rotation.chain.child, acceptedSeq: acceptedPosition }
+    await store.recordProof({ ...writer, nodeID: child.nodeID })
+    const childFrame = await publish(store, { nodeID: child.nodeID })
+    const { sequenceID: X } = await publish(store, { nodeID: child.nodeID, mailbox: true })
+    const descendant = rotationFixture({ chain, parent: child, seed: 21 })
+    const descendantResult = await store.publish(descendant)
+    await store.recordProof({ ...writer, nodeID: descendant.chain.child.nodeID })
+    const descendantMail = await publish(store, {
+      nodeID: descendant.chain.child.nodeID,
+      mailbox: true,
+    })
+    await store.recordProof({ ...reader, nodeID: descendant.chain.child.nodeID })
+    await store.recordProof({ ...reader, nodeID: root.nodeID })
+    await store.adoptByController({
+      chainID,
+      parentID: root.nodeID,
+      childID: child.nodeID,
+      controllerKey: chain.controllerKey,
+      seq: 1,
+    })
+    await store.trim({ topicID, before: '999999999999' })
+    await store.trim({ topicID: chain.commitTopicID, before: '999999999999' })
+    const read = async (target: HubStore): Promise<BoundRead> => {
+      const version = await target.getChainVersion({ chainID })
+      const proof = await target.getProof(reader)
+      if (version == null || proof == null) throw new Error('Missing authority')
+      return { chainID, expect: { version, proof: { did: reader.did, revision: proof.revision } } }
+    }
+    const union = async (target: HubStore) =>
+      target.fetchPending({
+        recipientDID: reader.did,
+        chainID,
+        expect: (await read(target)).expect,
+        limit: 50,
+      })
+    const metadata = async (target: HubStore) => {
+      const descriptor = await read(target)
+      return await Promise.all([
+        target.fetchTopic({ subscriberDID: reader.did, topicID, read: descriptor }),
+        target.fetchTopic({
+          subscriberDID: reader.did,
+          topicID: chain.commitTopicID,
+          read: descriptor,
+        }),
+        target.fetchTopic({
+          subscriberDID: reader.did,
+          topicID: chain.commitTopicID,
+          liveHead: { ...descriptor, node: child.nodeID },
+        }),
+      ])
+    }
+    const savedSummary = await store.getProof(reader)
+    const beforeCloseUnion = await union(store)
+    const beforeCloseMetadata = await metadata(store)
+    expect(beforeCloseUnion.messages.map((frame) => frame.sequenceID)).toEqual([
+      rootMail.sequenceID,
+      descendantMail.sequenceID,
+    ])
+    expect(savedSummary).toMatchObject({ epochProven: true, rendezvous: true, revision: 3 })
+    expect(beforeCloseMetadata).toMatchObject([
+      { messages: [], head: rootFrame.sequenceID, oldest: null, gap: true },
+      { messages: [], head: acceptedPosition, oldest: null, gap: true },
+      { messages: [], head: descendantResult.sequenceID, oldest: null, gap: false },
+    ])
+    const tables = await hubTables(first.db)
+    const savedLoss = await tables
+      .selectFrom('hub_node_removals')
+      .selectAll()
+      .orderBy('topic_id')
+      .orderBy('node_id')
+      .execute()
+    expect(savedLoss).toContainEqual({
+      topic_id: topicID,
+      node_id: child.nodeID,
+      removed_through: childFrame.sequenceID,
+    })
+    await stopHub(first)
+    const reopened = await startHub(identity)
+    const reopenedSummary = await reopened.store.getProof(reader)
+    const reopenedUnion = await union(reopened.store)
+    const reopenedMetadata = await metadata(reopened.store)
+    expect([reopenedSummary, reopenedUnion, reopenedMetadata]).toEqual([
+      savedSummary,
+      beforeCloseUnion,
+      beforeCloseMetadata,
+    ])
+    const reopenedTables = await hubTables(reopened.db)
+    expect(
+      await reopenedTables
+        .selectFrom('hub_node_removals')
+        .selectAll()
+        .orderBy('topic_id')
+        .orderBy('node_id')
+        .execute(),
+    ).toEqual(savedLoss)
+    const heldBeforeProof = await union(reopened.store)
+    expect(heldBeforeProof.messages).not.toContainEqual(expect.objectContaining({ sequenceID: X }))
+    expect((await reopened.store.fetch({ recipientDID: reader.did })).messages).toContainEqual(
+      expect.objectContaining({ sequenceID: X }),
+    )
+    await reopened.store.recordProof({ ...reader, nodeID: child.nodeID })
+    const releasedAfterProof = await union(reopened.store)
+    expect(releasedAfterProof.messages).toContainEqual(expect.objectContaining({ sequenceID: X }))
+    expect((await metadata(reopened.store))[0]).toMatchObject({
+      head: childFrame.sequenceID,
+      gap: true,
+    })
+    const replayedRotation = await reopened.store.publish(rotation)
+    expect(replayedRotation).toMatchObject({
+      sequenceID: acceptedPosition,
+      deduped: true,
+      storedBytes: 0,
+    })
+    const spent = rotationFixture({
+      chain,
+      parent: child,
+      seed: 22,
+      delegationNonce: 'reopen-nonce',
+      expectedHead: descendantResult.sequenceID,
+    })
+    await expect(reopened.store.publish(spent)).rejects.toThrow(InvalidStatementError)
+  })
 
   test('chain state survives reopen', async () => {
     const identity = randomIdentity()
@@ -145,8 +310,8 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
     )
     expect(await store.getProof(proof)).toEqual({
       ...proof,
-      firstNode: root.nodeID,
-      latestNode: descendantNode.nodeID,
+      epochProven: true,
+      revision: 3,
       rendezvous: true,
     })
     expect(await store.getTopicBinding({ topicID: topicIDs[2] })).toEqual({
@@ -183,15 +348,41 @@ describe.each(backends())('hub restart durability ($name)', (backend) => {
       chain: { chainID: chain.chainID, kind: 'commit' },
     })
     expect(
-      (await store.fetchTopic({ subscriberDID: DID, topicID: chain.commitTopicID })).messages.map(
-        (frame) => frame.sequenceID,
-      ),
+      (
+        await store.fetchTopic({
+          subscriberDID: DID,
+          topicID: chain.commitTopicID,
+          read: {
+            chainID: chain.chainID,
+            expect: {
+              version: (await store.getChainVersion({ chainID: chain.chainID })) ?? 0,
+              proof: { did: DID, revision: (await store.getProof(proof))?.revision ?? 0 },
+            },
+          },
+        })
+      ).messages.map((frame) => frame.sequenceID),
+    ).toEqual([a.sequenceID])
+    await store.recordProof({ ...proof, nodeID: childNode.nodeID })
+    const version = await store.getChainVersion({ chainID: chain.chainID })
+    const summary = await store.getProof(proof)
+    if (version == null || summary == null) throw new Error('Missing reopened reader authority')
+    expect(
+      (
+        await store.fetchTopic({
+          subscriberDID: DID,
+          topicID: chain.commitTopicID,
+          read: {
+            chainID: chain.chainID,
+            expect: { version, proof: { did: DID, revision: summary.revision } },
+          },
+        })
+      ).messages.map((frame) => frame.sequenceID),
     ).toEqual([a.sequenceID, b.sequenceID])
     expect(await store.getChain({ chainID: chain.chainID })).toEqual(expectedChain)
     expect(await store.getProof(witness)).toEqual({
       ...witness,
-      firstNode: descendantNode.nodeID,
-      latestNode: root.nodeID,
+      epochProven: true,
+      revision: 2,
       rendezvous: false,
     })
     const fresh = rotationFixture({

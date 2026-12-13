@@ -12,6 +12,7 @@ import {
   verifyHubStatement,
 } from '@kumiai/hub-chain'
 import type {
+  BoundRead,
   ChainInfo,
   ChainNodeRecord,
   ChainNodeStatus,
@@ -19,7 +20,6 @@ import type {
   ChainView,
   GetChainParams,
   HubStore,
-  ReadScope,
   TopicBinding,
   ViewExpectation,
 } from '@kumiai/hub-protocol'
@@ -29,7 +29,6 @@ import {
   InvalidStatementError,
   liveTip,
   NodeUnknownError,
-  readScope,
 } from '@kumiai/hub-protocol'
 import { equalBytes } from '@sozai/bytes'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
@@ -58,6 +57,7 @@ export type ChainInfoResult = {
   nodes?: Array<ChainNodeStatus>
 }
 export type AuthorizePublishParams = {
+  node?: string
   did: string
   topicID: string
   binding: TopicBinding | null
@@ -74,15 +74,10 @@ export type ReadAction = 'subscribe' | 'topic/fetch' | 'liveHead' | 'receive/del
 export type ReadAuthorization =
   | { kind: 'unbound' }
   | { kind: 'denied' }
-  | { kind: 'rendezvous'; binding: TopicBinding }
   | { kind: 'liveHead'; binding: TopicBinding; node: string; expect: ViewExpectation }
-  | {
-      kind: 'scoped'
-      binding: TopicBinding
-      scope: ReadScope & { expect: ViewExpectation }
-      view: ChainView
-    }
+  | { kind: 'bound'; binding: TopicBinding; read: BoundRead }
 export type AuthorizeReadParams = {
+  node?: string
   action: ReadAction
   did: string
   topicID: string
@@ -229,6 +224,8 @@ export function createChainLayer({
   async function authorizePublish(params: AuthorizePublishParams): Promise<PublishAuthorization> {
     const { did, topicID } = params
     const binding = await resolveBinding(params)
+    if (params.node !== undefined && binding?.kind !== 'member')
+      throw new InvalidStatementError('Node requires a member topic')
     if (binding === null) return { bound: false }
     const { chainID } = binding
     const rotation = params.rotation
@@ -237,8 +234,14 @@ export function createChainLayer({
       if (rotation !== undefined || delegation !== undefined || handover !== undefined) {
         throw new InvalidStatementError('Rotation requires the commit topic')
       }
+      if (binding.kind === 'member') {
+        if (params.node === undefined)
+          throw new InvalidStatementError('Member publication requires a node')
+        if (proof !== undefined) await prove({ did, proof })
+        return { bound: true, chain: { kind: 'member', chainID, nodeID: params.node } }
+      }
       if (proof !== undefined) await prove({ did, proof })
-      return { bound: true, chain: { kind: binding.kind, chainID } }
+      return { bound: true, chain: { kind: 'rendezvous', chainID } }
     }
     if (
       rotation === undefined ||
@@ -435,7 +438,7 @@ export function createChainLayer({
       const info = await getChain(chainID, nodes)
       if (nodes !== undefined) {
         const proof = await store.getProof({ chainID, did })
-        if (proof?.latestNode == null && !proof?.rendezvous) {
+        if (!proof?.epochProven && !proof?.rendezvous) {
           info.nodes = info.nodes?.map((node) => ({ ...node, head: null }))
         }
       }
@@ -471,24 +474,30 @@ export function createChainLayer({
     authorizePublish,
     async authorizeRead(params) {
       const { did, action } = params
-      const binding = await resolveBinding({ ...params, checkChain: false })
+      const binding = await resolveBinding({
+        topicID: params.topicID,
+        binding: params.binding,
+        checkChain: false,
+      })
       if (action === 'liveHead' && binding?.kind !== 'commit') {
         throw new InvalidPayloadError('Live head requires the commit topic')
       }
-      if (binding === null) return { kind: 'unbound' }
+      if (binding === null) {
+        if (params.node != null)
+          throw new InvalidPayloadError('Node selection requires a bound topic')
+        return { kind: 'unbound' }
+      }
+      if (params.node != null && (binding.kind === 'rendezvous' || action === 'liveHead'))
+        throw new InvalidPayloadError('Node selection requires a member or commit read')
       const proof = params.proof
       if (proof !== undefined) await prove({ did, proof })
-      const recorded = await store.getProof({ chainID: binding.chainID, did })
-      if (
-        recorded === null ||
-        (action !== 'liveHead' &&
-          (binding.kind === 'rendezvous' || recorded.latestNode === null)) ||
-        (recorded.latestNode === null && !recorded.rendezvous)
-      ) {
-        await assertChainExists(params.topicID, binding)
-      }
-      if (recorded === null) return { kind: 'denied' }
-      const hasProof = recorded.latestNode !== null || recorded.rendezvous
+      const chainID = binding.chainID
+      const recorded = await store.getProof({ chainID, did })
+      const version = await store.getChainVersion({ chainID })
+      if (version == null) await assertChainExists(params.topicID, binding)
+      if (recorded == null || version == null) return { kind: 'denied' }
+      const hasProof = recorded.epochProven || recorded.rendezvous
+      const expect = { version, proof: { did, revision: recorded.revision } }
       if (action === 'liveHead') {
         if (!hasProof) return { kind: 'denied' }
         const view = await boundView(params.topicID, binding)
@@ -496,32 +505,16 @@ export function createChainLayer({
           kind: 'liveHead',
           binding,
           node: liveTip(view),
-          expect: {
-            version: view.chain.version,
-            proof: { did, firstNode: recorded.firstNode, latestNode: recorded.latestNode },
-          },
+          expect: { ...expect, version: view.chain.version },
         }
       }
-      if (binding.kind === 'rendezvous') {
-        return hasProof ? { kind: 'rendezvous', binding } : { kind: 'denied' }
+      if (binding.kind === 'rendezvous' ? !hasProof : !recorded.epochProven)
+        return { kind: 'denied' }
+      return {
+        kind: 'bound',
+        binding,
+        read: { chainID, expect, ...(params.node == null ? {} : { node: params.node }) },
       }
-      if (recorded.latestNode === null) return { kind: 'denied' }
-      const view = await boundView(params.topicID, binding)
-      const scope = readScope(view, recorded)
-      return scope === null
-        ? { kind: 'denied' }
-        : {
-            kind: 'scoped',
-            binding,
-            scope: {
-              ...scope,
-              expect: {
-                version: view.chain.version,
-                proof: { did, firstNode: recorded.firstNode, latestNode: recorded.latestNode },
-              },
-            },
-            view,
-          }
     },
   }
 }

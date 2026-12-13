@@ -8,6 +8,7 @@ export type ConformanceReceiveSubscription = AsyncIterable<StoredMessage> & {
 }
 
 export type ConformancePublishParams = {
+  node?: string
   senderDID: string
   topicID: string
   payload: Uint8Array
@@ -47,6 +48,7 @@ export type ConformanceMailboxHub = {
 }
 
 export type ConformanceFetchTopicParams = {
+  node?: string
   subscriberDID: string
   topicID: string
   after?: string
@@ -134,6 +136,51 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
   const { createHub, maxRetention, maxDepth, label } = params
 
   describe(`${label}: MailboxHub conformance`, () => {
+    test('unsupported node publish refuses without proof', async () => {
+      const hub = await createHub({ maxRetention, maxDepth })
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
+      const subscription = hub.receive({ subscriberDID: BOB })
+      const first = await hub.publish({
+        senderDID: ALICE,
+        topicID: TOPIC,
+        payload: payload(1),
+        retain: 'log',
+      })
+      for (const options of [
+        {},
+        { proof: async () => 'signed-proof' },
+        { transition: { rotation: payload(2), handover: null, delegation: null } },
+      ]) {
+        await expect(
+          hub.publish({
+            senderDID: ALICE,
+            topicID: TOPIC,
+            payload: payload(2),
+            retain: 'log',
+            node: 'P'.repeat(43),
+            ...options,
+          }),
+        ).rejects.toBeInstanceOf(Error)
+      }
+      const error = new Error('node publish signer unavailable')
+      await expect(
+        hub.publish({
+          senderDID: ALICE,
+          topicID: TOPIC,
+          payload: payload(3),
+          node: 'P'.repeat(43),
+          proof: async () => {
+            throw error
+          },
+        }),
+      ).rejects.toBe(error)
+      const second = await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(4) })
+      expect(
+        (await drain({ subscription, limit: 2 })).map((message) => message.sequenceID),
+      ).toEqual([first.sequenceID, second.sequenceID])
+      subscription.return?.()
+    })
+
     test.each(['subscribe', 'publish'] as const)(
       '%s propagates a rejecting proof factory',
       async (operation) => {
@@ -307,6 +354,44 @@ export function testLogHubConformance<Hub extends ConformanceLogHub>(
         (await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC, after: ids[2], limit: 2 }))
           .messages,
       ).toEqual([])
+    })
+
+    test('unsupported node fetch refuses without bound flag', async () => {
+      const hub = await createHub({ maxRetention, maxDepth })
+      await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })
+      await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1), retain: 'log' })
+      const before = await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })
+      await expect(
+        hub.publish({
+          senderDID: ALICE,
+          topicID: TOPIC,
+          payload: payload(2),
+          retain: 'log',
+          node: 'P'.repeat(43),
+        }),
+      ).rejects.toBeInstanceOf(Error)
+      for (const options of [
+        {},
+        { proof: async () => 'signed-proof' },
+        { liveHead: true as const },
+        { bound: true as const },
+      ]) {
+        await expect(
+          hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC, node: 'P'.repeat(43), ...options }),
+        ).rejects.toBeInstanceOf(Error)
+      }
+      const error = new Error('node fetch signer unavailable')
+      await expect(
+        hub.fetchTopic({
+          subscriberDID: BOB,
+          topicID: TOPIC,
+          node: 'P'.repeat(43),
+          proof: async () => {
+            throw error
+          },
+        }),
+      ).rejects.toBe(error)
+      expect(await hub.fetchTopic({ subscriberDID: BOB, topicID: TOPIC })).toEqual(before)
     })
 
     test('fetch propagates a rejecting proof factory', async () => {

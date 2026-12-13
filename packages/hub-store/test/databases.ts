@@ -61,14 +61,20 @@ function createSQLiteBackend(): Backend {
   }
 }
 
-let fileDatabaseURL: Promise<string> | null = null
+const fileDatabaseURLs = new Map<string, Promise<string>>()
 
-async function createFileDatabase(serverURL: string): Promise<string> {
+async function createFileDatabase(serverURL: string, icu: boolean): Promise<string> {
   const database = `${inject('postgresFileDatabasePrefix')}${randomUUID().replaceAll('-', '')}`
   const adapter = new PostgresAdapter({ url: serverURL })
   const db = new Kysely({ dialect: adapter.dialect })
   try {
-    await sql`CREATE DATABASE ${sql.id(database)}`.execute(db)
+    if (icu) {
+      await sql`CREATE DATABASE ${sql.id(database)} TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'en'`.execute(
+        db,
+      )
+    } else {
+      await sql`CREATE DATABASE ${sql.id(database)}`.execute(db)
+    }
   } finally {
     await db.destroy()
   }
@@ -77,12 +83,21 @@ async function createFileDatabase(serverURL: string): Promise<string> {
   return url.toString()
 }
 
-function fileDatabase(serverURL: string): Promise<string> {
-  fileDatabaseURL ??= createFileDatabase(serverURL).catch((error) => {
-    fileDatabaseURL = null
-    throw error
-  })
-  return fileDatabaseURL
+function fileDatabase(serverURL: string, icu = false): Promise<string> {
+  let pending = fileDatabaseURLs.get(serverURL)
+  if (pending == null) {
+    pending = createFileDatabase(serverURL, icu).catch((error) => {
+      fileDatabaseURLs.delete(serverURL)
+      throw error
+    })
+    fileDatabaseURLs.set(serverURL, pending)
+  }
+  return pending
+}
+
+export function icuBackend(): Backend | null {
+  const url = inject('postgresICUURL')
+  return url == null ? null : createPostgresBackend(() => fileDatabase(url, true))
 }
 
 export function createPostgresBackend(resolveURL: () => Promise<string>): Backend {

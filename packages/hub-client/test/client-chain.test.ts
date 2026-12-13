@@ -286,6 +286,7 @@ async function chainFixture(
       await receiverClients.at(-1)?.dispose()
     },
     chainID,
+    nodeID: toB64U(node),
     rendezvousProof: () => {
       return toB64(
         signed(
@@ -329,6 +330,7 @@ test.each([false, true])(
           sequenceID: published.sequenceID,
           payload: f.params.payload,
           transition: f.params.transition,
+          nodeID: f.nodeID,
         }),
       ])
     } finally {
@@ -354,7 +356,10 @@ test.each([false, true])(
       })
       const next = subscription[Symbol.asyncIterator]().next()
       await f.adapter.publish(f.params)
-      expect((await next).value).toMatchObject({ transition: f.params.transition })
+      expect((await next).value).toMatchObject({
+        transition: f.params.transition,
+        nodeID: f.nodeID,
+      })
     } finally {
       subscription.return?.()
       await f.dispose()
@@ -576,7 +581,10 @@ test.each([false, true])(
         ).toMatchObject({ kind: 'proof', issuedAt: now })
         const next = subscription[Symbol.asyncIterator]().next()
         const published = await f.adapter.publish(f.params)
-        expect((await next).value).toMatchObject({ sequenceID: published.sequenceID })
+        expect((await next).value).toMatchObject({
+          sequenceID: published.sequenceID,
+          nodeID: f.nodeID,
+        })
       }
     } finally {
       subscription.return?.()
@@ -585,3 +593,84 @@ test.each([false, true])(
   },
   5000,
 )
+
+test('node-bearing requests enforce publication rules and exact read possession', async () => {
+  const f = await chainFixture()
+  try {
+    await f.api.proveChain({ proof: f.proof() })
+    await f.adapter.subscribe({ subscriberDID: f.identity.id, topicID: f.topicID })
+    const published = await f.adapter.publish(f.params)
+    const before = await f.api.fetchTopic({ topicID: f.topicID })
+    const info = await f.api.chainInfo({ chainID: toB64U(f.chainID) })
+    for (const options of [
+      {},
+      { proof: '!' },
+      { rotation: '!' },
+      { rotation: toB64(f.params.transition.rotation), publishID: f.params.publishID },
+    ]) {
+      await expect(
+        f.api.publish({
+          topicID: f.topicID,
+          payload: new Uint8Array([2]),
+          node: 'P'.repeat(43),
+          ...options,
+        }),
+      ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidStatement })
+    }
+    await expect(
+      f.api.fetchTopic({ topicID: f.topicID, node: 'P'.repeat(43) }),
+    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.proofRequired })
+    await expect(
+      f.api.fetchTopic({ topicID: f.topicID, node: 'P'.repeat(43), proof: '!' }),
+    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidStatement })
+    await expect(
+      f.api.fetchTopic({ topicID: f.topicID, node: f.nodeID, liveHead: true }),
+    ).rejects.toMatchObject({ code: HUB_ERROR_CODES.invalidPayload })
+    expect(await f.api.fetchTopic({ topicID: f.topicID, node: f.nodeID })).toEqual(before)
+    expect(await f.api.fetchTopic({ topicID: f.topicID })).toEqual(before)
+    expect(before.messages[0]).toMatchObject({ sequenceID: published.sequenceID, node: f.nodeID })
+    expect(await f.api.chainInfo({ chainID: toB64U(f.chainID) })).toEqual(info)
+  } finally {
+    await f.dispose()
+  }
+})
+
+test('existing member frames carry their stored node and rendezvous frames omit it', async () => {
+  const f = await chainFixture()
+  const memberTag = toB64U(new Uint8Array(32).fill(8))
+  const memberTopic = deriveBoundTopicID({ chainID: f.chainID, tag: memberTag })
+  const rendezvousTopic = deriveBoundTopicID({
+    chainID: f.chainID,
+    tag: toB64U(new Uint8Array(32).fill(6)),
+  })
+  const subscription = f.receiver.receive({ subscriberDID: f.receiverIdentity.id })
+  const iterator = subscription[Symbol.asyncIterator]()
+  try {
+    await f.api.proveChain({ proof: f.proof() })
+    await f.api.bindChain({ chainID: toB64U(f.chainID), tags: [memberTag] })
+    await f.receiverAPI.proveChain({ proof: f.proof(f.receiverIdentity.id) })
+    for (const topicID of [memberTopic, rendezvousTopic]) {
+      await f.api.subscribe({ topicID })
+      await f.receiver.subscribe({ subscriberDID: f.receiverIdentity.id, topicID })
+      const next = iterator.next()
+      await f.api.publish({
+        topicID,
+        ...(topicID === memberTopic ? { node: f.nodeID } : {}),
+        payload: new Uint8Array([1]),
+        retain: 'log',
+      })
+      const frame = (await next).value
+      const page = await f.api.fetchTopic({ topicID })
+      if (topicID === memberTopic) {
+        expect(frame?.nodeID).toBe(f.nodeID)
+        expect(page.messages[0]).toHaveProperty('node', f.nodeID)
+      } else {
+        expect(frame?.nodeID).toBeUndefined()
+        expect(page.messages[0]).not.toHaveProperty('node')
+      }
+    }
+  } finally {
+    subscription.return?.()
+    await f.dispose()
+  }
+})

@@ -71,12 +71,13 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
     return value
   }
   function message(value: ReceiveMessage): StoredMessage {
-    const { transition, ...frame } = value
+    const { transition, node, ...frame } = value
     return {
       ...frame,
       senderDID: aliases.get(value.senderDID) as string,
       topicID: topicAliases.get(value.topicID) as string,
       payload: fromB64(value.payload),
+      ...(node != null ? { nodeID: node } : {}),
       ...(transition != null
         ? {
             transition: {

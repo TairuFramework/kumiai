@@ -88,7 +88,11 @@ function logHubOver(store: HubStore): ConformanceLogHub {
     publish: (publishParams) => {
       return chain(async () => {
         if (publishParams.proof != null) await publishParams.proof()
-        if (publishParams.proof != null || publishParams.transition != null)
+        if (
+          publishParams.node !== undefined ||
+          publishParams.proof != null ||
+          publishParams.transition != null
+        )
           throw new Error('Store adapter does not support chain publishes')
         return await store.publish(publishParams)
       })
@@ -97,6 +101,7 @@ function logHubOver(store: HubStore): ConformanceLogHub {
       return chain(async () => {
         if (fetchParams.proof != null) await fetchParams.proof()
         if (
+          fetchParams.node !== undefined ||
           fetchParams.proof != null ||
           fetchParams.liveHead === true ||
           fetchParams.bound === true

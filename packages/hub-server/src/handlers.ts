@@ -20,10 +20,10 @@ import {
   hubErrorCodeOf,
   InvalidPayloadError,
   InvalidStatementError,
-  isFrameVisible,
   KeyPackageFetchLimitError,
   keyPackageDigest,
   MAX_TOPIC_PAGE_SIZE,
+  NodeUnknownError,
   NotSubscribedError,
   ProofRequiredError,
   StaleViewError,
@@ -82,6 +82,7 @@ function normalizeAuthorizeDecision(decision: AuthorizeDecision): {
 export type HubStoreErrorEvent =
   | { method: 'purge'; error: unknown }
   | { method: 'purgeSubscriptions'; error: unknown }
+  | { method: 'fetchTopic'; did: string; error: unknown }
   | { method: 'receive'; did: string; error: unknown }
   | { method: 'ack'; did: string; error: unknown }
   | { method: 'fetchLastResortKeyPackage'; did: string; error: unknown }
@@ -90,11 +91,13 @@ export type HubStoreErrorEvent =
 
 export type HubStoreErrorHook = (event: HubStoreErrorEvent) => void
 
+const WAKE_READ_ATTEMPTS = 3
 const TOPIC_BATCH_SIZE = 16
 const TOPIC_PAGE_BYTES = Math.floor(((16 * 1024 * 1024 - 64 * 1024) * 3) / 7)
 const topicPageEncoder = new TextEncoder()
 
 const STORE_ERROR_CONSEQUENCE: Record<HubStoreErrorEvent['method'], string> = {
+  fetchTopic: 'A malformed bound frame was excluded from the fetch response.',
   fetchLastResortKeyPackage:
     'The fetch returned what the pool could serve, without the last-resort top-up. A read that ' +
     'keeps failing means the availability floor the last-resort slot exists to provide is absent, ' +
@@ -127,6 +130,7 @@ function subjectOf(event: HubStoreErrorEvent): string {
       return ''
     case 'getSubscribers':
       return ` on topic ${event.topicID}`
+    case 'fetchTopic':
     case 'receive':
     case 'ack':
     case 'fetchLastResortKeyPackage':
@@ -206,7 +210,11 @@ export type CreateHandlersParams = {
   receiveAckTimeout?: number
   receiveAuthCacheTTL?: number
   onStoreError?: HubStoreErrorHook
-  wake?: { registry: WakeRegistry; dispatcher?: WakeDispatcher }
+  wake?: {
+    registry: WakeRegistry
+    dispatcher?: WakeDispatcher
+    schedule?: (run: () => Promise<void>) => void
+  }
 }
 
 function getClientDID(ctx: { message: { payload: Record<string, unknown> } }): string {
@@ -254,6 +262,7 @@ type ReceiveFrame = {
   topicID: string
   payload: string
   logPosition?: string
+  node?: string
   transition?: { rotation: string; handover?: string; delegation?: string }
 }
 
@@ -272,6 +281,7 @@ function toReceiveFrame(message: StoredMessage): ReceiveFrame {
     senderDID: message.senderDID,
     topicID: message.topicID,
     payload: toB64(message.payload),
+    ...(message.nodeID != null ? { node: message.nodeID } : {}),
     ...(message.logPosition != null ? { logPosition: message.logPosition } : {}),
     ...(message.transition === undefined
       ? {}
@@ -303,6 +313,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
   const receiveWindowBytes = params.receiveWindowBytes ?? DEFAULT_RECEIVE_WINDOW_BYTES
   const receiveAckTimeout = params.receiveAckTimeout ?? DEFAULT_RECEIVE_ACK_TIMEOUT
   const storeErrorReporter = createStoreErrorReporter(params.onStoreError)
+  const wakeDispatcher = params.wake?.dispatcher
 
   const fetchLimits: KeyPackageFetchLimits = {
     ...DEFAULT_KEYPACKAGE_FETCH_LIMITS,
@@ -358,6 +369,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
   }
 
   async function authorizeRead(params: {
+    node?: string
     action: ReadAction
     did: string
     topicID: string
@@ -373,6 +385,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       return await chain.authorizeRead({
         binding,
         action: params.action,
+        node: params.node,
         did: params.did,
         topicID: params.topicID,
         get proof() {
@@ -446,6 +459,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       let authorization: PublishAuthorization
       try {
         const binding = await cache.binding(topicID)
+        if (ctx.param.node !== undefined && binding?.kind !== 'member')
+          throw new InvalidStatementError('Node requires a member topic')
         const replay = await chain.findReplay({
           binding,
           did: senderDID,
@@ -465,6 +480,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             })
         }
         authorization = await chain.authorizePublish({
+          node: ctx.param.node,
           binding,
           did: senderDID,
           topicID,
@@ -574,12 +590,42 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
               ...(authorization.bound ? { chainID: authorization.chain.chainID } : {}),
               ...logPosition,
             })
-          } else {
-            try {
-              params.wake?.dispatcher?.notify({ did: recipientDID, topicID, sequenceID })
-            } catch (error) {
-              storeErrorReporter({ method: 'wake', did: recipientDID, error })
+          } else if (wakeDispatcher != null) {
+            const run = async () => {
+              try {
+                if (authorization.bound && authorization.chain.kind !== 'rendezvous') {
+                  for (let attempt = 0; attempt < WAKE_READ_ATTEMPTS; attempt++) {
+                    const allowed = await authorizeRead({
+                      action: 'receive/deliver',
+                      did: recipientDID,
+                      topicID,
+                    })
+                    if (allowed.kind !== 'bound') return
+                    try {
+                      const pending = await store.fetchPending({
+                        recipientDID,
+                        chainID: allowed.read.chainID,
+                        expect: allowed.read.expect,
+                        from: sequenceID,
+                        limit: 1,
+                      })
+                      if (!pending.messages.some((message) => message.sequenceID === sequenceID))
+                        return
+                      break
+                    } catch (error) {
+                      storeErrorReporter({ method: 'wake', did: recipientDID, error })
+                      if (!(error instanceof StaleViewError) || attempt + 1 === WAKE_READ_ATTEMPTS)
+                        return
+                    }
+                  }
+                }
+                wakeDispatcher.notify({ did: recipientDID, topicID, sequenceID })
+              } catch (error) {
+                storeErrorReporter({ method: 'wake', did: recipientDID, error })
+              }
             }
+            if (params.wake?.schedule != null) params.wake.schedule(run)
+            else void run()
           }
         }
       }
@@ -623,12 +669,15 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       }
     }) as RequestHandler<HubProtocol, 'hub/v1/subscribe'>,
     'hub/v1/topic/fetch': (async (ctx) => {
+      if (ctx.param.node !== undefined && ctx.param.liveHead === true)
+        rethrowAsHandlerError(new InvalidPayloadError('Live head has no node selector'))
       const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       const subscriberDID = getClientDID(ctx)
       let allowed = await authorizeRead({
         action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
         did: subscriberDID,
         topicID,
+        node: ctx.param.node,
         proof: ctx.param.proof,
         rateLimitMessage: 'Fetch rate limit exceeded for DID',
       })
@@ -652,9 +701,9 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             senderDID: string
             topicID: string
             payload: string
+            node?: string
             transition?: { rotation: string; handover?: string; delegation?: string }
           }> = []
-          const used: Array<StoredMessage> = []
           let metadata: FetchTopicResult | undefined
           let gap = false
           let bytes = 0
@@ -669,7 +718,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
                 topicID,
                 after: cursor,
                 limit: batchLimit,
-                ...(allowed.kind === 'scoped' ? { scope: allowed.scope } : {}),
+                ...(allowed.kind === 'bound' ? { read: allowed.read } : {}),
                 ...(allowed.kind === 'liveHead'
                   ? {
                       liveHead: {
@@ -688,30 +737,24 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
                 throw error
               if (error instanceof StaleViewError) {
                 const binding = await store.getTopicBinding({ topicID })
-                const refreshed = await authorizeRead({
-                  action: 'topic/fetch',
-                  did: subscriberDID,
-                  topicID,
-                  binding,
-                })
                 const sameBinding =
                   allowed.kind === 'unbound'
                     ? binding === null
                     : binding?.chainID === allowed.binding.chainID &&
                       binding?.kind === allowed.binding.kind
-                const visible =
-                  refreshed.kind === 'unbound' ||
-                  (refreshed.kind === 'scoped' &&
-                    used.every((message) => {
-                      return (
-                        message.nodeID != null &&
-                        isFrameVisible({
-                          scope: refreshed.scope,
-                          frame: { nodeID: message.nodeID, sequenceID: message.sequenceID },
-                        })
-                      )
-                    }))
-                if (!sameBinding || !visible)
+                if (!sameBinding)
+                  throw new AuthorizationDeniedError('Topic binding changed during fetch', {
+                    cause: error,
+                  })
+                const refreshed = await authorizeRead({
+                  action: 'topic/fetch',
+                  did: subscriberDID,
+                  topicID,
+                  node: ctx.param.node,
+                  binding,
+                })
+                const visible = refreshed.kind === 'unbound' || refreshed.kind === 'bound'
+                if (!visible)
                   throw new AuthorizationDeniedError('Chain read no longer authorised', {
                     cause: error,
                   })
@@ -728,11 +771,26 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
               JSON.stringify({ messages: [], head: result.head, oldest: result.oldest, gap }),
             ).byteLength
             for (const message of result.messages) {
+              if (
+                allowed.kind === 'bound' &&
+                allowed.binding.kind !== 'rendezvous' &&
+                message.nodeID == null
+              ) {
+                storeErrorReporter({
+                  method: 'fetchTopic',
+                  did: subscriberDID,
+                  error: new NodeUnknownError('Missing bound frame node'),
+                })
+                cursor = message.sequenceID
+                metadata ??= result
+                continue
+              }
               const encoded = {
                 sequenceID: message.sequenceID,
                 senderDID: message.senderDID,
                 topicID: message.topicID,
                 payload: toB64(message.payload),
+                ...(message.nodeID != null ? { node: message.nodeID } : {}),
                 ...(message.transition === undefined
                   ? {}
                   : { transition: encodeTransition(message.transition) }),
@@ -747,7 +805,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
                 }
               }
               messages.push(encoded)
-              used.push(message)
               bytes += size
               cursor = message.sequenceID
               metadata = result
@@ -759,12 +816,23 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           if (error instanceof StaleViewError) {
             if (attempt === 1)
               rethrowAsHandlerError(new AuthorizationDeniedError('Chain view changed during fetch'))
+            const binding = await store.getTopicBinding({ topicID })
+            if (
+              allowed.kind !== 'unbound' &&
+              (binding?.chainID !== allowed.binding.chainID ||
+                binding?.kind !== allowed.binding.kind)
+            )
+              rethrowAsHandlerError(
+                new AuthorizationDeniedError('Topic binding changed during fetch'),
+              )
             allowed = await authorizeRead({
               action: ctx.param.liveHead ? 'liveHead' : 'topic/fetch',
+              binding,
               did: subscriberDID,
               topicID,
+              node: ctx.param.node,
             })
-            if (allowed.kind !== 'scoped' && allowed.kind !== 'liveHead')
+            if (allowed.kind !== 'bound' && allowed.kind !== 'liveHead')
               rethrowAsHandlerError(new AuthorizationDeniedError('Chain read no longer authorised'))
             continue
           }
@@ -819,7 +887,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           topicID,
           binding,
         })
-        if (allowed.kind !== 'unbound') return allowed.kind !== 'denied'
+        if (allowed.kind !== 'unbound') return false
         const key = `${clientDID} ${topicID}`
         const now = monotonicNow()
         const cached = authCache.get(key)
@@ -911,6 +979,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           frame.payload.length +
           frame.senderDID.length +
           frame.topicID.length +
+          (frame.node?.length ?? 0) +
           256 +
           (frame.transition?.rotation.length ?? 0) +
           (frame.transition?.handover?.length ?? 0) +
@@ -1052,6 +1121,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         while (!tornDown) {
           const result = await store.fetch({
             recipientDID: clientDID,
+            unboundOnly: true,
             after: cursor ?? undefined,
             limit: 50,
           })

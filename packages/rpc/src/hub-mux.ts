@@ -69,6 +69,7 @@ export type HubMuxParams = {
 export type InboundListener = (message: StoredMessage, ack: () => void) => void
 
 export type MuxPublishParams = {
+  node?: string
   topicID: string
   payload: Uint8Array
   retain?: 'log' | 'mailbox'
@@ -79,6 +80,7 @@ export type MuxPublishParams = {
 }
 
 export type MuxFetchTopicParams = {
+  node?: string
   topicID: string
   after?: string
   limit?: number
@@ -525,6 +527,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       hub.publish({
         senderDID: localDID,
         topicID: params.topicID,
+        ...(params.node != null ? { node: params.node } : {}),
         payload: params.payload,
         ...(params.retain != null ? { retain: params.retain } : {}),
         ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
@@ -543,6 +546,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       hub.fetchTopic({
         subscriberDID: localDID,
         topicID: params.topicID,
+        ...(params.node != null ? { node: params.node } : {}),
         ...(params.after != null ? { after: params.after } : {}),
         ...(params.limit != null ? { limit: params.limit } : {}),
         ...(params.proof != null ? { proof: params.proof } : {}),

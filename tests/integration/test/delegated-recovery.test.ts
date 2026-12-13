@@ -28,6 +28,7 @@ import {
   openRecoveryRecord,
   recoveryIdentity,
   rendezvousTopic,
+  type SubscribeFailure,
   sealCommitCompanion,
 } from '@kumiai/rpc'
 import { controlRecoveryClock, createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
@@ -176,6 +177,7 @@ async function setup(skew = 0, unadopted = false) {
     if (chain != null) {
       mapped.hub.chain = { ...chain, info: (params) => trackWork(() => chain.info(params)) }
     }
+    const subscriptionFailures: Array<SubscribeFailure> = []
     const peer = createGroupPeer<Protocols>({
       runtime: createRuntime({ monotonicNow: () => Date.now() }),
       hub: mapped.hub,
@@ -194,9 +196,23 @@ async function setup(skew = 0, unadopted = false) {
       },
       adoptJournalled: async () => {},
       recovery: { timeoutMs: 120, deadlineMs: 600, getDelayMs: () => 5 },
+      onSubscribeFailed: (failure) => subscriptionFailures.push(failure),
     })
-    cleanup.push(() => peer.dispose())
-    return { ...mapped, peer, journal }
+    cleanup.push(async () => {
+      await peer.dispose()
+      if (member === alice) {
+        expect(subscriptionFailures).toEqual([])
+      } else {
+        for (const failure of subscriptionFailures) {
+          expect(failure).toMatchObject({
+            topicID: localTopic,
+            permanent: false,
+            error: { code: 'HUB_PROOF_REQUIRED' },
+          })
+        }
+      }
+    })
+    return { ...mapped, peer, journal, subscriptionFailures }
   }
   if (unadopted) {
     const carol = real.members[1]
@@ -372,6 +388,7 @@ test('a rejoiner with only rendezvous authority recovers', async () => {
   expect(await finish(s.requester.peer.recover())).toMatchObject({ advanced: true })
   expect(s.bob.handle.epoch).toBe(s.alice.handle.epoch)
   expect(s.requester.delegatedPublications[0]?.params.topicID).toBe(s.topicID)
+  expect(s.requester.subscriptionFailures).toHaveLength(1)
 })
 
 test('the rejoiner receives the next commit after it proves and reauthorises', async () => {

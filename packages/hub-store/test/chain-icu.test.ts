@@ -1,12 +1,11 @@
 import { testHubChainConformance, testHubStoreConformance } from '@kumiai/hub-conformance'
 import { createMemoryStore } from '@kumiai/hub-server'
-import { afterEach, beforeEach, describe, expect, inject, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore } from '../src/index.js'
-import { createPostgresBackend } from './databases.js'
+import { icuBackend } from './databases.js'
 
-const url = inject('postgresICUURL')
-const backend = url == null ? null : createPostgresBackend(async () => url)
+const backend = icuBackend()
 
 describe.skipIf(backend == null)('chain authority with ICU English collation', () => {
   afterEach(async () => {

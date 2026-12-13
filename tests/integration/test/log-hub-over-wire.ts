@@ -3,21 +3,47 @@ import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { createNapiCrypto } from '@kokuin/crypto-napi'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
-import { HubClient } from '@kumiai/hub-client'
+import { HubClient, type ReceiveMessage } from '@kumiai/hub-client'
 import { type HubProtocol, hubErrorFromCode, type StoredMessage } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
+import { fromB64, toB64 } from '@sozai/codec'
 
 type HubTransports = DirectTransports<
   AnyServerMessageOf<HubProtocol>,
   AnyClientMessageOf<HubProtocol>
 >
 
-function fromBase64(text: string): Uint8Array {
-  const binary = atob(text)
-  const out = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-  return out
+function decodeMessage(message: ReceiveMessage): StoredMessage {
+  return {
+    sequenceID: message.sequenceID,
+    senderDID: message.senderDID,
+    topicID: message.topicID,
+    payload: fromB64(message.payload),
+    ...(message.node != null ? { nodeID: message.node } : {}),
+    ...(message.logPosition != null ? { logPosition: message.logPosition } : {}),
+    ...(message.transition != null
+      ? {
+          transition: {
+            rotation: fromB64(message.transition.rotation),
+            handover:
+              message.transition.handover != null ? fromB64(message.transition.handover) : null,
+            delegation:
+              message.transition.delegation != null ? fromB64(message.transition.delegation) : null,
+          },
+        }
+      : {}),
+  }
+}
+
+async function request<T>(call: PromiseLike<T>): Promise<T> {
+  try {
+    return await call
+  } catch (error) {
+    if (error instanceof RequestError)
+      throw hubErrorFromCode({ code: error.code, message: error.message }) ?? error
+    throw error
+  }
 }
 
 function receiveOverWire(client: HubClient): HubReceiveSubscription {
@@ -35,14 +61,7 @@ function receiveOverWire(client: HubClient): HubReceiveSubscription {
         while (!stopped) {
           const next = await reader.read()
           if (next.done || next.value == null) return
-          const message = next.value
-          yield {
-            sequenceID: message.sequenceID,
-            senderDID: message.senderDID,
-            topicID: message.topicID,
-            payload: fromBase64(message.payload),
-            ...(message.logPosition != null && { logPosition: message.logPosition }),
-          } as StoredMessage
+          yield decodeMessage(next.value)
         }
       } finally {
         reader.releaseLock()
@@ -105,46 +124,51 @@ export function createWireHub(options: { retentionSeconds?: number } = {}): Wire
     })
 
     return {
-      subscribe: async ({ topicID, retention }) => {
-        await client.subscribe({ topicID, retention })
+      subscribe: async ({ topicID, retention, proof }) => {
+        const signedProof = await proof?.()
+        await request(client.subscribe({ topicID, retention, proof: signedProof }))
       },
       unsubscribe: async ({ subscriberDID: _subscriberDID, topicID }) => {
         await client.unsubscribe({ topicID })
       },
       publish: async (params) => {
-        try {
-          return await client.publish({
+        const proof = await params.proof?.()
+        return await request(
+          client.publish({
             topicID: params.topicID,
             payload: params.payload,
-            ...(params.retain != null && { retain: params.retain }),
-            ...('expectedHead' in params && { expectedHead: params.expectedHead }),
-            ...(params.publishID != null && { publishID: params.publishID }),
-          })
-        } catch (error) {
-          if (error instanceof RequestError)
-            throw hubErrorFromCode({ code: error.code, message: error.message }) ?? error
-          throw error
-        }
+            node: params.node,
+            retain: params.retain,
+            ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
+            publishID: params.publishID,
+            proof,
+            ...(params.transition != null ? { rotation: toB64(params.transition.rotation) } : {}),
+            ...(params.transition?.handover != null
+              ? { handover: toB64(params.transition.handover) }
+              : {}),
+            ...(params.transition?.delegation != null
+              ? { delegation: toB64(params.transition.delegation) }
+              : {}),
+          }),
+        )
       },
       fetchTopic: async (params) => {
-        const result = await client.fetchTopic({
-          topicID: params.topicID,
-          ...(params.after != null && { after: params.after }),
-          ...(params.limit != null && { limit: params.limit }),
-        })
+        const proof = await params.proof?.()
+        const result = await request(
+          client.fetchTopic({
+            topicID: params.topicID,
+            node: params.node,
+            after: params.after,
+            limit: params.limit,
+            liveHead: params.liveHead,
+            proof,
+          }),
+        )
         return {
-          messages: result.messages.map(
-            (message) =>
-              ({
-                sequenceID: message.sequenceID,
-                senderDID: message.senderDID,
-                topicID: message.topicID,
-                payload: fromBase64(message.payload),
-              }) as StoredMessage,
+          ...result,
+          messages: result.messages.map((message) =>
+            decodeMessage({ ...message, logPosition: message.sequenceID }),
           ),
-          head: result.head ?? null,
-          oldest: result.oldest ?? null,
-          gap: result.gap,
         }
       },
       receive: () => {
