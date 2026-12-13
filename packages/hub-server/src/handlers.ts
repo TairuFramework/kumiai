@@ -844,13 +844,12 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       let phase: 'draining' | 'live' = 'draining'
       const liveBuffer: Array<{ frame: ReceiveFrame; binding: TopicBinding | null | undefined }> =
         []
-      let lastServed = ''
+      const startupDelivered = new Set<string>()
       let pending = 0
       let tornDown = false
       let writeChain: Promise<void> = Promise.resolve()
 
       const inFlight = new Map<string, number>()
-      const delivered = new Set<string>()
       const credit = new ReceiveCredit({
         frames: receiveWindow,
         bytes: receiveWindowBytes,
@@ -940,6 +939,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         if (tornDown) return
         logUnackedFrames()
         tornDown = true
+        startupDelivered.clear()
         inFlight.clear()
         credit.close()
         if (receiveToken != null)
@@ -957,7 +957,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         frame: ReceiveFrame
         binding: TopicBinding | null | undefined
       }): void {
-        if (tornDown) return
+        if (tornDown || startupDelivered.has(frame.sequenceID)) return
         pending++
         if (pending > receiveBufferLimit) {
           finish()
@@ -966,6 +966,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         writeChain = writeChain.then(async () => {
           if (tornDown) return
           try {
+            if (startupDelivered.has(frame.sequenceID)) return
             const bytes = frameBytes(frame)
             if (!(await credit.acquire(bytes))) return
             if (tornDown) return
@@ -976,9 +977,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             }
             if (tornDown) return
             inFlight.set(frame.sequenceID, bytes)
-            delivered.add(frame.sequenceID)
             await writer.write(frame)
-            if (frame.sequenceID > lastServed) lastServed = frame.sequenceID
+            if (!tornDown && phase === 'draining') startupDelivered.add(frame.sequenceID)
           } catch {
             finish()
           } finally {
@@ -1023,7 +1023,6 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             } catch (error) {
               storeErrorReporter({ method: 'ack', did: clientDID, error })
             }
-            for (const id of ack) delivered.delete(id)
           }
         }
       })()
@@ -1076,13 +1075,14 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           }
           const batch = liveBuffer.splice(0)
           for (const entry of batch) {
-            if (entry.frame.sequenceID > lastServed) pushWrite(entry)
+            pushWrite(entry)
           }
           await writeChain
         }
       } catch (error) {
         if (!tornDown) logUnackedFrames()
         tornDown = true
+        startupDelivered.clear()
         inFlight.clear()
         credit.close()
         if (receiveToken != null)

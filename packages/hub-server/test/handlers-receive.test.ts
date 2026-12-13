@@ -206,6 +206,399 @@ function frame(seq: string, topic = 'topic:1'): StoredMessage {
 }
 
 describe('hub/v1/receive delivery ordering (H1)', () => {
+  test.each(['live', 'buffered flush'] as const)(
+    'a lower notification delayed until %s after an empty fetch is delivered once',
+    async (releasePhase) => {
+      const base = createMemoryStore()
+      const fetched = Promise.withResolvers<void>()
+      const releaseFetch = Promise.withResolvers<void>()
+      const committed = Promise.withResolvers<void>()
+      const releaseNotification = Promise.withResolvers<void>()
+      const higherWritten = Promise.withResolvers<void>()
+      const releaseWrite = Promise.withResolvers<void>()
+      const receivedAll = Promise.withResolvers<void>()
+      let holdFetch = true
+      let holdNotification = true
+      const store: HubStore = {
+        ...base,
+        async fetch(params) {
+          const result = await base.fetch(params)
+          if (holdFetch) {
+            holdFetch = false
+            expect(result.messages).toEqual([])
+            expect(result.hasMore).not.toBe(true)
+            fetched.resolve()
+            await releaseFetch.promise
+          }
+          return result
+        },
+        async getSubscribers(params) {
+          if (holdNotification) {
+            holdNotification = false
+            committed.resolve()
+            await releaseNotification.promise
+          }
+          return base.getSubscribers(params)
+        },
+      }
+      const topicID = 'topic:empty-snapshot'
+      await store.subscribe({ subscriberDID: DID, topicID })
+      const handlers = createHandlers({
+        serverDID: 'did:key:hub',
+        registry: new HubClientRegistry(),
+        store,
+      })
+      const controller = new AbortController()
+      const written: Array<{ sequenceID: string }> = []
+      const done = handlers['hub/v1/receive'](
+        receiveCtx({
+          acks: ackStream([]),
+          signal: controller.signal,
+          writable: new WritableStream({
+            async write(message) {
+              written.push(message)
+              if (message.sequenceID === '000000000002') {
+                higherWritten.resolve()
+                if (releasePhase === 'buffered flush') await releaseWrite.promise
+              }
+              if (message.sequenceID === '000000000003') receivedAll.resolve()
+            },
+          }),
+        }),
+      )
+      onTestFinished(async () => {
+        releaseFetch.resolve()
+        releaseNotification.resolve()
+        releaseWrite.resolve()
+        controller.abort()
+        await done
+      })
+      const publish = () =>
+        handlers['hub/v1/publish']({
+          message: { payload: { iss: 'did:key:publisher' } },
+          param: { topicID, payload: 'AQID' },
+        } as never)
+
+      await fetched.promise
+      const delayed = publish()
+      await committed.promise
+      const higher = await publish()
+      releaseFetch.resolve()
+      await higherWritten.promise
+      if (releasePhase === 'live') await setImmediate()
+      releaseNotification.resolve()
+      const lower = await delayed
+      releaseWrite.resolve()
+      const following = await publish()
+      await receivedAll.promise
+      await setImmediate()
+      controller.abort()
+      await done
+
+      const published = [lower, higher, following].map((message) => message.sequenceID)
+      expect(written.map((message) => message.sequenceID)).toEqual([
+        higher.sequenceID,
+        lower.sequenceID,
+        following.sequenceID,
+      ])
+      expect(new Set(written.map((message) => message.sequenceID)).size).toBe(published.length)
+      const replayed: Array<{ sequenceID: string }> = []
+      const replayedAll = Promise.withResolvers<void>()
+      const reconnect = new AbortController()
+      const reconnected = handlers['hub/v1/receive'](
+        receiveCtx({
+          acks: ackStream([]),
+          signal: reconnect.signal,
+          writable: new WritableStream({
+            write(message) {
+              replayed.push(message)
+              if (replayed.length === published.length) replayedAll.resolve()
+            },
+          }),
+        }),
+      )
+      onTestFinished(async () => {
+        reconnect.abort()
+        await reconnected
+      })
+      await replayedAll.promise
+      reconnect.abort()
+      await reconnected
+      expect(replayed.map((message) => message.sequenceID)).toEqual(published)
+    },
+  )
+
+  test('a frame skipped by drain authorization can be delivered below a higher drained sequence', async () => {
+    const base = createMemoryStore()
+    const committed = Promise.withResolvers<void>()
+    const releaseDrain = Promise.withResolvers<void>()
+    const releaseNotification = Promise.withResolvers<void>()
+    const higherWritten = Promise.withResolvers<void>()
+    const receivedAll = Promise.withResolvers<void>()
+    let holdNotification = true
+    let denyLower = true
+    const lowerTopicID = 'topic:authorization-hole'
+    const higherTopicID = 'topic:allowed'
+    const store: HubStore = {
+      ...base,
+      async listPendingChains(params) {
+        await releaseDrain.promise
+        return base.listPendingChains(params)
+      },
+      async getSubscribers(params) {
+        if (holdNotification) {
+          holdNotification = false
+          committed.resolve()
+          await releaseNotification.promise
+        }
+        return base.getSubscribers(params)
+      },
+    }
+    await store.subscribe({ subscriberDID: DID, topicID: lowerTopicID })
+    await store.subscribe({ subscriberDID: DID, topicID: higherTopicID })
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      registry: new HubClientRegistry(),
+      store,
+      receiveAuthCacheTTL: 0,
+      authorize(req) {
+        if (req.action === 'receive/deliver' && req.topicID === lowerTopicID && denyLower) {
+          denyLower = false
+          return false
+        }
+        return true
+      },
+    })
+    const controller = new AbortController()
+    const written: Array<{ sequenceID: string }> = []
+    const done = handlers['hub/v1/receive'](
+      receiveCtx({
+        acks: ackStream([]),
+        signal: controller.signal,
+        writable: new WritableStream({
+          write(message) {
+            written.push(message)
+            if (message.sequenceID === '000000000002') higherWritten.resolve()
+            if (message.sequenceID === '000000000003') receivedAll.resolve()
+          },
+        }),
+      }),
+    )
+    onTestFinished(async () => {
+      releaseDrain.resolve()
+      releaseNotification.resolve()
+      controller.abort()
+      await done
+    })
+    const publish = (topicID: string) =>
+      handlers['hub/v1/publish']({
+        message: { payload: { iss: 'did:key:publisher' } },
+        param: { topicID, payload: 'AQID' },
+      } as never)
+
+    const delayed = publish(lowerTopicID)
+    await committed.promise
+    const higher = await publish(higherTopicID)
+    releaseDrain.resolve()
+    await higherWritten.promise
+    await setImmediate()
+    releaseNotification.resolve()
+    const lower = await delayed
+    const following = await publish(higherTopicID)
+    await receivedAll.promise
+    await setImmediate()
+    controller.abort()
+    await done
+    expect(written.map((message) => message.sequenceID)).toEqual([
+      higher.sequenceID,
+      lower.sequenceID,
+      following.sequenceID,
+    ])
+    expect(new Set(written.map((message) => message.sequenceID)).size).toBe(3)
+  })
+
+  test.each([false, true])(
+    'a publish notification delayed past the drain is delivered once (acknowledged: %s)',
+    async (acknowledged) => {
+      const base = createMemoryStore()
+      const committed = Promise.withResolvers<void>()
+      const releaseNotification = Promise.withResolvers<void>()
+      const drained = Promise.withResolvers<void>()
+      const receivedAll = Promise.withResolvers<void>()
+      const acked = Promise.withResolvers<void>()
+      let holdNotification = true
+      const store: HubStore = {
+        ...base,
+        async listPendingChains(params) {
+          await committed.promise
+          return base.listPendingChains(params)
+        },
+        async getSubscribers(params) {
+          if (holdNotification) {
+            holdNotification = false
+            committed.resolve()
+            await releaseNotification.promise
+          }
+          return base.getSubscribers(params)
+        },
+        async ack(params) {
+          await base.ack(params)
+          acked.resolve()
+        },
+      }
+      const topicID = 'topic:delayed'
+      await store.subscribe({ subscriberDID: DID, topicID })
+      const handlers = createHandlers({
+        serverDID: 'did:key:hub',
+        registry: new HubClientRegistry(),
+        store,
+        receiveWindow: acknowledged ? 1 : 10,
+      })
+      const controller = new AbortController()
+      const written: Array<{ sequenceID: string }> = []
+      const acks = new TransformStream<{ ack: Array<string> }>()
+      const ackWriter = acks.writable.getWriter()
+      const done = handlers['hub/v1/receive']({
+        message: { payload: { iss: DID } },
+        param: {},
+        readable: acks.readable,
+        signal: controller.signal,
+        writable: new WritableStream<{ sequenceID: string; payload: string }>({
+          write(message) {
+            written.push(message)
+            if (acknowledged) void ackWriter.write({ ack: [message.sequenceID] })
+            if (message.payload === toB64(new Uint8Array([0]))) drained.resolve()
+            if (message.payload === toB64(new Uint8Array([4]))) receivedAll.resolve()
+          },
+        }),
+      } as never)
+      onTestFinished(async () => {
+        releaseNotification.resolve()
+        controller.abort()
+        await done
+      })
+      const publish = (index: number) =>
+        handlers['hub/v1/publish']({
+          message: { payload: { iss: 'did:key:publisher' } },
+          param: { topicID, payload: toB64(new Uint8Array([index])) },
+        } as never)
+
+      const publishing = publish(0)
+      await drained.promise
+      if (acknowledged) await acked.promise
+      await setImmediate()
+      releaseNotification.resolve()
+      const published = [await publishing]
+      for (let index = 1; index < 5; index++) published.push(await publish(index))
+      await receivedAll.promise
+      await setImmediate()
+      controller.abort()
+      await done
+
+      expect(written.map((message) => message.sequenceID)).toEqual(
+        published.map((message) => message.sequenceID),
+      )
+      expect(new Set(written.map((message) => message.sequenceID)).size).toBe(published.length)
+
+      if (!acknowledged) {
+        const replayed: Array<{ sequenceID: string }> = []
+        const replayedAll = Promise.withResolvers<void>()
+        const reconnect = new AbortController()
+        const reconnected = handlers['hub/v1/receive'](
+          receiveCtx({
+            acks: ackStream([]),
+            signal: reconnect.signal,
+            writable: new WritableStream({
+              write(message) {
+                replayed.push(message)
+                if (replayed.length === published.length) replayedAll.resolve()
+              },
+            }),
+          }),
+        )
+        onTestFinished(async () => {
+          reconnect.abort()
+          await reconnected
+        })
+        await replayedAll.promise
+        reconnect.abort()
+        await reconnected
+        expect(replayed.map((message) => message.sequenceID)).toEqual(
+          published.map((message) => message.sequenceID),
+        )
+      }
+    },
+  )
+
+  test('a distinct delayed live publication is delivered even after a higher live sequence', async () => {
+    const base = createMemoryStore()
+    const opened = Promise.withResolvers<void>()
+    const committed = Promise.withResolvers<void>()
+    const releaseNotification = Promise.withResolvers<void>()
+    const receivedAll = Promise.withResolvers<void>()
+    let holdNotification = true
+    const store: HubStore = {
+      ...base,
+      async listPendingChains(params) {
+        opened.resolve()
+        return base.listPendingChains(params)
+      },
+      async getSubscribers(params) {
+        if (holdNotification) {
+          holdNotification = false
+          committed.resolve()
+          await releaseNotification.promise
+        }
+        return base.getSubscribers(params)
+      },
+    }
+    const topicID = 'topic:delayed-live'
+    await store.subscribe({ subscriberDID: DID, topicID })
+    const handlers = createHandlers({
+      serverDID: 'did:key:hub',
+      registry: new HubClientRegistry(),
+      store,
+    })
+    const controller = new AbortController()
+    const written: Array<{ sequenceID: string }> = []
+    const done = handlers['hub/v1/receive'](
+      receiveCtx({
+        acks: ackStream([]),
+        signal: controller.signal,
+        writable: new WritableStream({
+          write(message) {
+            written.push(message)
+            if (message.sequenceID === '000000000003') receivedAll.resolve()
+          },
+        }),
+      }),
+    )
+    onTestFinished(async () => {
+      releaseNotification.resolve()
+      controller.abort()
+      await done
+    })
+    await opened.promise
+    await setImmediate()
+    const publish = () =>
+      handlers['hub/v1/publish']({
+        message: { payload: { iss: 'did:key:publisher' } },
+        param: { topicID, payload: 'AQID' },
+      } as never)
+    const delayed = publish()
+    await committed.promise
+    const higher = await publish()
+    releaseNotification.resolve()
+    const lower = await delayed
+    const following = await publish()
+    await receivedAll.promise
+    expect(written.map((message) => message.sequenceID)).toEqual([
+      higher.sequenceID,
+      lower.sequenceID,
+      following.sequenceID,
+    ])
+  })
+
   test('a frame pushed live during the drain is delivered once, after the backlog, in order', async () => {
     let openGate: () => void = () => {}
     const gate = new Promise<void>((resolve) => {

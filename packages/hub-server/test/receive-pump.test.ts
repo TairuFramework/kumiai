@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { HubKeyPair, HubStatement } from '@kumiai/hub-chain'
 import {
   deriveBoundTopicID,
@@ -197,6 +198,63 @@ async function until(check: () => boolean | Promise<boolean>) {
 }
 
 describe('chain receive pump', () => {
+  test('a bound publish notification delayed past the drain does not redeliver the pending frame', async () => {
+    const base = createMemoryStore()
+    const committed = Promise.withResolvers<void>()
+    const releaseNotification = Promise.withResolvers<void>()
+    const drained = Promise.withResolvers<void>()
+    const receivedAll = Promise.withResolvers<void>()
+    let holdNotification = true
+    const store: HubStore = {
+      ...base,
+      async listPendingChains(params) {
+        await committed.promise
+        return base.listPendingChains(params)
+      },
+      async getSubscribers(params) {
+        if (holdNotification) {
+          holdNotification = false
+          committed.resolve()
+          await releaseNotification.promise
+        }
+        return base.getSubscribers(params)
+      },
+    }
+    const f = await fixture({ store })
+    const abort = new AbortController()
+    const written: Array<{ sequenceID: string }> = []
+    const done = f.handlers['hub/v1/receive']({
+      message: { payload: { iss: WITNESS } },
+      param: {},
+      signal: abort.signal,
+      readable: new ReadableStream(),
+      writable: new WritableStream<{ sequenceID: string }>({
+        write(frame) {
+          written.push(frame)
+          if (written.length === 1) drained.resolve()
+          if (written.length === 5) receivedAll.resolve()
+        },
+      }),
+    } as never)
+    onTestFinished(async () => {
+      releaseNotification.resolve()
+      abort.abort()
+      await done
+    })
+    const publishing = f.send()
+    await drained.promise
+    await nextTurn()
+    releaseNotification.resolve()
+    const published = [...(await publishing), ...(await f.send(4))]
+    await receivedAll.promise
+    await nextTurn()
+    abort.abort()
+    await done
+
+    expect(written.map((frame) => frame.sequenceID)).toEqual(published)
+    expect(new Set(written.map((frame) => frame.sequenceID)).size).toBe(published.length)
+  })
+
   test('a pump run with no chain change reads no full view', async () => {
     const f = await fixture()
     const views = vi.spyOn(f.store, 'getChainView')
