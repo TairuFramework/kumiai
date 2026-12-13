@@ -1,5 +1,5 @@
 import { digestOf, type FoldResult, isCanonicalizable } from '@kokuin/controller'
-import { nobleCrypto } from '@kokuin/crypto'
+import { type CryptoProvider, nobleCrypto } from '@kokuin/crypto'
 import type { CryptoOptions } from '@kokuin/token'
 
 import { foldControllerLog } from './controller-log.js'
@@ -9,7 +9,7 @@ import type { YieldOptions } from './types.js'
 
 type RecordedFold = {
   controller: string
-  crypto: CryptoOptions['crypto']
+  crypto: CryptoProvider | undefined
   digest: string
   result: Promise<FoldResult>
 }
