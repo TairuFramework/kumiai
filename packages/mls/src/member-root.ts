@@ -8,7 +8,6 @@ import {
   type MemberState,
   type SignedEvent,
 } from '@kokuin/controller'
-import type { CryptoProvider } from '@kokuin/crypto'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
 import { capabilityKey, readCapability } from './capability.js'
@@ -17,7 +16,13 @@ import type { FoldOk } from './controller-ingest.js'
 import { effectDelta } from './controller-ingest.js'
 import { currentChainSegment, foldControllerLog } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+  resolveControllerHead,
+} from './embedded-resolver.js'
 import { LeafBindingError, RevokeProofError } from './errors.js'
+import { recordedProjectionFold } from './recorded-fold.js'
 import type { ControllerProjection, DeviceRegistry, RevokedEffect } from './registry.js'
 import type { YieldOptions } from './types.js'
 
@@ -92,7 +97,7 @@ export function memberRootsOf({
 type FoldedLogParams = {
   controller: string
   log: ControllerLog
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 async function foldedLog({ controller, log, options }: FoldedLogParams) {
@@ -120,7 +125,7 @@ type EffectProofs = {
 type EffectProofsParams = {
   did: string
   log: ControllerLog
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 async function effectProofs({ did, log, options }: EffectProofsParams): Promise<EffectProofs> {
@@ -254,7 +259,8 @@ export type EffectOfParams = {
   log: ControllerLog
   claim: EffectClaim
   genFloor: number
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function effectOf({
@@ -270,10 +276,14 @@ export async function effectOf({
 export type EffectProofContextParams = {
   controller: string
   log: ControllerLog
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function effectProofContext({ controller, log, options }: EffectProofContextParams) {
+  options = {
+    ...options,
+    controllerHeadCache: options?.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const did = normalizeDID(controller)
   log = { ...log, chain: currentChainSegment(log.chain) }
   const proofs = await effectProofs({ did, log, options })
@@ -290,7 +300,8 @@ export type ClaimsForParams = {
   recorded: ControllerLog | undefined
   merged: ControllerLog
   genFloor: number
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function claimsFor({
@@ -312,7 +323,7 @@ type ClaimsWithProofsParams = {
   merged: ControllerLog
   genFloor: number
   proofs: EffectProofs
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 async function claimsWithProofs({
@@ -422,46 +433,14 @@ export type MemberRootStatus =
   | { status: 'removed' }
   | { status: 'unavailable'; why: 'no-log' | 'saturated' | 'unknown-incarnation' | 'prefix' }
 
-const projectionFolds = new WeakMap<
-  ControllerProjection,
-  {
-    folded: FoldResult
-    crypto: CryptoProvider | undefined
-    log: ControllerLog
-    chainLength: number
-    eventsLength: number
-  }
->()
-
 export type ProjectionFoldParams = {
   controller: string
   projection: ControllerProjection | undefined
-  options?: CryptoOptions & YieldOptions
+  options?: ControllerHeadResolutionOptions & CryptoOptions & YieldOptions
 }
 
 export async function projectionFold({ controller, projection, options }: ProjectionFoldParams) {
-  const log = projection?.recordedLog
-  if (projection == null || log == null) return undefined
-  const cached = projectionFolds.get(projection)
-  if (
-    cached != null &&
-    cached.crypto === options?.crypto &&
-    cached.log === log &&
-    cached.chainLength === log.chain.length &&
-    cached.eventsLength === log.events.length
-  )
-    return cached.folded
-  const chainLength = log.chain.length
-  const eventsLength = log.events.length
-  const folded = await foldControllerLog({ did: controller, log, options })
-  projectionFolds.set(projection, {
-    folded,
-    crypto: options?.crypto,
-    log,
-    chainLength,
-    eventsLength,
-  })
-  return folded
+  return recordedProjectionFold({ controller, projection, options })
 }
 
 export type EffectiveAttestingMembersParams = {
@@ -489,7 +468,8 @@ export type MemberRootStatusParams = {
   registry: DeviceRegistry
   controller: string
   root: MemberRoot
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function memberRootStatus({
@@ -540,7 +520,8 @@ export type EffectiveAuthorityOfParams = {
   leaf: LeafRef
   registry: DeviceRegistry
   controller: string
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function effectiveAuthorityOf({
@@ -553,6 +534,7 @@ export async function effectiveAuthorityOf({
   | { status: 'removed' }
   | { status: 'unavailable' }
 > {
+  options.controllerHeadCache ??= createControllerHeadCache()
   const did = normalizeDID(controller)
   if (normalizeDID(leaf.binding.id) !== did) return { status: 'unavailable' }
   const roots = memberRootsOf({ tokens: options.tokens, binding: leaf.binding, leafDID: leaf.did })
@@ -569,7 +551,14 @@ export async function effectiveAuthorityOf({
     projection?.recordedLog == null ? undefined : currentChainSegment(projection.recordedLog.chain)
   if (
     chain != null &&
-    currentChainSegment(leaf.binding.prefix).some((signed, index) => {
+    currentChainSegment(
+      await resolveControllerHead({
+        ...options,
+        registry,
+        controllerID: leaf.binding.id,
+        head: leaf.binding.head,
+      }),
+    ).some((signed, index) => {
       const recorded = chain[index]
       return recorded == null || digestOf(recorded.event) !== digestOf(signed.event)
     })
@@ -617,7 +606,8 @@ export type CascadeOfParams = {
   before: DeviceRegistry
   after: DeviceRegistry
   controller: string
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function cascadeOf({
@@ -632,6 +622,7 @@ export async function cascadeOf({
   removed: Array<RemovedEffect>
   removeLeafIndices: Array<number>
 }> {
+  options.controllerHeadCache ??= createControllerHeadCache()
   const revoked: Array<RevokedEffect> = claims
     .filter((claim) => claim.kind === 'deny')
     .map((claim) => ({ did: normalizeDID(claim.did) }))

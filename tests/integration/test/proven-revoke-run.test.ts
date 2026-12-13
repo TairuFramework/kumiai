@@ -1,3 +1,4 @@
+import type { SignedEvent } from '@kokuin/controller'
 import type { OwnIdentity } from '@kokuin/token'
 import { deriveChainID, hubKeyPairFromSeed, verifyHubStatement } from '@kumiai/hub-chain'
 import {
@@ -23,11 +24,12 @@ import {
 } from './app-lane-e2e.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { revokeChain } from './fixtures/controller-chain.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 const fixture = (await import('./fixtures/lifecycle.js')) as {
   agent(byte: number): OwnIdentity
-  inception: ControllerBinding['prefix'][number]
+  inception: SignedEvent
   timedBinding(params: {
     identity: OwnIdentity
     iat: number
@@ -105,7 +107,10 @@ async function setup(anchored = false) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries: carolSlot.resolve },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: carolSlot.resolve,
+    },
   })
   const revoke = await revokeChain({
     seed: controller.controllerSeed,

@@ -14,6 +14,7 @@ import { expect, test } from 'vitest'
 
 import { fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
 import { agent, buildEpoch, trustedGrant } from './fixtures/controller.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 async function deviceFixture(members = 1) {
   const iat = Math.floor(Date.now() / 1000)
@@ -21,7 +22,7 @@ async function deviceFixture(members = 1) {
   return epoch.members.map((member) => {
     const controller: ControllerBinding = {
       id: epoch.did,
-      prefix: epoch.log.chain,
+      head: fixtureHead(epoch.log.chain),
       member: { add: member.add, g: 0 },
       iat,
     }
@@ -74,7 +75,7 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
   const parent = await trustedGrant(creator, epoch.log.chain)
   const root: ControllerBinding = {
     id: epoch.did,
-    prefix: epoch.log.chain,
+    head: fixtureHead(epoch.log.chain),
     capabilityDigest: rememberToken(parent),
   }
   const delegatedDevice = async (seed: number) => {
@@ -90,11 +91,12 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
       parent,
     })
     return {
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity,
       controller: {
         id: epoch.did,
-        prefix: epoch.log.chain,
+        head: fixtureHead(epoch.log.chain),
         capabilityDigest: rememberToken(capability),
         holderGrantDigest: rememberToken(holder),
       },
@@ -103,6 +105,7 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
   }
   let group = (
     await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: creator,
       groupID: 'xwing-size-limits',
@@ -157,6 +160,7 @@ test('largestGroupCommitAndWelcomeFitOnePublish', async () => {
   const welcome = toB64(added.welcomeMessage)
   expect(welcome.length).toBeLessThanOrEqual(limit)
   const joined = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: newcomer.identity,
     invite,
     welcome: added.welcomeMessage,

@@ -152,6 +152,7 @@ export class RegistryMutations<TScope> {
                 volatile: serializeGroupState(source).mlsState,
               })
             source = await restoreGroupState({
+              resolveControllerChain: this.#params.core.resolverFor(scope),
               serialized,
               crypto: this.#params.core.crypto,
               yield: !this.#params.core.scopes.isTransactionBound(scope),
@@ -224,6 +225,7 @@ export class RegistryMutations<TScope> {
           const active = entry.intent
           return {
             working: source.clone({
+              resolveControllerChain: this.#params.core.resolverFor(scope),
               ...(options?.entrySlot != null || options?.resolveLedgerEntries != null
                 ? {
                     resolveLedgerEntries:
@@ -531,6 +533,7 @@ export class RegistryMutations<TScope> {
                   volatile: serializeGroupState(current).mlsState,
                 })
                 const handle = await restoreGroupState({
+                  resolveControllerChain: this.#params.core.resolverFor(scope),
                   serialized: live,
                   yield: !this.#params.core.scopes.isTransactionBound(scope),
                   crypto: this.#params.core.crypto,
@@ -543,6 +546,8 @@ export class RegistryMutations<TScope> {
                     hwm: senderHWM ?? 0,
                   }),
                 )
+                const baseResolver = this.#params.core.resolverFor(this.#params.core.scopes.base)
+                if (baseResolver != null) handle.setControllerChainResolver(baseResolver)
                 entry.handle = handle
                 entry.senderLease = senderHWM == null ? null : { epoch: live.epoch, hwm: senderHWM }
                 this.#params.snapshots.publishCommitted(groupID, { handle, version: written })

@@ -32,6 +32,7 @@ import {
   fixtureLookup,
   fixtureOptions,
 } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   constructFromEngine,
   decodeEngine,
@@ -90,7 +91,12 @@ async function fixture() {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries, onLedgerEntries, commitPolicy },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries,
+      onLedgerEntries,
+      commitPolicy,
+    },
   })
   added.newGroup.confirmAdopted()
   return { sender: added.newGroup, receiver, alice, bob, tokens }

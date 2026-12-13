@@ -5,6 +5,7 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { asControllerLog } from '../src/controller-log.js'
 import { verifyManagementCapability } from '../src/engine/authentication.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { buildManagementCapability } from './fixtures/management-capability.js'
 
 const manager = createSigningIdentity({ privateKey: new Uint8Array(32).fill(51) })
@@ -17,8 +18,9 @@ describe('verifyManagementCapability', () => {
     })
     expect(
       await verifyManagementCapability({
+        resolveControllerChain: fixtureResolveControllerChain,
         capability: cap.capability,
-        prefix: cap.prefix,
+        head: fixtureHead(cap.prefix),
         controllerID: cap.controllerID,
         audience: manager.id,
         leafKey: manager.publicKey,
@@ -34,8 +36,9 @@ describe('verifyManagementCapability', () => {
     })
     expect(
       await verifyManagementCapability({
+        resolveControllerChain: fixtureResolveControllerChain,
         capability: cap.capability,
-        prefix: cap.prefix,
+        head: fixtureHead(cap.prefix),
         controllerID: cap.controllerID,
         audience: manager.id,
         leafKey: manager.publicKey,
@@ -51,8 +54,9 @@ describe('verifyManagementCapability', () => {
     })
     expect(
       await verifyManagementCapability({
+        resolveControllerChain: fixtureResolveControllerChain,
         capability: cap.capability,
-        prefix: cap.prefix,
+        head: fixtureHead(cap.prefix),
         controllerID: cap.controllerID,
         audience: manager.id,
         leafKey: manager.publicKey,
@@ -67,8 +71,9 @@ describe('verifyManagementCapability', () => {
     })
     expect(
       await verifyManagementCapability({
+        resolveControllerChain: fixtureResolveControllerChain,
         capability: cap.capability,
-        prefix: cap.prefix,
+        head: fixtureHead(cap.prefix),
         controllerID: cap.controllerID,
         audience: manager.id,
         leafKey: manager.publicKey,
@@ -83,8 +88,9 @@ describe('verifyManagementCapability', () => {
     })
     expect(
       await verifyManagementCapability({
+        resolveControllerChain: fixtureResolveControllerChain,
         capability: cap.capability,
-        prefix: cap.prefix,
+        head: fixtureHead(cap.prefix),
         controllerID: cap.controllerID,
         audience: manager.id,
         leafKey: manager.publicKey,
@@ -118,6 +124,7 @@ test('rejects a management grant naming another subject', async () => {
   try {
     expect(
       await verifyManagementCapability({
+        resolveControllerChain: fixtureResolveControllerChain,
         ...f,
         capability: `${token.data}.${token.signature}`,
         audience: manager.id,
@@ -137,7 +144,12 @@ test('management verdicts use issuance time rather than receiver clocks', async 
   })
   const clock = vi.spyOn(Date, 'now')
   const verify = () =>
-    verifyManagementCapability({ ...f, audience: manager.id, leafKey: manager.publicKey })
+    verifyManagementCapability({
+      resolveControllerChain: fixtureResolveControllerChain,
+      ...f,
+      audience: manager.id,
+      leafKey: manager.publicKey,
+    })
   try {
     clock.mockReturnValue(0)
     const a = await verify()
@@ -173,6 +185,7 @@ test('management capabilities remain root-only with a well-formed member claim',
   })
   expect(
     await verifyManagementCapability({
+      resolveControllerChain: fixtureResolveControllerChain,
       ...cap,
       capability: `${capability.data}.${capability.signature}`,
       audience: manager.id,

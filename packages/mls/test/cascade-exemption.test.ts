@@ -31,6 +31,7 @@ import {
   rememberToken,
 } from './fixtures/capability-tokens.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
+import { fixtureHead } from './fixtures/controller-head.js'
 import { engineState } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
@@ -733,7 +734,7 @@ describe('renewal order', () => {
     })
     const wrongKey: ControllerBinding = {
       id: controllerID,
-      prefix: [inception],
+      head: fixtureHead([inception]),
       capabilityDigest: rememberToken(
         stringifyToken(
           await controller.signToken({
@@ -766,7 +767,7 @@ describe('renewal order', () => {
     })
     const otherController: ControllerBinding = {
       id: otherID,
-      prefix: [otherInception],
+      head: fixtureHead([otherInception]),
       capabilityDigest: rememberToken(
         stringifyToken(
           await other.signToken({

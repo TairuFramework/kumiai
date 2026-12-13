@@ -25,6 +25,7 @@ import {
   sealLedger,
 } from '../src/recovery.js'
 import type { Invite } from '../src/types.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 type Fixture = {
@@ -69,7 +70,11 @@ async function inviteMember({
     permission: 'member',
   })
   fixture.publish(invite)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: invitee })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: invitee,
+  })
   const commit = await commitInvite({
     now: Date.now,
     group: admin,
@@ -84,7 +89,10 @@ async function inviteMember({
     invite,
     welcome: commit.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: fixture.resolveLedgerEntries,
+    },
   })
   return { admin: commit.newGroup, group }
 }
@@ -96,6 +104,7 @@ async function threeMemberGroup(groupID: string) {
   const carol = randomIdentity()
 
   const { group: created } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: alice,
     groupID,
@@ -317,6 +326,7 @@ describe('sealed ledger gather', () => {
 
     const outsider = randomIdentity()
     const { group: outsiderGroup } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: outsider,
       groupID: 'ledger-roster',
@@ -357,6 +367,7 @@ describe('sealed ledger gather', () => {
       reason: 'unverified',
     })
     const { group: elsewhere } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: outsider,
       groupID: 'ledger-roster-other',
@@ -408,6 +419,7 @@ describe('sealed ledger gather', () => {
   test('an empty ledger seals and opens as an empty ledger', async () => {
     const alice = randomIdentity()
     const { group: aliceGroup } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'ledger-empty',

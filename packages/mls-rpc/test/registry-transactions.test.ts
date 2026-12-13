@@ -18,6 +18,7 @@ import {
   processWelcome,
   renewLeaf,
   restoreGroupState,
+  restoreGroupStateForDeletion,
   revokeWithProof,
   serializeGroupState,
 } from '@kumiai/mls'
@@ -35,6 +36,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { fixtureOptions, rememberToken } from './fixtures/capability-tokens.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   createManualScheduler,
   createRegistryGroup,
@@ -44,10 +46,15 @@ import {
 
 vi.mock('@kumiai/mls', async (importOriginal) => {
   const original = await importOriginal<typeof mls>()
-  return { ...original, restoreGroupState: vi.fn(original.restoreGroupState) }
+  return {
+    ...original,
+    restoreGroupState: vi.fn(original.restoreGroupState),
+    restoreGroupStateForDeletion: vi.fn(original.restoreGroupStateForDeletion),
+  }
 })
 
 const restores = vi.mocked(restoreGroupState)
+const deletionRestores = vi.mocked(restoreGroupStateForDeletion)
 const runtime = createRuntime()
 const groups: Array<RegistryGroup> = []
 const registries: Array<GroupHandleRegistry<MemoryScope>> = []
@@ -73,6 +80,7 @@ async function setup(options: { emptyLedger?: boolean } = {}) {
   })
   if (options.emptyLedger === true) {
     const { group: fresh } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: creator.identity,
       groupID: group.groupID,
@@ -90,7 +98,10 @@ async function setup(options: { emptyLedger?: boolean } = {}) {
     serialized = serializeGroupState(built.newGroup)
   }
   if (options.emptyLedger === true) {
-    const initial = await restoreGroupState({ serialized: { ...serialized, ledgerEntries: '[]' } })
+    const initial = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized: { ...serialized, ledgerEntries: '[]' },
+    })
     await alice.registry.seed({ groupID, handle: initial, scope: alice.world.scopes.base })
   }
   const scopes = alice.world.scopes
@@ -904,12 +915,13 @@ test('a caller transaction cannot publish a sender behind intervening live sends
 })
 
 test.each(['restore count', 'restart state'])(
-  'a rolled-back cold delete restores once and leaves restartable state (%s)',
+  'a rolled-back cold delete separates live and deletion restores and leaves restartable state (%s)',
   async (check) => {
     const s = await setup()
     const registry = restart(s.bob)
     const scopes = s.bob.world.scopes
     restores.mockClear()
+    deletionRestores.mockClear()
     const rollback = new Error('abort delete')
     await expect(
       scopes.withTransaction(scopes.base, async (scope) => {
@@ -918,7 +930,13 @@ test.each(['restore count', 'restart state'])(
         throw rollback
       }),
     ).rejects.toBe(rollback)
-    if (check === 'restore count') expect(restores).toHaveBeenCalledTimes(1)
+    if (check === 'restore count') {
+      expect(restores).toHaveBeenCalledTimes(1)
+      expect(deletionRestores).toHaveBeenCalledTimes(1)
+      expect(restores.mock.invocationCallOrder[0]).toBeLessThan(
+        deletionRestores.mock.invocationCallOrder[0] ?? 0,
+      )
+    }
     const restarted = restart(s.bob)
     const first = await restarted.readHandle({ groupID: s.groupID, fn: (handle) => handle })
     expect(Number(first.epoch)).toBe(2)
@@ -1196,7 +1214,7 @@ async function boundGroup(s: BoundGroupParams) {
   if (alice == null || bob == null) throw new Error('missing identities')
   const binding = async (identity: OwnIdentity): Promise<ControllerBinding> => ({
     id: controllerID,
-    prefix: [inception],
+    head: fixtureHead([inception]),
     capabilityDigest: rememberToken(
       await mintLeafCapability({
         now: Date.now,
@@ -1250,7 +1268,7 @@ async function boundGroup(s: BoundGroupParams) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries },
+    options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
   })
   await s.alice.registry.seed({ groupID, handle: added.newGroup, scope: s.scopes.base })
   return {

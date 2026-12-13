@@ -6,7 +6,7 @@ the design accepted. Context: `../completed/2026-10-05-bound-leaf-and-log-delive
 ## Ledger compaction or re-anchoring
 
 A lifecycle group's ledger proofs never shrink, even after a key reset, and the controller-log horizon is
-a fixed 393,216 bytes. A group whose ledger alone nears the horizon records no further proof; the only
+a fixed 1,048,576 bytes. A group whose ledger alone nears the horizon records no further proof; the only
 path today is a new group. Needed only for long-lived groups with many revocations. Direction: a
 re-anchoring commit that folds the ledger into a compact, authenticated summary. Needs its own design.
 

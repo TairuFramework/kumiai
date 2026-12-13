@@ -58,6 +58,7 @@ import type { GroupExtension, GroupOptions, Invite } from '../src/types.js'
 import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureChain, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   encodeEngine,
   engineCheckpoint,
@@ -159,6 +160,7 @@ describe('GroupHandle lifecycle', () => {
     expect(welcomeMessage).toBeDefined()
 
     const { group: bobGroup, credential: bobCred } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -197,6 +199,7 @@ describe('GroupHandle lifecycle', () => {
       invite,
     })
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -244,6 +247,7 @@ describe('GroupHandle lifecycle', () => {
       invite,
     })
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -296,6 +300,7 @@ describe('GroupHandle lifecycle', () => {
     })
 
     const { group: device2Group } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: aliceDevice2,
       invite,
       welcome: welcomeMessage,
@@ -334,6 +339,7 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
     })
     await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite: bobInvite,
       welcome: bobWelcome,
@@ -356,6 +362,7 @@ describe('GroupHandle lifecycle', () => {
       invite: charlieInvite,
     })
     const { group: charlieGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: charlie,
       invite: charlieInvite,
       welcome: charlieWelcome,
@@ -398,6 +405,7 @@ describe('GroupHandle lifecycle', () => {
       invite,
     })
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -483,7 +491,10 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
       welcome: addBob.welcomeMessage,
       keyPackageBundle: bobKP,
-      options: { resolveLedgerEntries: mapResolver(tokens) },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: mapResolver(tokens),
+      },
     })
     expect(bobGroup.epoch).toBe(1n)
 
@@ -544,7 +555,10 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
       welcome: addBob.welcomeMessage,
       keyPackageBundle: bobKP,
-      options: { resolveLedgerEntries: mapResolver(tokens) },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: mapResolver(tokens),
+      },
     })
 
     const { invite: charlieInvite } = await createInvite({
@@ -633,6 +647,7 @@ describe('GroupHandle lifecycle', () => {
 
     await expect(
       processWelcome({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         identity: bob,
         invite: forgedInvite,
         welcome: welcomeMessage,
@@ -710,7 +725,10 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
       welcome: addBob.welcomeMessage,
       keyPackageBundle: bobKP,
-      options: { resolveLedgerEntries: mapResolver(tokens) },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: mapResolver(tokens),
+      },
     })
 
     const { invite: charlieInvite } = await createInvite({
@@ -772,6 +790,7 @@ describe('ratchet tree extension', () => {
     })
 
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -810,6 +829,7 @@ describe('ratchet tree extension', () => {
       invite: bobInvite,
     })
     await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite: bobInvite,
       welcome: bobWelcome,
@@ -832,6 +852,7 @@ describe('ratchet tree extension', () => {
       invite: charlieInvite,
     })
     const { group: charlieGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: charlie,
       invite: charlieInvite,
       welcome: charlieWelcome,
@@ -874,6 +895,7 @@ describe('Welcome with embedded tree blanks', () => {
     })
 
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -914,6 +936,7 @@ describe('Welcome with embedded tree blanks', () => {
       invite: bobInvite,
     })
     await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite: bobInvite,
       welcome: bobWelcome,
@@ -939,6 +962,7 @@ describe('Welcome with embedded tree blanks', () => {
     expect(engineState(groupWith3).ratchetTree.some((entry) => entry === undefined)).toBe(true)
 
     const { group: charlieGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: charlie,
       invite: charlieInvite,
       welcome: charlieWelcome,
@@ -980,6 +1004,7 @@ describe('Welcome with embedded tree blanks', () => {
       invite: bobInvite,
     })
     await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite: bobInvite,
       welcome: bobWelcome,
@@ -1022,6 +1047,7 @@ describe('Welcome with embedded tree blanks', () => {
     expect(engineState(g5).ratchetTree.some((entry) => entry === undefined)).toBe(true)
 
     const { group: daveGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: dave,
       invite: daveInvite,
       welcome: daveWelcome,
@@ -1061,6 +1087,7 @@ describe('Welcome with embedded tree blanks', () => {
     })
 
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: welcomeMessage,
@@ -1160,7 +1187,10 @@ describe('GroupHandle.listMembers', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      options: { resolveLedgerEntries: mapResolver(tokens) },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: mapResolver(tokens),
+      },
     })
 
     const { invite: charlieInvite } = await createInvite({
@@ -1282,6 +1312,7 @@ describe('peer4 MLS group end-to-end', () => {
     })
 
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: commit.welcomeMessage,
@@ -1321,6 +1352,7 @@ describe('peer4 MLS group end-to-end', () => {
       invite,
     })
     const { group: bobGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: commit.welcomeMessage,
@@ -1369,6 +1401,7 @@ describe('peer4 MLS group end-to-end', () => {
       invite,
     })
     await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: addCommit.welcomeMessage,
@@ -2385,6 +2418,7 @@ describe('an invite seeds the roster', () => {
 
     await expect(
       processWelcome({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         identity: bob,
         invite: carolInvite,
         welcome: welcomeMessage,
@@ -2439,6 +2473,7 @@ describe('an invite carries the group ledger', () => {
       invite,
     })
     const { group: carolGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: carol,
       invite,
       welcome: addCarol.welcomeMessage,
@@ -2493,7 +2528,10 @@ describe('an invite carries the group ledger', () => {
       invite: carolInvite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      options: { resolveLedgerEntries: mapResolver(tokens) },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: mapResolver(tokens),
+      },
     })
     await bobGroup.processMessage({
       resolveCarriedTokens: async () => addCarol.carriedTokens,
@@ -2562,6 +2600,7 @@ describe('an invite carries the group ledger', () => {
       invite,
     })
     const { group: carolGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: carol,
       invite,
       welcome: addCarol.welcomeMessage,
@@ -2722,6 +2761,7 @@ describe('an invite carries the group ledger', () => {
       invite,
     })
     const { group: carolGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: carol,
       invite,
       welcome: welcomeMessage,
@@ -2917,7 +2957,10 @@ describe("a non-creator admin's invite authority follows the roster", () => {
       invite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      options: { resolveLedgerEntries: mapResolver(tokens) },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: mapResolver(tokens),
+      },
     })
 
     expect(carolGroup.roster.roles.get(normalizeDID(bob.id))).toBe('admin')
@@ -3054,7 +3097,10 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
       invite,
       welcome: addDave.welcomeMessage,
       keyPackageBundle: daveKP,
-      options: { resolveLedgerEntries: mapResolver(tokens) },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: mapResolver(tokens),
+      },
     })
     await bobGroup.processMessage({
       resolveCarriedTokens: async () => addDave.carriedTokens,
@@ -3135,6 +3181,7 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
 
     await expect(
       processWelcome({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         identity: dave,
         invite: truncated,
         welcome: addDave.welcomeMessage,
@@ -3184,6 +3231,7 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
 
     await expect(
       processWelcome({
+        options: { resolveControllerChain: fixtureResolveControllerChain },
         identity: dave,
         invite: reordered,
         welcome: addDave.welcomeMessage,
@@ -3601,6 +3649,7 @@ describe('the ledger is an ordered log, not a set of claims', () => {
       invite,
     })
     const { group: carolGroup } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: carol,
       invite,
       welcome: addCarol.welcomeMessage,
@@ -3679,6 +3728,7 @@ describe('GroupHandle external-join commit enforcement', () => {
       invite: bobInvite,
     })
     const { credential: bobCred } = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite: bobInvite,
       welcome: bobWelcome,
@@ -3707,6 +3757,7 @@ describe('GroupHandle external-join commit enforcement', () => {
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAdvanced })
     const { commitMessage, group: bobRejoined } = await joinGroupExternal({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -3905,7 +3956,7 @@ test('lifecycleGenesisPinsControllerAndCeilings', async () => {
       identity,
       groupID: 'lifecycle-genesis',
       controller,
-      controllerLog: { chain: controller.prefix, events: [] },
+      controllerLog: { chain: fixtureChain(controller.head), events: [] },
     }),
   )
   const anchor = readGroupAnchor(group)
@@ -3922,7 +3973,7 @@ test('lifecycleGenesisPinsControllerAndCeilings', async () => {
       identity,
       groupID: 'maximum-genesis',
       controller,
-      controllerLog: { chain: controller.prefix, events: [] },
+      controllerLog: { chain: fixtureChain(controller.head), events: [] },
       leafLifetime: 604_800,
       trustedGrantLifetime: 31_536_000,
     }),
@@ -3952,7 +4003,7 @@ test('lifecycleGenesisPinsControllerAndCeilings', async () => {
             identity,
             groupID: 'invalid-genesis',
             controller,
-            controllerLog: { chain: controller.prefix, events: [] },
+            controllerLog: { chain: fixtureChain(controller.head), events: [] },
             [field]: value,
           }),
         ),
@@ -3966,7 +4017,7 @@ test('lifecycleGenesisPinsControllerAndCeilings', async () => {
         identity,
         groupID: 'short-genesis',
         controller,
-        controllerLog: { chain: controller.prefix, events: [] },
+        controllerLog: { chain: fixtureChain(controller.head), events: [] },
         leafLifetime: 3599,
       }),
     ),
@@ -3988,7 +4039,7 @@ test('lifecycle authentication uses anchored lifetimes after creation and restor
       identity,
       groupID: 'anchored-auth',
       controller,
-      controllerLog: { chain: controller.prefix, events: [] },
+      controllerLog: { chain: fixtureChain(controller.head), events: [] },
     }),
   )
   const restored = await restoreFromState({

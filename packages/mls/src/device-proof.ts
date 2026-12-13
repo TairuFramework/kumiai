@@ -1,14 +1,15 @@
-import type { SignedEvent } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
+import type { ControllerHeadRef } from './credential.js'
+import type { ControllerHeadResolutionOptions } from './embedded-resolver.js'
 import { verifyManagementCapability } from './engine/authentication.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
-import type { DeviceValue } from './registry.js'
+import type { DeviceRegistry, DeviceValue } from './registry.js'
 import type { YieldOptions } from './types.js'
 
 export type LeafBinding = {
   controller?: string
-  prefix?: Array<SignedEvent>
+  head?: ControllerHeadRef
   capabilityDigest?: string
   holderGrantDigest?: string
   member?: { add: string; g: number }
@@ -24,7 +25,9 @@ export type DeviceProofContext = {
 export type VerifyDeviceEntryParams = {
   verified: VerifiedLedgerEntry<DeviceValue>
   ctx: DeviceProofContext
-  options?: CryptoOptions & YieldOptions
+  options?: CryptoOptions &
+    YieldOptions &
+    ControllerHeadResolutionOptions & { registry?: DeviceRegistry }
 }
 
 export async function verifyDeviceEntry({
@@ -70,13 +73,13 @@ export async function verifyDeviceEntry({
   const authorizedProfile = normalizeDID(subjectController)
 
   const binding = ctx.bindingOfDID(issuer)
-  if (binding?.controller == null || binding.prefix == null) return false
+  if (binding?.controller == null || binding.head == null) return false
   if (normalizeDID(binding.controller) !== authorizedProfile) return false
 
   return await verifyManagementCapability({
     ...options,
     capability: value.capability,
-    prefix: binding.prefix,
+    head: binding.head,
     controllerID: authorizedProfile,
     audience: issuer,
     leafKey: binding.leafKey,

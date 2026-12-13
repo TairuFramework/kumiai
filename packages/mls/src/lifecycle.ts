@@ -14,7 +14,12 @@ import {
 import { resolveToken, type TokenLookup, tokenSetOf } from './capability-tokens.js'
 import { foldChain } from './controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
-import { prefixRelation } from './embedded-resolver.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+  prefixRelation,
+  resolveControllerHead,
+} from './embedded-resolver.js'
 import { checkHolderEvidence, type JudgingContext } from './engine/authentication.js'
 import {
   type IncomingFacts,
@@ -100,7 +105,8 @@ export type AttestedTreeTimeParams = {
   tree: TreeView
   registry: DeviceRegistry
   controllerID: string
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function attestedTreeTime({
@@ -154,10 +160,12 @@ export async function attestedTreeTime({
 }
 
 export type TreeTimeParams = {
-  group: Pick<GroupHandle, 'members' | 'anchor' | 'registry' | 'tokenLookup'> & CryptoOptions
+  group: Pick<GroupHandle, 'members' | 'anchor' | 'registry' | 'tokenLookup'> &
+    CryptoOptions &
+    ControllerHeadResolutionOptions
   controllerID: string
   registry?: DeviceRegistry
-  options?: YieldOptions & { tokens?: TokenLookup }
+  options?: YieldOptions & ControllerHeadResolutionOptions & { tokens?: TokenLookup }
 }
 
 export async function treeTime({
@@ -171,16 +179,20 @@ export async function treeTime({
     tree: group.members(),
     registry: group.anchor.controller == null ? { ...registry, controllers: new Map() } : registry,
     controllerID,
+    controllerHeadCache: options?.controllerHeadCache,
+    resolveControllerChain: group.resolveControllerChain,
     crypto: group.crypto,
     yield: options?.yield,
   })
 }
 
 export type IsLapsedParams = {
-  group: Pick<GroupHandle, 'members' | 'anchor' | 'registry' | 'tokenLookup'> & CryptoOptions
+  group: Pick<GroupHandle, 'members' | 'anchor' | 'registry' | 'tokenLookup'> &
+    CryptoOptions &
+    ControllerHeadResolutionOptions
   leaf: OwnedLeaf
   registry?: DeviceRegistry
-  options?: YieldOptions & { tokens?: TokenLookup }
+  options?: YieldOptions & ControllerHeadResolutionOptions & { tokens?: TokenLookup }
 }
 
 export async function isLapsed({
@@ -189,6 +201,10 @@ export async function isLapsed({
   registry = group.registry,
   options,
 }: IsLapsedParams): Promise<boolean> {
+  options = {
+    ...options,
+    controllerHeadCache: options?.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const controller = group.anchor.controller
   if (controller == null) return false
   const binding = identity(leafFacts(leaf)).controller
@@ -200,6 +216,8 @@ export async function isLapsed({
           binding,
           registry,
           controller,
+          controllerHeadCache: options?.controllerHeadCache,
+          resolveControllerChain: group.resolveControllerChain,
           crypto: group.crypto,
           yield: options?.yield,
         })
@@ -214,7 +232,8 @@ export type LeafExpiryParams = {
   binding: ControllerBinding
   registry: DeviceRegistry
   controller: string
-} & CryptoOptions &
+} & ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions
 
 export async function leafExpiry({
@@ -223,6 +242,7 @@ export async function leafExpiry({
   controller,
   ...options
 }: LeafExpiryParams): Promise<number | undefined> {
+  options.controllerHeadCache ??= createControllerHeadCache()
   const tokens = options.tokens
   const did = normalizeDID(controller)
   const projection = registry.controllers.get(did)
@@ -243,7 +263,18 @@ export async function leafExpiry({
   }
   if (normalizeDID(binding.id) !== did) return undefined
   const log = projection?.recordedLog
-  if (log == null || prefixRelation({ recorded: log, prefix: binding.prefix }) !== 'contained')
+  if (
+    log == null ||
+    prefixRelation({
+      recorded: log,
+      prefix: await resolveControllerHead({
+        ...options,
+        registry,
+        controllerID: binding.id,
+        head: binding.head,
+      }),
+    }) !== 'contained'
+  )
     return undefined
   const folded = await projectionFold({ controller: did, projection, options })
   if (!folded?.ok) return undefined
@@ -354,6 +385,8 @@ async function checkBinding({
       registry: registry ?? group.registry,
       parsed,
       options: {
+        controllerHeadCache: judging.controllerHeadCache,
+        resolveControllerChain: group.resolveControllerChain,
         crypto: group.crypto,
         yield: judging.yield,
       },
@@ -419,10 +452,19 @@ async function checkBinding({
   }
   const folded = await foldChain({
     did: binding.id,
-    chain: binding.prefix,
+    chain: await resolveControllerHead({
+      crypto: group.crypto,
+      resolveControllerChain: group.resolveControllerChain,
+      registry,
+      controllerID: binding.id,
+      head: binding.head,
+      controllerHeadCache: judging.controllerHeadCache,
+      yield: judging.yield,
+    }),
     options: {
       crypto: group.crypto,
       yield: judging.yield,
+      controllerHeadCache: judging.controllerHeadCache,
     },
   })
   if (!folded.ok) throw new LeafBindingError('controller-mismatch')
@@ -439,7 +481,7 @@ type CheckAdmissionExpiryParams = {
   group: GroupHandle
   leaf: LeafCredentialFacts
   registry?: DeviceRegistry
-  options?: YieldOptions & { tokens?: TokenLookup }
+  options?: YieldOptions & ControllerHeadResolutionOptions & { tokens?: TokenLookup }
 }
 
 async function checkAdmissionExpiry({
@@ -455,6 +497,8 @@ async function checkAdmissionExpiry({
     binding,
     registry,
     controller: binding.id,
+    controllerHeadCache: options?.controllerHeadCache,
+    resolveControllerChain: group.resolveControllerChain,
     crypto: group.crypto,
     yield: options?.yield,
   })
@@ -506,8 +550,10 @@ async function validateBoundLeaf({
   })
   await leaf.verify({
     tokens: () => tokens,
+    resolveControllerChain: group.resolveControllerChain,
     crypto: group.crypto,
     yield: judging.yield,
+    controllerHeadCache: judging.controllerHeadCache,
     judging: () => ({
       ...judging,
       registry: group.anchor.controller == null ? undefined : judging.registry,
@@ -537,6 +583,10 @@ export async function validateEntry({
   previous,
   judging = { registry: group.registry, stage: 'full', mode: 'admit' },
 }: ValidateEntryParams): Promise<void> {
+  judging = {
+    ...judging,
+    controllerHeadCache: judging.controllerHeadCache ?? createControllerHeadCache(),
+  }
   await validateBoundLeaf({ group, leaf, previous, welcome: false, judging })
   if (judging.mode === 'admit')
     await checkAdmissionExpiry({
@@ -576,7 +626,7 @@ type CheckSurvivorsParams = {
   tree: TreeView
   registry: DeviceRegistry
   origin: SurvivorOrigin
-  policy?: YieldOptions
+  policy?: YieldOptions & ControllerHeadResolutionOptions
 }
 
 async function checkSurvivors({
@@ -589,7 +639,13 @@ async function checkSurvivors({
 }: CheckSurvivorsParams): Promise<void> {
   const denied = denySetOf(registry)
   const controller = group.anchor.controller
-  const options = { crypto: group.crypto, yield: policy?.yield, tokens }
+  const options = {
+    controllerHeadCache: policy?.controllerHeadCache ?? createControllerHeadCache(),
+    resolveControllerChain: group.resolveControllerChain,
+    crypto: group.crypto,
+    yield: policy?.yield,
+    tokens,
+  }
   for (const member of tree.leaves()) {
     const leaf = member
     const old = origin.kind === 'commit' ? leafAt(origin.before, member.leafIndex) : undefined
@@ -619,7 +675,16 @@ async function checkSurvivors({
     )
       throw new LeafBindingError('denied-issuer')
     if (controller != null) {
-      const folded = await foldChain({ did: binding.id, chain: binding.prefix, options })
+      const folded = await foldChain({
+        did: binding.id,
+        chain: await resolveControllerHead({
+          ...options,
+          registry,
+          controllerID: binding.id,
+          head: binding.head,
+        }),
+        options,
+      })
       if (normalizeDID(binding.id) !== normalizeDID(controller) || !folded.ok)
         throw new LeafBindingError('controller-mismatch')
       if (
@@ -641,12 +706,28 @@ async function checkSurvivors({
 
 export async function validateWelcomeTree(
   group: GroupHandle,
-  judging: JudgingContext = { registry: group.registry, stage: 'full', mode: 'rejudge' },
+  context: JudgingContext = { registry: group.registry, stage: 'full', mode: 'rejudge' },
 ): Promise<void> {
+  const judging = {
+    ...context,
+    controllerHeadCache: context.controllerHeadCache ?? createControllerHeadCache(),
+  }
   const tokens = group.tokenLookup()
-  for (const { leafIndex, leaf } of stateLeaves(engineStateFor(group))) {
-    await validateBoundLeaf({ group, leaf, welcome: true, judging })
-    if (judging.stage === 'full' && leafIndex === group.ownLeafIndex)
+  const validateWithSingleOperationResolver = async ({
+    leafIndex,
+    leaf,
+  }: {
+    leafIndex: number
+    leaf: OwnedLeaf
+  }) => {
+    const own = leafIndex === group.ownLeafIndex
+    await validateBoundLeaf({
+      group,
+      leaf,
+      welcome: !own,
+      judging: own ? { ...judging, mode: 'admit' } : judging,
+    })
+    if (judging.stage === 'full' && own)
       await checkAdmissionExpiry({
         group,
         leaf: leafFacts(leaf),
@@ -654,6 +735,8 @@ export async function validateWelcomeTree(
         options: judging,
       })
   }
+  const leaves = stateLeaves(engineStateFor(group))
+  for (const leaf of leaves) await validateWithSingleOperationResolver(leaf)
   if (judging.stage === 'full')
     await checkSurvivors({
       tokens,
@@ -667,14 +750,15 @@ export async function validateWelcomeTree(
     })
 }
 
-export type PrepareLifecycleGateParams = YieldOptions & {
-  tokens?: TokenLookup
-  group: GroupHandle
-  entries: Array<VerifiedLedgerEntry>
-  candidateRegistry: DeviceRegistry
-  context: CommitPolicyContext
-  externalLeaf?: OwnedLeaf
-}
+export type PrepareLifecycleGateParams = ControllerHeadResolutionOptions &
+  YieldOptions & {
+    tokens?: TokenLookup
+    group: GroupHandle
+    entries: Array<VerifiedLedgerEntry>
+    candidateRegistry: DeviceRegistry
+    context: CommitPolicyContext
+    externalLeaf?: OwnedLeaf
+  }
 
 export type LifecycleGate = {
   check: (incoming: IncomingFacts) => Promise<void>
@@ -687,7 +771,13 @@ export async function prepareLifecycleGate(
   const { group, entries, candidateRegistry, context, externalLeaf } = params
   const controller = group.anchor.controller
   const tokens = params.tokens ?? group.tokenLookup()
-  const options = { crypto: group.crypto, yield: params.yield, tokens }
+  const options = {
+    controllerHeadCache: params.controllerHeadCache ?? createControllerHeadCache(),
+    resolveControllerChain: group.resolveControllerChain,
+    crypto: group.crypto,
+    yield: params.yield,
+    tokens,
+  }
   if (controller == null) {
     for (const { entry, issuer } of entries) {
       if (entry.type !== DEVICE_ENTRY_TYPE) continue
@@ -701,7 +791,7 @@ export async function prepareLifecycleGate(
             group,
             controllerID: binding.controller,
             registry: candidateRegistry,
-            options: params,
+            options,
           }))
       )
         throw new LeafLapsedError('lapsed')
@@ -724,7 +814,7 @@ export async function prepareLifecycleGate(
           group,
           controllerID: controller,
           registry: group.registry,
-          options: params,
+          options,
         })
   const lapsed = new Set<number>()
   if (controller != null) {
@@ -788,6 +878,7 @@ export async function prepareLifecycleGate(
     return {
       tokens,
       registry: candidateRegistry,
+      controllerHeadCache: options.controllerHeadCache,
       stage: 'full',
       mode: held != null && sameLeaf(leafFacts(held), leaf) ? 'retain' : 'admit',
       yield: params.yield,
@@ -1026,7 +1117,7 @@ export async function prepareLifecycleGate(
       tree: incoming.candidate,
       registry: candidateRegistry,
       origin: { kind: 'commit', before },
-      policy: params,
+      policy: { ...params, controllerHeadCache: options.controllerHeadCache },
     })
   }
   const postApply = async (state: EngineState): Promise<void> => {
@@ -1076,7 +1167,7 @@ export async function prepareLifecycleGate(
               group,
               controllerID: controller,
               registry: candidateRegistry,
-              options: params,
+              options,
             })))
       )
         throw new LeafLapsedError('lapsed')
@@ -1089,19 +1180,20 @@ export async function prepareLifecycleGate(
       tree: treeView(state),
       registry: candidateRegistry,
       origin: { kind: 'commit', before },
-      policy: params,
+      policy: { ...params, controllerHeadCache: options.controllerHeadCache },
     })
   }
   return { check, postApply }
 }
 
-export type AssertSenderNotLapsedParams = YieldOptions & {
-  tokens?: TokenLookup
-  group: GroupHandle
-  tree: OwnedTree
-  leafIndex: number | null | undefined
-  extensions: Array<GroupExtension>
-}
+export type AssertSenderNotLapsedParams = YieldOptions &
+  ControllerHeadResolutionOptions & {
+    tokens?: TokenLookup
+    group: GroupHandle
+    tree: OwnedTree
+    leafIndex: number | null | undefined
+    extensions: Array<GroupExtension>
+  }
 
 export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams): Promise<void> {
   const { group, tree, leafIndex, extensions } = params
@@ -1114,7 +1206,13 @@ export async function assertSenderNotLapsed(params: AssertSenderNotLapsedParams)
   if (expected == null) throw new Error('Missing epoch ledger head')
   const registry = await registryAt({ group, head: expected.head, yield: params.yield })
   const tokens = params.tokens ?? group.tokenLookup()
-  const options = { crypto: group.crypto, yield: params.yield, tokens }
+  const options = {
+    controllerHeadCache: params.controllerHeadCache ?? createControllerHeadCache(),
+    resolveControllerChain: group.resolveControllerChain,
+    crypto: group.crypto,
+    yield: params.yield,
+    tokens,
+  }
   const binding = identity(leafFacts(leaf)).controller
   const expiry =
     binding == null ? undefined : await leafExpiry({ binding, registry, controller, ...options })
@@ -1181,6 +1279,7 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
       tokens,
       registry: group.registry,
       controllerID,
+      resolveControllerChain: group.resolveControllerChain,
       crypto: group.crypto,
       yield: params.yield,
     })) <

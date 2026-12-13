@@ -1,6 +1,5 @@
 import { isPeer4, type MultiKeyIdentity, type OwnIdentity } from '@kokuin/token'
 
-import { currentControllerBinding } from './controller-log.js'
 import type { ControllerBinding, MLSCredentialIdentity } from './credential.js'
 
 export {
@@ -25,7 +24,7 @@ export function makeMLSCredential({ identity, controller }: MakeMLSCredentialPar
   const id = identity.id
   const isPeer = isPeer4(id)
   const payload: MLSCredentialIdentity = { v: 1, id }
-  if (controller != null) payload.controller = currentControllerBinding(controller)
+  if (controller != null) payload.controller = controller
   if (isPeer) {
     if (!('longForm' in identity) || typeof identity.longForm !== 'string') {
       throw new Error(

@@ -1,6 +1,9 @@
+import type { SignedEvent } from '@kokuin/controller'
 import { normalizeDID } from '@kokuin/token'
 import {
   CommitRejectedError,
+  ControllerHeadUnavailableError,
+  createControllerHeadCache,
   defaultCommitPolicy,
   type GroupExtension,
   type GroupHandle,
@@ -36,6 +39,7 @@ export type ApplyCommitParams = CommitContext &
   }
 
 export type ApplyCommitResult = {
+  controllerChains?: Array<Array<SignedEvent>>
   refusal?: RecoveryRefusalReason
   applied: boolean
   advanced: boolean
@@ -59,6 +63,7 @@ function rosterOf(handle: GroupHandle): Array<RosterEntry> {
 
 export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommitResult> {
   const { handle, commit, entrySlot, ownDID, persist } = params
+  const controllerHeadCache = createControllerHeadCache()
   const before = handle.epoch
   const rosterBefore = rosterOf(handle)
   const ledgerLengthBefore = handle.ledger.length
@@ -91,6 +96,11 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
     return refused(committerDID)
   }
 
+  if (header.external !== true) {
+    for (const chain of (await params.resolveControllerChains?.()) ?? [])
+      controllerHeadCache.addChainSource(chain)
+  }
+
   let candidateExtensions: Array<GroupExtension> = handle.extensions()
   const callerPolicy = handle.commitPolicy
 
@@ -115,6 +125,7 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
     const parent = params.transition == null ? undefined : await readCommitTransitionParent(handle)
     await handle.processMessage({
       message: commit,
+      controllerHeadCache,
       ...(params.transition != null && {
         commitPolicy: (change, context) => {
           if (change.kind === 'commit') {
@@ -155,7 +166,13 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
       }),
     })
   } catch (error) {
-    if (error instanceof MissingLedgerEntriesError || persistFailed || resolverFailed) throw error
+    if (
+      error instanceof ControllerHeadUnavailableError ||
+      error instanceof MissingLedgerEntriesError ||
+      persistFailed ||
+      resolverFailed
+    )
+      throw error
     threw = true
     if (error instanceof CommitRejectedError) refusal = error.reason
     if (error instanceof HubTransitionError) refusal = 'transition'
@@ -175,6 +192,7 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
   return {
     applied: true,
     advanced: true,
+    controllerChains: controllerHeadCache.verifiedChains(),
     epochBefore: Number(before),
     epochAfter: Number(handle.epoch),
     rosterBefore,

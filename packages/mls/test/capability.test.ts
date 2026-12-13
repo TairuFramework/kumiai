@@ -7,6 +7,7 @@ import { verifyLeafCredential } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import * as mls from '../src/index.js'
 import { fixtureLookup, rememberRawToken, rememberToken } from './fixtures/capability-tokens.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 import { agent } from './fixtures/lifecycle-pipeline.js'
 
@@ -71,12 +72,12 @@ describe('capability issuing', () => {
     expect(payloadOf(token).cap).toBeUndefined()
     await expect(
       verifyLeafCredential({
-        deps: { tokens: fixtureLookup },
+        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential: makeMLSCredential({
           identity: agent(41),
           controller: {
             id: f.controller.id,
-            prefix: [f.inception],
+            head: fixtureHead([f.inception]),
             capabilityDigest: rememberToken(token),
           },
         }),
@@ -133,7 +134,7 @@ describe('capability issuing', () => {
     })
     await expect(
       verifyLeafCredential({
-        deps: { tokens: fixtureLookup },
+        deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
         credential: f.credential(token),
         signaturePublicKey: f.device.publicKey,
       }),
@@ -263,7 +264,7 @@ describe('capability issuing', () => {
       })
       await expect(
         verifyLeafCredential({
-          deps: { tokens: fixtureLookup },
+          deps: { resolveControllerChain: fixtureResolveControllerChain, tokens: fixtureLookup },
           credential: f.credential(token),
           signaturePublicKey: f.device.publicKey,
         }),

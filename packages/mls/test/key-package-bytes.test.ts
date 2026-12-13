@@ -21,9 +21,14 @@ import {
   UnsupportedStateVersionError,
 } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 test('byte constructors copy their input', async () => {
-  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    identity: randomIdentity(),
+    now: Date.now,
+  })
   const publicInput = Uint8Array.from(bundle.publicPackage)
   const privateInput = Buffer.from(bundle.privatePackage)
   const publicCopy = keyPackageBytes(publicInput)
@@ -41,7 +46,11 @@ test('keyPackageBytes rejects non-key-package bytes', () => {
 })
 
 test('public bytes are RFC 9420', async () => {
-  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    identity: randomIdentity(),
+    now: Date.now,
+  })
   expect(Array.from(bundle.publicPackage.subarray(0, 4))).toEqual([0, 1, 0xf0, 0x0d])
 })
 
@@ -58,7 +67,11 @@ test('readKeyPackageInfo reads the leaf lifetime', async () => {
 })
 
 test('readKeyPackageInfo copies the leaf signature public key', async () => {
-  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    identity: randomIdentity(),
+    now: Date.now,
+  })
   const decoded = keyPackageDecoder(bundle.publicPackage, 0)
   if (decoded == null) throw new Error('decode failed')
   const expected = decoded[0].leafNode.signaturePublicKey
@@ -69,7 +82,11 @@ test('readKeyPackageInfo copies the leaf signature public key', async () => {
 })
 
 test('readKeyPackageInfo reports the type of a non-basic credential', async () => {
-  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    identity: randomIdentity(),
+    now: Date.now,
+  })
   const decoded = keyPackageDecoder(bundle.publicPackage, 0)
   if (decoded == null) throw new Error('decode failed')
   for (const credential of [
@@ -103,8 +120,13 @@ async function joinFixture() {
       if (token == null) throw new Error('Missing ledger entry')
       return token
     })
-  const bundle = await createKeyPackageBundle({ identity: bob, now: Date.now })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    identity: bob,
+    now: Date.now,
+  })
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     identity: alice,
     now: Date.now,
     groupID: 'group:byte-copy',
@@ -149,7 +171,11 @@ test('an unknown-engine private package is refused', async () => {
 })
 
 test('byte constructors reject truncated and trailing payloads', async () => {
-  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    identity: randomIdentity(),
+    now: Date.now,
+  })
   for (const [bytes, brandBytes] of [
     [bundle.publicPackage, keyPackageBytes],
     [bundle.privatePackage, privateKeyPackageBytes],
@@ -160,8 +186,16 @@ test('byte constructors reject truncated and trailing payloads', async () => {
 })
 
 test('key package refs survive copies and use canonical base64', async () => {
-  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
-  const other = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    identity: randomIdentity(),
+    now: Date.now,
+  })
+  const other = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    identity: randomIdentity(),
+    now: Date.now,
+  })
   const ref = await keyPackageRef({ keyPackage: bundle.publicPackage })
   expect(
     await keyPackageRef({ keyPackage: keyPackageBytes(Uint8Array.from(bundle.publicPackage)) }),
@@ -172,7 +206,11 @@ test('key package refs survive copies and use canonical base64', async () => {
 })
 
 test('private envelopes distinguish unsupported versions and formats', async () => {
-  const bundle = await createKeyPackageBundle({ identity: randomIdentity(), now: Date.now })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    identity: randomIdentity(),
+    now: Date.now,
+  })
   const bytes = Uint8Array.from(bundle.privatePackage)
   expect(Array.from(bytes.subarray(0, 5))).toEqual([1, 0, 1, 0, 1])
   expect(new DataView(bytes.buffer).getUint32(5)).toBe(bytes.length - 9)

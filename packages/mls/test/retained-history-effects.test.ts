@@ -17,6 +17,7 @@ import {
   registryForLog,
 } from '../src/index.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 async function retiredRemoval() {
   const fixture = await buildEpoch({ members: 1 })
@@ -68,7 +69,11 @@ test.each([0, 1])(
         genFloor,
       }),
     ).resolves.toEqual([])
-    const registry = await registryForLog({ controller: fixture.did, log: fixture.log })
+    const registry = await registryForLog({
+      resolveControllerChain: fixtureResolveControllerChain,
+      controller: fixture.did,
+      log: fixture.log,
+    })
     expect(registry.controllers.get(fixture.did)?.removedMembers.size).toBe(0)
   },
 )

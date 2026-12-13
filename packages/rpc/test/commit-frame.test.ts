@@ -1,3 +1,4 @@
+import { createInception } from '@kokuin/controller'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -100,10 +101,12 @@ describe('the sealed ledger-entry blob', () => {
     expect(decodeLedgerEntries(encodeLedgerEntries({ entries: tokens, tokens: [] }))).toEqual({
       entries: tokens,
       tokens: [],
+      controllerChains: [],
     })
     expect(decodeLedgerEntries(encodeLedgerEntries({ entries: [], tokens: [] }))).toEqual({
       entries: [],
       tokens: [],
+      controllerChains: [],
     })
   })
 
@@ -116,7 +119,7 @@ describe('the sealed ledger-entry blob', () => {
   test('a version this build does not know is refused, and NAMED', () => {
     const blob = encodeLedgerEntries({ entries: ['a-token'], tokens: [] })
     blob[0] = LEDGER_ENTRIES_VERSION + 1
-    expect(() => decodeLedgerEntries(blob)).toThrow(/unsupported ledger entry blob version: 2/)
+    expect(() => decodeLedgerEntries(blob)).toThrow(/unsupported ledger entry blob version: 3/)
   })
 
   test('the resolver serves the bodies sealed into the frame being applied', async () => {
@@ -180,6 +183,69 @@ test.each([{ tokens: [] }, { tokens: ['carried-token'] }])(
       tokens,
     })
     expect(epoch).toBe(3)
-    expect(decodeLedgerEntries(await crypto.openEntries(sealed))).toEqual({ entries: [], tokens })
+    expect(decodeLedgerEntries(await crypto.openEntries(sealed))).toEqual({
+      entries: [],
+      tokens,
+      controllerChains: [],
+    })
   },
 )
+
+test('the companion round-trips controller chains separately from ledger entries', async () => {
+  const event = await createInception({ seed: new Uint8Array(32).fill(93), profile: 0 })
+  const controllerChains = [[event]]
+  const decoded = decodeLedgerEntries(
+    encodeLedgerEntries({ entries: [], tokens: [], controllerChains }),
+  )
+  expect(decoded.controllerChains).toEqual(controllerChains)
+  expect(decoded.entries).toEqual([])
+})
+
+function evidenceBlob(value: unknown): Uint8Array {
+  const evidence = new TextEncoder().encode(JSON.stringify(value))
+  const bytes = new Uint8Array(9 + evidence.length)
+  bytes[0] = LEDGER_ENTRIES_VERSION
+  new DataView(bytes.buffer).setUint32(5, evidence.length, true)
+  bytes.set(evidence, 9)
+  return bytes
+}
+
+test.each([
+  null,
+  {},
+  [[]],
+  [[null]],
+  [[{ event: {}, sigs: [] }]],
+  [[{ event: { v: 1, t: 'icp', s: 0, g: 0, crit: true }, sigs: [42] }]],
+])('the companion refuses malformed controller evidence %j', (value) => {
+  expect(() => decodeLedgerEntries(evidenceBlob(value))).toThrow(/malformed controller/)
+})
+
+test.each(['events', 'pages', 'bytes'] as const)(
+  'controller evidence enforces the %s budget when encoding and decoding',
+  async (limit) => {
+    const event = await createInception({ seed: new Uint8Array(32).fill(94), profile: 0 })
+    const controllerChains =
+      limit === 'events'
+        ? [Array.from({ length: 513 }, () => ({ ...event, sigs: [] }))]
+        : limit === 'pages'
+          ? Array.from({ length: 33 }, () => [event])
+          : [[{ ...event, sigs: ['x'.repeat(4_194_304)] }]]
+    expect(() => encodeLedgerEntries({ entries: [], tokens: [], controllerChains })).toThrow(
+      new RegExp(limit),
+    )
+    expect(() => decodeLedgerEntries(evidenceBlob(controllerChains))).toThrow(
+      /controller evidence exceeds/,
+    )
+  },
+)
+
+test('a companion refuses truncated and trailing evidence and invalid UTF-8', () => {
+  const bytes = encodeLedgerEntries({ entries: [], tokens: [] })
+  expect(() => decodeLedgerEntries(bytes.subarray(0, -1))).toThrow()
+  const trailing = new Uint8Array(bytes.length + 1)
+  trailing.set(bytes)
+  expect(() => decodeLedgerEntries(trailing)).toThrow()
+  bytes[bytes.length - 1] = 255
+  expect(() => decodeLedgerEntries(bytes)).toThrow()
+})

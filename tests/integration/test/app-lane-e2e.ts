@@ -49,6 +49,7 @@ import type { MemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import type { WireHub } from './log-hub-over-wire.js'
 
 export { createMemoryAppOutbox }
@@ -250,7 +251,13 @@ export function makeMember(params: MakeMemberParams): Member {
     adoptJournalled: async (blob: Uint8Array) => {
       const serialized = decodeJournal(blob)
       if (readGroupStateSummary(serialized).epoch <= handle.epoch) return
-      await adopt(await restoreGroupState({ serialized, resolveLedgerEntries: entrySlot.resolve }))
+      await adopt(
+        await restoreGroupState({
+          resolveControllerChain: fixtureResolveControllerChain,
+          serialized,
+          resolveLedgerEntries: entrySlot.resolve,
+        }),
+      )
     },
   })
 
@@ -278,7 +285,11 @@ export async function restoreMemberHandle(
 ): Promise<GroupHandle> {
   const saved = member.stateStore.saved()
   if (saved == null) throw new Error('nothing persisted')
-  return await restoreGroupState({ serialized: saved, resolveLedgerEntries: entrySlot.resolve })
+  return await restoreGroupState({
+    resolveControllerChain: fixtureResolveControllerChain,
+    serialized: saved,
+    resolveLedgerEntries: entrySlot.resolve,
+  })
 }
 
 export type GroupBuilder = {
@@ -449,7 +460,10 @@ export async function joinFromWelcome(params: {
     invite: params.invite,
     welcome: params.welcome,
     keyPackageBundle: params.bundle,
-    options: { resolveLedgerEntries: params.entrySlot.resolve },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: params.entrySlot.resolve,
+    },
   })
   return group
 }

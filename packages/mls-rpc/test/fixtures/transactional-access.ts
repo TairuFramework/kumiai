@@ -9,6 +9,7 @@ import type { RealMember } from '@kumiai/mls-rpc-testing'
 import type { PendingAppFrame } from '@kumiai/rpc'
 
 import type { HandleAccess } from '../../src/access.js'
+import { fixtureResolveControllerChain } from './controller-head.js'
 
 export class RevisionConflictError extends Error {
   constructor(expected: number, actual: number) {
@@ -116,6 +117,7 @@ export async function createTransactionalAccess({
 }: CreateTransactionalAccessParams): Promise<TransactionalAccess> {
   const restore = async (row: StoredRow): Promise<GroupHandle> => {
     return await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
       serialized: {
         ...row.serialized,
         mlsState: row.state,

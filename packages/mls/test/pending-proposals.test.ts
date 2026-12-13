@@ -13,6 +13,7 @@ import { expect, expectTypeOf, test } from 'vitest'
 import { toPendingProposals } from '../src/engine/proposals.js'
 import { createGroup, createKeyPackageBundle } from '../src/group.js'
 import type { GroupExtension, PendingProposal, ProposalSender } from '../src/index.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   engineContext,
   engineKeyPackage,
@@ -21,7 +22,12 @@ import {
 } from './fixtures/engine.js'
 
 async function soloGroup(groupID: string) {
-  const { group } = await createGroup({ now: Date.now, identity: randomIdentity(), groupID })
+  const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID,
+  })
   return group
 }
 
@@ -207,7 +213,11 @@ test('pending proposals follow Object.values order', () => {
 })
 
 test('add and update proposals are reported as other', async () => {
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: randomIdentity(),
+  })
   const proposals: UnappliedProposals = {
     add: {
       proposal: { proposalType: 1, add: { keyPackage: engineKeyPackage(bundle.publicPackage) } },

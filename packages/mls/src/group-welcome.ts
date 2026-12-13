@@ -3,6 +3,7 @@ import type { Now } from '@sozai/runtime'
 
 import { advanceTokenSet, citedTokenDigests, tokenSetOf } from './capability-tokens.js'
 import type { ControllerBinding, MemberCredential } from './credential.js'
+import { createControllerHeadCache } from './embedded-resolver.js'
 import { joinEngineExternal, joinEngineWelcome } from './engine/join.js'
 import type { TreeView } from './engine/tree.js'
 import { decodeControlEnvelope, encodeControlEnvelope } from './envelope.js'
@@ -37,6 +38,7 @@ export type ProcessWelcomeParams = YieldOptions & {
 }
 
 export async function processWelcome(params: ProcessWelcomeParams): Promise<ProcessWelcomeResult> {
+  const controllerHeadCache = createControllerHeadCache()
   const { identity, invite, welcome, keyPackageBundle, options } = params
   const context = await resolveMLSContext(options)
 
@@ -59,6 +61,8 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
   }
 
   const group = await createGroupHandle({
+    controllerHeadCache,
+    resolveControllerChain: options?.resolveControllerChain,
     crypto: options?.crypto,
     yield: params.yield,
     state,
@@ -100,8 +104,9 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
     if (!namesSelf)
       throw new Error('processWelcome: the invite carries no role entry naming this identity')
   }
-  await group.applyLedgerEntries(invite.ledgerEntries, params)
+  await group.applyLedgerEntries(invite.ledgerEntries, { ...params, controllerHeadCache })
   await validateWelcomeTree(group, {
+    controllerHeadCache,
     registry: group.registry,
     stage: 'full',
     mode: 'rejudge',
@@ -163,6 +168,7 @@ export type JoinGroupExternalResult = {
 export async function joinGroupExternal(
   params: JoinGroupExternalParams,
 ): Promise<JoinGroupExternalResult> {
+  const controllerHeadCache = createControllerHeadCache()
   const { identity, credential, options, controller, ledgerEntries } = params
 
   if (normalizeDID(identity.id) !== normalizeDID(credential.id)) {
@@ -178,6 +184,7 @@ export async function joinGroupExternal(
   if (!env.ok) throw new LeafBindingError('capability-invalid')
   const joined = await joinEngineExternal({
     ...params,
+    controllerHeadCache,
     authenticatedData: encodeControlEnvelope({
       ...env.envelope,
       tokens: options?.capabilityTokens ?? [],
@@ -186,6 +193,8 @@ export async function joinGroupExternal(
   const { state: newState, context, anchor, commitMessage, capabilityTokens } = joined
 
   const group = await createGroupHandle({
+    controllerHeadCache,
+    resolveControllerChain: options?.resolveControllerChain,
     crypto: options?.crypto,
     yield: params.yield,
     state: newState,
@@ -200,6 +209,8 @@ export async function joinGroupExternal(
 
   const { sourceState, facts, prepareGate } = joined.prepareSource()
   const before = await createGroupHandle({
+    controllerHeadCache,
+    resolveControllerChain: options?.resolveControllerChain,
     crypto: options?.crypto,
     yield: params.yield,
     state: sourceState,
@@ -209,6 +220,7 @@ export async function joinGroupExternal(
   })
   if (ledgerEntries != null) {
     await before.bootstrapLedgerWithPending({
+      controllerHeadCache,
       tokens: ledgerEntries,
       yield: params.yield,
       pending: group,
@@ -231,6 +243,7 @@ export async function joinGroupExternal(
     nowSeconds: Math.floor(params.now() / 1000),
   })
   const gate = await prepareGate({
+    controllerHeadCache,
     tokens: { held: before.capabilityTokens, carried: tokenSetOf(options?.capabilityTokens ?? []) },
     yield: params.yield,
     group: before,
@@ -246,12 +259,13 @@ export async function joinGroupExternal(
   await gate.check(facts(engineStateFor(before)))
   await gate.postApply(newState)
   await validateWelcomeTree(group, {
+    controllerHeadCache,
     registry: group.registry,
     stage: 'full',
     mode: 'rejudge',
     yield: params.yield,
   })
-  if (ledgerEntries == null) await group.applyLedgerEntries([], params)
+  if (ledgerEntries == null) await group.applyLedgerEntries([], { ...params, controllerHeadCache })
   return {
     carriedTokens: [],
     commitMessage,

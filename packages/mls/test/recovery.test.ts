@@ -27,6 +27,7 @@ import {
 } from '../src/recovery.js'
 import type { Invite } from '../src/types.js'
 import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineContext, engineState } from './fixtures/engine.js'
 
 type Fixture = {
@@ -89,7 +90,10 @@ async function inviteMember({
     invite,
     welcome: commit.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries: fixture.resolveLedgerEntries,
+    },
   })
   return { admin: commit.newGroup, group }
 }
@@ -206,7 +210,10 @@ describe('sealed GroupInfo recovery', () => {
       groupInfo,
       credential: bobGroup.credential,
       resync: true,
-      options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: fixture.resolveLedgerEntries,
+      },
     })
     await aliceGroup.processMessage({
       resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),
@@ -617,7 +624,10 @@ describe('sealed GroupInfo recovery', () => {
       groupInfo,
       credential: aliceGroup.credential,
       resync: true,
-      options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: fixture.resolveLedgerEntries,
+      },
     })
     await bobGroup.processMessage({
       resolveCarriedTokens: async () => fixtureCarriedTokens(commitMessage),

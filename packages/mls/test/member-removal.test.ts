@@ -21,6 +21,7 @@ import {
   type SignedEvent,
   snapshotOf,
 } from '@kokuin/controller'
+import type { CryptoProvider } from '@kokuin/crypto'
 import { type DIDString, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { toB64U } from '@sozai/codec'
@@ -55,6 +56,8 @@ import {
   rememberToken,
 } from './fixtures/capability-tokens.js'
 import { buildEpoch, type Epoch, type EpochMember } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+import { countingProvider } from './fixtures/counting-provider.js'
 import { bundleBytes, engineState, restoreFromState, welcomeBytes } from './fixtures/engine.js'
 import {
   agent,
@@ -101,12 +104,13 @@ type Fixture = Epoch & {
 
 async function fixture(
   kind: 'direct' | 'parent' | 'membership' | 'holder' | 'root-holder' = 'direct',
+  crypto?: CryptoProvider,
 ): Promise<Fixture> {
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
   const epoch = await buildEpoch({ members: 3, renewEvery: 2000 })
   const [a, b, c] = epoch.members
   if (a == null || b == null || c == null) throw new Error('Missing members')
-  const setup = await pipelineGroup({ controllerLog: epoch.log })
+  const setup = await pipelineGroup({ controllerLog: epoch.log, crypto })
   const grant = async ({ pin, audience, extra = {} }: GrantParams) =>
     stringifyToken(
       await pin.identity.signToken({
@@ -146,7 +150,7 @@ async function fixture(
       : await grant({ pin: a, audience: device })
   const binding: ControllerBinding = {
     id: epoch.did,
-    prefix: epoch.log.chain,
+    head: fixtureHead(epoch.log.chain),
     ...(kind === 'membership'
       ? { member: { add: a.add, g: 0 }, iat: 100 }
       : { capabilityDigest: rememberToken(capability) }),
@@ -253,6 +257,7 @@ test('rmv keeps a leaf whose holder grant came from another effective member', a
   expect(result.newGroup.findMemberLeafIndex(f.device.id)).toBeDefined()
   expect(
     await effectiveAuthorityOf({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       leaf: { did: f.device.id, binding: f.binding, leafKey: f.device.publicKey },
       registry: result.newGroup.registry,
@@ -371,7 +376,13 @@ test('seeding from a settled log learns no removal from tombstones alone, as 0.1
   const f = await fixture()
   const log = await settle({ f })
   expect(
-    (await registryForLog({ controller: f.did, log })).controllers
+    (
+      await registryForLog({
+        resolveControllerChain: fixtureResolveControllerChain,
+        controller: f.did,
+        log,
+      })
+    ).controllers
       .get(f.did)
       ?.removedMembers.has(f.a.add),
   ).toBe(false)
@@ -450,7 +461,11 @@ test.each([
             },
           },
         },
-        registry: await registryForLog({ controller: f.did, log: f.log }),
+        registry: await registryForLog({
+          resolveControllerChain: fixtureResolveControllerChain,
+          controller: f.did,
+          log: f.log,
+        }),
       }),
   ).rejects.toThrow(expect.objectContaining({ constructor: RevokeProofError, reason }))
 })
@@ -519,7 +534,7 @@ test('losing a managing device is rmv only', async () => {
       identity: f.a.identity,
       binding: {
         id: f.did,
-        prefix: f.log.chain,
+        head: fixtureHead(f.log.chain),
         capabilityDigest: rememberToken(earlierGrant),
       },
     })
@@ -529,6 +544,7 @@ test('losing a managing device is rmv only', async () => {
       credential: leaf.credential,
       signaturePublicKey: leaf.signaturePublicKey,
       deps: {
+        resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({ registry: result.newGroup.registry, stage: 'full', mode: 'admit' }),
       },
@@ -549,7 +565,7 @@ test("removed member's earlier-signed leaf arriving after the removal is refused
     identity: agent(83),
     binding: {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       capabilityDigest: rememberToken(await f.grant({ pin: f.a, audience: agent(83) })),
     },
   })
@@ -559,6 +575,7 @@ test("removed member's earlier-signed leaf arriving after the removal is refused
         credential: stale.publicPackage.leafNode.credential,
         signaturePublicKey: agent(83).publicKey,
         deps: {
+          resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => ({ registry: published.newGroup.registry, stage: 'full', mode }),
         },
@@ -600,7 +617,7 @@ test.each([
   if (name.startsWith('cascaded'))
     binding = {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       capabilityDigest: rememberToken(await f.grant({ pin: f.b, audience: f.device })),
     }
   else {
@@ -627,7 +644,7 @@ test.each([
     group = published.newGroup
     binding = {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       member: { add: digestOf(add.event), g: 0 },
       iat: 150,
     }
@@ -741,6 +758,7 @@ test('removed membership with a registered survivor refuses admission but keeps 
       credential: leaf.credential,
       signaturePublicKey: leaf.signaturePublicKey,
       deps: {
+        resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({ registry: newGroup.registry, stage: 'full', mode }),
       },
@@ -760,6 +778,7 @@ test.each(['direct', 'membership'] as const)(
     const candidateRegistry = newGroup.registry
     expect(
       await effectiveAuthorityOf({
+        resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup(),
         leaf: { did: f.device.id, binding: f.binding, leafKey: f.device.publicKey },
         registry: candidateRegistry,
@@ -818,6 +837,7 @@ test('a substituted capability expires at the earlier of its own and substitute 
     )
     expect(
       await leafExpiry({
+        resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup(),
         binding: f.binding,
         registry: result.newGroup.registry,
@@ -917,6 +937,7 @@ test("membership survivor lapses at its survivor grant's expiry", async () => {
   if (leaf == null) throw new Error('Missing survivor')
   expect(
     await leafExpiry({
+      resolveControllerChain: fixtureResolveControllerChain,
       tokens: fixtureLookup(),
       binding: f.binding,
       registry: result.newGroup.registry,
@@ -1013,6 +1034,7 @@ test('Welcome joiner refuses a leaf the ledger removed', async () => {
   })
   await expect(
     processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: joiner,
       invite: {
         groupID: f.group.groupID,
@@ -1074,6 +1096,7 @@ test('a partial current-epoch removal closure is refused with effects-mismatch',
           },
         },
         registry: await registryForLog({
+          resolveControllerChain: fixtureResolveControllerChain,
           controller: f.did,
           log: { chain: f.log.chain, events: [] },
         }),
@@ -1140,7 +1163,7 @@ test.each(['tombstoned', 're-added'] as const)(
       identity: f.b.identity,
       binding: {
         id: f.did,
-        prefix: f.log.chain,
+        head: fixtureHead(f.log.chain),
         member: { add: f.b.add, g: 0 },
         iat: 100,
       },
@@ -1250,6 +1273,7 @@ test.each(['retain', 'Welcome rejudge'] as const)(
         credential: leaf.credential,
         signaturePublicKey: leaf.signaturePublicKey,
         deps: {
+          resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
         },
@@ -1343,6 +1367,7 @@ test('Welcome retains ledger-cited survivor tokens after their leaves leave', as
   if (incomplete.welcome == null) throw new Error('Missing Welcome')
   await expect(
     processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: newcomer,
       invite,
       welcome: encode(mlsMessageEncoder, incomplete.welcome),
@@ -1356,6 +1381,7 @@ test('Welcome retains ledger-cited survivor tokens after their leaves leave', as
     keyPackage: bundle.publicPackage,
   })
   const joined = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: newcomer,
     invite,
     welcome: added.welcomeMessage,
@@ -1364,4 +1390,18 @@ test('Welcome retains ledger-cited survivor tokens after their leaves leave', as
   expect(joined.group.capabilityTokenDigests().sort()).toEqual(
     added.newGroup.capabilityTokenDigests().sort(),
   )
+})
+
+test('survivor-bearing removal shares chain verification across distinct epoch views', async () => {
+  const counter = countingProvider()
+  const f = await fixture('direct', counter.crypto)
+  const survivor = await f.grant({ pin: f.b, audience: f.device })
+  for (let operation = 0; operation < 2; operation++) {
+    counter.counts.clear()
+    counter.hybridCounts.clear()
+    const result = built(await f.build([survivor]))
+    expect(result.newGroup.findMemberLeafIndex(f.device.id)).toBeDefined()
+    expect(counter.counts.size).toBeGreaterThan(0)
+    expect([...counter.counts.values()]).toEqual([1, 1, 1, 1, 1])
+  }
 })

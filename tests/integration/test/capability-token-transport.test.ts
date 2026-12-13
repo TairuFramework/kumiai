@@ -12,6 +12,11 @@ import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 import { expect, test } from 'vitest'
 
 import { encodeJournal, makeMember } from './app-lane-e2e.js'
+import {
+  fixtureChain,
+  fixtureHead,
+  fixtureResolveControllerChain,
+} from './fixtures/controller-head.js'
 import { createDelegatedGroup } from './fixtures/delegated-group.js'
 import { agent, trustedGrant } from './fixtures/lifecycle.js'
 import type { WireHub } from './log-hub-over-wire.js'
@@ -51,11 +56,11 @@ test('two peers add a controller-bound delegated leaf through the hub and retain
     await bob.peer.resync()
     const identity = agent(81)
     const creator = alice.handle().bindingOfDID(f.creator.id)
-    if (creator?.capabilityDigest == null || creator.prefix == null || creator.controller == null)
+    if (creator?.capabilityDigest == null || creator.head == null || creator.controller == null)
       throw new Error('Missing creator binding')
     const parent = alice.handle().capabilityTokens.get(creator.capabilityDigest)
     if (parent == null) throw new Error('Missing parent grant')
-    const holder = await trustedGrant(identity, creator.prefix)
+    const holder = await trustedGrant(identity, fixtureChain(creator.head))
     const capability = await mintLeafCapability({
       now: Date.now,
       signer: f.creator,
@@ -67,12 +72,13 @@ test('two peers add a controller-bound delegated leaf through the hub and retain
     })
     const binding = {
       id: creator.controller,
-      prefix: creator.prefix,
+      head: fixtureHead(fixtureChain(creator.head)),
       capabilityDigest: capabilityDigest(capability),
       holderGrantDigest: capabilityDigest(holder),
     }
     const capabilityTokens = [capability, holder, parent]
     const bundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity,
       controller: binding,
@@ -109,6 +115,7 @@ test('two peers add a controller-bound delegated leaf through the hub and retain
       alice.handle().capabilityTokenDigests().sort(),
     )
     const joined = await processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity,
       invite: added.invite,
       welcome: added.welcomeMessage,

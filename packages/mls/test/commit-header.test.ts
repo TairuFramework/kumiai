@@ -14,6 +14,7 @@ import {
   processWelcome,
 } from '../src/group.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 async function twoMemberGroup() {
   const alice = randomIdentity()
@@ -50,6 +51,7 @@ async function twoMemberGroup() {
     invite,
   })
   const { group: bobGroup, credential: bobCred } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: bob,
     invite,
     welcome: welcomeMessage,
@@ -198,6 +200,7 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
     const { bob, aliceAfterBob, bobCred } = await twoMemberGroup()
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -217,6 +220,7 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
     const { alice, bob, aliceAfterBob, bobCred } = await twoMemberGroup()
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -237,6 +241,7 @@ describe('GroupHandle.readCommitHeader — external commit and non-commit', () =
     const { alice, bob, aliceAfterBob, bobCred } = await twoMemberGroup()
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
     const { commitMessage } = await joinGroupExternal({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       identity: bob,
       groupInfo,
@@ -293,6 +298,7 @@ test('probing an external commit preserves live epoch decryption', async () => {
   const { bob, aliceAfterBob, bobGroup, bobCred } = await twoMemberGroup()
   const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
   const { commitMessage } = await joinGroupExternal({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     now: Date.now,
     identity: bob,
     groupInfo,

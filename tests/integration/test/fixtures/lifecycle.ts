@@ -12,12 +12,14 @@ import {
   type ControllerBinding,
   exportGroupInfo,
   type GroupHandle,
+  HISTORY_HORIZON,
   mintTrustedGrant,
 } from '@kumiai/mls'
 import { independentPeer } from '@kumiai/mls-rpc-testing'
 
 import { fixtureOptions, rememberToken } from './capability-tokens.js'
 import { snapshotForChain } from './controller-chain.js'
+import { fixtureHead } from './controller-head.js'
 export const controllerSeed = new Uint8Array(32).fill(31)
 export const inception = await createInception({ seed: controllerSeed, profile: 0 })
 export const controllerID = didFromInception(inception.event)
@@ -48,7 +50,7 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
     }))
   return {
     id: controllerID,
-    prefix,
+    head: fixtureHead(prefix),
     ...(params.parent == null
       ? {}
       : {
@@ -87,7 +89,7 @@ export async function oversizedBinding({ identity, iat, exp }: OversizedBindingP
     did: controllerID,
     prior: inception.event,
     snapshot: await snapshotForChain(controllerID, [inception]),
-    seal: 's'.repeat(393216),
+    seal: 's'.repeat(HISTORY_HORIZON),
   })
   return timedBinding({ identity, iat, exp, prefix: [inception, rotation] })
 }

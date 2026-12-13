@@ -2,14 +2,12 @@ import { readFile } from 'node:fs/promises'
 import { deserialize } from 'node:v8'
 import {
   type AddEvent,
-  authorityPath,
   type ControllerLog,
   canonicalBytes,
   createAdd,
   createInception,
   createRenew,
   createRevoke,
-  deriveKeyMaterial,
   didFromInception,
   digestOf,
   encodeKey,
@@ -19,8 +17,8 @@ import {
   MAX_EPOCH_EVENTS,
   type SignedEvent,
 } from '@kokuin/controller'
+import { createNapiCrypto } from '@kokuin/crypto-napi'
 import { createIdentity, type DIDString, type MultiKeyIdentity } from '@kokuin/token'
-import { ed25519 } from '@noble/curves/ed25519.js'
 import { toB64U } from '@sozai/codec'
 
 import { foldControllerLog } from '../../src/controller-log.js'
@@ -152,27 +150,32 @@ export async function saturatedRegistry(): Promise<DeviceRegistry> {
 }
 
 export async function buildSaturatedLog(): Promise<ControllerLog> {
-  const fixture = await buildEpoch({ members: 1 })
+  const fixture = await buildEpoch({ members: 2 })
   const member = fixture.members[0]
-  if (member == null) throw new Error('Missing member')
+  const author = fixture.members[1]
+  if (member == null || author == null) throw new Error('Missing member')
   const renew = await createRenew({
     did: fixture.did,
     head: fixture.head,
-    parents: [member.add],
-    signer: fixture.root,
+    parents: [member.add, author.add],
+    signer: { member: author },
     add: member.add,
     lease: 2000,
   })
-  const privateKey = deriveKeyMaterial({
-    seed: fixture.seed,
-    path: authorityPath({ profile: 0, gen: 0, seq: 0 }),
-    alg: 'EdDSA',
-  })
-  for (let index = 0; index < MAX_EPOCH_EVENTS; index++) {
+  const crypto = createNapiCrypto()
+  for (let index = 0; index < MAX_EPOCH_EVENTS - 1; index++) {
     const event = { ...renew.event, lease: 2000 + index }
     fixture.log.events.push({
       event,
-      sigs: [toB64U(ed25519.sign(canonicalBytes(event), privateKey))],
+      sigs: [
+        toB64U(
+          await crypto.sign({
+            alg: 'EdDSA',
+            message: canonicalBytes(event),
+            privateKey: author.privateKey,
+          }),
+        ),
+      ],
     })
   }
   return fixture.log

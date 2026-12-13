@@ -167,9 +167,10 @@ export {
   type HandshakeKind,
 } from './handshake.js'
 export type { ReceiveLaneEnded, SubscribeFailure } from './hub-mux.js'
-export type { CreateLedgerEntryResolverParams } from './ledger-entries.js'
+export type { CommitEntryResolvers, CreateLedgerEntryResolverParams } from './ledger-entries.js'
 export {
   createCarriedTokenResolver,
+  createCommitEntryResolvers,
   createLedgerEntryResolver,
   decodeLedgerEntries,
   encodeLedgerEntries,

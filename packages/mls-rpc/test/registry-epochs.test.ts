@@ -26,6 +26,7 @@ import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   createManualScheduler,
   createRegistryGroup,
@@ -310,6 +311,7 @@ test('a newer Welcome seeds over a removed row with one save', async () => {
   const s = await rosterSetup()
   const admitted = await s.invite(s.initial)
   const { group: phoneHandle } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: s.member,
     invite: admitted.invite,
     welcome: admitted.welcomeMessage,
@@ -322,6 +324,7 @@ test('a newer Welcome seeds over a removed row with one save', async () => {
   expect(phoneHandle.findMemberLeafIndex(s.member.id)).toBeUndefined()
   const readmitted = await s.invite(removal.newGroup)
   const { group: nextHandle } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: s.member,
     invite: readmitted.invite,
     welcome: readmitted.welcomeMessage,
@@ -450,7 +453,10 @@ test('a replace with an older handle is refused after a newer commit', async () 
   const saves = s.member.store.count('save')
   await s.registry.replaceHandle({
     groupID: s.groupID,
-    handle: await restoreGroupState({ serialized: frozen }),
+    handle: await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
+      serialized: frozen,
+    }),
     requireNewerEpoch: true,
   })
   expect(s.member.store.count('save')).toBe(saves)

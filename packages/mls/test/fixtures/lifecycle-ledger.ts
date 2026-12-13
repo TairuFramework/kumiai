@@ -33,6 +33,7 @@ import {
   rememberRawToken,
   rememberToken,
 } from './capability-tokens.js'
+import { fixtureHead, fixtureResolveControllerChain } from './controller-head.js'
 import {
   constructFromEngine,
   engineContext,
@@ -83,7 +84,7 @@ export async function bindingFor({
   })
   return {
     id: controllerID,
-    prefix,
+    head: fixtureHead(prefix),
     capabilityDigest: rememberToken(capability),
     ...(holderGrant == null ? {} : { holderGrantDigest: rememberToken(holderGrant) }),
   }
@@ -148,6 +149,7 @@ export async function addMember({ group, identity, binding }: AddMemberParams) {
     context: {
       ...engineContext(group),
       authService: createDIDAuthenticationService({
+        resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({ registry: group.registry, stage: 'full', mode: 'admit' }),
       }),
@@ -164,7 +166,10 @@ export async function addMember({ group, identity, binding }: AddMemberParams) {
   if (result.welcome == null) throw new Error('Missing Welcome')
   const context = nativeContext(
     nativeContext(
-      await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+      await resolveMLSContext({
+        resolveControllerChain: fixtureResolveControllerChain,
+        capabilityTokens: [...fixtureLookup().held.values()],
+      }),
     ),
   )
   const joinedState = await joinGroup({

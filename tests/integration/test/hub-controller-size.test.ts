@@ -27,6 +27,7 @@ import { toB64 } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
 import { rememberToken } from './fixtures/capability-tokens.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 test('a commit with 64 controller handovers and its welcome fit a hub publish', async () => {
   const filled = (seed: number) => new Uint8Array(32).fill(seed)
@@ -72,7 +73,7 @@ test('a commit with 64 controller handovers and its welcome fit a hub publish', 
   const parent = await trustedGrant(creator)
   const root: ControllerBinding = {
     id: epoch.did,
-    prefix: epoch.log.chain,
+    head: fixtureHead(epoch.log.chain),
     capabilityDigest: rememberToken(parent),
   }
   const delegatedDevice = async (seed: number) => {
@@ -88,11 +89,12 @@ test('a commit with 64 controller handovers and its welcome fit a hub publish', 
       parent,
     })
     return {
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity,
       controller: {
         id: epoch.did,
-        prefix: epoch.log.chain,
+        head: fixtureHead(epoch.log.chain),
         capabilityDigest: rememberToken(capability),
         holderGrantDigest: rememberToken(holder),
       },
@@ -101,6 +103,7 @@ test('a commit with 64 controller handovers and its welcome fit a hub publish', 
   }
   let group = (
     await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: creator,
       groupID: 'xwing-size-limits',
@@ -133,6 +136,7 @@ test('a commit with 64 controller handovers and its welcome fit a hub publish', 
     if (index === 63) {
       peer = (
         await processWelcome({
+          options: { resolveControllerChain: fixtureResolveControllerChain },
           identity: device.identity,
           invite,
           welcome: added.welcomeMessage,
@@ -203,6 +207,7 @@ test('a commit with 64 controller handovers and its welcome fit a hub publish', 
     welcomeBase64: welcome.length,
   })
   const joined = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: newcomer.identity,
     invite,
     welcome: added.welcomeMessage,

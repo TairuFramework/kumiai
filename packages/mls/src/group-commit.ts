@@ -12,6 +12,12 @@ import {
 } from './capability-tokens.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+  prefixRelation,
+  resolveControllerHead,
+} from './embedded-resolver.js'
 import { credentialContext } from './engine/authentication.js'
 import {
   commitFacts,
@@ -36,6 +42,7 @@ import {
 import { treeView } from './engine/tree.js'
 import { encodeControlEnvelope } from './envelope.js'
 import { foldEnvelope } from './envelope-fold.js'
+import { LeafBindingError } from './errors.js'
 import type { FoldInput } from './fold.js'
 import { withJudging } from './group-context.js'
 import { assertBindingAuthorTime } from './group-credential.js'
@@ -206,18 +213,19 @@ function extensionsWithHead(group: GroupHandle, entryIDs: Array<string>): Array<
 
 export { proposedTree } from './engine/incoming.js'
 
-export type CommitWithEntriesParams = YieldOptions & {
-  group: GroupHandle
-  proposals: Array<EngineProposal>
-  pendingState?: EngineState
-  enacted: Array<string>
-  hubHandover?: SignedHubStatement
-  capabilityTokens?: Array<string>
-  ratchetTreeExtension?: boolean
-  requireAdmin?: boolean
-  commitState?: EngineState
-  now?: Now
-}
+export type CommitWithEntriesParams = YieldOptions &
+  ControllerHeadResolutionOptions & {
+    group: GroupHandle
+    proposals: Array<EngineProposal>
+    pendingState?: EngineState
+    enacted: Array<string>
+    hubHandover?: SignedHubStatement
+    capabilityTokens?: Array<string>
+    ratchetTreeExtension?: boolean
+    requireAdmin?: boolean
+    commitState?: EngineState
+    now?: Now
+  }
 
 export async function commitWithEntries(params: CommitWithEntriesParams): Promise<
   EngineCommit & {
@@ -226,6 +234,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     capabilityTokens: Array<string>
   }
 > {
+  const controllerHeadCache = params.controllerHeadCache ?? createControllerHeadCache()
   const { group, proposals: extraProposals } = params
   for (const proposal of extraProposals) {
     if (isAddProposal(proposal)) assertKeyPackageCiphersuite(proposal.keyPackage)
@@ -269,6 +278,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
   }
   const foldEntries = async () =>
     await foldEnvelope({
+      controllerHeadCache,
       tokens,
       crypto: group.crypto,
       yield: params.yield,
@@ -296,6 +306,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     extraProposals,
   )
   const clocks = await preservationClock({
+    controllerHeadCache,
     tokens,
     yield: params.yield,
     group,
@@ -331,6 +342,9 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
       verified: input.verified as VerifiedLedgerEntry<DeviceValue>,
       ctx: proofCtx,
       options: {
+        controllerHeadCache,
+        registry: group.registry,
+        resolveControllerChain: group.resolveControllerChain,
         crypto: group.crypto,
         yield: params.yield,
       },
@@ -376,6 +390,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
   }
 
   const gate = await prepareLifecycleGate({
+    controllerHeadCache,
     tokens,
     yield: params.yield,
     group,
@@ -426,6 +441,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
         group,
         leaf,
         judging: {
+          controllerHeadCache,
           tokens,
           registry: fold.registry,
           stage: 'full',
@@ -436,10 +452,32 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
     }
   }
   const candidateRegistry = fold.registry
+  if (group.anchor.controller != null) {
+    for (const proposal of proposals) {
+      if (!isAddProposal(proposal)) continue
+      const leaf = packageLeaf(proposal.keyPackage)
+      if (leaf.identity == null) throw new LeafBindingError('controller-mismatch')
+      const binding = parseMLSCredentialIdentity(leaf.identity).controller
+      if (binding == null) throw new LeafBindingError('floating-refused')
+      const prefix = await resolveControllerHead({
+        controllerID: binding.id,
+        head: binding.head,
+        controllerHeadCache,
+        registry: candidateRegistry,
+        resolveControllerChain: group.resolveControllerChain,
+        crypto: group.crypto,
+        yield: params.yield,
+      })
+      const recorded = candidateRegistry.controllers.get(normalizeDID(binding.id))?.recordedLog
+      if (prefixRelation({ recorded, prefix }) !== 'contained')
+        throw new LeafBindingError('controller-mismatch')
+    }
+  }
   const result = await withJudging({
     tokens,
     context: engineContextFor(group),
     judging: {
+      controllerHeadCache,
       registry: group.anchor.controller == null ? undefined : candidateRegistry,
       stage: 'full',
       mode: 'admit',
@@ -453,6 +491,7 @@ export async function commitWithEntries(params: CommitWithEntriesParams): Promis
             tokens,
             context: engineContextFor(group),
             judging: {
+              controllerHeadCache,
               registry: group.anchor.controller == null ? undefined : candidateRegistry,
               stage: 'full',
               mode: retained ? 'retain' : 'admit',
@@ -539,11 +578,14 @@ export async function commitLedgerEntries({
   tokens,
   ...options
 }: CommitLedgerEntriesParams): Promise<CommitLedgerEntriesResult> {
+  const controllerHeadCache = createControllerHeadCache()
+  const operationOptions = { ...options, controllerHeadCache }
   return mutexFor(group).run(async () => {
     if (tokens.length === 0) {
       throw new Error('commitLedgerEntries: no ledger entries to commit')
     }
     const result = await commitWithEntries({
+      controllerHeadCache,
       yield: options.yield,
       group,
       proposals: [],
@@ -552,10 +594,10 @@ export async function commitLedgerEntries({
     const newGroup = await deriveGroup({
       group,
       state: result.state,
-      options,
+      options: operationOptions,
       capabilityTokens: result.capabilityTokens,
     })
-    await newGroup.applyLedgerEntries(result.enacted, options)
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
     return {
       carriedTokens: result.carriedTokens,
       commitMessage: result.commit,
@@ -588,6 +630,8 @@ export async function commitInvite({
   invite,
   ...options
 }: CommitInviteParams): Promise<CommitInviteResult> {
+  const controllerHeadCache = createControllerHeadCache()
+  const operationOptions = { ...options, controllerHeadCache }
   assertKeyPackageCiphersuite(keyPackageInput)
   const keyPackage = packageLeaf(keyPackageInput)
   return mutexFor(group).run(async () => {
@@ -647,6 +691,7 @@ export async function commitInvite({
         ? undefined
         : staleLeafIndex(stateLeafTree(engineStateFor(group)), keyPackage)
     const result = await commitWithEntries({
+      controllerHeadCache,
       yield: options.yield,
       now,
       group,
@@ -658,14 +703,14 @@ export async function commitInvite({
     const newGroup = await deriveGroup({
       group,
       state: result.state,
-      options,
+      options: operationOptions,
       capabilityTokens: result.capabilityTokens,
     })
 
     if (result.welcome == null) {
       throw new Error('commitInvite: expected a Welcome message for the add proposal')
     }
-    await newGroup.applyLedgerEntries(result.enacted, options)
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
     const commitMessage = result.commit
     const welcomeMessage = result.welcome
     invite.ledgerEntries = newGroup.ledgerTokens
@@ -690,9 +735,10 @@ export async function commitHubHandover({
   handover,
   ...options
 }: CommitHubHandoverParams): Promise<CommitLedgerEntriesResult> {
+  const operationOptions = { ...options, controllerHeadCache: createControllerHeadCache() }
   return mutexFor(group).run(async () => {
     const result = await commitWithEntries({
-      ...options,
+      ...operationOptions,
       group,
       proposals: [],
       enacted: [],
@@ -702,9 +748,9 @@ export async function commitHubHandover({
       group,
       state: result.state,
       capabilityTokens: result.capabilityTokens,
-      options,
+      options: operationOptions,
     })
-    await newGroup.applyLedgerEntries(result.enacted, options)
+    await newGroup.applyLedgerEntries(result.enacted, operationOptions)
     return {
       commitMessage: result.commit,
       newGroup,

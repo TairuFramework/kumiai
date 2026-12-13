@@ -16,6 +16,7 @@ import { addDevice } from '../src/group-device.js'
 import * as lifecycle from '../src/lifecycle.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { fixtureToken, rememberToken } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   buildBoundKeyPackageBundle,
   joinBoundDevice,
@@ -41,14 +42,23 @@ import { buildManagementCapability } from './fixtures/management-capability.js'
 async function inviteFixture() {
   const alice = randomIdentity()
   const bob = randomIdentity()
-  const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'welcome-tree' })
+  const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: alice,
+    groupID: 'welcome-tree',
+  })
   const { invite } = await createInvite({
     group,
     identity: alice,
     recipientDID: bob.id,
     permission: 'member',
   })
-  const keyPackageBundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const keyPackageBundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: bob,
+  })
   return { group, bob, invite, keyPackageBundle }
 }
 
@@ -61,6 +71,7 @@ test("joins from commitInvite's Welcome without a side tree", async () => {
     keyPackage: keyPackageBundle.publicPackage,
   })
   const joined = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: bob,
     invite,
     welcome: welcomeMessage,
@@ -112,6 +123,7 @@ test("joins from addDevice's Welcome without a side tree", async () => {
     capability,
   })
   const joined = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity,
     invite: {
       groupID: inviter.groupID,
@@ -159,6 +171,7 @@ test('processWelcome rejects a Welcome that carries no tree', async () => {
   if (result.welcome == null) throw new Error('Expected a Welcome')
   await expect(
     processWelcome({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       identity: bob,
       invite,
       welcome: encode(mlsMessageEncoder, result.welcome),

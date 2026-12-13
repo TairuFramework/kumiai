@@ -1,3 +1,4 @@
+import { MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
 import { expect, test } from 'vitest'
 
 import { FrameTooLargeError } from '../src/frame-size.js'
@@ -45,7 +46,10 @@ test('confirmation requests and verdicts round trip with fixed handshake kinds',
   expect(() =>
     encodeHandshakeFrame({
       kind: HANDSHAKE_KIND.recoveryVerdict,
-      payload: encodeRecoveryVerdict({ requestID: 'request', sealed: new Uint8Array(786_432) }),
+      payload: encodeRecoveryVerdict({
+        requestID: 'request',
+        sealed: new Uint8Array(Math.floor((MAX_PAYLOAD_LENGTH * 3) / 4)),
+      }),
     }),
   ).toThrow(FrameTooLargeError)
   const payload = encodeRecoveryConfirmRequest(request)

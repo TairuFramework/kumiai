@@ -13,6 +13,7 @@ import {
 } from '../src/group.js'
 import { KUMIAI_KEY_RETENTION_CONFIG } from '../src/group-context.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   reconstructGroup as deriveGroup,
   encodeEngine,
@@ -27,6 +28,7 @@ async function group(size: number): Promise<Array<GroupHandle>> {
   const resolveLedgerEntries = async (ids: Array<string>) =>
     ids.map((id) => tokens.get(id) as string)
   let { group: adminGroup } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: admin,
     groupID: `measure-${size}`,
@@ -42,7 +44,11 @@ async function group(size: number): Promise<Array<GroupHandle>> {
       permission: 'member',
     })
     for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
-    const bundle = await createKeyPackageBundle({ now: Date.now, identity })
+    const bundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity,
+    })
     const added = await commitInvite({
       now: Date.now,
       group: adminGroup,
@@ -55,7 +61,7 @@ async function group(size: number): Promise<Array<GroupHandle>> {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries },
+      options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
     })
     adminGroup = added.newGroup
     members.push(joined)

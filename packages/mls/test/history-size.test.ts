@@ -42,7 +42,7 @@ test('mixed history gains a distinct denial every fourth event', async () => {
 
 test('measures signed controller history and repeated copies', async () => {
   const rows = await logMeasurements()
-  expect(HISTORY_HORIZON).toBe(393_216)
+  expect(HISTORY_HORIZON).toBe(2_379_223)
   expect(rows.every((row) => row.historyBytes > 0)).toBe(true)
 }, 180_000)
 
@@ -102,9 +102,7 @@ test('historyCountsUtf8AndEveryCopy', async () => {
   expect(historyBytes(prefix)).toBeGreaterThan(
     prefix.reduce((size, event) => size + JSON.stringify(event).length, 0),
   )
-  expect(history.historySize({ tree: added.group.members(), entries })).toBe(
-    historyBytes(prefix) * 2 + proofUtf8Bytes,
-  )
+  expect(history.historySize({ tree: added.group.members(), entries })).toBe(proofUtf8Bytes)
   const resetGroup = await lifecycleGroup(resetPrefix)
   const renewed = await addMember({
     group: resetGroup.group,
@@ -114,9 +112,7 @@ test('historyCountsUtf8AndEveryCopy', async () => {
   const revoked = await enact(renewed.group, [tokens[0] as string])
   const recorded = await enact(revoked.group, [tokens[1] as string])
   expect(recorded.group.ledgerTokens).toEqual([...renewed.group.ledgerTokens, ...tokens])
-  expect(history.historySize({ tree: recorded.group.members(), entries })).toBe(
-    historyBytes(resetPrefix) * 2 + proofUtf8Bytes,
-  )
+  expect(history.historySize({ tree: recorded.group.members(), entries })).toBe(proofUtf8Bytes)
   const consumer: VerifiedLedgerEntry = {
     issuer: alice.id,
     entry: {
@@ -131,7 +127,7 @@ test('historyCountsUtf8AndEveryCopy', async () => {
       tree: renewed.group.members(),
       entries: [...entries, consumer],
     }),
-  ).toBe(historyBytes(resetPrefix) * 2 + proofUtf8Bytes)
+  ).toBe(proofUtf8Bytes)
   const floating = await createGroup(
     fixtureOptions({
       now: Date.now,
@@ -255,10 +251,6 @@ test('P2 workload fits the horizon held once', async () => {
     tree.push({ nodeType: nodeTypes.leaf, leaf: engineKeyPackage(bundle.publicPackage).leafNode })
   }
   const bytes = history.historySize({ tree: treeSnapshot(tree), entries })
-  expect(bytes).toBe(
-    50 * history.controllerLogSize(log.chain) +
-      history.controllerLogSize(log.chain) +
-      history.controllerLogSize(log.events),
-  )
+  expect(bytes).toBe(history.controllerLogSize(log.chain) + history.controllerLogSize(log.events))
   expect(bytes).toBeLessThan(HISTORY_HORIZON)
 })

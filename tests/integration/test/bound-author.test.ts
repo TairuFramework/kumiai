@@ -17,6 +17,8 @@ import {
 } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
+
 async function authorFixture(hub?: {
   anchor: HubAnchorKeys
   epochKey: () => Promise<{ secretKey: Uint8Array; publicKey: Uint8Array }>
@@ -37,7 +39,7 @@ async function authorFixture(hub?: {
     })
     const binding: ControllerBinding = {
       id: controllerID,
-      prefix: [inception],
+      head: fixtureHead([inception]),
       capabilityDigest: capabilityDigest(token),
     }
     return { binding, token }
@@ -204,6 +206,7 @@ test("an independent responder's delegated reply opens", async () => {
     credential: { id: bob.id, groupID: 'author-external-tokens' },
     groupInfo: await author.groupInfo(),
     options: {
+      resolveControllerChain: fixtureResolveControllerChain,
       capabilityTokens: [grant.token],
       resolveLedgerEntries: async (ids) =>
         ids.map((id) => {

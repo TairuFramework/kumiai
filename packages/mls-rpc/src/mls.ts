@@ -1,3 +1,4 @@
+import type { SignedEvent } from '@kokuin/controller'
 import type { OwnIdentity } from '@kokuin/token'
 import { type HubKeyPair, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import {
@@ -292,15 +293,29 @@ export function createGroupMLSWithKeySource({
         return { advanced: false, epochBefore: eligible.epoch, epochAfter: eligible.epoch }
       }
       let carriedTokens: Array<string> | undefined
+      let controllerChains: Array<Array<SignedEvent>> | undefined
       try {
-        carriedTokens = eligible.external ? [] : await context.resolveCarriedTokens?.()
+        if (eligible.external) {
+          carriedTokens = []
+          controllerChains = []
+        } else {
+          const [tokens, chains] = await Promise.allSettled([
+            Promise.resolve().then(() => context.resolveCarriedTokens?.()),
+            Promise.resolve().then(() => context.resolveControllerChains?.()),
+          ])
+          if (tokens.status === 'rejected') throw tokens.reason
+          if (chains.status === 'rejected') throw chains.reason
+          carriedTokens = tokens.value
+          controllerChains = chains.value
+        }
       } catch (error) {
         if (!(error instanceof MalformedCommitCompanionError)) throw error
         const epoch = await access.read((group) => Number(group.epoch))
         return { advanced: false, epochBefore: epoch, epochAfter: epoch, refusal: 'binding' }
       }
       const ids = readCommitEntryIDs(commit)
-      const tokens = ids.length === 0 ? [] : await context.resolveLedgerEntries?.(ids)
+      const tokens =
+        eligible.external || ids.length === 0 ? [] : await context.resolveLedgerEntries?.(ids)
       const resolved = new Map<string, string>()
       for (const token of tokens ?? []) resolved.set(ledgerEntryDigest(token), token)
       const ignored = Symbol('ignored commit')
@@ -314,6 +329,7 @@ export function createGroupMLSWithKeySource({
           }
           const result = await applyCommit({
             ...context,
+            resolveControllerChains: async () => controllerChains ?? [],
             resolveCarriedTokens: async () => carriedTokens ?? [],
             yield: params.yield,
             handle: group,
@@ -335,6 +351,9 @@ export function createGroupMLSWithKeySource({
           }
           return {
             advanced: result.advanced,
+            ...(result.controllerChains?.length
+              ? { controllerChains: result.controllerChains }
+              : {}),
             epochBefore: result.epochBefore,
             epochAfter: result.epochAfter,
           }

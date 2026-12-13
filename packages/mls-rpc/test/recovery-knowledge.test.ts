@@ -21,6 +21,7 @@ import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import * as fixture from './fixtures/controller.js'
 import { buildEpoch, type Epoch } from './fixtures/controller.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -175,7 +176,7 @@ test('an unrelated settlement cannot revive a lapsed signer', async () => {
       groupID: 'lapsed-recovery',
       controller: {
         id: f.did,
-        prefix: f.log.chain,
+        head: fixtureHead(f.log.chain),
         member: { add: signer.add, g: 0 },
         iat: 100,
       },
@@ -442,7 +443,12 @@ async function recoveryGroup(f: Epoch, log = f.log) {
     fixtureOptions({
       now: Date.now,
       identity: signer.identity,
-      controller: { id: f.did, prefix: log.chain, member: { add: signer.add, g: 0 }, iat: 100 },
+      controller: {
+        id: f.did,
+        head: fixtureHead(log.chain),
+        member: { add: signer.add, g: 0 },
+        iat: 100,
+      },
       controllerLog: log,
     }),
   )
@@ -692,6 +698,7 @@ test('recovery adoption refuses knowledge bootstrapped after preparation, includ
   if (removed.status !== 'built') throw new Error('Expected removal')
   const completeLedger = removed.result.newGroup.ledgerTokens
   const partial = await mls.restoreGroupState({
+    resolveControllerChain: fixtureResolveControllerChain,
     serialized: {
       ...mls.serializeGroupState(removed.result.newGroup),
       ledgerEntries: JSON.stringify(partialLedger),

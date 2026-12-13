@@ -24,6 +24,7 @@ import {
   StandaloneProposalRefusedError,
 } from '../src/index.js'
 import { fixtureCarriedTokens, fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   constructFromEngine,
   decodeEngine,
@@ -56,6 +57,7 @@ async function pair() {
     invite,
   })
   const { group: joined } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: bob,
     invite,
     welcome: result.welcomeMessage,

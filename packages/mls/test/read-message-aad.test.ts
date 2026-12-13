@@ -11,10 +11,12 @@ import {
   processWelcome,
   readMessageAAD,
 } from '../src/index.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 describe('readMessageAAD', () => {
   test('reads an application frame before opening and without a receiving key', async () => {
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'read-aad',
@@ -48,6 +50,7 @@ describe('readMessageAAD', () => {
         return token
       })
     const { group } = await createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: alice,
       groupID: 'rewrite-aad',
@@ -60,7 +63,11 @@ describe('readMessageAAD', () => {
       permission: 'member',
     })
     for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
-    const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+    const bundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: bob,
+    })
     const added = await commitInvite({
       now: Date.now,
       group,
@@ -73,7 +80,7 @@ describe('readMessageAAD', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries },
+      options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
     })
     const originalAAD = new Uint8Array([1, 1, 97])
     const sealed = await added.newGroup.encrypt({

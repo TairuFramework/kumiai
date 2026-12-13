@@ -48,6 +48,7 @@ import {
 } from './fixtures/capability-tokens.js'
 import { denyEffects } from './fixtures/controller-chain.js'
 import { buildEpoch, type Epoch, type EpochMember } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   bundleBytes,
   constructFromEngine,
@@ -160,7 +161,12 @@ async function fixture({ members = 1, creatorMember = false } = {}): Promise<Fix
   if (member == null) throw new Error('Missing member')
   const identity = creatorMember ? member.identity : agent(41)
   const binding: ControllerBinding = creatorMember
-    ? { id: epoch.did, prefix: epoch.log.chain, member: { add: member.add, g: 0 }, iat: 100 }
+    ? {
+        id: epoch.did,
+        head: fixtureHead(epoch.log.chain),
+        member: { add: member.add, g: 0 },
+        iat: 100,
+      }
     : await timedBinding({ identity, iat: 100, exp: 900 })
   const tokens = new Map<string, string>()
   const { group } = await createGroup(
@@ -193,7 +199,7 @@ type GrantParams = {
 async function grant({ f, identity, exp = 800 }: GrantParams): Promise<ControllerBinding> {
   return {
     id: f.did,
-    prefix: f.log.chain,
+    head: fixtureHead(f.log.chain),
     capabilityDigest: rememberToken(
       stringifyToken(
         await f.member.identity.signToken({
@@ -532,7 +538,7 @@ test('log entry from a device bound to another controller is refused', async () 
   })
   const binding = {
     id: did,
-    prefix: [inception],
+    head: fixtureHead([inception]),
     capabilityDigest: rememberToken(
       stringifyToken(
         await signer.signToken({
@@ -817,7 +823,7 @@ test.each(['author', 'receiver'] as const)(
     const f = await fixture()
     const binding: ControllerBinding = {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       member: { add: f.member.add, g: 0 },
       iat: 100,
     }
@@ -831,7 +837,10 @@ test.each(['author', 'receiver'] as const)(
     if (added.welcome == null) throw new Error('Missing Welcome')
     const context = nativeContext(
       nativeContext(
-        await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+        await resolveMLSContext({
+          resolveControllerChain: fixtureResolveControllerChain,
+          capabilityTokens: [...fixtureLookup().held.values()],
+        }),
       ),
     )
     const welcome = added.welcome.welcome
@@ -873,7 +882,10 @@ test.each(['author', 'receiver'] as const)(
     const peerWelcome = peerCommit.welcome.welcome
     const peerContext = nativeContext(
       nativeContext(
-        await resolveMLSContext({ capabilityTokens: [...fixtureLookup().held.values()] }),
+        await resolveMLSContext({
+          resolveControllerChain: fixtureResolveControllerChain,
+          capabilityTokens: [...fixtureLookup().held.values()],
+        }),
       ),
     )
     const peerState = await withJudging({
@@ -950,7 +962,7 @@ test.each(['completed', 'failed'] as const)(
     })
     const binding: ControllerBinding = {
       id: f.did,
-      prefix: f.log.chain,
+      head: fixtureHead(f.log.chain),
       member: { add: f.member.add, g: 0 },
       iat: 160,
     }

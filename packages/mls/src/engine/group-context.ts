@@ -8,6 +8,11 @@ import {
 
 import type { GroupAnchor } from '../anchor.js'
 import { type TokenLookup, tokenSetOf } from '../capability-tokens.js'
+import type { ResolveControllerChain } from '../credential.js'
+import {
+  type ControllerHeadResolutionOptions,
+  createControllerHeadCache,
+} from '../embedded-resolver.js'
 import { HUB_CONTROLLER_EXTENSION_TYPE } from '../hub-controller.js'
 import { denySetOf } from '../registry.js'
 import type { GroupExtension, GroupOptions, LeafCapabilities, YieldOptions } from '../types.js'
@@ -71,8 +76,10 @@ export function copyClientConfig(config: ClientConfig): ClientConfig {
   }
 }
 
-export type DeviceDenyHolder = CryptoOptions &
+export type DeviceDenyHolder = ControllerHeadResolutionOptions &
+  CryptoOptions &
   YieldOptions & {
+    resolveControllerChain?: ResolveControllerChain
     tokens: () => TokenLookup
     provider: () => ReadonlySet<string>
     judging?: () => JudgingContext
@@ -104,6 +111,7 @@ export async function withJudging<T>({
   const registry = judging.registry
   const scopedHolder: DeviceDenyHolder = {
     ...holder,
+    controllerHeadCache: judging.controllerHeadCache ?? createControllerHeadCache(),
     tokens: tokens == null ? holder.tokens : () => tokens,
     yield: judging.yield,
     provider: registry == null ? holder.provider : () => denySetOf(registry),
@@ -121,6 +129,12 @@ function authenticationFor(holder: DeviceDenyHolder): NativeContext['authService
     },
     get yield() {
       return holder.yield
+    },
+    get controllerHeadCache() {
+      return holder.controllerHeadCache
+    },
+    get resolveControllerChain() {
+      return holder.resolveControllerChain
     },
     tokens: () => holder.tokens(),
     deviceDenySet: () => holder.provider(),
@@ -185,6 +199,7 @@ export function buildLeafCapabilities(
 
 function createDenyHolder(anchor?: GroupAnchor, options?: GroupOptions): DeviceDenyHolder {
   return {
+    resolveControllerChain: options?.resolveControllerChain,
     crypto: options?.crypto,
     tokens: () => ({ held: new Map(), carried: tokenSetOf(options?.capabilityTokens ?? []) }),
     provider: () => EMPTY_DENY,
@@ -224,6 +239,7 @@ export function cloneEngineContext({
           cipherSuite: nativeContext(source).cipherSuite,
           anchor,
           options: {
+            resolveControllerChain: options?.resolveControllerChain,
             crypto: options?.crypto,
           },
         })

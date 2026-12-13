@@ -38,6 +38,7 @@ import {
   ROLE_ENTRY_TYPE,
   signLedgerEntry,
 } from '../src/index.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineState } from './fixtures/engine.js'
 
 const text = (value: string) => new TextEncoder().encode(value)
@@ -68,7 +69,12 @@ async function stockPeerRoundTrip({ updatePath }: { updatePath: boolean }) {
     signatureKeyPair: { signKey: bob.privateKey, publicKey: bob.publicKey },
     capabilities: controlCapabilities(),
   })
-  const { group } = await createGroup({ now: Date.now, identity: alice, groupID: 'stock-join' })
+  const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: alice,
+    groupID: 'stock-join',
+  })
   const { invite } = await createInvite({
     group,
     identity: alice,
@@ -166,7 +172,11 @@ test('a kumiai member joins a group created by a stock ts-mls peer from Welcome 
       makeCustomExtension({ extensionType: type, extensionData: data }),
     ),
   })
-  const bobKeys = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bobKeys = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: bob,
+  })
   const decoded = keyPackageDecoder(bobKeys.publicPackage, 0)
   if (decoded == null || decoded[1] !== bobKeys.publicPackage.length)
     throw new Error('Invalid key package')
@@ -178,6 +188,7 @@ test('a kumiai member joins a group created by a stock ts-mls peer from Welcome 
   })
   if (added.welcome == null) throw new Error('Expected Welcome')
   const { group } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: bob,
     keyPackageBundle: bobKeys,
     welcome: encode(mlsMessageEncoder, added.welcome),

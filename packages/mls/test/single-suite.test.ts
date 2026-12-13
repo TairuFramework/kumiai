@@ -35,6 +35,7 @@ import { commitWithEntries } from '../src/group-commit.js'
 import { restoreGroupState, serializeGroupState } from '../src/group-state.js'
 import { readKeyPackageInfo } from '../src/index.js'
 import { fixtureToken } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   bundleBytes,
   encodeEngine,
@@ -54,7 +55,12 @@ const refusal = (ciphersuite: number | string) => ({
 
 async function solo() {
   const identity = randomIdentity()
-  const { group } = await createGroup({ now: Date.now, identity, groupID: 'single-suite' })
+  const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity,
+    groupID: 'single-suite',
+  })
   return { identity, group }
 }
 
@@ -118,6 +124,7 @@ test('groupsUseXWingByDefault', async () => {
 test('oldSuiteNameRefused', async () => {
   await expect(
     createGroup({
+      resolveControllerChain: fixtureResolveControllerChain,
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'old-name',
@@ -147,8 +154,12 @@ test('restoreRefusesOldSuiteState', async () => {
     mlsState: encodeEngine({ state, reservation: null }),
     epoch: Number(state.groupContext.epoch),
   }
-  await expect(restoreGroupState({ serialized })).rejects.toBeInstanceOf(GroupStateMismatchError)
-  await expect(restoreGroupState({ serialized })).rejects.toMatchObject({
+  await expect(
+    restoreGroupState({ resolveControllerChain: fixtureResolveControllerChain, serialized }),
+  ).rejects.toBeInstanceOf(GroupStateMismatchError)
+  await expect(
+    restoreGroupState({ resolveControllerChain: fixtureResolveControllerChain, serialized }),
+  ).rejects.toMatchObject({
     name: 'GroupStateMismatchError',
     field: 'ciphersuite',
   })
@@ -248,6 +259,7 @@ test('creator capability override advertises only X-Wing and preserves other lis
   const capabilities = capabilityOverride()
   const original = structuredClone(capabilities)
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: randomIdentity(),
     groupID: 'creator-override',

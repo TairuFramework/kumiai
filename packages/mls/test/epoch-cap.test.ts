@@ -27,6 +27,7 @@ import {
   rememberToken,
 } from './fixtures/capability-tokens.js'
 import { buildEpoch, type Epoch, type EpochMember } from './fixtures/controller-epoch.js'
+import { fixtureHead, fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { bundleBytes, publicPackageBytes } from './fixtures/engine.js'
 import { agent, rawBundle, timedBinding } from './fixtures/lifecycle-pipeline.js'
 
@@ -46,7 +47,12 @@ async function fixture(events = 33, creatorMember = false): Promise<Fixture> {
   if (member == null) throw new Error('Missing member')
   const identity = creatorMember ? member.identity : agent(41)
   const binding: ControllerBinding = creatorMember
-    ? { id: epoch.did, prefix: epoch.log.chain, member: { add: member.add, g: 0 }, iat: 100 }
+    ? {
+        id: epoch.did,
+        head: fixtureHead(epoch.log.chain),
+        member: { add: member.add, g: 0 },
+        iat: 100,
+      }
     : await timedBinding({ identity, iat: 100, exp: 900 })
   const tokens = new Map<string, string>()
   const { group } = await createGroup(
@@ -73,7 +79,7 @@ async function fixture(events = 33, creatorMember = false): Promise<Fixture> {
 async function grant(f: Fixture, identity: OwnIdentity): Promise<ControllerBinding> {
   return {
     id: f.did,
-    prefix: f.log.chain,
+    head: fixtureHead(f.log.chain),
     capabilityDigest: rememberToken(
       stringifyToken(
         await f.member.identity.signToken({
@@ -188,7 +194,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
     if (form === 'membership binding') {
       binding = {
         id: f.did,
-        prefix: f.log.chain,
+        head: fixtureHead(f.log.chain),
         member: { add: f.member.add, g: 0 },
         iat: 100,
       }
@@ -207,6 +213,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
         credential: makeMLSCredential({ identity, controller: binding }),
         signaturePublicKey: identity.publicKey,
         deps: {
+          resolveControllerChain: fixtureResolveControllerChain,
           tokens: fixtureLookup,
           judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
         },
@@ -218,6 +225,7 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
           credential: makeMLSCredential({ identity, controller: binding }),
           signaturePublicKey: identity.publicKey,
           deps: {
+            resolveControllerChain: fixtureResolveControllerChain,
             tokens: fixtureLookup,
             judging: () => ({ registry: f.group.registry, stage: 'full', mode }),
           },
@@ -228,7 +236,11 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
       verifyLeafCredential({
         credential: makeMLSCredential({ identity, controller: binding }),
         signaturePublicKey: identity.publicKey,
-        deps: { tokens: fixtureLookup, judging: () => ({ stage: 'structural', mode: 'admit' }) },
+        deps: {
+          resolveControllerChain: fixtureResolveControllerChain,
+          tokens: fixtureLookup,
+          judging: () => ({ stage: 'structural', mode: 'admit' }),
+        },
       }),
     ).resolves.toBeUndefined()
     const bundle = await rawBundle({ group: f.group, identity, binding })
@@ -281,6 +293,7 @@ test('admission cap reads the candidate registry when a log entry crosses 32 eve
       credential: makeMLSCredential({ identity, controller: binding }),
       signaturePublicKey: identity.publicKey,
       deps: {
+        resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
       },
@@ -449,12 +462,17 @@ test('after a root settlement the refused Add is accepted', async () => {
   if (recorded == null) throw new Error('Missing log')
   const folded = await foldControllerLog({ did: f.did, log: recorded })
   expect(folded.ok && folded.applied.length).toBe(0)
-  const registry = await registryForLog({ controller: f.did, log: recorded })
+  const registry = await registryForLog({
+    resolveControllerChain: fixtureResolveControllerChain,
+    controller: f.did,
+    log: recorded,
+  })
   await expect(
     verifyLeafCredential({
       credential: makeMLSCredential({ identity, controller: binding }),
       signaturePublicKey: identity.publicKey,
       deps: {
+        resolveControllerChain: fixtureResolveControllerChain,
         tokens: fixtureLookup,
         judging: () => ({
           registry,

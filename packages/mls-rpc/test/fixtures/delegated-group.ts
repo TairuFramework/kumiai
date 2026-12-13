@@ -12,6 +12,7 @@ import {
 } from '@kumiai/mls'
 
 import { agent, buildEpoch, trustedGrant } from './controller.js'
+import { fixtureHead, fixtureResolveControllerChain } from './controller-head.js'
 
 export type BoundIdentity = {
   binding: ControllerBinding
@@ -35,7 +36,7 @@ export async function createDelegatedGroup(controllerLog?: ControllerLog): Promi
   const parent = await trustedGrant(creator, log.chain)
   const root = {
     id: epoch.did,
-    prefix: log.chain,
+    head: fixtureHead(log.chain),
     capabilityDigest: capabilityDigest(parent),
   }
   const replacement = async (): Promise<BoundIdentity> => {
@@ -52,7 +53,7 @@ export async function createDelegatedGroup(controllerLog?: ControllerLog): Promi
     return {
       binding: {
         id: epoch.did,
-        prefix: log.chain,
+        head: fixtureHead(log.chain),
         capabilityDigest: capabilityDigest(capability),
         holderGrantDigest: capabilityDigest(holder),
       },
@@ -61,6 +62,7 @@ export async function createDelegatedGroup(controllerLog?: ControllerLog): Promi
   }
   const bound = await replacement()
   const { group } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: creator,
     groupID: 'delegated-transport',
@@ -69,6 +71,7 @@ export async function createDelegatedGroup(controllerLog?: ControllerLog): Promi
     controllerLog: log,
   })
   const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity,
     controller: bound.binding,
@@ -82,6 +85,7 @@ export async function createDelegatedGroup(controllerLog?: ControllerLog): Promi
     keyPackage: bundle.publicPackage,
   })
   const joined = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity,
     invite: added.invite,
     welcome: added.welcomeMessage,

@@ -8,11 +8,14 @@ import {
 import { stringifyToken } from '@kokuin/token'
 
 import { asControllerLog } from '../../src/controller-log.js'
+import type { ControllerHeadRef } from '../../src/credential.js'
+import { fixtureHead } from './controller-head.js'
 
 export type ManagementCapability = {
   capability: string
   controllerID: string
   prefix: Array<SignedEvent>
+  head: ControllerHeadRef
 }
 
 export type BuildManagementCapabilityOptions = {
@@ -50,5 +53,10 @@ export async function buildManagementCapability(
     },
   })
 
-  return { capability: stringifyToken(token), controllerID, prefix: [inception] }
+  return {
+    capability: stringifyToken(token),
+    controllerID,
+    prefix: [inception],
+    head: fixtureHead([inception]),
+  }
 }

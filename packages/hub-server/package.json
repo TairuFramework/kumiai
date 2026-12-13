@@ -51,6 +51,7 @@
     "@enkaku/client": "catalog:",
     "@enkaku/transport": "catalog:",
     "@kokuin/crypto": "catalog:",
+    "@kokuin/crypto-node": "catalog:",
     "@kumiai/hub-conformance": "workspace:^",
     "@kumiai/hub-wake": "workspace:^"
   },

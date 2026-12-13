@@ -23,6 +23,7 @@ import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import * as authentication from '../src/registry.js'
 import type { Invite } from '../src/types.js'
 import { fixtureLookup, fixtureOptions } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   engineCheckpoint,
   engineContext,
@@ -106,7 +107,10 @@ test('restores the persisted X-Wing ciphersuite', async () => {
       ciphersuiteName: 'MLS_256_XWING_AES256GCM_SHA512_Ed25519',
     }),
   )
-  const restored = await restoreGroupState({ serialized: serializeGroupState(group) })
+  const restored = await restoreGroupState({
+    resolveControllerChain: fixtureResolveControllerChain,
+    serialized: serializeGroupState(group),
+  })
   const message = await restored.encrypt({ plaintext: new Uint8Array([23]) })
   expect((await group.decrypt({ message })).payload).toEqual(new Uint8Array([23]))
 })
@@ -152,7 +156,7 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries },
+    options: { resolveControllerChain: fixtureResolveControllerChain, resolveLedgerEntries },
   })
   return { aliceGroup: added.newGroup, bobGroup, alice, tokens }
 }

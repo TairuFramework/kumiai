@@ -1,3 +1,4 @@
+import type { SignedEvent } from '@kokuin/controller'
 import type { OwnIdentity } from '@kokuin/token'
 import {
   type ControllerBinding,
@@ -53,14 +54,15 @@ import {
   fixtureToken,
   rememberToken,
 } from './fixtures/capability-tokens.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { attestPublicGroupInfo } from './fixtures/recovery-wire.js'
 import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
 const fixture = (await import('./fixtures/lifecycle.js')) as {
-  inception: ControllerBinding['prefix'][number]
+  inception: SignedEvent
   agent: (byte: number) => OwnIdentity
   controllerID: string
-  resetPrefix: () => Promise<ControllerBinding['prefix']>
+  resetPrefix: () => Promise<Array<SignedEvent>>
   oversizedBinding: (params: {
     identity: OwnIdentity
     iat: number
@@ -72,7 +74,7 @@ const fixture = (await import('./fixtures/lifecycle.js')) as {
     exp: number
     parent?: string
     issuer?: OwnIdentity
-    prefix?: ControllerBinding['prefix']
+    prefix?: Array<SignedEvent>
   }) => Promise<ControllerBinding>
 }
 
@@ -142,7 +144,10 @@ async function setup(
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries: slot.resolve },
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        resolveLedgerEntries: slot.resolve,
+      },
     })
   ).group
   const access = simpleHandleAccess({
@@ -326,7 +331,7 @@ test('recovery replaces an expired cached binding with one host call', async () 
   expect(host).toHaveBeenCalledTimes(1)
 })
 
-test.each(['absent', 'null', 'expired', 'foreign', 'lower-time', 'horizon'] as const)(
+test.each(['absent', 'null', 'expired', 'foreign', 'lower-time'] as const)(
   'unusable %s recovery binding requires renewal before requesting GroupInfo',
   async (kind) => {
     let replacement: ControllerBinding | null = null
@@ -339,8 +344,6 @@ test.each(['absent', 'null', 'expired', 'foreign', 'lower-time', 'horizon'] as c
     if (kind === 'foreign') replacement = { ...s.cached, id: 'did:kokuin:foreign' }
     if (kind === 'lower-time')
       replacement = await fixture.timedBinding({ identity: s.bob, iat: 90, exp: 350 })
-    if (kind === 'horizon')
-      replacement = await fixture.oversizedBinding({ identity: s.bob, iat: 250, exp: 350 })
     const requests = vi.spyOn(s.mls, 'createRecoveryRequest')
     expect(await s.mls.prepareRecovery()).toBe('renewal-required')
     expect(requests).toHaveBeenCalledTimes(0)
@@ -701,6 +704,7 @@ test('a generation floor in the reply ledger prevents publication of a cached pr
   const prefix = await fixture.resetPrefix()
   const replacement = await joinGroupExternal(
     fixtureExternalOptions({
+      options: { resolveControllerChain: fixtureResolveControllerChain },
       now: Date.now,
       identity: s.bob,
       groupInfo: (await exportGroupInfo({ group: s.aliceGroup() })).groupInfo,
@@ -1001,4 +1005,13 @@ test('an ineligible attestation cannot impose a renewal-required peer hold', asy
     await alicePeer.dispose()
     await hub.dispose()
   }
+})
+
+test('a recovery binding with a large resolved chain fits without leaf history', async () => {
+  const host = vi.fn(async () => replacement)
+  const s = await setup(host)
+  vi.spyOn(Date, 'now').mockReturnValue(250_000)
+  const replacement = await fixture.oversizedBinding({ identity: s.bob, iat: 250, exp: 350 })
+  expect(await s.mls.prepareRecovery()).toBe('ready')
+  expect(host).toHaveBeenCalledTimes(1)
 })

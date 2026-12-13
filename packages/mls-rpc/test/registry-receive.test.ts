@@ -4,6 +4,7 @@ import { APP_TOPIC_LABEL } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import {
   createManualScheduler,
   createRegistryCryptoGroup,
@@ -87,7 +88,10 @@ test('replacing with a frozen same-epoch handle is refused and consumed receives
   expect(
     await bobRegistry.replaceHandle({
       groupID,
-      handle: await restoreGroupState({ serialized: frozen }),
+      handle: await restoreGroupState({
+        resolveControllerChain: fixtureResolveControllerChain,
+        serialized: frozen,
+      }),
       scope: s.bobMember.world.scopes.base,
       requireNewerEpoch: true,
     }),

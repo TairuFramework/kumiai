@@ -38,6 +38,11 @@ import {
   fixtureTokenExtensions,
 } from './fixtures/capability-tokens.js'
 import {
+  fixtureChain,
+  fixtureHead,
+  fixtureResolveControllerChain,
+} from './fixtures/controller-head.js'
+import {
   bundleBytes,
   commitProposals,
   reconstructGroup as deriveGroup,
@@ -65,7 +70,7 @@ test('assertNewerBinding orders a membership binding against a capability bindin
   const capability = await timedBinding({ identity, iat: 100, exp: 200 })
   const membership: ControllerBinding = {
     id: capability.id,
-    prefix: capability.prefix,
+    head: fixtureHead(fixtureChain(capability.head)),
     member: { add: 'member-add', g: 0 },
     iat: 120,
   }
@@ -182,6 +187,7 @@ test('admitting a fresh key package replaces the stale leaf of the same DID', as
   expect(staleIndex).toBeGreaterThan(0)
 
   const { group: bobGroup } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: bob,
     invite,
     welcome: result.welcomeMessage,
@@ -234,6 +240,7 @@ test('the delivered input invite includes the stale replacement preservation clo
   expect(result.newGroup.ledgerTokens).toEqual([...before, clock])
   for (const token of f.invite.ledgerEntries) f.tokens.set(ledgerEntryDigest(token), token)
   const { group: joined } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: f.bob,
     invite: f.invite,
     welcome: result.welcomeMessage,
@@ -289,6 +296,7 @@ test("a replacement brings a fresh admission; the re-added member's own path onl
   }
 
   const { group: bobGroup } = await processWelcome({
+    options: { resolveControllerChain: fixtureResolveControllerChain },
     identity: bob,
     invite,
     welcome: result.welcomeMessage,
@@ -581,7 +589,7 @@ async function staleMembership() {
   ])
   const binding: ControllerBinding = {
     id: controllerID,
-    prefix: [inception],
+    head: fixtureHead([inception]),
     member: { add: digestOf(add.event), g: 0 },
     iat: 100,
   }

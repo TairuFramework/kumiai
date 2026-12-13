@@ -32,6 +32,7 @@ import type { CommitPolicy, IncomingChange, KeyPackageBytes } from '../src/index
 import { ledgerEntryDigest } from '../src/ledger.js'
 import * as lifecycle from '../src/lifecycle.js'
 import type { Invite } from '../src/types.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 import { engineContext, engineKeyPackage, engineState } from './fixtures/engine.js'
 
 async function twoMemberGroup(groupID: string, bobOptions?: { commitPolicy?: CommitPolicy }) {
@@ -49,6 +50,7 @@ async function twoMemberGroup(groupID: string, bobOptions?: { commitPolicy?: Com
   }
 
   const { group: created } = await createGroup({
+    resolveControllerChain: fixtureResolveControllerChain,
     now: Date.now,
     identity: alice,
     groupID,
@@ -61,7 +63,11 @@ async function twoMemberGroup(groupID: string, bobOptions?: { commitPolicy?: Com
     permission: 'member',
   })
   publish(invite)
-  const bundle = await createKeyPackageBundle({ now: Date.now, identity: bob })
+  const bundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: bob,
+  })
   const added = await commitInvite({
     now: Date.now,
     group: created,
@@ -73,7 +79,11 @@ async function twoMemberGroup(groupID: string, bobOptions?: { commitPolicy?: Com
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries, ...bobOptions },
+    options: {
+      resolveControllerChain: fixtureResolveControllerChain,
+      resolveLedgerEntries,
+      ...bobOptions,
+    },
   })
   return { alice, bob, aliceGroup: added.newGroup, bobGroup, resolveLedgerEntries, publish }
 }
@@ -99,7 +109,11 @@ describe('CommitRejectedError carries the rejected commit', () => {
   test('the default policy path captures proposals and the sender leaf index', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('rejected-payload-default')
     const carol = randomIdentity()
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: carol,
+    })
     const bobCommit = await addCommitBytes(bobGroup, carolKP.publicPackage)
 
     expect.assertions(4)
@@ -122,7 +136,11 @@ describe('CommitRejectedError carries the rejected commit', () => {
     )
 
     const carol = randomIdentity()
-    const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
+    const carolKP = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: carol,
+    })
     const { invite: carolInvite } = await createInvite({
       group: aliceGroup,
       identity: alice,
@@ -159,7 +177,11 @@ test('policy receives a kumiai IncomingChange', async () => {
   const setup = await twoMemberGroup('incoming-change')
   const { bobGroup, alice, publish } = setup
   const third = randomIdentity()
-  const thirdBundle = await createKeyPackageBundle({ now: Date.now, identity: third })
+  const thirdBundle = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: third,
+  })
   const { invite } = await createInvite({
     group: setup.aliceGroup,
     identity: alice,
@@ -175,7 +197,11 @@ test('policy receives a kumiai IncomingChange', async () => {
   })
   await bobGroup.processMessage({ message: added.commitMessage })
   const aliceGroup = added.newGroup
-  const carol = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
+  const carol = await createKeyPackageBundle({
+    resolveControllerChain: fixtureResolveControllerChain,
+    now: Date.now,
+    identity: randomIdentity(),
+  })
   const credential = engineKeyPackage(carol.publicPackage).leafNode.credential
   if (!('identity' in credential)) throw new Error('Missing identity')
   const result = await createCommit({
@@ -298,7 +324,11 @@ test.each([false, true])(
   'an Add fills a hole and its candidate matches the committed tree (same commit: %s)',
   async (sameCommit) => {
     const { aliceGroup } = await twoMemberGroup('incoming-hole')
-    const bobPackage = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
+    const bobPackage = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: randomIdentity(),
+    })
     const withBob = await createCommit({
       context: engineContext(aliceGroup),
       state: engineState(aliceGroup),
@@ -314,7 +344,11 @@ test.each([false, true])(
       state: withBob.newState,
       extraProposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: 1 } }],
     })
-    const carol = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
+    const carol = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: randomIdentity(),
+    })
     const proposal = {
       proposalType: defaultProposalTypes.add,
       add: { keyPackage: engineKeyPackage(carol.publicPackage) },
@@ -354,7 +388,11 @@ test.each(['policy', 'postApply'] as const)(
       keySchedule: { ...before.keySchedule, exporterSecret: fresh },
     } as EngineState
     const member = randomIdentity()
-    const bundle = await createKeyPackageBundle({ now: Date.now, identity: member })
+    const bundle = await createKeyPackageBundle({
+      resolveControllerChain: fixtureResolveControllerChain,
+      now: Date.now,
+      identity: member,
+    })
     const message = await addCommitBytes(bobGroup, bundle.publicPackage)
     const process = vi.spyOn(receive, 'processFrame').mockResolvedValue({
       kind: 'newState',
