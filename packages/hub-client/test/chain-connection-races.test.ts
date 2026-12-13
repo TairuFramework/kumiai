@@ -78,8 +78,16 @@ for (const disposed of [false, true]) {
         await expect.poll(() => connections.length).toBe(3)
         await adapter.retryNow()
       }
+      let drained = false
+      const draining = adapter.connectionGate?.drained().then(() => {
+        drained = true
+      })
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(drained).toBe(false)
       grant.resolve()
       await rejected
+      await draining
+      expect(drained).toBe(true)
       expect(infos).toBe(0)
     } finally {
       grant.resolve()
