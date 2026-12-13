@@ -1,31 +1,35 @@
-# Hub authorization by epoch-key chains - design
+# Hub authorisation by epoch-key chains - design
 
 Date: 2026-12-07. Base: kumiai main at `58b22e94` (PR #137). Code claims below were re-read at
 that commit, unless marked "(recon)". A "(recon)" claim comes from an earlier survey and was not
 re-read. Paths are relative to the kumiai root, and line numbers may have drifted since then.
 
-Status, 2026-12-09: slice 1 shipped in PR #141. Hub enforcement slices 2a and 2b have shipped.
-Slice 2b provides path-scoped reads, held frames, live-head reads and removal tombstones. Slices 3 and 4 remain.
-The [app lane reference](../../../reference/app-lane.md#bound-path-reads-and-held-frames) describes read and delivery behaviour.
+Status, 2026-12-12: slice 1 shipped in PR #141. Hub enforcement slices 2a and 2b have shipped.
+The approved amendment below replaces their read policy with cumulative exact-node possession,
+declared sealing nodes, retained pending rows and permanent per-node removal maxima. It requires
+fresh hub stores and a coordinated 0.14 release. This document records the approved contract;
+it does not activate bound peers. Slices 3 and 4 remain. Slice 3 must complete the cursor and
+sibling-status prerequisites before activation; slice 4 owns the future wake gate.
 Read `docs/agents/plans/completed/2026-12-08-spec-h-chain-primitives.partial.md` for slice 1 details and differences from this design.
 Read `docs/agents/plans/next/2026-12-08-spec-h-follow-ups.md` for requirements handed to later slices.
 
 ## Intent and why
 
-The hub authorizes every topic action for any authenticated DID. `createHandlers` defaults
+The hub authorises every topic action for any authenticated DID. `createHandlers` defaults
 `authorize` to `() => true` (`packages/hub-server/src/handlers.ts:234`). Any DID that learns a group
 topic ID can read its log, publish to it and be woken for it. A removed member keeps every topic ID it
 ever derived (`docs/reference/app-lane.md`, "Load-bearing").
 
 This design makes the hub enforce MLS membership without learning the roster. Each MLS epoch, members
 derive a signing key from the MLS exporter. Each accepted commit publishes the next epoch's public
-key, signed by the current one. The hub verifies that chain and the members' proofs. Removal from MLS
-becomes removal from the hub.
+key, signed by the current one. The hub verifies that chain and the members' proofs. Adoption ends
+writes at the removed member's epoch. Reads retain exactly the nodes that DID has proved, including
+old and dead nodes; removal grants no access to an unproved child.
 
 ## Goals
 
-- Group topics (commit, rendezvous, app protocol topics across anchor rotation, inbox) are usable only
-  by holders of a chain key. A removed member is locked out once the group adopts the removing commit.
+- Bound member and commit frames require recorded possession of their exact epoch key. Adoption
+  stops new writes at the parent; it preserves proved history. Rendezvous keeps its separate authority.
 - No outsider can claim a group topic, before or after genesis.
 - Rotation is atomic with commit acceptance on the commit log.
 - Commits that members refuse - a refused rejoin, a policy-denied commit - never strand the group.
@@ -233,7 +237,13 @@ with `chainExists`.
 | Commit, rendezvous | Creator, in genesis | Once |
 | App protocol topics, inbox | Any member with a live proof, via `hub/v1/chain/bind` | Each anchor rotation, before first use |
 
-`bind` carries chainID and tags. It is idempotent, so members bind without coordination. The peer
+`bind` carries chainID and tags, with no node parameter: a binding belongs to the chain.
+In the binding transaction, the hub requires at least one live node in the caller's recorded
+proof history. The most recently proved node need not be live. With no epoch proof it returns
+`ProofRequiredError`; with no live proof it returns `StaleEpochError` if any proved node is
+superseded, otherwise `SupersededError`. Rendezvous authority alone cannot bind. The hub keeps
+batch binding atomic, checks topic conflicts and preserves idempotent same-chain binds.
+Members therefore bind without coordination. The peer
 binds in `captureAnchor` before `retainTopic`. An unbound topic gets the unbound rules (section 6),
 which deny group use. Old app topics stay bound, and access to them follows the node rules in
 section 5, never topic age. Retirement of old topics for writes stays client policy, as today.
@@ -247,22 +257,24 @@ owner-only would protect metadata only and add a DID-to-inbox record (ruling 4).
 is refused. No rpc path publishes anything else there. `proposeSelfRemoval` has no rpc caller
 (`packages/mls/src/group-lifecycle.ts:168`).
 
-**Check order.** Today the handler authorizes before `store.publish`
+**Check order.** Today the handler authorises before `store.publish`
 (`packages/hub-server/src/handlers.ts:316`), and the store dedups before its CAS
 (`packages/hub-store/src/store.ts:170-190`). Replay must bypass the mutable checks, so a rotation
 publish runs in this order:
 
 1. **Accepted-operation replay.** Look up an accepted rotation on this topic with this `publishID`.
    If its stored statement and signature are byte-identical to the request's, and its committer DID
-   equals the verified `iss`, return the original sequence ID. Nothing else is checked or applied.
-   This happens before liveness, proof freshness and delegation nonce, which may all have changed
+   equals the verified `iss`, return the original sequence ID. Reject an extraneous publication
+   `node` syntactically, but decode no optional proof, handover or delegation on an accepted replay.
+   No mutable checks or effects run. This happens before liveness, proof freshness and delegation
+   nonce, which may all have changed
    since acceptance. A `publishID` match with different bytes is refused.
 2. **Signature.** The statement verifies under `K_p`, or under a delegation (section 4). Its
    committer DID equals `iss`.
 3. **Store transaction:**
    - `publishID` dedup (the race fallback for step 1);
    - parent `p` live;
-   - the path-scoped `expectedHead` compare (below);
+   - the explicit-parent `expectedHead` compare (below);
    - insert the message tagged `p`, with its statement;
    - create child `c` with key, `acceptedSeq` and committer DID.
 
@@ -372,26 +384,41 @@ extension. Otherwise the removed device keeps controller authority, in MLS state
 `C` pub is accepted as a stopgap. The hub then refuses every controller statement, and nothing else
 changes. That code is one branch on `C` being absent, kept separate so it can be deleted.
 
-**Liveness rules:**
+**Member publication and sealing identity.** Each new bound member publication carries `node: N`
+from the handle that sealed its bytes. Protocol, inbox, reply and durable-outbox retries keep
+that node with those bytes; rebuilding ciphertext captures a new node. An inline proof can add
+possession but cannot choose the sealing node. An app anchor can span several MLS epochs, so it
+cannot supply the node.
 
-- Publishing at node `n` needs a proof at `n`, and `n` live: not superseded, not dead.
-- Rotation needs the same of the parent.
+The insert transaction checks that N exists on this chain, then that the authenticated DID has
+proved N. It returns `NodeUnknownError` for an unknown node and `ProofRequiredError` for missing
+possession. With a `publishID`, it next looks up the ordinary topic-scoped receipt. A recorded ID
+returns the original receipt and preserves the stored tag and payload, without new bytes, fan-out,
+delivery or occupancy, even after N becomes superseded or dead. Receipts belong to a topic and ID, not to a sender:
+another DID must prove its own declared node before it can receive the original receipt. Unknown
+or unproved nodes cannot bypass checks through deduplication. Only an unrecorded ID proceeds to
+liveness and insertion: superseded N gives `StaleEpochError`, dead N gives `SupersededError`.
+Without a `publishID`, possession still precedes liveness. The store checks and stamps N atomically;
+a refusal claims no ID and changes no frames, deliveries, heads or accounting.
 
-A superseded parent can no longer rotate. If it could, a removed member holding `K_p` could reopen it.
+A missing member `node`, or `node` on an unbound, rendezvous or rotation publication, gives
+`InvalidStatementError`. This syntactic rule also applies to accepted rotation replay without
+decoding optional proof, handover or delegation bytes. Accepted rotation replay otherwise keeps
+its identity rules and precedence over mutable proof, liveness, CAS, nonce and expiry checks.
+Rotation still needs authority at its explicit live parent, with the delegated exception in section 4.
+A superseded parent cannot rotate again.
 
-**Path-scoped visibility.** A DID's latest proof is at node `n`. It sees:
+**Read authority and rotation CAS.** Section 5 defines cumulative exact-node reads. A proved parent
+exposes every parent-tagged commit, including siblings and commits after a child's acceptance;
+there is no ancestor acceptance cut. This read access does not change rotation CAS.
+`expectedHead` remains `pathHead(P)` for the rotation's explicit parent P: its latest accepted
+outgoing rotation, otherwise P's own acceptance position, otherwise null at an unused root.
+The peer reads it with `chain.info({chainID, nodes: [P]})`. Delegated recovery uses its
+authenticated delegated-parent head. Neither a normal union/exact fetch head nor `liveHead`
+supplies rotation CAS. The hub compares the explicit-parent head atomically, so unrelated branch
+traffic cannot move that parent's head.
 
-- frames tagged `n`;
-- frames tagged with each ancestor `a` of `n`, up to the `acceptedSeq` of `a`'s child on the path to
-  `n`.
-
-Sibling branches are invisible. Frames sealed at an epoch after its commit landed are useless to
-members who moved on, because rpc does not open past-epoch frames (`docs/reference/app-lane.md`,
-"The past-epoch window"). The commit-log head for `expectedHead` is the last commit frame visible on
-the publisher's path. A forked or removed DID therefore cannot move the head that honest committers
-compare against.
-
-**Races.** Two commits from `p` serialize on the path head. The loser gets `HeadMismatch` and rebases,
+**Races.** Two commits from `p` serialise on the explicit-parent head. The loser gets `HeadMismatch` and rebases,
 as today (`packages/rpc/src/peer.ts:1781-1795`).
 
 **Between acceptance and adoption.** Members still at `p` keep publishing at `p`. A commit's own
@@ -399,9 +426,10 @@ frame is tagged `p`, so a removed member receives its own removal. After adoptio
 fail with `staleEpoch`, a new retryable code that hub-client must not treat as terminal
 (constraint 12). The peer applies the commit, proves `c` and retries. The app outbox already retries.
 
-**Removal is effective at adoption.** That is one proof round trip after acceptance when another
+**Removal ends new parent writes at adoption.** That is one proof round trip after acceptance when another
 member is online. Until then, the removed member can still publish at `p`. Members who have moved to
-`c` do not see those frames.
+`c` can still read those frames if they previously proved `p`, but MLS opening remains a
+separate check. A child-only reader receives no unproved parent frames.
 
 When no witness can exist (see "When the controller signs"), the committer's later commits never
 adopt anything. The committer's proofs never count, and the peer advances its handle straight after acceptance
@@ -411,9 +439,12 @@ publish and rotation authority at `p`. That is an accepted residual of the uncon
 
 **Residual: sybil insider.** A member with a modified client can fork child `X` with a key of its
 choosing. It can then adopt `X` from a second DID that it first proved at `p`. That supersedes `p` and
-strands the honest members. Every honest prove then fails with `epochKeyMismatch` or `superseded`,
-so detection is certain. The peer notifies the host, and recovery is a new group (new anchor, new
-`G`, new namespace). This holds for controlled groups too (rulings 3 and 10). A controller adoption
+kills the honest members' competing branch. A proof at a known dead node still adds read authority,
+so proof success cannot establish branch health. The peer checks its installed node's authenticated
+status on delivery/refusal/lifecycle triggers and periodically while holding a non-root anchored
+handle, including while idle. Only dead installed status establishes lockout: the peer stops
+publication, notifies the host and replaces the group (new anchor, new `G`, new namespace).
+Slice 3 specifies the status schedule and sibling identity checks before activation. This holds for controlled groups too (rulings 3 and 10). A controller adoption
 can win the race only if the controller signs before the insider's sybil proves.
 
 ### 4. Welcome, external commits and recovery rejoin
@@ -430,7 +461,7 @@ request on rendezvous, receives a sealed GroupInfo reply and publishes an extern
 **responder-signed delegation**:
 
 1. The recovery request carries a fresh delegate key `J`.
-2. The responder, proven at live node `p`, adds a delegation to the sealed reply:
+2. The responder, proved at live node `p`, adds a delegation to the sealed reply:
    `Sig_{K_p}(chainID, p, J, requester DID, notAfter, nonce)`. The requester DID is the `iss` of the
    recovery request. The responder also adds the path commit head it sees.
 3. The external commit carries a rotation signed by `J`, plus the delegation.
@@ -448,8 +479,10 @@ The nonce is consumed in the same store transaction that creates the child, so a
 single-use. Accepted-operation replay (section 3, step 1) runs first, so a rejoiner replaying after a
 crash gets its original sequence ID even once the nonce is spent. The stored committer DID is the
 rejoiner's `iss`, and the node record keeps the delegation, so the chain stays verifiable from
-genesis. The rejoiner then proves at `c` like any committer. That proof lets it publish, but it does
-not adopt `c`.
+genesis. After confirmation gates installed-child adoption, the rejoiner proves at `c` and saves
+the proof durably before relying on it. That proof lets it publish but does not adopt `c` at the
+hub, because the rejoiner is its committer. No speculative recovery proof is introduced; the
+detailed recovery-ordering amendments keep their separate pending approval in slice 3.
 
 **Recovery durability.** Today recovery publishes its commit (`packages/rpc/src/peer.ts:2024`) and
 records `pendingRecovery` only in memory (`peer.ts:2039`). Spec H depends on the separate
@@ -478,8 +511,9 @@ Why this is safe:
 The rejected alternative put a signing secret into every exported GroupInfo.
 
 **Rendezvous tier.** Rendezvous is exempt from node rules. Publish, subscribe, fetch and delivery
-need a rendezvous proof or any epoch proof, and nothing more. There is no CAS, window or hold. Removed
-members keep `R`, as they keep the recovery secret today. Replies are sealed, but requests are not
+need a rendezvous proof or any epoch proof, without node-state checks. Normal fetch also retains
+its subscription requirement. There is no CAS, window or hold. Removed members keep `R`, as they
+keep the recovery secret today. Replies are sealed, but requests are not
 (section 9). Per-DID and per-topic limits apply.
 
 A rendezvous-tier caller may also read the commit topic's path head, but no commit frames. This
@@ -491,47 +525,157 @@ covers a rejoiner whose own proof is stale or missing (`readCommitHead`, `packag
 `publish`, `subscribe` and `topic/fetch` take the same proof inline, so a client can prove and act in
 one round trip. The reply returns `{node, live, adoptedChild?}`.
 
-Proofs are per DID and node, not per request. The hub stores `firstNode` and the latest node per
-(DID, chain). Each request is still signed by the DID through enkaku.
+**Cumulative possession.** Let H contain every successfully verified epoch node for one hub
+audience, chain and authenticated DID. The store is local to that audience. Proofs are per DID and
+node, not per request or device. A valid proof adds its requested node, even if it is superseded
+or dead. Duplicate proofs remove nothing and select nothing. Adoption does not revoke H or rewrite
+other DIDs' summaries. Witness eligibility still uses history from before the incoming proof;
+self-committer and parent-possession requirements remain unchanged. Proof replies describe the
+requested node, not a preferred read node. This amendment adds no roster, installation identity,
+proof expiry or new quota, and changes no MLS policy.
 
-**Checks.** The hub checks `issuedAt` against a skew window, the audience against its own server DID,
-and the requester against `iss`. It then looks up `K_n` for any stored node. Proving an old node is
-allowed. It only grants what that node's path grants.
+**Checks.** The hub checks `issuedAt` against a skew window, its own server DID as audience, and
+`iss` as requester, then verifies with the stored node key. Each outer request remains signed by
+the DID through enkaku. The outer replay checks and DID/audience binding make a captured proof
+useless to another DID or hub.
 
-**Replay.** The outer request already has replay checks (`packages/hub-server/src/hub.ts:115`).
-A proof binds DID and audience, so a captured proof is useless to any other DID or hub.
+**Exact authority.** A correctly tagged bound member or commit frame is readable exactly when
+`frame.nodeID` belongs to H. A commit's tag is its rotation parent. A proof grants no implicit
+ancestor, descendant, sibling or intervening epoch, and applies no acceptance-position cut.
+MLS opening remains independent. A missing or unknown bound tag never matches H. Stores exclude
+such rows without extra validation queries or acknowledgements. If a store nevertheless returns
+a bound frame without a tag, fetch and receive report `NodeUnknownError`, skip it and advance
+only the internal scan past it; a malformed row must not stall valid rows or cause an acknowledgement.
 
-**Rules for a bound, non-rendezvous topic:**
+**Bound-topic rules:**
 
 | Action | Rule |
 | --- | --- |
-| publish | Proof at a live node; the node is re-checked in the insert transaction. Sole exception: the delegated commit publish (section 4). |
-| subscribe | Any proof on the chain |
-| topic/fetch | Path-visible frames from `firstNode` on, the read floor (ruling 7). `head` and `gap` are computed over that view. |
-| receive/deliver | Path-visible frames are written. Frames on descendants of the proven node are held. Sibling and pre-floor frames are dropped. |
+| New member publish | Explicit sealing node exists, belongs to H and is live; section 3 defines errors and receipt lookup before liveness. |
+| Commit publish | Explicit live rotation parent and existing signature/proof rules, or section 4's delegation; accepted replay retains its precedence. |
+| Bind member topics | Any live node in H, checked transactionally; section 2 defines errors. |
+| Subscribe to member/commit | At least one epoch proof on the chain, including a superseded or dead node. Rendezvous-only authority is insufficient. |
+| Normal member/commit fetch | Subscription remains required. Omit `node` for the union H; `node: N` restricts this request to N and requires N in H. Filter before pagination. |
+| Receive member/commit | Store-filtered pending rows whose exact tag belongs to H; retain all other valid rows without acknowledging them. |
+| Rendezvous | Existing rendezvous proof or any epoch proof grants publish, subscribe, fetch and delivery. No epoch tag or node filter. |
+| Commit `liveHead` | Existing rendezvous-or-epoch authority grants frame-free metadata only; no explicit request node. |
 
-The hub-server reads chain state from the store and may cache it in process. Rotation and adoption
-transactions invalidate that cache. The 5 s host-hook cache stays for unbound topics only.
+Normal bound member/commit store fetches require `read: {chainID, node?, expect}`;
+a missing descriptor gives `ProofRequiredError`, even for direct store callers. Rendezvous reads
+may carry a descriptor without a selector to check authority in the same snapshot. Unbound reads
+carry neither bound descriptor nor selector. A fetch selector never becomes stored selection.
+An unproved exact selector gives
+`ProofRequiredError` without disclosing node existence. A wire selector on unbound, rendezvous or
+`liveHead` requests gives `InvalidPayloadError`; malformed internal read descriptors give
+`InvalidStatementError`. Ordinary anchored member and commit log drains must use the installed
+handle's node filter and independently qualified cursors, as slice 3 requires.
 
-**Held frames.** Today's receive loop cannot hold frames as is. It advances its fetch cursor past
-every fetched page, gated frames included (`packages/hub-server/src/handlers.ts:694-706`). It drops
-buffered live frames at or below `lastServed` (`:714-717`). A held frame at sequence 100 could then
-fall behind an unrelated group's frame 101 and never be sent. The rules:
+**Wire envelopes.** Publish and topic-fetch requests gain optional `node`. Bound member and commit
+fetch/receive envelopes carry optional wire `node`, decoded as existing `StoredMessage.nodeID`.
+Bound members require the publication field semantically; rotations already name their parent
+and gain no new statement field. Unbound and rendezvous envelopes omit it. Client, tunnel, mux,
+shared views and reconnect paths preserve caller nodes, stored tags, transition bytes, log
+positions and acknowledgements. Encoded-byte page limits and receive credit include the node.
 
-- **Classify first.** The chain layer sorts each frame into write, hold or drop before it reaches
-  `pending` or `liveBuffer`. Today those limits apply before the gate (`:615-620`). Held frames
-  never count against `receiveBufferLimit`.
-- **Held frames stay in the store.** A held frame is a pending row for (DID, chain). It is not kept
-  in memory.
-- **Separate scan.** After a prove moves the DID down its path, the hub runs a pending-frame scan
-  for that chain. The scan has its own cursor and ignores the fetch cursor and `lastServed`.
-- **Bounded re-drain.** The scan pages with a fixed page size and respects channel backpressure.
-  Frames go out in sequence order within the chain.
-- **Expiry.** A removed member never proves, so its pending rows expire with retention.
+**Metadata uses the same filter before pagination:**
 
-**Cost.** One prove per group per epoch, about 150 bytes and one Ed25519 verify. Each anchor rotation
-adds one `bind`. A member `k` epochs behind proves at each step of the walk it already makes
-(`docs/reference/app-lane.md`, "The returning-member drain"). That is `k` extra round trips.
+| Value | Meaning |
+| --- | --- |
+| Normal `head` | Greatest authorised log position, retained or removed; null if none ever existed. Commit topics aggregate durable per-parent commit heads over the authorised nodes, without substituting a child's `acceptedSeq`. |
+| `oldest` | First retained authorised log frame, or null, independent of `after`. |
+| `gap` | An authorised log frame strictly after `after` was removed; without `after`, any authorised removal. An unproved interval creates no gap. |
+| `liveHead` | Follow adopted children from the root and return that tip's `pathHead`, with no messages, null `oldest` and false `gap`. |
+| Rotation `expectedHead` | The explicit parent's `pathHead`, as section 3 defines; independent of normal fetch heads. |
+
+The existing `chain/info` and `liveHead` head disclosures remain exemptions; neither grants
+frames. Normal metadata reveals no unproved node's frames or removals. Sender, position, timing
+and loss metadata count as access even when MLS keys cannot open the ciphertext.
+
+**Removal maxima.** Bound log trim, depth eviction and purge atomically retain the greatest removed
+position per topic and node. Maxima never decrease under concurrent deletion, survive restart and
+last as long as node history. With no upper read cut, a matching maximum above `after` proves loss.
+Member heads combine retained frames and these maxima; commit heads retain their independent
+per-parent records. Mailbox cleanup creates no log removal maximum. Keep unbound topic-level
+removal metadata and retention. Bound per-frame tombstones, their ageing fallback and
+`tombstoneRetention` options disappear; no expired-horizon approximation remains.
+
+**Snapshots and refresh.** `ChainProofRecord` contains chain, DID, `epochProven`, `rendezvous` and
+`revision`. `epochProven` becomes true with the first H entry. Revision starts at 1 and increases
+only for a distinct new H entry or first rendezvous authority, never a duplicate. Proof history
+and summary update atomically. Adoption changes chain version, not proof revision. A
+`ViewExpectation` pairs that version with `{did, revision}`; returning to a previously proved node
+cannot conceal a distinct proof addition. `BoundRead` carries `{chainID, node?, expect}` instead
+of a materialised path/history. Stores resolve indexed H membership in the read snapshot without
+loading a whole chain tree or copying H through the hot read port.
+
+Normal fetch validates binding, subscription and expectation in one snapshot. Wrong proof DID,
+stale version, stale revision or a mismatched expected binding gives `StaleViewError`. Refresh retains the exact selector and
+binding across all page and byte-limit branches. After unsubscribe before the first batch,
+return `NotSubscribedError`; after accumulated batches, preserve only the already authorised
+safe prefix. A changed binding gives `AuthorizationDeniedError` and cannot release a prefix under
+a different binding. Proof additions preserve authorised prefixes. The host-hook cache stays for
+unbound topics; mutation, info and live-head paths keep their existing tree/cache use.
+
+**Retained pending rows.** A chain scan runs only when both chain version and the DID's proof record
+exist; without either, it performs no pending scan, write or acknowledgement. A store without
+chain support returns an empty pending page and ignores its expectation; ordinary unbound fetch
+stays unchanged. Chain-capable pending reads require the recipient's version/revision expectation,
+validate binding and filter by H or rendezvous authority before limit and `hasMore`. They retain
+an inclusive scan cursor and chain-local sequence order. Wrong proof DID or stale version/revision
+gives `StaleViewError` without deleting pending rows. They do not require a current subscription: explicit unsubscribe deletes rows, while SQL idle reaping leaves queued rows
+deliverable under proof without re-subscription.
+
+Every proof notification, including duplicates, restarts the bounded pending scan from the
+beginning, independently of receive `after`, last-served position and topic cursors. A stale
+expectation refreshes and restarts it. Held rows consume neither receive credit nor in-memory
+buffer space. After waiting for credit, recheck scan generation, version and revision; release
+untransferred reservations before restarting. Already transmitted same-channel IDs are not sent
+again merely because proof repeats. Reconnect can redeliver unacknowledged rows. Already authorised
+writes remain safe under additive proofs and adoption. A later proof can release an older position,
+so ordering within a scan does not promise globally increasing delivery across proofs. Invisible,
+old, sibling and dead-branch rows receive no automatic acknowledgement.
+
+Explicit acknowledgements, unsubscribe cleanup, log trim, depth eviction and retention deletion
+keep their meanings. Proof releases only rows that survive those actions. A removed or dead-branch
+member can continue accumulating rows on surviving subscriptions for epochs it will never prove.
+Offline DIDs accumulate readable and unproved rows. Each subscribed accepted frame can create one
+delivery row per recipient DID; mailbox payload remains while any row remains.
+
+**Mailbox guarantee and storage limits.** Mailboxes guarantee live completion or expiry. Even one
+device can lose a message by passing its sealing epoch before opening it. A future-node delivery
+that reaches a device early stays unacknowledged and can return on its next connection; duplicate
+proof need not resend a transmitted same-channel frame. Qualified cursors protect app and commit
+logs only. Neither this amendment nor slice 3 adds a mailbox drain barrier or early-delivery
+same-channel retry.
+
+Both stores default to log depth 1,000 and maximum requested retention 30 days, configurable.
+Depth bounds log payload rows per topic, not mailbox rows or recipient bytes. Purge uses the maximum
+of requested age, store default and subscriber retention. `createHub` defaults to hourly purge
+with a seven-day age floor and can disable it. SQL defaults to reaping idle subscriptions after
+90 days, stopping new fan-out while leaving queued rows until payload expiry; memory has no idle
+reaper. Subscription caps and request rates constrain inputs, and channel credit bounds transmitted
+unacknowledged data. There is no hard recipient row/byte quota. Without timely purge, finite
+retention and bounded inputs there is no finite storage bound. Quotas or proof-age subscription
+policy need separate work.
+
+**Access changes approved on 2026-12-12:**
+
+| Caller | Access gained or lost |
+| --- | --- |
+| Removed member | Keeps ciphertext and metadata for proved nodes, including late parent frames and all parent-tagged removal/sibling commits after the former cut. Gains no unproved child data or live writes after adoption. |
+| Re-admitted DID | Reads exactly the union of proved old and new nodes. Loses implicit intervening history from its absence. An older backup proof adds only that node. |
+| Dead-branch member | Keeps proved dead-node history. A proved common parent exposes every parent-tagged commit, including the winner, but no winner-child content without proof. A dead-child proof alone grants no parent access or dead-node writes. |
+| Several devices sharing a DID | Share cumulative H; one device's proof cannot revoke another's reads. New inserts carry each sealing device's declared live node. Delivery rows remain per DID, so another device's explicit ack can remove a mailbox row. |
+| Child-only or Welcome reader | Receives no implicit unproved ancestor history; previously recorded individual proofs remain usable. |
+| Rendezvous-only or unproved caller | Keeps existing rendezvous/live-head and chain-info disclosures. Gains no member/commit frames; a caller with no proof has no bound frame authority. |
+
+**Cost.** One prove per group per installed epoch, about 150 bytes and one Ed25519 verify. Each
+anchor rotation adds one bind. A returning member proves each epoch it installs. Memory uses
+existing H sets directly; SQL uses indexed membership/joins without one proof query per frame.
+Union scans and head aggregation can still inspect many frames or proved-node maxima; they are
+not constant work. Binding can scan H for a live node, and adoption can still traverse the tree.
+Removal maxima grow with used topic/node pairs and H stays cumulative. Query plans, race behaviour and
+work counts need validation on each backend; no latency or numerical held-storage bound is claimed.
 
 ### 6. Surfaces that stay DID-based
 
@@ -544,13 +688,18 @@ adds one `bind`. A member `k` epochs behind proves at each step of the walk it a
   does not reset them.
 - **Wake registration.** Unchanged.
 - **Recipient wake at send time.** This closes `docs/agents/plans/backlog/2026-08-30-hub-recipient-wake-authorization.md`.
-  - For bound topics, `notify` runs only for path-visible frames.
-  - The trailing send re-checks its latest frame.
+  - This is a future slice 4 rule, not implemented by the exact-node possession amendment.
+  - For bound member/commit topics, `notify` requires the recipient's H to contain the frame's
+    exact node. No ancestor, interval or node-state inference grants a wake. Rendezvous keeps
+    its rendezvous-or-epoch exemption.
+  - The trailing send revalidates its latest frame under the same predicate at send time.
   - The count includes only notifies that passed.
   - Discovery uses the owner rule. Unbound topics use the host hook.
 - **Wake residual.** An offline device at `p` is woken by the commit to `c`, which is tagged `p`. It
-  gets no further wakes for that group until it applies the commit and proves `c`. Hosts must run that
-  catch-up in the background on a wake. Otherwise later group traffic will not wake the device.
+  receives no child-tagged wakes until it applies the commit and proves `c`, though later
+  parent-tagged frames remain eligible while `p` is in H. Hosts must run catch-up in the background
+  on a wake. Otherwise later child traffic will not wake the device. Slice 4 tests must cover
+  exact H membership, rendezvous exemption and trailing-send revalidation.
 - **Unbound topics** (hub-tunnel host topics, Kubun join lanes) are denied unless the host hook
   allows them. The discovery owner rule is built in. Kubun's join lane is allowed through its hook
   (ruling 5).
@@ -560,15 +709,29 @@ adds one `bind`. A member `k` epochs behind proves at each step of the walk it a
 | Joiner | Order |
 | --- | --- |
 | Welcome | rotation accepted, Welcome sent, prove `c`, subscribe, fetch, receive |
-| Recovery rejoin | rendezvous proof, read path head, request, sealed reply with delegation, external commit, prove, confirm, subscribe, fetch |
+| Recovery rejoin | rendezvous proof and frame-free live-head discovery, request, authenticated sealed reply with delegation and parent CAS head, external commit, confirmation before installed-child adoption/proof, re-arm commit subscription, fetch |
 | Re-admitted device (stale-leaf replacement) | Welcome, prove the new node; old subscriptions persist |
-| Returning member | stored proof survives; drain its path, apply, prove, repeat |
+| Returning member | stored proofs survive; drain installed node, apply, prove and durably record child proof, switch filter and cursor, repeat |
 
-Held frames remove the reconnect requirement for bound topics. Unbound topics keep today's rule:
+Proof can release untransmitted held rows on an existing bound channel, without reconnect.
+A frame already transmitted on that channel is not resent merely because proof repeats; an early
+future-node mailbox delivery can need the next connection. Unbound topics keep today's rule:
 denied frames are not replayed on the same channel, so recovery needs a reconnect (recon).
 
-A re-admitted DID's view is cumulative along its path. It can fetch ciphertext from its absence. It
-cannot open it.
+A re-admitted DID reads exactly its proved old/new nodes, never an implied interval from its
+absence. A Welcome child gains no unproved parent history. Prove every installed epoch and save
+`proved: {audience, chainID, nodeID, epoch}` durably before relying on it or clearing the associated
+journal. This field records rollback evidence, not hub selection. No candidate or speculative
+recovery proof is introduced. Confirmation gates installed-child adoption/proof under the recovery
+lifecycle; detailed recovery-ordering amendments and guarded binding reads retain their separate
+pending approval in slice 3.
+
+Activation also requires source-qualified app/commit cursors for all groups, additional audience,
+chain and node isolation for anchored groups, and immediate page switching on handle advance.
+Drain the old node first; never reuse another node's or log source's coverage. Anchored sibling
+handling must check topic/parent/child identity and authenticated installed-node status before
+strand or recovery effects. Sequence order alone cannot establish loss. Slice 3 carries the
+complete requirements, silent-adoption watcher lifecycle and test matrix.
 
 ### 8. Durability and fail-closed rules
 
@@ -580,10 +743,19 @@ New hub-store tables:
 - spent delegation nonces
 - pending held frames per (DID, chain)
 - topic bindings
-- proofs: chain, DID, first node, latest node
-- message node tags
+- proof history: each proved node per chain and DID, cumulative for that audience
+- proof summary: chain, DID, epoch-proven flag, rendezvous flag and distinct-event revision
+- message node tags, per-parent commit heads and permanent per-topic/node log removal maxima
 
-`publish` gains the node check, the path head compare and child creation. It must be the same store
+Fresh stores only: the revised schema has no migration, backfill, old-schema reader or dual-policy
+fallback. Remove first/latest summary fields, bound per-frame removal tombstones and their ageing
+floor/options. Retain proof-history keys and topic/node/sequence indexes; indexed pending joins
+must filter before pagination. Store summary/history and removal maxima update within existing
+chain locks and transactions on every backend. Maxima survive reopen and never decrease, including
+under concurrent trim, purge and depth eviction. Bound read ports carry expectations rather than
+whole chain trees or histories; strict doubles must enforce node fields or refuse them.
+
+`publish` gains the declared-node check, the explicit-parent head compare and child creation. It must be the same store
 as messages: a separate policy store cannot share the transaction (constraint 8). The `HubStore` port
 (`packages/hub-protocol/src/types.ts:123-141`) gains chain methods.
 
@@ -595,7 +767,11 @@ re-open as today.
 - Unreadable chain state denies bound-topic actions.
 - A bound topic never falls back to the host hook.
 - A proof key mismatch returns `epochKeyMismatch`, and the peer surfaces it to the host.
-- Node history is kept while any frame tagged with it is retained. Chain rows are never deleted.
+- Node history is kept while any frame tagged with it is retained. Removal maxima last as long as
+  that history. Chain rows are never deleted.
+- Missing or unknown bound frame tags exclude a row without ack; a malformed returned row is
+  reported and skipped so it cannot stall the page. No fallback grants ancestor or interval reads.
+- Stale or mismatched expectations force refresh rather than mixing authority snapshots.
 
 **Backup rollback** restores old nodes as live. Removed members then regain write access to them. The
 peer treats `nodeUnknown` for a node it already proved on this hub as a rollback signal: it stops
@@ -640,13 +816,13 @@ security event.
 | hub-chain (new) | Chain, node and bound-topic IDs; rendezvous and controller key derivations; public-key checks; the seven statement codecs; the signed-statement container and its digest; strict Ed25519 sign and verify. Depends only on `@noble/*` and `@sozai/*`. The hub side and the MLS side both import it and never depend on each other (ruling 12) |
 | mls | Immutable `hubGenesis` and `hubInitialController` anchor fields and decoder, `G` at creation, epoch-key derivation, reserved label; hub-controller extension `0xf104` with its append rule in commit policy, join-time verification and a handover commit option |
 | mls-rpc | Label refusal in both crypto paths; signing proofs, delegations and controller statements; `PendingCommit.signRotation`; `PendingRecovery` target key and `signRotation` |
-| rpc | `boundTopic` for four lanes; register, bind, prove; `signRotation` before `slot.put`; `staleEpoch` retry; delegation in recovery, with `RecoveryJournal` fields; lone-witness controller adoption with a durable obligation record; host notices |
-| hub-protocol | `chain/register`, `chain/prove`, `chain/bind`, `chain/info`, `chain/control`; `rotation` and `proof` params; `rotation` on commit frames, verified with hub-chain; error codes; `HubStore` chain methods |
-| hub-store | Tables, accepted-operation lookup, node-checked `publish`, path-scoped `fetch` and `fetchTopic`, pending-frame scan, persistent key-package counters |
-| hub-server | Built-in chain layer before the hook; check order; held frames; wake gate; discovery rule; unbound default |
-| hub-client | New calls; `staleEpoch`, `nodeUnknown` and `controllerStale` retryable; `superseded` surfaced to the peer |
-| hub-conformance | Node CAS, both adoption paths, `controllerSeq`, handover, forks, path views, accepted-operation replay after adoption, delegated publish, held-frame re-drain, restart |
-| rpc-conformance | Epoch-key agreement, label refusal, signed rotation key equals adopted key |
+| rpc | `boundTopic` for four lanes; register, bind, prove; `signRotation` before `slot.put`; `staleEpoch` retry; delegation in recovery, with `RecoveryJournal` fields; lone-witness controller adoption with a durable obligation record; host notices; caller-node forwarding now, sealing-node capture, qualified cursors and status-based sibling effects before activation |
+| hub-protocol | Chain procedures, signed transitions and errors; optional publish/fetch/envelope `node`, mandatory store member `nodeID`; proof summaries/revisions, bound read expectations and required pending expectation |
+| hub-store | Fresh schema, cumulative H and summaries, declared-node inserts and retry-safe receipts, any-live binding, exact/union reads and metadata, permanent removal maxima, retained pending scans; persistent key-package counters remain later work |
+| hub-server | Built-in chain layer before the hook; check order; lightweight version/revision read authorisation, selector-preserving refresh and retained pending scans; wake gate, discovery rule and unbound default remain later work |
+| hub-client | Chain calls, caller-node forwarding and stored-tag decoding across reconnect; `staleEpoch`, `nodeUnknown` and `controllerStale` retryable; `superseded` surfaced to the peer |
+| hub-conformance | Node CAS, both adoption paths, `controllerSeq`, handover, forks, exact/union authority and metadata, accepted replay, declared-node retry, delegated publish, retained pending re-drain, no-chain empty pending, restart and deletion races |
+| rpc-conformance | Epoch-key agreement, label refusal, signed rotation key equals adopted key; source-qualified cursor ports and anchored peer coverage before activation |
 
 `chain/control` carries controller statements. Doubles may be stricter than the ports, never more
 permissive (`docs/agents/architecture.md`).
@@ -664,11 +840,17 @@ no suite case still runs both suites.
    join check, new rpc-conformance cases. No
    behaviour change for groups without hub fields.
 2. **Hub enforcement (slices 2a and 2b shipped).** Wire, store and server authority enforce chain proofs and controller statements.
-   Slice 2b adds path-scoped reads, read floors, held delivery rows, channel-wide credit and live-head requests.
-   Removal tombstones provide exact scoped gaps within their retention horizon, with conservative fallback afterwards.
-   Hub-conformance covers the extended store contract. Peer binding remains in slice 3.
+   The approved exact-node possession amendment replaces the read contract with cumulative H, declared-node
+   member inserts, any-live binding, exact/union metadata, permanent removal maxima and retained pending
+   scans with revision expectations. Channel-wide credit and frame-free live-head requests remain.
+   Hub-conformance covers real stores and doubles. Deployment requires fresh stores; peer activation
+   remains in slice 3.
 3. **Peer integration.** Bound topic IDs, register, bind, prove, signed rotation in the journal,
-   recovery delegation, lone-witness controller adoption. Integration tests cover:
+   recovery delegation, lone-witness controller adoption. Activation also requires sealing-node capture,
+   source-qualified app/commit cursors for every group, node filters/page switching for anchored groups,
+   and authenticated sibling/status effects with continuous silent-adoption checks. Guarded binding
+   reads, recovery-ordering amendments and unresolved vanished-binding evidence remain separately pending.
+   Integration tests cover:
    - removal on every lane
    - two-member removal adopted by the controller
    - restart with a pending controller-adoption obligation, local and external controller
@@ -696,10 +878,15 @@ same day, after plan review.
    adoption path.
 3. **Malicious insider lockout.** Detect, notify the host, and recover by creating a new group. No
    reset key is reserved.
-4. **Inbox access.** Any proven member may subscribe to and read any inbox topic.
+4. **Inbox access.** Any proved member may subscribe to and read any inbox topic.
 5. **Unbound topics.** Denied unless the host hook allows them. The discovery owner rule is built in.
 6. **Discovery publish.** Sender and target quotas.
-7. **Read floor.** Reads start at the DID's first proven node.
+7. **Exact recorded-node possession** (amended and approved 2026-12-12). H is cumulative per
+   audience, chain and DID. Member/commit reads include exactly frames tagged with nodes in H,
+   without ancestor cuts, implied intervals or selection. Dead and superseded proofs still add
+   reads. Section 5 records the approved access gains/losses, metadata and retained-row/storage
+   residuals. Node-qualified cursors and status-based sibling handling are activation prerequisites.
+   Mailboxes retain live completion or expiry; no mailbox barrier or hard recipient quota is added.
 8. **Signature scheme.** Ed25519 with an algorithm byte in every statement. Post-quantum is gated on
    the perf probe.
 9. **Controller-signed adoption.** The group controller key, bound at genesis, can sign an adoption
@@ -731,8 +918,8 @@ same day, after plan review.
 ## Left to the planner
 
 - Statement encodings, skew window, quota numbers, error code values.
-- The transaction shape per backend, and indexes for path-scoped queries. A path view can be computed
-  from per-node `acceptedSeq` cuts.
+- Validate exact/union read query plans and indexed proof membership on every backend, including
+  long histories, hidden prefixes, removal maxima and concurrent mutations. No per-read history copy.
 - Custody of `G` until registration is acknowledged, and the retry path.
 - Held-frame page size, and re-drain order across chains.
 - How controller devices hold and share the per-group `C` secret, and the host prompt for a
