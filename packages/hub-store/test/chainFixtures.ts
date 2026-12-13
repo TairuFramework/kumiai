@@ -196,9 +196,14 @@ export function rotationFixture({
 type ChainRotationsFixtureParams = {
   store: HubStore
   tables: Kysely<HubTables>
+  signBulkNodes?: boolean
 }
 
-export async function* chainRotationsFixture({ store, tables }: ChainRotationsFixtureParams) {
+export async function* chainRotationsFixture({
+  store,
+  tables,
+  signBulkNodes = true,
+}: ChainRotationsFixtureParams) {
   const { chain, root, topicIDs } = chainFixture()
   await store.registerChain({ chain, root })
   await store.recordProof({ chainID: chain.chainID, did: DID, nodeID: root.nodeID })
@@ -216,8 +221,19 @@ export async function* chainRotationsFixture({ store, tables }: ChainRotationsFi
     while (parent.epoch < nodeCount - 2) {
       const keySeed = new Uint8Array(32)
       new DataView(keySeed.buffer).setUint32(0, parent.epoch + 1)
-      const rotation = rotationFixture({ chain, parent, keySeed })
-      const child = rotation.chain.child
+      const child = signBulkNodes
+        ? rotationFixture({ chain, parent, keySeed }).chain.child
+        : {
+            ...parent,
+            nodeID: toB64U(keySeed),
+            key: keySeed,
+            parentID: parent.nodeID,
+            epoch: parent.epoch + 1,
+            committerDID: DID,
+            publishID: `bulk-${parent.epoch + 1}`,
+            acceptedSeq: null,
+            rotation: new Uint8Array([1]),
+          }
       const acceptedSeq = String(++sequence).padStart(12, '0')
       nodes.push({
         chain_id: child.chainID,

@@ -79,7 +79,7 @@ async function setup({
 describe('chain cache', () => {
   test('ordinary reads do not materialise trees or H', async () => {
     const did = 'did:key:alice'
-    const { store, calls, chainID, chainBytes, info, root } = await setup({
+    const { store, calls, chainID, info } = await setup({
       base: createMemoryStore({ maxDepth: 10_000 }),
     })
     const topicID = 'bounded-member-topic'
@@ -96,30 +96,13 @@ describe('chain cache', () => {
     const addNode = async (index: number) => {
       const seed = new Uint8Array(32)
       new DataView(seed.buffer).setUint32(0, index)
-      const child = hubKeyPairFromSeed(seed)
-      const nodeID = toB64U(deriveNodeID({ chainID: chainBytes, publicKey: child.publicKey }))
+      const nodeID = toB64U(seed)
       const publishID = `rotation-${index}`
-      const rotation = encodeSignedHubStatement(
-        signHubStatement({
-          statement: {
-            kind: 'rotation',
-            chainID: chainBytes,
-            parent: deriveNodeID({ chainID: chainBytes, publicKey: root.publicKey }),
-            epoch: 1,
-            childKey: child.publicKey,
-            committerDID: did,
-            commitTopic: info.chain.commitTopicID,
-            expectedHead: head,
-            publishID,
-            handover: null,
-          },
-          secretKey: root.secretKey,
-        }),
-      )
+      const rotation = new Uint8Array([1])
       const node: ChainNodeRecord = {
         chainID,
         nodeID,
-        key: child.publicKey,
+        key: seed,
         epoch: 1,
         parentID: info.chain.rootID,
         committerDID: did,

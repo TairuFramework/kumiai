@@ -1,4 +1,4 @@
-import type { Kysely } from '@hozon/db'
+import { type Kysely, sql } from '@hozon/db'
 import type { HubStore } from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -136,6 +136,7 @@ describe.each(databases)('bounded chain reads ($name)', ({ name, backend }) => {
     for await (const { chain, topicIDs, rotation, nodeCount } of chainRotationsFixture({
       store: setup,
       tables,
+      signBulkNodes: false,
     })) {
       const chainID = chain.chainID
       const topicID = topicIDs[2]
@@ -220,6 +221,11 @@ describe.each(databases)('bounded chain reads ($name)', ({ name, backend }) => {
         .set({ counter: start + rows.length + 3 })
         .where('id', '=', 0)
         .execute()
+      if (backend.name === 'postgres') {
+        await sql`ANALYZE ${sql.table('hub_messages')}, ${sql.table('hub_deliveries')}, ${sql.table('hub_chain_proof_nodes')}, ${sql.table('hub_node_removals')}`.execute(
+          tables,
+        )
+      }
       const expectView = { version, proof: { did: DID, revision: proof.revision } }
       const requestedLimit = 2
       for (const mode of ['union', 'exact', 'metadata', 'metadata-exact', 'pending']) {
