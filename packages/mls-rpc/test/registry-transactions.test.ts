@@ -18,6 +18,7 @@ import {
   processWelcome,
   renewLeaf,
   restoreGroupState,
+  restoreGroupStateForDeletion,
   revokeWithProof,
   serializeGroupState,
 } from '@kumiai/mls'
@@ -45,10 +46,15 @@ import {
 
 vi.mock('@kumiai/mls', async (importOriginal) => {
   const original = await importOriginal<typeof mls>()
-  return { ...original, restoreGroupState: vi.fn(original.restoreGroupState) }
+  return {
+    ...original,
+    restoreGroupState: vi.fn(original.restoreGroupState),
+    restoreGroupStateForDeletion: vi.fn(original.restoreGroupStateForDeletion),
+  }
 })
 
 const restores = vi.mocked(restoreGroupState)
+const deletionRestores = vi.mocked(restoreGroupStateForDeletion)
 const runtime = createRuntime()
 const groups: Array<RegistryGroup> = []
 const registries: Array<GroupHandleRegistry<MemoryScope>> = []
@@ -915,6 +921,7 @@ test.each(['restore count', 'restart state'])(
     const registry = restart(s.bob)
     const scopes = s.bob.world.scopes
     restores.mockClear()
+    deletionRestores.mockClear()
     const rollback = new Error('abort delete')
     await expect(
       scopes.withTransaction(scopes.base, async (scope) => {
@@ -924,10 +931,11 @@ test.each(['restore count', 'restart state'])(
       }),
     ).rejects.toBe(rollback)
     if (check === 'restore count') {
-      expect(restores.mock.calls.map(([params]) => params.forDeletion === true)).toEqual([
-        false,
-        true,
-      ])
+      expect(restores).toHaveBeenCalledTimes(1)
+      expect(deletionRestores).toHaveBeenCalledTimes(1)
+      expect(restores.mock.invocationCallOrder[0]).toBeLessThan(
+        deletionRestores.mock.invocationCallOrder[0] ?? 0,
+      )
     }
     const restarted = restart(s.bob)
     const first = await restarted.readHandle({ groupID: s.groupID, fn: (handle) => handle })

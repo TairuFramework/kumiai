@@ -2,6 +2,7 @@ import {
   ControllerHeadUnavailableError,
   LeafBindingError,
   restoreGroupState,
+  restoreGroupStateForDeletion,
   serializeGroupState,
 } from '@kumiai/mls'
 
@@ -157,13 +158,12 @@ export class RegistryLifecycle<TScope> {
       )
         throw error
     }
-    const handle = await restoreGroupState({
+    const handle = await restoreGroupStateForDeletion({
       serialized:
         authoritativeHandle == null ? row.serialized : serializeGroupState(authoritativeHandle),
       resolveControllerChain: this.#params.core.resolverFor(scope),
       crypto: this.#params.core.crypto,
       yield: false,
-      forDeletion: true,
     })
     this.#params.durableOpen.throwIfUncertainOpen(groupID)
     await this.#hooks?.beforeDelete?.(scope, { groupID, handle })

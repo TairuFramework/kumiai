@@ -268,9 +268,11 @@ export {
   type LedgerEntryResolver,
   type LedgerEntrySink,
   mergeReceiveState,
+  type RestoreGroupStateForDeletionParams,
   type RestoreGroupStateParams,
   readGroupStateSummary,
   restoreGroupState,
+  restoreGroupStateForDeletion,
   type SerializedGroupState,
   serializeGroupState,
 } from './group-state.js'

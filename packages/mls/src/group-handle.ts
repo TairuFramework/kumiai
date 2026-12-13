@@ -2094,9 +2094,23 @@ export async function deriveGroup({
   })
 }
 
-export type InternalHandleParams = GroupHandleParams & { recordedControlOnly?: boolean }
+export async function createGroupHandle(params: GroupHandleParams): Promise<GroupHandle> {
+  return createGroupHandleWithControl({ params, recordedControlOnly: false })
+}
 
-export async function createGroupHandle(params: InternalHandleParams): Promise<GroupHandle> {
+export async function createRecordedControlGroupHandle(
+  params: GroupHandleParams,
+): Promise<GroupHandle> {
+  return createGroupHandleWithControl({ params, recordedControlOnly: true })
+}
+
+async function createGroupHandleWithControl({
+  params,
+  recordedControlOnly,
+}: {
+  params: GroupHandleParams
+  recordedControlOnly: boolean
+}): Promise<GroupHandle> {
   assertStateHasNoPendingLeafProposals(params.state)
   const anchor = readGroupAnchor({ extensions: () => fromEngineExtensions(params.state) })
   if (anchor == null) {
@@ -2115,7 +2129,7 @@ export async function createGroupHandle(params: InternalHandleParams): Promise<G
     tokens: { held: params.capabilityTokens ?? new Map(), carried: new Map() },
     options,
   })
-  const registry = params.recordedControlOnly
+  const registry = recordedControlOnly
     ? folded.registry
     : await registryWithTreeBindings({
         registry: folded.registry,
@@ -2123,7 +2137,7 @@ export async function createGroupHandle(params: InternalHandleParams): Promise<G
         anchor,
         options,
       })
-  const admission = params.recordedControlOnly
+  const admission = recordedControlOnly
     ? undefined
     : await computeAdmission({
         ...options,

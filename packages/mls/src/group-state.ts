@@ -23,7 +23,12 @@ import {
 import { MLS_CIPHERSUITE_ID } from './engine/suites.js'
 import { GroupStateMismatchError, LeafBindingError } from './errors.js'
 import { resolveMLSContext } from './group-context.js'
-import { createGroupHandle, type GroupHandle } from './group-handle.js'
+import {
+  createGroupHandle,
+  createRecordedControlGroupHandle,
+  type GroupHandle,
+  type GroupHandleParams,
+} from './group-handle.js'
 import { treeBindings } from './group-tokens.js'
 import { decodeLedgerHead, extendHead, genesisHead, headsMatch } from './head.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
@@ -59,8 +64,6 @@ export type LedgerEntryResolver = (ids: Array<string>) => Promise<Array<string>>
 export type LedgerEntrySink = (entries: Array<VerifiedLedgerEntry>) => void
 
 export type RestoreGroupStateParams = {
-  /** Restore recorded control only, returning a handle that cannot send, admit or be adopted. */
-  forDeletion?: boolean
   resolveControllerChain?: ResolveControllerChain
   resolveCarriedTokens?: () => Promise<Array<string>>
   crypto?: CryptoProvider
@@ -69,6 +72,8 @@ export type RestoreGroupStateParams = {
   resolveLedgerEntries?: LedgerEntryResolver
   onLedgerEntries?: LedgerEntrySink
 }
+
+export type RestoreGroupStateForDeletionParams = RestoreGroupStateParams
 
 export function serializeGroupState(group: GroupHandle): SerializedGroupState {
   return {
@@ -115,15 +120,33 @@ function deserializeColumns(serialized: SerializedGroupState): DeserializedGroup
 }
 
 export async function restoreGroupState(params: RestoreGroupStateParams): Promise<GroupHandle> {
+  return restoreGroupStateWithHandle({ params, createHandle: createGroupHandle })
+}
+
+/** Restore recorded control only, returning a handle that cannot send, admit or be adopted. */
+export async function restoreGroupStateForDeletion(
+  params: RestoreGroupStateForDeletionParams,
+): Promise<GroupHandle> {
+  return deletionView(
+    await restoreGroupStateWithHandle({ params, createHandle: createRecordedControlGroupHandle }),
+  )
+}
+
+async function restoreGroupStateWithHandle({
+  params,
+  createHandle,
+}: {
+  params: RestoreGroupStateParams
+  createHandle: (params: GroupHandleParams) => Promise<GroupHandle>
+}): Promise<GroupHandle> {
   const controllerHeadCache = createControllerHeadCache()
   const checkpoint = decodeState(params.serialized.mlsState)
   if (stateCiphersuiteID(checkpoint.state) !== MLS_CIPHERSUITE_ID)
     throw new GroupStateMismatchError('ciphersuite')
   checkSerializedEpoch(params.serialized, checkpoint)
   const { credential, ledgerEntries } = deserializeColumns(params.serialized)
-  const group = await createGroupHandle({
+  const group = await createHandle({
     controllerHeadCache,
-    recordedControlOnly: params.forDeletion,
     resolveControllerChain: params.resolveControllerChain,
     resolveCarriedTokens: params.resolveCarriedTokens,
     yield: params.yield,
@@ -173,7 +196,7 @@ export async function restoreGroupState(params: RestoreGroupStateParams): Promis
       cited: citedTokenDigests({ leaves: treeBindings(historical.tree), ledger }),
     })
   }
-  return params.forDeletion ? deletionView(group) : group
+  return group
 }
 
 function decodeState(encoded: Uint8Array): EngineCheckpoint {

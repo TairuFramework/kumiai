@@ -2,6 +2,7 @@ import { randomIdentity } from '@kokuin/token'
 import { createProposal, defaultProposalTypes } from 'ts-mls'
 import { describe, expect, expectTypeOf, test } from 'vitest'
 
+import { ControllerHeadUnavailableError } from '../src/embedded-resolver.js'
 import { GroupStateMismatchError } from '../src/errors.js'
 import {
   commitInvite,
@@ -16,6 +17,7 @@ import {
   mergeReceiveState,
   type RestoreGroupStateParams,
   restoreGroupState,
+  restoreGroupStateForDeletion,
   serializeGroupState,
 } from '../src/group-state.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
@@ -84,6 +86,25 @@ describe('group state codec', () => {
     expect(restored.groupID).toBe(original.groupID)
     expect(Number(restored.epoch)).toBe(Number(original.epoch))
     expect(restored.memberCount).toBe(original.memberCount)
+  })
+
+  test('a deletion restore preserves recorded state and refuses mutation', async () => {
+    const original = await soloGroup('state-delete')
+    const restored = await restoreGroupStateForDeletion({
+      serialized: serializeGroupState(original),
+      resolveControllerChain: async () => null,
+    })
+    expect(restored.groupID).toBe(original.groupID)
+    expect(restored.epoch).toBe(original.epoch)
+    expect(restored.listMembers()).toEqual(original.listMembers())
+    expect(restored.registry).toEqual(original.registry)
+    expect(restored.ledgerTokens).toEqual(original.ledgerTokens)
+    expect(() => restored.sendAdmission()).toThrow(ControllerHeadUnavailableError)
+    expect(() => restored.clone()).toThrow(ControllerHeadUnavailableError)
+    await expect(async () =>
+      restored.encrypt({ plaintext: utf8.encode('blocked') }),
+    ).rejects.toBeInstanceOf(ControllerHeadUnavailableError)
+    expect(() => serializeGroupState(restored)).toThrow('Unknown group handle')
   })
 
   test('a restored handle can encrypt', async () => {
