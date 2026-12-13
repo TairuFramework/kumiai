@@ -730,15 +730,8 @@ export async function validateWelcomeTree(
       })
   }
   const leaves = stateLeaves(engineStateFor(group))
-  if (judging.controllerHeadCache.chainSources().length > 0) {
-    // Supplied evidence is remembered in leaf order for the next companion.
-    for (const leaf of leaves) await validate(leaf)
-  } else {
-    const results = await Promise.allSettled(leaves.map(validate))
-    for (const result of results) {
-      if (result.status === 'rejected') throw result.reason
-    }
-  }
+  // The host resolver may share a transaction that permits only one outstanding operation.
+  for (const leaf of leaves) await validate(leaf)
   if (judging.stage === 'full')
     await checkSurvivors({
       tokens,

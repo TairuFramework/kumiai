@@ -1115,29 +1115,38 @@ test('external recovery refuses a supplied ledger controller log with a changed 
 
 import { validateWelcomeTree } from '../src/lifecycle.js'
 
-test('Welcome starts independent controller resolutions before either completes', async () => {
+test('Welcome serializes distinct heads through one transaction-bound resolver', async () => {
   const f = await inviteFixture(true)
   const firstStarted = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   const started: Array<string> = []
+  let outstanding = false
   f.committed.newGroup.setControllerChainResolver(async (params) => {
+    if (outstanding) throw new Error('transaction already has an outstanding operation')
+    outstanding = true
     started.push(params.controllerID)
     firstStarted.resolve()
-    await release.promise
-    return f.resolveControllerChain(params)
+    try {
+      await release.promise
+      return await f.resolveControllerChain(params)
+    } finally {
+      outstanding = false
+    }
   })
   const validating = validateWelcomeTree(f.committed.newGroup)
+  const accepted = expect(validating).resolves.toBeUndefined()
   try {
     await firstStarted.promise
     await Promise.resolve()
-    expect(started).toEqual([f.foreignControllerID, f.controllerID])
+    expect(started).toEqual([f.foreignControllerID])
   } finally {
     release.resolve()
-    await validating
+    await accepted
   }
+  expect(started).toEqual([f.foreignControllerID, f.controllerID])
 })
 
-test('Welcome reports the first leaf error when a later resolution fails first', async () => {
+test('Welcome stops before resolving later leaves when the first resolution fails', async () => {
   const f = await inviteFixture(true)
   const firstStarted = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
@@ -1158,11 +1167,12 @@ test('Welcome reports the first leaf error when a later resolution fails first',
   try {
     await firstStarted.promise
     await Promise.resolve()
-    expect(started).toEqual([f.foreignControllerID, f.controllerID])
+    expect(started).toEqual([f.foreignControllerID])
   } finally {
     release.resolve()
     await rejected
   }
+  expect(started).toEqual([f.foreignControllerID])
 })
 
 test('concurrent identical head lookups share the resolver and return independent copies', async () => {
@@ -1193,7 +1203,7 @@ test('concurrent identical head lookups share the resolver and return independen
 
 import * as controllerIngest from '../src/controller-ingest.js'
 import * as controllerLogs from '../src/controller-log.js'
-import { controllerLogDelta } from '../src/group-lifecycle.js'
+import { controllerLogDelta, preservationClock } from '../src/group-lifecycle.js'
 import { assertRetainsKnownEffects } from '../src/registry.js'
 
 test('controller log delta ingests the incoming and recorded logs concurrently', async () => {
@@ -1361,3 +1371,49 @@ test('identical lookups stay shared while the returned chain is being verified',
     }
   }
 })
+
+test.each([false, true])(
+  'preservation clocks start together with current-clock error precedence (failure: %s)',
+  async (failure) => {
+    const f = await groups()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const currentError = new Error('current clock')
+    const candidateError = new Error('candidate clock')
+    const calls: Array<string> = []
+    const currentClock = lifecycle.treeTime
+    const candidateClock = lifecycle.attestedTreeTime
+    const current = vi.spyOn(lifecycle, 'treeTime').mockImplementation(async (params) => {
+      calls.push('current')
+      started.resolve()
+      await release.promise
+      if (failure) throw currentError
+      return currentClock(params)
+    })
+    const candidate = vi.spyOn(lifecycle, 'attestedTreeTime').mockImplementation(async (params) => {
+      calls.push('candidate')
+      if (failure) throw candidateError
+      return candidateClock(params)
+    })
+    const preserving = preservationClock({
+      group: f.own,
+      candidateTree: f.own.members(),
+      candidateRegistry: f.own.registry,
+    })
+    const outcome = failure
+      ? expect(preserving).rejects.toBe(currentError)
+      : expect(preserving).resolves.toEqual([])
+    try {
+      await started.promise
+      expect(calls).toEqual(['current', 'candidate'])
+    } finally {
+      release.resolve()
+      try {
+        await outcome
+      } finally {
+        current.mockRestore()
+        candidate.mockRestore()
+      }
+    }
+  },
+)

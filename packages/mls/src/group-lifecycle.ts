@@ -253,14 +253,14 @@ export async function preservationClock({
 }: PreservationClockParams): Promise<Array<string>> {
   const controller = group.anchor.controller
   if (controller == null) return []
-  const before = await treeTime({
-    group,
-    controllerID: controller,
-    registry: group.registry,
-    options: { yield: options.yield, controllerHeadCache: options.controllerHeadCache },
-  })
-  if (
-    (await attestedTreeTime({
+  const [current, candidate] = await Promise.allSettled([
+    treeTime({
+      group,
+      controllerID: controller,
+      registry: group.registry,
+      options: { yield: options.yield, controllerHeadCache: options.controllerHeadCache },
+    }),
+    attestedTreeTime({
       tokens,
       tree: candidateTree,
       registry: candidateRegistry,
@@ -269,9 +269,12 @@ export async function preservationClock({
       resolveControllerChain: group.resolveControllerChain,
       crypto: group.crypto,
       yield: options.yield,
-    })) >= before
-  )
-    return []
+    }),
+  ])
+  if (current.status === 'rejected') throw current.reason
+  if (candidate.status === 'rejected') throw candidate.reason
+  const before = current.value
+  if (candidate.value >= before) return []
   return [
     await signLedgerEntry({
       yield: options.yield,
