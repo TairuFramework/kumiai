@@ -15,6 +15,12 @@ import type {
 import type { LogHub } from '@kumiai/hub-tunnel'
 import type { Runtime } from '@sozai/runtime'
 
+import type {
+  AdoptionObligations,
+  AdoptionTrigger,
+  ControllerSigner,
+  OnSecurityNotice,
+} from './adoption-types.js'
 import type { AnchorStore } from './anchor.js'
 import type { AppCursorStore, AppWindowPruned } from './app-cursor.js'
 import type { AppDeliveryResumed, AppDeliveryStalled } from './app-lane.js'
@@ -31,6 +37,7 @@ import type { ReceiveLaneEnded, SubscribeFailure } from './hub-mux.js'
 import type { AppOutboxCleared } from './log-delivery.js'
 import type { GroupProtocolDefinition } from './protocol.js'
 import type { RecoveryJournal } from './recovery-journal.js'
+import type { RegistrationStore } from './registration.js'
 
 export const DEFAULT_RECOVERY_TIMEOUT_MS = 5000
 export const DEFAULT_RECOVERY_JITTER_MS = 250
@@ -45,6 +52,11 @@ export const DEFAULT_COMMIT_DEADLINE_MS = 30_000
 
 export type GroupPeerMLSParams = {
   mls: GroupMLS
+  registrationStore?: RegistrationStore
+  adoptionObligations?: AdoptionObligations
+  controllerSigner?: ControllerSigner
+  onSecurityNotice?: OnSecurityNotice
+  onError?: (params: { error: unknown; trigger: AdoptionTrigger }) => void
   appOutbox: AppOutbox
   appOutboxLimit: number
   onAppOutboxCleared?: (event: AppOutboxCleared) => void | Promise<void>
@@ -104,6 +116,8 @@ export type RecoveryFailureDetails = {
 
 export type GroupPeerParams<Protocols extends Record<string, GroupProtocolDefinition>> = {
   hub: LogHub
+  logSource: string
+  hubStoreID?: string
   crypto: GroupCrypto
   localDID: string
   protocols: Protocols
@@ -131,7 +145,7 @@ export type GroupPeerParams<Protocols extends Record<string, GroupProtocolDefini
       recoveryJournal?: undefined
       adoptJournalled?: undefined
       anchorStore?: undefined
-      appCursorStore?: undefined
+      appCursorStore?: AppCursorStore
     }
 )
 

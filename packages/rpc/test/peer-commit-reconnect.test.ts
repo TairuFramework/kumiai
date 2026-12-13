@@ -51,6 +51,7 @@ function makeDurablePeer({ hub, localDID, recoverySecret }: MakeDurablePeerParam
     onAdvance: (e) => crypto.setEpoch(e),
   })
   const peer = createGroupPeer<Protocols>({
+    logSource: 'loopback:test',
     appOutbox: createMemoryAppOutbox(),
     appOutboxLimit: 128,
     hub,

@@ -15,6 +15,7 @@ describe('to() is gated on readiness', () => {
   test('to() called before init resolves instead of throwing Unknown protocol', async () => {
     const hub = new FakeHub()
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       hub,
       crypto: createFakeCrypto({ epoch: 1, localDID: 'alice' }),
       localDID: 'alice',

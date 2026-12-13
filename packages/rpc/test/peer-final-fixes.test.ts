@@ -33,11 +33,11 @@ function member(hub: FakeHub, options: MakeMLSPeerOptions = {}) {
   return peer
 }
 
-test('a mismatched durable commit cursor is discarded before the first fetch', async () => {
+test('a mismatched durable commit cursor is stranded before the first fetch', async () => {
   controlRecoveryClock()
   const hub = new FakeHub()
   const store = createMemoryAppOutbox()
-  await store.putCommitCursor({ position: 'stale-position', epoch: 8 })
+  await store.putCommitCursor({ source: 'loopback:test', position: 'stale-position', epoch: 8 })
   const fetch = vi.spyOn(hub, 'fetchTopic')
   const bob = member(hub, { appOutbox: store, epoch: 1 })
   await bob.peer.resync()
@@ -46,7 +46,12 @@ test('a mismatched durable commit cursor is discarded before the first fetch', a
     .filter((params) => params.topicID === commitTopic(secret))
   expect(calls.length).toBeGreaterThan(0)
   expect(calls[0]?.after).toBeUndefined()
-  expect(await store.getCommitCursor()).toBeNull()
+  expect(await store.getCommitCursor()).toEqual({
+    source: 'loopback:test',
+    position: 'stale-position',
+    epoch: 8,
+    stranded: true,
+  })
 })
 
 test('a restart at the same epoch rediscovers a strand the durable cursor never stepped over', async () => {
@@ -69,11 +74,16 @@ test('a restart at the same epoch rediscovers a strand the durable cursor never 
     done: async () => (await bob.mls.readEpoch()) === 2,
     description: 'applied commit',
   })
-  expect(await store.getCommitCursor()).toEqual({ position: applied.sequenceID, epoch: 2 })
+  expect(await store.getCommitCursor()).toEqual({
+    source: 'loopback:test',
+    position: applied.sequenceID,
+    epoch: 2,
+  })
   const ahead = await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 5 })
   await drainUntil({ done: () => strands.length === 1, description: 'ahead strand' })
   expect(strands[0]).toMatchObject({ position: ahead.sequenceID, kind: 'ahead' })
   expect(await store.getCommitCursor()).toEqual({
+    source: 'loopback:test',
     position: applied.sequenceID,
     epoch: 2,
     stranded: true,
@@ -125,7 +135,11 @@ test('a losing fork strand survives a restart through the durable cursor', async
     },
   })
   await vi.waitFor(() => expect(bob.mls.epoch()).toBe(2))
-  expect(await store.getCommitCursor()).toEqual({ position: loser.sequenceID, epoch: 2 })
+  expect(await store.getCommitCursor()).toEqual({
+    source: 'loopback:test',
+    position: loser.sequenceID,
+    epoch: 2,
+  })
   hub.revealTo('bob', winner.sequenceID)
   await hub.publish({
     senderDID: 'zoe',
@@ -164,7 +178,7 @@ test('a rejoin that lands on the stranded epoch number clears the strand', async
   peers.push(carol)
   await carol.peer.resync()
   const store = createMemoryAppOutbox()
-  await store.putCommitCursor({ position: null, epoch: 3, stranded: true })
+  await store.putCommitCursor({ source: 'loopback:test', position: null, epoch: 3, stranded: true })
   const events: Array<RecoveryEvent> = []
   const bob = member(hub, {
     appOutbox: store,
@@ -218,6 +232,7 @@ test('an ambiguous same-number anchor record found at startup asks for confirmed
   const slot = await bob.anchorStore.load()
   if (slot == null) throw new Error('Missing anchor')
   await bob.anchorStore.save({
+    proved: null,
     anchor: slot.anchor,
     pending: {
       epochBefore: 1,

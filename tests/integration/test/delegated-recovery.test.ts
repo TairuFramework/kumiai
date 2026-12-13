@@ -179,6 +179,7 @@ async function setup(skew = 0, unadopted = false) {
     }
     const subscriptionFailures: Array<SubscribeFailure> = []
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       runtime: createRuntime({ monotonicNow: () => Date.now() }),
       hub: mapped.hub,
       mls: mapped.mls,

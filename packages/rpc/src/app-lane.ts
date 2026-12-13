@@ -61,6 +61,7 @@ type ReportPrunedWindowParams = {
 }
 
 export type AppLaneParams = {
+  logSource: string
   mux: HubMux
   crypto: GroupCrypto
   localDID: string
@@ -122,6 +123,7 @@ function takeAppFrame({ frames, incoming, durable }: TakeAppFrameParams): void {
 
 export function createAppLane(params: AppLaneParams): AppLane {
   const {
+    logSource,
     mux,
     crypto,
     localDID,
@@ -280,7 +282,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     if (cursor == null) {
       const at = anchor()
       const topicID = protocolTopic({ secret: at.secret, epoch: at.epoch, protocol: name })
-      const stored = (await appCursorStore?.load(topicID)) ?? null
+      const stored = (await appCursorStore?.load({ source: logSource, topicID })) ?? null
       cursor = { topicID, position: stored != null ? asLogPosition(stored) : null, fetched: null }
       cursors.set(name, cursor)
     }
@@ -356,7 +358,7 @@ export function createAppLane(params: AppLaneParams): AppLane {
     if (passed > 0) frames.splice(0, passed)
     if (position == null || position === cursor.position) return
     cursor.position = position
-    await appCursorStore?.save({ topicID: cursor.topicID, position })
+    await appCursorStore?.save({ source: logSource, topicID: cursor.topicID, position })
   }
 
   const orderedRecords = (name: string): Array<PendingAppFrame> =>

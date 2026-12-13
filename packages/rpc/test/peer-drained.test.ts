@@ -338,6 +338,7 @@ describe('peer host drain', { concurrent: false }, () => {
         return unwrap(...args)
       }
       const bob = createGroupPeer({
+        logSource: 'loopback:test',
         hub,
         crypto,
         localDID: 'bob',
@@ -355,6 +356,7 @@ describe('peer host drain', { concurrent: false }, () => {
         },
       })
       const alice = createGroupPeer({
+        logSource: 'loopback:test',
         hub,
         crypto: createFakeCrypto({ epoch: 1, localDID: 'alice' }),
         localDID: 'alice',

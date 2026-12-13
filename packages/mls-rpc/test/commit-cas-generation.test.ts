@@ -153,6 +153,7 @@ for (const winner of ['policy-refused', 'historical', 'malformed', 'applied'] as
       }
       const makePeer = (first: boolean) =>
         createGroupPeer({
+          logSource: 'loopback:test',
           hub: view,
           crypto,
           mls,
@@ -301,6 +302,7 @@ async function reservationPeer(name: string, loseCAS: boolean) {
   let publishes = 0
   let strands = 0
   const peer = createGroupPeer({
+    logSource: 'loopback:test',
     hub: {
       ...hub,
       publish: async (params) => {

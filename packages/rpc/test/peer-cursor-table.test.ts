@@ -6,6 +6,7 @@ import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { encodeMemoryCommit, memoryEntryID } from './fixtures/memory-group-mls.js'
+import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 
 describe('recovery journal', () => {
@@ -502,4 +503,45 @@ describe('recovery journal', () => {
       await dave.peer.dispose()
     })
   })
+})
+
+test('commit cursor mismatches retain the durable strand', async () => {
+  for (const mismatch of [
+    { source: 'loopback:other', epoch: 1 },
+    { source: 'loopback:test', epoch: 9 },
+    {
+      source: 'loopback:test',
+      epoch: 1,
+      authority: { audience: 'hub', chainID: 'chain', nodeID: 'node' },
+    },
+  ]) {
+    const hub = new FakeHub()
+    const store = createMemoryAppOutbox()
+    const cursor = { ...mismatch, position: '000000000007' }
+    await store.putCommitCursor(cursor)
+    const fetches: Array<string | undefined> = []
+    const fetch = hub.fetchTopic.bind(hub)
+    const secret = new Uint8Array(32).fill(123)
+    hub.fetchTopic = async (params) => {
+      if (params.topicID === commitTopic(secret)) fetches.push(params.after)
+      return fetch(params)
+    }
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: {
+        appOutbox: store,
+        recovery: { getDelayMs: () => 60_000 },
+      },
+    })
+    await bob.peer.resync()
+    expect(fetches.length).toBeGreaterThan(0)
+    expect(fetches[0]).toBeUndefined()
+    const stored = await store.getCommitCursor()
+    expect(stored?.stranded).toBe(true)
+    expect(stored).toEqual({ ...cursor, stranded: true })
+    await bob.peer.dispose()
+    await bob.peer.drained()
+  }
 })

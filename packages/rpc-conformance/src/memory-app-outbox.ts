@@ -16,9 +16,9 @@ export function createMemoryAppOutbox(): MemoryAppOutbox {
     lastAttempt: entry.lastAttempt == null ? null : { ...entry.lastAttempt },
   })
   return {
-    getCommitCursor: async () => (cursor == null ? null : { ...cursor }),
+    getCommitCursor: async () => (cursor == null ? null : structuredClone(cursor)),
     putCommitCursor: async (value) => {
-      cursor = value == null ? null : { ...value }
+      cursor = value == null ? null : structuredClone(value)
     },
     put: async (entry) => {
       if (refusePut) {

@@ -112,6 +112,7 @@ test('a final frame one byte above the hub cap is rejected before journalling or
   const journal = createMemoryCommitJournal()
   const put = vi.spyOn(journal, 'put')
   const peer = createGroupPeer<Protocols>({
+    logSource: 'loopback:test',
     appOutbox: createMemoryAppOutbox(),
     appOutboxLimit: 128,
     hub: connection,

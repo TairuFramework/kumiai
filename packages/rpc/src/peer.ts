@@ -42,7 +42,7 @@ import {
   type RosterEntry,
 } from './crypto.js'
 import { asLogPosition, assertForwardPage, type LogPosition } from './cursor.js'
-import { PeerDisposedError } from './errors.js'
+import { HubActivationError, PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
 import { adaptBusHandlers, type BusHandlerMaps } from './handlers.js'
 import {
@@ -226,6 +226,10 @@ function verdictForOutcome(
 export function createGroupPeer<Protocols extends Record<string, ProtocolDefinition>>(
   input: GroupPeerParams<Protocols>,
 ): GroupPeer<Protocols> {
+  const logSource = input.logSource
+  if (typeof logSource !== 'string' || !/^[\x20-\x7e]{1,128}$/.test(logSource)) {
+    throw new HubActivationError({ phase: 'configuration', cause: new Error('Invalid logSource') })
+  }
   const rawMLS = input.mls
   const boundary = createHostBoundary()
   const params = wrapPeerHost(boundary, input)
@@ -310,6 +314,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   let appNoticeInSerial = false
 
   const appLane = createAppLane({
+    logSource: logSource,
     mux,
     crypto,
     localDID,
@@ -373,7 +378,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     anchorPending = undefined
     sealError = undefined
     finishSealBarrier()
-    await anchorStore?.save({ anchor })
+    await anchorStore?.save({ anchor, proved: null })
     appLane.reset()
   }
 
@@ -381,7 +386,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     anchorPending = undefined
     sealError = undefined
     finishSealBarrier()
-    await anchorStore?.save({ anchor })
+    await anchorStore?.save({ anchor, proved: null })
   }
   const requireAnchorRecovery = (): void => {
     anchorRecoveryPending = true
@@ -681,12 +686,20 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (mls == null || params.appOutbox == null) return
     const epoch = await mls.readEpoch()
     if (
+      durableCursor != null &&
+      (durableCursor.source !== logSource ||
+        durableCursor.authority != null ||
+        durableCursor.epoch !== epoch)
+    )
+      return
+    if (
       durableCursor?.stranded === true &&
       durableCursor.epoch === epoch &&
       (position == null || durableCursor.position === position)
     )
       return
     const cursor: CommitCursor = {
+      source: logSource,
       position: position ?? (durableCursor?.epoch === epoch ? durableCursor.position : null),
       epoch,
       stranded: true,
@@ -713,7 +726,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (mls == null) return
     if (stranded) await persistStrand(advanceStrand ? position : undefined)
     else if (params.appOutbox != null) {
-      const cursor: CommitCursor = { position, epoch: await mls.readEpoch() }
+      const cursor: CommitCursor = {
+        source: logSource,
+        position,
+        epoch: await mls.readEpoch(),
+      }
       await params.appOutbox.putCommitCursor(cursor)
       durableCursor = cursor
     }
@@ -1193,7 +1210,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             forced: identity.forced,
             advance: identity.advance,
           }
-    await anchorStore?.save({ anchor, pending: record })
+    await anchorStore?.save({ anchor, proved: null, pending: record })
     assertLive()
     anchorPending = record
     if (sealBarrier == null)
@@ -1654,7 +1671,12 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       if (disposed) return
       if (params.appOutbox != null) {
         const cursor = await params.appOutbox.getCommitCursor()
-        if (cursor != null && cursor.epoch === (await mls.readEpoch())) {
+        if (
+          cursor != null &&
+          cursor.source === logSource &&
+          cursor.authority == null &&
+          cursor.epoch === (await mls.readEpoch())
+        ) {
           durableCursor = cursor
           if (cursor.position != null) {
             reconciledHead = asLogPosition(cursor.position)
@@ -1665,7 +1687,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             healRequested = true
           }
         } else if (cursor != null) {
-          await params.appOutbox.putCommitCursor(null)
+          durableCursor = { ...cursor, stranded: true }
+          await params.appOutbox.putCommitCursor(durableCursor)
+          stranded = true
+          healRequested = true
         }
       }
       if (await replayJournal()) await rebuildEpoch()

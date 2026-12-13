@@ -11,7 +11,12 @@ import {
   type RecoveryEvent,
   RecoveryRequiredError,
 } from '@kumiai/rpc'
-import { testAnchorStoreConformance } from '@kumiai/rpc-conformance'
+import {
+  testAnchorStoreConformance,
+  testAppCursorStoreConformance,
+  testRegistrationStoreConformance,
+} from '@kumiai/rpc-conformance'
+import { createMemoryPeerStoresFixture } from '@kumiai/rpc-testing'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import {
@@ -20,6 +25,7 @@ import {
   createEntryBodies,
   createFoundingGroup,
   createMemoryAnchorStore,
+  createMemoryAppCursorStore,
   encodeJournal,
   joinFromWelcome,
   type Member,
@@ -260,6 +266,7 @@ test('fresh startup with a lost anchor secret resolves readiness before confirme
   await bob.handle().processMessage({ message: next.commit })
   await bob.adopt(bob.handle())
   await bob.anchorStore.save({
+    proved: null,
     anchor: original,
     pending: {
       epochBefore,
@@ -481,4 +488,24 @@ test('losing the rotation secret in process forces automatic confirmed recovery 
     description: 'in-process repair delivery',
   })
   expect(received).toContainEqual({ text: 'in process repair' })
+})
+
+testAppCursorStoreConformance({
+  label: 'wire peer fixture app cursor store',
+  createFixture: async () => {
+    const store = createMemoryAppCursorStore()
+    return { store, reopen: store.reopen, rejectNext: store.rejectNext }
+  },
+})
+
+testRegistrationStoreConformance({
+  label: 'wire peer fixture registration store',
+  createFixture: async () => {
+    const fixture = createMemoryPeerStoresFixture()
+    return {
+      store: fixture.stores.registrationStore,
+      reopen: async () => (await fixture.reopen()).registrationStore,
+      rejectNext: fixture.rejectRegistration,
+    }
+  },
 })

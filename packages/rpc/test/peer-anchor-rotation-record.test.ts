@@ -153,6 +153,7 @@ describe('recovery ordering', { concurrent: false }, () => {
       const anchor = bob.anchorStore.stored()
       if (anchor == null) throw new Error('missing initial anchor')
       await bob.anchorStore.save({
+        proved: null,
         anchor,
         pending: {
           epochBefore: 1,
@@ -171,7 +172,10 @@ describe('recovery ordering', { concurrent: false }, () => {
       })
       await restarted.peer.replay()
       expect(restarted.peer.anchorEpoch()).toBe(landed ? 2 : 1)
-      expect(await restarted.anchorStore.load()).toEqual({ anchor: restarted.anchorStore.stored() })
+      expect(await restarted.anchorStore.load()).toEqual({
+        anchor: restarted.anchorStore.stored(),
+        proved: null,
+      })
       await restarted.peer.dispose()
     },
   )
@@ -537,7 +541,7 @@ describe('recovery ordering', { concurrent: false }, () => {
     if (slot?.pending == null) throw new Error('no pending record')
     expect(slot.pending.admissionsBefore).toEqual(['dave#1'])
     const { admissionsBefore: _dropped, ...legacy } = slot.pending
-    await bob.anchorStore.save({ anchor: slot.anchor, pending: legacy })
+    await bob.anchorStore.save({ proved: null, anchor: slot.anchor, pending: legacy })
     await bob.peer.dispose()
     bob.mls.adopt(pending.commit)
     const restarted = makeMLSPeer({

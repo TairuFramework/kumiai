@@ -39,6 +39,7 @@ function peer({ hub, localDID, handlers }: PeerParams) {
   }
   return {
     peer: createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       hub,
       crypto,
       localDID,

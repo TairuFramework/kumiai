@@ -421,6 +421,7 @@ describe('a peer whose app-topic subscribe is refused', () => {
     const failures: Array<SubscribeFailure> = []
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
     const peer = createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       hub,
       crypto,
       localDID: 'bob',

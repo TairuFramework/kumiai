@@ -1,29 +1,33 @@
-import type { AppCursorStore } from '@kumiai/rpc'
+import type { ConformanceAppCursorKey } from '@kumiai/rpc-conformance'
+import { createMemoryPeerStoresFixture } from '@kumiai/rpc-testing'
 
-export type MemoryAppCursorStore = AppCursorStore & {
-  stored: (topicID: string) => string | null
-  history: (topicID: string) => Array<string>
-}
+export type MemoryAppCursorStore = ReturnType<typeof createMemoryAppCursorStore>
 
-export function createMemoryAppCursorStore(): MemoryAppCursorStore {
+export function createMemoryAppCursorStore(options: { anchored?: boolean } = {}) {
+  const fixture = createMemoryPeerStoresFixture()
+  const store = fixture.stores.appCursorStore
+  const validate = (key: ConformanceAppCursorKey): void => {
+    if (options.anchored && key.authority == null)
+      throw new Error('Anchored cursor requires authority')
+  }
   const positions = new Map<string, string>()
   const writes = new Map<string, Array<string>>()
-
   return {
-    async load(topicID: string) {
-      return positions.get(topicID) ?? null
+    load: async (key: ConformanceAppCursorKey) => {
+      validate(key)
+      return store.load(key)
     },
-    async save({ topicID, position }) {
-      const held = positions.get(topicID)
-      if (held != null && position < held) {
-        throw new Error(`app cursor for ${topicID} may not move back from ${held} to ${position}`)
-      }
-      positions.set(topicID, position)
-      const log = writes.get(topicID)
-      if (log == null) writes.set(topicID, [position])
-      else log.push(position)
+    reopen: async () => (await fixture.reopen()).appCursorStore,
+    rejectNext: fixture.rejectCursor,
+    save: async (params: ConformanceAppCursorKey & { position: string }) => {
+      validate(params)
+      await store.save(params)
+      positions.set(params.topicID, params.position)
+      const log = writes.get(params.topicID) ?? []
+      log.push(params.position)
+      writes.set(params.topicID, log)
     },
-    stored: (topicID) => positions.get(topicID) ?? null,
-    history: (topicID) => [...(writes.get(topicID) ?? [])],
+    stored: (topicID: string) => positions.get(topicID) ?? null,
+    history: (topicID: string) => [...(writes.get(topicID) ?? [])],
   }
 }

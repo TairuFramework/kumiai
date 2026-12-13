@@ -31,6 +31,7 @@ type RecipientProtocols = { alpha: typeof alpha }
 
 function makeCaller(hub: FakeHub, localDID: string) {
   return createGroupPeer<CallerProtocols>({
+    logSource: 'loopback:test',
     hub,
     crypto: createFakeCrypto({ epoch: 1, localDID }),
     localDID,
@@ -41,6 +42,7 @@ function makeCaller(hub: FakeHub, localDID: string) {
 
 function makeRecipientAlphaOnly(hub: FakeHub, localDID: string) {
   return createGroupPeer<RecipientProtocols>({
+    logSource: 'loopback:test',
     hub,
     crypto: createFakeCrypto({ epoch: 1, localDID }),
     localDID,

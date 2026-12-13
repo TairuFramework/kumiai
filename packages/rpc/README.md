@@ -394,3 +394,40 @@ Kumiai never calls clear for a malformed row. Store decoding errors cannot relia
 Removing the row means this device never asks for that adoption again. Unless something else adopts the child, the parent epoch stays live on the hub, including for a member the rotation removed.
 Notices run outside the lane. Dispose the coordinator and await `drained()` before transferring its stores. Checks resolve disposed after disposal.
 Hosts and doubles run the adoption-obligations and controller-signer suites from `@kumiai/rpc-conformance`.
+
+## Durable peer stores and log sources
+
+Stores start fresh; hosts must not reuse old topic-only cursor rows. Each group has its own
+`RegistrationStore`: `get(): Promise<Uint8Array | null>`,
+`put(signedGenesis: Uint8Array): Promise<void>`, and `clear(): Promise<void>`.
+Put is insert-or-identical: conflicting bytes reject without overwriting. Reads and writes own
+copies of the signed public genesis bytes. Resolved writes are durable; a rejected write may
+have landed, so reload before deciding the outcome. Clear is atomic and idempotent.
+Joiners need not supply a registration store.
+
+Every `AnchorSlot` contains `anchor`, required `proved: ProvedPosition | null`, and optional
+`pending`, including `admissionsBefore`. Proof records contain `audience`, `chainID`, `nodeID`
+and `epoch`. Save the entire merged slot, retaining proof and pending evidence; stores own
+nested byte and array copies. Unanchored peers save `proved: null`.
+
+Every peer requires a host-owned `logSource`, a stable non-empty string of at most 128 printable
+ASCII characters. Persist its association before constructing peers or writing source-dependent
+journals. Use `hub:<storeID>` for hub logs and `loopback:<id>` for loopback logs. Source equality
+is exact; endpoints and audiences alone do not identify a log. `hubStoreID` is optional.
+Invalid sources throw `HubActivationError` in the `configuration` phase before peer side effects.
+The error also supports `registration`, `genesis`, `proof` and `binding` phases and retains its cause.
+
+`AppCursorKey` is `{ source: string; topicID: string; authority?: { audience: string;
+chainID: string; nodeID: string } }`. `AppCursorStore.load(key)` returns a position or null;
+`save({ ...key, position })` atomically persists it. Each field participates in the namespace.
+Unanchored keys omit authority; anchored keys require it. MLS peers require this store;
+crypto-only peers may supply it.
+
+`CommitCursor` is `{ source: string; position: string | null; epoch: number; stranded?: true;
+authority?: { audience: string; chainID: string; nodeID: string } }`.
+A source, authority or epoch mismatch cannot seed a fetch position: the durable cursor is
+retained with `stranded: true`. A matching restart retains coverage. Source association belongs
+to host metadata; recovery journal envelopes are unchanged.
+
+MLS parameters also accept optional `adoptionObligations`, `controllerSigner`,
+`onSecurityNotice`, and `onError({ error, trigger })` for the anchored lifecycle.

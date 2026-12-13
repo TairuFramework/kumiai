@@ -17,7 +17,13 @@ export type AppOutboxEntry = {
   lastAttempt: { epoch: number; floor: string | null; attempts: number } | null
 }
 
-export type CommitCursor = { position: string | null; epoch: number; stranded?: true }
+export type CommitCursor = {
+  source: string
+  position: string | null
+  epoch: number
+  stranded?: true
+  authority?: { audience: string; chainID: string; nodeID: string }
+}
 
 export type AppOutbox = {
   getCommitCursor(): Promise<CommitCursor | null>

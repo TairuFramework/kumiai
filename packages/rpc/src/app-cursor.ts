@@ -1,10 +1,13 @@
-export type AppCursorStoreSaveParams = {
+export type AppCursorKey = {
+  source: string
   topicID: string
-  position: string
+  authority?: { audience: string; chainID: string; nodeID: string }
 }
 
+export type AppCursorStoreSaveParams = AppCursorKey & { position: string }
+
 export type AppCursorStore = {
-  load(topicID: string): Promise<string | null>
+  load(key: AppCursorKey): Promise<string | null>
   save(params: AppCursorStoreSaveParams): Promise<void>
 }
 

@@ -11,6 +11,7 @@ export {
   type ConformanceAnchorStore,
   testAnchorStoreConformance,
 } from './anchor-store.js'
+export * from './app-cursor.js'
 export {
   type AppOutboxConformanceParams,
   type ConformanceAppOutbox,
@@ -105,3 +106,4 @@ export {
   type RecoveryJournalConformanceParams,
   testRecoveryJournalConformance,
 } from './recovery-journal.js'
+export * from './registration-store.js'

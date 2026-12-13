@@ -287,6 +287,7 @@ async function peerFixture({
   expect(hub.info).toEqual(expect.any(Function))
   expect(await hub.info?.()).toEqual(await connection.raw.info())
   const peer = createGroupPeer<Protocols>({
+    logSource: 'loopback:test',
     hub,
     crypto,
     mls,

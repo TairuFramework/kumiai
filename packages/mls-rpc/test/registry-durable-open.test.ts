@@ -639,6 +639,7 @@ test('the app lane retries a frame received while its group is uncertain', async
   })
   const unwrap = vi.spyOn(s.bobCrypto, 'unwrap')
   const peer = createGroupPeer({
+    logSource: 'loopback:test',
     hub,
     crypto: s.bobCrypto,
     mls,

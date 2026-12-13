@@ -53,6 +53,7 @@ export type TestPeer = {
 }
 
 export type MakeMLSPeerOptions = {
+  logSource?: string
   runtime?: Runtime
   appOutbox?: AppOutbox
   appOutboxLimit?: number
@@ -118,6 +119,7 @@ export function makeMLSPeer({
   const appOutbox = options.appOutbox ?? restartOf?.appOutbox ?? createMemoryAppOutbox()
   const welcomes = options.welcomes ?? restartOf?.welcomes ?? []
   const peer = createGroupPeer<Protocols>({
+    logSource: options.logSource ?? 'loopback:test',
     runtime: options.runtime,
     hub,
     crypto,

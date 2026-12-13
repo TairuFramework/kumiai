@@ -26,6 +26,7 @@ describe('hub log paging', () => {
   test('the app drain rejects a repeated full page after its cursor', async () => {
     let fetches = 0
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic() {

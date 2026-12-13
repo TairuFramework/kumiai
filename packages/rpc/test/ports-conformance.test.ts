@@ -6,12 +6,15 @@ import {
   type ConformanceMLSGroup,
   type ConformanceMLSMember,
   testAnchorStoreConformance,
+  testAppCursorStoreConformance,
   testAppOutboxConformance,
   testCommitJournalConformance,
   testGroupCryptoConformance,
   testGroupMLSConformance,
   testPendingGroupCryptoConformance,
+  testRegistrationStoreConformance,
 } from '@kumiai/rpc-conformance'
+import { createMemoryPeerStoresFixture } from '@kumiai/rpc-testing'
 import { toB64U } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
@@ -24,6 +27,7 @@ import {
   type PendingAppFrame,
 } from '../src/crypto.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
+import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { createFakeCrypto, signFakeRotation } from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import {
@@ -520,4 +524,47 @@ testAnchorStoreConformance({
 testCommitJournalConformance({
   label: 'createMemoryCommitJournal',
   createJournal: createMemoryCommitJournal,
+})
+
+testRegistrationStoreConformance({
+  label: 'memory peer registration store',
+  createFixture: async () => {
+    const fixture = createMemoryPeerStoresFixture()
+    return {
+      store: fixture.stores.registrationStore,
+      reopen: async () => (await fixture.reopen()).registrationStore,
+      rejectNext: fixture.rejectRegistration,
+    }
+  },
+})
+
+testAppCursorStoreConformance({
+  label: 'memory peer app cursor store',
+  createFixture: async () => {
+    const fixture = createMemoryPeerStoresFixture()
+    return {
+      store: fixture.stores.appCursorStore,
+      reopen: async () => (await fixture.reopen()).appCursorStore,
+      rejectNext: fixture.rejectCursor,
+    }
+  },
+})
+
+testAppCursorStoreConformance({
+  label: 'peer fixture app cursor store',
+  createFixture: async () => {
+    const store = createMemoryAppCursorStore()
+    return { store, reopen: store.reopen, rejectNext: store.rejectNext }
+  },
+})
+
+testAnchorStoreConformance({
+  label: 'memory peer anchor store',
+  createStore: () => {
+    const fixture = createMemoryPeerStoresFixture()
+    return {
+      ...fixture.stores.anchorStore,
+      reopen: async () => (await fixture.reopen()).anchorStore,
+    }
+  },
 })

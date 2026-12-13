@@ -103,6 +103,7 @@ describe('durable app rotation', () => {
     expect(bob.crypto.frameEpoch(appPublications[0]?.payload ?? new Uint8Array())).toBe(2)
     const records = new Map<string, PendingAppFrame>()
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic({ after }: { after?: string }) {

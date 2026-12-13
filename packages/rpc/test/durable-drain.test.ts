@@ -46,6 +46,7 @@ function retainedLane() {
   const messages: Array<{ sequenceID: string; payload: Uint8Array }> = []
   const cursor = createMemoryAppCursorStore()
   const lane = createAppLane({
+    logSource: 'loopback:test',
     mux: {
       retainTopic() {},
       async fetchTopic({ after }: { after?: string }) {
@@ -146,6 +147,7 @@ describe('durable retained drain', () => {
     let chatFetches = 0
     let otherFetches = 0
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic(params: { topicID: string }) {

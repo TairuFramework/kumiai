@@ -235,6 +235,7 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
 
   function peer({ identity, access, mls, connection }: PeerParams) {
     return createGroupPeer<Protocols>({
+      logSource: 'loopback:test',
       appOutbox: createMemoryAppOutbox(),
       appOutboxLimit: 128,
       hub: connection,

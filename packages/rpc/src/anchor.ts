@@ -1,3 +1,5 @@
+import type { ProvedPosition } from './adoption-types.js'
+
 export type Anchor = {
   secret: Uint8Array<ArrayBufferLike>
   epoch: number
@@ -5,6 +7,7 @@ export type Anchor = {
 
 export type AnchorSlot = {
   anchor: Anchor
+  proved: ProvedPosition | null
   pending?: {
     epochBefore: number
     epochAfter: number

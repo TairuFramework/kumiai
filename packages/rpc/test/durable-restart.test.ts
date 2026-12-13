@@ -183,6 +183,7 @@ describe('durable pending restoration', () => {
     const notices = vi.fn()
     const anchor = { epoch: 1, secret: fakeEpochSecret({ epoch: 1, label: APP_TOPIC_LABEL }) }
     const lane = createAppLane({
+      logSource: 'loopback:test',
       mux: {
         retainTopic() {},
         async fetchTopic({ topicID }: { topicID: string }) {
@@ -269,6 +270,7 @@ describe('durable pending restoration', () => {
     const seen = vi.fn()
     const makeLane = (registered: boolean) =>
       createAppLane({
+        logSource: 'loopback:test',
         mux: {
           retainTopic() {},
           async fetchTopic() {

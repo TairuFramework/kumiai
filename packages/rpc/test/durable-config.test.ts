@@ -19,6 +19,7 @@ describe('durable peer configuration', () => {
     })
     expect(() =>
       createGroupPeer({
+        logSource: 'loopback:test',
         hub: new DurableFakeHub(),
         crypto,
         localDID: 'bob',

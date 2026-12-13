@@ -91,14 +91,14 @@ describe('fake crypto reads a frame’s epoch, and refuses to read one out of by
 describe('the durable app-cursor double refuses what the real store must', () => {
   test('a position older than the one it holds is refused', async () => {
     const store = createMemoryAppCursorStore()
-    await store.save({ topicID: 't', position: '000000000005' })
-    await expect(store.save({ topicID: 't', position: '000000000004' })).rejects.toThrow(
-      /may not move back/,
-    )
+    await store.save({ source: 'loopback:test', topicID: 't', position: '000000000005' })
+    await expect(
+      store.save({ source: 'loopback:test', topicID: 't', position: '000000000004' }),
+    ).rejects.toThrow(/may not move back/)
     expect(store.stored('t')).toBe('000000000005')
     expect(store.history('t')).toEqual(['000000000005'])
-    await store.save({ topicID: 't', position: '000000000005' })
-    await store.save({ topicID: 't', position: '000000000006' })
+    await store.save({ source: 'loopback:test', topicID: 't', position: '000000000005' })
+    await store.save({ source: 'loopback:test', topicID: 't', position: '000000000006' })
     expect(store.stored('t')).toBe('000000000006')
   })
 })

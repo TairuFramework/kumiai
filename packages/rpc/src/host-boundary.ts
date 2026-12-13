@@ -107,6 +107,13 @@ type ParamKind =
   | 'runtime'
 export const peerHostFields = {
   hub: 'transport',
+  logSource: 'data',
+  hubStoreID: 'data',
+  registrationStore: 'port',
+  adoptionObligations: 'port',
+  controllerSigner: 'port',
+  onSecurityNotice: 'callback',
+  onError: 'callback',
   runtime: 'runtime',
   crypto: 'crypto',
   mls: 'mls',

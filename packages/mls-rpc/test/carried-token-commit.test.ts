@@ -274,6 +274,7 @@ test('a valid commit with a companion handle read fault leaves the receive curso
   const appOutbox = createMemoryAppOutbox()
   const processed = Promise.withResolvers<{ error?: unknown }>()
   const peer = createGroupPeer({
+    logSource: 'loopback:test',
     hub,
     crypto: { ...crypto, openEntries: companionCrypto.openEntries },
     mls: {

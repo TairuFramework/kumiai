@@ -214,6 +214,7 @@ describe('the commit lane is pull-driven', () => {
     // MailboxHub ever became assignable here, @ts-expect-error would fail the build.
     const wire = (): void => {
       createGroupPeer<Protocols>({
+        logSource: 'loopback:test',
         // @ts-expect-error a MailboxHub is not a LogHub: the commit lane reads a log
         hub: mailboxOnly,
         crypto: createFakeCrypto({ epoch: 1, localDID: 'bob' }),
