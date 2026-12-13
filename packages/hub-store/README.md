@@ -210,3 +210,14 @@ Each case uses 1000 ms measurement, 250 ms warm-up and at least 20 iterations.
 | Postgres | Eight concurrent publishes, eight chains | 81.0940 / 100.27 / 16008 | 28.5938 / 285.27 / 24 |
 | Postgres | Warm scoped fetch, one frame | N/A | 5.0626 / 210.04 / 5 |
 | Postgres | Warm receive pump, one frame | N/A | 2.2001 / 492.32 / 3 |
+
+Authenticated `hub/v1/info` accepts `{}` and returns `{ storeID: string }`.
+`HubClient.info()` validates this response; hub and mailbox views may expose
+`info()` and shared views forward it. This is separate from unauthenticated
+HTTP DID/protocol discovery. Info requires an authenticated caller and consumes
+the per-DID rate limit. Each server start reads and caches the store ID once.
+
+The SQL `hub_meta` identity survives reopen; a memory store generates a new ID
+for each construction. IDs support equality and linkability only: cloning or
+restoring an ID does not certify unchanged data. Restart the hub when replacing
+or recreating its database so old connections and queued work are dropped.

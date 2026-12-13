@@ -147,6 +147,10 @@ export class HubClient {
     return this.#client.dispose(reason)
   }
 
+  info(): RequestCall<{ storeID: string }> {
+    return validateCall(this.#client.request('hub/v1/info', { param: {} }))
+  }
+
   registerChain(params: RegisterChainParams): RequestCall<RegisterChainResult> {
     return validateCall(this.#client.request('hub/v1/chain/register', { param: params }))
   }

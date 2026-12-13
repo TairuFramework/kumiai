@@ -164,6 +164,31 @@ describe('hub authentication', () => {
     await ctx.dispose()
   })
 
+  test('direct handlers cache the store identity lookup', async () => {
+    const registry = new HubClientRegistry()
+    const store = createMemoryStore()
+    const storeID = await store.storeID()
+    let reads = 0
+    store.storeID = async () => {
+      reads++
+      return storeID
+    }
+    const handlers = createHandlers({ serverDID: 'did:key:hub', registry, store })
+    expect(reads).toBe(1)
+    for (let index = 0; index < 2; index++) {
+      expect(
+        await handlers['hub/v1/info']({
+          message: { payload: { iss: 'did:key:caller' } },
+          param: {},
+        } as never),
+      ).toEqual({ storeID })
+    }
+    expect(reads).toBe(1)
+    await expect(
+      handlers['hub/v1/info']({ message: { payload: {} }, param: {} } as never),
+    ).rejects.toThrow('missing verified issuer DID')
+  })
+
   test('handlers reject messages without a verified issuer DID', async () => {
     const registry = new HubClientRegistry()
     const store = createMemoryStore()

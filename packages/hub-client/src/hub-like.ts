@@ -20,6 +20,7 @@ import type { Runtime } from '@sozai/runtime'
 import { computeBackoff } from './ack-backoff.js'
 import { AckLedger } from './ack-ledger.js'
 import { createChain } from './chain.js'
+import { HubClient } from './client.js'
 import { HubIdentityChangedError } from './errors.js'
 import {
   asHubError,
@@ -726,6 +727,11 @@ class HubLikeAdapter {
       this.#reconnectTimer = undefined
       this.#scheduleReconnect()
     }, 0)
+  }
+
+  info = async (): Promise<{ storeID: string }> => {
+    const client = await this.#ready()
+    return await new HubClient({ client }).info()
   }
 
   async #ready(): Promise<Client<HubProtocol>> {

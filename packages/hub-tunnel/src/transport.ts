@@ -92,6 +92,7 @@ export type HubBaseReceiveParams = {
 } & HubReceiveOptions
 
 export type HubBase = {
+  info?: () => Promise<{ storeID: string }>
   subscribe: (params: HubBaseSubscribeParams) => Promise<void> | void
   unsubscribe?: (params: HubBaseUnsubscribeParams) => Promise<void> | void
   receive: (params: HubBaseReceiveParams) => HubReceiveSubscription

@@ -39,6 +39,7 @@ function createStoreAsLogHub(options: {
     retention: { max: options.maxRetention },
   })
   return {
+    info: async () => ({ storeID: await store.storeID() }),
     subscribe: async ({ subscriberDID, topicID, ...subscribeOptions }) => {
       if (subscribeOptions.proof != null) {
         await subscribeOptions.proof()

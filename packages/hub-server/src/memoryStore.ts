@@ -101,6 +101,7 @@ function isLive(entry: StoredKeyPackage, nowSeconds: number): boolean {
 }
 
 export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
+  const storeID = crypto.randomUUID()
   const wallNow = options.now ?? (() => Date.now())
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
   const defaultRetention = options.retention?.default ?? 0
@@ -292,6 +293,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): HubStore {
   }
 
   return {
+    storeID: async () => storeID,
     async registerChain({ chain, root }: RegisterChainParams): Promise<'registered' | 'existing'> {
       const existing = chains.get(chain.chainID)
       if (existing != null) {

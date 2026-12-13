@@ -34,6 +34,7 @@ export type FakeHubOptions = {
 }
 
 export class FakeHub implements LogHub {
+  #storeID = crypto.randomUUID()
   #sequence = 0
   #topics = new Map<string, Set<string>>()
   #sinks = new Map<string, Set<Sink>>()
@@ -48,6 +49,10 @@ export class FakeHub implements LogHub {
   #hidden = new Map<string, Set<string>>()
   #belowCursor = new Map<string, Set<string>>()
   published: Array<StoredMessage> = []
+
+  async info(): Promise<{ storeID: string }> {
+    return { storeID: this.#storeID }
+  }
 
   lieAboutSender(fn: (message: StoredMessage, readerDID: string) => string): void {
     this.#senderLie = fn

@@ -113,3 +113,14 @@ under proof without re-subscription until payload expiry; memory has no reaper. 
 can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
 There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
 inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
+
+Authenticated `hub/v1/info` accepts `{}` and returns `{ storeID: string }`.
+`HubClient.info()` validates this response; hub and mailbox views may expose
+`info()` and shared views forward it. This is separate from unauthenticated
+HTTP DID/protocol discovery. Info requires an authenticated caller and consumes
+the per-DID rate limit. Each server start reads and caches the store ID once.
+
+The SQL `hub_meta` identity survives reopen; a memory store generates a new ID
+for each construction. IDs support equality and linkability only: cloning or
+restoring an ID does not certify unchanged data. Restart the hub when replacing
+or recreating its database so old connections and queued work are dropped.

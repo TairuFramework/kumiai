@@ -246,6 +246,7 @@ export function createSharedHub({
   }
 
   const shared: MailboxHub | LogHub = {
+    ...(hub.info == null ? {} : { info: hub.info.bind(hub) }),
     subscribe: (subscription) => hub.subscribe(subscription),
     ...(hub.unsubscribe == null ? {} : { unsubscribe: hub.unsubscribe.bind(hub) }),
     publish: (publication: HubPublishParams) => hub.publish(publication),

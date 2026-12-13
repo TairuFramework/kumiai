@@ -74,6 +74,7 @@ function logHubOver(store: HubStore): ConformanceLogHub {
   }
 
   return {
+    info: async () => ({ storeID: await store.storeID() }),
     subscribe: async ({ subscriberDID, topicID, ...options }) => {
       if (options.proof != null) {
         await options.proof()

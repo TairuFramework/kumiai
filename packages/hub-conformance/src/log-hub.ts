@@ -41,6 +41,7 @@ export type ConformanceMailboxHubReceiveParams = {
 }
 
 export type ConformanceMailboxHub = {
+  info?: () => Promise<{ storeID: string }>
   subscribe: (params: ConformanceMailboxHubSubscribeParams) => Promise<void> | void
   unsubscribe?: (params: ConformanceMailboxHubUnsubscribeParams) => Promise<void> | void
   receive: (params: ConformanceMailboxHubReceiveParams) => ConformanceReceiveSubscription
@@ -136,6 +137,14 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
   const { createHub, maxRetention, maxDepth, label } = params
 
   describe(`${label}: MailboxHub conformance`, () => {
+    test('shared and wire hub views preserve store identity', async () => {
+      const hub = await createHub({ maxRetention, maxDepth })
+      if (hub.info == null) return
+      const original = await hub.info()
+      expect(original.storeID).toEqual(expect.any(String))
+      expect(original.storeID.length).toBeGreaterThan(0)
+      expect(await hub.info()).toEqual(original)
+    })
     test('unsupported node publish refuses without proof', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
       await subscribing({ hub, subscriberDID: BOB, topicID: TOPIC })

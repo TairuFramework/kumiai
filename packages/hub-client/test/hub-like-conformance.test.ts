@@ -158,6 +158,11 @@ function hubLikeOverRelay(limits: HubLimits & { authenticated?: boolean }): Conf
   })
 
   return {
+    info: async () => {
+      const info = deviceFor('did:key:alice').info
+      if (info == null) throw new Error('Hub info is unsupported')
+      return await info()
+    },
     subscribe: ({ subscriberDID: alias, topicID, ...options }) =>
       chain(() =>
         Promise.resolve(

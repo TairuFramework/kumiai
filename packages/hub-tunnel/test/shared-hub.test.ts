@@ -15,6 +15,7 @@ function fixture(options: { inboxCapacity?: number; chain?: HubChainCapability }
   const ack = vi.fn()
   const close = vi.fn(() => source?.close())
   const upstream: LogHub = {
+    info: async () => ({ storeID: 'shared-store' }),
     chain: options.chain,
     subscribe: vi.fn(),
     publish: vi.fn(),
@@ -336,6 +337,18 @@ test('detached traffic is not kept as startup copies for a later peer', async ()
     expect((await subscription[Symbol.asyncIterator]().next()).value).toEqual(fresh)
     expect(f.ack).not.toHaveBeenCalled()
     expect(f.close).not.toHaveBeenCalled()
+  } finally {
+    f.dispose()
+  }
+})
+
+test('shared and wire hub views preserve store identity', async () => {
+  const f = fixture()
+  try {
+    const hub = f.upstream
+    const view = f.createView()
+    expect(await f.hub.info?.()).toEqual(await hub.info?.())
+    expect(await view.info?.()).toEqual(await hub.info?.())
   } finally {
     f.dispose()
   }

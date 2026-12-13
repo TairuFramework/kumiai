@@ -32,6 +32,13 @@ export function testHubStoreConformance(params: HubStoreConformanceParams): void
     params
 
   describe('HubStore conformance', () => {
+    test('store identity lasts for exactly one log lifetime', async () => {
+      const store = await createStore()
+      const originalID = await store.storeID()
+      expect(originalID).toEqual(expect.any(String))
+      expect(originalID.length).toBeGreaterThan(0)
+      expect(await store.storeID()).toBe(originalID)
+    })
     if (params.supportsChains === false) {
       test('unsupported stores return empty pending regardless of expectation', async () => {
         const store = await createStore()

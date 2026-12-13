@@ -168,7 +168,7 @@ export type HubStore = {
   recordRendezvousProof(params: ChainProofParams): Promise<void>
   getProof(params: ChainProofParams): Promise<ChainProofRecord | null>
   occupancy?(): Promise<Array<OccupancyRow>>
-  storeID?(): Promise<string>
+  storeID(): Promise<string>
   events: EventEmitter<HubStoreEvents>
   publish(params: PublishParams): Promise<PublishResult>
   fetchPending(params: FetchPendingParams): Promise<FetchResult>

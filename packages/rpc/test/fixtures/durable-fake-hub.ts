@@ -26,6 +26,7 @@ function formatSequenceID(counter: number): string {
 }
 
 export class DurableFakeHub implements LogHub {
+  #storeID = crypto.randomUUID()
   #seq = 0
   #log: Array<StoredMessage> = []
   #heads = new Map<string, string>()
@@ -43,6 +44,10 @@ export class DurableFakeHub implements LogHub {
   constructor(options: FakeHubOptions = {}) {
     this.#maxRetention = options.maxRetention ?? DEFAULT_MAX_RETENTION
     this.#maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
+  }
+
+  async info(): Promise<{ storeID: string }> {
+    return { storeID: this.#storeID }
   }
 
   subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void | Promise<void> {

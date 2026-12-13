@@ -39,6 +39,7 @@ export type DeliverParams = {
 }
 
 export class FakeHub {
+  #storeID = crypto.randomUUID()
   #sequence = 0
   #subscribers = new Map<string, Set<Subscriber>>()
   #topics = new Map<string, Set<string>>()
@@ -49,6 +50,10 @@ export class FakeHub {
   #heldForSwap: Array<{ recipient: string; message: FakeHubMessage }> = []
   #events = new EventEmitter<{ status: MailboxHubEvent }>()
   #maxRetention: number
+
+  async info(): Promise<{ storeID: string }> {
+    return { storeID: this.#storeID }
+  }
 
   constructor(options: FakeHubOptions = {}) {
     this.#maxRetention = options.maxRetention ?? DEFAULT_MAX_RETENTION

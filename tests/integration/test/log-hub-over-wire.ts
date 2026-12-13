@@ -124,6 +124,7 @@ export function createWireHub(options: { retentionSeconds?: number } = {}): Wire
     })
 
     return {
+      info: async () => await client.info(),
       subscribe: async ({ topicID, retention, proof }) => {
         const signedProof = await proof?.()
         await request(client.subscribe({ topicID, retention, proof: signedProof }))

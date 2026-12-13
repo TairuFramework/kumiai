@@ -23,6 +23,16 @@ const transitionSchema = {
 } as const
 
 export const hubProtocol = {
+  'hub/v1/info': {
+    type: 'request',
+    param: { type: 'object', properties: {}, additionalProperties: false },
+    result: {
+      type: 'object',
+      properties: { storeID: { type: 'string', minLength: 1 } },
+      required: ['storeID'],
+      additionalProperties: false,
+    },
+  },
   'hub/v1/chain/register': {
     type: 'request',
     param: {

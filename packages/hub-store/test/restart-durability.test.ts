@@ -80,6 +80,16 @@ describe.each(runners)('hub restart durability ($name)', (backend) => {
     return new Client<HubProtocol>({ transport: transports.client, identity, serverID })
   }
 
+  test('store identity lasts for exactly one log lifetime', async () => {
+    const identity = randomIdentity()
+    const first = await startHub(identity)
+    const originalID = await first.store.storeID()
+    expect(originalID).toEqual(expect.stringMatching(/^[\x21-\x7e]+$/))
+    await stopHub(first)
+    const reopened = (await startHub(identity)).store
+    expect(await reopened.storeID()).toBe(originalID)
+  })
+
   test('reopen preserves exact proofs held deliveries heads and loss maxima', async () => {
     const identity = randomIdentity()
     const first = await startHub(identity)

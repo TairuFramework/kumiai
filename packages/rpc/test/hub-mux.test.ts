@@ -15,6 +15,16 @@ import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 const flush = () => new Promise((r) => setTimeout(r, 10))
 
 describe('createHubMux', () => {
+  test('mailbox view preserves store identity', async () => {
+    const hub = new DurableFakeHub()
+    const mux = createHubMux({ hub, localDID: 'bob' })
+    try {
+      expect(await mux.mailbox.info?.()).toEqual(await hub.info())
+    } finally {
+      mux.dispose()
+    }
+  })
+
   test('forwards node without selecting one', async () => {
     const base = new FakeHub()
     let published: HubPublishParams | undefined

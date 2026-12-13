@@ -93,6 +93,7 @@ export function createHub(params: CreateHubParams): HubInstance {
     monotonicNow: params.monotonicNow,
     registry,
     store: params.store,
+    storeID: params.store.storeID(),
     authorize: params.authorize,
     resolveAttribution: params.resolveAttribution,
     rateLimits: params.rateLimits,

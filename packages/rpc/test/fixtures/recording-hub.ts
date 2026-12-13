@@ -14,6 +14,7 @@ export function createRecordingHub(inner: LogHub): RecordingHub {
   }
   return {
     hub: {
+      ...(inner.info == null ? {} : { info: inner.info.bind(inner) }),
       publish: (params) => {
         record(`publish:${params.topicID}`)
         return inner.publish(params)

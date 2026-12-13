@@ -197,6 +197,7 @@ export type CreateHandlersParams = {
   monotonicNow?: Now
   registry: HubClientRegistry
   store: HubStore
+  storeID?: Promise<string>
   authorize?: AuthorizeHook
   resolveAttribution?: (params: {
     message: unknown
@@ -291,6 +292,11 @@ function toReceiveFrame(message: StoredMessage): ReceiveFrame {
 
 export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<HubProtocol> {
   const { store, registry } = params
+  const storeID = (params.storeID ?? store.storeID()).then((id) => {
+    if (typeof id !== 'string' || id.length === 0) throw new Error('Invalid hub store identity')
+    return id
+  })
+  void storeID.catch(() => {})
   const cache = createChainCache({ store })
   const chain = createChainLayer({
     store,
@@ -406,6 +412,10 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
   }
 
   return {
+    'hub/v1/info': (async (ctx) => {
+      consumeDID(getClientDID(ctx), 'Info rate limit exceeded for DID')
+      return { storeID: await storeID }
+    }) as RequestHandler<HubProtocol, 'hub/v1/info'>,
     'hub/v1/chain/register': (async (ctx) => {
       try {
         consumeDID(getClientDID(ctx))
