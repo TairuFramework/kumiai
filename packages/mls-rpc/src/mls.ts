@@ -1,3 +1,4 @@
+import type { SignedEvent } from '@kokuin/controller'
 import type { OwnIdentity } from '@kokuin/token'
 import { type HubKeyPair, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import {
@@ -292,15 +293,18 @@ export function createGroupMLSWithKeySource({
         return { advanced: false, epochBefore: eligible.epoch, epochAfter: eligible.epoch }
       }
       let carriedTokens: Array<string> | undefined
+      let controllerChains: Array<Array<SignedEvent>> | undefined
       try {
         carriedTokens = eligible.external ? [] : await context.resolveCarriedTokens?.()
+        controllerChains = eligible.external ? [] : await context.resolveControllerChains?.()
       } catch (error) {
         if (!(error instanceof MalformedCommitCompanionError)) throw error
         const epoch = await access.read((group) => Number(group.epoch))
         return { advanced: false, epochBefore: epoch, epochAfter: epoch, refusal: 'binding' }
       }
       const ids = readCommitEntryIDs(commit)
-      const tokens = ids.length === 0 ? [] : await context.resolveLedgerEntries?.(ids)
+      const tokens =
+        eligible.external || ids.length === 0 ? [] : await context.resolveLedgerEntries?.(ids)
       const resolved = new Map<string, string>()
       for (const token of tokens ?? []) resolved.set(ledgerEntryDigest(token), token)
       const ignored = Symbol('ignored commit')
@@ -314,6 +318,7 @@ export function createGroupMLSWithKeySource({
           }
           const result = await applyCommit({
             ...context,
+            resolveControllerChains: async () => controllerChains ?? [],
             resolveCarriedTokens: async () => carriedTokens ?? [],
             yield: params.yield,
             handle: group,

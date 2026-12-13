@@ -12,6 +12,7 @@ import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
 import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { expect, test, vi } from 'vitest'
 
+import { createCommitEntryResolvers } from '../../rpc/lib/ledger-entries.js'
 import { simpleHandleAccess } from '../src/access.js'
 import { applyCommit } from '../src/apply-commit.js'
 import { createGroupCrypto } from '../src/crypto.js'
@@ -168,6 +169,49 @@ test('an external commit authenticates its envelope without opening the sealed c
   ).toMatchObject({ advanced: true })
   expect(open).not.toHaveBeenCalled()
 })
+
+test.each(['unreadable', 'missing'] as const)(
+  'an external commit advances with real companion resolvers and a %s companion',
+  async (companion) => {
+    const f = await createDelegatedGroup()
+    const { groupInfo } = await exportGroupInfo({ group: f.source })
+    const joined = await joinGroupExternal({
+      now: Date.now,
+      identity: f.identity,
+      credential: f.member.credential,
+      controller: f.bound.binding,
+      groupInfo,
+      ledgerEntries: f.source.ledgerTokens,
+      resync: true,
+      options: {
+        resolveControllerChain: fixtureResolveControllerChain,
+        capabilityTokens: f.bound.capabilityTokens,
+      },
+    })
+    const access = simpleHandleAccess({ handle: () => f.source, adopt: () => {} })
+    const crypto = createGroupCrypto({ access })
+    const senderCrypto = createGroupCrypto({
+      access: simpleHandleAccess({ handle: () => joined.group, adopt: () => {} }),
+    })
+    const { sealed } = await senderCrypto.sealEntries(
+      encodeLedgerEntries({ entries: [], tokens: [] }),
+    )
+    const sealedEntries = companion === 'missing' ? new Uint8Array() : sealed
+    await expect(crypto.openEntries(sealedEntries)).rejects.toThrow()
+    const openEntries = vi.fn(crypto.openEntries)
+    const mls = createGroupMLS({ access, identity: f.creator, entrySlot: createLedgerEntrySlot() })
+    const before = Number(f.source.epoch)
+    await expect(
+      mls.processCommit({
+        commit: joined.commitMessage,
+        context: createCommitEntryResolvers({ sealedEntries, openEntries }),
+      }),
+    ).resolves.toMatchObject({ advanced: true, epochBefore: before, epochAfter: before + 1 })
+    expect(f.source.epoch).toBe(joined.group.epoch)
+    expect(openEntries).not.toHaveBeenCalled()
+  },
+  3000,
+)
 
 test('a valid fresh external replacement has an authenticated committer header', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })

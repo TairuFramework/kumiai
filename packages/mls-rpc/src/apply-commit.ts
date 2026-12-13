@@ -64,8 +64,6 @@ function rosterOf(handle: GroupHandle): Array<RosterEntry> {
 export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommitResult> {
   const { handle, commit, entrySlot, ownDID, persist } = params
   const controllerHeadCache = createControllerHeadCache()
-  for (const chain of (await params.resolveControllerChains?.()) ?? [])
-    controllerHeadCache.addChainSource(chain)
   const before = handle.epoch
   const rosterBefore = rosterOf(handle)
   const ledgerLengthBefore = handle.ledger.length
@@ -96,6 +94,11 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
   const committerDID = header.committerDID
   if (committerDID != null && normalizeDID(committerDID) === normalizeDID(ownDID)) {
     return refused(committerDID)
+  }
+
+  if (header.external !== true) {
+    for (const chain of (await params.resolveControllerChains?.()) ?? [])
+      controllerHeadCache.addChainSource(chain)
   }
 
   let candidateExtensions: Array<GroupExtension> = handle.extensions()
