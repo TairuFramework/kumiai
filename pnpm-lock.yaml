@@ -234,6 +234,9 @@ catalogs:
     '@kokuin/crypto-napi':
       specifier: ^0.9.1
       version: 0.9.1
+    '@kokuin/crypto-node':
+      specifier: ^0.9.1
+      version: 0.9.1
     '@kokuin/expo':
       specifier: ^0.9.0
       version: 0.9.0
@@ -592,6 +595,9 @@ importers:
         specifier: 'catalog:'
         version: 0.23.3(@logtape/logtape@2.4.2)
       '@kokuin/crypto':
+        specifier: 'catalog:'
+        version: 0.9.1
+      '@kokuin/crypto-node':
         specifier: 'catalog:'
         version: 0.9.1
       '@kumiai/hub-conformance':

@@ -31,6 +31,7 @@ catalog:
   '@kokuin/controller': ^0.9.1
   '@kokuin/crypto': ^0.9.1
   '@kokuin/crypto-napi': ^0.9.1
+  '@kokuin/crypto-node': ^0.9.1
   '@kokuin/token': ^0.9.1
   '@sozai/async': ^0.4.6
   '@sozai/bytes': ^0.1.0
