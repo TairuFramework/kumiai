@@ -1695,12 +1695,13 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     } catch {}
   }
 
-  const initControlLanes = async (): Promise<void> => {
-    if (mls == null) return
-    const recoverySecret = await mls.exportRecoverySecret()
-    if (disposed) return
-    commitTopicID = commitTopic(recoverySecret)
-    rendezvousTopicID = rendezvousTopic(recoverySecret)
+  const installControlListeners = ({
+    commitTopicID,
+    rendezvousTopicID,
+  }: {
+    commitTopicID: string
+    rendezvousTopicID: string
+  }): void => {
     commitUnsubscribe = mux.onInbound({
       topicID: commitTopicID,
       listener: onCommitDelivery,
@@ -1712,6 +1713,15 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       topicID: rendezvousTopicID,
       listener: onRendezvousMessage,
     })
+  }
+
+  const initControlLanes = async (): Promise<void> => {
+    if (mls == null) return
+    const recoverySecret = await mls.exportRecoverySecret()
+    if (disposed) return
+    commitTopicID = commitTopic(recoverySecret)
+    rendezvousTopicID = rendezvousTopic(recoverySecret)
+    installControlListeners({ commitTopicID, rendezvousTopicID })
     await runSerial(async () => {
       if (disposed) return
       await qualifyCommitCursor()

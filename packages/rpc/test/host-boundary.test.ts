@@ -407,3 +407,184 @@ test('a closed recovery boundary refuses signing and discard while raw cleanup r
   boundary.cleanup(() => raw.onDiscarded())
   expect(onDiscarded).toHaveBeenCalledOnce()
 })
+
+test.each([
+  ['registrationStore', 'get'],
+  ['registrationStore', 'put'],
+  ['registrationStore', 'clear'],
+  ['adoptionObligations', 'put'],
+  ['adoptionObligations', 'list'],
+  ['adoptionObligations', 'clear'],
+  ['controllerSigner', 'controllerKey'],
+  ['controllerSigner', 'signController'],
+  ['crypto', 'hubAnchor'],
+  ['crypto', 'hubEpochKey'],
+  ['crypto', 'signHubProof'],
+  ['crypto', 'signHubDelegation'],
+  ['mls', 'hubAnchor'],
+  ['mls', 'hubController'],
+])('drains new host member %s.%s even after its caller stops waiting', async (field, method) => {
+  const boundary = createHostBoundary()
+  const release = Promise.withResolvers<void>()
+  const effect = vi.fn()
+  const port = {
+    [method]: async () => {
+      effect()
+      await release.promise
+      throw new Error('lost response after effect')
+    },
+  }
+  const selected = wrapPeerHost(boundary, { [field]: port })
+  const work = selected[field]?.[method]?.()
+  boundary.close()
+  let drained = false
+  const drain = boundary.drained(Promise.resolve()).then(() => {
+    drained = true
+  })
+  await Promise.resolve()
+  expect(drained).toBe(false)
+  expect(effect).toHaveBeenCalledOnce()
+  release.resolve()
+  await expect(work).rejects.toThrow('lost response after effect')
+  await drain
+  expect(() => selected[field]?.[method]?.()).toThrow(PeerDisposedError)
+})
+
+test('anchored hub boundary drains started chain, pacer, receive close and gate work without disposing a shared hub', async () => {
+  const { wrapAnchoredHub } = await import('../src/host-boundary.js')
+  const { FakeHub } = await import('@kumiai/rpc-testing')
+  const fake = new FakeHub()
+  const boundary = createHostBoundary()
+  const release = Promise.withResolvers<void>()
+  const dispose = vi.fn()
+  const chain = {
+    audience: 'did:key:hub',
+    info: async () => {
+      await release.promise
+      throw new Error('held lookup')
+    },
+    register: async () => {
+      throw new Error('unexpected register')
+    },
+    prove: async () => {
+      throw new Error('unexpected prove')
+    },
+    bind: async () => {
+      throw new Error('unexpected bind')
+    },
+    control: async () => {
+      throw new Error('unexpected control')
+    },
+  }
+  const close = vi.fn(async () => {
+    await release.promise
+    return { done: true as const, value: undefined }
+  })
+  const raw = {
+    chain,
+    dispose,
+    connectionGate: {
+      expectedStoreID: 'store',
+      ready: async () => {
+        await release.promise
+      },
+      drained: async () => {},
+    },
+    publish: async () => {
+      await release.promise
+      return { sequenceID: '1' }
+    },
+    subscribe: (params: Parameters<typeof fake.subscribe>[0]) => fake.subscribe(params),
+    fetchTopic: (params: Parameters<typeof fake.fetchTopic>[0]) => fake.fetchTopic(params),
+    receive: () => ({
+      [Symbol.asyncIterator]: () => ({
+        next: async () => {
+          await release.promise
+          return { done: true as const, value: undefined }
+        },
+        return: close,
+      }),
+    }),
+  }
+  const hub = wrapAnchoredHub(boundary, raw)
+  const selectedChain = hub.chain
+  const selectedGate = hub.connectionGate
+  if (selectedChain == null || selectedGate == null) throw new Error('Missing hub capability')
+  const started: Array<Promise<unknown>> = [
+    selectedChain.info({ chainID: 'chain' }).catch(() => {}),
+    hub.publish({ senderDID: 'alice', topicID: 'topic', payload: new Uint8Array() }),
+    selectedGate.ready(),
+  ]
+  const iterator = hub.receive({ subscriberDID: 'alice' })[Symbol.asyncIterator]()
+  started.push(iterator.next())
+  boundary.close()
+  const closing = iterator.return?.()
+  let settled = false
+  const drain = boundary.drained(Promise.resolve()).then(() => {
+    settled = true
+  })
+  await Promise.resolve()
+  expect(settled).toBe(false)
+  expect(() => selectedChain.prove({ proof: new Uint8Array() })).toThrow(PeerDisposedError)
+  release.resolve()
+  await Promise.all(started)
+  await closing
+  await drain
+  expect(close).toHaveBeenCalledOnce()
+  expect(dispose).not.toHaveBeenCalled()
+})
+
+test('anchored hub proof factories drain independently of a cancelled request and refuse late invocation', async () => {
+  const { wrapAnchoredHub } = await import('../src/host-boundary.js')
+  const { FakeHub } = await import('@kumiai/rpc-testing')
+  const raw = new FakeHub()
+  const boundary = createHostBoundary()
+  const release = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  let retained: (() => Promise<string>) | undefined
+  const rawPublish = raw.publish
+  raw.publish = async (params) => {
+    retained = params.proof
+    void retained?.()
+    throw new Error('cancelled while proof still running')
+  }
+  const hub = wrapAnchoredHub(boundary, raw)
+  await expect(
+    hub.publish({
+      senderDID: 'alice',
+      topicID: 'topic',
+      payload: new Uint8Array(),
+      proof: async () => {
+        entered.resolve()
+        await release.promise
+        return 'signed'
+      },
+    }),
+  ).rejects.toThrow('cancelled')
+  await entered.promise
+  boundary.close()
+  let settled = false
+  const draining = boundary.drained(Promise.resolve()).then(() => {
+    settled = true
+  })
+  await Promise.resolve()
+  expect(settled).toBe(false)
+  expect(() => retained?.()).toThrow(PeerDisposedError)
+  release.resolve()
+  await draining
+  raw.publish = rawPublish
+})
+
+test('anchored hub unsubscription remains tracked cleanup after the boundary closes', async () => {
+  const { wrapAnchoredHub } = await import('../src/host-boundary.js')
+  const { FakeHub } = await import('@kumiai/rpc-testing')
+  const raw = new FakeHub()
+  const boundary = createHostBoundary()
+  const hub = wrapAnchoredHub(boundary, raw)
+  await hub.subscribe({ subscriberDID: 'alice', topicID: 'topic' })
+  expect(raw.subscriberCount('topic')).toBe(1)
+  boundary.close()
+  await hub.unsubscribe?.({ subscriberDID: 'alice', topicID: 'topic' })
+  await boundary.drained(Promise.resolve())
+  expect(raw.subscriberCount('topic')).toBe(0)
+})

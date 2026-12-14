@@ -396,3 +396,33 @@ describe('work resumed after disposal', () => {
     }
   })
 })
+
+test('control listener installation held in recovery-secret loading stops at disposal', async () => {
+  const hub = new FakeHub()
+  const member = makeMLSPeer({
+    hub,
+    localDID: 'alice',
+    recoverySecret: new Uint8Array(32).fill(31),
+  })
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const exportSecret = member.mls.exportRecoverySecret
+  member.mls.exportRecoverySecret = async () => {
+    entered.resolve()
+    await release.promise
+    return exportSecret()
+  }
+  const subscribe = vi.spyOn(hub, 'subscribe')
+  await entered.promise
+  await member.peer.dispose()
+  const count = subscribe.mock.calls.length
+  let drained = false
+  const draining = member.peer.drained().then(() => {
+    drained = true
+  })
+  await Promise.resolve()
+  expect(drained).toBe(false)
+  release.resolve()
+  await draining
+  expect(subscribe).toHaveBeenCalledTimes(count)
+})

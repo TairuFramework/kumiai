@@ -1,5 +1,8 @@
 import type { GatherOptions } from '@kumiai/broadcast'
+import type { StoredMessage } from '@kumiai/hub-protocol'
+import type { HubProofFactory, HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
 
+import type { AdoptionObligations, ControllerSigner } from './adoption-types.js'
 import type { AnchorStore } from './anchor.js'
 import type { PendingCommit } from './commit.js'
 import type { GroupCrypto, GroupMLS, PendingAppFrames, PendingRecovery } from './crypto.js'
@@ -7,6 +10,7 @@ import { CommitBuildHooksError, PeerDisposedError } from './errors.js'
 import type { GroupPeerMLSParams, GroupPeerParams } from './peer-types.js'
 import type { GroupProtocolDefinition } from './protocol.js'
 import type { RecoveryJournal } from './recovery-journal.js'
+import type { RegistrationStore } from './registration.js'
 
 type Callable = (...args: Array<unknown>) => unknown
 export type HostBoundary = {
@@ -147,6 +151,23 @@ export const anchorStoreHostMembers = {
   load: 'host',
   save: 'host',
 } as const satisfies HostMembers<AnchorStore>
+
+export const registrationStoreHostMembers = {
+  get: 'host',
+  put: 'host',
+  clear: 'host',
+} as const satisfies HostMembers<RegistrationStore>
+
+export const adoptionObligationsHostMembers = {
+  put: 'host',
+  list: 'host',
+  clear: 'host',
+} as const satisfies HostMembers<AdoptionObligations>
+
+export const controllerSignerHostMembers = {
+  controllerKey: 'host',
+  signController: 'host',
+} as const satisfies HostMembers<ControllerSigner>
 
 export const recoveryJournalHostMembers = {
   get: 'host',
@@ -361,6 +382,24 @@ export function wrapPeerHost<TParams extends object>(
         value: value as AnchorStore,
         members: anchorStoreHostMembers,
       })
+    else if (key === 'registrationStore')
+      selected = selectHostMembers({
+        boundary,
+        value: value as RegistrationStore,
+        members: registrationStoreHostMembers,
+      })
+    else if (key === 'adoptionObligations')
+      selected = selectHostMembers({
+        boundary,
+        value: value as AdoptionObligations,
+        members: adoptionObligationsHostMembers,
+      })
+    else if (key === 'controllerSigner')
+      selected = selectHostMembers({
+        boundary,
+        value: value as ControllerSigner,
+        members: controllerSignerHostMembers,
+      })
     else if (key === 'recoveryJournal')
       selected = selectHostMembers({
         boundary,
@@ -405,3 +444,65 @@ export const journalSerializationHostMembers = {
 } as const satisfies HostMembers<{
   serializeJournal: (derived: never) => Promise<Uint8Array> | Uint8Array
 }>
+
+export function wrapAnchoredHub(boundary: HostBoundary, hub: LogHub): LogHub {
+  const wrapped = boundary.wrap(hub)
+  const proofOptions = ({ proof }: { proof?: HubProofFactory }) => ({
+    proof: proof == null ? undefined : boundary.wrap(proof),
+  })
+  const info = wrapped.info
+  const unsubscribe = hub.unsubscribe?.bind(hub)
+  const receive = (params: Parameters<LogHub['receive']>[0]): HubReceiveSubscription => {
+    const subscription = wrapped.receive(params)
+    const selected = boundary.wrap(subscription)
+    return {
+      ack: selected.ack == null ? undefined : (sequenceID) => selected.ack?.(sequenceID),
+      return:
+        subscription.return == null
+          ? undefined
+          : () => {
+              void boundary.cleanup(() => subscription.return?.()).catch(() => {})
+            },
+      [Symbol.asyncIterator]() {
+        const iterator = selected[Symbol.asyncIterator]()
+        const tracked = boundary.wrap(iterator)
+        const close = iterator.return?.bind(iterator)
+        return {
+          next: () => tracked.next(),
+          return:
+            close == null
+              ? undefined
+              : async () => {
+                  let result: IteratorResult<StoredMessage> = { done: true, value: undefined }
+                  await boundary.cleanup(async () => {
+                    result = await close()
+                  })
+                  return result
+                },
+        }
+      },
+    }
+  }
+  return {
+    get chain() {
+      return hub.chain == null ? undefined : boundary.wrap(hub.chain)
+    },
+    get connectionGate() {
+      const gate = hub.connectionGate
+      if (gate == null) return undefined
+      return {
+        expectedStoreID: gate.expectedStoreID,
+        ready: () => boundary.wrap(gate).ready(),
+        drained: () => gate.drained(),
+      }
+    },
+    events: hub.events,
+    info: info == null ? undefined : () => info(),
+    publish: (params) => wrapped.publish({ ...params, ...proofOptions(params) }),
+    subscribe: (params) => wrapped.subscribe({ ...params, ...proofOptions(params) }),
+    unsubscribe:
+      unsubscribe == null ? undefined : (params) => boundary.cleanup(() => unsubscribe(params)),
+    fetchTopic: (params) => wrapped.fetchTopic({ ...params, ...proofOptions(params) }),
+    receive,
+  }
+}
