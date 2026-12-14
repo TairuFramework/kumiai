@@ -271,8 +271,8 @@ catalogs:
       specifier: ^0.2.3
       version: 0.2.3
     '@sozai/json':
-      specifier: ^0.4.0
-      version: 0.4.0
+      specifier: ^0.4.1
+      version: 0.4.1
     '@sozai/log':
       specifier: ^0.4.0
       version: 0.4.0
@@ -764,7 +764,7 @@ importers:
         version: 0.1.7(@logtape/logtape@2.4.2)
       '@sozai/json':
         specifier: 'catalog:'
-        version: 0.4.0
+        version: 0.4.1
       '@sozai/runtime':
         specifier: 'catalog:'
         version: 0.1.1
@@ -2624,8 +2624,8 @@ packages:
   '@sozai/http-util@0.1.0':
     resolution: {integrity: sha512-2UsbynlRxF6ZdWzBwyYS9IsP8r1M6L/3i6riPcgTqEcpLeaeVBqoxlF7B+NIDmhxexOQM+YpFaznZfU9L+vlGw==}
 
-  '@sozai/json@0.4.0':
-    resolution: {integrity: sha512-9x89FjWwdlftCp844MtQc/B40Hej/NghRFXcDhp0iIWGPy0PGYIsBJqELaYH1LDxyWAgo1UkgKhootyTjn4hvw==}
+  '@sozai/json@0.4.1':
+    resolution: {integrity: sha512-kZiYmYB2GNKjXXzt2V7UMbJtFBF0ZcEH/f3zd2rE22xVJ72FeuNx1DsWJycYM3xHjOIVNDKhTAy1y4pYMcwF6Q==}
 
   '@sozai/log@0.4.0':
     resolution: {integrity: sha512-t/r0WfnC3n94s21pw3/2YV/C/0WTKzbrtsNGv8gNdDeKBFJ0a9jYEo8MBpcLr1c1zn15S5k3Gpt9sf3VvFGPEQ==}
@@ -6548,7 +6548,7 @@ snapshots:
       '@noble/post-quantum': 0.8.0
       '@scure/base': 2.5.1
       '@sozai/bytes': 0.1.0
-      '@sozai/json': 0.4.0
+      '@sozai/json': 0.4.1
       micro-key-producer: 0.10.2
     transitivePeerDependencies:
       - '@logtape/logtape'
@@ -6632,7 +6632,7 @@ snapshots:
       '@sozai/async': 0.4.6
       '@sozai/bytes': 0.1.0
       '@sozai/codec': 0.5.1
-      '@sozai/json': 0.4.0
+      '@sozai/json': 0.4.1
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/schema': 0.1.7
     transitivePeerDependencies:
@@ -6988,7 +6988,7 @@ snapshots:
 
   '@sozai/http-util@0.1.0': {}
 
-  '@sozai/json@0.4.0':
+  '@sozai/json@0.4.1':
     dependencies:
       '@sozai/codec': 0.5.1
 
@@ -7019,7 +7019,7 @@ snapshots:
 
   '@sozai/schema@0.1.7':
     dependencies:
-      '@sozai/json': 0.4.0
+      '@sozai/json': 0.4.1
       '@standard-schema/spec': 1.1.0
       ajv: 8.20.0
       ajv-formats: 3.0.1
@@ -7118,7 +7118,7 @@ snapshots:
       '@kokuin/token': 0.9.1(@logtape/logtape@2.4.2)
       '@sozai/codec': 0.5.1
       '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.23)
-      '@sozai/json': 0.4.0
+      '@sozai/json': 0.4.1
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
       '@teikyo/hozon': 0.4.0(@logtape/logtape@2.4.2)(hono@4.13.23)
     transitivePeerDependencies:

@@ -170,13 +170,13 @@ export class ControllerHeadCache extends ControllerFoldScope {
       return super.fold(params)
     const recorded = this.#recorded.get(params.did)
     if (recorded?.crypto === (params.crypto ?? nobleCrypto) && recorded.result.ok) {
-      if (digestOf(params.input) === recorded.digest) return structuredClone(recorded.result)
+      const inputDigest = digestOf(params.input)
+      if (inputDigest === recorded.digest) return structuredClone(recorded.result)
       if (params.input.events.length === 0) {
         const last = params.input.chain.at(-1)?.event
         if (last == null) return super.fold(params)
-        const index = recorded.log.chain.findIndex(
-          ({ event }) => digestOf(event) === digestOf(last),
-        )
+        const lastDigest = digestOf(last)
+        const index = recorded.log.chain.findIndex(({ event }) => digestOf(event) === lastDigest)
         const cut = currentChainSegment(recorded.log.chain.slice(0, index + 1))
         const states = recorded.result.states
           .slice(0, index + 1)
@@ -186,7 +186,7 @@ export class ControllerHeadCache extends ControllerFoldScope {
           head != null &&
           states.length === cut.length &&
           states.every((state, position) => state.digest === digestOf(cut[position]?.event)) &&
-          digestOf(params.input) === digestOf(asControllerLog(cut))
+          inputDigest === digestOf(asControllerLog(cut))
         ) {
           return structuredClone({ ok: true, states, head, applied: [], pending: 0, rejected: 0 })
         }
