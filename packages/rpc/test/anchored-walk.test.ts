@@ -339,7 +339,6 @@ function fixture(epoch = 0) {
       topicID: identity.commitTopicID,
       senderDID,
       nodeID: node(at),
-      binding: { chainID: identity.chainID, kind: 'commit' },
       payload: encodeMemoryCommit({
         epoch: at,
         committerDID: senderDID,
@@ -642,8 +641,6 @@ test.each([
   'topic',
   'node',
   'missing node',
-  'binding',
-  'chain',
   'missing transition',
   'bytes',
   'rotation parent',
@@ -657,8 +654,6 @@ test.each([
   if (variant === 'topic') malformed.topicID = 'other'
   if (variant === 'node') malformed.nodeID = h.node(3)
   if (variant === 'missing node') malformed.nodeID = null
-  if (variant === 'binding') malformed.binding = { chainID: h.identity.chainID, kind: 'rendezvous' }
-  if (variant === 'chain') malformed.binding = { chainID: h.node(3), kind: 'commit' }
   if (variant === 'missing transition') malformed.transition = undefined
   if (variant === 'bytes')
     malformed.transition = { rotation: new Uint8Array([255]), handover: null, delegation: null }
@@ -1285,5 +1280,22 @@ test.each(['unchanged', 'landed', 'recovered'] as const)(
           `fetch:${h.node(1)}`,
         ])
     }
+  },
+)
+
+test.each(['empty preparation', 'refused fetch'] as const)(
+  'an unvalidated guard refuses inspection: %s',
+  async (variant) => {
+    const h = fixture()
+    h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+    const acknowledge = vi.spyOn(h.bindings, 'acknowledge')
+    const info = vi.spyOn(h.chain, 'info')
+    if (variant === 'empty preparation') vi.mocked(h.bindings.prepare).mockResolvedValue('empty')
+    else h.fetch.mockRejectedValue(new Error('Guard refused'))
+    await expect(h.walker.walk()).rejects.toThrow()
+    expect(acknowledge).not.toHaveBeenCalled()
+    expect(info).not.toHaveBeenCalled()
+    expect(h.apply).not.toHaveBeenCalled()
+    expect(h.writes).toEqual([])
   },
 )

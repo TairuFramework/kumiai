@@ -175,8 +175,9 @@ export function createAnchoredCommitWalker(
   }
   const prepare = async (selection: Selection) => {
     const { check } = context()
-    await params.bindings.prepare({ tag: identity.commitTag, historical: true })
+    const result = await params.bindings.prepare({ tag: identity.commitTag, historical: true })
     check()
+    if (result !== 'bound') protocol('Missing guarded commit binding')
     selection.prepared = true
   }
   const appliedPosition = async (selection: Selection): Promise<ProvedPosition> => {
@@ -220,7 +221,7 @@ export function createAnchoredCommitWalker(
     return next
   }
   const walk = async (): Promise<boolean> => {
-    const { chain, check } = context()
+    const { chain, audience, check } = context()
     if (connection !== chain || rejected != null) selected = undefined
     let advanced = pendingAdvance != null
     let current = pendingAdvance == null ? (selected ?? (await select())) : await finishAdvance()
@@ -241,6 +242,12 @@ export function createAnchoredCommitWalker(
         }),
       )
       check()
+      params.bindings.acknowledge({
+        topicID: identity.commitTopicID,
+        chainID: identity.chainID,
+        audience,
+      })
+      const binding = { chainID: identity.chainID, kind: 'commit' as const }
       if (result.gap) {
         stranded = true
         await save({ selection: current, position: current.after, strand: true })
@@ -268,7 +275,12 @@ export function createAnchoredCommitWalker(
           },
         }
         try {
-          inspection = await inspectAnchoredCommit({ message, identity, chain: inspectingChain })
+          inspection = await inspectAnchoredCommit({
+            message,
+            binding,
+            identity,
+            chain: inspectingChain,
+          })
         } catch (error) {
           check()
           params.onError(error)

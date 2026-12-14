@@ -5,7 +5,7 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import type { ChainNodeStatus, StoredMessage } from '@kumiai/hub-protocol'
+import type { ChainNodeStatus, StoredMessage, TopicBinding } from '@kumiai/hub-protocol'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
 import { toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
@@ -83,6 +83,7 @@ test.each([
           },
         }),
       )
+    const binding: TopicBinding = { chainID: identity.chainID, kind: 'commit' }
     const message: StoredMessage = {
       sequenceID: candidatePosition,
       logPosition: candidatePosition,
@@ -90,12 +91,11 @@ test.each([
       topicID: identity.commitTopicID,
       nodeID: node(2),
       payload: new Uint8Array(),
-      binding: { chainID: identity.chainID, kind: 'commit' },
       transition: { rotation: rotation(), handover: null, delegation: null },
     }
     for (const state of ['dead', 'live', null] as const) {
       child = { ...child, state }
-      await expect(inspectAnchoredCommit({ message, identity, chain })).resolves.toEqual({
+      await expect(inspectAnchoredCommit({ message, binding, identity, chain })).resolves.toEqual({
         parent: {
           nodeID: node(2),
           state: 'superseded',
@@ -108,16 +108,31 @@ test.each([
     for (const state of ['live', 'superseded', null] as const) {
       child = { ...child, state, adoptedChild: state === 'superseded' ? node(6) : null }
       parent = { ...parent, state: 'live', adoptedChild: null }
-      await expect(inspectAnchoredCommit({ message, identity, chain })).resolves.toEqual({
+      await expect(inspectAnchoredCommit({ message, binding, identity, chain })).resolves.toEqual({
         parent,
         child,
       })
+    }
+    for (const refused of [
+      undefined,
+      { chainID: identity.chainID, kind: 'rendezvous' as const },
+      { chainID: node(5), kind: 'commit' as const },
+    ]) {
+      info.mockClear()
+      await expect(
+        inspectAnchoredCommit({
+          message: { ...message, binding },
+          binding: refused,
+          identity,
+          chain,
+        }),
+      ).rejects.toThrow('Commit envelope differs')
+      expect(info).not.toHaveBeenCalled()
     }
     const malformed = [
       { ...message, topicID: 'other' },
       { ...message, nodeID: node(5) },
       { ...message, nodeID: null },
-      { ...message, binding: { chainID: identity.chainID, kind: 'rendezvous' as const } },
       { ...message, transition: undefined },
       {
         ...message,
@@ -143,7 +158,9 @@ test.each([
     ]
     for (const candidate of malformed) {
       info.mockClear()
-      await expect(inspectAnchoredCommit({ message: candidate, identity, chain })).rejects.toThrow()
+      await expect(
+        inspectAnchoredCommit({ message: candidate, binding, identity, chain }),
+      ).rejects.toThrow()
       expect(info).not.toHaveBeenCalled()
     }
     info.mockResolvedValueOnce({
@@ -154,9 +171,9 @@ test.each([
       handovers: [],
       nodes: [parent, { ...child, nodeID: node(7) }],
     })
-    await expect(inspectAnchoredCommit({ message, identity, chain })).rejects.toThrow()
+    await expect(inspectAnchoredCommit({ message, binding, identity, chain })).rejects.toThrow()
     info.mockRejectedValueOnce(new Error('lookup failed'))
-    await expect(inspectAnchoredCommit({ message, identity, chain })).rejects.toThrow(
+    await expect(inspectAnchoredCommit({ message, binding, identity, chain })).rejects.toThrow(
       'lookup failed',
     )
   },

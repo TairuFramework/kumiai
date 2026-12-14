@@ -1,6 +1,6 @@
 import { normalizeDID } from '@kokuin/token'
 import { decodeHubStatement, decodeSignedHubStatement, deriveNodeID } from '@kumiai/hub-chain'
-import type { ChainNodeStatus, StoredMessage } from '@kumiai/hub-protocol'
+import type { ChainNodeStatus, StoredMessage, TopicBinding } from '@kumiai/hub-protocol'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
 import { toB64U } from '@sozai/codec'
 
@@ -24,17 +24,18 @@ export type InstalledNodeWatcherParams = {
 }
 export async function inspectAnchoredCommit(params: {
   message: StoredMessage
+  binding: TopicBinding | undefined
   identity: HubGroupIdentity
   chain: HubChainCapability
 }): Promise<{ parent: ChainNodeStatus; child: ChainNodeStatus }> {
   const identity = structuredClone(params.identity)
-  const { message, chain } = params
+  const { message, binding, chain } = params
   const audience = chain.audience
   if (!audience) protocol('Missing authenticated chain audience')
   if (
     message.topicID !== identity.commitTopicID ||
-    message.binding?.chainID !== identity.chainID ||
-    message.binding.kind !== 'commit' ||
+    binding?.chainID !== identity.chainID ||
+    binding.kind !== 'commit' ||
     message.nodeID == null ||
     message.transition == null
   )
