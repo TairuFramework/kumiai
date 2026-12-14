@@ -203,77 +203,92 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     const next = new Map<string, ProtocolRuntime>()
     const nextInboxPaths = new Map<string, InboundPath>()
     const nextAppPaths = new Map<string, AppInboundPath>()
-    const selfTag = inboxTopic({
-      secret: anchor().secret,
-      epoch: anchor().epoch,
-      memberDID: normalizeDID(localDID),
-    })
-    await member?.prepare(selfTag)
-    const selfInbox = member?.resolve(selfTag) ?? selfTag
-    inboxLane = {
-      topicID: selfInbox,
-      path: reusePath(inboxPaths, nextInboxPaths, selfInbox, () =>
-        createInboxPath({
-          mux,
-          topicID: selfInbox,
-          ingress,
-          unwrap: (b) =>
-            crypto.unwrap({
-              bytes: b,
-              expectedAAD: encodeAppAAD({ topicID: selfInbox, intent: 'ephemeral' }),
-            }),
-          retainOnFailure,
-          hold: deliveryHold,
-        }),
-      ),
-    }
-    unroutedTagResponder = createUnroutedTagResponder({
-      mux,
-      localDID,
-      inbound: inboxLane.path,
-      isRegistered: (name) => Object.hasOwn(protocols, name),
-      sealReply: sealDirectedReply,
-    })
-    for (const [name, protocol] of Object.entries(protocols)) {
-      const tag = protocolTopic({
+    const constructed: Array<{ dispose: () => Promise<void> }> = []
+    let nextUnrouted: { dispose: () => void } | undefined
+    try {
+      const selfTag = inboxTopic({
         secret: anchor().secret,
         epoch: anchor().epoch,
-        protocol: name,
+        memberDID: normalizeDID(localDID),
       })
-      await member?.prepare(tag)
-      const topicID = member?.resolve(tag) ?? tag
-      mux.retainTopic(topicID, { retention: appLogRetentionSeconds })
-      const inbound = reusePath(appPaths, nextAppPaths, topicID, () =>
-        createInboundPath(name, topicID),
-      )
-      const client = new BroadcastClient({
-        transport: segmentBoundTransport({ name, topicID, inbound }),
-        ...(params.runtime != null ? { runtime: params.runtime } : {}),
-      })
-      const { events, requestHandlers } = adaptBusHandlers({
-        protocol,
-        handlers: handlers[name] as Record<string, unknown>,
-        suppress,
-      })
-      const busServer = createBroadcastResponder({
-        transport: segmentBoundTransport({ name, topicID, inbound }),
-        from: localDID,
-        requestHandlers,
-        events,
-      })
-      const acceptor = createInboxAcceptor<ProtocolDefinition>({
+      await member?.prepare(selfTag)
+      if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
+      const selfInbox = member?.resolve(selfTag) ?? selfTag
+      const nextInboxLane = {
+        topicID: selfInbox,
+        path: reusePath(inboxPaths, nextInboxPaths, selfInbox, () =>
+          createInboxPath({
+            mux,
+            topicID: selfInbox,
+            ingress,
+            unwrap: (b) =>
+              crypto.unwrap({
+                bytes: b,
+                expectedAAD: encodeAppAAD({ topicID: selfInbox, intent: 'ephemeral' }),
+              }),
+            retainOnFailure,
+            hold: deliveryHold,
+          }),
+        ),
+      }
+      nextUnrouted = createUnroutedTagResponder({
         mux,
         localDID,
-        selfInboxTopic: selfInbox,
-        inbound: inboxLane.path,
-        resolveSendTopic: (senderDID) => resolveInbox(senderDID),
-        protocol: protocol as ProtocolDefinition,
-        protocolName: name,
-        handlers: handlers[name] as unknown as ProcedureHandlers<ProtocolDefinition>,
-        wrap: crypto.wrap,
-        ...(member == null ? {} : { seal: sealDirected }),
+        inbound: nextInboxLane.path,
+        isRegistered: (name) => Object.hasOwn(protocols, name),
+        sealReply: sealDirectedReply,
       })
-      next.set(name, { client, busServer, acceptor, directed: new Map() })
+      for (const [name, protocol] of Object.entries(protocols)) {
+        const tag = protocolTopic({
+          secret: anchor().secret,
+          epoch: anchor().epoch,
+          protocol: name,
+        })
+        await member?.prepare(tag)
+        if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
+        const topicID = member?.resolve(tag) ?? tag
+        mux.retainTopic(topicID, { retention: appLogRetentionSeconds })
+        const inbound = reusePath(appPaths, nextAppPaths, topicID, () =>
+          createInboundPath(name, topicID),
+        )
+        const client = new BroadcastClient({
+          transport: segmentBoundTransport({ name, topicID, inbound }),
+          ...(params.runtime != null ? { runtime: params.runtime } : {}),
+        })
+        constructed.push(client)
+        const { events, requestHandlers } = adaptBusHandlers({
+          protocol,
+          handlers: handlers[name] as Record<string, unknown>,
+          suppress,
+        })
+        const busServer = createBroadcastResponder({
+          transport: segmentBoundTransport({ name, topicID, inbound }),
+          from: localDID,
+          requestHandlers,
+          events,
+        })
+        constructed.push(busServer)
+        const acceptor = createInboxAcceptor<ProtocolDefinition>({
+          mux,
+          localDID,
+          selfInboxTopic: selfInbox,
+          inbound: nextInboxLane.path,
+          resolveSendTopic: (senderDID) => resolveInbox(senderDID),
+          protocol: protocol as ProtocolDefinition,
+          protocolName: name,
+          handlers: handlers[name] as unknown as ProcedureHandlers<ProtocolDefinition>,
+          wrap: crypto.wrap,
+          ...(member == null ? {} : { seal: sealDirected }),
+        })
+        constructed.push(acceptor)
+        next.set(name, { client, busServer, acceptor, directed: new Map() })
+      }
+      inboxLane = nextInboxLane
+      unroutedTagResponder = nextUnrouted
+    } catch (error) {
+      nextUnrouted?.dispose()
+      await Promise.allSettled(constructed.map((resource) => resource.dispose()))
+      throw error
     }
     runtimes = next
     inboxPaths = nextInboxPaths

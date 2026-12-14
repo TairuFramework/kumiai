@@ -4,7 +4,7 @@ import type { ProcedureHandlers } from '@enkaku/server'
 import { encodeFrame } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
 import { createRuntime } from '@sozai/runtime'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { decodeAppAAD } from '../src/app-aad.js'
 import type { GroupUnwrapResult } from '../src/crypto.js'
@@ -619,6 +619,10 @@ test('directed requests and delayed acceptor replies forward the complete sealed
   })
   let deliver: ((message: OpenedInbound) => void) | undefined
   let release: (() => void) | undefined
+  let entered: (() => void) | undefined
+  const handlerEntered = new Promise<void>((resolve) => {
+    entered = resolve
+  })
   const delayed = new Promise<void>((resolve) => {
     release = resolve
   })
@@ -635,6 +639,7 @@ test('directed requests and delayed acceptor replies forward the complete sealed
     protocolName: 'rpc',
     handlers: {
       'rpc/double': async () => {
+        entered?.()
         await delayed
         return {}
       },
@@ -649,11 +654,10 @@ test('directed requests and delayed acceptor replies forward the complete sealed
   try {
     const request = client.client.request('rpc/double', {
       param: {},
-      signal: AbortSignal.timeout(100),
+      signal: AbortSignal.timeout(10_000),
     })
     void request.catch(() => {})
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(published[0]).toMatchObject(sealed)
+    await vi.waitFor(() => expect(published[0]).toMatchObject(sealed))
     deliver?.({
       sequenceID: '1',
       senderDID: 'bob',
@@ -670,11 +674,10 @@ test('directed requests and delayed acceptor replies forward the complete sealed
         },
       }),
     })
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await handlerEntered
     expect(published).toHaveLength(1)
     release?.()
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(published[1]).toMatchObject({ ...sealed, node: 'child' })
+    await vi.waitFor(() => expect(published[1]).toMatchObject({ ...sealed, node: 'child' }))
     expect(recipients).toEqual(['bob', 'bob'])
   } finally {
     release?.()
@@ -722,8 +725,7 @@ test('unrouted replies preserve sealing nodes after asynchronous preparation', a
         body: { header: {}, payload: { typ: 'request', rid: 'r1', prc: 'double', prm: {} } },
       }),
     })
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(sent).toEqual({ senderDID: 'alice', ...sealed })
+    await vi.waitFor(() => expect(sent).toEqual({ senderDID: 'alice', ...sealed }))
   } finally {
     responder.dispose()
     await mux.dispose()

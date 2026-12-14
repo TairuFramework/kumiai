@@ -4009,3 +4009,40 @@ test('retryNow waiters settle with one denied attempt across repeated repairs', 
     vi.useRealTimers()
   }
 })
+
+test('queued ciphertext keeps its sealing node through an adapter reconnect', async () => {
+  const replay = defer<void>()
+  const fakes = [createFakeClient(), createFakeClient({ subscribeGate: replay.promise })]
+  let connections = 0
+  const adapter = createHubLike({
+    runtime: createClockRuntime(),
+    localDID: 'did:test:device',
+    createClient: () => req(fakes[connections++]).client,
+    backoffBaseMs: 1,
+    backoffMaxMs: 1,
+    backoffJitter: 0,
+  })
+  const subscription = adapter.receive({ subscriberDID: 'did:test:device' })
+  const original = {
+    topicID: wireTopic('member'),
+    payload: new Uint8Array([7, 8]),
+    node: wireTopic('parent'),
+  }
+  try {
+    await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: original.topicID })
+    await adapter.publish({ senderDID: 'did:test:device', ...original })
+    req(fakes[0]).endChannel()
+    await vi.waitFor(() => expect(fakes[1]?.requests).toHaveLength(1))
+    const queued = adapter.publish({ senderDID: 'did:test:device', ...original })
+    replay.resolve()
+    await queued
+    const first = fakes[0]?.requests.find((r) => r.procedure === 'hub/v1/publish')?.param
+    const retried = fakes[1]?.requests.find((r) => r.procedure === 'hub/v1/publish')?.param
+    expect(retried).toEqual(first)
+    expect(retried).toMatchObject({ node: original.node, payload: toB64(original.payload) })
+  } finally {
+    replay.resolve()
+    subscription.return?.()
+    await adapter.dispose()
+  }
+})

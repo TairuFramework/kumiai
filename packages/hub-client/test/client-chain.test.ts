@@ -133,6 +133,7 @@ async function chainFixture(
     serverID: serverIdentity.id,
     transport: transports.client,
   })
+  const requests = vi.spyOn(client, 'request')
   const api = new HubClient({ client })
   const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1))
   const root = hubKeyPairFromSeed(new Uint8Array(32).fill(2))
@@ -274,6 +275,7 @@ async function chainFixture(
   return {
     adapter,
     api,
+    requests,
     proof,
     params,
     identity,
@@ -282,6 +284,20 @@ async function chainFixture(
     receiver,
     receiverIdentity,
     receiverAPI,
+    otherReceiverDevice: () => {
+      const connection = new DirectTransports<
+        AnyServerMessageOf<HubProtocol>,
+        AnyClientMessageOf<HubProtocol>
+      >()
+      receiverConnections.push(connection)
+      hub.server.handle(connection.server)
+      const device = new Client<HubProtocol>({
+        identity: receiverIdentity,
+        serverID: serverIdentity.id,
+        transport: connection.client,
+      })
+      return { api: new HubClient({ client: device }), dispose: () => device.dispose() }
+    },
     reconnectReceiver: async () => {
       await receiverClients.at(-1)?.dispose()
     },
@@ -319,6 +335,10 @@ test.each([false, true])(
       await f.api.proveChain({ proof: f.proof() })
       await f.adapter.subscribe({ subscriberDID: f.identity.id, topicID: f.topicID })
       const published = await f.adapter.publish(f.params)
+      const publication = f.requests.mock.calls.find(
+        ([procedure]) => procedure === 'hub/v1/publish',
+      )
+      expect(publication?.[1]?.param).not.toHaveProperty('node')
       const page = await f.adapter.fetchTopic({
         subscriberDID: f.identity.id,
         topicID: f.topicID,
@@ -653,12 +673,17 @@ test('existing member frames carry their stored node and rendezvous frames omit 
       await f.api.subscribe({ topicID })
       await f.receiver.subscribe({ subscriberDID: f.receiverIdentity.id, topicID })
       const next = iterator.next()
-      await f.api.publish({
+      await f.adapter.publish({
+        senderDID: f.identity.id,
         topicID,
         ...(topicID === memberTopic ? { node: f.nodeID } : {}),
         payload: new Uint8Array([1]),
         retain: 'log',
       })
+      const publication = f.requests.mock.calls
+        .filter(([procedure]) => procedure === 'hub/v1/publish')
+        .at(-1)
+      if (topicID === rendezvousTopic) expect(publication?.[1]?.param).not.toHaveProperty('node')
       const frame = (await next).value
       const page = await f.api.fetchTopic({ topicID })
       if (topicID === memberTopic) {
@@ -672,5 +697,74 @@ test('existing member frames carry their stored node and rendezvous frames omit 
   } finally {
     subscription.return?.()
     await f.dispose()
+  }
+})
+
+test('same-channel proofs do not drain member mailboxes and same-DID acknowledgement is final', async () => {
+  const f = await chainFixture()
+  const tag = toB64U(new Uint8Array(32).fill(19))
+  const topicID = deriveBoundTopicID({ chainID: f.chainID, tag })
+  const subscription = f.receiver.receive({ subscriberDID: f.receiverIdentity.id })
+  const iterator = subscription[Symbol.asyncIterator]()
+  const seen: Array<unknown> = []
+  let running = true
+  const collecting = (async () => {
+    while (running) {
+      const item = await iterator.next()
+      if (item.done) break
+      seen.push(item.value)
+    }
+  })()
+  try {
+    await f.api.proveChain({ proof: f.proof() })
+    await f.api.bindChain({ chainID: toB64U(f.chainID), tags: [tag] })
+    await f.receiver.subscribe({
+      subscriberDID: f.receiverIdentity.id,
+      topicID,
+      proof: async () => f.proof(f.receiverIdentity.id),
+    })
+    const published = await f.api.publish({
+      topicID,
+      payload: new Uint8Array([9]),
+      node: f.nodeID,
+      retain: 'mailbox',
+    })
+    await vi.waitFor(() => expect(seen).toHaveLength(1))
+    await f.receiverAPI.proveChain({ proof: f.proof(f.receiverIdentity.id) })
+    await f.receiverAPI.proveChain({ proof: f.proof(f.receiverIdentity.id) })
+    expect(seen).toHaveLength(1)
+    await f.reconnectReceiver()
+    await vi.waitFor(() => expect(seen).toHaveLength(2))
+    expect(seen[1]).toEqual(seen[0])
+    expect(seen[1]).toMatchObject({ nodeID: f.nodeID, sequenceID: published.sequenceID })
+    const ack = vi.spyOn(f.store, 'ack')
+    const device = f.otherReceiverDevice()
+    const otherDevice = device.api.receive()
+    void otherDevice.catch(() => {})
+    try {
+      await otherDevice.send({ ack: [published.sequenceID] })
+      await vi.waitFor(() =>
+        expect(ack).toHaveBeenCalledWith({
+          recipientDID: f.receiverIdentity.id,
+          sequenceIDs: [published.sequenceID],
+        }),
+      )
+      await vi.waitFor(async () =>
+        expect(await f.store.listPendingChains({ recipientDID: f.receiverIdentity.id })).toEqual(
+          [],
+        ),
+      )
+    } finally {
+      await otherDevice.dispose()
+      await device.dispose()
+    }
+    await f.reconnectReceiver()
+    await f.receiver.info?.()
+    expect(seen).toHaveLength(2)
+  } finally {
+    running = false
+    subscription.return?.()
+    await f.dispose()
+    await collecting
   }
 })

@@ -207,3 +207,29 @@ test('future mailbox frames stay unacknowledged within existing limits', async (
     await mux.dispose()
   }
 })
+
+test('advancing past an unopened mailbox epoch may discard the frame without a mailbox barrier', async () => {
+  const hub = new DurableFakeHub()
+  const mux = createHubMux({ hub, localDID: 'bob' })
+  const receiver = createFakeCrypto({ epoch: 3, localDID: 'bob' })
+  const sender = createFakeCrypto({ epoch: 2, localDID: 'alice' })
+  const delivered = vi.fn()
+  const unsubscribe = createInboxPath({
+    mux,
+    topicID: 'inbox',
+    unwrap: (bytes) => receiver.unwrap({ bytes }),
+    retainOnFailure: (_message, error) => isFrameAhead(error),
+  })(delivered)
+  try {
+    await hub.publish({
+      senderDID: 'alice',
+      topicID: 'inbox',
+      payload: await sender.wrap({ bytes: encodeDirectedPayload('chat', new Uint8Array([1])) }),
+    })
+    await vi.waitFor(() => expect(hub.ackedCount('bob')).toBe(1))
+    expect(delivered).not.toHaveBeenCalled()
+  } finally {
+    unsubscribe()
+    await mux.dispose()
+  }
+})
