@@ -27,18 +27,24 @@ import {
   createGroupCrypto,
   createGroupMLS,
   createLedgerEntrySlot,
+  deriveRecoverySecret,
   guardedReplace,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
 import {
   APP_TOPIC_LABEL,
+  type AppOutbox,
   type CommitJournal,
+  commitTopic,
   createGroupPeer,
   decodeCommitFrame,
   decodeHandshakeFrame,
+  encodeRecoveryAttempt,
   type JournalEntry,
   type PendingAppFrame,
   protocolTopic,
+  type RecoveryJournal,
+  recoveryIdentity,
 } from '@kumiai/rpc'
 import { createMemoryPeerStoresFixture, createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -109,6 +115,9 @@ async function peerOn(params: {
   opened?: Array<string>
   member?: { identity: OwnIdentity; group: GroupHandle }
   durable?: boolean
+  recovery?: RecoveryJournal
+  outbox?: AppOutbox
+  pending?: Map<string, PendingAppFrame>
   journal?: CommitJournal
   onAdopt?: () => void
 }) {
@@ -130,13 +139,17 @@ async function peerOn(params: {
       return token
     }),
   )
+  group = await restoreGroupState({
+    serialized: serializeGroupState(group),
+    resolveLedgerEntries: entrySlot.resolve,
+  })
   const access = simpleHandleAccess({
     handle: () => group,
     adopt: (next) => {
       group = next
     },
   })
-  const pending = new Map<string, PendingAppFrame>()
+  const pending = params.pending ?? new Map<string, PendingAppFrame>()
   const crypto = createGroupCrypto({
     access,
     pending: durable
@@ -177,9 +190,9 @@ async function peerOn(params: {
           ...common,
           mls: createGroupMLS({ access, identity, entrySlot }),
           journal: params.journal ?? createMemoryCommitJournal(),
-          recoveryJournal: createMemoryRecoveryJournal(),
+          recoveryJournal: params.recovery ?? createMemoryRecoveryJournal(),
           anchorStore: stores.stores.anchorStore,
-          appOutbox: createMemoryAppOutbox(),
+          appOutbox: params.outbox ?? createMemoryAppOutbox(),
           appOutboxLimit: 128,
           adoptJournalled: async (blob: Uint8Array) => {
             params.onAdopt?.()
@@ -200,6 +213,7 @@ async function peerOn(params: {
   })
   return {
     ...peer,
+    member: () => ({ identity, group }),
     pendingFrames: async () => [...pending.values()],
     build: async () => {
       const token = await signLedgerEntry({
@@ -223,16 +237,23 @@ async function peerOn(params: {
   }
 }
 
-async function journalledMember(accepted: boolean) {
-  const identity = randomIdentity()
-  const group = await createFoundingGroup({
-    creator: identity,
-    groupID,
-    entrySlot: createLedgerEntrySlot(),
-  })
+async function journalledMember(params: {
+  accepted: boolean
+  member?: { identity: OwnIdentity; group: GroupHandle }
+  subject?: string
+}) {
+  const { accepted, member, subject } = params
+  const identity = member?.identity ?? randomIdentity()
+  const group =
+    member?.group ??
+    (await createFoundingGroup({
+      creator: identity,
+      groupID,
+      entrySlot: createLedgerEntrySlot(),
+    }))
   const token = await signLedgerEntry({
     identity,
-    entry: { type: ROLE_ENTRY_TYPE, groupID, subject: identity.id, value: 'admin' },
+    entry: { type: ROLE_ENTRY_TYPE, groupID, subject: subject ?? identity.id, value: 'admin' },
   })
   const committed = await commitLedgerEntries({ group, tokens: [token] })
   const entry: JournalEntry = {
@@ -255,51 +276,281 @@ const emptyHandoff = {
   cleanupRecovery: async () => {},
 }
 
+function hubServers() {
+  const identity = randomIdentity()
+  const caller = randomIdentity()
+  const runtime = {
+    now: Date.now,
+    monotonicNow: () => performance.now(),
+    fetch,
+    getRandomID: () => crypto.randomUUID(),
+    getRandomValues: <T extends ArrayBufferView>(values: T): T => {
+      new Uint8Array(values.buffer, values.byteOffset, values.byteLength).set(
+        crypto.getRandomValues(new Uint8Array(values.byteLength)),
+      )
+      return values
+    },
+  }
+  const storeReaders = new Map<ReturnType<typeof createMemoryStore>, () => Promise<string>>()
+  function start(store = createMemoryStore()) {
+    let storeIDCallsPerStart = 0
+    const readID = storeReaders.get(store) ?? store.storeID
+    storeReaders.set(store, readID)
+    store.storeID = async () => {
+      storeIDCallsPerStart++
+      return readID()
+    }
+    const initial = new DirectTransports<
+      AnyServerMessageOf<HubProtocol>,
+      AnyClientMessageOf<HubProtocol>
+    >()
+    const server = createHub({ store, identity, transport: initial.server, purge: false })
+    const connections: Array<typeof initial> = [initial]
+    const close = async () => {
+      await server.dispose()
+      await Promise.all(connections.map((connection) => connection.dispose()))
+    }
+    cleanup.push(close)
+    return {
+      store,
+      close,
+      calls: () => storeIDCallsPerStart,
+      connect: () => {
+        const transport = new DirectTransports<
+          AnyServerMessageOf<HubProtocol>,
+          AnyClientMessageOf<HubProtocol>
+        >()
+        connections.push(transport)
+        server.server.handle(transport.server)
+        return new Client<HubProtocol>({
+          identity: caller,
+          requestTimeoutMs: 1000,
+          serverID: identity.id,
+          transport: transport.client,
+        })
+      },
+    }
+  }
+  return { start, runtime, caller }
+}
+
+async function stoppedHubJournal(params: {
+  member: { identity: OwnIdentity; group: GroupHandle }
+  journal: CommitJournal
+}) {
+  const { start, runtime, caller } = hubServers()
+  const first = start()
+  const client = first.connect()
+  const info = await new HubClient({ client }).info()
+  const source = { logSource: `hub:${info.storeID}`, hubStoreID: info.storeID }
+  const disk = metadata()
+  await disk.open().source({ groupID, requested: source, anchored: false })
+  const retained = await params.journal.get()
+  await first.close()
+  const connect = () => client
+  let attempts = 0
+  const adapter = createHubLike({
+    runtime,
+    localDID: caller.id,
+    hubStoreID: source.hubStoreID,
+    backoffBaseMs: 1,
+    backoffMaxMs: 1,
+    backoffJitter: 0,
+    createClient: () => {
+      attempts++
+      return connect()
+    },
+  })
+  cleanup.push(adapter.dispose)
+  const reopened = await peerOn({
+    durable: true,
+    member: params.member,
+    journal: params.journal,
+    source: await disk.open().source({ groupID, requested: source, anchored: false }),
+    hub: adapter,
+  })
+  const switching = disk.open().switchSource({
+    groupID,
+    next: nextSource,
+    ...emptyHandoff,
+    settleOriginal: async () => {
+      await adapter.connectionGate?.ready()
+      await reopened.replay()
+    },
+  })
+  const rejected = expect(switching).rejects.toThrow()
+  await vi.waitFor(() => expect(attempts).toBeGreaterThan(0))
+  expect(await params.journal.get()).toEqual(retained)
+  await expect(
+    disk.open().source({ groupID, requested: nextSource, anchored: false }),
+  ).rejects.toThrow()
+  const replacement = start()
+  await rejected
+  await reopened.dispose()
+  await reopened.drained()
+  await adapter.dispose()
+  const resetAdapter = createHubLike({
+    runtime,
+    localDID: caller.id,
+    hubStoreID: source.hubStoreID,
+    createClient: replacement.connect,
+  })
+  cleanup.push(resetAdapter.dispose)
+  const resetPeer = await peerOn({
+    durable: true,
+    member: params.member,
+    journal: params.journal,
+    source,
+    hub: resetAdapter,
+  })
+  await expect(
+    disk.open().switchSource({
+      groupID,
+      next: nextSource,
+      ...emptyHandoff,
+      settleOriginal: async () => {
+        await resetAdapter.connectionGate?.ready()
+        await resetPeer.replay()
+      },
+    }),
+  ).rejects.toBeInstanceOf(HubStoreChangedError)
+  expect(await params.journal.get()).toEqual(retained)
+  await expect(
+    disk.open().source({ groupID, requested: nextSource, anchored: false }),
+  ).rejects.toThrow()
+}
+
 test('source ownership is durable before construction and journal writes', async () => {
   for (const landed of [false, true]) {
     for (const journalKind of ['normal', 'recovery']) {
       const disk = metadata()
-      const host = disk.open()
       const journal = createMemoryCommitJournal()
       const recovery = createMemoryRecoveryJournal()
-      disk.reject(landed)
+      const prepared = await journalledMember({ accepted: true })
+      let uncertain = true
       let journalWritesWhileUncertain = 0
+      const normal = {
+        ...journal,
+        clear: async () => {
+          throw new Error('retain normal journal')
+        },
+        put: async (entry: JournalEntry) => {
+          if (uncertain) journalWritesWhileUncertain++
+          await journal.put(entry)
+        },
+      }
+      const recovering = {
+        ...recovery,
+        put: async (entry: Parameters<RecoveryJournal['put']>[0]) => {
+          if (uncertain) journalWritesWhileUncertain++
+          await recovery.put(entry)
+        },
+      }
+      const { start, runtime, caller } = hubServers()
+      const first = start()
+      const info = await new HubClient({ client: first.connect() }).info()
+      const requested = { logSource: `hub:${info.storeID}`, hubStoreID: info.storeID }
+      let current = first
+      const dispatches: Array<string> = []
+      const adapters: Array<ReturnType<typeof createHubLike>> = []
       let peerConstructionIndex = -1
-      const construct = async () => {
-        const source = await host.source({ groupID, requested: originalSource, anchored: false })
+      const construct = async (writeJournal = false) => {
+        const source = await disk.open().source({ groupID, requested, anchored: false })
         disk.events.push('construct')
         peerConstructionIndex = disk.events.length - 1
-        const wire = createWireHub()
-        cleanup.push(wire.dispose)
+        const adapter = createHubLike({
+          runtime,
+          localDID: caller.id,
+          hubStoreID: source.hubStoreID,
+          createClient: () => {
+            const client = current.connect()
+            const request = client.request.bind(client)
+            client.request = (...args) => {
+              if (args[0] !== 'hub/v1/info') dispatches.push(args[0])
+              return request(...args)
+            }
+            return client
+          },
+        })
+        adapters.push(adapter)
+        cleanup.push(adapter.dispose)
         const peer = await peerOn({
           durable: true,
-          journal,
+          member: prepared.member,
           source,
-          hub: wire.connect(randomIdentity()),
+          journal: normal,
+          recovery: recovering,
+          hub: adapter,
         })
-        if (journalKind === 'normal') {
-          await peer.commit({ build: peer.build })
-        } else {
-          await recovery.put({
-            publishID: 'recovery',
-            identity: new Uint8Array([3]),
-            content: new Uint8Array([4]),
-          })
+        if (writeJournal) {
+          if (journalKind === 'normal') await normal.put(prepared.entry)
+          else
+            await recovering.put({
+              publishID: 'recovery',
+              identity: recoveryIdentity(prepared.entry.commit),
+              content: encodeRecoveryAttempt({
+                expectedHead: '100',
+                commit: prepared.entry.commit,
+                epoch: prepared.entry.epoch,
+                requestID: 'saved-request',
+                request: new Uint8Array(),
+                freshIn: null,
+                delegated: null,
+              }),
+            })
         }
-        journalWritesWhileUncertain++
         return peer
       }
-      await expect(construct()).rejects.toThrow('uncertain')
+      disk.reject(landed)
+      await expect(construct(true)).rejects.toThrow('uncertain')
       disk.unreadable(true)
-      await expect(construct()).rejects.toThrow('inspection')
+      await expect(construct(true)).rejects.toThrow('inspection')
+      expect(peerConstructionIndex).toBe(-1)
       expect(journalWritesWhileUncertain).toBe(0)
       disk.unreadable(false)
-      await construct()
+      uncertain = false
+      const stopped = await construct(true)
+      await stopped.dispose()
+      await adapters.at(-1)?.dispose()
+      await stopped.drained()
+      const retained = journalKind === 'normal' ? await normal.get() : await recovering.get()
+      expect(retained).not.toBeNull()
+      const restarted = await construct()
+      expect(journalKind === 'normal' ? await normal.get() : await recovering.get()).toEqual(
+        retained,
+      )
+      await adapters.at(-1)?.connectionGate?.ready()
+      if (journalKind === 'recovery') {
+        dispatches.length = 0
+        await restarted.resync()
+        expect(dispatches).toContain('hub/v1/publish')
+      } else await expect(restarted.replay()).rejects.toThrow('retain normal journal')
+
+      expect(journalKind === 'normal' ? await normal.get() : await recovering.get()).toEqual(
+        retained,
+      )
+      await restarted.dispose()
+      await adapters.at(-1)?.dispose()
+      await restarted.drained()
+      await first.close()
+      current = start()
+      dispatches.length = 0
+      const reset = await construct()
+      await expect(adapters.at(-1)?.connectionGate?.ready()).rejects.toBeInstanceOf(
+        HubStoreChangedError,
+      )
+      await reset.dispose()
+      await adapters.at(-1)?.dispose()
+      await reset.drained()
+      expect(dispatches).toEqual([])
+      expect(journalKind === 'normal' ? await normal.get() : await recovering.get()).toEqual(
+        retained,
+      )
       const associationCommitIndex = disk.events.indexOf('association committed')
       expect(associationCommitIndex).toBeLessThan(peerConstructionIndex)
-      for (const requested of [nextSource, { logSource: 'hub:reset', hubStoreID: 'reset' }]) {
-        await expect(disk.open().source({ groupID, requested, anchored: false })).rejects.toThrow()
-      }
+      await expect(
+        disk.open().source({ groupID, requested: nextSource, anchored: false }),
+      ).rejects.toThrow()
     }
   }
 })
@@ -309,7 +560,48 @@ test('accepted journals prevent reassignment until original log clearance', asyn
   const host = disk.open()
   await host.source({ groupID, requested: originalSource, anchored: false })
   const journal = createMemoryCommitJournal()
-  const prepared = await journalledMember(true)
+  const cursors = createMemoryPeerStoresFixture()
+  const oldOutbox = createMemoryAppOutbox()
+  const creator = randomIdentity()
+  const other = randomIdentity()
+  const bodies = createEntryBodies()
+  const extraBodies = new Map<string, string>()
+  const slot = createLedgerEntrySlot()
+  slot.install(async (ids) =>
+    ids.map((id) => {
+      const token = bodies.get(id) ?? extraBodies.get(id)
+      if (token == null) throw new Error('Missing body')
+      return token
+    }),
+  )
+  const founding = await createFoundingGroup({ creator, groupID, entrySlot: slot })
+  const invite = await mintInvite({
+    admin: founding,
+    adminIdentity: creator,
+    invitee: other,
+    bodies,
+  })
+  const added = await commitInvite({
+    now: Date.now,
+    group: founding,
+    keyPackage: invite.bundle.publicPackage,
+    invite: invite.invite,
+  })
+  const otherGroup = await joinFromWelcome({
+    identity: other,
+    invite: invite.invite,
+    welcome: added.welcomeMessage,
+    bundle: invite.bundle,
+    entrySlot: slot,
+  })
+  const prepared = await journalledMember({
+    accepted: true,
+    member: { identity: creator, group: added.newGroup },
+    subject: other.id,
+  })
+  for (const token of prepared.entry.bodies) extraBodies.set(ledgerEntryDigest(token), token)
+  await otherGroup.processMessage({ message: prepared.entry.commit })
+
   await journal.put(prepared.entry)
   let clearFails = true
   const guardedJournal = {
@@ -325,24 +617,36 @@ test('accepted journals prevent reassignment until original log clearance', asyn
     durable: true,
     member: prepared.member,
     journal: guardedJournal,
+    cursors,
+    outbox: oldOutbox,
     source: originalSource,
     hub: wire.connect(prepared.member.identity),
   })
+  await stoppedHubJournal({ member: prepared.member, journal: guardedJournal })
   await expect(a.replay()).rejects.toThrow('clear failed')
   await a.dispose()
   await a.drained()
   let blockedNewSource = false
-  for (const reason of ['A unavailable', 'clear failed', 'A reset while stopped']) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     await expect(
       disk.open().switchSource({
         groupID,
         next: nextSource,
         ...emptyHandoff,
         settleOriginal: async () => {
-          throw new Error(reason)
+          const restarted = await peerOn({
+            durable: true,
+            member: a.member(),
+            journal: guardedJournal,
+            cursors,
+            outbox: oldOutbox,
+            source: originalSource,
+            hub: wire.connect(prepared.member.identity),
+          })
+          await restarted.replay()
         },
       }),
-    ).rejects.toThrow(reason)
+    ).rejects.toThrow('clear failed')
     blockedNewSource = await disk
       .open()
       .source({ groupID, requested: nextSource, anchored: false })
@@ -363,6 +667,8 @@ test('accepted journals prevent reassignment until original log clearance', asyn
         durable: true,
         member: prepared.member,
         journal: guardedJournal,
+        cursors,
+        outbox: oldOutbox,
         source: originalSource,
         hub: wire.connect(prepared.member.identity),
       })
@@ -379,62 +685,58 @@ test('accepted journals prevent reassignment until original log clearance', asyn
   const bRequestsContainingAcceptedAs100: Array<unknown> = []
   const bWire = createWireHub()
   cleanup.push(bWire.dispose)
-  const bConnection = bWire.connect(randomIdentity())
-  const bOpened: Array<string> = []
-  const bob = randomIdentity()
-  const publisher = randomIdentity()
-  const bodies = createEntryBodies()
-  const entrySlot = createLedgerEntrySlot()
-  entrySlot.install(async (ids) =>
-    ids.map((id) => {
-      const token = bodies.get(id)
-      if (token == null) throw new Error('Missing body')
-      return token
-    }),
-  )
-  const founding = await createFoundingGroup({ creator: publisher, groupID, entrySlot })
-  const material = await mintInvite({
-    admin: founding,
-    adminIdentity: publisher,
-    invitee: bob,
-    bodies,
+  const bConnection = bWire.connect(prepared.member.identity)
+  const adopted = a.member()
+  await oldOutbox.putCommitCursor({
+    source: originalSource.logSource,
+    epoch: Number(adopted.group.epoch),
+    position: '100',
   })
-  const added = await commitInvite({
-    now: Date.now,
-    group: founding,
-    keyPackage: material.bundle.publicPackage,
-    invite: material.invite,
+  const outbox = createMemoryAppOutbox()
+  expect(await outbox.getCommitCursor()).toBeNull()
+  const sender = await peerOn({
+    durable: true,
+    source: nextSource,
+    hub: bWire.connect(other),
+    member: { identity: other, group: otherGroup },
   })
-  const bobGroup = await joinFromWelcome({
-    identity: bob,
-    invite: material.invite,
-    welcome: added.welcomeMessage,
-    bundle: material.bundle,
-    entrySlot,
-  })
+  await sender.resync()
+  const filler = bWire.connect(randomIdentity())
+  await filler.subscribe({ subscriberDID: 'unused', topicID: 'F'.repeat(43) })
+  for (let position = 1; position < 20; position++)
+    await filler.publish({
+      senderDID: 'unused',
+      topicID: 'F'.repeat(43),
+      payload: new Uint8Array([0]),
+      retain: 'log',
+    })
+  await sender.commit({ build: sender.build })
+  const expectedEpoch = sender.member().group.epoch
+  await sender.dispose()
+  await sender.drained()
   const b = await peerOn({
     durable: true,
-    member: { identity: bob, group: bobGroup },
+    member: adopted,
+    journal: guardedJournal,
+    cursors,
+    outbox,
     source: await host.source({ groupID, requested: nextSource, anchored: false }),
     hub: {
       ...bConnection,
+      publish: async (params) => {
+        if (params.expectedHead === '100') bRequestsContainingAcceptedAs100.push(params)
+        return bConnection.publish(params)
+      },
       fetchTopic: async (params) => {
         if (params.after === '100') bRequestsContainingAcceptedAs100.push(params)
         return bConnection.fetchTopic(params)
       },
     },
-    opened: bOpened,
   })
   await b.resync()
-  const sender = await peerOn({
-    durable: true,
-    source: nextSource,
-    hub: bWire.connect(publisher),
-    member: { identity: publisher, group: added.newGroup },
-  })
-  await sender.resync()
-  await sender.protocol('chat').dispatch('chat/posted', { data: { text: 'B20' } })
-  await vi.waitFor(() => expect(bOpened).toContain('B20'))
+  expect(b.member().group.epoch).toBe(expectedEpoch)
+  expect((await outbox.getCommitCursor())?.position).toBe('000000000020')
+  expect((await oldOutbox.getCommitCursor())?.position).toBe('100')
   expect(bRequestsContainingAcceptedAs100).toEqual([])
 })
 
@@ -442,15 +744,30 @@ test('unaccepted journals replay only against their original source', async () =
   const disk = metadata()
   await disk.open().source({ groupID, requested: originalSource, anchored: false })
   const journal = createMemoryCommitJournal()
-  const prepared = await journalledMember(false)
+  const prepared = await journalledMember({ accepted: false })
   const originalJournal = prepared.entry
   await journal.put(originalJournal)
+  await stoppedHubJournal({ member: prepared.member, journal })
   const bReplays: Array<unknown> = []
   const wire = createWireHub()
   cleanup.push(wire.dispose)
   const connection = wire.connect(prepared.member.identity)
-  let failure = 'A unavailable'
   const aReplays: Array<{ expectedHead?: string | null; payload: Uint8Array }> = []
+  let landed = false
+  const aTopicID = commitTopic(await deriveRecoverySecret(prepared.member.group))
+  await connection.subscribe({ subscriberDID: prepared.member.identity.id, topicID: aTopicID })
+  for (let batch = 0; batch < 5; batch++) {
+    const fillerIdentity = randomIdentity()
+    const filler = wire.connect(fillerIdentity)
+    await filler.subscribe({ subscriberDID: fillerIdentity.id, topicID: aTopicID })
+    for (let position = 0; position < 20; position++)
+      await filler.publish({
+        senderDID: fillerIdentity.id,
+        topicID: aTopicID,
+        payload: new Uint8Array([0]),
+        retain: 'log',
+      })
+  }
   const originalPeer = await peerOn({
     durable: true,
     member: prepared.member,
@@ -460,38 +777,66 @@ test('unaccepted journals replay only against their original source', async () =
       ...connection,
       publish: async (params) => {
         aReplays.push(params)
-        throw new Error(failure)
+        await connection.publish({
+          ...params,
+          expectedHead: params.expectedHead?.padStart(12, '0'),
+        })
+        landed = true
+        throw new Error('publication landed but reply lost')
       },
     },
   })
-  await expect(originalPeer.replay()).rejects.toThrow('A unavailable')
-  for (const reason of ['unavailable', 'reset', 'uncleared']) {
-    failure = `A ${reason}`
+  await expect(originalPeer.replay()).rejects.toThrow('reply lost')
+  expect(landed).toBe(true)
+  await originalPeer.dispose()
+  await originalPeer.drained()
+  await connection.disconnect()
+  const bWire = createWireHub()
+  cleanup.push(bWire.dispose)
+  const bConnection = bWire.connect(prepared.member.identity)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reopened = await peerOn({
+      durable: true,
+      member: prepared.member,
+      source: originalSource,
+      journal,
+      hub: {
+        ...connection,
+        publish: async (params) => {
+          aReplays.push(params)
+          return connection.publish(params)
+        },
+      },
+    })
     await expect(
       disk.open().switchSource({
         groupID,
         next: nextSource,
         ...emptyHandoff,
         settleOriginal: async () => {
-          await originalPeer.replay()
+          await reopened.replay()
         },
       }),
-    ).rejects.toThrow(failure)
+    ).rejects.toThrow()
     await expect(
       disk
         .open()
         .source({ groupID, requested: nextSource, anchored: false })
         .then(async (source) => {
-          await peerOn({
+          const wrong = await peerOn({
+            durable: true,
+            member: prepared.member,
             source,
+            journal,
             hub: {
-              ...connection,
+              ...bConnection,
               publish: async (params) => {
                 bReplays.push(params)
-                return connection.publish(params)
+                return bConnection.publish(params)
               },
             },
           })
+          await wrong.replay()
         }),
     ).rejects.toThrow()
     const uncertainJournal = await journal.get()
@@ -530,9 +875,26 @@ test('source cleanup and reassignment survive every host crash boundary', async 
         content: new Uint8Array([2]),
       })
       await recovery.markAbandoned({ publishID: 'recovery', position: '100' })
+      const journal = createMemoryCommitJournal()
+      const prepared = await journalledMember({ accepted: true })
+      await journal.put(prepared.entry)
+      const wire = createWireHub()
+      cleanup.push(wire.dispose)
+      let adopted = false
+      const peer = await peerOn({
+        durable: true,
+        member: prepared.member,
+        source: originalSource,
+        journal: { ...journal, clear: async () => {} },
+        hub: wire.connect(prepared.member.identity),
+        onAdopt: () => {
+          adopted = true
+        },
+      })
+      let drained = false
       const order: Array<string> = []
       let crash = true
-      const step = async (name: string, apply: () => Promise<void> = async () => {}) => {
+      const step = async (name: string, apply: () => Promise<void>) => {
         order.push(name)
         if (boundary === name && crash) {
           if (landed) await apply()
@@ -544,13 +906,24 @@ test('source cleanup and reassignment survive every host crash boundary', async 
         groupID,
         next: nextSource,
         settleOriginal: async () => {
-          await step('settle')
-          await step('clear')
+          await step('settle', async () => {
+            if (!adopted) await peer.replay()
+          })
+          await step('clear', async () => {
+            expect(adopted).toBe(true)
+            await journal.clear(prepared.entry.publishID)
+          })
         },
         disposeAndDrain: async () => {
-          await step('drain')
+          await step('drain', async () => {
+            expect(await journal.get()).toBeNull()
+            await peer.dispose()
+            await peer.drained()
+            drained = true
+          })
         },
         cleanupRecovery: async () => {
+          expect(drained).toBe(true)
           await step('recovery', async () => {
             await recovery.clear('recovery')
           })
@@ -567,22 +940,19 @@ test('source cleanup and reassignment survive every host crash boundary', async 
       const owedIntent = await recovery.getIntent()
       expect(owedIntent).toEqual(originalIntent)
       let newPeerConstructed = false
-      disk.unreadable(true)
-      await expect(
-        disk
-          .open()
-          .source({ groupID, requested: nextSource, anchored: false })
-          .then(() => {
-            newPeerConstructed = true
-          }),
-      ).rejects.toThrow()
-      expect(newPeerConstructed).toBe(false)
-      disk.unreadable(false)
-      if ((boundary !== 'reassign' || !landed) && (boundary !== 'begin' || landed)) {
-        await expect(
-          disk.open().source({ groupID, requested: originalSource, anchored: false }),
-        ).rejects.toThrow()
-      }
+      const construct = disk
+        .open()
+        .source({ groupID, requested: nextSource, anchored: false })
+        .then(() => {
+          newPeerConstructed = true
+        })
+      if (boundary === 'reassign' && landed) await construct
+      else await expect(construct).rejects.toThrow()
+      expect(newPeerConstructed).toBe(boundary === 'reassign' && landed)
+      if (boundary === 'settle') expect(adopted).toBe(landed)
+      if (boundary === 'clear') expect(await journal.get()).toEqual(landed ? null : prepared.entry)
+      if (boundary === 'drain') expect(drained).toBe(landed)
+      order.length = 0
       crash = false
       await disk.open().switchSource(handoff)
       expect(await disk.open().source({ groupID, requested: nextSource, anchored: false })).toEqual(
@@ -590,8 +960,11 @@ test('source cleanup and reassignment survive every host crash boundary', async 
       )
       expect(await recovery.get()).toBeNull()
       expect(await recovery.abandoned()).toEqual([])
-      expect(order.indexOf('clear')).toBeLessThan(order.indexOf('drain'))
-      expect(order.indexOf('drain')).toBeLessThan(order.indexOf('recovery'))
+      expect(order).toEqual(
+        boundary === 'reassign' && landed
+          ? []
+          : ['settle', 'clear', 'drain', 'recovery', 'abandoned'],
+      )
     }
   }
 })
@@ -613,15 +986,23 @@ test('supported unanchored source switches never copy coverage', async () => {
   })
   const { secret, epoch } = await groupCrypto.exportSecret({ label: APP_TOPIC_LABEL })
   const topicID = protocolTopic({ secret, epoch, protocol: 'chat' })
-  const sources = [
+  const commitTopicID = commitTopic(await deriveRecoverySecret(group))
+  const outboxes = new Map<string, AppOutbox>()
+  const pending = new Map<string, PendingAppFrame>()
+  const { start, runtime, caller } = hubServers()
+  const server = start()
+  const info = await new HubClient({ client: server.connect() }).info()
+  const hubSource = { logSource: `hub:${info.storeID}`, hubStoreID: info.storeID }
+  const sources: Array<SourceAssociation> = [
     originalSource,
     nextSource,
-    { logSource: 'hub:C', hubStoreID: 'C' },
+    hubSource,
     { logSource: 'loopback:D' },
   ]
   for (const [index, source] of sources.entries()) {
     const host = disk.open()
-    if (index > 0)
+    if (index > 0) {
+      expect(pending.size).toBe(1)
       await host.switchSource({
         groupID,
         next: source,
@@ -629,20 +1010,37 @@ test('supported unanchored source switches never copy coverage', async () => {
         cleanupRecovery: async () => {
           expect(await recovery.get()).toBeNull()
           expect(await recovery.abandoned()).toEqual([])
+          pending.clear()
         },
       })
+    }
     expect(await host.source({ groupID, requested: source, anchored: false })).toEqual(source)
     const store = (await cursors.reopen()).appCursorStore
     expect(await store.load({ source: source.logSource, topicID })).toBeNull()
     const wire = createWireHub()
     cleanup.push(wire.dispose)
-    const connection = wire.connect(randomIdentity())
+    const adapter =
+      source.hubStoreID == null
+        ? undefined
+        : createHubLike({
+            runtime,
+            localDID: caller.id,
+            hubStoreID: source.hubStoreID,
+            createClient: () => server.connect(),
+          })
+    if (adapter != null) cleanup.push(adapter.dispose)
+    const connection = adapter ?? wire.connect(randomIdentity())
     const requests: Array<HubFetchTopicParams> = []
+    const outbox = outboxes.get(source.logSource) ?? createMemoryAppOutbox()
+    outboxes.set(source.logSource, outbox)
+    expect(await outbox.getCommitCursor()).toBeNull()
     const peer = await peerOn({
       durable: index % 2 === 0,
       member: { identity, group },
-      source: { logSource: source.logSource },
+      source,
       cursors,
+      pending,
+      outbox,
       hub: {
         ...connection,
         fetchTopic: async (params) => {
@@ -663,11 +1061,26 @@ test('supported unanchored source switches never copy coverage', async () => {
     const newSourceFetch = requests.find((request) => request.topicID === topicID)
     expect(newSourceFetch).toBeDefined()
     expect(newSourceFetch?.after).toBeUndefined()
+    if (index % 2 === 0) {
+      const commitFetch = requests.find((request) => request.topicID === commitTopicID)
+      expect(commitFetch).toBeDefined()
+      expect(commitFetch?.after).toBeUndefined()
+    }
     const newPending = await peer.pendingFrames()
     expect(newPending).toEqual([])
     await peer.dispose()
     await peer.drained()
     await store.save({ source: source.logSource, topicID, position: '100' })
+    await outbox.putCommitCursor({
+      source: source.logSource,
+      position: '100',
+      epoch: Number(group.epoch),
+    })
+    pending.set('old', {
+      frame: { id: 'old', topicID, protocol: 'chat', segment: 0, position: '100' },
+      payload: new Uint8Array([1]),
+      senderDID: identity.id,
+    })
     const owedIntent = await recovery.getIntent()
     expect(owedIntent).toEqual(originalIntent)
   }
@@ -691,57 +1104,7 @@ test('supported unanchored source switches never copy coverage', async () => {
 })
 
 test('saved store expectations gate first connection and every replacement', async () => {
-  const identity = randomIdentity()
-  const caller = randomIdentity()
-  const runtime = {
-    now: Date.now,
-    monotonicNow: () => performance.now(),
-    fetch,
-    getRandomID: () => crypto.randomUUID(),
-    getRandomValues: <T extends ArrayBufferView>(values: T): T => {
-      new Uint8Array(values.buffer, values.byteOffset, values.byteLength).set(
-        crypto.getRandomValues(new Uint8Array(values.byteLength)),
-      )
-      return values
-    },
-  }
-  function start() {
-    const store = createMemoryStore()
-    let storeIDCallsPerStart = 0
-    const readID = store.storeID
-    store.storeID = async () => {
-      storeIDCallsPerStart++
-      return readID()
-    }
-    const initial = new DirectTransports<
-      AnyServerMessageOf<HubProtocol>,
-      AnyClientMessageOf<HubProtocol>
-    >()
-    const server = createHub({ store, identity, transport: initial.server, purge: false })
-    const connections: Array<typeof initial> = [initial]
-    const close = async () => {
-      await server.dispose()
-      await Promise.all(connections.map((connection) => connection.dispose()))
-    }
-    cleanup.push(close)
-    return {
-      close,
-      calls: () => storeIDCallsPerStart,
-      connect: () => {
-        const transport = new DirectTransports<
-          AnyServerMessageOf<HubProtocol>,
-          AnyClientMessageOf<HubProtocol>
-        >()
-        connections.push(transport)
-        server.server.handle(transport.server)
-        return new Client<HubProtocol>({
-          identity: caller,
-          serverID: identity.id,
-          transport: transport.client,
-        })
-      },
-    }
-  }
+  const { start, runtime, caller } = hubServers()
   const first = start()
   const direct = new HubClient({ client: first.connect() })
   const info = await direct.info()
@@ -749,8 +1112,23 @@ test('saved store expectations gate first connection and every replacement', asy
   const requested = { logSource: `hub:${info.storeID}`, hubStoreID: info.storeID }
   await disk.open().source({ groupID, requested, anchored: false })
   const saved = await disk.open().source({ groupID, requested, anchored: false })
+  const offlineClient = first.connect()
+  await offlineClient.dispose()
+  const offlineAdapter = createHubLike({
+    runtime,
+    localDID: caller.id,
+    hubStoreID: saved.hubStoreID,
+    createClient: () => offlineClient,
+  })
+  cleanup.push(offlineAdapter.dispose)
+  const disconnectedPeer = await peerOn({ source: saved, hub: offlineAdapter })
+  await expect(offlineAdapter.connectionGate?.ready()).rejects.toThrow()
+  await disconnectedPeer.dispose()
+  await disconnectedPeer.drained()
+  await offlineAdapter.dispose()
   let current = first
   let constructions = 0
+  const publishDispatches: Array<unknown> = []
   const adapter = createHubLike({
     runtime,
     localDID: caller.id,
@@ -760,7 +1138,13 @@ test('saved store expectations gate first connection and every replacement', asy
     backoffJitter: 0,
     createClient: () => {
       constructions++
-      return current.connect()
+      const client = current.connect()
+      const request = client.request.bind(client)
+      client.request = (...args) => {
+        if (args[0] === 'hub/v1/publish') publishDispatches.push(args)
+        return request(...args)
+      }
+      return client
     },
   })
   cleanup.push(adapter.dispose)
@@ -775,8 +1159,37 @@ test('saved store expectations gate first connection and every replacement', asy
   expect(() =>
     createSenderScopedHubView({ hub: adapter, peerDID: caller.id, hubStoreID: 'conflict' }),
   ).toThrow()
+  const offlinePeer = await peerOn({ source: saved, hub: adapter })
   await adapter.connectionGate?.ready()
   expect(await adapter.info?.()).toEqual(info)
+  const matching = start(first.store)
+  current = matching
+  await first.close()
+  await vi.waitFor(() => expect(constructions).toBeGreaterThan(1))
+  await adapter.connectionGate?.ready()
+  expect(await adapter.info?.()).toEqual(info)
+  await offlinePeer.dispose()
+  await offlinePeer.drained()
+  let releaseProof = () => {}
+  let proofStarted = () => {}
+  const started = new Promise<void>((resolve) => {
+    proofStarted = resolve
+  })
+  const held = new Promise<void>((resolve) => {
+    releaseProof = resolve
+  })
+  const pending = adapter.publish({
+    senderDID: caller.id,
+    topicID: 'Q'.repeat(43),
+    payload: new Uint8Array([1]),
+    proof: async () => {
+      proofStarted()
+      await held
+      return 'proof'
+    },
+  })
+  const pendingRejected = expect(pending).rejects.toThrow()
+  await started
   const replacement = start()
   const callsBeforeCheckedConnection: Array<string> = []
   current = replacement
@@ -786,8 +1199,14 @@ test('saved store expectations gate first connection and every replacement', asy
         resolve(event.error)
     })
   })
-  await first.close()
+  await matching.close()
   const error = await changed
+  releaseProof()
+  await pendingRejected
+  expect(publishDispatches).toEqual([])
+  const replacementClient = new HubClient({ client: replacement.connect() })
+  await replacementClient.subscribe({ topicID: 'Q'.repeat(43) })
+  expect((await replacementClient.fetchTopic({ topicID: 'Q'.repeat(43) })).messages).toEqual([])
   expect(error).toBeInstanceOf(HubStoreChangedError)
   await expect(adapter.connectionGate?.ready()).rejects.toBeInstanceOf(HubStoreChangedError)
   const proof = async () => {
@@ -822,4 +1241,21 @@ test('saved store expectations gate first connection and every replacement', asy
   const storeIDCallsPerStart = first.calls()
   expect(storeIDCallsPerStart).toBe(1)
   expect(replacement.calls()).toBe(1)
+  expect(matching.calls()).toBe(1)
+  const loopback = metadata().open()
+  const wire = createWireHub()
+  cleanup.push(wire.dispose)
+  const loopbackSource = await loopback.source({
+    groupID,
+    requested: originalSource,
+    anchored: false,
+  })
+  const live = await peerOn({ source: loopbackSource, hub: wire.connect(caller) })
+  await live.resync()
+  await expect(
+    loopback.source({ groupID, requested: nextSource, anchored: false }),
+  ).rejects.toThrow('ownership')
+  await live.resync()
+  await live.dispose()
+  await live.drained()
 })
