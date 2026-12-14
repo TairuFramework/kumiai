@@ -22,7 +22,7 @@ import { HubActivationError } from './errors.js'
 import type { HubGroupIdentity } from './hub-activation.js'
 
 export type HubProofManager = {
-  checkSaved(): Promise<void>
+  checkSaved(position?: ProvedPosition): Promise<void>
   proveInstalled(): Promise<ProvedPosition>
   position(): Promise<ProvedPosition>
   epochProof(): Promise<string>
@@ -110,11 +110,11 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
     )
     return pending
   }
-  const checkSaved = async () => {
+  const checkSaved = async (position?: ProvedPosition) => {
     const { chain, audience, check } = context()
     await hub.connectionGate?.ready()
     check()
-    const saved = (await slots.load())?.proved
+    const saved = position ?? (await slots.load())?.proved
     check()
     if (
       saved == null ||
@@ -171,13 +171,13 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
     return encodeSignedHubStatement(signed.signed)
   }
   return {
-    checkSaved: () => {
+    checkSaved: (position) => {
       const token = invalidation
       return track(() =>
         queue.run('proof', async () => {
           if (token !== invalidation) fail('Proof context changed')
           try {
-            await checkSaved()
+            await checkSaved(position)
           } catch (error) {
             if (token === invalidation) disarm()
             throw error

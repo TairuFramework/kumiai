@@ -425,9 +425,15 @@ crypto-only peers may supply it.
 
 `CommitCursor` is `{ source: string; position: string | null; epoch: number; stranded?: true;
 authority?: { audience: string; chainID: string; nodeID: string } }`.
-A source, authority or epoch mismatch cannot seed a fetch position: the durable cursor is
-retained with `stranded: true`. A matching restart retains coverage. Source association belongs
-to host metadata; recovery journal envelopes are unchanged.
+An anchored cursor seeds a fetch position only when source, audience, chain, installed node
+and epoch all match. Existing `stranded: true` flags remain blocking even on a mismatch.
+Non-stranded ancestors and foreign-source, audience or chain cursors are ignored. Same-source,
+audience and chain cursors ahead of the installed epoch, or at the same epoch on another node,
+are checked as authenticated saved-node evidence before being discarded; a missing node or
+unknown chain raises rollback suspicion and leaves the cursor untouched. After a non-stranded
+mismatch, the walker persists and reads back fresh installed-node coverage with a null position
+before reading without `after`. Selection uses durable and authenticated state, including on
+restart. Source association belongs to host metadata; recovery journal envelopes are unchanged.
 
 MLS parameters also accept optional `adoptionObligations`, `controllerSigner`,
 `onSecurityNotice`, and `onError({ error, trigger })` for the anchored lifecycle.
@@ -544,7 +550,8 @@ and clearing the recovery record, in that order. Preparation supplies the child-
 cursor and page replacement and anchor preparation; confirmation, adoption and restart
 selection belong to the caller. Confirmed recovery uses an explicit walker replacement that
 persists fresh child-qualified coverage before retiring the prior page and stranded state.
-Ordinary mismatched cursors still strand; only the installed recovery path resets coverage.
+Ordinary non-stranded mismatches follow the authenticated selection rule above; only confirmed
+recovery clears an existing durable strand flag.
 Rejected cursor writes block build and clear until durable readback resolves them. The tail
 never reconstructs a candidate from journal or hub bytes.
 

@@ -9,13 +9,15 @@ import {
   signHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
-import type { ChainNodeStatus, StoredMessage } from '@kumiai/hub-protocol'
+import { type ChainNodeStatus, NodeUnknownError, type StoredMessage } from '@kumiai/hub-protocol'
 import type { HubFetchTopicResult, LogHub } from '@kumiai/hub-tunnel'
 import { fromB64U, toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
 
+import { RollbackSuspectedError } from '../src/adoption-errors.js'
 import type { AnchorSlot } from '../src/anchor.js'
 import { createAnchorSlotQueue } from '../src/anchor-slot.js'
+import { createAnchoredCommitLane } from '../src/anchored-commit.js'
 import { createAnchoredCommitWalker } from '../src/anchored-walk.js'
 import type { CommitCursor } from '../src/app-outbox.js'
 import { classifyCommit, digestAppliedCommit } from '../src/classify.js'
@@ -24,7 +26,9 @@ import { createHubProofManager } from '../src/hub-proof.js'
 import type { InstalledNodeWatcher } from '../src/node-status.js'
 import type { StrandObservation } from '../src/peer-types.js'
 import type { TopicBindings } from '../src/topic-bindings.js'
+import { createAdoptionStore } from './fixtures/adoption-store.js'
 import { createFakeCrypto, fakeEpochSecret, signFakeRotation } from './fixtures/fake-crypto.js'
+import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { createMemoryGroupMLS, encodeMemoryCommit } from './fixtures/memory-group-mls.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import { deferred } from './fixtures/single-connection-host.js'
@@ -47,13 +51,13 @@ function fixture(epoch = 0) {
     rendezvousTag: toB64U(new Uint8Array(32).fill(9)),
     rendezvousTopicID: deriveBoundTopicID({ chainID, tag: toB64U(new Uint8Array(32).fill(9)) }),
   }
-  const mls = createMemoryGroupMLS({
+  let mls = createMemoryGroupMLS({
     epoch,
     hubAnchor: anchor,
     localDID: 'did:key:receiver',
     members: ['did:key:receiver', senderDID],
   })
-  const crypto = createFakeCrypto({ epoch, hubAnchor: anchor })
+  let crypto = createFakeCrypto({ epoch, hubAnchor: anchor })
   const trace: Array<string> = []
   const pages = new Map<string, HubFetchTopicResult>()
   const statuses = new Map<string, ChainNodeStatus>()
@@ -105,24 +109,26 @@ function fixture(epoch = 0) {
   const prove = vi.fn<NonNullable<LogHub['chain']>['prove']>(async ({ proof }) => {
     const statement = verifyHubStatement({
       signed: decodeSignedHubStatement(proof),
-      publicKey: key(mls.epoch()).publicKey,
+      publicKey: key(crypto.epoch()).publicKey,
       kind: 'proof',
     })
     if (
       statement.audience !== audience ||
       statement.requesterDID !== 'did:key:receiver' ||
       toB64U(statement.chainID) !== identity.chainID ||
-      toB64U(statement.node) !== node(mls.epoch())
+      toB64U(statement.node) !== node(crypto.epoch())
     )
       throw new Error('invalid installed proof')
-    if (statuses.get(node(mls.epoch()))?.state == null) throw new Error('Unknown proof node')
+    if (statuses.get(node(crypto.epoch()))?.state == null) throw new Error('Unknown proof node')
     if (mls.commits() === 0) speculativeProofCalls++
     trace.push('prove')
     return {
-      node: node(mls.epoch()),
-      live: statuses.get(node(mls.epoch()))?.state === 'live',
+      node: node(crypto.epoch()),
+      live: statuses.get(node(crypto.epoch()))?.state === 'live',
       adoptedChild:
-        mls.epoch() === 0 ? null : (statuses.get(node(mls.epoch() - 1))?.adoptedChild ?? null),
+        crypto.epoch() === 0
+          ? null
+          : (statuses.get(node(crypto.epoch() - 1))?.adoptedChild ?? null),
     }
   })
   const hub: LogHub = {
@@ -169,16 +175,18 @@ function fixture(epoch = 0) {
     trace.push('save')
     slot = structuredClone(value)
   })
-  const proofs = createHubProofManager({
-    identity,
-    crypto,
-    hub,
-    slots: createAnchorSlotQueue({ store: { load: async () => structuredClone(slot), save } }),
-    localDID: 'did:key:receiver',
-    now: () => 100000,
-    signal: new AbortController().signal,
-    exportRecoverySecret: async () => mls.exportRecoverySecret(),
-  })
+  const createProofs = () =>
+    createHubProofManager({
+      identity,
+      crypto,
+      hub,
+      slots: createAnchorSlotQueue({ store: { load: async () => structuredClone(slot), save } }),
+      localDID: 'did:key:receiver',
+      now: () => 100000,
+      signal: new AbortController().signal,
+      exportRecoverySecret: async () => mls.exportRecoverySecret(),
+    })
+  let proofs = createProofs()
   const outbox = createMemoryAppOutbox()
   const writes: Array<CommitCursor | null> = []
   const get = outbox.getCommitCursor.bind(outbox)
@@ -381,8 +389,12 @@ function fixture(epoch = 0) {
     source,
     audience,
     identity,
-    mls,
-    crypto,
+    get mls() {
+      return mls
+    },
+    get crypto() {
+      return crypto
+    },
     hub,
     chain,
     mux,
@@ -397,7 +409,15 @@ function fixture(epoch = 0) {
     prove,
     speculativeProofCalls: () => speculativeProofCalls,
     save,
-    proofs,
+    get proofs() {
+      return proofs
+    },
+    restart: () => {
+      mls = mls.restart()
+      crypto = createFakeCrypto({ epoch: mls.epoch(), hubAnchor: anchor })
+      proofs = createProofs()
+      return createWalker()
+    },
     outbox,
     writes,
     trigger,
@@ -539,6 +559,7 @@ test('every incoming advance drains proves saves and prepares before the next fe
     'cursor',
     'replace',
     'cursor',
+    'replace',
     'prepare',
     'afterAdvance',
     `fetch:${h.node(1)}`,
@@ -549,6 +570,7 @@ test('every incoming advance drains proves saves and prepares before the next fe
     'cursor',
     'replace',
     'cursor',
+    'replace',
     'prepare',
     'afterAdvance',
     `fetch:${h.node(2)}`,
@@ -785,23 +807,122 @@ test.each([
 })
 
 test.each(['source', 'audience', 'chain', 'node', 'epoch', 'stranded'] as const)(
-  'replacement rejects %s coverage and preserves a durable strand',
+  'replacement preserves an existing durable strand despite a %s mismatch',
   async (variant) => {
     const h = fixture()
-    const stored = h.cursor(0)
+    const stored = { ...h.cursor(0), stranded: true as const }
     if (stored.authority == null) throw new Error('Missing fixture authority')
     if (variant === 'source') stored.source = 'hub:other'
     if (variant === 'audience') stored.authority.audience = 'did:key:other'
     if (variant === 'chain') stored.authority.chainID = h.node(4)
     if (variant === 'node') stored.authority.nodeID = h.node(4)
     if (variant === 'epoch') stored.epoch = 1
-    if (variant === 'stranded') stored.stranded = true
     await h.outbox.putCommitCursor(stored)
+    h.writes.length = 0
     await h.walker.replace()
     await h.walker.walk()
-    expect(await h.outbox.getCommitCursor()).toEqual({ ...stored, stranded: true })
+    expect(await h.outbox.getCommitCursor()).toEqual(stored)
+    expect(h.writes).toEqual([])
+    expect(h.chain.info).not.toHaveBeenCalled()
     expect(h.fetch).not.toHaveBeenCalled()
     expect(h.apply).not.toHaveBeenCalled()
+  },
+)
+
+test.each(['ancestor', 'ahead', 'sideways', 'source', 'audience', 'chain', 'unqualified'] as const)(
+  'non-stranded %s coverage starts the installed node independently',
+  async (variant) => {
+    const h = fixture(1)
+    const stored = h.cursor(variant === 'ancestor' ? 0 : 2, '90')
+    if (stored.authority == null) throw new Error('Missing fixture authority')
+    if (variant === 'sideways') stored.epoch = 1
+    if (variant === 'source') stored.source = 'hub:other'
+    if (variant === 'audience') stored.authority.audience = 'did:key:other'
+    if (variant === 'chain') stored.authority.chainID = h.node(4)
+    if (variant === 'unqualified') delete stored.authority
+    await h.outbox.putCommitCursor(stored)
+    h.writes.length = 0
+    await h.walker.replace()
+    expect(await h.outbox.getCommitCursor()).toEqual(h.cursor(1, null))
+    await h.walker.walk()
+    expect(h.fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ node: h.node(1) }))
+    expect(h.fetch.mock.calls[0]?.[0].after).toBeUndefined()
+    expect(h.writes).toEqual([h.cursor(1, null)])
+    expect(h.apply).not.toHaveBeenCalled()
+    expect(h.onError).not.toHaveBeenCalled()
+    if (variant === 'ahead' || variant === 'sideways')
+      expect(h.chain.info).toHaveBeenCalledExactlyOnceWith({
+        chainID: h.identity.chainID,
+        nodes: [h.node(2)],
+      })
+    else expect(h.chain.info).not.toHaveBeenCalled()
+  },
+)
+
+test.each(['ahead', 'sideways'] as const)(
+  'missing %s cursor evidence raises rollback without overwriting or reading',
+  async (variant) => {
+    const h = fixture(1)
+    const stored = h.cursor(2)
+    if (variant === 'sideways') stored.epoch = 1
+    await h.outbox.putCommitCursor(stored)
+    h.writes.length = 0
+    h.statuses.delete(h.node(2))
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(h.walker.walk()).rejects.toMatchObject({
+        name: 'RollbackSuspectedError',
+        nodeID: h.node(2),
+        epoch: stored.epoch,
+      })
+    }
+    expect(await h.outbox.getCommitCursor()).toEqual(stored)
+    expect(h.writes).toEqual([])
+    expect(h.fetch).not.toHaveBeenCalled()
+    expect(h.apply).not.toHaveBeenCalled()
+  },
+)
+
+test('an unknown cursor chain raises rollback and leaves evidence untouched', async () => {
+  const h = fixture(1)
+  const stored = h.cursor(2)
+  await h.outbox.putCommitCursor(stored)
+  h.writes.length = 0
+  vi.mocked(h.chain.info).mockRejectedValue(new NodeUnknownError())
+  await expect(h.walker.replace()).rejects.toBeInstanceOf(RollbackSuspectedError)
+  expect(await h.outbox.getCommitCursor()).toEqual(stored)
+  expect(h.writes).toEqual([])
+  expect(h.fetch).not.toHaveBeenCalled()
+})
+
+test.each([false, true])(
+  'future cursor evidence survives replacement of the saved proof by an older installed proof (warm %s)',
+  async (warm) => {
+    const h = fixture(2)
+    await h.proofs.proveInstalled()
+    await h.outbox.putCommitCursor(h.cursor(2))
+    if (warm) await h.walker.replace()
+    const parent = createMemoryGroupMLS({
+      epoch: 1,
+      hubAnchor: h.identity.anchor,
+      localDID: 'did:key:receiver',
+    })
+    const savedChild = h.slot().proved
+    h.crypto.setEpoch(1)
+    h.mls.readEpoch = () => parent.readEpoch()
+    await h.proofs.proveInstalled()
+    expect(savedChild?.nodeID).toBe(h.node(2))
+    expect(h.slot().proved?.nodeID).toBe(h.node(1))
+    h.statuses.delete(h.node(2))
+    await h.proofs.checkSaved()
+    h.writes.length = 0
+    await expect(h.walker.replace()).rejects.toMatchObject({
+      name: 'RollbackSuspectedError',
+      nodeID: h.node(2),
+      epoch: 2,
+    })
+    expect(await h.outbox.getCommitCursor()).toEqual(h.cursor(2))
+    expect(h.writes).toEqual([])
+    expect(h.fetch).not.toHaveBeenCalled()
   },
 )
 
@@ -937,16 +1058,32 @@ test.each([
   expect(h.apply).toHaveBeenCalledOnce()
 })
 
-test('failed mismatch persistence gates every subsequent advance', async () => {
-  const h = fixture()
-  await h.outbox.putCommitCursor({ ...h.cursor(0), source: 'hub:other' })
-  vi.spyOn(h.outbox, 'putCommitCursor').mockRejectedValue(new Error('save strand'))
-  await expect(h.walker.replace()).rejects.toThrow('save strand')
-  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
-  await expect(h.walker.walk()).rejects.toThrow('save strand')
-  expect(h.apply).not.toHaveBeenCalled()
-  expect(h.fetch).not.toHaveBeenCalled()
-})
+test.each(['gap', 'refusal'] as const)(
+  'failed genuine %s persistence gates every subsequent advance',
+  async (variant) => {
+    const h = fixture()
+    await h.outbox.putCommitCursor(h.cursor(0))
+    h.page({
+      at: 0,
+      messages: [h.message({ at: 0, position: '10' })],
+      metadata: { gap: variant === 'gap' },
+    })
+    if (variant === 'refusal')
+      h.apply.mockResolvedValue({
+        advanced: false,
+        epochBefore: 0,
+        epochAfter: 0,
+        refusal: 'transition',
+      })
+    vi.spyOn(h.outbox, 'putCommitCursor').mockRejectedValue(new Error('save strand'))
+    await expect(h.walker.walk()).rejects.toThrow('save strand')
+    h.page({ at: 0, messages: [h.message({ at: 0, position: '20' })] })
+    await expect(h.walker.replace()).rejects.toThrow('save strand')
+    await expect(h.walker.walk()).rejects.toThrow('save strand')
+    expect(h.apply).toHaveBeenCalledTimes(variant === 'gap' ? 0 : 1)
+    expect(h.fetch).toHaveBeenCalledOnce()
+  },
+)
 
 test('failed cursor loads block reads and adoption', async () => {
   const h = fixture()
@@ -1174,13 +1311,14 @@ test('a landed adoption followed by apply rejection cannot resume parent reads',
   expect.soft(h.appliedPositions).toEqual(['10', '20'])
   expect.soft(h.slot().proved?.nodeID).toBe(h.node(2))
   expect
-    .soft(h.trace.slice(0, 8))
+    .soft(h.trace.slice(0, 9))
     .toEqual([
       'prove',
       'save',
       'cursor',
       'replace',
       'cursor',
+      'replace',
       'prepare',
       'afterAdvance',
       `fetch:${h.node(1)}`,
@@ -1269,12 +1407,13 @@ test.each(['unchanged', 'landed', 'recovered'] as const)(
       expect(h.slot().proved?.nodeID).toBe(h.node(at))
       expect(await h.outbox.getCommitCursor()).toEqual(h.cursor(at, null))
       if (state === 'landed')
-        expect(h.trace.slice(0, 8)).toEqual([
+        expect(h.trace.slice(0, 9)).toEqual([
           'prove',
           'save',
           'cursor',
           'replace',
           'cursor',
+          'replace',
           'prepare',
           'afterAdvance',
           `fetch:${h.node(1)}`,
@@ -1297,5 +1436,233 @@ test.each(['empty preparation', 'refused fetch'] as const)(
     expect(info).not.toHaveBeenCalled()
     expect(h.apply).not.toHaveBeenCalled()
     expect(h.writes).toEqual([])
+  },
+)
+
+const incomingWindows = [
+  'proof save',
+  'proof key verification',
+  'parent save before',
+  'parent save after',
+  'child position',
+  'child epoch',
+  'cursor load',
+  'child save before',
+  'child save after',
+  'child readback',
+] as const
+
+const localWindows = [
+  ...incomingWindows.filter((window) => !window.startsWith('parent save')),
+  'installed status',
+] as const
+
+type CrashWindow = (typeof incomingWindows)[number] | 'installed status'
+
+function interruptAdvance(h: ReturnType<typeof fixture>, window: CrashWindow) {
+  let interrupted = false
+  const interrupt = (at: CrashWindow) => {
+    if (!interrupted && window === at) {
+      interrupted = true
+      throw new Error(`crash: ${window}`)
+    }
+  }
+  const save = h.save.getMockImplementation()
+  if (save == null) throw new Error('Missing proof save')
+  h.save.mockImplementation(async (value) => {
+    await save(value)
+    interrupt('proof save')
+  })
+  const key = h.crypto.hubEpochKey.bind(h.crypto)
+  vi.spyOn(h.crypto, 'hubEpochKey').mockImplementation(async () => {
+    if (h.slot().proved?.epoch === 1) interrupt('proof key verification')
+    return await key()
+  })
+  const put = vi.mocked(h.outbox.putCommitCursor).getMockImplementation()
+  if (put == null) throw new Error('Missing cursor write')
+  vi.spyOn(h.outbox, 'putCommitCursor').mockImplementation(async (cursor) => {
+    const parent = cursor?.epoch === 0
+    interrupt(parent ? 'parent save before' : 'child save before')
+    await put(cursor)
+    interrupt(parent ? 'parent save after' : 'child save after')
+  })
+  const info = vi.mocked(h.chain.info).getMockImplementation()
+  if (info == null) throw new Error('Missing status lookup')
+  vi.mocked(h.chain.info).mockImplementation(async (query) => {
+    if (h.slot().proved?.epoch === 1) interrupt('installed status')
+    return await info(query)
+  })
+  const position = h.proofs.position.bind(h.proofs)
+  vi.spyOn(h.proofs, 'position').mockImplementation(async () => {
+    if (h.slot().proved?.epoch === 1) interrupt('child position')
+    return await position()
+  })
+  const epoch = h.mls.readEpoch.bind(h.mls)
+  vi.spyOn(h.mls, 'readEpoch').mockImplementation(async () => {
+    if (h.slot().proved?.epoch === 1) interrupt('child epoch')
+    return await epoch()
+  })
+  const get = vi.mocked(h.outbox.getCommitCursor).getMockImplementation()
+  if (get == null) throw new Error('Missing cursor read')
+  vi.spyOn(h.outbox, 'getCommitCursor').mockImplementation(async () => {
+    const saved = await get()
+    if (h.slot().proved?.epoch === 1)
+      interrupt(saved?.epoch === 1 ? 'child readback' : 'cursor load')
+    return saved
+  })
+}
+
+test.each(incomingWindows)(
+  'restart resumes the child independently after an incoming crash at %s',
+  async (window) => {
+    const h = fixture()
+    await h.outbox.putCommitCursor(h.cursor(0))
+    h.page({
+      at: 0,
+      messages: [h.message({ at: 0, position: '30' }), h.message({ at: 0, position: '40' })],
+    })
+    interruptAdvance(h, window)
+    await expect(h.walker.walk()).rejects.toThrow(`crash: ${window}`)
+    expect(h.slot().proved?.epoch).toBe(1)
+    expect(h.mls.epoch()).toBe(1)
+    await h.walker.drained()
+    h.fetch.mockClear()
+    const restarted = h.restart()
+    await h.proofs.checkSaved()
+    await h.proofs.proveInstalled()
+    await restarted.walk()
+    expect(h.fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ node: h.node(1) }))
+    expect(h.fetch.mock.calls[0]?.[0].after).toBeUndefined()
+    expect(await h.outbox.getCommitCursor()).toEqual(h.cursor(1, null))
+    expect(h.appliedPositions).toEqual(['30'])
+    expect(h.confirmations).toEqual(['30'])
+    expect(h.apply).toHaveBeenCalledOnce()
+    expect(h.writes.filter((cursor) => cursor?.stranded)).toEqual([])
+    h.page({ at: 1, messages: [h.message({ at: 1, position: '20' })] })
+    await restarted.walk()
+    expect(h.appliedPositions).toEqual(['30', '20'])
+    expect(h.apply.mock.calls.some(([message]) => message.sequenceID === '40')).toBe(false)
+  },
+)
+
+test.each(localWindows)(
+  'local adoption resumes the child after a landed rejection at %s',
+  async (window) => {
+    const h = fixture()
+    const journal = createMemoryCommitJournal()
+    const commit = h.mls.buildCommit()
+    await journal.put({
+      publishID: 'local',
+      epoch: 0,
+      expectedHead: null,
+      acceptedAs: '90',
+      commit,
+      tokens: [],
+      bodies: [],
+      kind: 'ledger',
+      journal: commit,
+    })
+    await h.outbox.putCommitCursor(h.cursor(0))
+    const lane = createAnchoredCommitLane({
+      identity: h.identity,
+      localDID: 'did:key:receiver',
+      hub: h.hub,
+      mls: h.mls,
+      journal,
+      obligations: createAdoptionStore().port,
+      proofs: h.proofs,
+      checkInLane: async () => ({ state: 'ready', pending: 0 }),
+      installedStatus: async () => {
+        const info = await h.chain.info({ chainID: h.identity.chainID, nodes: [h.node(1)] })
+        const status = info.nodes?.[0]
+        if (status == null) throw new Error('Missing child status')
+        return status
+      },
+      prepareAfterAdvance: () => h.walker.replace(),
+      signal: h.controller.signal,
+    })
+    const adopt = vi.spyOn(h.mls, 'adopt')
+    h.mls.adopt(commit)
+    h.crypto.setEpoch(h.mls.epoch())
+    interruptAdvance(h, window)
+    await expect(lane.adopted()).rejects.toThrow(`crash: ${window}`)
+    expect(h.mls.epoch()).toBe(1)
+    expect(h.slot().proved?.epoch).toBe(1)
+    expect((await journal.get())?.acceptedAs).toBe('90')
+    expect(h.fetch).not.toHaveBeenCalled()
+    const restarted = h.restart()
+    await h.proofs.proveInstalled()
+    await restarted.replace()
+    await journal.clear('local')
+    await restarted.walk()
+    expect(h.fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ node: h.node(1) }))
+    expect(h.fetch.mock.calls[0]?.[0].after).toBeUndefined()
+    expect(await h.outbox.getCommitCursor()).toEqual(h.cursor(1, null))
+    expect(adopt).toHaveBeenCalledExactlyOnceWith(commit)
+    expect(h.mls.epoch()).toBe(1)
+    expect(h.apply).not.toHaveBeenCalled()
+    expect(h.writes.filter((cursor) => cursor?.stranded)).toEqual([])
+  },
+)
+
+test.each(['unlanded', 'landed rejected', 'stale readback', 'failed readback'] as const)(
+  'child selection remains gated after %s persistence',
+  async (variant) => {
+    const h = fixture(1)
+    const previous = h.cursor(0)
+    await h.outbox.putCommitCursor(previous)
+    const put = vi.mocked(h.outbox.putCommitCursor).getMockImplementation()
+    if (put == null) throw new Error('Missing cursor write')
+    if (variant === 'unlanded') vi.spyOn(h.outbox, 'putCommitCursor').mockResolvedValue()
+    if (variant === 'landed rejected')
+      vi.spyOn(h.outbox, 'putCommitCursor').mockImplementation(async (cursor) => {
+        await put(cursor)
+        throw new Error('write acknowledgement lost')
+      })
+    if (variant === 'stale readback')
+      vi.spyOn(h.outbox, 'getCommitCursor').mockResolvedValue(previous)
+    if (variant === 'failed readback')
+      vi.spyOn(h.outbox, 'getCommitCursor')
+        .mockResolvedValueOnce(previous)
+        .mockRejectedValue(new Error('readback failed'))
+    await expect(h.walker.walk()).rejects.toThrow()
+    expect(h.fetch).not.toHaveBeenCalled()
+    expect(h.apply).not.toHaveBeenCalled()
+    if (variant === 'landed rejected') {
+      await expect(h.walker.walk()).resolves.toBe(false)
+      expect(h.fetch.mock.calls[0]?.[0].after).toBeUndefined()
+    }
+  },
+)
+
+test.each(['gap', 'refusal'] as const)(
+  'genuine %s strands survive installed-node replacement and restart',
+  async (variant) => {
+    const h = fixture()
+    const apply = h.apply.getMockImplementation()
+    if (apply == null) throw new Error('Missing apply implementation')
+    const candidate = h.message({ at: 0, position: '10' })
+    h.page({ at: 0, messages: [candidate], metadata: { gap: variant === 'gap' } })
+    if (variant === 'refusal')
+      h.apply.mockResolvedValueOnce({
+        advanced: false,
+        epochBefore: 0,
+        epochAfter: 0,
+        refusal: 'transition',
+      })
+    await h.walker.walk()
+    const stranded = { ...h.cursor(0, null), stranded: true }
+    expect(await h.outbox.getCommitCursor()).toEqual(stranded)
+    await apply(candidate)
+    await h.proofs.proveInstalled()
+    h.writes.length = 0
+    h.fetch.mockClear()
+    await h.walker.replace()
+    await h.walker.walk()
+    const restarted = h.restart()
+    await restarted.walk()
+    expect(h.fetch).not.toHaveBeenCalled()
+    expect(h.writes).toEqual([])
+    expect(await h.outbox.getCommitCursor()).toEqual(stranded)
   },
 )

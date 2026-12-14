@@ -44,7 +44,6 @@ export function createAnchoredCommitWalker(
 ): AnchoredCommitWalker {
   const identity = structuredClone(params.identity)
   type Selection = { installed: ProvedPosition; after: string | null; prepared: boolean }
-  const coverage = new Map<string, CommitCursor>()
   let selected: Selection | undefined
   let connection: HubMux['chain']
   let pendingAdvance: { selection: Selection; position: string; epoch?: number } | undefined
@@ -62,7 +61,6 @@ export function createAnchoredCommitWalker(
       nodeID: installed.nodeID,
     },
   })
-  const keyID = (installed: ProvedPosition) => JSON.stringify(key(installed))
   const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
     const pending = tail.then(operation)
     tail = pending.catch(() => {})
@@ -115,39 +113,28 @@ export function createAnchoredCommitWalker(
       value.authority?.audience === audience &&
       value.authority.chainID === identity.chainID &&
       value.authority.nodeID === installed.nodeID
-    const certified =
-      cursor == null
-        ? undefined
-        : [...coverage.values()].find(
-            (value) =>
-              value.source === cursor.source &&
-              value.epoch === cursor.epoch &&
-              value.position === cursor.position &&
-              value.stranded === cursor.stranded &&
-              value.authority?.audience === cursor.authority?.audience &&
-              value.authority?.chainID === cursor.authority?.chainID &&
-              value.authority?.nodeID === cursor.authority?.nodeID,
-          )
-    stranded =
-      cursor != null && (cursor.stranded === true || (!matches(cursor) && certified == null))
-    if (cursor != null && stranded) {
-      if (!cursor.stranded) {
-        rejected = { ...cursor, stranded: true }
-        await params.outbox.putCommitCursor(rejected)
-        check()
-        rejected = undefined
-      }
-    }
-    if (cursor != null && matches(cursor) && !cursor.stranded)
-      coverage.set(keyID(installed), cursor)
-    const saved = coverage.get(keyID(installed))
-    const after = saved?.epoch === epoch && !saved.stranded ? saved.position : null
-    connection = chain
+    stranded = cursor?.stranded === true
+    const exact = cursor != null && matches(cursor)
+    const after = exact && !stranded ? cursor.position : null
     const next: Selection = { installed, after, prepared: false }
-    if (cursor != null && certified != null && !matches(cursor) && !stranded) {
-      await save({ selection: next, position: after })
+    if (cursor != null && !exact && !stranded) {
+      if (
+        cursor.source === params.source &&
+        cursor.authority?.audience === audience &&
+        cursor.authority.chainID === identity.chainID &&
+        cursor.epoch >= epoch
+      ) {
+        await params.proofs.checkSaved({ ...cursor.authority, epoch: cursor.epoch })
+        check()
+      }
+      await save({ selection: next, position: null })
       check()
+      const saved = await params.outbox.getCommitCursor()
+      check()
+      if (saved == null || !matches(saved) || saved.position !== null || saved.stranded === true)
+        protocol('Child cursor persistence is unresolved')
     }
+    connection = chain
     selected = next
     return next
   }
@@ -172,7 +159,6 @@ export function createAnchoredCommitWalker(
     await params.outbox.putCommitCursor(cursor)
     check()
     if (strand) rejected = undefined
-    coverage.set(keyID(selection.installed), cursor)
     selection.after = position
   }
   const prepare = async (selection: Selection) => {
@@ -394,8 +380,6 @@ export function createAnchoredCommitWalker(
         const saved = await params.outbox.getCommitCursor()
         check()
         if (!matches(saved)) protocol('Recovery cursor persistence is unresolved')
-        coverage.clear()
-        coverage.set(keyID(installed), cursor)
         rejected = undefined
         pendingAdvance = undefined
         stranded = false
