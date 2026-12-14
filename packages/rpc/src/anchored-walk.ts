@@ -45,9 +45,7 @@ export function createAnchoredCommitWalker(
   const coverage = new Map<string, CommitCursor>()
   let selected: Selection | undefined
   let connection: HubMux['chain']
-  let pendingAdvance:
-    | { selection: Selection; position: string; child: string; epoch: number }
-    | undefined
+  let pendingAdvance: { selection: Selection; position: string; epoch?: number } | undefined
   let generation = 0
   let tail: Promise<unknown> = Promise.resolve()
   const work = new Set<Promise<unknown>>()
@@ -181,13 +179,33 @@ export function createAnchoredCommitWalker(
     check()
     selection.prepared = true
   }
+  const appliedPosition = async (selection: Selection): Promise<ProvedPosition> => {
+    const { audience, check } = context()
+    const epoch = await params.mls.readEpoch()
+    check()
+    const position = await params.proofs.position()
+    check()
+    if (
+      position.audience !== audience ||
+      position.chainID !== identity.chainID ||
+      position.epoch !== epoch ||
+      epoch <= selection.installed.epoch ||
+      position.nodeID === selection.installed.nodeID
+    )
+      protocol('Incoming apply outcome is unresolved')
+    return position
+  }
   const finishAdvance = async (): Promise<Selection> => {
     const { check } = context()
     const pending = pendingAdvance
     if (pending == null) protocol('Missing incoming advance')
+    const position = await appliedPosition(pending.selection)
+    check()
+    if (position.epoch !== (pending.epoch ?? pending.selection.installed.epoch + 1))
+      protocol('Incoming apply outcome is unresolved')
     const installed = await params.proofs.proveInstalled()
     check()
-    if (installed.nodeID !== pending.child || installed.epoch !== pending.epoch)
+    if (installed.nodeID !== position.nodeID || installed.epoch !== position.epoch)
       protocol('Applied child differs from installed proof')
     await save({ selection: pending.selection, position: pending.position })
     check()
@@ -284,15 +302,11 @@ export function createAnchoredCommitWalker(
         }
         await params.drain()
         check()
+        pendingAdvance = { selection: current, position: message.sequenceID }
         const applied = await params.apply(message)
         check()
         if (applied.advanced) {
-          pendingAdvance = {
-            selection: current,
-            position: message.sequenceID,
-            child: child.nodeID,
-            epoch: applied.epochAfter,
-          }
+          pendingAdvance.epoch = applied.epochAfter
           check()
           current = await finishAdvance()
           check()
@@ -300,6 +314,7 @@ export function createAnchoredCommitWalker(
           switched = true
           break
         }
+        pendingAdvance = undefined
         check()
         if (applied.refusal != null) {
           stranded = true
@@ -339,8 +354,19 @@ export function createAnchoredCommitWalker(
     replace: () => {
       generation++
       selected = undefined
-      pendingAdvance = undefined
+      if (pendingAdvance?.epoch != null) pendingAdvance = undefined
       return enqueue(async () => {
+        const { check } = context()
+        const pending = pendingAdvance
+        if (pending != null) {
+          const position = await appliedPosition(pending.selection)
+          check()
+          if (position.epoch === pending.selection.installed.epoch + 1) {
+            await finishAdvance()
+            return
+          }
+          pendingAdvance = undefined
+        }
         await select()
       })
     },

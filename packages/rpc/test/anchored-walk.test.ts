@@ -903,30 +903,44 @@ test('drained waits for started hub work after cancellation', async () => {
   expect(h.writes).toEqual([])
 })
 
-test.each(['prove', 'save', 'cursor', 'replace', 'prepare', 'afterAdvance'] as const)(
-  'an incomplete advance retries %s before any child read',
-  async (phase) => {
-    const h = fixture()
-    h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
-    await h.walker.replace()
-    const fail = async () => {
-      throw new Error(phase)
-    }
-    if (phase === 'prove') h.prove.mockImplementation(fail)
-    if (phase === 'save') h.save.mockImplementation(fail)
-    if (phase === 'cursor') vi.spyOn(h.outbox, 'putCommitCursor').mockImplementation(fail)
-    if (phase === 'replace') vi.spyOn(h.outbox, 'getCommitCursor').mockImplementation(fail)
-    if (phase === 'prepare')
-      vi.mocked(h.bindings.prepare)
-        .mockImplementationOnce(async () => 'bound')
-        .mockImplementation(fail)
-    if (phase === 'afterAdvance') h.afterAdvance.mockImplementation(fail)
-    await expect(h.walker.walk()).rejects.toThrow(phase)
-    await expect(h.walker.walk()).rejects.toThrow(phase)
-    expect(h.fetch).toHaveBeenCalledOnce()
-    expect(h.apply).toHaveBeenCalledOnce()
-  },
-)
+test.each([
+  'apply-rejects-after-adoption',
+  'prove',
+  'save',
+  'cursor',
+  'replace',
+  'prepare',
+  'afterAdvance',
+] as const)('an incomplete advance retries %s before any child read', async (phase) => {
+  const h = fixture()
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  await h.walker.replace()
+  const fail = async () => {
+    throw new Error(phase)
+  }
+  if (phase === 'apply-rejects-after-adoption') {
+    const original = h.apply.getMockImplementation()
+    if (original == null) throw new Error('Missing fixture apply')
+    h.apply.mockImplementationOnce(async (message) => {
+      await original(message)
+      return await fail()
+    })
+    h.prove.mockImplementation(fail)
+  }
+  if (phase === 'prove') h.prove.mockImplementation(fail)
+  if (phase === 'save') h.save.mockImplementation(fail)
+  if (phase === 'cursor') vi.spyOn(h.outbox, 'putCommitCursor').mockImplementation(fail)
+  if (phase === 'replace') vi.spyOn(h.outbox, 'getCommitCursor').mockImplementation(fail)
+  if (phase === 'prepare')
+    vi.mocked(h.bindings.prepare)
+      .mockImplementationOnce(async () => 'bound')
+      .mockImplementation(fail)
+  if (phase === 'afterAdvance') h.afterAdvance.mockImplementation(fail)
+  await expect(h.walker.walk()).rejects.toThrow(phase)
+  await expect(h.walker.walk()).rejects.toThrow(phase)
+  expect(h.fetch).toHaveBeenCalledOnce()
+  expect(h.apply).toHaveBeenCalledOnce()
+})
 
 test('failed mismatch persistence gates every subsequent advance', async () => {
   const h = fixture()
@@ -1143,3 +1157,133 @@ test('a late apply result cannot restore an advance retired by replacement', asy
   expect(h.prove).not.toHaveBeenCalled()
   expect(h.fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ node: h.node(2) }))
 })
+
+test('a landed adoption followed by apply rejection cannot resume parent reads', async () => {
+  const h = fixture()
+  const original = h.apply.getMockImplementation()
+  if (original == null) throw new Error('Missing fixture apply')
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  h.page({ at: 1, messages: [h.message({ at: 1, position: '20' })] })
+  h.apply.mockImplementationOnce(async (message) => {
+    await original(message)
+    throw new Error('adoption landed, later callback effect rejected')
+  })
+  await expect(h.walker.walk()).rejects.toThrow('adoption landed')
+  expect(h.mls.epoch()).toBe(1)
+  const callsBeforeRetry = h.fetch.mock.calls.length
+  h.trace.length = 0
+  await expect.soft(h.walker.walk()).resolves.toBe(true)
+  expect
+    .soft(h.fetch.mock.calls.slice(callsBeforeRetry).some(([q]) => q.node === h.node(0)))
+    .toBe(false)
+  expect.soft(h.appliedPositions).toEqual(['10', '20'])
+  expect.soft(h.slot().proved?.nodeID).toBe(h.node(2))
+  expect
+    .soft(h.trace.slice(0, 8))
+    .toEqual([
+      'prove',
+      'save',
+      'cursor',
+      'replace',
+      'cursor',
+      'prepare',
+      'afterAdvance',
+      `fetch:${h.node(1)}`,
+    ])
+  expect.soft(h.apply.mock.calls.map(([message]) => message.sequenceID)).toEqual(['10', '20'])
+})
+
+test.each(['unchanged', 'MLS only', 'installed key only', 'position unavailable'] as const)(
+  'an unresolved rejected apply blocks reads when state is %s',
+  async (state) => {
+    const h = fixture()
+    const original = h.apply.getMockImplementation()
+    if (original == null) throw new Error('Missing fixture apply')
+    const candidate = h.message({ at: 0, position: '10' })
+    h.page({ at: 0, messages: [candidate] })
+    h.page({ at: 1, messages: [h.message({ at: 1, position: '20' })] })
+    h.apply.mockRejectedValueOnce(new Error('apply outcome unknown'))
+    await expect(h.walker.walk()).rejects.toThrow('apply outcome unknown')
+    if (state === 'MLS only') {
+      await h.mls.processCommit({
+        commit: candidate.payload,
+        context: { senderDID: candidate.senderDID },
+        transition:
+          candidate.transition == null
+            ? undefined
+            : {
+                ...candidate.transition,
+                topicID: candidate.topicID,
+              },
+      })
+    }
+    if (state === 'installed key only') h.crypto.setEpoch(1)
+    if (state === 'position unavailable')
+      vi.spyOn(h.proofs, 'position').mockRejectedValue(new Error('position unavailable'))
+    for (let retry = 0; retry < 2; retry++) {
+      await expect(h.walker.walk()).rejects.toThrow()
+      await expect(h.walker.receive(candidate)).rejects.toThrow()
+    }
+    expect.soft(h.fetch).toHaveBeenCalledOnce()
+    expect.soft(h.apply).toHaveBeenCalledOnce()
+    expect.soft(h.prove).not.toHaveBeenCalled()
+    expect.soft(h.writes).toEqual([])
+    expect.soft(h.afterAdvance).not.toHaveBeenCalled()
+    if (state === 'unchanged') {
+      await original(candidate)
+      h.trace.length = 0
+      await expect(h.walker.walk()).resolves.toBe(true)
+      expect(h.trace[0]).toBe('prove')
+      expect(h.fetch.mock.calls[1]?.[0]).toMatchObject({ node: h.node(1) })
+      expect(h.appliedPositions).toEqual(['10', '20'])
+    }
+  },
+)
+
+test.each(['unchanged', 'landed', 'recovered'] as const)(
+  'replacement reconciles a rejected apply when adoption is %s',
+  async (state) => {
+    const h = fixture()
+    const original = h.apply.getMockImplementation()
+    if (original == null) throw new Error('Missing fixture apply')
+    const candidate = h.message({ at: 0, position: '10' })
+    h.page({ at: 0, messages: [candidate] })
+    h.apply.mockImplementationOnce(async (message) => {
+      if (state !== 'unchanged') await original(message)
+      throw new Error('apply rejected')
+    })
+    await expect(h.walker.walk()).rejects.toThrow('apply rejected')
+    if (state === 'recovered') {
+      await original(h.message({ at: 1, position: '20' }))
+      await h.proofs.proveInstalled()
+      await h.outbox.putCommitCursor(h.cursor(2, null))
+    }
+    h.trace.length = 0
+    if (state === 'unchanged') {
+      await expect(h.walker.replace()).rejects.toThrow('unresolved')
+      await expect(h.walker.walk()).rejects.toThrow('unresolved')
+      expect(h.fetch).toHaveBeenCalledOnce()
+      expect(h.apply).toHaveBeenCalledOnce()
+      expect(h.writes).toEqual([])
+      expect(h.prove).not.toHaveBeenCalled()
+    } else {
+      await h.walker.replace()
+      await h.walker.walk()
+      const at = state === 'landed' ? 1 : 2
+      expect(h.fetch.mock.calls[1]?.[0]).toMatchObject({ node: h.node(at) })
+      expect(h.slot().proved?.nodeID).toBe(h.node(at))
+      expect(await h.outbox.getCommitCursor()).toEqual(h.cursor(at, null))
+      if (state === 'landed')
+        expect(h.trace.slice(0, 8)).toEqual([
+          'prove',
+          'save',
+          'cursor',
+          'replace',
+          'cursor',
+          'prepare',
+          'afterAdvance',
+          `fetch:${h.node(1)}`,
+        ])
+    }
+  },
+)
