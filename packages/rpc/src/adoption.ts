@@ -308,13 +308,19 @@ export function createAdoptionCoordinator(
   }
 
   function start(): void {
-    if (working || abort.signal.aborted || securityBlock) return
+    const current = pass
+    if (current == null || working || abort.signal.aborted || securityBlock) return
     working = true
     track(
       params
         .runInLane(async () => {})
         .then(() => work())
-        .catch((error: unknown) => report(error, pass?.trigger ?? 'timer'))
+        .catch((error: unknown) => {
+          current.owed = []
+          retry = true
+          arm()
+          report(error, current.trigger)
+        })
         .finally(() => {
           working = false
           if (hostRequested && !abort.signal.aborted) {

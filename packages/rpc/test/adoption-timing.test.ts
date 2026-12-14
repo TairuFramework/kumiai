@@ -8,6 +8,97 @@ import { deferred } from './fixtures/single-connection-host.js'
 
 afterEach(() => vi.useRealTimers())
 
+test.each(['timer', 'hostRequest', 'dispose'] as const)(
+  'a rejected background barrier retains duties and waits for %s',
+  async (trigger) => {
+    vi.useFakeTimers()
+    const f = await adoptionFixture()
+    const error = new Error('lane recovery failed')
+    let barriers = 0
+    let failing = true
+    f.params.runInLane = (work) =>
+      f.runInLane(async () => {
+        if (failing) {
+          barriers++
+          await new Promise((resolve) => setTimeout(resolve, 1))
+          throw error
+        }
+        return work()
+      })
+    const c = f.create()
+    try {
+      expect(await c.checkInLane({ trigger: 'startup' })).toEqual({
+        state: 'ready',
+        pending: 1,
+      })
+      await vi.advanceTimersByTimeAsync(10)
+      expect(barriers).toBe(1)
+      expect(f.errors).toEqual([error])
+      expect(f.requests).toEqual([])
+      expect(f.controlAttempts).toEqual([])
+      expect(await f.storage.restart().list()).toEqual([f.record])
+      await c.drained()
+      if (trigger === 'dispose') {
+        c.dispose()
+        await c.drained()
+        expect(vi.getTimerCount()).toBe(0)
+        return
+      }
+      failing = false
+      if (trigger === 'timer') {
+        await vi.advanceTimersByTimeAsync(59_989)
+        expect(f.requests).toEqual([])
+        await vi.advanceTimersByTimeAsync(1)
+      } else await c.reconcile({ trigger })
+      await c.drained()
+      expect(f.requests).toHaveLength(1)
+      expect(f.controls).toHaveLength(1)
+      expect(await f.storage.port.list()).toEqual([])
+    } finally {
+      c.dispose()
+      await vi.advanceTimersByTimeAsync(1)
+      await c.drained()
+    }
+  },
+)
+
+test('a rejected background barrier still starts a newer reconciliation pass', async () => {
+  const f = await adoptionFixture()
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  const error = new Error('lane recovery failed')
+  let first = true
+  f.params.runInLane = (work) =>
+    f.runInLane(async () => {
+      if (first) {
+        first = false
+        entered.resolve()
+        await release.promise
+        expect(await c.checkInLane({ trigger: 'reconnect' })).toEqual({
+          state: 'ready',
+          pending: 1,
+        })
+        throw error
+      }
+      return work()
+    })
+  const c = f.create()
+  try {
+    await c.checkInLane({ trigger: 'startup' })
+    await entered.promise
+    release.resolve()
+    await c.drained()
+    expect(f.errors).toEqual([error])
+    expect(f.requests).toHaveLength(1)
+    expect(f.controls).toHaveLength(1)
+    expect(await f.storage.port.list()).toEqual([])
+  } finally {
+    release.resolve()
+    c.dispose()
+    await c.drained()
+  }
+})
+
 test('an overlapping lifecycle check preserves the timer and only its firing advances backoff', async () => {
   vi.useFakeTimers()
   const f = await adoptionFixture()
