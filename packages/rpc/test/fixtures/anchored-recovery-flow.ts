@@ -13,7 +13,8 @@ import { createHubLike } from '@kumiai/hub-client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
-import { fromB64U, toB64, toB64U } from '@sozai/codec'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { fromB64U, fromUTF, toB64, toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 import { expect, onTestFinished, vi } from 'vitest'
 
@@ -55,11 +56,11 @@ import { inboxTopic } from '../../src/topic.js'
 import { createTopicBindings } from '../../src/topic-bindings.js'
 import { createTopicResolver } from '../../src/topic-resolver.js'
 import { createFakeCrypto, fakeEpochSecret } from './fake-crypto.js'
-import { createMemoryGroupMLS } from './memory-group-mls.js'
+import { createMemoryGroupMLS, type MemoryGroupMLS, memoryNextLineage } from './memory-group-mls.js'
 import { createMemoryAppOutbox } from './outbox.js'
 
 export async function recoveryFlowFixture(
-  options: { localEpoch?: number; parentEpoch?: number } = {},
+  options: { localEpoch?: number; parentEpoch?: number; distinctBranches?: boolean } = {},
 ) {
   const localEpoch = options.localEpoch ?? 0
   const parentEpoch = options.parentEpoch ?? 0
@@ -115,13 +116,23 @@ export async function recoveryFlowFixture(
   const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
   const anchor = { genesisKey: genesis.publicKey, initialControllerKey: null }
   const secret = new Uint8Array(32).fill(11)
-  const key = (epoch: number) =>
-    hubKeyPairFromSeed(fakeEpochSecret({ epoch, label: 'kumiai/hub-epoch-key/v1' }))
+  const hubEpochSeed = ({ epoch, lineage }: { epoch: number; lineage: string }) =>
+    fakeEpochSecret({
+      epoch,
+      label: 'kumiai/hub-epoch-key/v1',
+      ...(options.distinctBranches ? { base: sha256(fromUTF(lineage)) } : {}),
+    })
+  const branches = new Map<number, string>([
+    [parentEpoch, toB64U(sha256(fromUTF(JSON.stringify(['memory-group', parentEpoch]))))],
+  ])
+  const key = (epoch: number, lineage = branches.get(epoch) ?? bob.snapshot().lineage) =>
+    hubKeyPairFromSeed(hubEpochSeed({ epoch, lineage }))
   const chainID = deriveChainID(genesis.publicKey)
   const node = (epoch: number) => toB64U(deriveNodeID({ chainID, publicKey: key(epoch).publicKey }))
   const members = [device.id, responder.id]
   const bob = createMemoryGroupMLS({
     epoch: parentEpoch,
+    hubEpochSeed,
     localDID: responder.id,
     members,
     hubAnchor: anchor,
@@ -129,6 +140,7 @@ export async function recoveryFlowFixture(
   })
   let durableMLS = createMemoryGroupMLS({
     epoch: localEpoch,
+    hubEpochSeed,
     localDID: device.id,
     members,
     hubAnchor: anchor,
@@ -187,6 +199,7 @@ export async function recoveryFlowFixture(
     prepare: async () => {},
     lifecycle: async () => {},
     build: async () => {},
+    apply: async () => {},
   }
   let verdict:
     | 'confirmed'
@@ -217,11 +230,22 @@ export async function recoveryFlowFixture(
     rearm(topicID)
   })
   const controller = new AbortController()
+  const outbox = createMemoryAppOutbox()
+  const cursorWrite = outbox.putCommitCursor.bind(outbox)
+  vi.spyOn(outbox, 'putCommitCursor').mockImplementation(async (value) => {
+    order.push('childCursor')
+    await cursorWrite(value)
+  })
   const reopen = () => {
     journal.revive()
-    const crypto = createFakeCrypto({ epoch: durableMLS.epoch, hubAnchor: anchor })
-    const mls = createMemoryGroupMLS({
+    const crypto = createFakeCrypto({
+      epoch: durableMLS.epoch,
+      hubAnchor: anchor,
+      hubEpochSeed: (epoch) => hubEpochSeed({ epoch, lineage: mls.snapshot().lineage }),
+    })
+    const mls: MemoryGroupMLS = createMemoryGroupMLS({
       restore: durableMLS,
+      hubEpochSeed,
       onAdvance: (epoch) => crypto.setEpoch(epoch),
     })
     mls.exportRecoverySecret = () => secret.slice()
@@ -245,12 +269,6 @@ export async function recoveryFlowFixture(
       now: () => now,
       signal: controller.signal,
       exportRecoverySecret: async () => secret.slice(),
-    })
-    const outbox = createMemoryAppOutbox()
-    const cursor = outbox.getCommitCursor.bind(outbox)
-    vi.spyOn(outbox, 'getCommitCursor').mockImplementation(async () => {
-      order.push('childCursor')
-      return cursor()
     })
     const bindings = createTopicBindings({
       source: 'hub:recovery',
@@ -296,6 +314,7 @@ export async function recoveryFlowFixture(
       },
       signal: controller.signal,
       apply: async (message) => {
+        if (message.senderDID === responder.id) await hooks.apply()
         const commit = decodeCommitFrame(decodeHandshakeFrame(message.payload).payload).commit
         const result = await mls.processCommit({
           commit,
@@ -434,7 +453,7 @@ export async function recoveryFlowFixture(
               }),
             })
             if (verdict === 'unconfirmed') return
-            if (verdict === 'confirmed' && bob.epoch() === parentEpoch) {
+            if (verdict === 'confirmed' && bob.epoch() === pending.epoch - 1) {
               const delegated = record.attempt.delegated
               if (delegated == null) throw new Error('Missing delegation')
               const result = await bob.processCommit({
@@ -539,6 +558,8 @@ export async function recoveryFlowFixture(
         await hooks.build()
         await runtime.rebuildEpoch()
       },
+      requestKeyExpired: (record: OpenRecoveryRecord) =>
+        Date.now() >= (requestKeyExpiry.get(record.attempt.requestID) ?? 0),
       requestFresh: async () => {
         order.push('requestFresh')
         const fresh = await makeCandidate(mls)
@@ -555,6 +576,7 @@ export async function recoveryFlowFixture(
       slots,
       save,
       walker,
+      outbox,
       applied,
       bindings,
       effects,
@@ -562,9 +584,11 @@ export async function recoveryFlowFixture(
       preparationTopicID: resolver.resolve(preparationTag),
     }
   }
+  const requestKeyExpiry = new Map<string, number>()
   let candidateIndex = 0
   const makeCandidate = async (mls: ReturnType<typeof createMemoryGroupMLS>) => {
     const requestID = `request-${candidateIndex++}`
+    requestKeyExpiry.set(requestID, Date.now() + 120_000)
     const request = await mls.createRecoveryRequest({ purpose: 'rejoin', requestID })
     const sealed = await bob.sealGroupInfo(request)
     const pending = await createMemoryGroupMLSApply(mls, { requestID, sealed })
@@ -665,18 +689,21 @@ export async function recoveryFlowFixture(
     await receiving
   })
   const candidate = await makeCandidate(current.mls)
-  const publishMemberCommit = async () => {
-    const at = bob.epoch()
+  const publishMemberCommit = async (member = bob) => {
+    const at = member.epoch()
     const writerChain = responderAdapter.chain
     if (writerChain == null) throw new Error('Missing member chain')
     await writerChain.prove({
       proof: encodeSignedHubStatement(
         signHubStatement({
-          secretKey: key(at).secretKey,
+          secretKey: key(at, member.snapshot().lineage).secretKey,
           statement: {
             kind: 'proof',
             chainID,
-            node: deriveNodeID({ chainID, publicKey: key(at).publicKey }),
+            node: deriveNodeID({
+              chainID,
+              publicKey: key(at, member.snapshot().lineage).publicKey,
+            }),
             audience: serverIdentity.id,
             requesterDID: responder.id,
             issuedAt: Math.floor(now / 1000),
@@ -684,20 +711,31 @@ export async function recoveryFlowFixture(
         }),
       ),
     })
-    const parent = (await writerChain.info({ chainID: identity.chainID, nodes: [node(at)] }))
-      .nodes?.[0]
+    const parent = (
+      await writerChain.info({
+        chainID: identity.chainID,
+        nodes: [
+          toB64U(
+            deriveNodeID({ chainID, publicKey: key(at, member.snapshot().lineage).publicKey }),
+          ),
+        ],
+      })
+    ).nodes?.[0]
     if (parent == null) throw new Error('Missing member parent')
-    const commit = bob.buildCommit()
+    const commit = member.buildCommit()
     const publishID = `member-${at}`
     const rotation = encodeSignedHubStatement(
       signHubStatement({
-        secretKey: key(at).secretKey,
+        secretKey: key(at, member.snapshot().lineage).secretKey,
         statement: {
           kind: 'rotation',
           chainID,
-          parent: deriveNodeID({ chainID, publicKey: key(at).publicKey }),
+          parent: deriveNodeID({
+            chainID,
+            publicKey: key(at, member.snapshot().lineage).publicKey,
+          }),
           epoch: at + 1,
-          childKey: key(at + 1).publicKey,
+          childKey: key(at + 1, memoryNextLineage(member.snapshot().lineage, commit)).publicKey,
           handover: null,
           committerDID: responder.id,
           commitTopic: identity.commitTopicID,
@@ -718,7 +756,8 @@ export async function recoveryFlowFixture(
       publishID,
       transition: { rotation, handover: null, delegation: null },
     })
-    bob.adopt(commit)
+    member.adopt(commit)
+    branches.set(member.epoch(), member.snapshot().lineage)
     return result.sequenceID
   }
   return {

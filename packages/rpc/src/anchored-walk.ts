@@ -20,6 +20,8 @@ export type AnchoredCommitWalker = {
   walk(): Promise<boolean>
   receive(message: StoredMessage): Promise<void>
   replace(): Promise<void>
+  adoptRecovery(adopt: () => Promise<boolean>): Promise<boolean>
+  replaceAfterRecovery(installed: ProvedPosition): Promise<void>
   drained(): Promise<void>
 }
 export type AnchoredCommitWalkerParams = {
@@ -349,6 +351,58 @@ export function createAnchoredCommitWalker(
   }
   return {
     walk: () => enqueue(walk),
+    adoptRecovery: (adopt) => enqueue(adopt),
+    replaceAfterRecovery: (installed) => {
+      generation++
+      selected = undefined
+      return enqueue(async () => {
+        const { chain, audience, check } = context()
+        await params.proofs.checkSaved()
+        check()
+        const current = await params.proofs.position()
+        check()
+        const epoch = await params.mls.readEpoch()
+        check()
+        if (
+          installed.audience !== audience ||
+          installed.chainID !== identity.chainID ||
+          installed.epoch !== epoch ||
+          current.audience !== installed.audience ||
+          current.chainID !== installed.chainID ||
+          current.nodeID !== installed.nodeID ||
+          current.epoch !== installed.epoch
+        )
+          protocol('Recovery walk position differs')
+        const cursor: CommitCursor = {
+          source: params.source,
+          position: null,
+          epoch,
+          authority: key(installed).authority,
+        }
+        const matches = (value: CommitCursor | null) =>
+          value?.source === cursor.source &&
+          value.epoch === cursor.epoch &&
+          value.position === null &&
+          value.stranded !== true &&
+          value.authority?.audience === audience &&
+          value.authority.chainID === installed.chainID &&
+          value.authority.nodeID === installed.nodeID
+        const previous = await params.outbox.getCommitCursor()
+        check()
+        if (!matches(previous)) await params.outbox.putCommitCursor(cursor)
+        check()
+        const saved = await params.outbox.getCommitCursor()
+        check()
+        if (!matches(saved)) protocol('Recovery cursor persistence is unresolved')
+        coverage.clear()
+        coverage.set(keyID(installed), cursor)
+        rejected = undefined
+        pendingAdvance = undefined
+        stranded = false
+        connection = chain
+        selected = { installed: structuredClone(installed), after: null, prepared: false }
+      })
+    },
     receive: (message) =>
       enqueue(async () => {
         const { check } = context()

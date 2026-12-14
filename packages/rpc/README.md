@@ -542,7 +542,11 @@ that installed handle and saves its exact-node proof through the anchor slot que
 awaiting preparation, rearming the commit topic, checking the lifecycle, building the runtime,
 and clearing the recovery record, in that order. Preparation supplies the child-qualified
 cursor and page replacement and anchor preparation; confirmation, adoption and restart
-selection belong to the caller. The tail never reconstructs a candidate from journal or hub bytes.
+selection belong to the caller. Confirmed recovery uses an explicit walker replacement that
+persists fresh child-qualified coverage before retiring the prior page and stranded state.
+Ordinary mismatched cursors still strand; only the installed recovery path resets coverage.
+Rejected cursor writes block build and clear until durable readback resolves them. The tail
+never reconstructs a candidate from journal or hub bytes.
 
 Failures preserve the recovery record until runtime build succeeds and leave owed intent
 unchanged. A rejected save or clear may already have landed: resume from durable installed
@@ -561,8 +565,11 @@ is cleared without abandonment; an unresolved lookup retains it. HeadMismatch ob
 request and delegation against the explicit parent's current head.
 
 Refused or unconfirmed candidates cannot install or prove themselves. Unconfirmed retries keep
-their exact attempt and request authority; the request/confirmation owner retains key-expiry
-and refusal holds. Renewal refusals mark a binding unusable only after abandonment is durable.
+their exact attempt and request authority; the request owner supplies its expiry decision to
+the flow. On expiry the flow retains owed intent, durably abandons the accepted attempt,
+discards the candidate and obtains fresh authority on the same flow. An uncertain abandonment
+blocks replacement until the durable journal resolves it. The owner retains refusal holds.
+Renewal refusals mark a binding unusable only after abandonment is durable.
 Existing installed possession and rendezvous authority survive refusal, so authorised catch-up
 can still follow a winning sibling. Guarded fetch acknowledgements establish commit binding
 evidence for their source, audience and chain; wire frames need not repeat that binding. Topic,
@@ -574,3 +581,9 @@ subscription keep their authority checks, and frame size, disposal and publicati
 still apply. After installed child proof persistence, targeted `rearmTopic(commitTopicID)`
 retries both hub refusals and local proof-factory refusals with the retained factory.
 Already-active subscriptions keep their factory. Broader reauthorization remains a host action.
+
+Recovery captures the starting installed MLS identity and rechecks it after intent work at
+the walker's serialized adoption boundary. Intervening catch-up, including a different
+same-epoch state, abandons the obsolete candidate without replacing the newer handle.
+An installed fingerprint belonging to the candidate still allows idempotent adoption retries
+to finish outstanding persistence effects.

@@ -27,6 +27,7 @@ import type {
   HubAnchorKeys,
   OpenedRecoveryVerdict,
   PendingRecovery,
+  PendingRecoveryDelegation,
   RecoveryVerdict,
   RosterEntry,
 } from '../../src/crypto.js'
@@ -159,6 +160,7 @@ export type MemoryGroupMLSRestartOverrides = {
 }
 
 export type MemoryGroupMLSOptions = {
+  hubEpochSeed?: (params: { epoch: number; lineage: string }) => Uint8Array
   recoveryDelegateKey?: () => HubKeyPair
   hubAnchor?: HubAnchorKeys | null
   restore?: MemoryGroupMLSSnapshot
@@ -437,6 +439,10 @@ async function openWithKey({
   return xorWith(ct, keystream(concatBytes(shared, enc, context), ct.length))
 }
 
+export function memoryNextLineage(held: string, commit: Uint8Array): string {
+  return toB64U(sha256(concatBytes(fromUTF(held), sha256(commit))))
+}
+
 export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}): MemoryGroupMLS {
   const restored =
     creationOptions.restore == null ? undefined : structuredClone(creationOptions.restore)
@@ -524,8 +530,9 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       })
   const groupID = options.groupID ?? 'memory-group'
   let lineage = options.lineage ?? toB64U(sha256(fromUTF(JSON.stringify([groupID, epoch]))))
-  const nextLineage = (held: string, commit: Uint8Array): string =>
-    toB64U(sha256(concatBytes(fromUTF(held), sha256(commit))))
+  const hubEpochSeed = (at: number, branch: string) =>
+    options.hubEpochSeed?.({ epoch: at, lineage: branch }) ??
+    fakeEpochSecret({ epoch: at, label: 'kumiai/hub-epoch-key/v1', length: 32 })
   type ConfirmationKeyAtParams = {
     at: number
     position: string
@@ -663,7 +670,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
   }
 
   const advance = (to: number, commit: Uint8Array): void => {
-    lineage = nextLineage(lineage, commit)
+    lineage = memoryNextLineage(lineage, commit)
     epoch = to
     handshakeGeneration = 0
     options.onAdvance?.(epoch)
@@ -944,12 +951,10 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
         } else {
           if (transition == null) throw new Error('Missing transition')
           const chainID = deriveChainID(hubAnchor.genesisKey)
-          const keyAt = (at: number) =>
-            hubKeyPairFromSeed(
-              fakeEpochSecret({ epoch: at, label: 'kumiai/hub-epoch-key/v1', length: 32 }),
-            )
-          const parentKey = keyAt(epoch)
-          const childKey = keyAt(epoch + 1)
+          const parentKey = hubKeyPairFromSeed(hubEpochSeed(epoch, lineage))
+          const childKey = hubKeyPairFromSeed(
+            hubEpochSeed(epoch + 1, memoryNextLineage(lineage, commit)),
+          )
           try {
             const parent = deriveNodeID({ chainID, publicKey: parentKey.publicKey })
             const delegation =
@@ -1167,9 +1172,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
     },
     async sealGroupInfo(request: Uint8Array) {
       const to = authorize({ request, label: 'sealGroupInfo' })
-      const parentKey = hubKeyPairFromSeed(
-        fakeEpochSecret({ epoch, label: 'kumiai/hub-epoch-key/v1' }),
-      )
+      const parentKey = hubKeyPairFromSeed(hubEpochSeed(epoch, lineage))
       let delegation: string | undefined
       try {
         if (to.delegateKey != null && hubAnchor != null) {
@@ -1263,7 +1266,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
           closed = true
           delegate?.secretKey.fill(0)
         }
-        let delegated: PendingRecovery['delegated'] = null
+        let authorizedDelegation: Omit<PendingRecoveryDelegation, 'child' | 'childKey'> | undefined
         if (delegate != null) {
           if (info.delegation == null || info.parentKey == null || hubAnchor == null) return null
           const chainID = deriveChainID(hubAnchor.genesisKey)
@@ -1283,15 +1286,9 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
             statement.requesterDID !== normalizeDID(localDID ?? '')
           )
             return null
-          const child = hubKeyPairFromSeed(
-            fakeEpochSecret({ epoch: info.epoch + 1, label: 'kumiai/hub-epoch-key/v1' }),
-          )
-          child.secretKey.fill(0)
-          delegated = {
+          authorizedDelegation = {
             chainID,
             parent: statement.parent,
-            child: deriveNodeID({ chainID, publicKey: child.publicKey }),
-            childKey: child.publicKey,
             delegation: fromB64U(info.delegation),
             notAfter: statement.notAfter,
           }
@@ -1327,6 +1324,21 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
                 }),
           },
         })
+        let delegated: PendingRecovery['delegated'] = null
+        if (authorizedDelegation != null) {
+          const child = hubKeyPairFromSeed(
+            hubEpochSeed(info.epoch + 1, memoryNextLineage(info.lineage, commit)),
+          )
+          child.secretKey.fill(0)
+          delegated = {
+            ...authorizedDelegation,
+            child: deriveNodeID({
+              chainID: authorizedDelegation.chainID,
+              publicKey: child.publicKey,
+            }),
+            childKey: child.publicKey,
+          }
+        }
         transferred = true
         return {
           delegated: structuredClone(delegated),
@@ -1394,7 +1406,7 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
               at: info.epoch + 1,
               position,
               digest: commitDigest,
-              lineage: nextLineage(info.lineage, commit),
+              lineage: memoryNextLineage(info.lineage, commit),
             })
             tuple = { position, commitDigest, tag: tagFor(key, requestID) }
             return key

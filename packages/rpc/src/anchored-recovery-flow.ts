@@ -41,6 +41,7 @@ export type AnchoredRecoveryFlowParams = {
   checkLifecycle: () => Promise<void>
   buildRuntime: () => Promise<void>
   requestFresh: () => Promise<void>
+  requestKeyExpired: (record: OpenRecoveryRecord) => boolean
   signal: AbortSignal
 }
 export function createAnchoredRecoveryFlow(
@@ -50,6 +51,8 @@ export function createAnchoredRecoveryFlow(
     record: OpenRecoveryRecord
     pending: PendingRecovery
     confirmed: boolean
+    started: { epoch: number; fingerprint: Uint8Array }
+    abandoning?: { fresh: boolean }
     renewalRefused?: boolean
   }
   let candidate: Candidate | undefined
@@ -92,6 +95,18 @@ export function createAnchoredRecoveryFlow(
     previous?.pending.onDiscarded()
     if (previous != null) params.mls.discardRecoveryRequest(previous.record.attempt.requestID)
   }
+  const state = async (record: OpenRecoveryRecord) => {
+    const derived = await params.mls.confirmationKey({
+      position: '0',
+      commitDigest: toB64U(record.identity),
+    })
+    try {
+      check()
+      return { epoch: derived.epoch, fingerprint: recoveryAdoptionFingerprint(derived.key) }
+    } finally {
+      derived.key.fill(0)
+    }
+  }
   const installed = async (record: OpenRecoveryRecord): Promise<boolean> => {
     if (record.position == null || record.fingerprint == null) return false
     const derived = await params.mls.confirmationKey({
@@ -117,7 +132,14 @@ export function createAnchoredRecoveryFlow(
       commitTopicID: params.commitTopicID,
       signal: params.signal,
       prepare: async () => {
-        await params.walker.replace()
+        const position = await params.proofs.position()
+        check()
+        if (
+          position.nodeID !== record.attempt.delegated?.child ||
+          position.epoch !== record.attempt.epoch
+        )
+          throw new Error('Installed recovery child differs')
+        await params.walker.replaceAfterRecovery(position)
         check()
         await params.prepare()
       },
@@ -129,6 +151,7 @@ export function createAnchoredRecoveryFlow(
     return true
   }
   const abandon = async (record: OpenRecoveryRecord, fresh: boolean): Promise<boolean> => {
+    if (candidate?.record.publishID === record.publishID) candidate.abandoning = { fresh }
     await retainIntent(record)
     if (record.position == null) throw new Error('Missing accepted recovery position')
     await params.journal.markAbandoned({ publishID: record.publishID, position: record.position })
@@ -162,6 +185,7 @@ export function createAnchoredRecoveryFlow(
   const continueCandidate = async (current: Candidate): Promise<boolean> => {
     const { record, pending } = current
     if (!(await publication(record))) return false
+    if (current.abandoning != null) return abandon(record, current.abandoning.fresh)
     const position = record.position
     if (position == null) throw new Error('Missing recovery position')
     const key = await pending.confirmationKey({ position, commitDigest: toB64U(record.identity) })
@@ -178,7 +202,8 @@ export function createAnchoredRecoveryFlow(
         check()
         if (outcome.kind === 'error') throw outcome.error
         if (outcome.kind === 'disposed') throw new Error('Recovery confirmation disposed')
-        if (outcome.kind === 'unconfirmed') return false
+        if (outcome.kind === 'unconfirmed')
+          return params.requestKeyExpired(record) ? abandon(record, true) : false
         if (outcome.kind !== 'confirmed') {
           if (outcome.kind === 'refused' && ['binding', 'lapse', 'floor'].includes(outcome.refusal))
             current.renewalRefused = true
@@ -193,9 +218,23 @@ export function createAnchoredRecoveryFlow(
     }
     await params.reconcileIntent(record)
     check()
-    await params.adopt(pending)
-    check()
-    if (!(await installed(record))) throw new Error('Recovery adoption is unresolved')
+    const adopted = await params.walker.adoptRecovery(async () => {
+      const currentState = await state(record)
+      if (
+        !(
+          currentState.epoch === current.started.epoch &&
+          sameKey(currentState.fingerprint, current.started.fingerprint)
+        ) &&
+        !(await installed(record))
+      )
+        return false
+      check()
+      await params.adopt(pending)
+      check()
+      if (!(await installed(record))) throw new Error('Recovery adoption is unresolved')
+      return true
+    })
+    if (!adopted) return abandon(record, true)
     return finish(record)
   }
   const resume = async (): Promise<boolean> => {
@@ -217,7 +256,9 @@ export function createAnchoredRecoveryFlow(
       await retainIntent(record)
       if (candidate?.record.publishID === record.publishID && candidate.renewalRefused)
         candidate.pending.markBindingUnusable()
+      const fresh = candidate?.record.publishID === record.publishID && candidate.abandoning?.fresh
       discard()
+      if (fresh) await params.requestFresh()
       return false
     }
     if (candidate?.record.publishID === record.publishID) {
@@ -234,6 +275,7 @@ export function createAnchoredRecoveryFlow(
     attempt: ({ record, pending }) =>
       enqueue(async () => {
         const opened = openRecoveryRecord(structuredClone(record))
+        const started = await state(opened)
         if (
           opened.attempt.delegated == null ||
           pending.delegated == null ||
@@ -265,7 +307,7 @@ export function createAnchoredRecoveryFlow(
           })
         check()
         await loadIntent()
-        candidate = { record: opened, pending, confirmed: false }
+        candidate = { record: opened, pending, confirmed: false, started }
         await params.journal.put({
           publishID: opened.publishID,
           identity: opened.identity,
