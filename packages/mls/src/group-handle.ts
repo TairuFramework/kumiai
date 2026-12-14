@@ -6,6 +6,7 @@ import {
   normalizeDID,
 } from '@kokuin/token'
 import { createMutex, type Mutex, maybeYield } from '@sozai/async'
+import { LRUCache } from '@sozai/cache'
 import { toB64 } from '@sozai/codec'
 import { EventEmitter, type EventsSource } from '@sozai/event'
 
@@ -191,7 +192,7 @@ async function computeAdmission(
   )
 }
 
-const HISTORICAL_REGISTRIES = new WeakMap<GroupHandle, Map<string, DeviceRegistry>>()
+const HISTORICAL_REGISTRIES = new WeakMap<GroupHandle, LRUCache<string, DeviceRegistry>>()
 
 export type RegistryAtParams = YieldOptions & {
   group: GroupHandle
@@ -205,7 +206,7 @@ export async function registryAt({
 }: RegistryAtParams): Promise<DeviceRegistry> {
   let cache = HISTORICAL_REGISTRIES.get(group)
   if (cache == null) {
-    cache = new Map()
+    cache = new LRUCache({ maxEntries: 8 })
     HISTORICAL_REGISTRIES.set(group, cache)
   }
   const key = toB64(head)
@@ -233,10 +234,6 @@ export async function registryAt({
     })
   ).registry
   cache.set(key, registry)
-  if (cache.size > 8) {
-    const oldest = cache.keys().next().value
-    if (oldest != null) cache.delete(oldest)
-  }
   return registry
 }
 
@@ -266,8 +263,7 @@ export type GroupHandleEvents = {
 }
 
 export type SendAdmission =
-  | { epoch: number; admissible: true }
-  | { epoch: number; admissible: false; reason: 'lapsed' }
+  { epoch: number; admissible: true } | { epoch: number; admissible: false; reason: 'lapsed' }
 
 const EMITTERS = new WeakMap<GroupHandle, EventEmitter<GroupHandleEvents>>()
 
@@ -366,8 +362,10 @@ const VERIFIED_LEDGER_TOKENS = new WeakMap<
   { crypto: CryptoProvider | undefined; held: Array<HeldLedgerEntry | undefined> }
 >()
 export const VERIFIED_LEDGER_TOKEN_CACHE_SIZE = 4096
-type LedgerTokenCache = Map<string, VerifiedLedgerEntry>
-const DEFAULT_LEDGER_TOKEN_CACHE: LedgerTokenCache = new Map()
+type LedgerTokenCache = LRUCache<string, VerifiedLedgerEntry>
+const DEFAULT_LEDGER_TOKEN_CACHE: LedgerTokenCache = new LRUCache({
+  maxEntries: VERIFIED_LEDGER_TOKEN_CACHE_SIZE,
+})
 const PROVIDER_LEDGER_TOKEN_CACHES = new WeakMap<CryptoProvider, LedgerTokenCache>()
 
 function ledgerTokenCache(options?: CryptoOptions): LedgerTokenCache {
@@ -375,7 +373,7 @@ function ledgerTokenCache(options?: CryptoOptions): LedgerTokenCache {
   if (crypto == null) return DEFAULT_LEDGER_TOKEN_CACHE
   let cache = PROVIDER_LEDGER_TOKEN_CACHES.get(crypto)
   if (cache == null) {
-    cache = new Map()
+    cache = new LRUCache({ maxEntries: VERIFIED_LEDGER_TOKEN_CACHE_SIZE })
     PROVIDER_LEDGER_TOKEN_CACHES.set(crypto, cache)
   }
   return cache
@@ -388,8 +386,6 @@ function cachedLedgerEntry(
   const cache = ledgerTokenCache(options)
   const verified = cache.get(token)
   if (verified == null) return undefined
-  cache.delete(token)
-  cache.set(token, verified)
   try {
     assertTimeClaimsValid({ payload: decodeSignedToken(token).payload })
     return structuredClone(verified)
@@ -406,12 +402,7 @@ type CacheLedgerEntryParams = {
 
 function cacheLedgerEntry({ token, verified, options }: CacheLedgerEntryParams): void {
   const cache = ledgerTokenCache(options)
-  cache.delete(token)
   cache.set(token, structuredClone(verified))
-  if (cache.size > VERIFIED_LEDGER_TOKEN_CACHE_SIZE) {
-    const oldest = cache.keys().next().value
-    if (oldest != null) cache.delete(oldest)
-  }
 }
 
 async function verifyCachedLedgerEntry(
