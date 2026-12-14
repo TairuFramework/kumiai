@@ -1,0 +1,1145 @@
+import {
+  decodeHubStatement,
+  decodeSignedHubStatement,
+  deriveBoundTopicID,
+  deriveChainID,
+  deriveNodeID,
+  encodeSignedHubStatement,
+  hubKeyPairFromSeed,
+  signHubStatement,
+  verifyHubStatement,
+} from '@kumiai/hub-chain'
+import type { ChainNodeStatus, StoredMessage } from '@kumiai/hub-protocol'
+import type { HubFetchTopicResult, LogHub } from '@kumiai/hub-tunnel'
+import { fromB64U, toB64U } from '@sozai/codec'
+import { expect, test, vi } from 'vitest'
+
+import type { AnchorSlot } from '../src/anchor.js'
+import { createAnchorSlotQueue } from '../src/anchor-slot.js'
+import { createAnchoredCommitWalker } from '../src/anchored-walk.js'
+import type { CommitCursor } from '../src/app-outbox.js'
+import { classifyCommit, digestAppliedCommit } from '../src/classify.js'
+import { createHubMux } from '../src/hub-mux.js'
+import { createHubProofManager } from '../src/hub-proof.js'
+import type { InstalledNodeWatcher } from '../src/node-status.js'
+import type { StrandObservation } from '../src/peer-types.js'
+import type { TopicBindings } from '../src/topic-bindings.js'
+import { createFakeCrypto, fakeEpochSecret, signFakeRotation } from './fixtures/fake-crypto.js'
+import { createMemoryGroupMLS, encodeMemoryCommit } from './fixtures/memory-group-mls.js'
+import { createMemoryAppOutbox } from './fixtures/outbox.js'
+import { deferred } from './fixtures/single-connection-host.js'
+
+function fixture(epoch = 0) {
+  const source = 'hub:store'
+  const audience = 'did:key:hub'
+  const senderDID = 'did:key:sender'
+  const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(1))
+  const chainID = deriveChainID(genesis.publicKey)
+  const anchor = { genesisKey: genesis.publicKey, initialControllerKey: null }
+  const key = (at: number) =>
+    hubKeyPairFromSeed(fakeEpochSecret({ epoch: at, label: 'kumiai/hub-epoch-key/v1', length: 32 }))
+  const node = (at: number) => toB64U(deriveNodeID({ chainID, publicKey: key(at).publicKey }))
+  const identity = {
+    anchor,
+    chainID: toB64U(chainID),
+    commitTag: toB64U(new Uint8Array(32).fill(8)),
+    commitTopicID: deriveBoundTopicID({ chainID, tag: toB64U(new Uint8Array(32).fill(8)) }),
+    rendezvousTag: toB64U(new Uint8Array(32).fill(9)),
+    rendezvousTopicID: deriveBoundTopicID({ chainID, tag: toB64U(new Uint8Array(32).fill(9)) }),
+  }
+  const mls = createMemoryGroupMLS({
+    epoch,
+    hubAnchor: anchor,
+    localDID: 'did:key:receiver',
+    members: ['did:key:receiver', senderDID],
+  })
+  const crypto = createFakeCrypto({ epoch, hubAnchor: anchor })
+  const trace: Array<string> = []
+  const pages = new Map<string, HubFetchTopicResult>()
+  const statuses = new Map<string, ChainNodeStatus>()
+  const status = ({
+    at,
+    state = 'live',
+    adoptedChild = null,
+  }: {
+    at: number
+    state?: ChainNodeStatus['state']
+    adoptedChild?: string | null
+  }) => {
+    statuses.set(node(at), { nodeID: node(at), state, adoptedChild, head: null })
+  }
+  for (let i = 0; i < 5; i++) status({ at: i })
+  const genesisBytes = encodeSignedHubStatement(
+    signHubStatement({
+      secretKey: genesis.secretKey,
+      statement: {
+        kind: 'genesis',
+        chainID,
+        rootEpoch: 0,
+        rootKey: key(0).publicKey,
+        rendezvousKey: key(4).publicKey,
+        initialControllerKey: null,
+        commitTag: identity.commitTag,
+        rendezvousTag: identity.rendezvousTag,
+      },
+    }),
+  )
+  const fetch = vi.fn<LogHub['fetchTopic']>(async (query) => {
+    if (
+      query.requireBound !== identity.chainID ||
+      query.topicID !== identity.commitTopicID ||
+      query.node == null ||
+      query.bound !== true
+    )
+      throw new Error('unguarded fetch')
+    trace.push(`fetch:${query.node}`)
+    const page = pages.get(query.node) ?? { messages: [], head: null, oldest: null, gap: false }
+    return {
+      ...page,
+      messages: page.messages
+        .filter((message) => query.after == null || message.sequenceID > query.after)
+        .slice(0, query.limit),
+    }
+  })
+  let speculativeProofCalls = 0
+  const prove = vi.fn<NonNullable<LogHub['chain']>['prove']>(async ({ proof }) => {
+    const statement = verifyHubStatement({
+      signed: decodeSignedHubStatement(proof),
+      publicKey: key(mls.epoch()).publicKey,
+      kind: 'proof',
+    })
+    if (
+      statement.audience !== audience ||
+      statement.requesterDID !== 'did:key:receiver' ||
+      toB64U(statement.chainID) !== identity.chainID ||
+      toB64U(statement.node) !== node(mls.epoch())
+    )
+      throw new Error('invalid installed proof')
+    if (statuses.get(node(mls.epoch()))?.state == null) throw new Error('Unknown proof node')
+    if (mls.commits() === 0) speculativeProofCalls++
+    trace.push('prove')
+    return {
+      node: node(mls.epoch()),
+      live: statuses.get(node(mls.epoch()))?.state === 'live',
+      adoptedChild:
+        mls.epoch() === 0 ? null : (statuses.get(node(mls.epoch() - 1))?.adoptedChild ?? null),
+    }
+  })
+  const hub: LogHub = {
+    publish: async () => {
+      throw new Error('unexpected publish')
+    },
+    subscribe: async ({ topicID, requireBound }) => {
+      if (topicID !== identity.commitTopicID || requireBound !== identity.chainID)
+        throw new Error('unguarded subscription')
+    },
+    unsubscribe: async () => {},
+    receive: () => ({ async *[Symbol.asyncIterator]() {} }),
+    fetchTopic: fetch,
+    chain: {
+      audience,
+      register: async () => {
+        throw new Error('unexpected register')
+      },
+      bind: vi.fn(async () => {
+        throw new Error('unexpected bind')
+      }),
+      control: async () => {
+        throw new Error('unexpected control')
+      },
+      prove,
+      info: vi.fn<NonNullable<LogHub['chain']>['info']>(async ({ nodes = [] }) => ({
+        genesis: genesisBytes,
+        controllerKey: null,
+        controllerIndex: 0,
+        controllerSeq: 0,
+        handovers: [],
+        nodes: nodes.map((nodeID) =>
+          structuredClone(
+            statuses.get(nodeID) ?? { nodeID, state: null, adoptedChild: null, head: null },
+          ),
+        ),
+      })),
+    },
+  }
+  if (hub.chain == null) throw new Error('Missing fixture chain')
+  const chain = hub.chain
+  let slot: AnchorSlot = { anchor: { secret: new Uint8Array([8]), epoch: 0 }, proved: null }
+  const save = vi.fn(async (value: AnchorSlot) => {
+    trace.push('save')
+    slot = structuredClone(value)
+  })
+  const proofs = createHubProofManager({
+    identity,
+    crypto,
+    hub,
+    slots: createAnchorSlotQueue({ store: { load: async () => structuredClone(slot), save } }),
+    localDID: 'did:key:receiver',
+    now: () => 100000,
+    signal: new AbortController().signal,
+    exportRecoverySecret: async () => mls.exportRecoverySecret(),
+  })
+  const outbox = createMemoryAppOutbox()
+  const writes: Array<CommitCursor | null> = []
+  const get = outbox.getCommitCursor.bind(outbox)
+  outbox.getCommitCursor = vi.fn(async () => {
+    trace.push('replace')
+    return await get()
+  })
+  const put = outbox.putCommitCursor.bind(outbox)
+  outbox.putCommitCursor = vi.fn(async (cursor) => {
+    trace.push('cursor')
+    await put(cursor)
+    writes.push(structuredClone(cursor))
+  })
+  const trigger = vi.fn()
+  const watcher: InstalledNodeWatcher = {
+    trigger,
+    replace: vi.fn(),
+    check: async () => {
+      throw new Error('unexpected check')
+    },
+    dispose: () => {},
+    drained: async () => {},
+  }
+  const bindings: TopicBindings = {
+    prepare: vi.fn<TopicBindings['prepare']>(async ({ tag, historical }) => {
+      if (tag !== identity.commitTag || !historical) throw new Error('unexpected preparation')
+      trace.push('prepare')
+      return 'bound'
+    }),
+    guard: async () => {},
+    acknowledge: () => {},
+    guardRestored: async () => {},
+    drained: async () => {},
+  }
+  const appliedPositions: Array<string> = []
+  const confirmations: Array<string> = []
+  const verdicts: Array<string> = []
+  const strands: Array<StrandObservation> = []
+  const onStrand = vi.fn((observation: StrandObservation) => {
+    strands.push(observation)
+  })
+  const appliedByEpoch = new Map([
+    [
+      0,
+      {
+        sequenceID: '20',
+        digest: digestAppliedCommit(
+          encodeMemoryCommit({
+            epoch: 0,
+            committerDID: senderDID,
+            options: { external: true, nonce: 'installed' },
+          }),
+        ),
+      },
+    ],
+  ])
+  const apply = vi.fn(async (message: StoredMessage) => {
+    trace.push('apply')
+    const header = await mls.readCommitHeader(message.payload)
+    const disposition = classifyCommit({
+      header,
+      sequenceID: message.sequenceID,
+      commitDigest: digestAppliedCommit(message.payload),
+      state: { epoch: mls.epoch(), localDID: 'did:key:receiver', appliedByEpoch },
+    })
+    if (disposition.row === 'fork') {
+      if (disposition.branch === 'losing')
+        onStrand({
+          groupID: identity.commitTopicID,
+          position: message.sequenceID,
+          commitDigest: digestAppliedCommit(message.payload),
+          localEpoch: mls.epoch(),
+          claimedEpoch: header?.epoch ?? null,
+          kind: 'fork-losing',
+          confidence: 'observed',
+        })
+      else verdicts.push(message.sequenceID)
+      return { advanced: false, epochBefore: mls.epoch(), epochAfter: mls.epoch() }
+    }
+    const result = await mls.processCommit({
+      commit: message.payload,
+      context: { senderDID: message.senderDID },
+      ...(message.transition == null
+        ? {}
+        : { transition: { ...message.transition, topicID: message.topicID } }),
+    })
+    if (result.advanced) {
+      crypto.setEpoch(result.epochAfter)
+      appliedPositions.push(message.sequenceID)
+      appliedByEpoch.set(result.epochBefore, {
+        sequenceID: message.sequenceID,
+        digest: digestAppliedCommit(message.payload),
+      })
+      if (header?.external) {
+        await mls.confirmationKey({
+          position: message.sequenceID,
+          commitDigest: digestAppliedCommit(message.payload),
+        })
+        confirmations.push(message.sequenceID)
+      }
+    } else verdicts.push(`refused:${result.refusal}`)
+    return result
+  })
+  const drain = vi.fn(async () => {
+    trace.push('drain')
+  })
+  const afterAdvance = vi.fn(async () => {
+    trace.push('afterAdvance')
+  })
+  const onError = vi.fn()
+  const controller = new AbortController()
+  const mux = createHubMux({ hub, localDID: 'did:key:receiver', onReceiveEnded: () => {} })
+  const createWalker = () =>
+    createAnchoredCommitWalker({
+      source,
+      identity,
+      mux,
+      mls,
+      outbox,
+      proofs,
+      bindings,
+      watcher,
+      drain,
+      apply,
+      afterAdvance,
+      onError,
+      signal: controller.signal,
+    })
+  const walker = createWalker()
+  const message = ({
+    at,
+    position,
+    childKey = key(at + 1).publicKey,
+    external = true,
+  }: {
+    at: number
+    position: string
+    childKey?: Uint8Array
+    external?: boolean
+  }): StoredMessage => {
+    const signed = signFakeRotation({
+      epoch: at,
+      childEpoch: at + 1,
+      hubAnchor: anchor,
+      transcript: {
+        chainID,
+        committerDID: senderDID,
+        commitTopic: identity.commitTopicID,
+        expectedHead: null,
+        publishID: position,
+      },
+    })
+    const rotation = decodeHubStatement(signed.signed.statement)
+    if (rotation.kind !== 'rotation') throw new Error('unexpected rotation')
+    return {
+      sequenceID: position,
+      logPosition: position,
+      topicID: identity.commitTopicID,
+      senderDID,
+      nodeID: node(at),
+      binding: { chainID: identity.chainID, kind: 'commit' },
+      payload: encodeMemoryCommit({
+        epoch: at,
+        committerDID: senderDID,
+        options: { external, nonce: position },
+      }),
+      transition: {
+        rotation: encodeSignedHubStatement(
+          signHubStatement({ secretKey: key(at).secretKey, statement: { ...rotation, childKey } }),
+        ),
+        handover: null,
+        delegation: null,
+      },
+    }
+  }
+  const page = ({
+    at,
+    messages,
+    metadata = {},
+  }: {
+    at: number
+    messages: Array<StoredMessage>
+    metadata?: Partial<HubFetchTopicResult>
+  }) =>
+    pages.set(node(at), {
+      messages,
+      head: messages.at(-1)?.sequenceID ?? null,
+      oldest: messages[0]?.sequenceID ?? null,
+      gap: false,
+      ...metadata,
+    })
+  const cursor = (at: number, position: string | null = '05'): CommitCursor => ({
+    source,
+    epoch: at,
+    position,
+    authority: { audience, chainID: identity.chainID, nodeID: node(at) },
+  })
+  return {
+    walker,
+    createWalker,
+    source,
+    audience,
+    identity,
+    mls,
+    crypto,
+    hub,
+    chain,
+    mux,
+    node,
+    key,
+    status,
+    statuses,
+    pages,
+    page,
+    message,
+    fetch,
+    prove,
+    speculativeProofCalls: () => speculativeProofCalls,
+    save,
+    proofs,
+    outbox,
+    writes,
+    trigger,
+    bindings,
+    apply,
+    drain,
+    afterAdvance,
+    onError,
+    controller,
+    trace,
+    appliedPositions,
+    appliedByEpoch,
+    confirmations,
+    verdicts,
+    strands,
+    onStrand,
+    cursor,
+    slot: () => slot,
+  }
+}
+
+test('commit pages switch immediately to child coverage', async () => {
+  const h = fixture()
+  h.status({ at: 0, state: 'superseded', adoptedChild: h.node(1) })
+  h.page({
+    at: 0,
+    messages: [
+      h.message({ at: 0, position: '10' }),
+      h.message({ at: 0, position: '30', childKey: h.key(4).publicKey }),
+    ],
+  })
+  h.page({ at: 1, messages: [h.message({ at: 1, position: '20' })] })
+  expect.soft(await h.walker.walk()).toBe(true)
+  const firstChildFetch = h.fetch.mock.calls.find(([query]) => query.node === h.node(1))?.[0]
+  expect.soft(firstChildFetch).toMatchObject({
+    topicID: h.identity.commitTopicID,
+    node: h.node(1),
+    requireBound: h.identity.chainID,
+  })
+  expect.soft(firstChildFetch?.after).toBeUndefined()
+  expect.soft(h.appliedPositions).toEqual(['10', '20'])
+  const cursorAfterHiddenChild = h.writes.find((cursor) => cursor?.position === '20')
+  expect.soft(cursorAfterHiddenChild).toEqual(h.cursor(1, '20'))
+  const selectedChildKey = {
+    source: cursorAfterHiddenChild?.source,
+    topicID: firstChildFetch?.topicID,
+    authority: cursorAfterHiddenChild?.authority,
+  }
+  expect.soft(selectedChildKey).toEqual({
+    source: h.source,
+    topicID: h.identity.commitTopicID,
+    authority: { audience: h.audience, chainID: h.identity.chainID, nodeID: h.node(1) },
+  })
+  expect.soft(h.apply.mock.calls.some(([message]) => message.sequenceID === '30')).toBe(false)
+})
+
+test.each(
+  (['dead', 'excluded', 'unknown', 'failed'] as const).flatMap((variant) =>
+    (['10', '30'] as const).map((candidatePosition) => ({
+      variant,
+      candidatePosition,
+      installedPosition: '20',
+    })),
+  ),
+)(
+  'authenticated status defeats sibling position ordering: $variant ($candidatePosition, $installedPosition)',
+  async ({ variant, candidatePosition, installedPosition }) => {
+    const h = fixture(1)
+    const candidate = h.message({
+      at: 0,
+      position: candidatePosition,
+      childKey: h.key(4).publicKey,
+    })
+    h.status({ at: 0, state: 'superseded', adoptedChild: h.node(1) })
+    h.status({ at: 4, state: variant === 'unknown' ? null : variant === 'dead' ? 'dead' : 'live' })
+    if (variant === 'failed')
+      vi.spyOn(h.chain, 'info').mockRejectedValueOnce(new Error('lookup failed'))
+    await h.outbox.putCommitCursor(h.cursor(1, null))
+    await h.walker.replace()
+    const before = await h.outbox.getCommitCursor()
+    h.page({ at: 1, messages: [candidate, h.message({ at: 1, position: '40' })] })
+    await h.walker.walk()
+    expect(h.hub.chain?.info).toHaveBeenCalledWith({
+      chainID: h.identity.chainID,
+      nodes: [h.node(0), h.node(4)],
+    })
+    expect
+      .soft(h.apply.mock.calls.map(([message]) => message.sequenceID))
+      .toEqual(variant === 'unknown' || variant === 'failed' ? [] : ['40'])
+    expect
+      .soft(h.confirmations)
+      .toEqual(variant === 'unknown' || variant === 'failed' ? [] : ['40'])
+    expect.soft(h.verdicts).toEqual([])
+    expect.soft(h.strands).toEqual([])
+    expect.soft(h.speculativeProofCalls()).toBe(0)
+    expect.soft(h.writes.filter((cursor) => cursor?.stranded)).toEqual([])
+    if (variant === 'unknown' || variant === 'failed') {
+      expect(await h.outbox.getCommitCursor()).toEqual(before)
+      expect(h.prove).not.toHaveBeenCalled()
+      expect(h.fetch).toHaveBeenCalledOnce()
+    } else {
+      expect(h.prove).toHaveBeenCalledOnce()
+      expect(h.appliedPositions).not.toContain(candidatePosition)
+      expect(h.appliedByEpoch.get(0)?.sequenceID).toBe(installedPosition)
+    }
+  },
+)
+
+test('authenticated candidates are intercepted before legacy fork effects', async () => {
+  const h = fixture()
+  const dead = h.message({ at: 0, position: '10', childKey: h.key(3).publicKey })
+  const excluded = h.message({ at: 0, position: '20', childKey: h.key(4).publicKey })
+  h.status({ at: 0, state: 'superseded', adoptedChild: h.node(1) })
+  h.status({ at: 3, state: 'dead' })
+  h.page({ at: 0, messages: [dead, excluded, h.message({ at: 0, position: '30' })] })
+  await h.walker.walk()
+  expect(h.appliedPositions).toEqual(['30'])
+  expect.soft(h.apply.mock.calls.map(([message]) => message.sequenceID)).toEqual(['30'])
+  expect.soft(h.confirmations).toEqual(['30'])
+  expect.soft(h.verdicts).toEqual([])
+  expect.soft(h.strands).toEqual([])
+  expect.soft(h.speculativeProofCalls()).toBe(0)
+  expect.soft(h.writes.filter((cursor) => cursor?.stranded)).toEqual([])
+})
+
+test('every incoming advance drains proves saves and prepares before the next fetch', async () => {
+  const h = fixture()
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10', external: false })] })
+  h.page({ at: 1, messages: [h.message({ at: 1, position: '20', external: false })] })
+  await h.walker.walk()
+  expect(h.trace).toEqual([
+    'replace',
+    'prepare',
+    `fetch:${h.node(0)}`,
+    'drain',
+    'apply',
+    'prove',
+    'save',
+    'cursor',
+    'replace',
+    'cursor',
+    'prepare',
+    'afterAdvance',
+    `fetch:${h.node(1)}`,
+    'drain',
+    'apply',
+    'prove',
+    'save',
+    'cursor',
+    'replace',
+    'cursor',
+    'prepare',
+    'afterAdvance',
+    `fetch:${h.node(2)}`,
+  ])
+  expect(h.hub.chain?.bind).not.toHaveBeenCalled()
+  expect(h.slot().anchor.epoch).toBe(0)
+  expect(h.slot().proved?.nodeID).toBe(h.node(2))
+})
+
+test('off node deliveries and bound metadata never manufacture coverage', async () => {
+  const h = fixture(1)
+  await h.outbox.putCommitCursor(h.cursor(1))
+  await h.walker.replace()
+  const before = await h.outbox.getCommitCursor()
+  await h.walker.receive(h.message({ at: 0, position: '90' }))
+  expect(h.trigger).toHaveBeenCalledOnce()
+  expect(await h.outbox.getCommitCursor()).toEqual(before)
+  h.page({ at: 1, messages: [], metadata: { head: '99', oldest: '90' } })
+  await h.walker.walk()
+  expect(h.onError).not.toHaveBeenCalled()
+  expect(await h.outbox.getCommitCursor()).toEqual(before)
+  h.page({ at: 1, messages: [], metadata: { head: '99', oldest: null, gap: true } })
+  await h.walker.walk()
+  expect(h.onError).toHaveBeenCalledOnce()
+  expect(await h.outbox.getCommitCursor()).toEqual({ ...before, stranded: true })
+})
+
+test.each(
+  (['dead', 'excluded'] as const).flatMap((variant) =>
+    (['10', '30'] as const).map((loserPosition) => ({
+      variant,
+      loserPosition,
+      winnerPosition: '20',
+    })),
+  ),
+)(
+  'current parent skips $variant at $loserPosition and follows its adopted winner',
+  async ({ variant, loserPosition, winnerPosition }) => {
+    const h = fixture()
+    h.status({ at: 0, state: 'superseded', adoptedChild: h.node(1) })
+    h.status({ at: 4, state: variant === 'dead' ? 'dead' : 'live' })
+    const loser = h.message({ at: 0, position: loserPosition, childKey: h.key(4).publicKey })
+    const winner = h.message({ at: 0, position: winnerPosition })
+    h.page({
+      at: 0,
+      messages: [loser, winner].sort((a, b) => a.sequenceID.localeCompare(b.sequenceID)),
+    })
+    await h.walker.walk()
+    expect.soft(h.apply.mock.calls.map(([message]) => message.sequenceID)).toEqual([winnerPosition])
+    expect.soft(h.confirmations).toEqual([winnerPosition])
+    expect.soft(h.verdicts).toEqual([])
+    expect.soft(h.strands).toEqual([])
+    expect.soft(h.speculativeProofCalls()).toBe(0)
+    expect.soft(h.writes.filter((cursor) => cursor?.stranded)).toEqual([])
+    expect(h.prove).toHaveBeenCalledOnce()
+    expect(h.fetch.mock.calls[1]?.[0].node).toBe(h.node(1))
+  },
+)
+
+test.each(['parent', 'child', 'lookup'] as const)(
+  'unresolved current %s parks ahead of the winner without covering it',
+  async (variant) => {
+    const h = fixture()
+    h.status({ at: 0, state: 'superseded', adoptedChild: h.node(1) })
+    if (variant === 'parent') h.status({ at: 0, state: null })
+    if (variant === 'child') h.status({ at: 4, state: null })
+    if (variant === 'lookup')
+      vi.spyOn(h.chain, 'info').mockRejectedValueOnce(new Error('lookup failed'))
+    h.page({
+      at: 0,
+      messages: [
+        h.message({ at: 0, position: '10', childKey: h.key(4).publicKey }),
+        h.message({ at: 0, position: '20' }),
+      ],
+    })
+    await h.walker.walk()
+    expect(h.apply).not.toHaveBeenCalled()
+    expect(h.writes).toEqual([])
+    expect.soft(h.confirmations).toEqual([])
+    expect.soft(h.verdicts).toEqual([])
+    expect.soft(h.strands).toEqual([])
+    expect.soft(h.speculativeProofCalls()).toBe(0)
+    expect(h.prove).not.toHaveBeenCalled()
+    expect(h.fetch).toHaveBeenCalledOnce()
+    expect(h.trigger).toHaveBeenCalled()
+  },
+)
+
+test.each([
+  'topic',
+  'node',
+  'missing node',
+  'binding',
+  'chain',
+  'missing transition',
+  'bytes',
+  'rotation parent',
+  'rotation topic',
+  'rotation chain',
+  'derived child',
+  'status identity',
+] as const)('malformed %s is ignored before any legacy effect', async (variant) => {
+  const h = fixture()
+  const malformed = h.message({ at: 0, position: '10' })
+  if (variant === 'topic') malformed.topicID = 'other'
+  if (variant === 'node') malformed.nodeID = h.node(3)
+  if (variant === 'missing node') malformed.nodeID = null
+  if (variant === 'binding') malformed.binding = { chainID: h.identity.chainID, kind: 'rendezvous' }
+  if (variant === 'chain') malformed.binding = { chainID: h.node(3), kind: 'commit' }
+  if (variant === 'missing transition') malformed.transition = undefined
+  if (variant === 'bytes')
+    malformed.transition = { rotation: new Uint8Array([255]), handover: null, delegation: null }
+  if (['rotation parent', 'rotation topic', 'rotation chain', 'derived child'].includes(variant)) {
+    if (malformed.transition == null) throw new Error('Missing fixture transition')
+    const rotation = decodeHubStatement(
+      decodeSignedHubStatement(malformed.transition.rotation).statement,
+    )
+    if (rotation.kind !== 'rotation') throw new Error('unexpected rotation')
+    if (variant === 'rotation parent') rotation.parent = fromB64U(h.node(3))
+    if (variant === 'rotation topic') rotation.commitTopic = h.node(3)
+    if (variant === 'rotation chain') rotation.chainID = fromB64U(h.node(3))
+    if (variant === 'derived child') rotation.childKey = h.key(0).publicKey
+    malformed.transition = {
+      rotation: encodeSignedHubStatement(
+        signHubStatement({ secretKey: h.key(0).secretKey, statement: rotation }),
+      ),
+      handover: null,
+      delegation: null,
+    }
+  }
+  if (variant === 'status identity')
+    vi.spyOn(h.chain, 'info').mockResolvedValueOnce({
+      genesis: encodeSignedHubStatement(
+        signHubStatement({
+          secretKey: hubKeyPairFromSeed(new Uint8Array(32).fill(1)).secretKey,
+          statement: {
+            kind: 'genesis',
+            chainID: deriveChainID(h.identity.anchor.genesisKey),
+            rootEpoch: 0,
+            rootKey: h.key(0).publicKey,
+            rendezvousKey: h.key(4).publicKey,
+            initialControllerKey: null,
+            commitTag: h.identity.commitTag,
+            rendezvousTag: h.identity.rendezvousTag,
+          },
+        }),
+      ),
+      controllerKey: null,
+      controllerIndex: 0,
+      controllerSeq: 0,
+      handovers: [],
+      nodes: [
+        { nodeID: h.node(0), state: 'live', adoptedChild: null, head: null },
+        { nodeID: h.node(3), state: 'live', adoptedChild: null, head: null },
+      ],
+    })
+  h.page({ at: 0, messages: [malformed, h.message({ at: 0, position: '20' })] })
+  await h.walker.walk()
+  const acceptedPositions = variant === 'status identity' ? [] : ['20']
+  expect.soft(h.apply.mock.calls.map(([message]) => message.sequenceID)).toEqual(acceptedPositions)
+  expect.soft(h.confirmations).toEqual(acceptedPositions)
+  expect.soft(h.verdicts).toEqual([])
+  expect.soft(h.strands).toEqual([])
+  expect.soft(h.speculativeProofCalls()).toBe(0)
+  expect.soft(h.writes.filter((cursor) => cursor?.stranded)).toEqual([])
+  expect(h.onError).toHaveBeenCalledOnce()
+  expect(h.prove).toHaveBeenCalledTimes(variant === 'status identity' ? 0 : 1)
+})
+
+test.each(['transition', 'sender', 'exporter', 'handover', 'signature'] as const)(
+  'authenticated candidates still require MLS %s verification',
+  async (variant) => {
+    const h = fixture()
+    const candidate = h.message({ at: 0, position: '10' })
+    if (candidate.transition == null) throw new Error('Missing fixture transition')
+    if (variant === 'sender') candidate.senderDID = 'did:key:impostor'
+    if (variant === 'transition' || variant === 'exporter') {
+      const statement = decodeHubStatement(
+        decodeSignedHubStatement(candidate.transition.rotation).statement,
+      )
+      if (statement.kind !== 'rotation') throw new Error('unexpected rotation')
+      if (variant === 'transition') statement.epoch = 9
+      else statement.childKey = h.key(4).publicKey
+      candidate.transition.rotation = encodeSignedHubStatement(
+        signHubStatement({ secretKey: h.key(0).secretKey, statement }),
+      )
+    }
+    if (variant === 'handover') candidate.transition.handover = new Uint8Array([255])
+    if (variant === 'signature') {
+      const signed = decodeSignedHubStatement(candidate.transition.rotation)
+      const statement = decodeHubStatement(signed.statement)
+      candidate.transition.rotation = encodeSignedHubStatement(
+        signHubStatement({ secretKey: h.key(3).secretKey, statement }),
+      )
+    }
+    h.page({ at: 0, messages: [candidate, h.message({ at: 0, position: '20' })] })
+    await h.walker.walk()
+    expect(h.apply).toHaveBeenCalledOnce()
+    expect(h.mls.epoch()).toBe(0)
+    expect.soft(h.confirmations).toEqual([])
+    expect.soft(h.verdicts).toEqual(['refused:transition'])
+    expect(await h.outbox.getCommitCursor()).toEqual({ ...h.cursor(0, null), stranded: true })
+    expect(h.prove).not.toHaveBeenCalled()
+    expect(h.fetch).toHaveBeenCalledOnce()
+  },
+)
+
+test.each([
+  'drain',
+  'apply',
+  'prove',
+  'save',
+  'cursor',
+  'replace',
+  'prepare',
+  'afterAdvance',
+] as const)('failed %s blocks the next fetch and runtime work', async (phase) => {
+  const h = fixture()
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  await h.walker.replace()
+  const fail = async () => {
+    throw new Error(phase)
+  }
+  if (phase === 'drain') h.drain.mockImplementation(fail)
+  if (phase === 'apply') h.apply.mockImplementation(fail)
+  if (phase === 'prove') h.prove.mockImplementation(fail)
+  if (phase === 'save') h.save.mockImplementation(fail)
+  if (phase === 'cursor') vi.spyOn(h.outbox, 'putCommitCursor').mockImplementation(fail)
+  if (phase === 'replace') vi.spyOn(h.outbox, 'getCommitCursor').mockImplementation(fail)
+  if (phase === 'prepare')
+    vi.mocked(h.bindings.prepare)
+      .mockImplementationOnce(async () => 'bound')
+      .mockImplementation(fail)
+  if (phase === 'afterAdvance') h.afterAdvance.mockImplementation(fail)
+  await expect(h.walker.walk()).rejects.toThrow(phase)
+  expect(h.fetch).toHaveBeenCalledOnce()
+  if (phase !== 'afterAdvance') expect(h.afterAdvance).not.toHaveBeenCalled()
+})
+
+test.each(['source', 'audience', 'chain', 'node', 'epoch', 'stranded'] as const)(
+  'replacement rejects %s coverage and preserves a durable strand',
+  async (variant) => {
+    const h = fixture()
+    const stored = h.cursor(0)
+    if (stored.authority == null) throw new Error('Missing fixture authority')
+    if (variant === 'source') stored.source = 'hub:other'
+    if (variant === 'audience') stored.authority.audience = 'did:key:other'
+    if (variant === 'chain') stored.authority.chainID = h.node(4)
+    if (variant === 'node') stored.authority.nodeID = h.node(4)
+    if (variant === 'epoch') stored.epoch = 1
+    if (variant === 'stranded') stored.stranded = true
+    await h.outbox.putCommitCursor(stored)
+    await h.walker.replace()
+    await h.walker.walk()
+    expect(await h.outbox.getCommitCursor()).toEqual({ ...stored, stranded: true })
+    expect(h.fetch).not.toHaveBeenCalled()
+    expect(h.apply).not.toHaveBeenCalled()
+  },
+)
+
+test('matching coverage alone seeds the exclusive after cursor', async () => {
+  const h = fixture()
+  await h.outbox.putCommitCursor(h.cursor(0, '07'))
+  await h.walker.replace()
+  await h.walker.walk()
+  expect(h.fetch.mock.calls[0]?.[0]).toMatchObject({
+    after: '07',
+    node: h.node(0),
+    requireBound: h.identity.chainID,
+    bound: true,
+  })
+})
+
+test.each([false, true])('explicit gaps strand even first reads (empty %s)', async (empty) => {
+  const h = fixture()
+  h.page({
+    at: 0,
+    messages: empty ? [] : [h.message({ at: 0, position: '30' })],
+    metadata: { gap: true, head: '99', oldest: empty ? null : '30' },
+  })
+  await h.walker.walk()
+  await h.walker.walk()
+  expect(h.onError).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ message: 'Anchored commit retention-gap' }),
+  )
+  expect(await h.outbox.getCommitCursor()).toEqual({ ...h.cursor(0, null), stranded: true })
+  expect(h.apply).not.toHaveBeenCalled()
+})
+
+test('held old pages cannot write coverage after replacement', async () => {
+  const h = fixture()
+  const entered = deferred<void>()
+  const held = deferred<HubFetchTopicResult>()
+  h.fetch.mockImplementationOnce(async () => {
+    entered.resolve()
+    return await held.promise
+  })
+  const walking = h.walker.walk()
+  const rejected = expect(walking).rejects.toThrow('context changed')
+  await entered.promise
+  const advanced = await h.apply(h.message({ at: 0, position: '05' }))
+  expect(advanced.advanced).toBe(true)
+  await h.proofs.proveInstalled()
+  await h.outbox.putCommitCursor(h.cursor(1, null))
+  h.writes.length = 0
+  h.apply.mockClear()
+  const replacing = h.walker.replace()
+  held.resolve({
+    messages: [h.message({ at: 0, position: '10' })],
+    head: '10',
+    oldest: '10',
+    gap: false,
+  })
+  await rejected
+  await replacing
+  await h.walker.walk()
+  expect(h.fetch.mock.calls.at(-1)?.[0]).toMatchObject({ node: h.node(1) })
+  expect(h.fetch.mock.calls.at(-1)?.[0].after).toBeUndefined()
+  expect(h.writes).toEqual([])
+  expect(h.apply).not.toHaveBeenCalled()
+})
+
+test('drained waits for started hub work after cancellation', async () => {
+  const h = fixture()
+  const entered = deferred<void>()
+  const held = deferred<HubFetchTopicResult>()
+  h.fetch.mockImplementationOnce(async () => {
+    entered.resolve()
+    return await held.promise
+  })
+  const walking = h.walker.walk()
+  const rejected = expect(walking).rejects.toThrow()
+  await entered.promise
+  h.controller.abort()
+  let drained = false
+  const draining = h.walker.drained().then(() => {
+    drained = true
+  })
+  await Promise.resolve()
+  expect(drained).toBe(false)
+  held.resolve({
+    messages: [h.message({ at: 0, position: '10' })],
+    head: '10',
+    oldest: '10',
+    gap: false,
+  })
+  await rejected
+  await draining
+  expect(drained).toBe(true)
+  expect(h.apply).not.toHaveBeenCalled()
+  expect(h.writes).toEqual([])
+})
+
+test.each(['prove', 'save', 'cursor', 'replace', 'prepare', 'afterAdvance'] as const)(
+  'an incomplete advance retries %s before any child read',
+  async (phase) => {
+    const h = fixture()
+    h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+    await h.walker.replace()
+    const fail = async () => {
+      throw new Error(phase)
+    }
+    if (phase === 'prove') h.prove.mockImplementation(fail)
+    if (phase === 'save') h.save.mockImplementation(fail)
+    if (phase === 'cursor') vi.spyOn(h.outbox, 'putCommitCursor').mockImplementation(fail)
+    if (phase === 'replace') vi.spyOn(h.outbox, 'getCommitCursor').mockImplementation(fail)
+    if (phase === 'prepare')
+      vi.mocked(h.bindings.prepare)
+        .mockImplementationOnce(async () => 'bound')
+        .mockImplementation(fail)
+    if (phase === 'afterAdvance') h.afterAdvance.mockImplementation(fail)
+    await expect(h.walker.walk()).rejects.toThrow(phase)
+    await expect(h.walker.walk()).rejects.toThrow(phase)
+    expect(h.fetch).toHaveBeenCalledOnce()
+    expect(h.apply).toHaveBeenCalledOnce()
+  },
+)
+
+test('failed mismatch persistence gates every subsequent advance', async () => {
+  const h = fixture()
+  await h.outbox.putCommitCursor({ ...h.cursor(0), source: 'hub:other' })
+  vi.spyOn(h.outbox, 'putCommitCursor').mockRejectedValue(new Error('save strand'))
+  await expect(h.walker.replace()).rejects.toThrow('save strand')
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  await expect(h.walker.walk()).rejects.toThrow('save strand')
+  expect(h.apply).not.toHaveBeenCalled()
+  expect(h.fetch).not.toHaveBeenCalled()
+})
+
+test('failed cursor loads block reads and adoption', async () => {
+  const h = fixture()
+  vi.spyOn(h.outbox, 'getCommitCursor').mockRejectedValue(new Error('load failed'))
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  await expect(h.walker.walk()).rejects.toThrow('load failed')
+  expect(h.fetch).not.toHaveBeenCalled()
+  expect(h.apply).not.toHaveBeenCalled()
+})
+
+test('held status results have no effects after connection replacement', async () => {
+  const h = fixture()
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  const chain = h.chain
+  const lookup = chain.info
+  vi.spyOn(chain, 'info').mockImplementationOnce(async (query) => {
+    const result = await lookup(query)
+    entered.resolve()
+    await release.promise
+    return result
+  })
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  const walking = h.walker.walk()
+  const rejected = expect(walking).rejects.toThrow('context changed')
+  await entered.promise
+  h.hub.chain = { ...chain }
+  release.resolve()
+  await rejected
+  expect(h.apply).not.toHaveBeenCalled()
+  expect(h.writes).toEqual([])
+  expect(h.prove).not.toHaveBeenCalled()
+  expect(h.onError).not.toHaveBeenCalled()
+})
+
+test('a replacement connection prepares again before fetching', async () => {
+  const h = fixture()
+  await h.walker.walk()
+  h.trace.length = 0
+  h.hub.chain = { ...h.chain }
+  await h.walker.walk()
+  expect(h.trace).toEqual(['replace', 'prepare', `fetch:${h.node(0)}`])
+})
+
+test('a sparse bound page without an explicit gap cannot strand', async () => {
+  const h = fixture()
+  await h.outbox.putCommitCursor(h.cursor(0, '01'))
+  h.status({ at: 4, state: 'dead' })
+  h.page({
+    at: 0,
+    messages: [h.message({ at: 0, position: '90', childKey: h.key(4).publicKey })],
+    metadata: { oldest: '90', head: '99' },
+  })
+  await h.walker.walk()
+  expect(h.onError).not.toHaveBeenCalled()
+  expect.soft(h.writes.filter((cursor) => cursor?.stranded)).toEqual([])
+  expect(await h.outbox.getCommitCursor()).toEqual(h.cursor(0, '90'))
+  expect(h.apply).not.toHaveBeenCalled()
+})
+
+test('on node push wakes a qualified walk instead of covering its acceptance position', async () => {
+  const h = fixture()
+  const pushed = { ...h.message({ at: 0, position: 'delivery-99' }), logPosition: '10' }
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  await h.walker.receive(pushed)
+  expect(h.appliedPositions).toEqual(['10'])
+  expect(
+    h.writes.filter((cursor) => cursor?.position != null).map((cursor) => cursor?.position),
+  ).toEqual(['10'])
+  expect(h.fetch.mock.calls[0]?.[0].after).toBeUndefined()
+})
+
+test('a dead installed parent parks without changing branches', async () => {
+  const h = fixture()
+  h.status({ at: 0, state: 'dead' })
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  await h.walker.walk()
+  expect(h.trigger).toHaveBeenCalledOnce()
+  expect(h.apply).not.toHaveBeenCalled()
+  expect(h.prove).not.toHaveBeenCalled()
+  expect(h.writes).toEqual([])
+})
+
+test('a live parent skips a dead child before following a valid child', async () => {
+  const h = fixture()
+  h.status({ at: 3, state: 'dead' })
+  h.page({
+    at: 0,
+    messages: [
+      h.message({ at: 0, position: '10', childKey: h.key(3).publicKey }),
+      h.message({ at: 0, position: '20' }),
+    ],
+  })
+  await h.walker.walk()
+  expect.soft(h.apply.mock.calls.map(([message]) => message.sequenceID)).toEqual(['20'])
+  expect.soft(h.confirmations).toEqual(['20'])
+  expect.soft(h.verdicts).toEqual([])
+  expect.soft(h.strands).toEqual([])
+  expect.soft(h.speculativeProofCalls()).toBe(0)
+  expect.soft(h.writes.filter((cursor) => cursor?.stranded)).toEqual([])
+})
+
+test('failed explicit gap persistence is retried before replacement or reads', async () => {
+  const h = fixture()
+  await h.outbox.putCommitCursor(h.cursor(0, '05'))
+  h.page({ at: 0, messages: [], metadata: { head: '99', gap: true } })
+  const put = vi.mocked(h.outbox.putCommitCursor).getMockImplementation()
+  if (put == null) throw new Error('Missing cursor implementation')
+  vi.spyOn(h.outbox, 'putCommitCursor').mockRejectedValueOnce(new Error('strand failed'))
+  await expect(h.walker.walk()).rejects.toThrow('strand failed')
+  vi.mocked(h.outbox.putCommitCursor).mockImplementation(put)
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  await h.walker.replace()
+  await h.walker.walk()
+  expect(await h.outbox.getCommitCursor()).toEqual({ ...h.cursor(0, '05'), stranded: true })
+  expect(h.apply).not.toHaveBeenCalled()
+  expect(h.fetch).toHaveBeenCalledOnce()
+})
+
+test.each(['malformed', 'off node'] as const)(
+  'a full %s page can be scanned without inventing durable coverage',
+  async (variant) => {
+    const h = fixture()
+    const ignored = Array.from({ length: 100 }, (_, index) => {
+      const message = h.message({
+        at: variant === 'off node' ? 3 : 0,
+        position: String(index + 1).padStart(3, '0'),
+      })
+      if (variant === 'malformed') message.topicID = 'wrong'
+      return message
+    })
+    h.page({ at: 0, messages: [...ignored, h.message({ at: 0, position: '101' })] })
+    await h.walker.walk()
+    expect(h.fetch.mock.calls[1]?.[0]).toMatchObject({ node: h.node(0), after: '100' })
+    expect(h.appliedPositions).toEqual(['101'])
+    expect(
+      h.writes.filter((cursor) => cursor?.position != null).map((cursor) => cursor?.position),
+    ).toEqual(['101'])
+  },
+)
+
+test('a completed walk leaves restartable child coverage without copying a parent position', async () => {
+  const h = fixture()
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '30' })] })
+  await h.walker.walk()
+  expect(await h.outbox.getCommitCursor()).toEqual(h.cursor(1, null))
+  await h.walker.drained()
+  h.fetch.mockClear()
+  h.page({ at: 1, messages: [h.message({ at: 1, position: '20' })] })
+  const restarted = h.createWalker()
+  await restarted.walk()
+  expect(h.fetch.mock.calls[0]?.[0]).toMatchObject({ node: h.node(1) })
+  expect(h.fetch.mock.calls[0]?.[0].after).toBeUndefined()
+  expect(h.appliedPositions).toEqual(['30', '20'])
+  expect.soft(h.writes.filter((cursor) => cursor?.stranded)).toEqual([])
+})
+
+test('replacement retires an incomplete advance after an externally proved recovery', async () => {
+  const h = fixture()
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  h.afterAdvance.mockRejectedValue(new Error('reconciliation failed'))
+  await expect(h.walker.walk()).rejects.toThrow('reconciliation failed')
+  expect(h.mls.epoch()).toBe(1)
+  const recovered = await h.apply(h.message({ at: 1, position: '20' }))
+  expect(recovered.advanced).toBe(true)
+  await h.proofs.proveInstalled()
+  await h.outbox.putCommitCursor(h.cursor(2, null))
+  await h.walker.replace()
+  h.fetch.mockClear()
+  h.prove.mockClear()
+  await expect(h.walker.walk()).resolves.toBe(false)
+  expect(h.fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ node: h.node(2) }))
+  expect(h.prove).not.toHaveBeenCalled()
+  expect(await h.outbox.getCommitCursor()).toEqual(h.cursor(2, null))
+})
+
+test('a late apply result cannot restore an advance retired by replacement', async () => {
+  const h = fixture()
+  const original = h.apply.getMockImplementation()
+  if (original == null) throw new Error('Missing apply implementation')
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  h.apply.mockImplementationOnce(async (message) => {
+    const result = await original(message)
+    entered.resolve()
+    await release.promise
+    return result
+  })
+  h.page({ at: 0, messages: [h.message({ at: 0, position: '10' })] })
+  const walking = h.walker.walk()
+  const rejected = expect(walking).rejects.toThrow('context changed')
+  await entered.promise
+  await original(h.message({ at: 1, position: '20' }))
+  await h.proofs.proveInstalled()
+  await h.outbox.putCommitCursor(h.cursor(2, null))
+  const replacing = h.walker.replace()
+  release.resolve()
+  await rejected
+  await replacing
+  h.prove.mockClear()
+  h.fetch.mockClear()
+  await expect(h.walker.walk()).resolves.toBe(false)
+  expect(h.prove).not.toHaveBeenCalled()
+  expect(h.fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ node: h.node(2) }))
+})

@@ -302,7 +302,7 @@ Persisted notices can be lost on crash or dispose. Notices are not replayed, so 
 
 ## Durable commit cursor
 
-`AppOutbox.getCommitCursor()` and `putCommitCursor()` store `{ position, epoch, stranded? }` separately from queued entries.
+`AppOutbox.getCommitCursor()` and `putCommitCursor()` store `{ source, position, epoch, stranded?, authority? }` separately from queued entries.
 `position` is null when no position is durable yet. The host stores the record as given.
 Each write must be durable before resolution. Clearing entries preserves the cursor. Group deletion clears both.
 The peer writes a cursor only after MLS state for its paired epoch is durable.
@@ -310,7 +310,7 @@ Hosts must finish MLS persistence before successful commit processing or adoptio
 The shipped unbound peer seeds the commit walk when the stored epoch equals `GroupMLS.readEpoch()`.
 PR 5 additionally requires the current log source for all groups and audience/chain/installed-node
 authority for anchored groups; no topic-only fallback survives activation.
-An epoch mismatch discards the cursor and starts from the oldest retained frame.
+An epoch mismatch rejects its coverage and preserves the record with a durable strand.
 A matching cursor lets undelivered entries resume without a recovery rejoin, costing at most one duplicate per entry.
 A stranded peer keeps the durable position before the frame that stranded it and records `stranded: true`.
 A restart at the same epoch then re-raises the strand and heals, including after a losing fork it had already stepped past.
@@ -358,3 +358,36 @@ separate stores; neither is a trusted receipt. Inbox ingress alone creates no du
 receipt. There is no receipt field or listing API, and untouched topics are not enumerated.
 After restart without surviving trusted records, absence cannot be detected. The helpers
 remain private until final anchored lifecycle wiring.
+
+## Private anchored commit walk
+
+The anchored incoming helper keeps commit coverage under the same qualified key as
+app reads: `{ source, topicID: finalCommitTopicID, authority: { audience, chainID,
+nodeID } }`. Its durable `CommitCursor` stores `{ source, position, epoch,
+authority, stranded? }`; the commit topic is fixed by the group's verified identity.
+Coverage is eligible only at the matching installed epoch. A rejected source,
+authority or epoch keeps the original cursor and durably marks it stranded before
+any advance. A failed load or strand write blocks progress.
+
+Each fetch uses the final commit topic, `requireBound: chainID`, `node` and
+`bound: true`. An advance drains the old node, applies and durably adopts MLS,
+proves and saves the installed child, certifies the consumed position under the
+parent node and parent epoch, then replaces coverage and prepares the child before
+reconciliation and the next fetch. This repeats even when the app anchor stays
+unchanged. Failed advance phases remain pending and retry before another fetch.
+Replacement writes a child cursor with a null position when the child has no
+coverage, so a normal restart does not mistake certified parent coverage for a
+foreign record. The remaining parent page is discarded. A child starts without `after` unless that
+exact child's key and epoch have certified coverage; a parent position or saved
+proof never seeds it. Push acceptance positions never certify commit coverage.
+Off-node deliveries trigger the installed-node watcher instead.
+
+Authenticated envelope and parent/derived-child inspection precedes legacy fork
+classification. Dead or excluded children are skipped at the current parent so
+its adopted winner can be followed. Old sibling ordering cannot cause loss.
+Unknown status or a failed lookup parks dependent work; malformed identities are
+reported and ignored without a strand or recovery verdict. Applied candidates
+still undergo full MLS transition, exporter, sender and handover verification.
+Only an explicit bound `gap: true` strands for retention loss, including a first
+read with no saved cursor. Sparse positions and empty or head-ahead pages do not.
+The helper remains private pending lifecycle activation.

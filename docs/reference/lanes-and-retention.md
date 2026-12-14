@@ -114,3 +114,21 @@ An ephemeral frame reaches a receiver when the hub accepted it after that receiv
 Its listeners must register within the acknowledgement TTL, while the receiver still holds the frame's epoch.
 Early subscription on anchor capture and pending-frame handover cover the single-epoch walk window.
 Before subscription acknowledgement, beyond the TTL, or across further epoch advances, ephemeral delivery remains best-effort.
+
+## Anchored commit coverage
+
+The private anchored commit walker uses the final bound topic and installed node
+with `requireBound` and bound pacing on every page. Its in-memory coverage key is
+`{ source, topicID, authority: { audience, chainID, nodeID } }`; durable commit
+coverage also pairs the position with its MLS epoch. After every adopted commit,
+it discards the parent remainder and proves/saves/prepares the child before an
+independent fetch. Parent coverage cannot skip a lower-position child commit,
+even when the app anchor remains unchanged. Off-node push deliveries only wake
+the installed-node watcher and supply no read coverage.
+
+For anchored commit reads, only explicit per-node `gap: true` records a durable
+retention strand, including an empty first page. Empty pages, sparse positions,
+`oldest > after` and `head > after` with `gap: false` do not imply loss. Rejected
+cursor source, audience, chain, node or epoch preserves the original durable
+record with a strand; it never supplies an unqualified fallback. This private
+path does not change the public unanchored walk's existing gap inference.

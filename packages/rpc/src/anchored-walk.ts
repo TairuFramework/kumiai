@@ -1,0 +1,351 @@
+import { normalizeDID } from '@kokuin/token'
+import type { StoredMessage } from '@kumiai/hub-protocol'
+import type { HubChainCapability } from '@kumiai/hub-tunnel'
+
+import type { ProvedPosition } from './adoption-types.js'
+import { protocol } from './adoption-validation.js'
+import type { AppCursorKey } from './app-cursor.js'
+import type { AppOutbox, CommitCursor } from './app-outbox.js'
+import type { GroupMLS, ProcessCommitResult } from './crypto.js'
+import { asLogPosition, assertForwardPage } from './cursor.js'
+import type { HubGroupIdentity } from './hub-activation.js'
+import type { HubMux } from './hub-mux.js'
+import type { HubProofManager } from './hub-proof.js'
+import { checkedFetchResult } from './log-delivery.js'
+import type { InstalledNodeWatcher } from './node-status.js'
+import { inspectAnchoredCommit } from './node-status.js'
+import type { TopicBindings } from './topic-bindings.js'
+
+export type AnchoredCommitWalker = {
+  walk(): Promise<boolean>
+  receive(message: StoredMessage): Promise<void>
+  replace(): Promise<void>
+  drained(): Promise<void>
+}
+export type AnchoredCommitWalkerParams = {
+  source: string
+  identity: HubGroupIdentity
+  mux: HubMux
+  mls: GroupMLS
+  outbox: AppOutbox
+  proofs: HubProofManager
+  bindings: TopicBindings
+  watcher: InstalledNodeWatcher
+  drain: () => Promise<void>
+  apply: (message: StoredMessage) => Promise<ProcessCommitResult>
+  afterAdvance: () => Promise<void>
+  onError: (error: unknown) => void
+  signal: AbortSignal
+}
+export function createAnchoredCommitWalker(
+  params: AnchoredCommitWalkerParams,
+): AnchoredCommitWalker {
+  const identity = structuredClone(params.identity)
+  type Selection = { installed: ProvedPosition; after: string | null; prepared: boolean }
+  const coverage = new Map<string, CommitCursor>()
+  let selected: Selection | undefined
+  let connection: HubMux['chain']
+  let pendingAdvance:
+    | { selection: Selection; position: string; child: string; epoch: number }
+    | undefined
+  let generation = 0
+  let tail: Promise<unknown> = Promise.resolve()
+  const work = new Set<Promise<unknown>>()
+  let rejected: CommitCursor | undefined
+  let stranded = false
+  const key = (installed: ProvedPosition): AppCursorKey => ({
+    source: params.source,
+    topicID: identity.commitTopicID,
+    authority: {
+      audience: installed.audience,
+      chainID: installed.chainID,
+      nodeID: installed.nodeID,
+    },
+  })
+  const keyID = (installed: ProvedPosition) => JSON.stringify(key(installed))
+  const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
+    const pending = tail.then(operation)
+    tail = pending.catch(() => {})
+    work.add(pending)
+    void pending.then(
+      () => work.delete(pending),
+      () => work.delete(pending),
+    )
+    return pending
+  }
+  const context = () => {
+    const version = generation
+    const chain = params.mux.chain
+    if (chain == null || !chain.audience) protocol('Missing authenticated walk capability')
+    const audience = normalizeDID(chain.audience)
+    const check = () => {
+      params.signal.throwIfAborted()
+      if (
+        generation !== version ||
+        params.mux.chain !== chain ||
+        normalizeDID(chain.audience) !== audience
+      )
+        protocol('Incoming walk context changed')
+    }
+    check()
+    return { chain, audience, check }
+  }
+  const select = async (): Promise<Selection> => {
+    const { chain, audience, check } = context()
+    if (rejected != null) {
+      await params.outbox.putCommitCursor(rejected)
+      check()
+      rejected = undefined
+    }
+    const installed = await params.proofs.position()
+    check()
+    const epoch = await params.mls.readEpoch()
+    check()
+    if (
+      installed.chainID !== identity.chainID ||
+      installed.audience !== audience ||
+      installed.epoch !== epoch
+    )
+      protocol('Installed walk position differs')
+    const cursor = await params.outbox.getCommitCursor()
+    check()
+    const matches = (value: CommitCursor) =>
+      value.source === params.source &&
+      value.epoch === epoch &&
+      value.authority?.audience === audience &&
+      value.authority.chainID === identity.chainID &&
+      value.authority.nodeID === installed.nodeID
+    const certified =
+      cursor == null
+        ? undefined
+        : [...coverage.values()].find(
+            (value) =>
+              value.source === cursor.source &&
+              value.epoch === cursor.epoch &&
+              value.position === cursor.position &&
+              value.stranded === cursor.stranded &&
+              value.authority?.audience === cursor.authority?.audience &&
+              value.authority?.chainID === cursor.authority?.chainID &&
+              value.authority?.nodeID === cursor.authority?.nodeID,
+          )
+    stranded =
+      cursor != null && (cursor.stranded === true || (!matches(cursor) && certified == null))
+    if (cursor != null && stranded) {
+      if (!cursor.stranded) {
+        rejected = { ...cursor, stranded: true }
+        await params.outbox.putCommitCursor(rejected)
+        check()
+        rejected = undefined
+      }
+    }
+    if (cursor != null && matches(cursor) && !cursor.stranded)
+      coverage.set(keyID(installed), cursor)
+    const saved = coverage.get(keyID(installed))
+    const after = saved?.epoch === epoch && !saved.stranded ? saved.position : null
+    connection = chain
+    const next: Selection = { installed, after, prepared: false }
+    if (cursor != null && certified != null && !matches(cursor) && !stranded) {
+      await save({ selection: next, position: after })
+      check()
+    }
+    selected = next
+    return next
+  }
+  const save = async ({
+    selection,
+    position,
+    strand = false,
+  }: {
+    selection: Selection
+    position: string | null
+    strand?: boolean
+  }) => {
+    const { check } = context()
+    const cursor: CommitCursor = {
+      source: params.source,
+      position,
+      epoch: selection.installed.epoch,
+      authority: key(selection.installed).authority,
+      ...(strand ? { stranded: true } : {}),
+    }
+    if (strand) rejected = cursor
+    await params.outbox.putCommitCursor(cursor)
+    check()
+    if (strand) rejected = undefined
+    coverage.set(keyID(selection.installed), cursor)
+    selection.after = position
+  }
+  const prepare = async (selection: Selection) => {
+    const { check } = context()
+    await params.bindings.prepare({ tag: identity.commitTag, historical: true })
+    check()
+    selection.prepared = true
+  }
+  const finishAdvance = async (): Promise<Selection> => {
+    const { check } = context()
+    const pending = pendingAdvance
+    if (pending == null) protocol('Missing incoming advance')
+    const installed = await params.proofs.proveInstalled()
+    check()
+    if (installed.nodeID !== pending.child || installed.epoch !== pending.epoch)
+      protocol('Applied child differs from installed proof')
+    await save({ selection: pending.selection, position: pending.position })
+    check()
+    selected = undefined
+    const next = await select()
+    check()
+    await prepare(next)
+    check()
+    await params.afterAdvance()
+    check()
+    pendingAdvance = undefined
+    return next
+  }
+  const walk = async (): Promise<boolean> => {
+    const { chain, check } = context()
+    if (connection !== chain || rejected != null) selected = undefined
+    let advanced = pendingAdvance != null
+    let current = pendingAdvance == null ? (selected ?? (await select())) : await finishAdvance()
+    check()
+    if (stranded) return false
+    if (!current.prepared) await prepare(current)
+    let after = current.after
+    while (true) {
+      check()
+      const result = checkedFetchResult(
+        await params.mux.fetchTopic({
+          topicID: identity.commitTopicID,
+          node: current.installed.nodeID,
+          requireBound: identity.chainID,
+          bound: true,
+          ...(after == null ? {} : { after }),
+          limit: 100,
+        }),
+      )
+      check()
+      if (result.gap) {
+        stranded = true
+        await save({ selection: current, position: current.after, strand: true })
+        check()
+        params.onError(new Error('Anchored commit retention-gap'))
+        return advanced
+      }
+      assertForwardPage(after == null ? null : asLogPosition(after), result.messages)
+      let switched = false
+      for (const message of result.messages) {
+        check()
+        let inspection: Awaited<ReturnType<typeof inspectAnchoredCommit>>
+        let statusLookup = false
+        const inspectingChain: HubChainCapability = {
+          get audience() {
+            return chain.audience
+          },
+          register: (request) => chain.register(request),
+          bind: (request) => chain.bind(request),
+          prove: (request) => chain.prove(request),
+          control: (request) => chain.control(request),
+          info: (request) => {
+            statusLookup = true
+            return chain.info(request)
+          },
+        }
+        try {
+          inspection = await inspectAnchoredCommit({ message, identity, chain: inspectingChain })
+        } catch (error) {
+          check()
+          params.onError(error)
+          if (statusLookup) {
+            params.watcher.trigger()
+            return advanced
+          }
+          continue
+        }
+        check()
+        const { parent, child } = inspection
+        if (parent.state == null || child.state == null) {
+          params.watcher.trigger()
+          return advanced
+        }
+        if (parent.nodeID !== current.installed.nodeID) {
+          params.watcher.trigger()
+          continue
+        }
+        if (parent.state === 'dead') {
+          params.watcher.trigger()
+          return advanced
+        }
+        if (
+          child.state === 'dead' ||
+          (parent.adoptedChild != null && parent.adoptedChild !== child.nodeID)
+        ) {
+          await save({ selection: current, position: message.sequenceID })
+          check()
+          continue
+        }
+        await params.drain()
+        check()
+        const applied = await params.apply(message)
+        check()
+        if (applied.advanced) {
+          pendingAdvance = {
+            selection: current,
+            position: message.sequenceID,
+            child: child.nodeID,
+            epoch: applied.epochAfter,
+          }
+          check()
+          current = await finishAdvance()
+          check()
+          advanced = true
+          switched = true
+          break
+        }
+        check()
+        if (applied.refusal != null) {
+          stranded = true
+          await save({ selection: current, position: current.after, strand: true })
+          check()
+          params.onError(new Error(`Anchored commit refused: ${applied.refusal}`))
+          return advanced
+        }
+        await save({ selection: current, position: message.sequenceID })
+        check()
+      }
+      if (switched) {
+        after = current.after
+        continue
+      }
+      if (result.messages.length === 0 || result.messages.at(-1)?.sequenceID === result.head)
+        return advanced
+      after = result.messages.at(-1)?.sequenceID ?? after
+    }
+  }
+  return {
+    walk: () => enqueue(walk),
+    receive: (message) =>
+      enqueue(async () => {
+        const { check } = context()
+        const current = selected ?? (await select())
+        check()
+        if (
+          message.topicID !== identity.commitTopicID ||
+          message.nodeID !== current.installed.nodeID
+        ) {
+          params.watcher.trigger()
+          return
+        }
+        await walk()
+      }),
+    replace: () => {
+      generation++
+      selected = undefined
+      pendingAdvance = undefined
+      return enqueue(async () => {
+        await select()
+      })
+    },
+    async drained() {
+      while (work.size > 0) await Promise.allSettled([...work])
+    },
+  }
+}
