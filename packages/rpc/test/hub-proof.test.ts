@@ -110,7 +110,10 @@ async function fixture() {
       return {
         node,
         live: registered.status.state === 'live',
-        adoptedChild: registered.status.adoptedChild,
+        adoptedChild:
+          registered.parent === null
+            ? null
+            : (nodes.get(registered.parent)?.status.adoptedChild ?? null),
       }
     }),
     info: vi.fn(async ({ chainID, nodes: requested }: HubChainInfoParams) => {
@@ -233,8 +236,7 @@ test('only a successful installed proof replaces saved evidence', async () => {
   for (const reply of [
     { node: null, live: true, adoptedChild: null },
     { node: toB64U(new Uint8Array(32)), live: true, adoptedChild: null },
-    { node: f.saved.nodeID, live: true, adoptedChild: f.saved.nodeID },
-    { node: f.saved.nodeID, live: false, adoptedChild: f.saved.nodeID },
+    { node: f.saved.nodeID, live: true, adoptedChild: 'invalid' },
     { node: f.saved.nodeID, live: false, adoptedChild: 'invalid' },
   ]) {
     vi.mocked(f.chain.prove).mockResolvedValueOnce(reply)
@@ -408,25 +410,71 @@ test('a missing exact saved node blocks without scheduling retries', async () =>
   }
 })
 
-for (const state of ['superseded', 'dead'] as const) {
-  test(`successful ${state} installed proofs are saved and armed for historical reads`, async () => {
+for (const state of ['live', 'superseded', 'dead'] as const) {
+  test(`successful ${state} installed proofs preserve the parent adoption edge and arm epoch proofs`, async () => {
     const f = await fixture()
     const registered = f.nodes.get(f.saved.nodeID)
+    const parent = registered?.parent == null ? undefined : f.nodes.get(registered.parent)
     const child = [...f.nodes.values()].find((node) => node.parent === f.saved.nodeID)
-    if (registered === undefined || child === undefined) throw new Error('Missing registered node')
+    const sibling = [...f.nodes.values()].find(
+      (node) => node.epoch === f.saved.epoch && node.status.nodeID !== f.saved.nodeID,
+    )
+    if (
+      registered === undefined ||
+      parent === undefined ||
+      child === undefined ||
+      sibling === undefined
+    )
+      throw new Error('Missing registered node')
+    sibling.parent = registered.parent
+    parent.status.state = 'superseded'
+    parent.status.adoptedChild = state === 'dead' ? sibling.status.nodeID : f.saved.nodeID
     registered.status.state = state
     registered.status.adoptedChild = state === 'superseded' ? child.status.nodeID : null
     expect(await f.manager.proveInstalled()).toEqual(f.saved)
+    expect(vi.mocked(f.chain.prove).mock.settledResults[0]?.value).toEqual({
+      node: f.saved.nodeID,
+      live: state === 'live',
+      adoptedChild: parent.status.adoptedChild,
+    })
     expect((await f.slots.load())?.proved).toEqual(f.saved)
     expect(f.possession).toContain(f.saved.nodeID)
-    const proof = decodeHubStatement(
-      decodeSignedHubStatement(fromB64U(await f.manager.epochProof())).statement,
-    )
-    expect(proof.kind).toBe('proof')
-    if (proof.kind !== 'proof') throw new Error('wrong proof kind')
+    const info = await f.chain.info({ chainID: f.saved.chainID, nodes: [f.saved.nodeID] })
+    expect(info.nodes).toEqual([registered.status])
+    const proof = verifyHubStatement({
+      signed: decodeSignedHubStatement(fromB64U(await f.manager.epochProof())),
+      publicKey: registered.key,
+      kind: 'proof',
+    })
     expect(toB64U(proof.node)).toBe(f.saved.nodeID)
   })
 }
+
+test('a root proof returns null despite its own adopted child and arms epoch proofs', async () => {
+  const f = await fixture()
+  f.crypto.setEpoch(0)
+  const position = await f.manager.position()
+  const root = f.nodes.get(position.nodeID)
+  const child = [...f.nodes.values()].find((node) => node.parent === position.nodeID)
+  if (root === undefined || child === undefined) throw new Error('Missing registered node')
+  root.status.state = 'superseded'
+  root.status.adoptedChild = child.status.nodeID
+  expect(await f.manager.proveInstalled()).toEqual(position)
+  expect(vi.mocked(f.chain.prove).mock.settledResults[0]?.value).toEqual({
+    node: position.nodeID,
+    live: false,
+    adoptedChild: null,
+  })
+  expect((await f.slots.load())?.proved).toEqual(position)
+  const info = await f.chain.info({ chainID: position.chainID, nodes: [position.nodeID] })
+  expect(info.nodes).toEqual([root.status])
+  const proof = verifyHubStatement({
+    signed: decodeSignedHubStatement(fromB64U(await f.manager.epochProof())),
+    publicKey: root.key,
+    kind: 'proof',
+  })
+  expect(toB64U(proof.node)).toBe(position.nodeID)
+})
 
 test('disarm invalidates proof requests waiting behind a saved lookup', async () => {
   const f = await fixture()

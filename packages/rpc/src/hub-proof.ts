@@ -207,10 +207,8 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
             result.node !== position.nodeID ||
             typeof result.live !== 'boolean' ||
             (result.adoptedChild !== null &&
-              (result.live ||
-                typeof result.adoptedChild !== 'string' ||
-                !/^[A-Za-z0-9_-]{43}$/.test(result.adoptedChild) ||
-                result.adoptedChild === position.nodeID))
+              (typeof result.adoptedChild !== 'string' ||
+                !/^[A-Za-z0-9_-]{43}$/.test(result.adoptedChild)))
           )
             fail('Hub did not prove the installed node')
           await slots.mutate({ kind: 'proved', proved: position })
