@@ -760,3 +760,131 @@ test.each([false, true])(
     }
   },
 )
+
+test.each(
+  ['load', 'write'].flatMap((failure) =>
+    [false, true].map((retrySamePeer) => ({ failure, retrySamePeer })),
+  ),
+)(
+  'anchor recovery waits for cursor qualification with $failure failure and same-peer retry $retrySamePeer',
+  async ({ failure, retrySamePeer }) => {
+    controlRecoveryClock()
+    const hub = new FakeHub()
+    const secret = new Uint8Array(32).fill(127)
+    const options = {
+      members: ['alice', 'bob'],
+      recovery: { timeoutMs: 60, deadlineMs: 1000, getDelayMs: () => 0 },
+    }
+    const base = makeMLSPeer({ hub, localDID: 'bob', recoverySecret: secret, options })
+    await base.peer.resync()
+    await base.peer.dispose()
+    await base.peer.drained()
+    const anchor = base.anchorStore.stored()
+    if (anchor == null) throw new Error('No anchor')
+    await base.anchorStore.save({
+      anchor,
+      proved: null,
+      pending: {
+        epochBefore: 1,
+        epochAfter: 1,
+        rosterBefore: options.members,
+        forced: true,
+        advance: 'interrupted-same-epoch-recovery',
+      },
+    })
+    await base.recoveryJournal.put({
+      publishID: 'old',
+      identity: new Uint8Array([1]),
+      content: new Uint8Array([2]),
+    })
+    await base.recoveryJournal.markAbandoned({ publishID: 'old', position: '000000000010' })
+    await base.recoveryJournal.clear('old')
+    const abandoned = await base.recoveryJournal.abandoned()
+    const cursor = { source: 'loopback:test', position: '000000000041', epoch: 2 }
+    await base.appOutbox.putCommitCursor(cursor)
+    const get = base.appOutbox.getCommitCursor.bind(base.appOutbox)
+    const put = base.appOutbox.putCommitCursor.bind(base.appOutbox)
+    let loadsBlocked = failure === 'load'
+    let writesBlocked = true
+    let loads = 0
+    const writes: Array<Parameters<typeof put>[0]> = []
+    base.appOutbox.getCommitCursor = async () => {
+      loads++
+      if (loadsBlocked) throw new Error('Cursor load unavailable')
+      return get()
+    }
+    base.appOutbox.putCommitCursor = async (next) => {
+      writes.push(next)
+      if (writesBlocked) throw new Error('Cursor write did not land')
+      await put(next)
+    }
+    const alice = makeMLSPeer({ hub, localDID: 'alice', recoverySecret: secret, options })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: secret,
+      options: { ...options, restartOf: base },
+    })
+    try {
+      await bob.peer.resync()
+      expect.soft(loads).toBeGreaterThan(0)
+      await expect
+        .soft(bob.peer.recover())
+        .rejects.toThrow(
+          failure === 'load' ? 'Cursor load unavailable' : 'Cursor write did not land',
+        )
+      expect(alice.mls.epoch()).toBe(2)
+      const position = (await bob.recoveryJournal.get())?.position
+      if (position == null) throw new Error('No recovery publication')
+      expect(position < '000000000010').toBe(true)
+      expect(hub.published.filter((message) => message.topicID === commitTopic(secret))).toEqual([
+        expect.objectContaining({ sequenceID: position }),
+      ])
+      expect.soft(bob.mls.epoch()).toBe(1)
+      expect(await get()).toStrictEqual(cursor)
+      expect(await bob.recoveryJournal.abandoned()).toEqual(abandoned)
+      if (failure === 'load') {
+        expect.soft(loads).toBeGreaterThan(1)
+        expect.soft(writes).toHaveLength(0)
+      } else {
+        expect.soft(writes.length).toBeGreaterThan(1)
+        expect.soft(writes).toEqual(writes.map(() => ({ ...cursor, stranded: true })))
+      }
+      if (retrySamePeer) {
+        loadsBlocked = false
+        await expect(bob.peer.replay()).rejects.toThrow('Cursor write did not land')
+        expect(bob.mls.epoch()).toBe(1)
+        expect(await get()).toStrictEqual(cursor)
+        writesBlocked = false
+        await bob.peer.replay()
+        expect(bob.mls.epoch()).toBe(2)
+        expect(await get()).toEqual({ ...cursor, position })
+        expect(writes[0]).toEqual({ ...cursor, stranded: true })
+        expect(await bob.recoveryJournal.get()).toBeNull()
+        expect(await bob.recoveryJournal.abandoned()).toEqual(abandoned)
+      }
+      await bob.peer.dispose()
+      await bob.peer.drained()
+      loadsBlocked = false
+      writesBlocked = false
+      const restarted = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: secret,
+        options: { ...options, restartOf: bob },
+      })
+      try {
+        await restarted.peer.resync()
+        expect(await restarted.recoveryJournal.abandoned()).toEqual(abandoned)
+      } finally {
+        await restarted.peer.dispose()
+        await restarted.peer.drained()
+      }
+    } finally {
+      await bob.peer.dispose()
+      await bob.peer.drained()
+      await alice.peer.dispose()
+      await alice.peer.drained()
+    }
+  },
+)

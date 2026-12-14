@@ -682,13 +682,43 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
   let reconciledHead: LogPosition | null = null
   let durableCursor: CommitCursor | null = null
-  let strandWritePending = false
+  let cursorQualification: 'unqualified' | 'pending-rejection-write' | 'qualified' = 'unqualified'
+  const qualifyCommitCursor = async (): Promise<void> => {
+    if (mls == null || params.appOutbox == null) {
+      cursorQualification = 'qualified'
+      return
+    }
+    if (cursorQualification === 'unqualified') {
+      const cursor = await params.appOutbox.getCommitCursor()
+      const epoch = await mls.readEpoch()
+      if (
+        cursor != null &&
+        (cursor.source !== logSource ||
+          cursor.authority != null ||
+          cursor.stranded === true ||
+          cursor.epoch !== epoch)
+      ) {
+        durableCursor = { ...cursor, stranded: true }
+        stranded = true
+        healRequested = true
+        cursorQualification = cursor.stranded === true ? 'qualified' : 'pending-rejection-write'
+      } else {
+        durableCursor = cursor
+        if (cursor?.position != null) {
+          reconciledHead = asLogPosition(cursor.position)
+          floor = { epoch: cursor.epoch, position: reconciledHead, covered: true }
+        }
+        cursorQualification = 'qualified'
+      }
+    }
+    if (cursorQualification === 'pending-rejection-write' && durableCursor != null) {
+      await params.appOutbox.putCommitCursor(durableCursor)
+      cursorQualification = 'qualified'
+    }
+  }
   const persistStrand = async (position?: LogPosition): Promise<void> => {
     if (mls == null || params.appOutbox == null) return
-    if (strandWritePending && durableCursor != null) {
-      await params.appOutbox.putCommitCursor(durableCursor)
-      strandWritePending = false
-    }
+    await qualifyCommitCursor()
     const epoch = await mls.readEpoch()
     if (
       durableCursor != null &&
@@ -710,9 +740,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       stranded: true,
     }
     durableCursor = cursor
-    strandWritePending = true
+    cursorQualification = 'pending-rejection-write'
     await params.appOutbox.putCommitCursor(cursor)
-    strandWritePending = false
+    cursorQualification = 'qualified'
   }
   const pruneAbandoned = async (): Promise<void> => {
     const position = durableCursor?.position
@@ -720,7 +750,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       mls == null ||
       position == null ||
       durableCursor?.stranded === true ||
-      strandWritePending ||
+      cursorQualification !== 'qualified' ||
       durableCursor?.source !== logSource ||
       durableCursor.authority != null ||
       durableCursor.epoch !== (await mls.readEpoch()) ||
@@ -736,6 +766,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   }
   const saveCommitCursor = async (position: LogPosition, advanceStrand = false): Promise<void> => {
     if (mls == null) return
+    await qualifyCommitCursor()
     if (stranded) await persistStrand(advanceStrand ? position : undefined)
     else if (params.appOutbox != null) {
       const cursor: CommitCursor = {
@@ -745,7 +776,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       }
       await params.appOutbox.putCommitCursor(cursor)
       durableCursor = cursor
-      strandWritePending = false
+      cursorQualification = 'qualified'
     }
     await pruneAbandoned()
     reconciledHead = position
@@ -1192,7 +1223,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
   const advanceHandle = async <TResult>(params: AdvanceHandleParams<TResult>): Promise<TResult> => {
     const { port, ratchet, identity, floorPosition } = params
-    if (strandWritePending) await persistStrand()
+    await qualifyCommitCursor()
     assertLive()
     await resolveAnchorRotation({ port })
     assertLive()
@@ -1681,33 +1712,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       topicID: rendezvousTopicID,
       listener: onRendezvousMessage,
     })
-    if (anchorRecoveryPending) return
     await runSerial(async () => {
       if (disposed) return
-      if (params.appOutbox != null) {
-        const cursor = await params.appOutbox.getCommitCursor()
-        if (
-          cursor != null &&
-          cursor.source === logSource &&
-          cursor.authority == null &&
-          cursor.stranded !== true &&
-          cursor.epoch === (await mls.readEpoch())
-        ) {
-          durableCursor = cursor
-          if (cursor.position != null) {
-            reconciledHead = asLogPosition(cursor.position)
-            floor = { epoch: cursor.epoch, position: reconciledHead, covered: true }
-          }
-        } else if (cursor != null) {
-          durableCursor = { ...cursor, stranded: true }
-          stranded = true
-          healRequested = true
-          if (cursor.stranded !== true) {
-            strandWritePending = true
-            await persistStrand()
-          }
-        }
-      }
+      await qualifyCommitCursor()
+      if (disposed || anchorRecoveryPending) return
       if (await replayJournal()) await rebuildEpoch()
       if (disposed) return
       const ledgerReady = await ensureLedger(monotonicNow() + recoveryTimeoutMs)
