@@ -622,6 +622,7 @@ test('accepted journals prevent reassignment until original log clearance', asyn
     source: originalSource,
     hub: wire.connect(prepared.member.identity),
   })
+  const oldOwners = [a]
   await stoppedHubJournal({ member: prepared.member, journal: guardedJournal })
   await expect(a.replay()).rejects.toThrow('clear failed')
   await a.dispose()
@@ -643,7 +644,13 @@ test('accepted journals prevent reassignment until original log clearance', asyn
             source: originalSource,
             hub: wire.connect(prepared.member.identity),
           })
-          await restarted.replay()
+          oldOwners.push(restarted)
+          try {
+            await restarted.replay()
+          } finally {
+            await restarted.dispose()
+            await restarted.drained()
+          }
         },
       }),
     ).rejects.toThrow('clear failed')
@@ -654,6 +661,9 @@ test('accepted journals prevent reassignment until original log clearance', asyn
         () => false,
         () => true,
       )
+    await expect(Promise.all(oldOwners.map((owner) => owner.drained()))).resolves.toHaveLength(
+      oldOwners.length,
+    )
     expect(journal.slot()?.acceptedAs).toBe('100')
   }
   expect(blockedNewSource).toBe(true)
@@ -672,14 +682,20 @@ test('accepted journals prevent reassignment until original log clearance', asyn
         source: originalSource,
         hub: wire.connect(prepared.member.identity),
       })
-      await restarted.replay()
-      expect(await journal.get()).toBeNull()
-      await restarted.dispose()
-      await restarted.drained()
+      oldOwners.push(restarted)
+      try {
+        await restarted.replay()
+        expect(await journal.get()).toBeNull()
+      } finally {
+        await restarted.dispose()
+        await restarted.drained()
+      }
     },
     disposeAndDrain: async () => {
-      await a.dispose()
-      await a.drained()
+      for (const owner of oldOwners) {
+        await owner.dispose()
+        await owner.drained()
+      }
     },
   })
   const bRequestsContainingAcceptedAs100: Array<unknown> = []
@@ -714,6 +730,9 @@ test('accepted journals prevent reassignment until original log clearance', asyn
   const expectedEpoch = sender.member().group.epoch
   await sender.dispose()
   await sender.drained()
+  await expect(Promise.all(oldOwners.map((owner) => owner.drained()))).resolves.toHaveLength(
+    oldOwners.length,
+  )
   const b = await peerOn({
     durable: true,
     member: adopted,
@@ -814,10 +833,16 @@ test('unaccepted journals replay only against their original source', async () =
         next: nextSource,
         ...emptyHandoff,
         settleOriginal: async () => {
-          await reopened.replay()
+          try {
+            await reopened.replay()
+          } finally {
+            await reopened.dispose()
+            await reopened.drained()
+          }
         },
       }),
     ).rejects.toThrow()
+    await expect(reopened.drained()).resolves.toBeUndefined()
     await expect(
       disk
         .open()
@@ -836,7 +861,12 @@ test('unaccepted journals replay only against their original source', async () =
               },
             },
           })
-          await wrong.replay()
+          try {
+            await wrong.replay()
+          } finally {
+            await wrong.dispose()
+            await wrong.drained()
+          }
         }),
     ).rejects.toThrow()
     const uncertainJournal = await journal.get()
