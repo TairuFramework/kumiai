@@ -314,3 +314,43 @@ Shared and scoped views preserve `info` and the same `connectionGate`, including
 views and hubs without lifecycle events. Omitted view expectations inherit the underlying
 gate. An explicit `hubStoreID` must match that gate at construction; conflicting or ungated
 expectations reject before topic use. Views never change the underlying expectation.
+
+
+## Host source ownership and handoff
+
+Start deployments with fresh hub, anchor and cursor stores; there is no legacy reader or
+migration service. The host durably associates each group's stores with its log before peer
+construction and before the first source-dependent normal or recovery journal write. A
+`logSource` is a non-empty string of at most 128 printable ASCII characters, compared only
+for equality. For a new hub association, call authenticated `HubClient.info()` directly and
+persist the association with `logSource: "hub:<storeID>"` and `hubStoreID: storeID`. Obtain loopback IDs from the
+durable log owner and persist `loopback:<id>` for that log. Endpoint URLs, server DIDs and
+absence of cursors cannot establish ownership.
+
+On restart, use the saved association, including when either journal exists without a cursor
+or the hub was reset while stopped. Fresh `info()` must never overwrite that association.
+Resolve uncertain metadata writes by inspecting durable storage before allowing construction
+or journal writes. Construct adapters and peers from saved expectations without awaiting
+adapter readiness: offline construction is supported. Supply the same `hubStoreID` to the
+adapter and its views; the checked connection gates first use and every reconnect. Conflicting
+view expectations fail before topic use. Omitting `hubStoreID` leaves change detection to the
+host. Keep the live log, source and adapter expectation immutable.
+
+An unanchored source switch requires idempotent settlement and durable clearance of the normal
+`CommitJournal` against its original log, then disposal and `drained()`, then durable cleanup of
+the recovery record and abandoned positions while preserving owed-entry intent. Disposal and
+drain alone do not establish journal clearance. An accepted journal's `acceptedAs` and an
+unaccepted journal's exact signed commit and `expectedHead` belong only to the original log.
+If that log is unavailable, reset or uncleared, retain the journal and original ownership and
+block replacement construction. Retain original ownership metadata through uncertain cleanup
+or reassignment writes until durable inspection resolves the outcome. Reassign ownership
+only after every obligation completes; then use the new source namespace with empty pending
+stores and no copied commit or app coverage, so initial fetches omit `after`. Anchored source
+reassignment is unsupported. Own a group with one peer and complete disposal and drain before
+handover; shared hubs remain host-owned.
+
+Restart the hub whenever replacing or recreating its database. Drop existing connections and
+invalidate queued work before serving the new log; continuously connected replacement is
+unsupported. Each server start reads and caches `storeID()` once. SQL `hub_meta` identity
+survives reopen; memory identity lasts one store construction. IDs provide equality and
+linkability only: cloning or restoring an ID does not certify unchanged data.
