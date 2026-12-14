@@ -298,6 +298,7 @@ test.each(['record', 'intent', 'consistency'] as const)(
     await s.alice.peer.replay()
     s.allowCommitReads()
     await publishCommit({
+      hubAnchor: s.hubAnchor,
       hub: s.hub,
       senderDID: 'bob',
       recoverySecret: new Uint8Array(32).fill(0x93),
@@ -403,6 +404,7 @@ test.each(['record', 'envelope', 'consistency', 'unanchored'] as const)(
     await s.restart()
     s.allowCommitReads()
     await publishCommit({
+      hubAnchor: s.hubAnchor,
       hub: s.hub,
       senderDID: 'bob',
       recoverySecret: new Uint8Array(32).fill(0x93),
@@ -483,6 +485,7 @@ test('a record error during live adoption retries without discarding the candida
   expect(s.alice.recoveryJournal.record()).toBeNull()
   expect(s.alice.mls.epoch()).toBe(2)
   await publishCommit({
+    hubAnchor: s.hubAnchor,
     hub: s.hub,
     senderDID: 'bob',
     recoverySecret: new Uint8Array(32).fill(0x93),

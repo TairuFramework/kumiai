@@ -5,6 +5,7 @@ import {
   decodeSignedHubStatement,
   deriveChainID,
   deriveNodeID,
+  digestSignedHubStatement,
   encodeSignedHubStatement,
   type HubKeyPair,
   hubKeyPairFromSeed,
@@ -937,7 +938,67 @@ export function createMemoryGroupMLS(creationOptions: MemoryGroupMLSOptions = {}
       if (parsed.epoch !== epoch) {
         return { advanced: false, epochBefore: epoch, epochAfter: epoch }
       }
-      if (transition != null) {
+      try {
+        if (hubAnchor == null) {
+          if (transition != null) throw new Error('Unexpected transition')
+        } else {
+          if (transition == null) throw new Error('Missing transition')
+          const chainID = deriveChainID(hubAnchor.genesisKey)
+          const keyAt = (at: number) =>
+            hubKeyPairFromSeed(
+              fakeEpochSecret({ epoch: at, label: 'kumiai/hub-epoch-key/v1', length: 32 }),
+            )
+          const parentKey = keyAt(epoch)
+          const childKey = keyAt(epoch + 1)
+          try {
+            const parent = deriveNodeID({ chainID, publicKey: parentKey.publicKey })
+            const delegation =
+              transition.delegation == null
+                ? null
+                : verifyHubStatement({
+                    signed: decodeSignedHubStatement(transition.delegation),
+                    publicKey: parentKey.publicKey,
+                    kind: 'delegation',
+                  })
+            const rotation = verifyHubStatement({
+              signed: decodeSignedHubStatement(transition.rotation),
+              publicKey: delegation?.delegateKey ?? parentKey.publicKey,
+              kind: 'rotation',
+            })
+            const handover =
+              parsed.hubHandover == null
+                ? null
+                : digestSignedHubStatement(decodeSignedHubStatement(fromB64U(parsed.hubHandover)))
+            if (
+              context.senderDID == null ||
+              normalizeDID(rotation.committerDID) !== normalizeDID(context.senderDID) ||
+              normalizeDID(rotation.committerDID) !== normalizeDID(parsed.committerDID) ||
+              rotation.commitTopic !== transition.topicID ||
+              !equalBytes(rotation.chainID, chainID) ||
+              !equalBytes(rotation.parent, parent) ||
+              rotation.epoch !== epoch + 1 ||
+              !equalBytes(rotation.childKey, childKey.publicKey) ||
+              (delegation != null &&
+                (!equalBytes(delegation.chainID, chainID) ||
+                  !equalBytes(delegation.parent, parent) ||
+                  normalizeDID(delegation.requesterDID) !== normalizeDID(rotation.committerDID))) ||
+              (handover == null
+                ? transition.handover != null || rotation.handover != null
+                : transition.handover == null ||
+                  rotation.handover == null ||
+                  !equalBytes(handover, rotation.handover) ||
+                  !equalBytes(
+                    handover,
+                    digestSignedHubStatement(decodeSignedHubStatement(transition.handover)),
+                  ))
+            )
+              throw new Error('Invalid transition')
+          } finally {
+            parentKey.secretKey.fill(0)
+            childKey.secretKey.fill(0)
+          }
+        }
+      } catch {
         return { advanced: false, epochBefore: epoch, epochAfter: epoch, refusal: 'transition' }
       }
       const admissions = [...(parsed.adds ?? []), ...(parsed.external ? [parsed.committerDID] : [])]

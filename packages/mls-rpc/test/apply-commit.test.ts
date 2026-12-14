@@ -400,3 +400,32 @@ test.each(['applyCommit', 'processCommit'] as const)(
     expect(process).toHaveBeenCalledWith(expect.objectContaining({ yield: false }))
   },
 )
+
+test('unanchored commits keep optional metadata refusal semantics', async () => {
+  const group = await createRealGroup(1, 'unanchored-transition')
+  const self = member(group)
+  const commit = await noteCommit(group, ['optional'])
+  const persist = vi.fn(async () => {})
+  const withTransition = await applyCommit({
+    handle: self.handle,
+    commit,
+    ...context({ group, self }),
+    persist,
+    transition: {
+      topicID: 'A'.repeat(43),
+      rotation: new Uint8Array(),
+      handover: null,
+      delegation: null,
+    },
+  })
+  expect(withTransition.refusal).toBe('transition')
+  expect(persist).not.toHaveBeenCalled()
+  const withoutTransition = await applyCommit({
+    handle: self.handle,
+    commit,
+    ...context({ group, self }),
+    persist,
+  })
+  expect(withoutTransition.advanced).toBe(true)
+  expect(persist).toHaveBeenCalledOnce()
+})

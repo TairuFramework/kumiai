@@ -7,12 +7,15 @@ import {
   hubKeyPairFromSeed,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
-import { hubErrorFromCode } from '@kumiai/hub-protocol'
+import { hubErrorFromCode, type StoredMessage } from '@kumiai/hub-protocol'
 import type {
+  HubBaseReceiveParams,
   HubChainCapability,
   HubChainInfo,
   HubChainInfoParams,
+  HubFetchTopicParams,
   HubPublishParams,
+  HubReceiveSubscription,
 } from '@kumiai/hub-tunnel'
 import {
   controlRecoveryClock,
@@ -38,9 +41,65 @@ import type { RecoveryRecord } from '../../src/recovery-journal.js'
 import { encodeOwedIntent, openRecoveryRecord } from '../../src/recovery-record.js'
 import { commitTopic } from '../../src/topic.js'
 import { createFakeCrypto, fakeEpochSecret } from './fake-crypto.js'
-import { createMemoryGroupMLS, sealMemoryRecoveryVerdict } from './memory-group-mls.js'
+import {
+  createMemoryGroupMLS,
+  decodeMemoryCommit,
+  sealMemoryRecoveryVerdict,
+} from './memory-group-mls.js'
 import { createMemoryAppOutbox } from './outbox.js'
 import { makeMLSPeer } from './peer.js'
+
+class IncomingCommitHub extends FakeHub {
+  #transitions = new WeakMap<Uint8Array, NonNullable<HubPublishParams['transition']>>()
+  async publish(params: HubPublishParams): Promise<{ sequenceID: string }> {
+    const { transition, ...plain } = params
+    if (transition != null) {
+      if (transition.delegation != null || transition.handover != null)
+        throw new Error('Incoming fixture requires an ordinary rotation')
+      const commit = decodeMemoryCommit(
+        decodeCommitFrame(decodeHandshakeFrame(params.payload).payload).commit,
+      )
+      if (commit == null) throw new Error('Missing incoming commit')
+      const parent = hubKeyPairFromSeed(
+        fakeEpochSecret({ epoch: commit.epoch, label: 'kumiai/hub-epoch-key/v1' }),
+      )
+      try {
+        const rotation = verifyHubStatement({
+          signed: decodeSignedHubStatement(transition.rotation),
+          publicKey: parent.publicKey,
+          kind: 'rotation',
+        })
+        expect(rotation).toMatchObject({
+          committerDID: params.senderDID,
+          commitTopic: params.topicID,
+          epoch: commit.epoch + 1,
+        })
+      } finally {
+        parent.secretKey.fill(0)
+      }
+      this.#transitions.set(params.payload, structuredClone(transition))
+    }
+    return super.publish(plain)
+  }
+  #message(message: StoredMessage): StoredMessage {
+    const transition = this.#transitions.get(message.payload)
+    return transition == null ? message : { ...message, transition: structuredClone(transition) }
+  }
+  async fetchTopic(params: HubFetchTopicParams) {
+    const result = await super.fetchTopic(params)
+    return { ...result, messages: result.messages.map((message) => this.#message(message)) }
+  }
+  receive(params: HubBaseReceiveParams): HubReceiveSubscription {
+    const source = super.receive(params)
+    const message = (value: StoredMessage) => this.#message(value)
+    return {
+      ...source,
+      async *[Symbol.asyncIterator]() {
+        for await (const value of source) yield message(value)
+      },
+    }
+  }
+}
 
 export function scriptedChain() {
   const calls: Array<unknown> = []
@@ -103,7 +162,7 @@ export async function delegatedPeers(
   } = typeof options === 'boolean' ? { withChain: options, anchored: withAnchor } : options
   controlRecoveryClock(5)
   const script = scriptedChain()
-  const hub = Object.assign(new FakeHub(), withChain ? { chain: script.chain } : {})
+  const hub = Object.assign(new IncomingCommitHub(), withChain ? { chain: script.chain } : {})
   const recoverySecret = new Uint8Array(32).fill(0x93)
   const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
   const hubAnchor = anchored ? { genesisKey: genesis.publicKey, initialControllerKey: null } : null
@@ -354,6 +413,7 @@ export async function delegatedPeers(
   return {
     ...script,
     events,
+    hubAnchor,
     accepted,
     get candidate() {
       return candidate

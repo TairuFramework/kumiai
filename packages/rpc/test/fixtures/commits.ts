@@ -1,17 +1,20 @@
+import { deriveChainID, encodeSignedHubStatement } from '@kumiai/hub-chain'
 import type { HubPublishParams } from '@kumiai/hub-tunnel'
 
 import { digestAppliedCommit } from '../../src/classify.js'
 import { decodeCommitFrame, encodeCommitFrame } from '../../src/commit-frame.js'
+import type { HubAnchorKeys } from '../../src/crypto.js'
 import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../../src/handshake.js'
 import { encodeLedgerEntries } from '../../src/ledger-entries.js'
 import { commitTopic } from '../../src/topic.js'
-import { createFakeCrypto } from './fake-crypto.js'
+import { createFakeCrypto, signFakeRotation } from './fake-crypto.js'
 import { encodeMemoryCommit, memoryEntryID, memoryLedgerHead } from './memory-group-mls.js'
 
 type PublishingHub = { publish: (params: HubPublishParams) => Promise<{ sequenceID: string }> }
 
 export type PublishCommitParams = {
   hub: PublishingHub
+  hubAnchor?: HubAnchorKeys | null
   senderDID: string
   committerDID?: string
   recoverySecret: Uint8Array
@@ -48,9 +51,34 @@ export async function publishCommit(params: PublishCommitParams): Promise<{ sequ
       },
     })
   const { sealed } = await crypto.sealEntries(encodeLedgerEntries({ entries: entries, tokens: [] }))
+  const topicID = commitTopic(recoverySecret)
+  const rotation =
+    params.hubAnchor == null
+      ? null
+      : signFakeRotation({
+          hubAnchor: params.hubAnchor,
+          epoch,
+          childEpoch: epoch + 1,
+          transcript: {
+            chainID: deriveChainID(params.hubAnchor.genesisKey),
+            committerDID,
+            commitTopic: topicID,
+            expectedHead: params.expectedHead ?? null,
+            publishID: `incoming-${epoch}-${committerDID}`,
+          },
+        })
   return hub.publish({
+    ...(rotation == null
+      ? {}
+      : {
+          transition: {
+            rotation: encodeSignedHubStatement(rotation.signed),
+            handover: null,
+            delegation: null,
+          },
+        }),
     senderDID,
-    topicID: commitTopic(recoverySecret),
+    topicID,
     payload: encodeHandshakeFrame({
       kind: HANDSHAKE_KIND.commit,
       payload: encodeCommitFrame({ commit, sealedEntries: sealed }),

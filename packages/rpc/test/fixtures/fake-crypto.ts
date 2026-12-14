@@ -371,6 +371,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     epoch: () => epoch,
     signRotation: ({ childEpoch, transcript }) =>
       signFakeRotation({ epoch, childEpoch, hubAnchor, transcript, base: secret }),
+    hubAnchor: async () => structuredClone(hubAnchor),
     hubEpochKey: async () => {
       const key = hubKeyPairFromSeed(
         fakeEpochSecret({ epoch, label: HUB_EPOCH_KEY_LABEL, length: 32, base: secret }),

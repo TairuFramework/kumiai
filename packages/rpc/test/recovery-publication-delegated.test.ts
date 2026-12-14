@@ -390,6 +390,7 @@ test('a live consistency error blocks recovery and arms no timer', async () => {
   expect(s.published).toHaveLength(2)
   expect(s.alice.recoveryJournal?.record()).toEqual(stored)
   await publishCommit({
+    hubAnchor: s.hubAnchor,
     hub: s.hub,
     senderDID: 'bob',
     recoverySecret: new Uint8Array(32).fill(0x93),

@@ -7,6 +7,8 @@ import {
 } from '@kumiai/hub-chain'
 import { describe, expect, test } from 'vitest'
 
+import type { ConformanceHubAnchorKeys } from './group-mls.js'
+
 export type ConformanceUnwrapResult = { payload: Uint8Array; senderDID: string; epoch: number }
 
 export type ConformanceGroupCryptoExportSecretParams = {
@@ -59,6 +61,7 @@ export type ConformanceSignedRotation = {
 }
 
 export type ConformanceGroupCrypto = {
+  hubAnchor: () => Promise<ConformanceHubAnchorKeys | null>
   hubEpochKey: () => Promise<ConformanceHubEpochKey>
   signHubProof: (params: ConformanceSignHubProofParams) => Promise<ConformanceHubEpochSignature>
   signHubDelegation: (
@@ -158,6 +161,29 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
   }
 
   describe(`GroupCrypto conformance — ${label}`, () => {
+    test('local hub anchor lookup returns isolated keys or null', async () => {
+      for (const hub of [false, true]) {
+        await withGroup({
+          size: 1,
+          id: 'local-hub-anchor',
+          hub,
+          run: async (group) => {
+            const crypto = memberAt(group.members, 0).crypto
+            const anchor = await crypto.hubAnchor()
+            if (!hub) expect(anchor).toBeNull()
+            else {
+              expect(anchor?.genesisKey).toEqual(
+                hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+              )
+              const expected = structuredClone(anchor)
+              anchor?.genesisKey.fill(0)
+              anchor?.initialControllerKey?.fill(0)
+              expect(await crypto.hubAnchor()).toEqual(expected)
+            }
+          },
+        })
+      }
+    })
     test('locked results and frame refusals ignore a lagging or leading epoch hint', async () => {
       await withGroup({
         size: 3,

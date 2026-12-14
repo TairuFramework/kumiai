@@ -1,17 +1,22 @@
+import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import { GroupHandle, HUB_EPOCH_KEY_LABEL, serializeGroupState } from '@kumiai/mls'
 import {
+  createGroupMLS,
   createRegistryGroupCrypto,
+  createRegistryHandleAccess,
   deriveEntryKey,
   ENTRY_SEAL_LABEL,
   openEntries,
   sealEntriesForHandle,
 } from '@kumiai/mls-rpc'
-import { APP_TOPIC_LABEL, FrameEpochError } from '@kumiai/rpc'
+import { APP_TOPIC_LABEL, createGroupPeer, FrameEpochError } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { FakeHub } from './fixtures/fake-hub.js'
 import {
   createRegistryCryptoGroup,
+  createRegistryGroup,
   registryEpoch as currentEpoch,
   type RegistryCryptoGroup,
 } from './fixtures/registry-world.js'
@@ -247,5 +252,73 @@ test('registry export refuses the hub epoch-key label for every length', async (
     await expect(
       Promise.resolve().then(() => crypto.exportSecret({ label: HUB_EPOCH_KEY_LABEL, length })),
     ).rejects.toThrow(`exportSecret: label '${HUB_EPOCH_KEY_LABEL}' is reserved`)
+  }
+})
+
+test('both crypto paths report isolated local hub anchors', async () => {
+  const transport = new FakeHub()
+  const calls = [
+    vi.spyOn(transport, 'info'),
+    vi.spyOn(transport, 'subscribe'),
+    vi.spyOn(transport, 'unsubscribe'),
+    vi.spyOn(transport, 'publish'),
+    vi.spyOn(transport, 'fetchTopic'),
+    vi.spyOn(transport, 'receive'),
+  ]
+  for (const hub of [
+    undefined,
+    {
+      genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
+      initialControllerKey: hubKeyPairFromSeed(new Uint8Array(32).fill(8)).publicKey,
+    },
+  ]) {
+    const group = await createRegistryGroup({ id: 'registry-local-anchor', size: 1, hub })
+    try {
+      const member = group.members[0]
+      const real = group.real.members[0]
+      if (member == null || real == null) throw new Error('Missing member')
+      const crypto = createRegistryGroupCrypto({
+        registry: member.registry,
+        groupID: group.groupID,
+        initialEpoch: Number(real.handle.epoch),
+        runtime: createRuntime(),
+      })
+      const access = createRegistryHandleAccess({
+        registry: member.registry,
+        groupID: group.groupID,
+        initialEpoch: Number(real.handle.epoch),
+        scope: member.world.scopes.base,
+      })
+      const mls = createGroupMLS({ access, identity: real.identity, entrySlot: real.slot })
+      const peer = createGroupPeer({
+        logSource: 'loopback:local-anchor',
+        hub: transport,
+        crypto,
+        localDID: real.identity.id,
+        protocols: {},
+        handlers: {},
+      })
+      await peer.resync()
+      for (const call of calls) call.mockClear()
+      try {
+        expect(await crypto.hubAnchor()).toEqual(await mls.hubAnchor())
+        const keys = await crypto.hubAnchor()
+        if (keys == null) expect(hub).toBeUndefined()
+        else {
+          keys.genesisKey.fill(0)
+          keys.initialControllerKey?.fill(0)
+          expect(await crypto.hubAnchor()).toEqual(hub)
+          expect(await mls.hubAnchor()).toEqual(hub)
+        }
+        const hubCalls = calls.reduce((total, call) => total + call.mock.calls.length, 0)
+        expect(hubCalls).toBe(0)
+        await transport.info()
+        expect(calls[0]).toHaveBeenCalledOnce()
+      } finally {
+        await peer.dispose()
+      }
+    } finally {
+      for (const member of group.members) await member.registry.dispose()
+    }
   }
 })
