@@ -315,3 +315,37 @@ A matching cursor lets undelivered entries resume without a recovery rejoin, cos
 A stranded peer keeps the durable position before the frame that stranded it and records `stranded: true`.
 A restart at the same epoch then re-raises the strand and heals, including after a losing fork it had already stepped past.
 Recovery request keys remain available for at least the configured recovery or ledger deadline, with a 120-second minimum.
+
+## Guarded historical preparation and cursor ownership
+
+The private anchored drain prepares each actual anchor/MLS walk step before fetching.
+It verifies chain genesis and authority, then subscribes with `requireBound`. Fetches
+also carry `requireBound`, the installed `node`, and `bound: true`. Superseded peers
+may read existing bindings but cannot create missing ones. Missing historical bindings
+without contrary evidence mean empty history for that step, with a fresh check at the
+next epoch even when the app anchor has not changed. Missing static commit or rendezvous
+bindings block activation. Only explicit per-node `gap: true` reports retention loss;
+`oldest > after`, `head > after`, and empty pages alone are insufficient.
+
+App coverage and fetched positions use the exact durable `AppCursorKey`: source, final
+topic ID, audience, chain ID and node ID. Unanchored keys contain source and topic only.
+A parent's higher position cannot cover a child's lower position on the same app topic.
+Old keys and subscriptions survive anchor changes. Cursor coverage never comes from a
+saved proof, and an authority mismatch never falls back to an unqualified cursor.
+
+Before its first guard or possible bind for a topic at an installed node, the binding
+coordinator awaits the actual host-isolated durable cursor load for that exact key.
+A failed load blocks progress. A non-null load preserves binding evidence even if a
+later load or cursor replacement misses. Validated binding, guarded subscription/fetch
+and member publication successes also establish evidence, including empty successes.
+If such a binding disappears, report rollback at the matching proved node/epoch and
+preserve evidence rather than rebinding. Legacy unguarded success supplies no evidence.
+
+Restored trusted pending records for current, retired and unknown protocols are guarded
+before delivery or completion. Failure preserves durable records and delivery deduplication.
+Hosts own provenance: these stores must contain only same-source, same-audience records
+from guarded peer activity. Isolate imported cursors and public unwrap/external opens in
+separate stores; neither is a trusted receipt. Inbox ingress alone creates no durable
+receipt. There is no receipt field or listing API, and untouched topics are not enumerated.
+After restart without surviving trusted records, absence cannot be detected. The helpers
+remain private until final anchored lifecycle wiring.

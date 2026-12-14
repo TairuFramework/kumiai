@@ -72,6 +72,7 @@ export function createMemoryPeerStoresFixture() {
   })
   return {
     stores: open(),
+    isolatedHost: () => createMemoryPeerStoresFixture(),
     reopen: async () => open(),
     rejectRegistration: (params: { method: 'put' | 'clear'; landed: boolean }): void => {
       registrationFault = params

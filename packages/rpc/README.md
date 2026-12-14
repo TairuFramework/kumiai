@@ -499,3 +499,24 @@ remain disarmed until proof persistence succeeds; reconnect and lifecycle invali
 must disarm them. Rendezvous signing uses the narrow recovery-secret exporter wired
 from `GroupMLS.exportRecoverySecret`, and clears the exported secret and derived R
 private key in `finally`. These helpers remain private until lifecycle activation.
+
+The private anchored app drain prepares every actual walk step, including MLS epochs that
+share an app anchor. Historical topics use guarded subscriptions and `requireBound` reads;
+member reads also select the installed node with `bound: true`. A missing historical
+binding is empty for that step only when no trusted evidence contradicts it. An explicit
+per-node `gap` reports retention loss; sparse positions and empty pages alone do not.
+
+App cursor coverage uses the complete source/topic/audience/chain/node key in memory and
+in durable storage. Parent coverage never advances a child's cursor. Before the first
+guard or possible bind at an installed node, the binding coordinator loads that exact key
+from the host's durable cursor store. A surviving cursor, trusted pending record, or prior
+validated binding success makes a vanished binding a rollback suspicion and prevents repair.
+Old subscriptions and cursor keys remain available across anchor changes.
+
+Hosts must isolate peer cursor and pending stores by authenticated audience and source.
+Only records produced by this peer's guarded reads belong in those stores. Imported cursors,
+public unwrap results and external opens must use separate stores; inbox ingress creates
+no durable receipt. Provenance is a host ownership contract, not a field on pending records.
+Detection covers touched topics with surviving trusted evidence, and makes no claim for
+untouched topics or a restart after all trusted records have disappeared. These helpers
+remain private until the anchored lifecycle is connected through ordinary peer creation.
