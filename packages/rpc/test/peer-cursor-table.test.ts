@@ -10,6 +10,7 @@ import { RecoveryRequiredError } from '../src/commit.js'
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
+import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { encodeMemoryCommit, memoryEntryID } from './fixtures/memory-group-mls.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
@@ -565,90 +566,100 @@ test.each([...cursorMismatches, { source: 'loopback:test', epoch: 1, stranded: t
   },
 )
 
-test('rejected future epoch coverage cannot prune after ordinary catch-up', async () => {
-  const hub = new FakeHub()
-  const store = createMemoryAppOutbox()
-  const journal = createMemoryRecoveryJournal()
-  await journal.put({
-    publishID: 'old',
-    identity: new Uint8Array([1]),
-    content: new Uint8Array([2]),
-  })
-  await journal.markAbandoned({ publishID: 'old', position: '000000000010' })
-  await journal.clear('old')
-  const abandoned = await journal.abandoned()
-  await store.putCommitCursor({
-    source: 'loopback:test',
-    position: '000000000041',
-    epoch: 2,
-  })
-  const secret = new Uint8Array(32).fill(125)
-  const fetches: Array<string | undefined> = []
-  const fetch = hub.fetchTopic.bind(hub)
-  hub.fetchTopic = async (params) => {
-    if (params.topicID === commitTopic(secret)) fetches.push(params.after)
-    return fetch(params)
-  }
-  const bob = makeMLSPeer({
-    hub,
-    localDID: 'bob',
-    recoverySecret: secret,
-    options: {
-      epoch: 1,
-      appOutbox: store,
-      recoveryJournal: journal,
-      recovery: { getDelayMs: () => 60_000 },
-    },
-  })
-  try {
-    await bob.peer.resync()
-    expect(bob.mls.epoch()).toBe(1)
-    expect(await journal.abandoned()).toEqual(abandoned)
-    const position = await publishCommit({
-      hub,
-      senderDID: 'alice',
-      recoverySecret: secret,
-      epoch: 1,
+test.each([false, true])(
+  'rejected future epoch coverage cannot prune after ordinary catch-up with blocked writes %s',
+  async (blockWrites) => {
+    const hub = new FakeHub()
+    const store = createMemoryAppOutbox()
+    const journal = createMemoryRecoveryJournal()
+    await journal.put({
+      publishID: 'old',
+      identity: new Uint8Array([1]),
+      content: new Uint8Array([2]),
     })
-    expect(position.sequenceID).toBe('000000000001')
-    await bob.peer.resync()
-    expect(bob.mls.epoch()).toBe(2)
-    expect(await journal.abandoned()).toEqual(abandoned)
-    const strandedCursor = {
-      source: 'loopback:test',
-      position: '000000000041',
-      epoch: 2,
-      stranded: true,
+    await journal.markAbandoned({ publishID: 'old', position: '000000000010' })
+    await journal.clear('old')
+    const abandoned = await journal.abandoned()
+    const cursor = { source: 'loopback:test', position: '000000000041', epoch: 2 }
+    await store.putCommitCursor(cursor)
+    const put = store.putCommitCursor.bind(store)
+    let writesBlocked = blockWrites
+    let attempts = 0
+    store.putCommitCursor = async (cursor) => {
+      attempts++
+      if (writesBlocked) throw new Error('Cursor write did not land')
+      await put(cursor)
     }
-    expect(await store.getCommitCursor()).toEqual(strandedCursor)
-    await bob.peer.dispose()
-    await bob.peer.drained()
-    fetches.length = 0
-    const restarted = makeMLSPeer({
+    const secret = new Uint8Array(32).fill(125)
+    const fetches: Array<string | undefined> = []
+    const fetch = hub.fetchTopic.bind(hub)
+    hub.fetchTopic = async (params) => {
+      if (params.topicID === commitTopic(secret)) fetches.push(params.after)
+      return fetch(params)
+    }
+    const bob = makeMLSPeer({
       hub,
       localDID: 'bob',
       recoverySecret: secret,
       options: {
-        restartOf: bob,
+        epoch: 1,
+        appOutbox: store,
+        recoveryJournal: journal,
         recovery: { getDelayMs: () => 60_000 },
       },
     })
     try {
-      await restarted.peer.resync()
-      expect(restarted.mls.epoch()).toBe(2)
+      await bob.peer.resync()
+      expect(bob.mls.epoch()).toBe(1)
       expect(await journal.abandoned()).toEqual(abandoned)
-      expect(await store.getCommitCursor()).toEqual(strandedCursor)
-      expect(fetches.length).toBeGreaterThan(0)
-      expect(fetches[0]).toBeUndefined()
+      const position = await publishCommit({
+        hub,
+        senderDID: 'alice',
+        recoverySecret: secret,
+        epoch: 1,
+      })
+      expect(position.sequenceID).toBe('000000000001')
+      await bob.peer.resync()
+      if (blockWrites) expect(attempts).toBeGreaterThan(1)
+      expect.soft(bob.mls.epoch()).toBe(blockWrites ? 1 : 2)
+      expect(await journal.abandoned()).toEqual(abandoned)
+      const strandedCursor = {
+        source: 'loopback:test',
+        position: '000000000041',
+        epoch: 2,
+        stranded: true,
+      }
+      expect(await store.getCommitCursor()).toStrictEqual(blockWrites ? cursor : strandedCursor)
+      await bob.peer.dispose()
+      await bob.peer.drained()
+      writesBlocked = false
+      fetches.length = 0
+      const restarted = makeMLSPeer({
+        hub,
+        localDID: 'bob',
+        recoverySecret: secret,
+        options: {
+          restartOf: bob,
+          recovery: { getDelayMs: () => 60_000 },
+        },
+      })
+      try {
+        await restarted.peer.resync()
+        expect(restarted.mls.epoch()).toBe(2)
+        expect(await journal.abandoned()).toEqual(abandoned)
+        expect(await store.getCommitCursor()).toEqual(strandedCursor)
+        expect(fetches.length).toBeGreaterThan(0)
+        expect(fetches[0]).toBeUndefined()
+      } finally {
+        await restarted.peer.dispose()
+        await restarted.peer.drained()
+      }
     } finally {
-      await restarted.peer.dispose()
-      await restarted.peer.drained()
+      await bob.peer.dispose()
+      await bob.peer.drained()
     }
-  } finally {
-    await bob.peer.dispose()
-    await bob.peer.drained()
-  }
-})
+  },
+)
 
 test.each(
   cursorMismatches.flatMap((mismatch) => [false, true].map((landed) => ({ mismatch, landed }))),
@@ -690,3 +701,62 @@ test.each(
     await bob.peer.drained()
   }
 })
+
+test.each([false, true])(
+  'journal replay waits for durable stranding before adoption with accepted journal %s',
+  async (accepted) => {
+    const hub = new FakeHub()
+    const store = createMemoryAppOutbox()
+    const cursor = { source: 'loopback:test', position: '000000000041', epoch: 2 }
+    await store.putCommitCursor(cursor)
+    const put = store.putCommitCursor.bind(store)
+    let writesBlocked = true
+    let attempts = 0
+    store.putCommitCursor = async (next) => {
+      attempts++
+      if (writesBlocked) throw new Error('Cursor write did not land')
+      await put(next)
+    }
+    const commit = encodeMemoryCommit({ epoch: 1, committerDID: 'bob', entryIDs: [] })
+    const journal = createMemoryCommitJournal({
+      slot: {
+        publishID: 'replay',
+        commit,
+        journal: commit,
+        kind: 'ledger',
+        bodies: [],
+        tokens: [],
+        epoch: 1,
+        expectedHead: null,
+        ...(accepted ? { acceptedAs: '000000000001' } : {}),
+      },
+    })
+    const bob = makeMLSPeer({
+      hub,
+      localDID: 'bob',
+      recoverySecret: new Uint8Array(32).fill(126),
+      options: {
+        epoch: 1,
+        appOutbox: store,
+        journal,
+        recovery: { getDelayMs: () => 60_000 },
+      },
+    })
+    try {
+      await bob.peer.resync()
+      await expect(bob.peer.replay()).rejects.toThrow('Cursor write did not land')
+      expect(attempts).toBeGreaterThan(1)
+      expect(bob.mls.epoch()).toBe(1)
+      expect(journal.slot()?.publishID).toBe('replay')
+      expect(await store.getCommitCursor()).toEqual(cursor)
+      writesBlocked = false
+      await bob.peer.replay()
+      expect(bob.mls.epoch()).toBe(2)
+      expect(journal.slot()).toBeNull()
+      expect(await store.getCommitCursor()).toEqual({ ...cursor, stranded: true })
+    } finally {
+      await bob.peer.dispose()
+      await bob.peer.drained()
+    }
+  },
+)

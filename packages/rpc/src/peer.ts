@@ -709,8 +709,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       epoch,
       stranded: true,
     }
-    await params.appOutbox.putCommitCursor(cursor)
     durableCursor = cursor
+    strandWritePending = true
+    await params.appOutbox.putCommitCursor(cursor)
+    strandWritePending = false
   }
   const pruneAbandoned = async (): Promise<void> => {
     const position = durableCursor?.position
@@ -1190,6 +1192,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
   const advanceHandle = async <TResult>(params: AdvanceHandleParams<TResult>): Promise<TResult> => {
     const { port, ratchet, identity, floorPosition } = params
+    if (strandWritePending) await persistStrand()
+    assertLive()
     await resolveAnchorRotation({ port })
     assertLive()
     const pending = anchorPending
@@ -1700,8 +1704,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           healRequested = true
           if (cursor.stranded !== true) {
             strandWritePending = true
-            await params.appOutbox.putCommitCursor(durableCursor)
-            strandWritePending = false
+            await persistStrand()
           }
         }
       }
@@ -2052,11 +2055,12 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       }
       reconciledHead = position
       commitLogHead = position
-      stranded = false
-      healRequested = false
       await advanceHandle({
         port,
-        ratchet: async () => {},
+        ratchet: async () => {
+          stranded = false
+          healRequested = false
+        },
         identity: {
           epochAfter: record.attempt.epoch,
           forced: true,
