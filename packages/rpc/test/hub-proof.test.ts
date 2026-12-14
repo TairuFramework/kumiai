@@ -18,7 +18,7 @@ import type {
   HubChainProveParams,
   LogHub,
 } from '@kumiai/hub-tunnel'
-import { fromB64U, toB64U } from '@sozai/codec'
+import { fromB64, fromB64U, toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
 
 import { RollbackSuspectedError } from '../src/adoption-errors.js'
@@ -292,11 +292,11 @@ test('subscription proofs are fresh local and explicitly armed', async () => {
   vi.mocked(f.chain.prove).mockClear()
   f.ready.mockClear()
   const first = decodeHubStatement(
-    decodeSignedHubStatement(fromB64U(await f.manager.epochProof())).statement,
+    decodeSignedHubStatement(fromB64(await f.manager.epochProof())).statement,
   )
   f.advance()
   const second = decodeHubStatement(
-    decodeSignedHubStatement(fromB64U(await f.manager.epochProof())).statement,
+    decodeSignedHubStatement(fromB64(await f.manager.epochProof())).statement,
   )
   expect(first.kind).toBe('proof')
   if (first.kind !== 'proof' || second.kind !== 'proof') throw new Error('wrong proof kind')
@@ -317,7 +317,7 @@ test('rendezvous proof verifies against the registered R public key', async () =
   const genesis = decodeHubStatement(decodeSignedHubStatement(info.genesis).statement)
   if (genesis.kind !== 'genesis') throw new Error('wrong genesis')
   const proof = verifyHubStatement({
-    signed: decodeSignedHubStatement(fromB64U(await f.manager.rendezvousProof())),
+    signed: decodeSignedHubStatement(fromB64(await f.manager.rendezvousProof())),
     publicKey: genesis.rendezvousKey,
     kind: 'rendezvousProof',
   })
@@ -442,7 +442,7 @@ for (const state of ['live', 'superseded', 'dead'] as const) {
     const info = await f.chain.info({ chainID: f.saved.chainID, nodes: [f.saved.nodeID] })
     expect(info.nodes).toEqual([registered.status])
     const proof = verifyHubStatement({
-      signed: decodeSignedHubStatement(fromB64U(await f.manager.epochProof())),
+      signed: decodeSignedHubStatement(fromB64(await f.manager.epochProof())),
       publicKey: registered.key,
       kind: 'proof',
     })
@@ -469,7 +469,7 @@ test('a root proof returns null despite its own adopted child and arms epoch pro
   const info = await f.chain.info({ chainID: position.chainID, nodes: [position.nodeID] })
   expect(info.nodes).toEqual([root.status])
   const proof = verifyHubStatement({
-    signed: decodeSignedHubStatement(fromB64U(await f.manager.epochProof())),
+    signed: decodeSignedHubStatement(fromB64(await f.manager.epochProof())),
     publicKey: root.key,
     kind: 'proof',
   })

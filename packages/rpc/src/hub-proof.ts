@@ -10,7 +10,7 @@ import {
 import { HUB_ERROR_CODES, hubErrorCodeOf } from '@kumiai/hub-protocol'
 import type { HubChainCapability, LogHub } from '@kumiai/hub-tunnel'
 import { createKeyedQueue } from '@sozai/async'
-import { fromB64U, toB64U } from '@sozai/codec'
+import { fromB64U, toB64, toB64U } from '@sozai/codec'
 import type { Now } from '@sozai/runtime'
 
 import { RollbackSuspectedError } from './adoption-errors.js'
@@ -242,7 +242,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
           return fail('Armed proof differs from installed position')
         const proof = await signEpoch({ key, position, check })
         check()
-        return toB64U(proof)
+        return toB64(proof)
       }),
     rendezvousProof: () =>
       track(async () => {
@@ -264,7 +264,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
             secretKey: rendezvous.secretKey,
           })
           check()
-          return toB64U(encodeSignedHubStatement(signed))
+          return toB64(encodeSignedHubStatement(signed))
         } finally {
           secret?.fill(0)
           rendezvous?.secretKey.fill(0)
