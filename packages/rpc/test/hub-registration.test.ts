@@ -15,6 +15,7 @@ import {
   TopicInUseError,
 } from '@kumiai/hub-protocol'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
+import { createMemoryPeerStores } from '@kumiai/rpc-testing'
 import { toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
 
@@ -55,15 +56,12 @@ async function fixture(controllerless = false) {
       }),
     )
   const bytes = sign()
-  let pending: Uint8Array | null = bytes.slice()
+  const { registrationStore } = createMemoryPeerStores()
+  await registrationStore.put(bytes)
   const store: RegistrationStore = {
-    get: vi.fn(async () => pending?.slice() ?? null),
-    put: vi.fn(async (value) => {
-      pending = value.slice()
-    }),
-    clear: vi.fn(async () => {
-      pending = null
-    }),
+    get: vi.fn(() => registrationStore.get()),
+    put: vi.fn((value) => registrationStore.put(value)),
+    clear: vi.fn(() => registrationStore.clear()),
   }
   const chain: HubChainCapability = {
     audience: 'did:key:hub',
@@ -91,6 +89,24 @@ async function fixture(controllerless = false) {
   const params = { identity, mls, crypto, chain: () => chain, store, signal: abort.signal }
   return { params, chain, store, bytes, anchor, sign, root, statement, abort }
 }
+
+test('registration storage rejects conflicting writes and isolates retained bytes', async () => {
+  const f = await fixture()
+  const conflicting = f.bytes.slice()
+  conflicting[0] = (conflicting[0] ?? 0) ^ 1
+  await expect(f.store.put(conflicting)).rejects.toThrow('Conflicting registration')
+  expect(await f.store.get()).toEqual(f.bytes)
+  await f.store.put(f.bytes.slice())
+  const read = await f.store.get()
+  if (read == null) throw new Error('Missing stored genesis')
+  read.fill(0)
+  expect(await f.store.get()).toEqual(f.bytes)
+  await f.store.clear()
+  const expected = conflicting.slice()
+  await f.store.put(conflicting)
+  conflicting.fill(0)
+  expect(await f.store.get()).toEqual(expected)
+})
 
 test('registration replays the original genesis before any group use', async () => {
   const f = await fixture()
@@ -208,6 +224,8 @@ test.each([
   }
   const bytes = field === 'signature' ? f.bytes.slice() : f.sign({ [field]: overrides[field] })
   if (field === 'signature') bytes[bytes.length - 1] = (bytes.at(-1) ?? 0) ^ 1
+  await f.store.clear()
+  vi.mocked(f.store.clear).mockClear()
   await f.store.put(bytes)
   await expect(createRegistrationCoordinator(f.params).verify()).rejects.toMatchObject({
     phase: 'genesis',
@@ -362,6 +380,8 @@ test('controllerless anchors still require signed genesis admission', async () =
 test('genesis signed under another anchor is rejected', async () => {
   const f = await fixture()
   const other = hubKeyPairFromSeed(new Uint8Array(32).fill(12))
+  await f.store.clear()
+  vi.mocked(f.store.clear).mockClear()
   await f.store.put(
     encodeSignedHubStatement(
       signHubStatement({ secretKey: other.secretKey, statement: f.statement }),
