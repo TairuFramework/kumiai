@@ -85,6 +85,9 @@ describe('versioned AAD through app and directed lanes', () => {
     expect(bob.opened.filter((aad) => aad?.intent === 'ephemeral').length).toBeGreaterThanOrEqual(2)
     expect(alice.opened).toContainEqual(expect.objectContaining({ intent: 'ephemeral' }))
     expect([...alice.sealed, ...bob.sealed, ...alice.opened, ...bob.opened]).not.toContain(null)
+    for (const aad of alice.sealed) {
+      expect(bob.opened).toContainEqual(aad)
+    }
 
     await alice.peer.dispose()
     await bob.peer.dispose()

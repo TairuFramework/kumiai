@@ -63,6 +63,7 @@ export type HubMuxParams = {
   onSubscribeFailed?: (failure: SubscribeFailure) => void
   onReceiveEnded?: (ended: ReceiveLaneEnded) => void
   subscribeRetryDelaysMs?: ReadonlyArray<number>
+  assertPublishing?: (publication: MuxPublishParams) => void
   ackTTLMs?: number
 }
 
@@ -98,8 +99,14 @@ export type OnInboundParams = {
 
 export type HubMux = {
   chain: HubChainCapability | undefined
-  readonly bus: BroadcastBus
-  readonly mailbox: MailboxHub
+  readonly bus: Omit<BroadcastBus, 'publish'> & {
+    publish: (params: Pick<MuxPublishParams, 'topicID' | 'payload' | 'node'>) => Promise<void>
+  }
+  readonly mailbox: Omit<MailboxHub, 'publish'> & {
+    publish: (
+      params: Parameters<MailboxHub['publish']>[0] & { node?: string },
+    ) => ReturnType<MailboxHub['publish']>
+  }
   publish: (params: MuxPublishParams) => Promise<{ sequenceID: string }>
   retainTopic: (topicID: string, options?: HubSubscribeOptions) => void
   rearmTopic: (topicID: string) => void
@@ -444,23 +451,26 @@ export function createHubMux(params: HubMuxParams): HubMux {
     }
   })()
 
-  const bus: BroadcastBus = {
-    publish: async ({ topicID, payload }) => {
+  const bus: HubMux['bus'] = {
+    publish: async ({ topicID, payload, node }) => {
       if (publishSuspended) throw new PeerDisposedError('mux: publish after dispose')
       assertSubscribable(topicID)
       assertFrameFits(payload)
-      await hub.publish({ senderDID: localDID, topicID, payload })
+      const publication = { topicID, payload, ...(node == null ? {} : { node }) }
+      params.assertPublishing?.(publication)
+      await hub.publish({ senderDID: localDID, ...publication })
     },
     subscribe: ({ topicID, onMessage }) =>
       onInbound({ topicID, listener: (message, ack) => onMessage(message.payload, ack) }),
   }
 
-  const mailbox: MailboxHub = {
+  const mailbox: HubMux['mailbox'] = {
     ...(hub.info == null ? {} : { info: hub.info.bind(hub) }),
     publish: async (publishParams) => {
       if (publishSuspended) throw new PeerDisposedError('mux: publish after dispose')
       assertSubscribable(publishParams.topicID)
       assertFrameFits(publishParams.payload)
+      params.assertPublishing?.(publishParams)
       return await hub.publish(publishParams)
     },
     subscribe: ({ subscriberDID: _subscriberDID, topicID }) => {
@@ -521,10 +531,13 @@ export function createHubMux(params: HubMuxParams): HubMux {
     },
   }
 
+  const assertPublishing = params.assertPublishing
+
   const publish = async (params: MuxPublishParams): Promise<{ sequenceID: string }> => {
     if (publishSuspended) throw new PeerDisposedError('mux: publish after dispose')
     assertSubscribable(params.topicID)
     assertFrameFits(params.payload)
+    assertPublishing?.(params)
     return await Promise.resolve(
       hub.publish({
         senderDID: localDID,

@@ -317,3 +317,45 @@ describe('createHubMux', () => {
     await mux.dispose()
   })
 })
+
+test('all publication views check the gate at dispatch and preserve supplied nodes', async () => {
+  const base = new FakeHub()
+  const sent: Array<HubPublishParams> = []
+  const hub: LogHub = {
+    subscribe: (params) => base.subscribe(params),
+    receive: (params) => base.receive(params),
+    fetchTopic: (params) => base.fetchTopic(params),
+    publish: async (params) => {
+      sent.push(params)
+      return { sequenceID: '1' }
+    },
+  }
+  let gated = false
+  const checked: Array<string | undefined> = []
+  const mux = createHubMux({
+    hub,
+    localDID: 'alice',
+    assertPublishing: (publication) => {
+      checked.push(publication.node)
+      if (gated) throw new Error('gated')
+    },
+  })
+  const frame = { topicID: 'app', payload: new Uint8Array([1]), node: 'parent' }
+  try {
+    await mux.bus.publish(frame)
+    await mux.mailbox.publish({ senderDID: 'alice', ...frame })
+    await mux.publish({ ...frame, retain: 'log' })
+    expect(sent.map((publication) => publication.node)).toEqual(['parent', 'parent', 'parent'])
+    gated = true
+    await expect(mux.bus.publish(frame)).rejects.toThrow('gated')
+    await expect(mux.mailbox.publish({ senderDID: 'alice', ...frame })).rejects.toThrow('gated')
+    await expect(mux.publish({ ...frame, retain: 'log' })).rejects.toThrow('gated')
+    expect(sent).toHaveLength(3)
+    gated = false
+    await mux.publish({ topicID: 'commit', payload: new Uint8Array([2]) })
+    await mux.publish({ topicID: 'recovery', payload: new Uint8Array([3]) })
+    expect(checked.slice(-2)).toEqual([undefined, undefined])
+  } finally {
+    await mux.dispose()
+  }
+})

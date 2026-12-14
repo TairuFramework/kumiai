@@ -8,7 +8,13 @@ import { describe, expect, test } from 'vitest'
 
 import { decodeAppAAD } from '../src/app-aad.js'
 import type { GroupUnwrapResult } from '../src/crypto.js'
-import { createDirectedClient, createInboxAcceptor, createInboxPath } from '../src/directed.js'
+import {
+  createDirectedClient,
+  createInboxAcceptor,
+  createInboxPath,
+  createUnroutedTagResponder,
+  type OpenedInbound,
+} from '../src/directed.js'
 import { encodeDirectedPayload } from '../src/directed-tag.js'
 import { createHubMux, type HubMux } from '../src/hub-mux.js'
 import { inboxTopic } from '../src/topic.js'
@@ -584,4 +590,142 @@ describe('directed RPC security', () => {
     await bobAcceptor.dispose()
     await bobMux.dispose()
   })
+})
+
+test('directed requests and delayed acceptor replies forward the complete sealed frame', async () => {
+  const mux = createHubMux({ hub: new FakeHub(), localDID: 'alice' })
+  const published: Array<{ topicID: string; payload: Uint8Array; node?: string }> = []
+  const publish = mux.mailbox.publish
+  mux.mailbox.publish = async (frame) => {
+    published.push(frame)
+    return { sequenceID: '1' }
+  }
+  const crypto = createFakeCrypto({ localDID: 'alice' })
+  const sealed = { topicID: 'final:inbox', payload: new Uint8Array([7]), node: 'parent' }
+  const recipients: Array<string> = []
+  const client = createDirectedClient<Protocol>({
+    mux,
+    localDID: 'alice',
+    memberDID: 'bob',
+    sendTopicID: 'old:inbox',
+    receiveTopicID: 'alice:inbox',
+    inbound: () => () => {},
+    wrap: crypto.wrap,
+    protocol: 'rpc',
+    seal: async ({ recipientDID }) => {
+      recipients.push(recipientDID)
+      return sealed
+    },
+  })
+  let deliver: ((message: OpenedInbound) => void) | undefined
+  let release: (() => void) | undefined
+  const delayed = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const acceptor = createInboxAcceptor({
+    mux,
+    localDID: 'alice',
+    selfInboxTopic: 'alice:inbox',
+    inbound: (listener) => {
+      deliver = listener
+      return () => {}
+    },
+    resolveSendTopic: () => 'old:reply',
+    protocol,
+    protocolName: 'rpc',
+    handlers: {
+      'rpc/double': async () => {
+        await delayed
+        return {}
+      },
+      'rpc/echo': async () => ({ count: 0 }),
+    },
+    wrap: crypto.wrap,
+    seal: async ({ recipientDID }) => {
+      recipients.push(recipientDID)
+      return { ...sealed, node: 'child' }
+    },
+  })
+  try {
+    const request = client.client.request('rpc/double', {
+      param: {},
+      signal: AbortSignal.timeout(100),
+    })
+    void request.catch(() => {})
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(published[0]).toMatchObject(sealed)
+    deliver?.({
+      sequenceID: '1',
+      senderDID: 'bob',
+      topicID: 'alice:inbox',
+      protocol: 'rpc',
+      payload: encodeFrame({
+        v: 1,
+        sessionID: 'test',
+        seq: 0,
+        kind: 'message',
+        body: {
+          header: { typ: 'JWT', alg: 'none' },
+          payload: { typ: 'request', rid: 'r1', prc: 'rpc/double', prm: {} },
+        },
+      }),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(published).toHaveLength(1)
+    release?.()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(published[1]).toMatchObject({ ...sealed, node: 'child' })
+    expect(recipients).toEqual(['bob', 'bob'])
+  } finally {
+    release?.()
+    await client.dispose()
+    await acceptor.dispose()
+    mux.mailbox.publish = publish
+    await mux.dispose()
+  }
+})
+
+test('unrouted replies preserve sealing nodes after asynchronous preparation', async () => {
+  const mux = createHubMux({ hub: new FakeHub(), localDID: 'alice' })
+  const sealed = { topicID: 'final:bob', payload: new Uint8Array([1]), node: 'parent' }
+  let deliver: ((message: OpenedInbound) => void) | undefined
+  let sent: unknown
+  mux.mailbox.publish = async (frame) => {
+    sent = frame
+    return { sequenceID: '1' }
+  }
+  const responder = createUnroutedTagResponder({
+    mux,
+    localDID: 'alice',
+    inbound: (listener) => {
+      deliver = listener
+      return () => {}
+    },
+    isRegistered: () => false,
+    sealReply: async (recipientDID) => {
+      expect(recipientDID).toBe('bob')
+      await Promise.resolve()
+      return sealed
+    },
+  })
+  try {
+    deliver?.({
+      sequenceID: '1',
+      topicID: 'alice:inbox',
+      senderDID: 'bob',
+      protocol: 'missing',
+      payload: encodeFrame({
+        v: 1,
+        seq: 0,
+        sessionID: 'test',
+        kind: 'message',
+        body: { header: {}, payload: { typ: 'request', rid: 'r1', prc: 'double', prm: {} } },
+      }),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(sent).toEqual({ senderDID: 'alice', ...sealed })
+  } finally {
+    responder.dispose()
+    await mux.dispose()
+  }
 })

@@ -4,6 +4,10 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
 import type { PendingAppFrame } from '../src/crypto.js'
+import { isFrameAhead } from '../src/crypto.js'
+import { createInboxPath } from '../src/directed.js'
+import { encodeDirectedPayload } from '../src/directed-tag.js'
+import { createHubMux } from '../src/hub-mux.js'
 import { APP_TOPIC_LABEL, commitTopic, protocolTopic } from '../src/topic.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
@@ -154,4 +158,52 @@ describe('future-epoch app retention', () => {
     expect(notices).toHaveBeenCalledTimes(1)
     await again.peer.dispose()
   })
+})
+
+test('future mailbox frames stay unacknowledged within existing limits', async () => {
+  const hub = new DurableFakeHub()
+  const acks: Array<string> = []
+  const receive = hub.receive.bind(hub)
+  vi.spyOn(hub, 'receive').mockImplementation((params) => {
+    const subscription = receive(params)
+    return {
+      ...subscription,
+      ack: (position) => {
+        acks.push(position)
+        subscription.ack?.(position)
+      },
+    }
+  })
+  const mux = createHubMux({ hub, localDID: 'bob' })
+  const receiver = createFakeCrypto({ epoch: 1, localDID: 'bob' })
+  const sender = createFakeCrypto({ epoch: 2, localDID: 'alice' })
+  const redelivered: Array<Uint8Array> = []
+  const unwrap = vi.fn((bytes: Uint8Array) => receiver.unwrap({ bytes }))
+  const path = createInboxPath({
+    mux,
+    topicID: 'inbox',
+    unwrap,
+    retainOnFailure: (_message, error) => isFrameAhead(error),
+  })
+  const unsubscribe = path((message) => redelivered.push(message.payload))
+  try {
+    const futureFrame = new Uint8Array([1, 2, 3])
+    await hub.publish({
+      senderDID: 'alice',
+      topicID: 'inbox',
+      payload: await sender.wrap({ bytes: encodeDirectedPayload('chat', futureFrame) }),
+    })
+    await vi.waitFor(() => expect(unwrap).toHaveBeenCalledOnce())
+    const acksBeforeOpen = acks.slice()
+    expect(acksBeforeOpen).toEqual([])
+    hub.detach('bob')
+    receiver.setEpoch(2)
+    hub.reattach('bob')
+    hub.redeliver('bob')
+    await vi.waitFor(() => expect(redelivered).toEqual([futureFrame]))
+    await vi.waitFor(() => expect(hub.ackedCount('bob')).toBe(1))
+  } finally {
+    unsubscribe()
+    await mux.dispose()
+  }
 })
