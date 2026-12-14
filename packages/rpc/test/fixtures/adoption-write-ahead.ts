@@ -266,6 +266,13 @@ export function createAnchoredCommitHarness() {
     adoptedChild: null,
     head: 'parent-head',
   }
+  const cachedInfo: ChainNodeStatus = { ...parentInfo, head: 'cached-head' }
+  const childInfo: ChainNodeStatus = {
+    nodeID: toB64U(child),
+    state: 'live',
+    adoptedChild: null,
+    head: 'child-head',
+  }
   const info: HubChainInfo = {
     genesis: adoptionGenesis(),
     controllerKey: controller.publicKey,
@@ -275,16 +282,14 @@ export function createAnchoredCommitHarness() {
     nodes: [parentInfo],
   }
   const journal = createMemoryCommitJournal()
-  const duties: Array<AdoptionRecord> = []
+  const storage = createAdoptionStore()
   const obligations = {
     put: vi.fn(async (record: AdoptionRecord) => {
       order.push('obligation.put')
-      duties.push(structuredClone(record))
+      await storage.port.put(record)
     }),
-    list: async () => structuredClone(duties),
-    clear: vi.fn(async () => {
-      duties.splice(0)
-    }),
+    list: () => storage.port.list(),
+    clear: vi.fn((publishID: string) => storage.port.clear(publishID)),
   }
   const mls = createMemoryGroupMLS()
   mls.hubController = async () => ({
@@ -297,7 +302,12 @@ export function createAnchoredCommitHarness() {
   mls.rosterEntries = async () => [{ did: localDID, leafIndex: 0, longForm: localDID }]
   const hub: LogHub = {
     publish: vi.fn(),
-    fetchTopic: vi.fn(),
+    fetchTopic: vi.fn(async () => ({
+      messages: [],
+      head: 'live-head',
+      oldest: null,
+      gap: false,
+    })),
     subscribe: vi.fn(),
     unsubscribe: vi.fn(),
     receive: vi.fn(),
@@ -357,7 +367,7 @@ export function createAnchoredCommitHarness() {
   })
   const installedStatus = vi.fn(async () => {
     order.push('installedStatus')
-    return parentInfo
+    return installedEpoch === 0 ? cachedInfo : childInfo
   })
   const prepareAfterAdvance = vi.fn(async () => {
     order.push('prepare')
@@ -428,7 +438,9 @@ export function createAnchoredCommitHarness() {
     parentInfo,
     obligations,
     journal,
-    duties,
+    storage,
+    cachedInfo,
+    childInfo,
     entry,
     proofs,
     prove,

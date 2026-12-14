@@ -1,10 +1,12 @@
 import {
+  decodeSignedHubStatement,
   deriveChainID,
   deriveNodeID,
   digestSignedHubStatement,
   encodeSignedHubStatement,
   hubKeyPairFromSeed,
   signHubStatement,
+  verifyHubStatement,
 } from '@kumiai/hub-chain'
 import { HUB_ERROR_CODES, hubErrorFromCode } from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
@@ -15,9 +17,26 @@ import { deferred } from './fixtures/single-connection-host.js'
 
 test('normal rotations use explicit parent CAS and duty write ahead', async () => {
   const h = fixture()
-  h.hub.fetchTopic = async () => ({ messages: [], head: 'union-head', oldest: null, gap: false })
+  const live = await h.hub.fetchTopic({
+    subscriberDID: h.hub.chain?.audience ?? '',
+    topicID: h.identity.commitTopicID,
+    liveHead: true,
+  })
+  expect(new Set([h.cachedInfo.head, live.head, h.parentInfo.head]).size).toBe(3)
   const transcript = await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
   h.order.push('prepare.return')
+  expect(h.cachedInfo.head).not.toBe(h.parentInfo.head)
+  expect(h.hub.chain?.info).toHaveBeenCalledExactlyOnceWith({
+    chainID: h.identity.chainID,
+    nodes: [h.parentInfo.nodeID],
+  })
+  expect(h.pending.signRotation).toHaveBeenCalledExactlyOnceWith({
+    chainID: deriveChainID(h.identity.anchor.genesisKey),
+    committerDID: h.hub.chain?.audience,
+    commitTopic: h.identity.commitTopicID,
+    expectedHead: h.parentInfo.head,
+    publishID: 'publish',
+  })
   expect(transcript.expectedHead).toBe(h.parentInfo.head)
   expect(h.order).toEqual([
     'checkInLane',
@@ -27,7 +46,7 @@ test('normal rotations use explicit parent CAS and duty write ahead', async () =
     'obligation.put',
     'prepare.return',
   ])
-  expect(h.duties[0]).toMatchObject({
+  expect((await h.obligations.list())[0]).toMatchObject({
     publishID: 'publish',
     parentNodeID: h.parentInfo.nodeID,
     childNodeID: toB64U(h.child),
@@ -35,6 +54,14 @@ test('normal rotations use explicit parent CAS and duty write ahead', async () =
     signerIndex: 0,
   })
   expect(transcript.transition?.rotation).toBeInstanceOf(Uint8Array)
+  if (transcript.transition == null) throw new Error('Missing signed transition')
+  expect(
+    verifyHubStatement({
+      signed: decodeSignedHubStatement(transcript.transition.rotation),
+      publicKey: h.parentKey.publicKey,
+      kind: 'rotation',
+    }).expectedHead,
+  ).toBe(h.parentInfo.head)
   expect(await h.journal.get()).toBeNull()
 })
 
@@ -45,7 +72,7 @@ test.each(['signer', 'witness'] as const)(
     if (missing === 'signer') h.pending.signRotation = undefined
     else h.pending.hubWitness = null
     await expect(h.lane.prepare({ pending: h.pending, publishID: 'publish' })).rejects.toThrow()
-    expect(h.duties).toEqual([])
+    expect(await h.obligations.list()).toEqual([])
   },
 )
 
@@ -53,9 +80,10 @@ test('held duty prevents prepare from returning journal fields', async () => {
   const h = fixture()
   const held = deferred<void>()
   const entered = deferred<void>()
-  h.obligations.put.mockImplementation(async () => {
+  h.obligations.put.mockImplementation(async (record) => {
     entered.resolve()
     await held.promise
+    await h.storage.port.put(record)
   })
   let returned = false
   const work = h.lane.prepare({ pending: h.pending, publishID: 'publish' }).then(() => {
@@ -77,14 +105,14 @@ test.each(['sign', 'put', 'landed put', 'prove', 'save'] as const)(
       }
     if (fault === 'put' || fault === 'landed put')
       h.obligations.put.mockImplementation(async (record) => {
-        if (fault === 'landed put') h.duties.push(record)
+        if (fault === 'landed put') await h.storage.port.put(record)
         throw new Error('fault')
       })
     if (fault === 'sign' || fault === 'put' || fault === 'landed put') {
       await expect(h.lane.prepare({ pending: h.pending, publishID: 'publish' })).rejects.toThrow(
         'fault',
       )
-      expect(h.duties).toHaveLength(fault === 'landed put' ? 1 : 0)
+      expect(await h.obligations.list()).toHaveLength(fault === 'landed put' ? 1 : 0)
       expect(await h.journal.get()).toBeNull()
       return
     }
@@ -106,6 +134,15 @@ test('adopted helper proves saves classifies and prepares installed state', asyn
   const h = fixture()
   h.installChild()
   await h.lane.adopted()
+  expect((await h.slotStore.load()).proved).toEqual({
+    audience: h.hub.chain?.audience,
+    chainID: h.identity.chainID,
+    nodeID: toB64U(h.child),
+    epoch: 1,
+  })
+  expect(h.installedStatus).toHaveBeenCalledExactlyOnceWith()
+  await expect(h.installedStatus.mock.results[0]?.value).resolves.toEqual(h.childInfo)
+  expect(h.childInfo.nodeID).toBe(toB64U(h.child))
   expect(h.order).toEqual(['prove', 'slot.save', 'installedStatus', 'prepare'])
 })
 
@@ -148,7 +185,7 @@ test('crash between rejection clears retains safe duty and lost intent', async (
   }
   await expect(h.lane.rejectHead({ entry: h.entry, pending: h.pending })).rejects.toThrow('crash')
   expect(await h.journal.get()).toBeNull()
-  expect(h.duties).toHaveLength(1)
+  expect(await h.obligations.list()).toHaveLength(1)
 })
 
 test.each([
@@ -223,7 +260,7 @@ test.each([
     }
   }
   await expect(h.lane.prepare({ pending: h.pending, publishID: 'publish' })).rejects.toThrow()
-  expect(h.duties).toEqual([])
+  expect(await h.obligations.list()).toEqual([])
 })
 
 test('preserves exact signed handover and successor duty evidence', async () => {
@@ -265,7 +302,7 @@ test('preserves exact signed handover and successor duty evidence', async () => 
   }
   const fields = await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
   expect(fields.transition?.handover).toEqual(encodeSignedHubStatement(handover))
-  expect(h.duties[0]?.handover).toEqual({
+  expect((await h.obligations.list())[0]?.handover).toEqual({
     index: 1,
     successorKey: { alg: 'Ed25519', bytes: successor.publicKey },
   })
@@ -276,7 +313,11 @@ test('controllerless anchors still write required duties', async () => {
   h.mls.hubController = async () => null
   h.info.controllerKey = null
   await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
-  expect(h.duties[0]).toMatchObject({ signerKey: null, signerIndex: 0, handover: null })
+  expect((await h.obligations.list())[0]).toMatchObject({
+    signerKey: null,
+    signerIndex: 0,
+    handover: null,
+  })
 })
 
 test('rotations without a duty retain signed transition fields', async () => {
@@ -284,14 +325,14 @@ test('rotations without a duty retain signed transition fields', async () => {
   h.pending.hubWitness = { needsController: false }
   const fields = await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
   expect(fields.transition?.rotation).toBeInstanceOf(Uint8Array)
-  expect(h.duties).toEqual([])
+  expect(await h.obligations.list()).toEqual([])
 })
 
 test.each(['superseded', 'dead', null] as const)(
   'new publication requires live installed status: %s',
   async (state) => {
     const h = fixture()
-    h.parentInfo.state = state
+    h.cachedInfo.state = state
     await expect(h.lane.prepare({ pending: h.pending, publishID: 'publish' })).rejects.toThrow()
     expect(h.pending.signRotation).not.toHaveBeenCalled()
   },
@@ -319,7 +360,7 @@ test('parent duty uses local controller evidence while the hub lags in matching 
     history: [h.controller.publicKey, current],
   })
   await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
-  expect(h.duties[0]).toMatchObject({
+  expect((await h.obligations.list())[0]).toMatchObject({
     signerKey: { alg: 'Ed25519', bytes: current },
     signerIndex: 1,
   })
@@ -341,3 +382,32 @@ test.each(['installedStatus', 'prepare'] as const)(
     expect(await h.obligations.list()).toEqual(dutyBefore)
   },
 )
+
+test('repeated preparation preserves one duty and rejects conflicting signer evidence', async () => {
+  const h = fixture()
+  await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+  const original = await h.obligations.list()
+  await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+  expect(await h.obligations.list()).toEqual(original)
+  expect(original).toHaveLength(1)
+  const current = hubKeyPairFromSeed(new Uint8Array(32).fill(11)).publicKey
+  h.mls.hubController = async () => ({
+    key: current,
+    index: 1,
+    history: [h.controller.publicKey, current],
+  })
+  await expect(h.lane.prepare({ pending: h.pending, publishID: 'publish' })).rejects.toThrow(
+    'conflict',
+  )
+  expect(await h.obligations.list()).toEqual(original)
+})
+
+test('clearing a prepared duty preserves other publication evidence', async () => {
+  const h = fixture()
+  await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+  await h.lane.prepare({ pending: h.pending, publishID: 'other' })
+  const other = (await h.obligations.list()).find((record) => record.publishID === 'other')
+  expect(other).toBeDefined()
+  await h.obligations.clear('publish')
+  expect(await h.obligations.list()).toEqual([other])
+})
