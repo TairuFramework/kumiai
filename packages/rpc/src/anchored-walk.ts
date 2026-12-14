@@ -17,6 +17,7 @@ import { inspectAnchoredCommit } from './node-status.js'
 import type { TopicBindings } from './topic-bindings.js'
 
 export type AnchoredCommitWalker = {
+  isStranded(): boolean
   walk(): Promise<boolean>
   receive(message: StoredMessage): Promise<void>
   replace(): Promise<void>
@@ -336,6 +337,7 @@ export function createAnchoredCommitWalker(
     }
   }
   return {
+    isStranded: () => stranded || rejected != null,
     walk: () => enqueue(walk),
     adoptRecovery: (adopt) => enqueue(adopt),
     replaceAfterRecovery: (installed) => {

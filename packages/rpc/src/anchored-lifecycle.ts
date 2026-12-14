@@ -279,7 +279,10 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       if (result.state === 'stranded' || result.state === 'disposed') {
         clearTimer()
         repairing = false
-        close()
+        publishing = false
+        authorised = undefined
+        params.proofs.disarm()
+        retireWatcher()
         return
       }
       if (result.state !== 'ready' || status.state !== 'live') {

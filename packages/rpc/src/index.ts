@@ -190,6 +190,7 @@ export type { AppOutboxCleared, EpochFloor } from './log-delivery.js'
 export {
   createGroupPeer,
   type GroupPeer,
+  type GroupPeerAdoptionMethods,
   type GroupPeerMLSParams,
   type GroupPeerParams,
   type ProtocolSurface,

@@ -17,6 +17,7 @@ import type { Runtime } from '@sozai/runtime'
 
 import type {
   AdoptionObligations,
+  AdoptionResult,
   AdoptionTrigger,
   ControllerSigner,
   OnSecurityNotice,
@@ -208,16 +209,19 @@ export type GroupPeerCommitParams = {
   holdLogSends?: true
 }
 
-export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>> = {
-  protocol: <K extends keyof Protocols>(name: K) => ProtocolSurface<Protocols[K]>
-  dropAppFrame: (params: GroupPeerDropAppFrameParams) => Promise<void>
-  retryAppDelivery: (topicID?: string) => Promise<void>
-  commit: (params: GroupPeerCommitParams) => Promise<LaneResult>
-  replay: () => Promise<LaneResult>
-  recover: () => Promise<{ advanced: boolean; reenact: Array<string> }>
-  resync: () => Promise<void>
-  anchorEpoch: () => number
-  reauthorize: () => void
-  dispose: () => Promise<void>
-  drained: () => Promise<void>
-}
+export type GroupPeerAdoptionMethods = { reconcileAdoptions(): Promise<AdoptionResult> }
+
+export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>> =
+  GroupPeerAdoptionMethods & {
+    protocol: <K extends keyof Protocols>(name: K) => ProtocolSurface<Protocols[K]>
+    dropAppFrame: (params: GroupPeerDropAppFrameParams) => Promise<void>
+    retryAppDelivery: (topicID?: string) => Promise<void>
+    commit: (params: GroupPeerCommitParams) => Promise<LaneResult>
+    replay: () => Promise<LaneResult>
+    recover: () => Promise<{ advanced: boolean; reenact: Array<string> }>
+    resync: () => Promise<void>
+    anchorEpoch: () => number
+    reauthorize: () => void
+    dispose: () => Promise<void>
+    drained: () => Promise<void>
+  }

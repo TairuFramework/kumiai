@@ -1073,6 +1073,9 @@ test('supported unanchored source switches never copy coverage', async () => {
       outbox,
       hub: {
         ...connection,
+        get connectionGate() {
+          return connection.connectionGate
+        },
         fetchTopic: async (params) => {
           requests.push(params)
           return connection.fetchTopic(params)

@@ -114,7 +114,6 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     sealBarrier,
     sealError,
     isDisposed,
-    member,
   } = params
 
   let runtimes = new Map<string, ProtocolRuntime>()
@@ -185,7 +184,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
       topicID,
       bus: {
         publish: async ({ topicID: builtFor, payload }) => {
-          member?.assertPublishing()
+          params.member?.assertPublishing()
           await mux.bus.publish(sealedOn.get(payload) ?? { topicID: builtFor, payload })
         },
         subscribe: ({ topicID: _listenOn, onMessage }) => inbound(onMessage),
@@ -211,9 +210,9 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         epoch: anchor().epoch,
         memberDID: normalizeDID(localDID),
       })
-      await member?.prepare(selfTag)
+      await params.member?.prepare(selfTag)
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
-      const selfInbox = member?.resolve(selfTag) ?? selfTag
+      const selfInbox = params.member?.resolve(selfTag) ?? selfTag
       const nextInboxLane = {
         topicID: selfInbox,
         path: reusePath(inboxPaths, nextInboxPaths, selfInbox, () =>
@@ -244,9 +243,9 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
           epoch: anchor().epoch,
           protocol: name,
         })
-        await member?.prepare(tag)
+        await params.member?.prepare(tag)
         if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
-        const topicID = member?.resolve(tag) ?? tag
+        const topicID = params.member?.resolve(tag) ?? tag
         mux.retainTopic(topicID, { retention: appLogRetentionSeconds })
         const inbound = reusePath(appPaths, nextAppPaths, topicID, () =>
           createInboundPath(name, topicID),
@@ -278,7 +277,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
           protocolName: name,
           handlers: handlers[name] as unknown as ProcedureHandlers<ProtocolDefinition>,
           wrap: crypto.wrap,
-          ...(member == null ? {} : { seal: sealDirected }),
+          ...(params.member == null ? {} : { seal: sealDirected }),
         })
         constructed.push(acceptor)
         next.set(name, { client, busServer, acceptor, directed: new Map() })
@@ -320,7 +319,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
       epoch: anchor().epoch,
       memberDID: normalizeDID(recipientDID),
     })
-    return member?.resolve(tag) ?? tag
+    return params.member?.resolve(tag) ?? tag
   }
 
   const seal = async (options: {
@@ -332,18 +331,18 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       const refused = sealError()
       if (refused != null) throw refused
-      member?.assertPublishing()
+      params.member?.assertPublishing()
       const barrier = sealBarrier()
       if (barrier != null) {
         await barrier
         continue
       }
       const at = anchor()
-      const captured = await member?.sealingState()
+      const captured = await params.member?.sealingState()
       const tag = options.tag(at)
-      await member?.prepare(tag)
-      member?.assertPublishing()
-      const topicID = member?.resolve(tag) ?? tag
+      await params.member?.prepare(tag)
+      params.member?.assertPublishing()
+      const topicID = params.member?.resolve(tag) ?? tag
       const payload = await crypto.wrap({
         bytes: options.bytes,
         aad: encodeAppAAD({ topicID, intent: options.intent }),
@@ -351,8 +350,8 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       const refusedAfter = sealError()
       if (refusedAfter != null) throw refusedAfter
-      member?.assertPublishing()
-      const current = await member?.sealingState()
+      params.member?.assertPublishing()
+      const current = await params.member?.sealingState()
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       const finalError = sealError()
       if (finalError != null) throw finalError
@@ -363,7 +362,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
         captured?.epoch === current?.epoch &&
         captured?.nodeID === current?.nodeID
       ) {
-        member?.assertPublishing()
+        params.member?.assertPublishing()
         assertFrameFits(payload)
         return { topicID, payload, ...(captured == null ? {} : { node: captured.nodeID }) }
       }
@@ -413,7 +412,7 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
             bytes: encodeEventFrame({ prc, data }),
             intent: 'log',
           })
-          member?.assertPublishing()
+          params.member?.assertPublishing()
           await mux.publish({ ...frame, retain: 'log' })
           return
         }

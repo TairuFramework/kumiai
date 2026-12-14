@@ -1,5 +1,4 @@
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
-import { hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import {
   commitInvite,
   createGroup,
@@ -11,15 +10,13 @@ import {
   processWelcome,
   removeMember,
 } from '@kumiai/mls'
-import { createGroupPeer } from '@kumiai/rpc'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto, ENTRY_SEAL_LABEL } from '../src/crypto.js'
 import { guardedReplace } from '../src/index.js'
-import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
+import { localAnchorPeer } from './fixtures/activation.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
-import { FakeHub } from './fixtures/fake-hub.js'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -396,60 +393,33 @@ describe('createGroupCrypto', () => {
 })
 
 test('both crypto paths report isolated local hub anchors', async () => {
-  const transport = new FakeHub()
-  const calls = [
-    vi.spyOn(transport, 'info'),
-    vi.spyOn(transport, 'subscribe'),
-    vi.spyOn(transport, 'unsubscribe'),
-    vi.spyOn(transport, 'publish'),
-    vi.spyOn(transport, 'fetchTopic'),
-    vi.spyOn(transport, 'receive'),
-  ]
-  for (const hub of [
-    undefined,
-    {
-      genesisKey: hubKeyPairFromSeed(new Uint8Array(32).fill(7)).publicKey,
-      initialControllerKey: hubKeyPairFromSeed(new Uint8Array(32).fill(8)).publicKey,
-    },
-  ]) {
-    const identity = randomIdentity()
-    const { group } = await createGroup(
-      fixtureOptions({
-        now: Date.now,
-        identity,
-        groupID: 'local-anchor',
-        ...(hub == null ? {} : { hub }),
-      }),
-    )
-    const access = simpleHandleAccess({ handle: () => group, adopt: () => {} })
-    const crypto = createGroupCrypto({ access })
-    const mls = createGroupMLS({ access, identity, entrySlot: createLedgerEntrySlot() })
-    const peer = createGroupPeer({
-      logSource: 'loopback:local-anchor',
-      hub: transport,
-      crypto,
-      localDID: identity.id,
-      protocols: {},
-      handlers: {},
-    })
-    await peer.resync()
-    for (const call of calls) call.mockClear()
+  for (const anchored of [false, true]) {
+    const f = await localAnchorPeer({ anchored, registry: false })
+    const calls = [
+      vi.spyOn(f.hub, 'info'),
+      vi.spyOn(f.hub, 'subscribe'),
+      vi.spyOn(f.hub, 'unsubscribe'),
+      vi.spyOn(f.hub, 'publish'),
+      vi.spyOn(f.hub, 'fetchTopic'),
+      vi.spyOn(f.hub, 'receive'),
+    ]
     try {
-      expect(await crypto.hubAnchor()).toEqual(await mls.hubAnchor())
-      const keys = await crypto.hubAnchor()
-      if (keys == null) expect(hub).toBeUndefined()
+      expect(await f.crypto.hubAnchor()).toEqual(await f.mls.hubAnchor())
+      const keys = await f.crypto.hubAnchor()
+      if (keys == null) expect(anchored).toBe(false)
       else {
+        expect((await f.stores.anchorStore.load())?.proved).toMatchObject({ epoch: 0 })
+        expect(await f.stores.registrationStore.get()).toBeNull()
         keys.genesisKey.fill(0)
         keys.initialControllerKey?.fill(0)
-        expect(await crypto.hubAnchor()).toEqual(hub)
-        expect(await mls.hubAnchor()).toEqual(hub)
+        expect(await f.crypto.hubAnchor()).toEqual(f.anchor)
+        expect(await f.mls.hubAnchor()).toEqual(f.anchor)
       }
-      const hubCalls = calls.reduce((total, call) => total + call.mock.calls.length, 0)
-      expect(hubCalls).toBe(0)
-      await transport.info()
+      expect(calls.reduce((total, call) => total + call.mock.calls.length, 0)).toBe(0)
+      await f.hub.info?.()
       expect(calls[0]).toHaveBeenCalledOnce()
     } finally {
-      await peer.dispose()
+      await f.dispose()
     }
   }
 })

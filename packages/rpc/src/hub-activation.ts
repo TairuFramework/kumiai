@@ -20,7 +20,7 @@ export async function assertPeerAnchorConfiguration(params: {
   crypto: GroupCrypto
   mls?: GroupMLS
 }): Promise<void> {
-  if ((await params.crypto.hubAnchor()) != null && params.mls == null) {
+  if (params.mls == null && (await params.crypto.hubAnchor()) != null) {
     throw new HubActivationError({
       phase: 'configuration',
       cause: 'Anchored crypto requires an MLS commit lane',
