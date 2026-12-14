@@ -64,6 +64,33 @@ export function testAnchorStoreConformance(params: AnchorStoreConformanceParams)
       })
       expect((await store.load())?.proved).toEqual(expected.proved)
     })
+    test('proof replacement preserves independent anchor and pending state across reopen', async () => {
+      const store = params.createStore()
+      const slot: ConformanceAnchorSlot = {
+        anchor: { secret: new Uint8Array([1, 2]), epoch: 4 },
+        proved: { audience: 'hub', chainID: 'chain', nodeID: 'eight', epoch: 8 },
+        pending: {
+          epochBefore: 4,
+          epochAfter: 5,
+          rosterBefore: ['alice'],
+          forced: false,
+          advance: 'digest',
+        },
+      }
+      await store.save(slot)
+      const reopened = await store.reopen()
+      expect(await reopened.load()).toEqual(slot)
+      const replacement = {
+        ...slot,
+        proved: { audience: 'other-hub', chainID: 'other-chain', nodeID: 'three', epoch: 3 },
+      }
+      await reopened.save(replacement)
+      replacement.proved.nodeID = 'mutated'
+      expect(await (await store.reopen()).load()).toEqual({
+        ...slot,
+        proved: { audience: 'other-hub', chainID: 'other-chain', nodeID: 'three', epoch: 3 },
+      })
+    })
     test('the single slot durably preserves and replaces the anchor and one rotation record', async () => {
       const store = params.createStore()
       expect(await store.load()).toBeNull()

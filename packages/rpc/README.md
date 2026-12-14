@@ -478,3 +478,24 @@ seconds. It must re-read the state it needs and cannot depend on one-time state 
 `applyRecovery`. Recovery records contain positions from one hub; clear the open record and
 abandoned positions durably during an unanchored handoff while retaining owed-entry intent,
 before reassigning the source and constructing its replacement peer.
+
+
+## Installed proof evidence
+
+An anchor slot's `proved` position records a successful installed-node proof for one
+hub audience and chain. It is rollback evidence, independent of obligations and cursor
+coverage: it never selects a fetch node or advances a cursor. Check the exact saved
+node before replay, catch-up or replacement proof. A missing matching node or chain
+blocks activation as suspected rollback; another audience or chain is not relabelled.
+Only a successful proof of the installed MLS handle may replace this evidence,
+including after confirmed recovery to a lower or same epoch.
+
+The private slot queue serializes proof and anchor mutations against freshly loaded
+storage. Pending, capture, keep and repair updates preserve `proved`. A rejected save
+may have landed: retain newly proved evidence in memory, reload durable state and
+persist any missing retained proof before allowing another anchor mutation. A failed
+reload parks mutations until an explicit lifecycle `load()` succeeds. Proof factories
+remain disarmed until proof persistence succeeds; reconnect and lifecycle invalidation
+must disarm them. Rendezvous signing uses the narrow recovery-secret exporter wired
+from `GroupMLS.exportRecoverySecret`, and clears the exported secret and derived R
+private key in `finally`. These helpers remain private until lifecycle activation.

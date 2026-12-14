@@ -1,0 +1,268 @@
+import { normalizeDID } from '@kokuin/token'
+import {
+  deriveNodeID,
+  deriveRendezvousKeyPair,
+  encodeSignedHubStatement,
+  type HubKeyPair,
+  signHubStatement,
+  verifyHubStatement,
+} from '@kumiai/hub-chain'
+import { HUB_ERROR_CODES, hubErrorCodeOf } from '@kumiai/hub-protocol'
+import type { HubChainCapability, LogHub } from '@kumiai/hub-tunnel'
+import { createKeyedQueue } from '@sozai/async'
+import { fromB64U, toB64U } from '@sozai/codec'
+import type { Now } from '@sozai/runtime'
+
+import { RollbackSuspectedError } from './adoption-errors.js'
+import type { ProvedPosition } from './adoption-types.js'
+import { requestedNodes, sameKey, validateInfo } from './adoption-validation.js'
+import type { AnchorSlotQueue } from './anchor-slot.js'
+import type { GroupCrypto, HubEpochKey } from './crypto.js'
+import { HubActivationError } from './errors.js'
+import type { HubGroupIdentity } from './hub-activation.js'
+
+export type HubProofManager = {
+  checkSaved(): Promise<void>
+  proveInstalled(): Promise<ProvedPosition>
+  position(): Promise<ProvedPosition>
+  epochProof(): Promise<string>
+  rendezvousProof(): Promise<string>
+  disarm(): void
+  drained(): Promise<void>
+}
+export type HubProofManagerParams = {
+  identity: HubGroupIdentity
+  crypto: GroupCrypto
+  hub: LogHub
+  slots: AnchorSlotQueue
+  localDID: string
+  now: Now
+  signal: AbortSignal
+  exportRecoverySecret: () => Promise<Uint8Array>
+}
+
+export function createHubProofManager(params: HubProofManagerParams): HubProofManager {
+  const { crypto, hub, slots, signal } = params
+  const identity = structuredClone(params.identity)
+  const requesterDID = normalizeDID(params.localDID)
+  const queue = createKeyedQueue<string>()
+  const work = new Set<Promise<unknown>>()
+  let generation = 0
+  let armed: ProvedPosition | undefined
+  const fail = (cause: string): never => {
+    throw new HubActivationError({ phase: 'proof', cause })
+  }
+  const disarm = () => {
+    generation++
+    armed = undefined
+  }
+  const context = () => {
+    signal.throwIfAborted()
+    const chain = hub.chain
+    if (chain == null || !chain.audience) return fail('Missing authenticated chain capability')
+    const audience = normalizeDID(chain.audience)
+    const version = generation
+    const check = () => {
+      signal.throwIfAborted()
+      if (
+        generation !== version ||
+        hub.chain !== chain ||
+        normalizeDID(chain.audience) !== audience
+      )
+        fail('Proof context changed')
+    }
+    return { chain, audience, check }
+  }
+  const installed = async (
+    chain: HubChainCapability,
+  ): Promise<{ key: HubEpochKey; position: ProvedPosition }> => {
+    const key = structuredClone(await crypto.hubEpochKey())
+    if (key.epoch !== crypto.epoch()) fail('Installed epoch changed')
+    return {
+      key,
+      position: {
+        audience: normalizeDID(chain.audience),
+        chainID: identity.chainID,
+        nodeID: toB64U(
+          deriveNodeID({ chainID: fromB64U(identity.chainID), publicKey: key.publicKey }),
+        ),
+        epoch: key.epoch,
+      },
+    }
+  }
+  const checkInstalled = async (key: HubEpochKey) => {
+    const current = await crypto.hubEpochKey()
+    if (
+      current.epoch !== key.epoch ||
+      crypto.epoch() !== key.epoch ||
+      !sameKey(current.publicKey, key.publicKey)
+    )
+      fail('Installed key changed during proof')
+  }
+  const track = <T>(operation: () => Promise<T>): Promise<T> => {
+    const pending = operation()
+    work.add(pending)
+    void pending.then(
+      () => work.delete(pending),
+      () => work.delete(pending),
+    )
+    return pending
+  }
+  const checkSaved = async () => {
+    const { chain, audience, check } = context()
+    await hub.connectionGate?.ready()
+    check()
+    const saved = (await slots.load())?.proved
+    check()
+    if (
+      saved == null ||
+      normalizeDID(saved.audience) !== audience ||
+      saved.chainID !== identity.chainID
+    )
+      return
+    try {
+      const info = await chain.info({ chainID: saved.chainID, nodes: [saved.nodeID] })
+      check()
+      validateInfo(info, identity.anchor.genesisKey)
+      if (requestedNodes(info, [saved.nodeID]).get(saved.nodeID)?.state === null)
+        throw new RollbackSuspectedError(saved)
+    } catch (error) {
+      check()
+      if (hubErrorCodeOf(error) === HUB_ERROR_CODES.nodeUnknown) {
+        const rollback = new RollbackSuspectedError(saved)
+        rollback.cause = error
+        throw rollback
+      }
+      throw error
+    }
+  }
+  const signEpoch = async (proofParams: {
+    key: HubEpochKey
+    position: ProvedPosition
+    check: () => void
+  }) => {
+    const issuedAt = Math.floor(params.now() / 1000)
+    const signed = await crypto.signHubProof({
+      audience: proofParams.position.audience,
+      requesterDID,
+      chainID: fromB64U(identity.chainID),
+      issuedAt,
+    })
+    proofParams.check()
+    await checkInstalled(proofParams.key)
+    proofParams.check()
+    const proof = verifyHubStatement({
+      signed: signed.signed,
+      publicKey: proofParams.key.publicKey,
+      kind: 'proof',
+    })
+    if (
+      signed.epoch !== proofParams.key.epoch ||
+      toB64U(signed.node) !== proofParams.position.nodeID ||
+      toB64U(proof.node) !== proofParams.position.nodeID ||
+      toB64U(proof.chainID) !== identity.chainID ||
+      proof.audience !== proofParams.position.audience ||
+      proof.requesterDID !== requesterDID ||
+      proof.issuedAt !== issuedAt
+    )
+      fail('Signature differs from installed proof')
+    return encodeSignedHubStatement(signed.signed)
+  }
+  return {
+    checkSaved: () =>
+      track(() =>
+        queue.run('proof', async () => {
+          try {
+            await checkSaved()
+          } catch (error) {
+            disarm()
+            throw error
+          }
+        }),
+      ),
+    proveInstalled: () =>
+      track(() =>
+        queue.run('proof', async () => {
+          disarm()
+          const { chain, check } = context()
+          await checkSaved()
+          check()
+          const { key, position } = await installed(chain)
+          check()
+          const proof = await signEpoch({ key, position, check })
+          check()
+          const result = await chain.prove({ proof })
+          check()
+          await checkInstalled(key)
+          check()
+          if (
+            result.node !== position.nodeID ||
+            result.live !== true ||
+            result.adoptedChild !== null
+          )
+            fail('Hub did not prove the installed live node')
+          await slots.mutate({ kind: 'proved', proved: position })
+          check()
+          await checkInstalled(key)
+          check()
+          armed = structuredClone(position)
+          return position
+        }),
+      ),
+    position: () =>
+      track(async () => {
+        const { chain, check } = context()
+        const { position } = await installed(chain)
+        check()
+        return position
+      }),
+    epochProof: () =>
+      track(async () => {
+        const { chain, check } = context()
+        const saved = armed
+        if (saved == null) return fail('Installed proof is not armed')
+        const { key, position } = await installed(chain)
+        check()
+        if (
+          position.nodeID !== saved.nodeID ||
+          position.epoch !== saved.epoch ||
+          position.audience !== saved.audience
+        )
+          return fail('Armed proof differs from installed position')
+        const proof = await signEpoch({ key, position, check })
+        check()
+        return toB64U(proof)
+      }),
+    rendezvousProof: () =>
+      track(async () => {
+        const { audience, check } = context()
+        let secret: Uint8Array | undefined
+        let rendezvous: HubKeyPair | undefined
+        try {
+          secret = await params.exportRecoverySecret()
+          check()
+          rendezvous = deriveRendezvousKeyPair(secret)
+          const signed = signHubStatement({
+            statement: {
+              kind: 'rendezvousProof',
+              audience,
+              requesterDID,
+              chainID: fromB64U(identity.chainID),
+              issuedAt: Math.floor(params.now() / 1000),
+            },
+            secretKey: rendezvous.secretKey,
+          })
+          check()
+          return toB64U(encodeSignedHubStatement(signed))
+        } finally {
+          secret?.fill(0)
+          rendezvous?.secretKey.fill(0)
+        }
+      }),
+    disarm,
+    async drained() {
+      while (work.size > 0) await Promise.allSettled([...work])
+      await slots.drained()
+    },
+  }
+}
