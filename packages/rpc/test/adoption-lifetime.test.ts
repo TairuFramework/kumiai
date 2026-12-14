@@ -313,3 +313,70 @@ test('a newly durable duty restarts the normal retry delay after backoff has gro
     vi.useRealTimers()
   }
 })
+
+test('foreground checks never await signer or their own lane barrier', async () => {
+  const f = await adoptionFixture()
+  const barrierEntered = deferred<void>()
+  const releaseBarrier = deferred<void>()
+  const signing = deferred<void>()
+  const releaseSigner = deferred<null>()
+  let laneCalls = 0
+  let openSignerCalls = 0
+  let maxOpenSignerCalls = 0
+  f.params.runInLane = (work) =>
+    f.runInLane(async () => {
+      laneCalls++
+      const result = await work()
+      if (laneCalls === 1) {
+        barrierEntered.resolve()
+        await releaseBarrier.promise
+      }
+      return result
+    })
+  f.sign(async () => {
+    openSignerCalls++
+    maxOpenSignerCalls = Math.max(maxOpenSignerCalls, openSignerCalls)
+    signing.resolve()
+    const result = await releaseSigner.promise
+    openSignerCalls--
+    return result
+  })
+  const c = f.create()
+  await f.runInLane(async () => {
+    const foreground = c.checkInLane({ trigger: 'startup' })
+    expect(await foreground).toEqual({ state: 'ready', pending: 1 })
+    expect(f.requests).toEqual([])
+  })
+  await barrierEntered.promise
+  expect(f.requests).toEqual([])
+  releaseBarrier.resolve()
+  await signing.promise
+  await Promise.all(Array.from({ length: 5 }, () => c.reconcile({ trigger: 'hostRequest' })))
+  expect(f.requests).toHaveLength(1)
+  releaseSigner.resolve(null)
+  await c.drained()
+  expect(f.requests).toHaveLength(2)
+  expect(maxOpenSignerCalls).toBe(1)
+})
+
+test('occupied replay and catch-up callbacks suppress recursive coordinator checks', async () => {
+  const f = await adoptionFixture()
+  f.sign(async () => null)
+  const c = f.create()
+  let replays = 0
+  let catches = 0
+  f.params.replayJournal = async () => {
+    replays++
+    await c.checkInLane({ trigger: 'adoptedRotation' })
+  }
+  f.params.catchUp = async () => {
+    catches++
+    await c.checkInLane({ trigger: 'adoptedRotation' })
+    return 'complete'
+  }
+  expect(await c.reconcile({ trigger: 'startup' })).toEqual({ state: 'ready', pending: 1 })
+  await c.drained()
+  expect(replays).toBe(1)
+  expect(catches).toBe(1)
+  expect(f.requests).toHaveLength(1)
+})

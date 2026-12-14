@@ -65,9 +65,10 @@ test('aborting a settled request does not re-arm the timer while its check is st
   const first = records[0]
   if (first == null) throw new Error('Missing record')
   const signing = deferred<void>()
+  const signed = deferred<null>()
   f.sign(async () => {
     signing.resolve()
-    return new Promise(() => {})
+    return signed.promise
   })
   const c = f.create()
   await c.reconcile({ trigger: 'startup' })
@@ -100,6 +101,7 @@ test('aborting a settled request does not re-arm the timer while its check is st
     expect(vi.getTimerCount()).toBe(0)
   } finally {
     c.dispose()
+    signed.resolve(null)
     release.resolve()
     expect((await check).state).toBe('disposed')
     await c.drained()

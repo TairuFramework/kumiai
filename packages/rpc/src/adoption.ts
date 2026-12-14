@@ -56,6 +56,7 @@ export function createAdoptionCoordinator(
   let open: AdoptionRequest | undefined
   let working = false
   let hostRequested = false
+  let checking = false
   const disposed: AdoptionCheckResult = {
     state: 'disposed',
     pending: 0,
@@ -187,6 +188,7 @@ export function createAdoptionCoordinator(
     const before = state
     const lifecycle = current.trigger !== 'timer' && current.trigger !== 'hostRequest'
     state = 'reconciling'
+    checking = true
     const notices: Array<SecurityNotice> = []
     try {
       const result = await checkAdoption({
@@ -200,9 +202,15 @@ export function createAdoptionCoordinator(
         reportOtherHub: publishID == null && current.trigger !== 'timer',
       })
       if (abort.signal.aborted) return disposed
-      if (publishID == null && (lifecycle || (current.trigger === 'timer' && recoveryPending))) {
+      if (
+        publishID == null &&
+        result.state === 'ready' &&
+        (lifecycle || (current.trigger === 'timer' && recoveryPending))
+      ) {
         securityBlock = false
         recoveryPending = false
+      } else if (publishID == null && lifecycle && securityBlock && result.unresolved) {
+        recoveryPending = true
       }
       latest = result
       retry = recoveryPending
@@ -226,6 +234,7 @@ export function createAdoptionCoordinator(
       }
       throw error
     } finally {
+      checking = false
       if (notices.length !== 0) {
         track(
           params
@@ -282,6 +291,7 @@ export function createAdoptionCoordinator(
           chainID,
           candidate: fresh,
           signal: request.abort.signal,
+          track,
           check: () => check(current, id),
           pending: (notice) => pending(notice, current),
         })
@@ -301,7 +311,9 @@ export function createAdoptionCoordinator(
     if (working || abort.signal.aborted || securityBlock) return
     working = true
     track(
-      work()
+      params
+        .runInLane(async () => {})
+        .then(() => work())
         .catch((error: unknown) => report(error, pass?.trigger ?? 'timer'))
         .finally(() => {
           working = false
@@ -363,6 +375,7 @@ export function createAdoptionCoordinator(
   return {
     reconcile,
     checkInLane: (request) => {
+      if (checking) return Promise.resolve({ state, pending: observedRecords.length })
       if (request.trigger === 'hostRequest' && working) hostRequested = true
       return track(foreground(request))
     },

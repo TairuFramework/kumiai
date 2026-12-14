@@ -19,6 +19,7 @@ export type AdoptionSigningParams = {
   signal: AbortSignal
   check: () => Promise<AdoptionCheckResult>
   pending: (notice: SecurityNotice) => void
+  track: <T>(promise: Promise<T>) => Promise<T>
 }
 export function pendingAdoption({
   candidate,
@@ -64,6 +65,7 @@ export async function signAdoption({
   signal,
   check,
   pending,
+  track,
 }: AdoptionSigningParams): Promise<void> {
   if (
     signal.aborted ||
@@ -88,7 +90,7 @@ export async function signAdoption({
     try {
       return await signer.signController(request)
     } catch (cause) {
-      const error = new Error('Controller signer failed', { cause })
+      const error = new AdoptionSignerError({ cause })
       throw error
     }
   }
@@ -106,14 +108,16 @@ export async function signAdoption({
   }
   try {
     const signature = await Promise.race([
-      sign({
-        groupID: params.groupID,
-        publishID: candidate.record.publishID,
-        genesisKey: structuredClone(genesisKey),
-        controllerKey: structuredClone(controllerKey),
-        statement: candidate.statement.slice(),
-        signal,
-      }),
+      track(
+        sign({
+          groupID: params.groupID,
+          publishID: candidate.record.publishID,
+          genesisKey: structuredClone(genesisKey),
+          controllerKey: structuredClone(controllerKey),
+          statement: candidate.statement.slice(),
+          signal,
+        }),
+      ),
       cancelled,
     ])
     if (signal.aborted) return

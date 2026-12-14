@@ -127,7 +127,7 @@ test.each(['null', 'failure', 'algorithm', 'length', 'wrongKey', 'mutatedBytes']
   },
 )
 
-test('disposal aborts an open signer and drains without waiting for its late result', async () => {
+test('disposal waits a signer that ignores abort without submitting it', async () => {
   const f = await adoptionFixture()
   const entered = deferred<void>()
   const result = deferred<{ alg: 'Ed25519'; bytes: Uint8Array }>()
@@ -139,7 +139,12 @@ test('disposal aborts an open signer and drains without waiting for its late res
   await c.reconcile({ trigger: 'startup' })
   await entered.promise
   c.dispose()
-  await c.drained()
+  let drainedSettled = false
+  const drainage = c.drained().then(() => {
+    drainedSettled = true
+  })
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve()
+  expect(drainedSettled).toBe(false)
   expect(f.requests[0]?.signal?.aborted).toBe(true)
   const request = f.requests[0]
   if (request == null) throw new Error('missing request')
@@ -147,7 +152,10 @@ test('disposal aborts an open signer and drains without waiting for its late res
     alg: 'Ed25519',
     bytes: ed25519.sign(request.statement, adoptionKey(5).secretKey),
   })
+  await drainage
   await f.runInLane(async () => {})
+  const controlCallsAfterAbort = f.controlAttempts.length
+  expect(controlCallsAfterAbort).toBe(0)
   expect(f.controls).toEqual([])
   expect(f.controlAttempts).toEqual([])
   expect(await f.storage.port.list()).toEqual([f.record])

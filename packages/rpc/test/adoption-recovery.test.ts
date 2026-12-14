@@ -370,3 +370,25 @@ test('a protocol rejection from an already started control cannot replace dispos
   expect(c.state()).toBe('disposed')
   expect(f.errors).toEqual([])
 })
+
+test('an unresolved lifecycle check retains its security block until recovery succeeds', async () => {
+  const f = await adoptionFixture()
+  const info = f.chain.info
+  f.chain.info = async () => {
+    throw new AdoptionProtocolError({ message: 'invalid chain' })
+  }
+  const c = f.create()
+  await expect(c.reconcile({ trigger: 'startup' })).rejects.toThrow('invalid chain')
+  f.chain.info = async () => {
+    throw new NodeUnknownError('chain unavailable')
+  }
+  expect(await c.reconcile({ trigger: 'reconnect' })).toEqual({ state: 'blocked', pending: 1 })
+  f.chain.info = info
+  f.sign(async () => null)
+  expect(await c.reconcile({ trigger: 'hostRequest' })).toEqual({ state: 'blocked', pending: 1 })
+  await c.drained()
+  expect(f.requests).toEqual([])
+  expect(await c.reconcile({ trigger: 'reconnect' })).toEqual({ state: 'ready', pending: 1 })
+  await c.drained()
+  expect(f.requests).toHaveLength(1)
+})
