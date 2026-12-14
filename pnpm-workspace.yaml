@@ -38,7 +38,7 @@ catalog:
   '@sozai/codec': ^0.5.1
   '@sozai/event': ^0.1.7
   '@sozai/http-server': ^0.2.3
-  '@sozai/json': ^0.4.0
+  '@sozai/json': ^0.4.1
   '@sozai/log': ^0.4.0
   '@sozai/result': ^0.2.2
   '@sozai/runtime': ^0.1.1
