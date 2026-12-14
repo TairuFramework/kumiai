@@ -597,3 +597,39 @@ test('a later proof factory upgrades a retained mux topic and keeps the first fa
     await mux.dispose()
   }
 })
+
+test('targeted rearm retries a local factory refusal with the retained factory', async () => {
+  const hub = new FakeHub()
+  const signerError = new Error('installed proof is not armed')
+  const hubError = new AuthorizationDeniedError('hub still refuses')
+  const factory = vi.fn(async (): Promise<string> => {
+    throw signerError
+  })
+  const replacement = vi.fn(async (): Promise<string> => {
+    throw new Error('wrong factory')
+  })
+  hub.subscribe = async ({ proof }) => {
+    await proof?.()
+    throw hubError
+  }
+  const failures: Array<SubscribeFailure> = []
+  const mux = createHubMux({
+    hub,
+    localDID: 'bob',
+    onSubscribeFailed: (failure) => failures.push(failure),
+  })
+  try {
+    mux.retainTopic('signed', { proof: factory })
+    await expect.poll(() => failures.length).toBe(1)
+    mux.retainTopic('signed', { proof: replacement })
+    mux.rearmRefusedTopics()
+    expect(factory).toHaveBeenCalledTimes(1)
+    mux.rearmTopic('signed')
+    await expect.poll(() => failures.length).toBe(2)
+    expect(factory).toHaveBeenCalledTimes(2)
+    expect(replacement).not.toHaveBeenCalled()
+    await expect(mux.fetchTopic({ topicID: 'signed' })).rejects.toBe(signerError)
+  } finally {
+    await mux.dispose()
+  }
+})

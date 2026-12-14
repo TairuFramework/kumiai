@@ -524,3 +524,26 @@ no durable receipt. Provenance is a host ownership contract, not a field on pend
 Detection covers touched topics with surviving trusted evidence, and makes no claim for
 untouched topics or a restart after all trusted records have disappeared. These helpers
 remain private until the anchored lifecycle is connected through ordinary peer creation.
+
+## Confirmed anchored recovery
+
+The private `finishAnchoredRecovery` tail starts only after confirmation, fingerprint and
+owed-intent reconciliation, and durable installation of the recovered MLS child. It proves
+that installed handle and saves its exact-node proof through the anchor slot queue before
+awaiting preparation, rearming the commit topic, checking the lifecycle, building the runtime,
+and clearing the recovery record, in that order. Preparation supplies the child-qualified
+cursor and page replacement and anchor preparation; confirmation, adoption and restart
+selection belong to the caller. The tail never reconstructs a candidate from journal or hub bytes.
+
+Failures preserve the recovery record until runtime build succeeds and leave owed intent
+unchanged. A rejected save or clear may already have landed: resume from durable installed
+state and resolve slot uncertainty before advancing. Clearing the record must be idempotent;
+a lost clear acknowledgement does not undo a durable clear. Cancellation stops further steps
+at operation boundaries while started host work remains owned by the caller.
+
+An explicit rotation with delegation may publish or replay through a refused commit
+subscription. Only that local send refusal is bypassed; ordinary publication, fetch and
+subscription keep their authority checks, and frame size, disposal and publication gates
+still apply. After installed child proof persistence, targeted `rearmTopic(commitTopicID)`
+retries both hub refusals and local proof-factory refusals with the retained factory.
+Already-active subscriptions keep their factory. Broader reauthorization remains a host action.

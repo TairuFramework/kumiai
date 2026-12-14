@@ -1,11 +1,33 @@
 import { setTimeout as nativeDelay } from 'node:timers/promises'
-import { decodeHubStatement, decodeSignedHubStatement } from '@kumiai/hub-chain'
-import { hubErrorFromCode } from '@kumiai/hub-protocol'
+import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
+import { DirectTransports } from '@enkaku/transport'
+import { randomIdentity } from '@kokuin/token'
+import {
+  decodeHubStatement,
+  decodeSignedHubStatement,
+  deriveChainID,
+  deriveNodeID,
+  deriveRendezvousKeyPair,
+  encodeSignedHubStatement,
+  hubKeyPairFromSeed,
+  signHubStatement,
+} from '@kumiai/hub-chain'
+import { createHubLike } from '@kumiai/hub-client'
+import { type HubProtocol, hubErrorFromCode, MAX_PAYLOAD_LENGTH } from '@kumiai/hub-protocol'
+import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { drainUntil } from '@kumiai/rpc-testing'
-import { expect, test, vi } from 'vitest'
+import { toB64U } from '@sozai/codec'
+import { createRuntime } from '@sozai/runtime'
+import { expect, onTestFinished, test, vi } from 'vitest'
 
+import type { AnchorSlot } from '../src/anchor.js'
+import { createAnchorSlotQueue } from '../src/anchor-slot.js'
+import { finishAnchoredRecovery } from '../src/anchored-recovery.js'
 import { decodeCommitFrame } from '../src/commit-frame.js'
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
+import { readHubIdentity } from '../src/hub-activation.js'
+import { createHubMux } from '../src/hub-mux.js'
+import { createHubProofManager } from '../src/hub-proof.js'
 import { publishDelegatedAttempt, RecoveryConsistencyError } from '../src/recovery-publication.js'
 import {
   decodeOwedIntent,
@@ -18,6 +40,8 @@ import {
 import { commitTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { chainInfo, delegatedPeers, scriptedChain } from './fixtures/delegated-recovery.js'
+import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
+import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 
 const attempt: RecoveryAttempt = {
   expectedHead: null,
@@ -600,3 +624,334 @@ test('the scripted hub rejects invalid bindings before consuming a valid publica
   expect(s.publications).toEqual(['002'])
   await expect(s.hub.publish(publication)).resolves.toEqual({ sequenceID: '002' })
 })
+
+test.each(['localFactory', 'hub'] as const)(
+  'rendezvous-only recovery publishes despite refused commit subscription',
+  async (refusal) => {
+    const serverIdentity = randomIdentity()
+    const device = randomIdentity()
+    const wire = new DirectTransports<
+      AnyServerMessageOf<HubProtocol>,
+      AnyClientMessageOf<HubProtocol>
+    >()
+    const store = createMemoryStore()
+    const server = createHub({
+      identity: serverIdentity,
+      store,
+      transport: wire.server,
+      purge: false,
+      signReply: true,
+    })
+    const adapter = createHubLike({
+      runtime: createRuntime(),
+      localDID: device.id,
+      authenticatedHub: {
+        identity: device,
+        getHubDID: () => serverIdentity.id,
+        createTransport: () => wire.client,
+      },
+    })
+    onTestFinished(async () => {
+      await adapter.dispose()
+      await server.dispose()
+      await wire.dispose()
+    })
+    const chain = adapter.chain
+    if (chain == null) throw new Error('Missing chain')
+    const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
+    const anchor = { genesisKey: genesis.publicKey, initialControllerKey: null }
+    const secret = new Uint8Array(32).fill(11)
+    const crypto = createFakeCrypto({ hubAnchor: anchor, epoch: 0 })
+    const identity = await readHubIdentity({
+      mls: createMemoryGroupMLS({ hubAnchor: anchor, epoch: 0, recoverySecret: secret }),
+    })
+    if (identity == null) throw new Error('Missing identity')
+    const chainID = deriveChainID(genesis.publicKey)
+    const rootKey = await crypto.hubEpochKey()
+    const parent = deriveNodeID({ chainID, publicKey: rootKey.publicKey })
+    const childKeys = hubKeyPairFromSeed(
+      fakeEpochSecret({ epoch: 1, label: 'kumiai/hub-epoch-key/v1' }),
+    )
+    const child = toB64U(deriveNodeID({ chainID, publicKey: childKeys.publicKey }))
+    const J = hubKeyPairFromSeed(new Uint8Array(32).fill(12))
+    const signed = (
+      statement: Parameters<typeof signHubStatement>[0]['statement'],
+      secretKey: Uint8Array,
+    ) => encodeSignedHubStatement(signHubStatement({ statement, secretKey }))
+    await chain.register({
+      genesisKey: genesis.publicKey,
+      genesis: signed(
+        {
+          kind: 'genesis',
+          chainID,
+          rootEpoch: 0,
+          rootKey: rootKey.publicKey,
+          rendezvousKey: deriveRendezvousKeyPair(secret).publicKey,
+          initialControllerKey: null,
+          commitTag: identity.commitTag,
+          rendezvousTag: identity.rendezvousTag,
+        },
+        genesis.secretKey,
+      ),
+    })
+    const order: Array<string> = []
+    let saved: AnchorSlot = { anchor: { epoch: 0, secret: secret.slice() }, proved: null }
+    const slots = createAnchorSlotQueue({
+      store: {
+        load: async () => structuredClone(saved),
+        save: async (slot) => {
+          saved = structuredClone(slot)
+          order.push('childProofSave')
+        },
+      },
+    })
+    const proofs = createHubProofManager({
+      identity,
+      crypto,
+      hub: adapter,
+      slots,
+      localDID: device.id,
+      now: Date.now,
+      signal: new AbortController().signal,
+      exportRecoverySecret: async () => secret.slice(),
+    })
+    await adapter.subscribe({
+      subscriberDID: device.id,
+      topicID: identity.rendezvousTopicID,
+      proof: proofs.rendezvousProof,
+    })
+    const failures: Array<unknown> = []
+    let connectionBlocked = false
+    const connectionError = new Error('Checked connection replaced')
+    const mux = createHubMux({
+      hub: adapter,
+      localDID: device.id,
+      subscribeRetryDelaysMs: [],
+      onSubscribeFailed: (failure) => failures.push(failure),
+      assertPublishing: () => {
+        if (connectionBlocked) throw connectionError
+      },
+    })
+    onTestFinished(() => mux.dispose())
+    let installed = false
+    const factory = vi.fn(async () => {
+      if (!installed && refusal === 'localFactory') throw new Error('Installed proof unavailable')
+      return installed ? proofs.epochProof() : proofs.rendezvousProof()
+    })
+    const received: Array<string> = []
+    mux.onInbound({
+      topicID: identity.commitTopicID,
+      options: { proof: factory, requireBound: identity.chainID },
+      listener: (message, ack) => {
+        received.push(message.sequenceID)
+        ack()
+      },
+    })
+    await expect.poll(() => failures.length).toBe(1)
+    expect(await store.getProof({ chainID: identity.chainID, did: device.id })).toMatchObject({
+      rendezvous: true,
+      epochProven: false,
+    })
+    const topicID = identity.commitTopicID
+    const notAfter = Math.floor(Date.now() / 1000) + 120
+    const delegation = signed(
+      {
+        kind: 'delegation',
+        chainID,
+        parent,
+        delegateKey: J.publicKey,
+        requesterDID: device.id,
+        notAfter,
+        nonce: new Uint8Array(32).fill(13),
+      },
+      hubKeyPairFromSeed(fakeEpochSecret({ epoch: 0, label: 'kumiai/hub-epoch-key/v1' })).secretKey,
+    )
+    const rotation = signed(
+      {
+        kind: 'rotation',
+        chainID,
+        parent,
+        epoch: 1,
+        childKey: childKeys.publicKey,
+        committerDID: device.id,
+        commitTopic: topicID,
+        expectedHead: null,
+        publishID: 'delegated-publication',
+        handover: null,
+      },
+      J.secretKey,
+    )
+    const publication = {
+      topicID,
+      payload: new Uint8Array([21]),
+      retain: 'log' as const,
+      expectedHead: null,
+      publishID: 'delegated-publication',
+      transition: { rotation, delegation, handover: null },
+    }
+    let ordinaryPublishError: unknown
+    try {
+      await mux.publish({ topicID, payload: publication.payload, retain: 'log' })
+    } catch (error) {
+      ordinaryPublishError = error
+    }
+    expect(ordinaryPublishError).toBeDefined()
+    await expect(
+      mux.publish({ ...publication, transition: { rotation, delegation: null, handover: null } }),
+    ).rejects.toBe(ordinaryPublishError)
+    await expect(mux.fetchTopic({ topicID })).rejects.toBe(ordinaryPublishError)
+    await expect(mux.bus.publish({ topicID, payload: publication.payload })).rejects.toBe(
+      ordinaryPublishError,
+    )
+    await expect(
+      mux.mailbox.publish({ senderDID: device.id, topicID, payload: publication.payload }),
+    ).rejects.toBe(ordinaryPublishError)
+    expect(factory).toHaveBeenCalledTimes(1)
+    const oversized = new Uint8Array(Math.floor((MAX_PAYLOAD_LENGTH * 3) / 4) + 1)
+    await expect(mux.publish({ ...publication, payload: oversized })).rejects.toMatchObject({
+      name: 'FrameTooLargeError',
+    })
+    connectionBlocked = true
+    await expect(mux.publish(publication)).rejects.toBe(connectionError)
+    connectionBlocked = false
+    await expect(
+      mux.publish({
+        ...publication,
+        transition: { ...publication.transition, rotation: new Uint8Array([99]) },
+      }),
+    ).rejects.toMatchObject({ code: 'HUB_INVALID_STATEMENT' })
+    const publish = adapter.publish.bind(adapter)
+    const lostAcknowledgement = new Error('Accepted delegated publish acknowledgement lost')
+    vi.spyOn(adapter, 'publish').mockImplementationOnce(async (params) => {
+      await publish(params)
+      throw lostAcknowledgement
+    })
+    await expect(mux.publish(publication)).rejects.toBe(lostAcknowledgement)
+    const delegatedPublish = await mux.publish(publication)
+    const acceptedPosition = (
+      await store.getChain({ chainID: identity.chainID, nodes: [child] })
+    )?.nodes?.find((node) => node.nodeID === child)?.head
+    const acceptedRecord = openRecoveryRecord({
+      ...record,
+      publishID: publication.publishID,
+      position: delegatedPublish.sequenceID,
+      identity: recoveryIdentity(publication.payload),
+      fingerprint: new Uint8Array(32).fill(15),
+      content: encodeRecoveryAttempt({
+        ...attempt,
+        epoch: 1,
+        commit: publication.payload,
+        delegated: {
+          chainID: identity.chainID,
+          parent: toB64U(parent),
+          child,
+          rotation,
+          delegation,
+          notAfter,
+        },
+      }),
+    })
+    expect(delegatedPublish.sequenceID).toBe(acceptedPosition)
+    expect((await chain.info({ chainID: identity.chainID, nodes: [child] })).nodes).toEqual([
+      { nodeID: child, state: 'live', adoptedChild: null, head: acceptedPosition },
+    ])
+    expect(await mux.publish(publication)).toEqual(delegatedPublish)
+    expect(factory).toHaveBeenCalledTimes(1)
+    await expect(mux.fetchTopic({ topicID })).rejects.toBe(ordinaryPublishError)
+    crypto.setEpoch(1)
+    installed = true
+    const rearm = mux.rearmTopic
+    vi.spyOn(mux, 'rearmTopic').mockImplementation((topic) => {
+      order.push('rearmCommit')
+      rearm(topic)
+    })
+    await finishAnchoredRecovery({
+      record: acceptedRecord,
+      proofs,
+      mux,
+      commitTopicID: topicID,
+      signal: new AbortController().signal,
+      prepare: async () => {},
+      checkLifecycle: async () => {},
+      buildRuntime: async () => {},
+      clearRecord: async () => {},
+    })
+    const childProofSaveIndex = order.indexOf('childProofSave')
+    const rearmIndex = order.indexOf('rearmCommit')
+    expect(childProofSaveIndex).toBeGreaterThanOrEqual(0)
+    expect(childProofSaveIndex).toBeLessThan(rearmIndex)
+    await expect(mux.fetchTopic({ topicID, node: child })).resolves.toMatchObject({ messages: [] })
+    expect(factory).toHaveBeenCalledTimes(2)
+    mux.retainTopic(topicID, {
+      proof: async () => {
+        throw new Error('Factory replaced')
+      },
+    })
+    mux.rearmTopic(topicID)
+    expect(factory).toHaveBeenCalledTimes(2)
+    const writerIdentity = randomIdentity()
+    const writerWire = new DirectTransports<
+      AnyServerMessageOf<HubProtocol>,
+      AnyClientMessageOf<HubProtocol>
+    >()
+    server.server.handle(writerWire.server)
+    const writer = createHubLike({
+      runtime: createRuntime(),
+      localDID: writerIdentity.id,
+      authenticatedHub: {
+        identity: writerIdentity,
+        getHubDID: () => serverIdentity.id,
+        createTransport: () => writerWire.client,
+      },
+    })
+    onTestFinished(async () => {
+      await writer.dispose()
+      await writerWire.dispose()
+    })
+    const writerChain = writer.chain
+    if (writerChain == null) throw new Error('Missing writer chain')
+    await writerChain.prove({
+      proof: signed(
+        {
+          kind: 'proof',
+          chainID,
+          node: deriveNodeID({ chainID, publicKey: childKeys.publicKey }),
+          audience: serverIdentity.id,
+          requesterDID: writerIdentity.id,
+          issuedAt: Math.floor(Date.now() / 1000),
+        },
+        childKeys.secretKey,
+      ),
+    })
+    const nextKeys = hubKeyPairFromSeed(
+      fakeEpochSecret({ epoch: 2, label: 'kumiai/hub-epoch-key/v1' }),
+    )
+    const nextRotation = signed(
+      {
+        kind: 'rotation',
+        chainID,
+        parent: deriveNodeID({ chainID, publicKey: childKeys.publicKey }),
+        epoch: 2,
+        childKey: nextKeys.publicKey,
+        committerDID: writerIdentity.id,
+        commitTopic: topicID,
+        expectedHead: delegatedPublish.sequenceID,
+        publishID: 'live-rotation',
+        handover: null,
+      },
+      childKeys.secretKey,
+    )
+    const live = await writer.publish({
+      senderDID: writerIdentity.id,
+      topicID,
+      payload: new Uint8Array([22]),
+      retain: 'log',
+      expectedHead: delegatedPublish.sequenceID,
+      publishID: 'live-rotation',
+      transition: { rotation: nextRotation, delegation: null, handover: null },
+    })
+    await expect.poll(() => received).toContain(live.sequenceID)
+    await mux.dispose()
+    await expect(mux.publish(publication)).rejects.toMatchObject({ name: 'PeerDisposedError' })
+  },
+)

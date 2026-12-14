@@ -535,7 +535,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
 
   const publish = async (params: MuxPublishParams): Promise<{ sequenceID: string }> => {
     if (publishSuspended) throw new PeerDisposedError('mux: publish after dispose')
-    assertSubscribable(params.topicID)
+    if (params.transition?.rotation == null || params.transition.delegation == null)
+      assertSubscribable(params.topicID)
     assertFrameFits(params.payload)
     assertPublishing?.(params)
     return await Promise.resolve(
