@@ -1,3 +1,4 @@
+import { normalizeDID } from '@kokuin/token'
 import * as hubChain from '@kumiai/hub-chain'
 import {
   decodeHubStatement,
@@ -10,8 +11,13 @@ import {
   signHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
-import { NodeUnknownError } from '@kumiai/hub-protocol'
-import type { HubChainCapability, HubChainProveParams, LogHub } from '@kumiai/hub-tunnel'
+import { type ChainNodeStatus, NodeUnknownError } from '@kumiai/hub-protocol'
+import type {
+  HubChainCapability,
+  HubChainInfoParams,
+  HubChainProveParams,
+  LogHub,
+} from '@kumiai/hub-tunnel'
 import { fromB64U, toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
 
@@ -20,7 +26,7 @@ import type { AnchorSlot } from '../src/anchor.js'
 import { createAnchorSlotQueue } from '../src/anchor-slot.js'
 import { readHubIdentity } from '../src/hub-activation.js'
 import { createHubProofManager } from '../src/hub-proof.js'
-import { createFakeCrypto } from './fixtures/fake-crypto.js'
+import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 
 async function fixture() {
@@ -45,6 +51,37 @@ async function fixture() {
   }
   const slots = createAnchorSlotQueue({ store })
   const possession = new Set<string>()
+  let time = 100_000
+  const replacementSecret = new Uint8Array(32).fill(12)
+  const nodes = new Map<
+    string,
+    { key: Uint8Array; epoch: number; parent: string | null; status: ChainNodeStatus }
+  >()
+  for (const secret of [undefined, replacementSecret]) {
+    let parent: string | null = null
+    for (let epoch = 0; epoch <= 9; epoch++) {
+      const registered = createFakeCrypto({
+        hubAnchor: anchor,
+        epoch,
+        secret: epoch === 0 ? undefined : secret,
+      })
+      const registeredKey = await registered.hubEpochKey()
+      const id = toB64U(
+        deriveNodeID({ chainID: fromB64U(identity.chainID), publicKey: registeredKey.publicKey }),
+      )
+      if (parent !== null && nodes.get(parent)?.epoch !== epoch - 1)
+        throw new Error('Invalid branch')
+      nodes.set(id, {
+        key: registeredKey.publicKey,
+        epoch,
+        parent,
+        status: { nodeID: id, state: 'live', adoptedChild: null, head: null },
+      })
+      parent = id
+    }
+  }
+  const root = createFakeCrypto({ hubAnchor: anchor, epoch: 0 })
+  const rootKey = await root.hubEpochKey()
   const chain: HubChainCapability = {
     audience: saved.audience,
     register: vi.fn(async () => ({ chainID: identity.chainID })),
@@ -55,34 +92,56 @@ async function fixture() {
       throw new Error('unexpected control')
     }),
     prove: vi.fn(async ({ proof }: HubChainProveParams) => {
-      const statement = decodeHubStatement(decodeSignedHubStatement(proof).statement)
+      const signed = decodeSignedHubStatement(proof)
+      const statement = decodeHubStatement(signed.statement)
       if (statement.kind !== 'proof') throw new Error('Unexpected proof kind')
+      if (
+        normalizeDID(statement.audience) !== saved.audience ||
+        normalizeDID(statement.requesterDID) !== 'did:peer:4zAlice' ||
+        Math.abs(statement.issuedAt - Math.floor(time / 1000)) > 300
+      )
+        throw new Error('Invalid proof audience, requester or time')
+      if (toB64U(statement.chainID) !== identity.chainID) throw new NodeUnknownError()
       const node = toB64U(statement.node)
+      const registered = nodes.get(node)
+      if (registered === undefined) throw new NodeUnknownError()
+      verifyHubStatement({ signed, publicKey: registered.key, kind: 'proof' })
       possession.add(node)
-      return { node, live: true, adoptedChild: null }
+      return {
+        node,
+        live: registered.status.state === 'live',
+        adoptedChild: registered.status.adoptedChild,
+      }
     }),
-    info: vi.fn(async () => ({
-      genesis: encodeSignedHubStatement(
-        signHubStatement({
-          secretKey: genesis.secretKey,
-          statement: {
-            kind: 'genesis',
-            chainID: fromB64U(identity.chainID),
-            rootEpoch: 8,
-            rootKey: key.publicKey,
-            rendezvousKey: deriveRendezvousKeyPair(recoverySecret).publicKey,
-            initialControllerKey: null,
-            commitTag: identity.commitTag,
-            rendezvousTag: identity.rendezvousTag,
-          },
-        }),
-      ),
-      controllerKey: null,
-      controllerIndex: 0,
-      controllerSeq: 0,
-      handovers: [],
-      nodes: [{ nodeID, state: 'live' as const, adoptedChild: null, head: null }],
-    })),
+    info: vi.fn(async ({ chainID, nodes: requested }: HubChainInfoParams) => {
+      if (chainID !== identity.chainID) throw new NodeUnknownError()
+      return {
+        genesis: encodeSignedHubStatement(
+          signHubStatement({
+            secretKey: genesis.secretKey,
+            statement: {
+              kind: 'genesis',
+              chainID: fromB64U(identity.chainID),
+              rootEpoch: 0,
+              rootKey: rootKey.publicKey,
+              rendezvousKey: deriveRendezvousKeyPair(recoverySecret).publicKey,
+              initialControllerKey: null,
+              commitTag: identity.commitTag,
+              rendezvousTag: identity.rendezvousTag,
+            },
+          }),
+        ),
+        controllerKey: null,
+        controllerIndex: 0,
+        controllerSeq: 0,
+        handovers: [],
+        nodes: (requested ?? []).map((id) =>
+          structuredClone(
+            nodes.get(id)?.status ?? { nodeID: id, state: null, adoptedChild: null, head: null },
+          ),
+        ),
+      }
+    }),
   }
   const ready = vi.fn(async () => {})
   const hub: LogHub = {
@@ -99,7 +158,6 @@ async function fixture() {
       throw new Error('unexpected fetch')
     },
   }
-  let time = 100_000
   const secrets: Array<Uint8Array> = []
   const params = {
     identity,
@@ -127,8 +185,17 @@ async function fixture() {
     secrets,
     recoverySecret,
     possession,
-    advance() {
-      time += 1000
+    nodes,
+    installReplacement(epoch: number) {
+      const replacement = createFakeCrypto({ hubAnchor: anchor, epoch, secret: replacementSecret })
+      vi.spyOn(crypto, 'epoch').mockImplementation(() => replacement.epoch())
+      vi.spyOn(crypto, 'hubEpochKey').mockImplementation(() => replacement.hubEpochKey())
+      vi.spyOn(crypto, 'signHubProof').mockImplementation((params) =>
+        replacement.signHubProof(params),
+      )
+    },
+    advance(seconds = 1) {
+      time += 1000 * seconds
     },
   }
 }
@@ -166,8 +233,9 @@ test('only a successful installed proof replaces saved evidence', async () => {
   for (const reply of [
     { node: null, live: true, adoptedChild: null },
     { node: toB64U(new Uint8Array(32)), live: true, adoptedChild: null },
-    { node: f.saved.nodeID, live: false, adoptedChild: null },
     { node: f.saved.nodeID, live: true, adoptedChild: f.saved.nodeID },
+    { node: f.saved.nodeID, live: false, adoptedChild: f.saved.nodeID },
+    { node: f.saved.nodeID, live: false, adoptedChild: 'invalid' },
   ]) {
     vi.mocked(f.chain.prove).mockResolvedValueOnce(reply)
     await expect(f.manager.proveInstalled()).rejects.toThrow()
@@ -194,14 +262,25 @@ test('only a successful installed proof replaces saved evidence', async () => {
   })
   await expect(f.manager.proveInstalled()).rejects.toThrow()
   expect((await f.slots.load())?.proved).toEqual(f.saved)
-  f.crypto.setEpoch(3)
-  const lower = await f.manager.position()
-  expect(await f.manager.proveInstalled()).toEqual(lower)
-  expect((await f.slots.load())?.proved).toEqual(lower)
-  expect(f.possession).toContain(f.saved.nodeID)
-  expect(f.possession).toContain(lower.nodeID)
-  expect(vi.mocked(f.chain.info).mock.calls[0]?.[0].nodes).toEqual([f.saved.nodeID])
 })
+
+for (const epoch of [3, 8]) {
+  test(`registered recovery at epoch ${epoch} replaces evidence and retains old possession`, async () => {
+    const f = await fixture()
+    await f.manager.proveInstalled()
+    f.manager.disarm()
+    f.installReplacement(epoch)
+    const replacement = await f.manager.position()
+    expect(replacement.nodeID).not.toBe(f.saved.nodeID)
+    expect(replacement.epoch).toBe(epoch)
+    expect(f.nodes.get(replacement.nodeID)?.epoch).toBe(epoch)
+    expect(await f.manager.proveInstalled()).toEqual(replacement)
+    expect((await f.slots.load())?.proved).toEqual(replacement)
+    expect(f.possession).toContain(f.saved.nodeID)
+    expect(f.possession).toContain(replacement.nodeID)
+    expect(vi.mocked(f.chain.info).mock.calls[0]?.[0].nodes).toEqual([f.saved.nodeID])
+  })
+}
 
 test('subscription proofs are fresh local and explicitly armed', async () => {
   const f = await fixture()
@@ -327,4 +406,108 @@ test('a missing exact saved node blocks without scheduling retries', async () =>
   } finally {
     vi.useRealTimers()
   }
+})
+
+for (const state of ['superseded', 'dead'] as const) {
+  test(`successful ${state} installed proofs are saved and armed for historical reads`, async () => {
+    const f = await fixture()
+    const registered = f.nodes.get(f.saved.nodeID)
+    const child = [...f.nodes.values()].find((node) => node.parent === f.saved.nodeID)
+    if (registered === undefined || child === undefined) throw new Error('Missing registered node')
+    registered.status.state = state
+    registered.status.adoptedChild = state === 'superseded' ? child.status.nodeID : null
+    expect(await f.manager.proveInstalled()).toEqual(f.saved)
+    expect((await f.slots.load())?.proved).toEqual(f.saved)
+    expect(f.possession).toContain(f.saved.nodeID)
+    const proof = decodeHubStatement(
+      decodeSignedHubStatement(fromB64U(await f.manager.epochProof())).statement,
+    )
+    expect(proof.kind).toBe('proof')
+    if (proof.kind !== 'proof') throw new Error('wrong proof kind')
+    expect(toB64U(proof.node)).toBe(f.saved.nodeID)
+  })
+}
+
+test('disarm invalidates proof requests waiting behind a saved lookup', async () => {
+  const f = await fixture()
+  await f.slots.mutate({ kind: 'proved', proved: f.saved })
+  let release = () => {}
+  let started = () => {}
+  const entered = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const wait = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const info = f.chain.info.bind(f.chain)
+  vi.mocked(f.chain.info).mockImplementationOnce(async (params) => {
+    started()
+    await wait
+    return info(params)
+  })
+  const checking = f.manager.checkSaved()
+  const checked = expect(checking).rejects.toThrow('Proof context changed')
+  await entered
+  const proving = f.manager.proveInstalled()
+  const rejected = expect(proving).rejects.toThrow('Proof context changed')
+  f.manager.disarm()
+  release()
+  await checked
+  await rejected
+  expect(f.chain.prove).toHaveBeenCalledTimes(0)
+  expect(f.store.save).toHaveBeenCalledTimes(1)
+  await expect(f.manager.epochProof()).rejects.toThrow()
+  expect(await f.manager.proveInstalled()).toEqual(f.saved)
+  await f.manager.epochProof()
+})
+
+test('proof registry rejects unknown nodes and chains and invalid authentication without possession', async () => {
+  const f = await fixture()
+  f.advance(900)
+  const valid = await f.crypto.signHubProof({
+    audience: f.saved.audience,
+    requesterDID: 'did:peer:4zAlice',
+    chainID: fromB64U(f.saved.chainID),
+    issuedAt: 1000,
+  })
+  const statement = decodeHubStatement(valid.signed.statement)
+  if (statement.kind !== 'proof') throw new Error('wrong proof kind')
+  const wrongKey = hubKeyPairFromSeed(new Uint8Array(32).fill(25))
+  const signingKey = hubKeyPairFromSeed(
+    fakeEpochSecret({ epoch: 8, label: 'kumiai/hub-epoch-key/v1' }),
+  )
+  for (const change of [
+    { audience: 'did:key:other' },
+    { requesterDID: 'did:key:other' },
+    { issuedAt: 1301 },
+    { issuedAt: 699 },
+    { chainID: new Uint8Array(32) },
+    { node: new Uint8Array(32) },
+  ]) {
+    const signed = signHubStatement({
+      statement: { ...statement, ...change },
+      secretKey: signingKey.secretKey,
+    })
+    await expect(f.chain.prove({ proof: encodeSignedHubStatement(signed) })).rejects.toThrow()
+    expect(f.possession.size).toBe(0)
+  }
+  const forged = signHubStatement({ statement, secretKey: wrongKey.secretKey })
+  await expect(f.chain.prove({ proof: encodeSignedHubStatement(forged) })).rejects.toThrow()
+  expect(f.possession.size).toBe(0)
+  await expect(f.chain.prove({ proof: encodeSignedHubStatement(valid.signed) })).resolves.toEqual({
+    node: f.saved.nodeID,
+    live: true,
+    adoptedChild: null,
+  })
+  expect(f.possession).toEqual(new Set([f.saved.nodeID]))
+})
+
+test('queued explicit proof requests share a valid lifecycle', async () => {
+  const f = await fixture()
+  expect(await Promise.all([f.manager.proveInstalled(), f.manager.proveInstalled()])).toEqual([
+    f.saved,
+    f.saved,
+  ])
+  expect(f.chain.prove).toHaveBeenCalledTimes(2)
+  await f.manager.epochProof()
 })

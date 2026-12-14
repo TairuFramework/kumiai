@@ -48,11 +48,13 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
   const queue = createKeyedQueue<string>()
   const work = new Set<Promise<unknown>>()
   let generation = 0
+  let invalidation = 0
   let armed: ProvedPosition | undefined
   const fail = (cause: string): never => {
     throw new HubActivationError({ phase: 'proof', cause })
   }
   const disarm = () => {
+    invalidation++
     generation++
     armed = undefined
   }
@@ -169,21 +171,27 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
     return encodeSignedHubStatement(signed.signed)
   }
   return {
-    checkSaved: () =>
-      track(() =>
+    checkSaved: () => {
+      const token = invalidation
+      return track(() =>
         queue.run('proof', async () => {
+          if (token !== invalidation) fail('Proof context changed')
           try {
             await checkSaved()
           } catch (error) {
-            disarm()
+            if (token === invalidation) disarm()
             throw error
           }
         }),
-      ),
-    proveInstalled: () =>
-      track(() =>
+      )
+    },
+    proveInstalled: () => {
+      const token = invalidation
+      return track(() =>
         queue.run('proof', async () => {
-          disarm()
+          if (token !== invalidation) fail('Proof context changed')
+          generation++
+          armed = undefined
           const { chain, check } = context()
           await checkSaved()
           check()
@@ -197,10 +205,14 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
           check()
           if (
             result.node !== position.nodeID ||
-            result.live !== true ||
-            result.adoptedChild !== null
+            typeof result.live !== 'boolean' ||
+            (result.adoptedChild !== null &&
+              (result.live ||
+                typeof result.adoptedChild !== 'string' ||
+                !/^[A-Za-z0-9_-]{43}$/.test(result.adoptedChild) ||
+                result.adoptedChild === position.nodeID))
           )
-            fail('Hub did not prove the installed live node')
+            fail('Hub did not prove the installed node')
           await slots.mutate({ kind: 'proved', proved: position })
           check()
           await checkInstalled(key)
@@ -208,7 +220,8 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
           armed = structuredClone(position)
           return position
         }),
-      ),
+      )
+    },
     position: () =>
       track(async () => {
         const { chain, check } = context()
