@@ -5,12 +5,16 @@ import {
   FakeHub,
   type MemoryRecoveryJournal,
 } from '@kumiai/rpc-testing'
+import { toB64U } from '@sozai/codec'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { decodeCommitFrame } from '../src/commit-frame.js'
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
+import { recoveryAdoptionFingerprint } from '../src/recovery-journal.js'
+import { decodeOwedIntent } from '../src/recovery-record.js'
 import { commitTopic } from '../src/topic.js'
+import { recoveryFlowFixture } from './fixtures/anchored-recovery-flow.js'
 import { publishCommit } from './fixtures/commits.js'
 import { chainInfo, delegatedPeers } from './fixtures/delegated-recovery.js'
 import { memoryEntryID } from './fixtures/memory-group-mls.js'
@@ -439,3 +443,145 @@ describe('delegated recovery crash boundaries', { concurrent: false }, () => {
     },
   )
 })
+
+const recoveryFlowBoundaries = [
+  'journal.put',
+  'publish',
+  'markPublished',
+  'intent',
+  'durableAdopt',
+  'prove',
+  'slot.save',
+  'prepare',
+  'rearmCommit',
+  'lifecycleCheck',
+  'build',
+  'recovery.clear',
+] as const
+
+test.each(
+  recoveryFlowBoundaries.flatMap((boundary) =>
+    [false, true].map((landed) => ({ boundary, landed })),
+  ),
+)(
+  'recovery crash boundaries preserve exact replay and owed intent: $boundary landed=$landed',
+  async ({ boundary, landed }) => {
+    const f = await recoveryFlowFixture()
+    const failure = new Error(`Lost ${boundary} acknowledgement`)
+    if (
+      boundary === 'journal.put' ||
+      boundary === 'markPublished' ||
+      boundary === 'intent' ||
+      boundary === 'recovery.clear'
+    ) {
+      const method =
+        boundary === 'journal.put'
+          ? 'put'
+          : boundary === 'intent'
+            ? 'putIntent'
+            : boundary === 'recovery.clear'
+              ? 'clear'
+              : 'markPublished'
+      f.journal.crashAt({ method, applied: landed })
+    } else if (boundary === 'publish') {
+      if (landed) f.losePublishReply()
+      else
+        f.params.publish = async () => {
+          throw failure
+        }
+    } else if (boundary === 'durableAdopt') {
+      const adopt = f.params.adopt
+      f.params.adopt = async (pending) => {
+        if (landed) await adopt(pending)
+        throw failure
+      }
+    } else if (boundary === 'slot.save') {
+      const save = f.save.getMockImplementation()
+      f.save.mockImplementationOnce(async (slot) => {
+        if (landed) await save?.(slot)
+        throw failure
+      })
+    } else if (boundary === 'prove') {
+      const prove = vi.mocked(f.chain.prove).getMockImplementation()
+      vi.mocked(f.chain.prove).mockImplementationOnce(async (params) => {
+        if (landed) await prove?.(params)
+        throw failure
+      })
+    } else if (boundary === 'rearmCommit') {
+      const rearm = vi.mocked(f.params.mux.rearmTopic).getMockImplementation()
+      vi.mocked(f.params.mux.rearmTopic).mockImplementationOnce((topic) => {
+        if (landed) rearm?.(topic)
+        throw failure
+      })
+    } else {
+      const method =
+        boundary === 'lifecycleCheck'
+          ? 'checkLifecycle'
+          : boundary === 'build'
+            ? 'buildRuntime'
+            : 'prepare'
+      const perform = f.params[method]
+      f.params[method] = async () => {
+        if (landed) await perform()
+        throw failure
+      }
+    }
+    await expect(f.flow.attempt(f.candidate)).rejects.toThrow()
+    await f.flow.drained()
+    if (boundary === 'prepare') {
+      expect(f.effects.prepared).toBe(landed)
+      expect(await f.store.getTopicBinding({ topicID: f.preparationTopicID })).toEqual(
+        landed ? { chainID: f.identity.chainID, kind: 'member' } : null,
+      )
+    }
+    if (boundary === 'lifecycleCheck')
+      expect(f.effects.lifecycleNode).toBe(landed ? f.node(1) : null)
+    if (boundary === 'build') expect(f.runtime.hasInboxLane()).toBe(landed)
+    const stored = f.journal.record()
+    const savedIntent = f.journal.intent()
+    f.hooks.prepare = async () => {}
+    f.hooks.lifecycle = async () => {}
+    f.hooks.build = async () => {}
+    const fresh = f.reopen()
+    const position = (await f.store.getChain({ chainID: f.identity.chainID, nodes: [f.node(1)] }))
+      ?.nodes?.[0]?.head
+    let installed = false
+    if (position != null) {
+      const tuple = { position, commitDigest: toB64U(f.candidate.record.identity) }
+      const expected = await f.candidate.pending.confirmationKey(tuple)
+      const applied = await fresh.mls.confirmationKey(tuple)
+      installed =
+        applied.epoch === f.candidate.pending.epoch &&
+        toB64U(recoveryAdoptionFingerprint(applied.key)) ===
+          toB64U(recoveryAdoptionFingerprint(expected))
+      expected.fill(0)
+      applied.key.fill(0)
+    }
+    const resumed = await fresh.flow.resume()
+    if (installed && !(boundary === 'recovery.clear' && landed)) {
+      expect(resumed).toBe(true)
+      expect(f.savedProof()?.nodeID).toBe(f.candidate.record.attempt.delegated?.child)
+      expect(f.journal.record()).toBeNull()
+      expect(f.journal.intent()).toEqual(savedIntent)
+    } else if (stored != null) {
+      expect(resumed).toBe(false)
+      expect(f.journal.record()?.abandoned).toBe(true)
+      expect(f.freshRequests).toHaveLength(1)
+    } else {
+      expect(resumed).toBe(false)
+      expect(f.journal.record()).toBeNull()
+    }
+    if ((boundary === 'publish' && landed) || boundary === 'markPublished') {
+      const saved = f.published[0]?.attempt.delegated
+      const replayed = f.published.at(-1)?.attempt.delegated
+      expect(replayed?.rotation).toEqual(saved?.rotation)
+      expect(replayed?.delegation).toEqual(saved?.delegation)
+      const originalAcceptedPosition = (
+        await f.store.getChain({ chainID: f.identity.chainID, nodes: [f.node(1)] })
+      )?.nodes?.[0]?.head
+      expect(f.journal.record()?.position).toBe(originalAcceptedPosition)
+    }
+    expect(f.publicByteCandidateBuilds).not.toHaveBeenCalled()
+    expect(decodeOwedIntent(f.journal.intent() ?? new Uint8Array()).owed).toEqual(['already-owed'])
+  },
+)

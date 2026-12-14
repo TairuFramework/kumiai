@@ -527,6 +527,15 @@ remain private until the anchored lifecycle is connected through ordinary peer c
 
 ## Confirmed anchored recovery
 
+The private `createAnchoredRecoveryFlow` owns attempt and restart orchestration. It stores the
+opaque signed attempt before publishing its exact rotation, delegation and publication ID,
+then persists the accepted position and candidate fingerprint before waiting for confirmation
+over the bound rendezvous topic. Confirmation authenticates the exact applied commit and key;
+it grants no candidate possession. Only confirmed candidates proceed to durable owed-intent
+reconciliation and durable MLS/anchor adoption. The flow verifies the installed handle's
+fingerprint before calling the finalisation tail. These collaborators remain private; ordinary
+peer recovery selection is unchanged.
+
 The private `finishAnchoredRecovery` tail starts only after confirmation, fingerprint and
 owed-intent reconciliation, and durable installation of the recovered MLS child. It proves
 that installed handle and saves its exact-node proof through the anchor slot queue before
@@ -540,6 +549,24 @@ unchanged. A rejected save or clear may already have landed: resume from durable
 state and resolve slot uncertainty before advancing. Clearing the record must be idempotent;
 a lost clear acknowledgement does not undo a durable clear. Cancellation stops further steps
 at operation boundaries while started host work remains owned by the caller.
+
+On restart, replay an unpublished stored attempt before commit reads or mutable delegation
+expiry/nonce decisions. Accepted-operation replay returns the original position. A stored
+position suppresses republication. A matching installed fingerprint resumes proof, child
+walker replacement, preparation, targeted rearm, lifecycle reconciliation, runtime build and
+record clearance. Public journal or hub bytes never reconstruct a candidate. A missing or
+mismatched installed fingerprint preserves owed intent and durably abandons an accepted
+attempt before requesting fresh authority. An expired unaccepted attempt whose child is absent
+is cleared without abandonment; an unresolved lookup retains it. HeadMismatch obtains a fresh
+request and delegation against the explicit parent's current head.
+
+Refused or unconfirmed candidates cannot install or prove themselves. Unconfirmed retries keep
+their exact attempt and request authority; the request/confirmation owner retains key-expiry
+and refusal holds. Renewal refusals mark a binding unusable only after abandonment is durable.
+Existing installed possession and rendezvous authority survive refusal, so authorised catch-up
+can still follow a winning sibling. Guarded fetch acknowledgements establish commit binding
+evidence for their source, audience and chain; wire frames need not repeat that binding. Topic,
+node and signed-transition checks still precede MLS application.
 
 An explicit rotation with delegation may publish or replay through a refused commit
 subscription. Only that local send refusal is bypassed; ordinary publication, fetch and

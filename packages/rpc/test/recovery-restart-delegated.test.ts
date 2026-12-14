@@ -4,6 +4,7 @@ import { expect, test, vi } from 'vitest'
 
 import { recoveryAdoptionFingerprint } from '../src/recovery-journal.js'
 import { decodeOwedIntent, encodeOwedIntent, RecoveryRecordError } from '../src/recovery-record.js'
+import { recoveryFlowFixture } from './fixtures/anchored-recovery-flow.js'
 import { publishCommit } from './fixtures/commits.js'
 import { chainInfo, delegatedPeers } from './fixtures/delegated-recovery.js'
 
@@ -526,3 +527,127 @@ test('a stored attempt never sent before expiry is refused and the next recovery
   expect(s.published[1]).toEqual(s.published[0])
   expect(s.published[2]?.publishID).not.toBe(stored.publishID)
 })
+
+test.each(['missing', 'mismatched', 'matching'] as const)(
+  'private recovery restart uses the installed fingerprint: %s',
+  async (fingerprint) => {
+    const f = await recoveryFlowFixture()
+    f.hooks.prepare = async () => {
+      throw new Error('Stopped after durable proof')
+    }
+    await expect(f.flow.attempt(f.candidate)).rejects.toThrow('Stopped after durable proof')
+    const saved = f.journal.record()
+    if (saved == null) throw new Error('Missing durable attempt')
+    const get = f.journal.get.bind(f.journal)
+    if (fingerprint !== 'matching')
+      vi.spyOn(f.journal, 'get').mockImplementation(async () => {
+        const row = await get()
+        return row == null
+          ? null
+          : { ...row, fingerprint: fingerprint === 'missing' ? null : new Uint8Array(32) }
+      })
+    f.hooks.prepare = async () => {}
+    const reopened = f.reopen()
+    const before = f.order.length
+    expect(await reopened.flow.resume()).toBe(fingerprint === 'matching')
+    if (fingerprint === 'matching') {
+      expect(f.journal.record()).toBeNull()
+      expect(f.order.slice(before)).not.toContain('publish')
+      expect(f.adopted).toHaveBeenCalledOnce()
+    } else {
+      expect(f.journal.record()?.abandoned).toBe(true)
+      const abandonIndex = f.journal.trace().indexOf(`markAbandoned:${saved.publishID}`)
+      expect(abandonIndex).toBeGreaterThan(-1)
+      expect(f.order.slice(before)).not.toContain('prove')
+      expect(f.freshRequests).toHaveLength(1)
+      const intent = decodeOwedIntent(f.journal.intent() ?? new Uint8Array())
+      expect(intent.inFlight).toEqual(['role:carol=admin'])
+    }
+    expect(f.publicByteCandidateBuilds).not.toHaveBeenCalled()
+  },
+)
+
+test('private recovery replays accepted bytes before expiry nonce and commit reads', async () => {
+  const f = await recoveryFlowFixture()
+  f.losePublishReply()
+  await expect(f.flow.attempt(f.candidate)).rejects.toThrow('Lost publish reply')
+  const saved = f.published[0]?.attempt.delegated
+  const originalAcceptedPosition = (
+    await f.store.getChain({ chainID: f.identity.chainID, nodes: [f.node(1)] })
+  )?.nodes?.[0]?.head
+  f.expire()
+  const reopened = f.reopen()
+  const calls: Array<string> = []
+  const publish = reopened.params.publish
+  reopened.params.publish = async (record) => {
+    calls.push('publish')
+    return publish(record)
+  }
+  const info = f.chain.info.bind(f.chain)
+  vi.spyOn(f.chain, 'info').mockImplementation(async (query) => {
+    calls.push('info')
+    return info(query)
+  })
+  const fetch = f.adapter.fetchTopic.bind(f.adapter)
+  vi.spyOn(f.adapter, 'fetchTopic').mockImplementation(async (query) => {
+    calls.push('fetch')
+    return fetch(query)
+  })
+  expect(await reopened.flow.resume()).toBe(false)
+  expect(calls[0]).toBe('publish')
+  expect(calls).not.toContain('fetch')
+  const replayed = f.published[1]?.attempt.delegated
+  expect(replayed?.rotation).toEqual(saved?.rotation)
+  expect(replayed?.delegation).toEqual(saved?.delegation)
+  expect(f.journal.record()?.position).toBe(originalAcceptedPosition)
+  expect(f.journal.record()?.abandoned).toBe(true)
+  expect(f.publicByteCandidateBuilds).not.toHaveBeenCalled()
+})
+
+test.each([false, true])(
+  'private recovery retains owed intent after uncertain abandonment: landed=%s',
+  async (landed) => {
+    const f = await recoveryFlowFixture()
+    f.hooks.adopt = async () => {
+      throw new Error('Child not persisted')
+    }
+    await expect(f.flow.attempt(f.candidate)).rejects.toThrow('Child not persisted')
+    const savedIntent = f.journal.intent()
+    const reopened = f.reopen()
+    f.journal.crashAt({ method: 'markAbandoned', applied: landed })
+    await expect(reopened.flow.resume()).rejects.toThrow('crashed')
+    expect(f.freshRequests).toEqual([])
+    expect(f.journal.record()?.abandoned).toBe(landed)
+    const owedIntent = decodeOwedIntent(f.journal.intent() ?? new Uint8Array())
+    expect(owedIntent.inFlight).toEqual(
+      decodeOwedIntent(savedIntent ?? new Uint8Array()).awaitingBootstrap?.entries,
+    )
+    f.journal.revive()
+    await f.reopen().flow.resume()
+    expect(f.journal.record()?.abandoned).toBe(true)
+    expect(f.publicByteCandidateBuilds).not.toHaveBeenCalled()
+  },
+)
+
+test.each([false, true])(
+  'live confirmed recovery retries adoption without repeating confirmation: landed=%s',
+  async (landed) => {
+    const f = await recoveryFlowFixture()
+    const adopt = f.params.adopt
+    let first = true
+    f.params.adopt = async (pending) => {
+      if (first) {
+        first = false
+        if (landed) await adopt(pending)
+        throw new Error('Uncertain adoption')
+      }
+      await adopt(pending)
+    }
+    await expect(f.flow.attempt(f.candidate)).rejects.toThrow('Uncertain adoption')
+    expect(f.order).not.toContain('prove')
+    expect(await f.flow.resume()).toBe(true)
+    expect(f.order.filter((value) => value === 'confirm')).toHaveLength(1)
+    expect(f.savedProof()?.nodeID).toBe(f.node(1))
+    expect(f.journal.record()).toBeNull()
+  },
+)
