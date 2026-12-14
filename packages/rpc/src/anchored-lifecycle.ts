@@ -67,6 +67,8 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
   let failure: { error: unknown } | undefined
   let repairing = false
   let checking = false
+  let classified = false
+  let classificationRevision = 0
   let watcher: InstalledNodeWatcher | undefined
   let coordinator: AdoptionCoordinator | undefined
   let retirement = Promise.resolve()
@@ -81,7 +83,9 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
   let hostRequest: { generation: number; promise: Promise<AdoptionResult> } | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let attempt = 0
-  let authorised: { chain: NonNullable<LogHub['chain']>; audience: string } | undefined
+  let authorised:
+    | { chain: NonNullable<LogHub['chain']>; audience: string; nodeID: string; epoch: number }
+    | undefined
   const emitted = new Set<string>()
   const backgroundChecks = new WeakSet<Promise<void>>()
   const track = <T>(promise: Promise<T>): Promise<T> => {
@@ -185,6 +189,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     authorised = undefined
     params.proofs.disarm()
     retireWatcher()
+    classified = false
     try {
       await retirement
       fresh()
@@ -252,6 +257,8 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       currentWatcher.replace({ ...position, root: position.nodeID === rootNodeID })
       const status = await currentWatcher.check()
       fresh()
+      classified = true
+      const revision = classificationRevision
       if (status.nodeID !== position.nodeID)
         throw new AdoptionProtocolError({ message: 'Installed classification differs from proof' })
       if (status.state === null) throw new RollbackSuspectedError(position)
@@ -282,6 +289,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       if (securityBlocked && !lifecycle && !repairing) return
       await params.prepare()
       fresh()
+      if (revision !== classificationRevision) return
       if (activate) {
         await params.activate()
         fresh()
@@ -303,13 +311,14 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
           phase: 'proof',
           cause: 'Adoption changed during activation',
         })
+      if (revision !== classificationRevision) return
       securityBlocked = false
       failure = undefined
       repairing = false
       attempt = 0
       clearTimer()
       emitted.clear()
-      authorised = { chain, audience }
+      authorised = { chain, audience, nodeID: position.nodeID, epoch: position.epoch }
       publishing = true
     } catch (error) {
       if (version !== generation || disposed || !connected) throw error
@@ -339,16 +348,21 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       await pass(request, activate)
     } finally {
       checking = false
+      classified = false
     }
   }
   function check(request: { trigger: AdoptionTrigger }): Promise<void> {
     if (pending?.generation === generation) {
       if (
-        (pending.trigger === 'timer' || pending.trigger === 'hostRequest') &&
-        request.trigger !== 'timer' &&
-        request.trigger !== 'hostRequest'
+        (request.trigger === 'adoptedRotation' && classified) ||
+        ((pending.trigger === 'timer' || pending.trigger === 'hostRequest') &&
+          request.trigger !== 'timer' &&
+          request.trigger !== 'hostRequest')
       ) {
         connected = true
+        classificationRevision++
+        publishing = false
+        authorised = undefined
         const previous = pending
         const retry = () => {
           if (disposed || previous.generation !== generation || !connected)
@@ -427,32 +441,67 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       if (coordinator == null || !connected)
         return Promise.resolve({ state: 'blocked', pending: 0 })
       const value = coordinator
-      const request = track(value.reconcile({ trigger: 'hostRequest' }))
       const version = generation
-      hostRequest = { generation: version, promise: request }
-      void request.then(
-        (result) => {
-          if (hostRequest?.promise === request) hostRequest = undefined
-          if (version !== generation || disposed || coordinator !== value) return
-          if (result.state !== 'ready') {
-            publishing = false
-            params.proofs.disarm()
-            retireWatcher()
-          }
-        },
-        (error) => {
-          if (hostRequest?.promise === request) hostRequest = undefined
-          if (version !== generation || disposed || coordinator !== value) return
-          publishing = false
-          params.proofs.disarm()
-          retireWatcher()
-          if (security(error)) {
-            securityBlocked = true
-            repairing = false
-            clearTimer()
-          }
-        },
+      const current = () => version === generation && !disposed && coordinator === value
+      const authorityCurrent = async () => {
+        const prior = authorised
+        if (!publishing || prior == null || !connected) return false
+        const position = await params.proofs.position()
+        return (
+          current() &&
+          authorised === prior &&
+          params.hub.chain === prior.chain &&
+          normalizeDID(prior.chain.audience) === prior.audience &&
+          position.chainID === identity.chainID &&
+          position.audience === prior.audience &&
+          position.nodeID === prior.nodeID &&
+          position.epoch === prior.epoch &&
+          (value.state() === 'ready' || value.state() === 'reconciling')
+        )
+      }
+      const closeHostGate = () => {
+        publishing = false
+        authorised = undefined
+        params.proofs.disarm()
+        retireWatcher()
+      }
+      const request = track(
+        value.reconcile({ trigger: 'hostRequest' }).then(
+          async (result) => {
+            if (!current()) return result
+            if (result.state !== 'ready') closeHostGate()
+            else if (publishing) {
+              const valid = await authorityCurrent().catch(() => false)
+              if (current() && !valid) {
+                closeHostGate()
+                schedule()
+              }
+            }
+            return result
+          },
+          async (error) => {
+            if (!current()) throw error
+            if (security(error)) {
+              closeHostGate()
+              securityBlocked = true
+              repairing = false
+              clearTimer()
+            } else {
+              const valid = await authorityCurrent().catch(() => false)
+              if (current() && !valid) {
+                closeHostGate()
+                schedule()
+              }
+            }
+            throw error
+          },
+        ),
       )
+      hostRequest = { generation: version, promise: request }
+      const settled = () => {
+        if (hostRequest?.promise === request) hostRequest = undefined
+      }
+      void request.then(settled, settled)
       return request
     },
     assertPublishing() {

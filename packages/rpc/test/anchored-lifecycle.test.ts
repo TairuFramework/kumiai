@@ -8,11 +8,16 @@ import {
   signHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
-import { type ChainNodeStatus, NodeUnknownError, StaleEpochError } from '@kumiai/hub-protocol'
+import {
+  type ChainNodeStatus,
+  NodeUnknownError,
+  StaleEpochError,
+  type StoredMessage,
+} from '@kumiai/hub-protocol'
 import type { HubChainCapability, HubChainInfo, LogHub, MailboxHubEvent } from '@kumiai/hub-tunnel'
 import { createMemoryPeerStores, FakeHub } from '@kumiai/rpc-testing'
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { toB64U } from '@sozai/codec'
+import { fromB64U, fromUTF, toB64U } from '@sozai/codec'
 import { EventEmitter } from '@sozai/event'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -24,18 +29,28 @@ import type {
 } from '../src/adoption-types.js'
 import type { AnchorSlot } from '../src/anchor.js'
 import { createAnchorSlotQueue } from '../src/anchor-slot.js'
+import { createAnchoredCommitLane } from '../src/anchored-commit.js'
 import { type AnchoredLifecycle, createAnchoredLifecycle } from '../src/anchored-lifecycle.js'
+import { createAnchoredCommitWalker } from '../src/anchored-walk.js'
+import { encodeAppAAD } from '../src/app-aad.js'
+import { createAppLane } from '../src/app-lane.js'
+import { createAppOutboxAcceptance } from '../src/app-outbox.js'
+import { adaptBusHandlers } from '../src/handlers.js'
 import { createHostBoundary, wrapPeerHost } from '../src/host-boundary.js'
 import { createRegistrationCoordinator, readHubIdentity } from '../src/hub-activation.js'
 import { createHubMux } from '../src/hub-mux.js'
 import { createHubProofManager } from '../src/hub-proof.js'
+import { createLogDelivery } from '../src/log-delivery.js'
 import { createInstalledNodeWatcher } from '../src/node-status.js'
+import { protocolTopic } from '../src/topic.js'
 import { createTopicBindings } from '../src/topic-bindings.js'
+import { createTopicResolver } from '../src/topic-resolver.js'
 import { createAdoptionStore } from './fixtures/adoption-store.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
-import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
+import { createMemoryGroupMLS, encodeMemoryCommit } from './fixtures/memory-group-mls.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
+import { chat } from './fixtures/peer.js'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -51,9 +66,10 @@ async function fixture(
     events?: EventEmitter<{ status: MailboxHubEvent }>
     defaultReporter?: boolean
     epoch?: number
+    history?: boolean
   } = {},
 ) {
-  const order: Array<string> = ['localLoad', 'identity']
+  const order: Array<string> = []
   const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(9))
   const anchor = {
     genesisKey: genesis.publicKey,
@@ -68,6 +84,7 @@ async function fixture(
     hubAnchor: anchor,
     epoch: 1,
     recoverySecret: secret,
+    localDID: options.history ? 'did:peer:4zAlice' : undefined,
     onAdvance: (epoch) => crypto.setEpoch(epoch),
   })
   const initialControllerKey = anchor.initialControllerKey
@@ -78,6 +95,28 @@ async function fixture(
       history: [initialControllerKey],
     })
   mls.exportRecoverySecret = () => secret.slice()
+  let durable: AnchorSlot = { anchor: { secret: new Uint8Array([1]), epoch: 1 }, proved: null }
+  const registrationStore = createMemoryPeerStores().registrationStore
+  const boundary = createHostBoundary()
+  const store = {
+    load: vi
+      .fn(async () => structuredClone(durable))
+      .mockImplementationOnce(async () => {
+        order.push('localLoad')
+        return structuredClone(durable)
+      }),
+    save: vi.fn(async (slot: AnchorSlot) => {
+      order.push('slot.save')
+      durable = structuredClone(slot)
+    }),
+  }
+  const slots = createAnchorSlotQueue({ store: boundary.wrap(store) })
+  await slots.load()
+  const hubAnchor = mls.hubAnchor
+  vi.spyOn(mls, 'hubAnchor').mockImplementationOnce(async () => {
+    order.push('identity')
+    return hubAnchor()
+  })
   const identity = await readHubIdentity({ mls })
   if (identity == null) throw new Error('Missing identity')
   const chainBytes = deriveChainID(genesis.publicKey)
@@ -112,16 +151,6 @@ async function fixture(
       },
     }),
   )
-  let durable: AnchorSlot = { anchor: { secret: new Uint8Array([1]), epoch: 1 }, proved: null }
-  const registrationStore = createMemoryPeerStores().registrationStore
-  const boundary = createHostBoundary()
-  const store = {
-    load: vi.fn(async () => structuredClone(durable)),
-    save: vi.fn(async (slot: AnchorSlot) => {
-      order.push('slot.save')
-      durable = structuredClone(slot)
-    }),
-  }
   const obligations = createAdoptionStore().port
   const journal = createMemoryCommitJournal()
   const notices: Array<SecurityNotice> = []
@@ -142,7 +171,6 @@ async function fixture(
       errors.push(error)
     },
   })
-  const slots = createAnchorSlotQueue({ store: host.anchorStore })
   const abort = new AbortController()
   const hub: LogHub = new FakeHub()
   hub.chain = {
@@ -382,14 +410,277 @@ async function fixture(
   }
 }
 
+async function composeStartupHistory(f: Awaited<ReturnType<typeof fixture>>) {
+  const trace: Array<string> = []
+  const localDID = 'did:peer:4zAlice'
+  const senderDID = 'did:peer:4zBob'
+  const source = 'hub:store'
+  const resolver = createTopicResolver({ chainID: fromB64U(f.identity.chainID) })
+  const anchor = { secret: new Uint8Array(32).fill(7), epoch: 1 }
+  const appTag = protocolTopic({ ...anchor, protocol: 'chat' })
+  const topicID = resolver.resolve(appTag)
+  const node = async (epoch: number) => {
+    const key = await createFakeCrypto({ hubAnchor: f.identity.anchor, epoch }).hubEpochKey()
+    return toB64U(deriveNodeID({ chainID: fromB64U(f.identity.chainID), publicKey: key.publicKey }))
+  }
+  const third = await node(3)
+  f.nodes.set(third, { nodeID: third, state: 'live', adoptedChild: null, head: null })
+  const inactive = () => {
+    expect(f.activate).not.toHaveBeenCalled()
+    expect(() => f.lifecycle.assertPublishing()).toThrow()
+  }
+  const status = async () => {
+    const position = await f.proofs.position()
+    const result = await f.chain.info({ chainID: f.identity.chainID, nodes: [position.nodeID] })
+    const installed = result.nodes?.[0]
+    if (installed == null) throw new Error('Missing installed status')
+    return installed
+  }
+  const bindings = createTopicBindings({
+    source,
+    identity: f.identity,
+    hub: f.hub,
+    proofs: f.proofs,
+    localDID,
+    installedStatus: status,
+    loadTrustedCursor: async () => null,
+    onRollback: () => {
+      throw new Error('Unexpected rollback')
+    },
+    signal: f.abort.signal,
+  })
+  const prepare = bindings.prepare
+  vi.spyOn(bindings, 'prepare').mockImplementation(async (query) => {
+    const result = await prepare(query)
+    if (query.tag === appTag) {
+      inactive()
+      expect(query.historical).toBe(true)
+      trace.push(`prepare:${f.crypto.epoch()}`)
+    }
+    return result
+  })
+  f.hub.subscribe = vi.fn(async ({ topicID: requested, requireBound }) => {
+    if (
+      ![topicID, f.identity.commitTopicID].includes(requested) ||
+      requireBound !== f.identity.chainID
+    )
+      throw new Error('Unexpected historical subscription')
+  })
+  const messages = new Map<string, StoredMessage>()
+  for (const epoch of [1, 2]) {
+    const sender = createFakeCrypto({ epoch, localDID: senderDID })
+    const installed = await node(epoch)
+    messages.set(installed, {
+      topicID,
+      sequenceID: `app-${epoch}`,
+      senderDID,
+      nodeID: installed,
+      binding: { chainID: f.identity.chainID, kind: 'member' },
+      payload: await sender.wrap({
+        bytes: fromUTF(
+          JSON.stringify({ payload: { typ: 'event', prc: 'chat/posted', data: { epoch } } }),
+        ),
+        aad: encodeAppAAD({ topicID, intent: 'log' }),
+      }),
+    })
+  }
+  const rotation = createFakeCrypto({ hubAnchor: f.identity.anchor, epoch: 2 }).signRotation({
+    childEpoch: 3,
+    transcript: {
+      chainID: fromB64U(f.identity.chainID),
+      committerDID: senderDID,
+      commitTopic: f.identity.commitTopicID,
+      expectedHead: null,
+      publishID: 'incoming',
+    },
+  })
+  const incoming: StoredMessage = {
+    topicID: f.identity.commitTopicID,
+    sequenceID: 'commit-2',
+    senderDID,
+    nodeID: f.child,
+    binding: { chainID: f.identity.chainID, kind: 'commit' },
+    payload: encodeMemoryCommit({ epoch: 2, committerDID: senderDID }),
+    transition: {
+      rotation: encodeSignedHubStatement(rotation.signed),
+      handover: null,
+      delegation: null,
+    },
+  }
+  f.hub.fetchTopic = vi.fn(async (query) => {
+    inactive()
+    if (query.requireBound !== f.identity.chainID || query.bound !== true || query.node == null)
+      throw new Error('Unguarded history fetch')
+    const message =
+      query.topicID === topicID
+        ? messages.get(query.node)
+        : query.topicID === f.identity.commitTopicID && query.node === f.child
+          ? incoming
+          : undefined
+    if (query.topicID === topicID) trace.push(`fetch:${f.crypto.epoch()}`)
+    const page =
+      message != null && (query.after == null || message.sequenceID > query.after) ? [message] : []
+    return {
+      messages: page,
+      head: message?.sequenceID ?? null,
+      oldest: message?.sequenceID ?? null,
+      gap: false,
+    }
+  })
+  const mux = createHubMux({
+    hub: f.hub,
+    localDID,
+    assertPublishing: () => f.lifecycle.assertPublishing(),
+  })
+  const listener = vi.spyOn(mux, 'onInbound')
+  const appLane = createAppLane({
+    logSource: source,
+    mux,
+    crypto: f.crypto,
+    localDID,
+    protocols: { chat },
+    eventHandlers: new Map([
+      [
+        'chat',
+        adaptBusHandlers({
+          protocol: chat,
+          handlers: {
+            'chat/posted': () => {
+              trace.push(`deliver:${f.crypto.epoch()}`)
+            },
+          },
+        }).events,
+      ],
+    ]),
+    retentionSeconds: 60,
+    anchor: () => anchor,
+    groupID: () => f.identity.commitTopicID,
+    prepare: () => bindings.prepare({ tag: appTag, historical: true }),
+    cursorKey: async () => {
+      const position = await f.proofs.position()
+      return {
+        source,
+        topicID,
+        authority: {
+          audience: position.audience,
+          chainID: position.chainID,
+          nodeID: position.nodeID,
+        },
+      }
+    },
+  })
+  const commitLane = createAnchoredCommitLane({
+    identity: f.identity,
+    localDID,
+    hub: f.hub,
+    mls: f.host.mls,
+    journal: f.journal,
+    obligations: f.obligations,
+    proofs: f.proofs,
+    checkInLane: async () => {
+      throw new Error('Unexpected recursive coordinator')
+    },
+    installedStatus: status,
+    prepareAfterAdvance: async () => {
+      await bindings.prepare({ tag: f.identity.commitTag, historical: true })
+    },
+    signal: f.abort.signal,
+  })
+  const historyWatcher = createInstalledNodeWatcher({
+    identity: f.identity,
+    chain: () => f.hub.chain,
+    onStatus: () => {},
+    onError: (error) => {
+      throw error
+    },
+    signal: f.abort.signal,
+  })
+  const outbox = createMemoryAppOutbox()
+  const walker = createAnchoredCommitWalker({
+    source,
+    identity: f.identity,
+    mux,
+    mls: f.host.mls,
+    outbox,
+    proofs: f.proofs,
+    bindings,
+    watcher: historyWatcher,
+    drain: async () => {
+      await appLane.deliver()
+    },
+    apply: (message) =>
+      f.host.mls.processCommit({
+        commit: message.payload,
+        context: { senderDID: message.senderDID },
+        transition:
+          message.transition == null
+            ? undefined
+            : { ...message.transition, topicID: message.topicID },
+      }),
+    afterAdvance: async () => {
+      inactive()
+      appLane.reset()
+    },
+    onError: (error) => {
+      throw error
+    },
+    signal: f.abort.signal,
+  })
+  const commit = f.mls.buildCommit()
+  await f.journal.put({
+    publishID: 'accepted',
+    expectedHead: null,
+    acceptedAs: 'commit-1',
+    epoch: 1,
+    commit,
+    journal: commit,
+    bodies: [],
+    tokens: [],
+    kind: 'ledger',
+  })
+  f.replay.mockImplementationOnce(async () => {
+    f.order.push('replay')
+    const entry = await f.host.journal.get()
+    if (entry?.acceptedAs == null) throw new Error('Missing accepted replay')
+    await appLane.deliver()
+    inactive()
+    expect(listener).not.toHaveBeenCalled()
+    f.mls.adopt(entry.journal)
+    trace.push('replay.advance')
+    await commitLane.adopted()
+    await f.host.journal.clear(entry.publishID)
+    appLane.reset()
+  })
+  f.catchUp.mockImplementationOnce(async () => {
+    f.order.push('catchUp')
+    expect(await walker.walk()).toBe(true)
+    trace.push('catchUp.advance')
+    expect(listener).not.toHaveBeenCalled()
+    inactive()
+    return 'complete'
+  })
+  cleanups.unshift(async () => {
+    appLane.dispose()
+    historyWatcher.dispose()
+    await walker.drained()
+    await bindings.drained()
+    await historyWatcher.drained()
+    await mux.dispose()
+  })
+  return { trace, outbox, third }
+}
+
 test('startup remains closed until the full in-lane lifecycle succeeds', async () => {
-  const f = await fixture()
+  const f = await fixture(false, { history: true })
+  const history = await composeStartupHistory(f)
   expect(() => f.lifecycle.assertPublishing()).toThrow()
   await f.lifecycle.check({ trigger: 'startup' })
   const meaningful = f.order.filter((item) => !['prove', 'slot.save'].includes(item))
   expect(
     meaningful.filter(
-      (item, index) => item !== 'connectionGate' || index === meaningful.indexOf(item),
+      (item, index) =>
+        !['connectionGate', 'installedOrRProof', 'savedProofCheck'].includes(item) ||
+        index === meaningful.indexOf(item),
     ),
   ).toEqual([
     'localLoad',
@@ -406,6 +697,20 @@ test('startup remains closed until the full in-lane lifecycle succeeds', async (
     'controlLanes',
     'runtime',
   ])
+  expect(history.trace).toEqual([
+    'prepare:1',
+    'fetch:1',
+    'deliver:1',
+    'replay.advance',
+    'prepare:2',
+    'fetch:2',
+    'deliver:2',
+    'catchUp.advance',
+  ])
+  expect(f.crypto.epoch()).toBe(3)
+  expect(f.durable().proved?.nodeID).toBe(history.third)
+  expect(await f.journal.get()).toBeNull()
+  expect((await history.outbox.getCommitCursor())?.epoch).toBe(3)
   expect(() => f.lifecycle.assertPublishing()).not.toThrow()
 })
 
@@ -564,7 +869,72 @@ test('propagation and stale epoch retries preserve queued work', async () => {
   }
   await outbox.put(queued)
   const originalQueuedWork = await outbox.list()
+  const mux = createHubMux({
+    hub: f.hub,
+    localDID: 'did:peer:4zAlice',
+    assertPublishing: () => f.lifecycle.assertPublishing(),
+  })
+  const attemptQueuedWork = async (attempts: number) => {
+    const queue = createAppOutboxAcceptance({
+      outbox,
+      limit: 4,
+      admission: () => ({ epoch: 1, admissible: true }),
+    })
+    await queue.ready()
+    const publish = vi.fn((frame: { topicID: string; payload: Uint8Array }) =>
+      mux.publish({ ...frame, retain: 'log' }),
+    )
+    const remove = vi.spyOn(outbox, 'remove')
+    const delivery = createLogDelivery({
+      queue,
+      ready: async () => {},
+      floor: () => ({ epoch: 1, position: null, covered: true }),
+      held: () => false,
+      probe: async () => ({ messages: [], head: null, oldest: null, gap: false }),
+      pull: async () => {
+        throw new Error('Unexpected pull')
+      },
+      heal: async () => {
+        throw new Error('Unexpected heal')
+      },
+      seal: async (entry) => ({
+        topicID: f.identity.commitTopicID,
+        payload: entry.data,
+        floor: { epoch: 1, position: null, covered: true },
+      }),
+      put: (entry) => outbox.put(entry),
+      publish,
+      remove: (seq) => outbox.remove(seq),
+      clear: () => outbox.clear(),
+      cleared: () => {
+        throw new Error('Unexpected removal')
+      },
+      deliveredWindowMs: 60_000,
+      deliveredLimit: 4,
+    })
+    try {
+      delivery.trigger()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(publish).toHaveBeenCalledExactlyOnceWith({
+        topicID: f.identity.commitTopicID,
+        payload: queued.data,
+        floor: { epoch: 1, position: null, covered: true },
+      })
+      await expect(publish.mock.results[0]?.value).rejects.toThrow('publication is blocked')
+      const queuedAppWork = await outbox.list()
+      expect(queuedAppWork.map((entry) => ({ ...entry, lastAttempt: null }))).toEqual(
+        originalQueuedWork,
+      )
+      expect(queuedAppWork[0]?.lastAttempt).toEqual({ epoch: 1, floor: null, attempts })
+      expect(queue.entries()).toEqual(queuedAppWork)
+      expect(remove).not.toHaveBeenCalled()
+    } finally {
+      delivery.close()
+      queue.close()
+    }
+  }
   await expect(f.lifecycle.check({ trigger: 'startup' })).rejects.toThrow()
+  await attemptQueuedWork(1)
   const unknownDelays: Array<number> = []
   for (const delay of [
     2000, 4000, 8000, 16000, 60000, 120000, 240000, 480000, 960000, 1920000, 3600000,
@@ -588,17 +958,8 @@ test('propagation and stale epoch retries preserve queued work', async () => {
   await expect(f.lifecycle.check({ trigger: 'reconnect' })).rejects.toBeInstanceOf(StaleEpochError)
   const staleEpochRounds = f.catchUp.mock.calls.length
   expect(staleEpochRounds).toBe(3)
-  const mux = createHubMux({
-    hub: f.hub,
-    localDID: 'did:peer:4zAlice',
-    assertPublishing: () => f.lifecycle.assertPublishing(),
-  })
-  await expect(
-    mux.publish({ topicID: f.identity.commitTopicID, payload: queued.data }),
-  ).rejects.toThrow('publication is blocked')
+  await attemptQueuedWork(2)
   await mux.dispose()
-  const queuedAppWork = await outbox.list()
-  expect(queuedAppWork).toEqual(originalQueuedWork)
   const g = await fixture()
   await g.lifecycle.check({ trigger: 'startup' })
   g.lifecycle.disconnect()
@@ -1341,5 +1702,101 @@ test('rendezvous authority permits authenticated catch-up before an unknown inst
   })
   await f.lifecycle.check({ trigger: 'startup' })
   expect(f.durable().proved?.nodeID).toBe(f.child)
+  expect(() => f.lifecycle.assertPublishing()).not.toThrow()
+})
+
+test.each(['prepare', 'activate'] as const)(
+  'a dead watcher result during %s closes the current pass and retains repair',
+  async (phase) => {
+    const f = await fixture()
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    f[phase].mockImplementationOnce(async () => {
+      entered.resolve()
+      await release.promise
+    })
+    const startup = f.lifecycle.check({ trigger: 'startup' })
+    await entered.promise
+    let repair: Promise<void> | undefined
+    f.statuses.mockImplementation((status) => {
+      if (status.state !== 'live' && repair == null)
+        repair = f.lifecycle.check({ trigger: 'adoptedRotation' })
+    })
+    const watcher = f.watcher.mock.results[0]?.value
+    if (watcher == null) throw new Error('Missing watcher')
+    f.nodes.set(f.installed, { nodeID: f.installed, state: 'dead', adoptedChild: null, head: null })
+    try {
+      await watcher.check()
+      expect(() => f.lifecycle.assertPublishing()).toThrow()
+    } finally {
+      release.resolve()
+    }
+    await startup
+    expect(() => f.lifecycle.assertPublishing()).toThrow()
+    await repair
+    expect(() => f.lifecycle.assertPublishing()).toThrow()
+    expect(f.notices).toEqual([
+      expect.objectContaining({ kind: 'superseded', nodeID: f.installed }),
+    ])
+  },
+)
+
+test('transient host store failure preserves the valid publication gate and watcher', async () => {
+  vi.useFakeTimers()
+  const f = await fixture()
+  await f.lifecycle.check({ trigger: 'startup' })
+  await f.runInLane(async () => {})
+  const watcher = f.watcher.mock.results[0]?.value
+  if (watcher == null) throw new Error('Missing watcher')
+  const dispose = vi.spyOn(watcher, 'dispose')
+  const disarm = vi.spyOn(f.proofs, 'disarm')
+  vi.spyOn(f.obligations, 'list').mockRejectedValueOnce(new Error('store temporarily offline'))
+  await expect(f.lifecycle.reconcileAdoptions()).rejects.toThrow('store temporarily offline')
+  await f.runInLane(async () => {})
+  expect(() => f.lifecycle.assertPublishing()).not.toThrow()
+  expect(dispose).not.toHaveBeenCalled()
+  expect(disarm).not.toHaveBeenCalled()
+  expect(await f.lifecycle.reconcileAdoptions()).toEqual({ state: 'ready', pending: 0 })
+  await f.runInLane(async () => {})
+  expect(() => f.lifecycle.assertPublishing()).not.toThrow()
+  const count = f.statuses.mock.calls.length
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(f.statuses).toHaveBeenCalledTimes(count + 1)
+  expect(f.watcher).toHaveBeenCalledOnce()
+  expect(vi.getTimerCount()).toBe(1)
+  expect(f.errors).toEqual([])
+})
+
+test('host reconciliation closes stranded authority and retires its watcher', async () => {
+  const f = await fixture()
+  await f.lifecycle.check({ trigger: 'startup' })
+  await f.runInLane(async () => {})
+  const watcher = f.watcher.mock.results[0]?.value
+  if (watcher == null) throw new Error('Missing watcher')
+  const dispose = vi.spyOn(watcher, 'dispose')
+  f.catchUp.mockResolvedValueOnce('stranded')
+  expect(await f.lifecycle.reconcileAdoptions()).toMatchObject({ state: 'stranded' })
+  expect(() => f.lifecycle.assertPublishing()).toThrow()
+  expect(dispose).toHaveBeenCalledOnce()
+})
+
+test('a transient host failure after an advance closes authority and schedules lifecycle repair', async () => {
+  vi.useFakeTimers()
+  const f = await fixture()
+  await f.lifecycle.check({ trigger: 'startup' })
+  await f.runInLane(async () => {})
+  const watcher = f.watcher.mock.results[0]?.value
+  if (watcher == null) throw new Error('Missing watcher')
+  const dispose = vi.spyOn(watcher, 'dispose')
+  f.catchUp.mockImplementationOnce(async () => {
+    f.mls.adopt(f.mls.buildCommit())
+    throw new Error('advance reply lost')
+  })
+  await expect(f.lifecycle.reconcileAdoptions()).rejects.toThrow('advance reply lost')
+  expect(() => f.lifecycle.assertPublishing()).toThrow()
+  expect(dispose).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(f.durable().proved?.nodeID).toBe(f.child)
+  expect(f.watcher).toHaveBeenCalledTimes(2)
   expect(() => f.lifecycle.assertPublishing()).not.toThrow()
 })
