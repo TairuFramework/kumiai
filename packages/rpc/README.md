@@ -505,6 +505,10 @@ share an app anchor. Historical topics use guarded subscriptions and `requireBou
 member reads also select the installed node with `bound: true`. A missing historical
 binding is empty for that step only when no trusted evidence contradicts it. An explicit
 per-node `gap` reports retention loss; sparse positions and empty pages alone do not.
+An anchored first-read gap uses `cursor: ''` in the notice, including for empty pages.
+Notice deduplication uses the complete cursor key. Rejected cursor saves retain completed
+frames until an exact-key durable reload resolves the outcome and any retry succeeds;
+reset reloads durable coverage without discarding pending persistence work.
 
 App cursor coverage uses the complete source/topic/audience/chain/node key in memory and
 in durable storage. Parent coverage never advances a child's cursor. Before the first

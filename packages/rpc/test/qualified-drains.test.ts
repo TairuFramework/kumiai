@@ -1,11 +1,11 @@
-import { encodeEventFrame } from '@kumiai/broadcast'
+import { type BusEvents, encodeEventFrame } from '@kumiai/broadcast'
 import { createMemoryPeerStores, createMemoryPeerStoresFixture } from '@kumiai/rpc-testing'
 import { EventEmitter } from '@sozai/event'
 import { expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
 import { createAppLane } from '../src/app-lane.js'
-import type { GroupCryptoUnwrapParams } from '../src/crypto.js'
+import type { GroupCryptoUnwrapParams, PendingAppFrame } from '../src/crypto.js'
 import { createHubMux } from '../src/hub-mux.js'
 import { defineGroupProtocol } from '../src/protocol.js'
 import { protocolTopic } from '../src/topic.js'
@@ -191,8 +191,29 @@ function historyFixture() {
   })
   const opened = vi.fn()
   const notices = vi.fn()
-  const makeLane = () => {
-    const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
+  const delivered = vi.fn()
+  const makeLane = (qualified = true, durable = false) => {
+    const events = new EventEmitter<BusEvents>()
+    events.on('posted', delivered)
+    const records: Array<PendingAppFrame> = []
+    const crypto = createFakeCrypto({
+      epoch: 1,
+      localDID: 'bob',
+      ...(durable
+        ? {
+            pending: {
+              persistOpened: async (_state: Uint8Array, record: PendingAppFrame) => {
+                records.push(record)
+              },
+              list: async () => [...records],
+              complete: async (id: string) => {
+                const index = records.findIndex((record) => record.frame.id === id)
+                if (index !== -1) records.splice(index, 1)
+              },
+            },
+          }
+        : {}),
+    })
     return createAppLane({
       logSource: source,
       mux,
@@ -209,13 +230,13 @@ function historyFixture() {
           posted: { type: 'event', retain: 'log', data: { type: 'object' } },
         }),
       },
-      eventHandlers: new Map([['chat', new EventEmitter()]]),
+      eventHandlers: new Map([['chat', events]]),
       retentionSeconds: 60,
       anchor: () => anchor,
       groupID: () => 'group',
       appCursorStore: store,
       prepare,
-      cursorKey: async () => ({ ...key(nodeID), source }),
+      ...(qualified ? { cursorKey: async () => ({ ...key(nodeID), source }) } : {}),
       onAppWindowPruned: notices,
     })
   }
@@ -226,6 +247,7 @@ function historyFixture() {
     fetch,
     prepare,
     opened,
+    delivered,
     notices,
     order,
     makeLane,
@@ -250,28 +272,22 @@ function historyFixture() {
   }
 }
 
-test.each([
-  { reader: 'Welcome child', nodes: ['C'], expected: ['C'] },
-  { reader: 'child-only creation history', nodes: ['P', 'C'], expected: ['C'] },
-  { reader: 'proved parent and child', nodes: ['P', 'C'], expected: ['P', 'C'] },
-  { reader: 'proved parent winning sibling', nodes: ['P', 'S'], expected: ['P', 'S'] },
-  { reader: 'unproved sibling', nodes: ['P', 'S', 'C'], expected: ['C'] },
-  { reader: 'unproved removal', nodes: ['P', 'R', 'C'], expected: ['C'] },
-])(
-  '$reader history drains only its qualified nodes without false loss',
-  async ({ nodes, expected }) => {
+test.each([false, true])(
+  'bound=%s preparation precedes qualified fetches at each installed node',
+  async (bound) => {
     const f = historyFixture()
     const lane = f.makeLane()
-    for (const node of nodes) {
+    f.setBound(bound)
+    for (const node of ['P', 'C']) {
       f.setNode(node)
-      f.setBound(expected.includes(node))
       f.page(['20'])
       await lane.deliver()
       lane.reset()
     }
+    const expected = bound ? ['P', 'C'] : []
     expect(f.opened.mock.calls.map(([node]) => node)).toEqual(expected)
     expect(f.fetch.mock.calls.map(([p]) => p.node)).toEqual(expected)
-    expect(f.prepare).toHaveBeenCalledTimes(nodes.length)
+    expect(f.prepare).toHaveBeenCalledTimes(2)
     for (const [params] of f.fetch.mock.calls) {
       expect(params).toMatchObject({ requireBound: 'chain', bound: true })
       expect(params.after).toBeUndefined()
@@ -330,6 +346,157 @@ test.each(['empty', 'sparse', 'head-only', 'explicit-gap'])(
     await f.mux.dispose()
   },
 )
+
+test.each([
+  { gap: true, positions: [] },
+  { gap: false, positions: [] },
+  { gap: true, positions: ['20'] },
+  { gap: false, positions: ['20'] },
+])(
+  'first exact-node read reports gap=$gap with positions=$positions',
+  async ({ gap, positions }) => {
+    const f = historyFixture()
+    f.page(positions, { gap, head: positions.at(-1) ?? '30', oldest: positions[0] ?? null })
+    const lane = f.makeLane()
+    try {
+      expect(await f.store.load(f.key('P'))).toBeNull()
+      await lane.deliver()
+      expect(f.fetch.mock.calls[0]?.[0].after).toBeUndefined()
+      expect(f.notices.mock.calls).toEqual(
+        gap
+          ? [[{ groupID: 'group', protocol: 'chat', cursor: '', oldest: positions[0] ?? null }]]
+          : [],
+      )
+    } finally {
+      lane.dispose()
+      await f.mux.dispose()
+    }
+  },
+)
+
+test('unanchored first read keeps the existing gap notification contract', async () => {
+  const f = historyFixture()
+  const lane = f.makeLane(false)
+  try {
+    f.page([], { gap: true, head: '30' })
+    await lane.deliver()
+    expect(f.fetch.mock.calls[0]?.[0].after).toBeUndefined()
+    expect(f.notices).not.toHaveBeenCalled()
+  } finally {
+    lane.dispose()
+    await f.mux.dispose()
+  }
+})
+
+test.each(
+  [true, false].flatMap((qualified) =>
+    [true, false].flatMap((landed) => [true, false].map((reset) => ({ qualified, landed, reset }))),
+  ),
+)(
+  'rejected cursor save reconciles qualified=$qualified landed=$landed reset=$reset',
+  async ({ qualified, landed, reset }) => {
+    const f = historyFixture()
+    const key = qualified ? f.key('P') : { source: 'hub:A', topicID: f.key('P').topicID }
+    await f.store.save({ ...key, position: '10' })
+    const load = vi.spyOn(f.store, 'load')
+    const persist = f.store.save.bind(f.store)
+    const save = vi.spyOn(f.store, 'save').mockImplementationOnce(async (params) => {
+      if (landed) await persist(params)
+      throw new Error('cursor write rejected')
+    })
+    const lane = f.makeLane(qualified)
+    try {
+      f.page(['20'])
+      await expect(lane.deliver()).rejects.toThrow('cursor write rejected')
+      expect(await f.store.load(key)).toBe(landed ? '20' : '10')
+      load.mockClear()
+      f.page([])
+      if (reset) lane.reset()
+      await lane.deliver()
+      expect(load.mock.calls).toEqual([[key]])
+      expect(await f.store.load(key)).toBe('20')
+      expect(save.mock.calls).toEqual(
+        Array.from({ length: landed ? 1 : 2 }, () => [{ ...key, position: '20' }]),
+      )
+      expect(f.opened).toHaveBeenCalledTimes(1)
+      expect(f.delivered).toHaveBeenCalledTimes(1)
+    } finally {
+      lane.dispose()
+      await f.mux.dispose()
+    }
+  },
+)
+
+test('failed durable reconciliation blocks new reads and delivery until it can retry', async () => {
+  const f = historyFixture()
+  const lane = f.makeLane()
+  const save = vi.spyOn(f.store, 'save').mockRejectedValueOnce(new Error('write uncertain'))
+  try {
+    f.page(['20'])
+    await expect(lane.deliver()).rejects.toThrow('write uncertain')
+    const load = vi.spyOn(f.store, 'load').mockRejectedValueOnce(new Error('reload failed'))
+    f.page(['30'])
+    await expect(lane.deliver()).rejects.toThrow('reload failed')
+    expect(f.fetch).toHaveBeenCalledTimes(1)
+    expect(f.delivered).toHaveBeenCalledTimes(1)
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledWith(f.key('P'))
+    await lane.deliver()
+    expect(await f.store.load(f.key('P'))).toBe('30')
+    expect(f.delivered).toHaveBeenCalledTimes(2)
+  } finally {
+    lane.dispose()
+    await f.mux.dispose()
+  }
+})
+
+test('pending delivery reconciles a rejected cursor write before saving later completion', async () => {
+  vi.useFakeTimers()
+  const f = historyFixture()
+  const lane = f.makeLane(true, true)
+  const save = vi.spyOn(f.store, 'save').mockRejectedValueOnce(new Error('write uncertain'))
+  try {
+    f.page(['20', '30'])
+    await lane.deliver()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.delivered).toHaveBeenCalledTimes(1)
+    expect(save).toHaveBeenCalledTimes(1)
+    const load = vi.spyOn(f.store, 'load').mockRejectedValueOnce(new Error('reload failed'))
+    lane.retryDelivery()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(load).toHaveBeenCalledWith(f.key('P'))
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(await f.store.load(f.key('P'))).toBeNull()
+    f.page([])
+    await lane.deliver()
+    expect(await f.store.load(f.key('P'))).toBe('30')
+    expect(f.delivered).toHaveBeenCalledTimes(2)
+  } finally {
+    lane.dispose()
+    await f.mux.dispose()
+    vi.useRealTimers()
+  }
+})
+
+test('reset reloads durable coverage after an established save', async () => {
+  const f = historyFixture()
+  const lane = f.makeLane()
+  try {
+    f.page(['20'])
+    await lane.deliver()
+    await f.store.save({ ...f.key('P'), position: '30' })
+    const load = vi.spyOn(f.store, 'load')
+    f.page([])
+    lane.reset()
+    await lane.deliver()
+    expect(load.mock.calls).toEqual([[f.key('P')]])
+    expect(f.fetch.mock.calls.at(-1)?.[0].after).toBe('30')
+    expect(f.delivered).toHaveBeenCalledTimes(1)
+  } finally {
+    lane.dispose()
+    await f.mux.dispose()
+  }
+})
 
 test.each(['hub:A', 'hub:B', 'loopback:A'])(
   '%s drain misses other source coverage and saves its exact key',

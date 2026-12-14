@@ -325,13 +325,22 @@ may read existing bindings but cannot create missing ones. Missing historical bi
 without contrary evidence mean empty history for that step, with a fresh check at the
 next epoch even when the app anchor has not changed. Missing static commit or rendezvous
 bindings block activation. Only explicit per-node `gap: true` reports retention loss;
-`oldest > after`, `head > after`, and empty pages alone are insufficient.
+`oldest > after`, `head > after`, and empty pages alone are insufficient. An explicit
+bound gap also reports on a first read without a saved cursor, including an empty page.
+Its notice uses `cursor: ''` for the boundary before the first position. Unanchored
+first reads retain their existing notification behaviour. Notices are deduplicated
+by the full cursor key and boundary, so loss at one node cannot suppress another's.
 
 App coverage and fetched positions use the exact durable `AppCursorKey`: source, final
 topic ID, audience, chain ID and node ID. Unanchored keys contain source and topic only.
 A parent's higher position cannot cover a child's lower position on the same app topic.
 Old keys and subscriptions survive anchor changes. Cursor coverage never comes from a
 saved proof, and an authority mismatch never falls back to an unqualified cursor.
+Completed frames and pending cursor writes survive rejected saves. Before another read,
+the lane reloads the exact durable key to resolve whether the write landed, retries
+persistence if needed, and retires completed frames only once coverage is established.
+A failed reload blocks progress. Reset reloads durable coverage while preserving this
+retry work and completed-frame delivery state.
 
 Before its first guard or possible bind for a topic at an installed node, the binding
 coordinator awaits the actual host-isolated durable cursor load for that exact key.

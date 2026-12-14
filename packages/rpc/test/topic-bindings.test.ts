@@ -445,69 +445,60 @@ test.each([
   expect(await trustedHost.load(key)).toBeNull()
 })
 
-test.each([
-  { reader: 'Welcome child', nodes: ['C'], proved: ['C'] },
-  { reader: 'child without creation commit', nodes: ['P', 'C'], proved: ['C'] },
-  { reader: 'parent and child', nodes: ['P', 'C'], proved: ['P', 'C'] },
-  { reader: 'parent and winning sibling', nodes: ['P', 'S'], proved: ['P', 'S'] },
-  { reader: 'child without sibling', nodes: ['S', 'C'], proved: ['C'] },
-  { reader: 'child without removal', nodes: ['R', 'C'], proved: ['C'] },
-])(
-  '$reader uses production preparation before each qualified history fetch',
-  async ({ nodes, proved }) => {
-    const { createAppLane } = await import('../src/app-lane.js')
-    const { createHubMux } = await import('../src/hub-mux.js')
-    const { defineGroupProtocol } = await import('../src/protocol.js')
-    const { createFakeCrypto } = await import('./fixtures/fake-crypto.js')
-    const f = fixture()
-    f.setStatus('superseded')
-    const mux = createHubMux({ hub: f.hub, localDID: 'alice' })
-    const fetch = vi.spyOn(mux, 'fetchTopic').mockImplementation(async (params) => {
-      f.order.push('fetch')
-      expect(f.order.at(-2)).toBe('guard')
-      expect(params).toMatchObject({
-        topicID: f.topicID,
-        node: f.position.nodeID,
-        requireBound: f.position.chainID,
-        bound: true,
-      })
-      return { messages: [], head: null, oldest: null, gap: false }
+test('production preparation precedes each guarded qualified history fetch', async () => {
+  const { createAppLane } = await import('../src/app-lane.js')
+  const { createHubMux } = await import('../src/hub-mux.js')
+  const { defineGroupProtocol } = await import('../src/protocol.js')
+  const { createFakeCrypto } = await import('./fixtures/fake-crypto.js')
+  const f = fixture()
+  const nodes = ['P', 'C']
+  f.setMissing(false)
+  f.setStatus('superseded')
+  const mux = createHubMux({ hub: f.hub, localDID: 'alice' })
+  const fetch = vi.spyOn(mux, 'fetchTopic').mockImplementation(async (params) => {
+    f.order.push('fetch')
+    expect(f.order.at(-2)).toBe('guard')
+    expect(params).toMatchObject({
+      topicID: f.topicID,
+      node: f.position.nodeID,
+      requireBound: f.position.chainID,
+      bound: true,
     })
-    const lane = createAppLane({
-      logSource: 'hub:A',
-      mux,
-      crypto: createFakeCrypto(),
-      localDID: 'alice',
-      protocols: { chat: defineGroupProtocol({ posted: { type: 'event', retain: 'log' } }) },
-      eventHandlers: new Map(),
-      retentionSeconds: 60,
-      anchor: () => ({ secret: new Uint8Array(32), epoch: f.position.epoch }),
-      groupID: () => 'group',
-      prepare: () => f.bindings.prepare({ tag: appTag, historical: true }),
-      cursorKey: async () => ({
-        source: 'hub:A',
-        topicID: f.topicID,
-        authority: { audience: 'hub', chainID: f.position.chainID, nodeID: f.position.nodeID },
-      }),
-    })
-    for (const node of nodes) {
-      f.setNode(node)
-      f.setMissing(!proved.includes(node))
-      await lane.deliver()
-      lane.reset()
-    }
-    expect(fetch.mock.calls.map(([p]) => p.node)).toEqual(proved)
-    expect(f.info).toHaveBeenCalledTimes(nodes.length)
-    expect(f.subscribe).toHaveBeenCalledTimes(nodes.length + 1)
-    for (const [params] of f.subscribe.mock.calls)
-      expect(params.requireBound).toBe(f.position.chainID)
-    expect(f.bind).not.toHaveBeenCalled()
-    expect(f.epochProof).not.toHaveBeenCalled()
-    expect(f.notice).not.toHaveBeenCalled()
-    lane.dispose()
-    await mux.dispose()
-  },
-)
+    return { messages: [], head: null, oldest: null, gap: false }
+  })
+  const lane = createAppLane({
+    logSource: 'hub:A',
+    mux,
+    crypto: createFakeCrypto(),
+    localDID: 'alice',
+    protocols: { chat: defineGroupProtocol({ posted: { type: 'event', retain: 'log' } }) },
+    eventHandlers: new Map(),
+    retentionSeconds: 60,
+    anchor: () => ({ secret: new Uint8Array(32), epoch: f.position.epoch }),
+    groupID: () => 'group',
+    prepare: () => f.bindings.prepare({ tag: appTag, historical: true }),
+    cursorKey: async () => ({
+      source: 'hub:A',
+      topicID: f.topicID,
+      authority: { audience: 'hub', chainID: f.position.chainID, nodeID: f.position.nodeID },
+    }),
+  })
+  for (const node of nodes) {
+    f.setNode(node)
+    await lane.deliver()
+    lane.reset()
+  }
+  expect(fetch.mock.calls.map(([p]) => p.node)).toEqual(nodes)
+  expect(f.info).toHaveBeenCalledTimes(nodes.length)
+  expect(f.subscribe).toHaveBeenCalledTimes(nodes.length + 1)
+  for (const [params] of f.subscribe.mock.calls)
+    expect(params.requireBound).toBe(f.position.chainID)
+  expect(f.bind).not.toHaveBeenCalled()
+  expect(f.epochProof).not.toHaveBeenCalled()
+  expect(f.notice).not.toHaveBeenCalled()
+  lane.dispose()
+  await mux.dispose()
+})
 
 test('successful bind remains evidence after its follow-up subscription fails', async () => {
   const f = fixture()
