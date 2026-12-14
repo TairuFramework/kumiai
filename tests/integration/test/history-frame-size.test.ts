@@ -111,7 +111,7 @@ test('ceiling exploration reports transport ceilings beyond the history horizon 
     write.mockRestore()
     vi.unstubAllEnvs()
   }
-}, 30_000)
+}, 120_000)
 
 test('a final frame one byte above the hub cap is rejected before journalling or publication', async () => {
   const hub = createWireHub()

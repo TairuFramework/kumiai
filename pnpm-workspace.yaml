@@ -35,6 +35,7 @@ catalog:
   '@kokuin/token': ^0.9.1
   '@sozai/async': ^0.4.6
   '@sozai/bytes': ^0.1.0
+  '@sozai/cache': ^0.1.0
   '@sozai/codec': ^0.5.1
   '@sozai/event': ^0.1.7
   '@sozai/http-server': ^0.2.3

@@ -11,12 +11,15 @@ import {
   type Token,
   verifyToken,
 } from '@kokuin/token'
+import { LRUCache } from '@sozai/cache'
 
 import type { YieldOptions } from './types.js'
 
 const textEncoder = new TextEncoder()
 export const LEDGER_ENTRY_DIGEST_CACHE_SIZE = 4096
-const LEDGER_ENTRY_DIGEST_CACHE = new Map<string, string>()
+const LEDGER_ENTRY_DIGEST_CACHE = new LRUCache<string, string>({
+  maxEntries: LEDGER_ENTRY_DIGEST_CACHE_SIZE,
+})
 
 /** @internal */
 export function ledgerEntryDigestCacheSize(): number {
@@ -130,15 +133,9 @@ export async function verifyLedgerEntry<TValue = unknown>({
 export function ledgerEntryDigest(signedToken: string): string {
   const cached = LEDGER_ENTRY_DIGEST_CACHE.get(signedToken)
   if (cached != null) {
-    LEDGER_ENTRY_DIGEST_CACHE.delete(signedToken)
-    LEDGER_ENTRY_DIGEST_CACHE.set(signedToken, cached)
     return cached
   }
   const digest = encodeMultibase(multihashSHA256(textEncoder.encode(signedToken)))
   LEDGER_ENTRY_DIGEST_CACHE.set(signedToken, digest)
-  if (LEDGER_ENTRY_DIGEST_CACHE.size > LEDGER_ENTRY_DIGEST_CACHE_SIZE) {
-    const oldest = LEDGER_ENTRY_DIGEST_CACHE.keys().next().value
-    if (oldest != null) LEDGER_ENTRY_DIGEST_CACHE.delete(oldest)
-  }
   return digest
 }
