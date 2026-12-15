@@ -358,19 +358,137 @@ An accepted attempt without a matching local adoption fingerprint is abandoned a
 A refused attempt keeps the owed-entry intent and is retried with a fresh request and delegation
 against the parent's current head.
 
-In a hub-anchored group the host must record a chain or rendezvous proof at the hub before recovery
-runs. Without one the hub reports a null parent head, so once the parent has commits each publication
-is refused and recovery only retries with backoff.
+In a hub-anchored group the peer establishes installed epoch or rendezvous authority before
+recovery. Rendezvous-only authority reads the delegated parent head through chain information;
+it does not authorise ordinary commit-topic fetches.
 
 Delegations live for 600 seconds on the responder's clock.
 The hub accepts `now <= notAfter <= now + 900` seconds.
 This allows a responder clock up to 300 seconds ahead, or 600 seconds behind minus delivery time.
 Larger skew causes refusal and is not repaired by retrying.
 
-## Controller adoption
+## Hub-anchored peers
+
+Create a controlled anchored group with `createHubAnchoredGroup` from the
+`@kumiai/mls-rpc` root. Its public signature is
+`createHubAnchoredGroup(params: CreateHubAnchoredGroupParams): Promise<CreateGroupResult>`.
+The [MLS adapter README](../mls-rpc/README.md#hub-anchored-creation) describes the parameters
+and durable creation order. Use ordinary `createGroupPeer(params)` for the resulting group.
+
+Activation follows the immutable `hubAnchor()`, including controllerless anchors.
+Anchored peers require the MLS port, durable `adoptionObligations` and authenticated
+`hub.chain`, in addition to the normal peer stores. These fields are optional in the shared
+parameter type but required at runtime for anchors. `registrationStore` is optional on existing
+peers and joiners; only the creator requires it. With a pending public record, startup registers
+its exact signed genesis and clears it only after acknowledgement. Otherwise it verifies genesis
+through chain information. A crashed, unregistered creator without its record receives
+`HUB_NODE_UNKNOWN`; the peer cannot reconstruct genesis.
+
+The peer verifies genesis and controller history, proves each installed epoch, saves
+`AnchorSlot.proved`, and prepares bound topics before opening member publication.
+Commit, rendezvous, protocol and inbox lanes use `deriveBoundTopicID` once on their original
+tags. Historical anchors use the same rule. Live member topics bind before retain or send;
+historical reads use guarded bindings and installed-node filters. The peer drains each node
+before advancing, then discards the parent page and uses the child's own cursor coverage.
+Saved proof is rollback evidence. A missing matching saved node or chain blocks with
+`RollbackSuspectedError`, retains journals and reports `rollbackSuspected`.
+
+Every peer defers mux receive startup until asynchronous anchor configuration and expected-store
+capability checks succeed. An anchored crypto-only configuration rejects through `ready` before
+capture, retention, runtime activation or hub calls. Disposing before startup never opens receive.
+Listeners registered before startup are retained. A supplied `hubStoreID` also requires matching
+adapter `info` and connection-gate support; the adapter checks each authenticated connection
+before receive, acknowledgements or requests.
+
+### Controller custody and host approval
+
+The host owns controller secrets for the group's lifetime. Kumiai receives public keys and
+signatures only. `controllerKey({ genesisKey })` persists the secret before returning and
+repeats the same lookup after restart. Keep previous keys for pending handover duties.
+Both signer methods route by algorithm-tagged `genesisKey`, never the application's MLS ID.
+`signController({ groupID, publishID, genesisKey, controllerKey, statement, signal })`
+returns a signature or `null` promptly when approval or an external controller is needed.
+Do not leave the request open while waiting for a person.
+
+After approval, call `peer.reconcileAdoptions(): Promise<AdoptionResult>`. The exported
+`GroupPeerAdoptionMethods` adds this method to `GroupPeer`; `AdoptionResult` contains `state`
+and `pending`. It requests fresh evidence and statement bytes through a host-request reconciliation.
+An external controller may instead verify its own group copy and submit the approved statement.
+The peer owns reconciliation on its serial lane; hosts need not wire a separate coordinator.
+Foreground operations do not wait for controller approval. Unanchored reconciliation returns
+`{ state: 'ready', pending: 0 }` without store or hub work.
+
+`onSecurityNotice` reports forks, dead installed branches, controller/epoch-key mismatch,
+rollback suspicion and pending adoption. Its `groupID`, like the signer's, is the final commit
+topic ID, not the MLS group identifier. Route notices through a local `chainID` context map;
+notices carry no genesis key. They are observational and may be regenerated after restart.
+Lifecycle background failures reach `onError({ error, trigger })`.
+
+### Lifecycle checks and replay
+
+Startup, reconnect, off-node commit delivery and stale or superseded publish/bind refusal check
+authenticated installed-node status. Off-node delivery never advances commit coverage.
+A non-root anchored handle also checks after 2, 4, 8 and 16 seconds, then doubles from one minute
+to one hour. Checks continue hourly while live or superseded, even with no adoption duties.
+A superseded result schedules catch-up without a security notice. Catch-up is single-flight
+per lifecycle generation; overlapping statuses are dropped and the next trigger can retry.
+A failed lookup decides nothing. Only authenticated dead installed status establishes branch loss.
+Root handles need no periodic check. Disposal, connection change or handle replacement invalidates
+old results; `drained()` waits for started work. A healthy watcher result alone cannot reopen
+publication or lift a security block.
+
+An unknown installed node closes ordinary publication. Rendezvous authority permits exact journal
+repair and recovery, but no installed-proof member walk starts until that proof succeeds.
+Unknown-node retries use 2, 4, 8 and 16 seconds, then minute doubling capped at one hour.
+Explicit delegated recovery publications and exact replay use rendezvous proof on the final
+commit topic. Other commit publications use installed epoch proof. Confirmation precedes durable
+recovery adoption and installed-child proof. Saved proof precedes targeted subscription re-arm;
+both hub and local proof-factory refusals are retried as the lifecycle re-arms.
+
+Journal replay classifies refusals. A stale epoch gets at most three catch-up/prove rounds per
+replay operation, then a typed failure with the exact journal and duty retained. Refresh retries
+the same signed bytes and publication ID. Accepted replay retains the original position and
+completes adoption/proof before clearance. Definite head loss follows journal clearance and
+lost-intent reconciliation; terminal invalid or security refusals retain evidence for host repair.
+Ambiguous outcomes never justify clearance.
+
+Commits from another leaf of the same DID are accepted through normal MLS validation.
+Only this handle's own leaf is refused as a self-commit when the authenticated leaf index is
+available. The leaf index is local MLS metadata and is not added to the RPC header port.
+The hub currently binds one receive connection per DID. Same-DID devices must be online one
+at a time; a newly connected device takes over and evicts the previous receive connection.
+Mailbox rows and acknowledgements remain per DID, so either device can acknowledge a row.
+
+### Delivery and deployment limits
+
+Mailbox delivery remains live completion or expiry. Advancing past a message's epoch before
+opening it can lose it. Future-epoch frames stay unacknowledged for redelivery on reconnect;
+repeating proof need not resend a transmitted frame on the same channel. There is no mailbox
+drain barrier. Node-qualified cursors protect logs only. Proof cannot restore expired frames,
+erased keys or acknowledged mailbox rows.
+
+Unproved recipient rows remain until acknowledgement, unsubscribe cleanup or payload deletion
+through trim, depth eviction or retention. A subscribed topic can add one row per recipient DID
+per frame, including removed or dead-branch DIDs. Held rows consume storage without receive
+credit or in-memory receive buffering. Both stores default to log depth 1,000 and maximum
+requested retention of 30 days. Purge uses the greatest of requested age, store default and
+subscriber retention. `createHub` defaults to hourly purge with a seven-day age floor; hosts can
+disable it. SQL defaults to idle subscription reaping after 90 days; queued rows remain readable
+under proof until payload expiry. Memory has no idle reaper. Depth bounds log payloads per topic,
+not mailbox rows or recipient bytes. There is no hard recipient row/byte quota or finite total
+storage bound without timely purge, finite retention and bounded input.
+
+Deployment requires fresh hub, anchor and cursor stores. There is no legacy migration,
+immutable-anchor retrofit, anchored source migration, or controller reset/reopen. Authenticated
+insider lockout requires a new group. Groups without a hub anchor keep their wire bytes, topics,
+AAD, undelegated recovery and gap handling, and perform no chain, registration, proof or controller
+work. Source-qualified cursors and deferred receive startup apply to all peers.
+
+## Controller adoption coordinator
 
 `createAdoptionCoordinator` reconciles durable adoption duties against authenticated MLS controller history and the hub.
-It is standalone. The host wires it into the peer lane and gates bound publication on `state() === 'ready'`.
+Ordinary anchored peers wire it into their lane and gate bound publication on `state() === 'ready'`.
+Hosts using the standalone coordinator must provide the same lane and publication gate.
 
 - `AdoptionObligations` - durable insert-or-identical records, isolated nested bytes, scoped idempotent clears. `list()` returns rows as stored and rejects when a row cannot be decoded. Report undecodable rows with `AdoptionProtocolError`. A malformed record blocks the group and identifies its publishID when it is a string. `clear(publishID)` is called only when the duty is settled or lost; the host drops any prompt or relay it still holds for that publishID.
 - `ControllerSigner` - persists keys before returning, retains every controller key and repeats genesis-key lookups across restart and concurrent calls.
@@ -380,7 +498,8 @@ It is standalone. The host wires it into the peer lane and gates bound publicati
 
 Startup, reconnect and adoptedRotation checks can recover security blocks. Ordinary transient failures retain retry, including without duties.
 Signer faults report failed without blocking publication. A lifecycle trigger, hostRequest or changed statement or key permits another request.
-After approval following null, call `reconcile({ trigger: 'hostRequest' })` to check normally and request fresh statement bytes.
+After approval following null, call `peer.reconcileAdoptions()` on an ordinary peer.
+Standalone users call `reconcile({ trigger: 'hostRequest' })` to request fresh statement bytes.
 Requests during a signing pass or open request coalesce into one further pass. Disposal drops that pass.
 A transient hostRequest failure restores the preceding state, rejects to the caller and keeps retry armed.
 Before any successful initial check, it leaves publication blocked until a retry succeeds. It never lifts a security block.
@@ -435,8 +554,9 @@ mismatch, the walker persists and reads back fresh installed-node coverage with 
 before reading without `after`. Selection uses durable and authenticated state, including on
 restart. Source association belongs to host metadata; recovery journal envelopes are unchanged.
 
-MLS parameters also accept optional `adoptionObligations`, `controllerSigner`,
-`onSecurityNotice`, and `onError({ error, trigger })` for the anchored lifecycle.
+MLS parameters also accept `controllerSigner`, `onSecurityNotice`, and
+`onError({ error, trigger })` for the anchored lifecycle. Anchored peers require
+`adoptionObligations` at runtime, even without a controller.
 
 
 ## Host source ownership and handoff

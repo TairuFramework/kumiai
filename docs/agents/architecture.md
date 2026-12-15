@@ -96,9 +96,80 @@ later protocol or inbox frames can open for that group. A failed fetch retries w
 ingress queue. A hung fetch stalls the group's live opens and retains queued ciphertext in memory.
 The delivery worker runs outside the commit and app-lane mutexes.
 
+## Anchored peer lifecycle
+
+Create anchored groups with the root `@kumiai/mls-rpc` export
+`createHubAnchoredGroup(params: CreateHubAnchoredGroupParams): Promise<CreateGroupResult>`.
+Its parameters extend `Omit<CreateGroupParams, 'hub'>` with `controllerSigner`,
+`registrationStore` and `persist(result: CreateGroupResult): Promise<void>`.
+The creator stores signed public genesis before erasing temporary signing secrets and calling
+host persistence. Resolve uncertain persistence by inspecting durable storage before retrying.
+See the [creator contract](../../packages/mls-rpc/README.md#hub-anchored-creation).
+
+Ordinary `createGroupPeer` selects activation through the immutable hub anchor.
+Anchored peers require the MLS port, authenticated `hub.chain` and durable `adoptionObligations`,
+including controllerless anchors. Existing peers and joiners may omit `registrationStore`.
+Creator startup registers the stored exact genesis and clears it only on acknowledgement;
+other admissions verify genesis. A missing unregistered creator record yields `HUB_NODE_UNKNOWN`.
+The peer proves each installed epoch and saves `AnchorSlot.proved` before relying on it.
+It resolves bound IDs once for all four lanes, binds live member topics before use, and guards
+historical reads. Each node drains with its own source-qualified coverage before advancement.
+
+The host retains controller secrets and previous keys for the group lifetime. Kumiai receives
+public keys and signatures only. Route both signer methods by algorithm-tagged `genesisKey`.
+Persist controller keys before returning them. Deferred signing returns `null` promptly.
+Approval calls `peer.reconcileAdoptions(): Promise<AdoptionResult>` for fresh evidence and bytes;
+an external controller may verify its own group copy and submit the statement directly.
+Foreground operations do not wait for approval. Notice and signer-request `groupID` is the
+final commit topic ID, not the MLS ID. Route notices using a local `chainID` context map.
+
+All peers defer mux receive startup until anchor and expected-store capability preflight succeeds.
+An anchored crypto-only peer fails through `ready` before capture, retain, runtime activation or
+hub calls. Disposal before startup opens no receive. Adapter store-identity checks gate each
+connection before requests, receive and acknowledgements.
+
+Non-root installed nodes have a status watcher independent of duties. It checks at startup,
+reconnect, off-node delivery and stale/superseded refusal, then after 2, 4, 8 and 16 seconds,
+followed by minute doubling capped at one hour. It continues hourly while live or superseded.
+Superseded status schedules single-flight catch-up without a security notice. Failed lookup
+decides nothing; only dead installed status establishes loss. Old results are invalidated on
+replacement or disposal, and `drained()` waits for started work. Root nodes need no periodic check.
+Stale-epoch replay permits at most three catch-up/prove rounds per replay, then a typed failure
+with the exact journal and duty retained. Accepted replay completes proof before clearing.
+Unknown installed nodes permit rendezvous-authorised repair but no unarmed member walk.
+Delegated recovery confirms before durable adoption and installed-child proof, then saves proof
+before targeted commit subscription re-arm. No speculative candidate proof is recorded.
+
+Same-DID commits from another MLS leaf pass normal validation. Only the own leaf is refused
+as self-commit when its authenticated index is available. The hub binds one receive connection
+per DID, so these devices are online one at a time; a new connection evicts the previous one.
+Mailbox rows and acknowledgements stay per DID. The
+[per-connection receive follow-up](plans/next/2026-12-15-hub-per-connection-receive.md)
+tracks simultaneous device support.
+
+Unanchored groups preserve wire bytes, topic/AAD derivation, undelegated recovery and gap rules.
+They perform no chain, registration, proof or controller work. Source-qualified cursors and
+receive preflight apply to every peer; unanchored adoption reconciliation returns
+`{ state: 'ready', pending: 0 }` without store or hub work. The
+[peer README](../../packages/rpc/README.md#hub-anchored-peers) details the lifecycle and host callbacks.
+
 ## Stated residuals
 
 Bounds this design has, on purpose, rather than hides:
+- **Mailbox delivery is live completion or expiry, per DID.** Advancing past an unopened frame's
+  epoch can lose it. Future-epoch frames remain unacknowledged for reconnect delivery. Repeating
+  proof need not resend transmitted frames on the same channel. There is no mailbox drain barrier.
+- **Held rows have no hard recipient row/byte quota.** Each subscribed frame can create one row
+  per recipient DID, including removed and dead-branch recipients. Unproved rows remain until ack,
+  unsubscribe cleanup or payload deletion. They consume storage without receive credit or memory
+  buffering. Both stores default to log depth 1,000 and maximum requested retention of 30 days.
+  Purge uses the greatest of requested age, store default and subscriber retention. `createHub`
+  defaults to hourly purge with a seven-day age floor, which hosts may disable. SQL defaults to
+  90-day idle subscription reaping; queued rows survive until payload expiry. Memory has no idle
+  reaper. Depth limits log payloads per topic, not recipient storage. Without timely purge, finite
+  retention and bounded input, total storage has no finite bound.
+- **Anchored deployments start fresh.** There is no migration, anchor retrofit, anchored source
+  migration or controller reset/reopen. Authenticated insider lockout requires a new group.
 - **A member away beyond the retention window** loses those messages - surfaced as a pruned-window
   notice from each cursor-bearing fetch, including an empty retained window. Notices can be lost on crash or disposal.
 - **A host advancing outside the peer can lose a rotation secret.** The durable rotation record then
@@ -135,15 +206,16 @@ Bounds this design has, on purpose, rather than hides:
 `@kumiai/hub-protocol` exports `HubAttribution`, `PublishOutcome` and `OccupancyRow` alongside the `HubStore` contract.
 Custom stores must return `PublishResult.outcome` and `storedBytes`.
 Only inserted frames contribute stored bytes. Deduplicated and no-recipient publishes report zero.
-Optional `occupancy()` and `storeID()` hooks support host accounting without changing delivery semantics.
+Optional `occupancy()` supports host accounting. Required `storeID()` supplies durable log identity.
 
 `@kumiai/hub-server` accepts optional `onInvocation` and `resolveAttribution` hooks.
 Without a resolver result, attribution is `{ account: senderDID, actor: senderDID, via: 'direct' }`.
 Only a verified delegation yields delegated attribution.
 `@kumiai/hub-http` forwards these hooks and accepts transport accounting options.
 
-`@kumiai/hub-store` applies migration `1-attribution` for payload sizes, nullable attribution and persistent store identity.
-Legacy and unattributed rows attribute occupancy to `sender_did`.
+`@kumiai/hub-store` includes payload sizes, nullable attribution and persistent store identity.
+Unattributed rows attribute occupancy to `sender_did`. Anchored deployment requires fresh stores;
+there is no old-schema migration or reader.
 See the [storage README](../../packages/hub-store/README.md) and [server README](../../packages/hub-server/README.md).
 
 ## Recovery persistence and hub authority
@@ -160,9 +232,10 @@ continues. Hosts may delete all journal rows when the group is left or removed.
 A hub-anchored rejoiner requests a one-use delegation from a current member, signs the rotation,
 and journals the exact signed bytes before publishing to the bound commit topic. Rendezvous-only
 authority permits recovery and reading the delegated parent's own head through chain information;
-it does not grant commit-topic fetch authority. The host proves at the recovered child and calls
-`peer.reauthorize()` to resume bound delivery. Normal registration and all four bound lanes remain
-host integration work.
+it does not grant commit-topic fetch authority. After confirmation and durable adoption, the peer
+proves the installed child, saves proof, prepares anchors and re-arms the commit topic before
+runtime activation and recovery journal clearance. Ordinary peers also own registration and all
+four bound lanes. `peer.reauthorize()` remains a host trigger for lifecycle rechecking.
 
 Restart replays an uncertain publication before reading commit frames. An accepted attempt whose
 candidate handle was lost is marked abandoned. If nobody proved at that child, recovery publishes

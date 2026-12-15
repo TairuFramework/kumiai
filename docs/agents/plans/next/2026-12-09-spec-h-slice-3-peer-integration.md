@@ -2,9 +2,13 @@
 
 Date: 2026-12-09. Base: kumiai main `0ae64632`. Parent design: `docs/agents/plans/next/2026-12-08-spec-h-hub-authorization.md` (Spec H). Section numbers below refer to Spec H. This document decides what Spec H left open for slice 3 and fixes the PR split. Spec H stays authoritative for everything this document does not change.
 
+Status, 2026-12-15: PR 5 (activation) is implemented on branch `feat/spec-h-activation`.
+This plan remains in `next/` for final acceptance and integration. Implementation status does
+not claim that the branch has merged or that its final checks have passed.
+
 ## Intent
 
-Slices 1, 2a, 2b and the hot-path pass gave the hub chain authority: chains, nodes, proofs, bound topics and controller adoption. The approved exact-node possession amendment replaces the read policy with cumulative proved-node authority, explicit sealing nodes, retained pending rows and permanent removal maxima. No peer uses bound topics yet. Every group still runs on unbound topics, which the hub authorises only through the host hook.
+Slices 1, 2a, 2b and the hot-path pass gave the hub chain authority: chains, nodes, proofs, bound topics and controller adoption. The approved exact-node possession amendment replaces the read policy with cumulative proved-node authority, explicit sealing nodes, retained pending rows and permanent removal maxima. Ordinary anchored peers now activate bound topics on the activation branch. Unanchored groups retain their existing topic and wire behaviour.
 
 Slice 3 makes a group created with hub anchor fields run entirely on bound topics. Its members register, prove, bind, sign rotations, recover and adopt through the chain, and every failure mode in section 10 has a tested path. Slice 4 (wake, discovery, defaults) and the Kubun relay wiring follow.
 
@@ -124,11 +128,12 @@ registration and preparation of historical topics. Do not prove a candidate or s
 recovery handle. Recovery confirmation gates installed-child adoption and proof according to the
 recovery lifecycle. Preserve exact signed accepted-operation replay and all controller duties.
 
-Guarded binding reads and detailed recovery-ordering amendments still need their own approval.
-The exact-node possession approval grants neither. PR 5 must still resolve vanished-binding evidence
-of known success, its provenance and lifetime, missing historical topics and durable inbox
-receipts. This amendment does not settle or remove those issues. Keep those reviews separate from
-the approved cursor and sibling requirements below.
+Guarded binding reads and confirmation-before-adoption recovery ordering are approved and
+implemented. Vanished-binding checks use in-memory known success and surviving trusted
+same-audience records. Hosts isolate imported cursors and external opens from peer evidence.
+Restart loses in-memory success; untouched cursor-only topics cannot be enumerated. Missing
+historical topics are guarded as empty without binding them. No durable inbox receipt or
+general post-restart binding-loss detector is promised.
 
 ### 2. Sealing-node capture and parent heads
 
@@ -149,9 +154,9 @@ Every `AppCursorStore.load` and `save` key must include the log source and topic
 has a hub anchor or not. Replace the plain topic-string branch. For anchored groups, additionally
 qualify by chain and node, preserving audience isolation. Treat a loopback log as a separate source.
 Changing from loopback to a hub, back to loopback, or between distinct hub logs must never reuse a
-position. PR 5's design must settle source identity with the Kubun adoption session; this document
-does not select a source-ID format. Use the same qualification for in-memory `position` and
-`fetched` state.
+position. Persist host-owned `hub:<storeID>` or `loopback:<id>` source identity before
+construction or source-dependent journal writes. Supply matching `hubStoreID` to hub adapters
+and peers. Use the same qualification for in-memory `position` and `fetched` state.
 
 Every anchored member or commit log drain requests `node = installedNode`. At N, start without
 `after` unless durable coverage exists for that exact key. Drain N before leaving it; never copy
@@ -287,7 +292,9 @@ proof-age subscription policy remain separate work.
 
 ## Ports and host surface
 
-All names are proposals until the PR that introduces them.
+The activation branch exposes the creator and ordinary-peer reconciliation described in the
+[MLS adapter README](../../../../packages/mls-rpc/README.md#hub-anchored-creation) and
+[peer README](../../../../packages/rpc/README.md#hub-anchored-peers).
 
 - **`PendingCommit`** (rpc): `onDiscarded()`, called on definite rejection or abandon, which closes the rotation signer. `hubWitness` (decision 4). `signRotation` result gains the separate signed handover bytes, because hub publication takes the handover as its own field.
 - **`GroupMLS`** (rpc): `hubController()` (decision 9). `processCommit` gains the optional `transition` param (decision 8).
@@ -298,7 +305,7 @@ All names are proposals until the PR that introduces them.
 - **`ControllerSigner`** (rpc, new, host-wide, optional): `controllerKey({ genesisKey })` durably persists its secret before returning the public key for group creation. Repeated calls return the same key, including after restart. The host keeps every controller key for the group lifetime. `signController({ groupID, publishID, genesisKey, controllerKey, statement, signal })` returns a signature, or `null` when deferred to an external controller (decision 12). Keys and signatures are algorithm-tagged (`{ alg: 'Ed25519'; bytes: Uint8Array }`) from the start, so a later post-quantum controller needs no port change. The union has one member for now. Kumiai rejects any other `alg`, because chain statements carry raw Ed25519 keys until a chain wire change adds another algorithm (Spec H ruling 8).
 - **`RecoveryJournal`** (rpc): required (ruling 4). The record gains delegation and exact rotation bytes inside opaque kumiai-owned content.
 - **`LogHub`** (hub-tunnel transport) and the hub mux: an optional chain capability (register, bind, prove, info, control, `liveHead`), the authenticated server DID used as proof audience, publish fields (rotation, handover, delegation, proof, node), fetch `proof` and `node`, and incoming transition/node metadata. An endpoint URL cannot supply the audience, so the capability carries it. Rendezvous-only recovery may inspect frame-free `liveHead` for discovery, but rotation CAS uses the authenticated delegated parent's head, never that live-head value or a normal fetch head.
-- **App and commit cursor stores:** log-source qualification for all groups and additional audience/chain/node qualification for anchored groups, as requirements 3 and 4 specify. PR 5 and the Kubun adoption session settle source identity before fixing port encodings. In-memory coverage uses the same key.
+- **App and commit cursor stores:** log-source qualification for all groups and additional audience/chain/node qualification for anchored groups, as requirements 3 and 4 specify. Hosts persist `hub:<storeID>` or `loopback:<id>` before peer construction or source-dependent journal writes. Hub adapters and peers receive matching `hubStoreID` expectations. In-memory coverage uses the same key.
 - **Member publication records:** the sealing node accompanies exact protocol, inbox, reply and durable-outbox bytes through retries (requirement 2). A rebuilt ciphertext records its new sealing node.
 - **Host callback:** `onSecurityNotice` (decision 6). Pending adoption notices carry the requested `controllerKey`, or null. `otherHub` reports retained duties belonging to another audience. Other-hub duties do not affect state, lookups, clearance or timers. Statement bytes may change between requests for the same `publishID`.
 
@@ -313,7 +320,7 @@ A new kumiai creation function in mls-rpc owns the hub-anchored sequence. It tak
 5. Zero `G`.
 6. Persist the MLS group state and return the group.
 
-A failure before step 4 rejects creation with nothing persisted. A crash between steps 4 and 6 leaves an orphan record of public bytes and no group. It is harmless, and the host may discard records whose group does not exist. After step 6, the registration coordinator registers before first topic use, retries on restart, and clears the record on acknowledgement. The group sends no invite or Welcome before registration succeeds, so its bound topics stay undistributed while the chain is unregistered.
+A failure before the registration write leaves no persisted MLS group; a host controller key may exist. A rejected registration write may have landed. A crash before MLS persistence can leave an orphan public record. Discard it only after durable inspection establishes that no group exists. An uncertain MLS persistence result must not cause a second group creation. After step 6, the registration coordinator registers before first topic use, retries on restart, and clears the record on acknowledgement. The group sends no invite or Welcome before registration succeeds, so its bound topics stay undistributed while the chain is unregistered.
 
 The milestone sync session receives each shape before the PR that fixes it.
 
@@ -367,6 +374,9 @@ mls, rpc, mls-rpc, rpc-conformance.
 
 ### PR 5: activation
 
+Implemented on branch `feat/spec-h-activation` as of 2026-12-15. Final acceptance remains open.
+The requirements below define the implemented scope and its acceptance matrix.
+
 mls-rpc, rpc, integration tests.
 
 Activation prerequisites: complete all nine exact-node possession requirements above, including
@@ -419,11 +429,44 @@ guard and accepted-replay negative cases.
 | 8 - watcher cadence/lifetime | With fake time, verify 2/4/8/16-second then minute-to-hour retries, at least two healthy hourly checks, then silent adoption and loss at the next scheduled check. Repeat for superseded A and transient lookup failure. Coalesced triggers keep one watcher/lookup per audience/chain/handle. Hold a lookup across disposal, hub change and replacement: its late result creates no block, notice or timer; replacement starts afresh. A root schedules no periodic check. Keep this schedule separate from foreground/adoption/reconnect retries. |
 | 9 - mailbox and storage | A future-node delivery remains unacked and can return on reconnect; duplicate proof need not resend it on the same channel. Retain live completion or expiry, including single-device epoch loss; add no drain barrier. Proof releases only surviving rows, held rows use no receive credit/buffer, unsubscribe/deletion retain their effects, and idle-reaped SQL rows deliver without re-subscription. Document per-DID receipts, defaults and the absence of a hard recipient quota. |
 
+## Activation decisions
+
+The public creator is `createHubAnchoredGroup(params): Promise<CreateGroupResult>` from the
+mls-rpc root. It requires a signer, registration store and durable `persist` callback.
+Ordinary anchored peers require authenticated chain capability and adoption obligations,
+including controllerless anchors. Joiners may omit registration storage. Host secrets remain
+host-owned; signer requests route by genesis key and deferred requests return null promptly.
+Approval calls `peer.reconcileAdoptions(): Promise<AdoptionResult>`. Notice/request `groupID`
+is the final commit topic ID; notices resolve through the host's local chain context.
+
+Receive starts after asynchronous configuration preflight for all peer kinds. Configuration
+failure or disposal before start makes no receive call. Unknown installed nodes allow exact
+journal repair under rendezvous authority but no unarmed member walk. Explicit delegated
+recovery publication and replay use rendezvous proof. Confirmation gates durable adoption;
+installed proof/save precedes targeted re-arm, which retries hub and local factory refusals.
+
+Registry hosts pass the same ledger-entry slot to `createRegistryHandleAccess` and
+`createGroupMLS`, so restored working handles receive the resolver. Same-DID commits from
+another authenticated leaf apply normally; the own leaf is refused before resolver effects.
+No leaf index is added to the RPC header port.
+
+Non-root lifecycle checks continue hourly while live or superseded. Superseded status schedules
+single-flight catch-up without a security notice; failed lookups decide nothing. Stale-epoch
+journal replay gets at most three catch-up/prove rounds per replay, then a typed failure retains
+the exact journal and duty. No migration, anchored source switch or controller reset/reopen is
+supported. Authenticated insider lockout requires a new group. Mailbox live completion or expiry
+and the retention/storage bounds above remain unchanged.
+
+The hub still permits one receive connection per DID. Same-DID devices alternate real online
+connections; the newly connected device evicts the previous receiver. Reconnect coverage uses
+outbox resealing with new bytes and a new node. Identical-byte retries retain their sealing node
+within the connection generation. Simultaneous same-DID device rows wait for the
+[per-connection receive follow-up](2026-12-15-hub-per-connection-receive.md), after PR 5.
+Mailbox acknowledgement remains per DID.
+
 ## Left to the planner
 
-- Exact field names, error class names and wire encodings for the new fields.
-- The `nodeUnknown` backoff schedule within the bound in decision 7.
-- Log-source identity and cursor-port encodings, with the Kubun adoption session; anchored-only authority fields and source isolation for every group are fixed above.
-- Guarded binding reads and recovery-ordering amendments, each with separate pending approval; vanished-binding known-success evidence and its provenance/lifetime, missing historical topics and durable inbox receipts remain unresolved.
-- Test fixture shape for the external controller (a host double that queues requests).
+- Final branch acceptance and host adoption of the published contracts.
+- Per-connection receive ownership and concurrent same-DID device coverage in the linked follow-up.
+- A general durable binding-loss receipt, if later required; the bounded evidence contract above is implemented.
 - Docs: `reserved-namespaces.md`, `mls-standards-mapping.md`, `app-lane.md`, `wake-notifications.md` (Spec H "Left to the planner"), and the `G` lifetime amendment in Spec H.
