@@ -2,6 +2,7 @@ import type { LogHub } from '@kumiai/hub-tunnel'
 import { createMemoryRecoveryJournal, type MemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import type { Runtime } from '@sozai/runtime'
 
+import type { AdoptionObligations } from '../../src/adoption-types.js'
 import type { AppWindowPruned } from '../../src/app-cursor.js'
 import type { AppDeliveryResumed, AppDeliveryStalled } from '../../src/app-lane.js'
 import type { AppOutbox } from '../../src/app-outbox.js'
@@ -15,6 +16,7 @@ import {
   type StrandObservation,
 } from '../../src/peer.js'
 import type { GroupProtocolDefinition } from '../../src/protocol.js'
+import type { RegistrationStore } from '../../src/registration.js'
 import { createMemoryAnchorStore, type MemoryAnchorStore } from './anchor.js'
 import { createMemoryAppCursorStore, type MemoryAppCursorStore } from './app-cursor.js'
 import { createFakeCrypto, type FakeCrypto, withFakeRotationSigner } from './fake-crypto.js'
@@ -41,6 +43,8 @@ export function adoptJournalledBlob(mls: MemoryGroupMLS, blob: Uint8Array): void
 }
 
 export type TestPeer = {
+  adoptionObligations?: AdoptionObligations
+  registrationStore?: RegistrationStore
   peer: GroupPeer<Protocols>
   crypto: FakeCrypto
   mls: MemoryGroupMLS
@@ -53,6 +57,8 @@ export type TestPeer = {
 }
 
 export type MakeMLSPeerOptions = {
+  adoptionObligations?: AdoptionObligations
+  registrationStore?: RegistrationStore
   logSource?: string
   runtime?: Runtime
   appOutbox?: AppOutbox
@@ -122,6 +128,8 @@ export function makeMLSPeer({
     logSource: options.logSource ?? 'loopback:test',
     runtime: options.runtime,
     hub,
+    adoptionObligations: options.adoptionObligations ?? restartOf?.adoptionObligations,
+    registrationStore: options.registrationStore ?? restartOf?.registrationStore,
     crypto,
     mls,
     journal,
@@ -158,6 +166,8 @@ export function makeMLSPeer({
   })
   return {
     peer,
+    adoptionObligations: options.adoptionObligations ?? restartOf?.adoptionObligations,
+    registrationStore: options.registrationStore ?? restartOf?.registrationStore,
     crypto,
     mls,
     journal,

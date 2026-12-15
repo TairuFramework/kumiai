@@ -11,13 +11,18 @@ import {
   signHubStatement,
   verifyHubStatement,
 } from '@kumiai/hub-chain'
-import { type ChainNodeStatus, NodeUnknownError } from '@kumiai/hub-protocol'
+import {
+  AuthorizationDeniedError,
+  type ChainNodeStatus,
+  NodeUnknownError,
+} from '@kumiai/hub-protocol'
 import type {
   HubChainCapability,
   HubChainInfoParams,
   HubChainProveParams,
   LogHub,
 } from '@kumiai/hub-tunnel'
+import { FakeHub } from '@kumiai/rpc-testing'
 import { fromB64, fromB64U, toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
 
@@ -25,7 +30,8 @@ import { RollbackSuspectedError } from '../src/adoption-errors.js'
 import type { AnchorSlot } from '../src/anchor.js'
 import { createAnchorSlotQueue } from '../src/anchor-slot.js'
 import { readHubIdentity } from '../src/hub-activation.js'
-import { createHubProofManager } from '../src/hub-proof.js'
+import { createHubMux, type SubscribeFailure } from '../src/hub-mux.js'
+import { createHubProofManager, hubPublicationProof } from '../src/hub-proof.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 
@@ -558,4 +564,86 @@ test('queued explicit proof requests share a valid lifecycle', async () => {
   ])
   expect(f.chain.prove).toHaveBeenCalledTimes(2)
   await f.manager.epochProof()
+})
+
+for (const ending of ['armed', 'replaced', 'disposed'] as const) {
+  test(`targeted rearm waits for installed proof readiness until ${ending}`, async () => {
+    const f = await fixture()
+    await f.manager.proveInstalled()
+    const hub = new FakeHub()
+    let refused = true
+    const baseSubscribe = hub.subscribe.bind(hub)
+    const subscribe = vi.fn(async (params: Parameters<LogHub['subscribe']>[0]) => {
+      await params.proof?.()
+      if (refused) throw new AuthorizationDeniedError()
+      const { proof: _, ...plain } = params
+      await baseSubscribe(plain)
+    })
+    hub.subscribe = subscribe
+    const failures: Array<SubscribeFailure> = []
+    const mux = createHubMux({ hub, localDID: 'alice', onSubscribeFailed: (f) => failures.push(f) })
+    try {
+      mux.retainTopic('commit', { proof: f.manager.epochProof })
+      await expect.poll(() => failures.length).toBe(1)
+      refused = false
+      f.manager.disarm()
+      mux.rearmTopic('commit')
+      await expect.poll(() => subscribe.mock.calls.length).toBe(2)
+      if (ending === 'disposed') await mux.dispose()
+      else {
+        if (ending === 'replaced') {
+          f.manager.disarm()
+          f.installReplacement(9)
+        }
+        await f.manager.proveInstalled()
+        await expect.poll(() => subscribe.mock.calls.length).toBeGreaterThanOrEqual(3)
+        await expect(mux.fetchTopic({ topicID: 'commit' })).resolves.toBeDefined()
+      }
+      expect(failures).toHaveLength(1)
+    } finally {
+      await mux.dispose()
+    }
+  })
+}
+
+test('only explicit delegated transitions on the final commit topic select rendezvous authority', async () => {
+  const f = await fixture()
+  const transition = {
+    rotation: new Uint8Array([1]),
+    delegation: new Uint8Array([2]),
+    handover: null,
+  }
+  const select = (topicID: string, delegated = false) =>
+    hubPublicationProof({
+      identity: f.params.identity,
+      proofs: f.manager,
+      request: {
+        senderDID: 'alice',
+        topicID,
+        payload: new Uint8Array([3]),
+        ...(delegated ? { transition } : {}),
+      },
+    })
+  expect(select(f.params.identity.commitTopicID, true)).toBe(f.manager.rendezvousProof)
+  expect(select(f.params.identity.commitTopicID, true)).toBe(f.manager.rendezvousProof)
+  expect(select(f.params.identity.commitTopicID)).toBe(f.manager.epochProof)
+  expect(select(f.params.identity.commitTag, true)).toBe(f.manager.epochProof)
+  expect(select('member-topic', true)).toBe(f.manager.epochProof)
+  expect(select(f.params.identity.rendezvousTopicID)).toBe(f.manager.rendezvousProof)
+})
+
+test('installed reproof does not invalidate independently signed rendezvous authority', async () => {
+  const f = await fixture()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  vi.spyOn(f.params, 'exportRecoverySecret').mockImplementation(async () => {
+    entered.resolve()
+    await release.promise
+    return f.recoverySecret.slice()
+  })
+  const pending = f.manager.rendezvousProof()
+  await entered.promise
+  await f.manager.proveInstalled()
+  release.resolve()
+  await expect(pending).resolves.toEqual(expect.any(String))
 })

@@ -1,4 +1,5 @@
 import { hubErrorFromCode } from '@kumiai/hub-protocol'
+import type { LogHub } from '@kumiai/hub-tunnel'
 import { toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
 
@@ -158,10 +159,15 @@ test('a consistency error blocks recovery, keeps the record and suppresses autom
   await expect(s.alice.peer.replay()).resolves.toBeDefined()
   expect(s.published).toHaveLength(3)
   expect(s.alice.recoveryJournal.record()).toEqual(stored)
-  const calls = s.calls.length
+  const recoveryCalls = () =>
+    s.calls.filter((call) => typeof call !== 'object' || call == null || !('refusedRead' in call))
+  const calls = recoveryCalls()
+  const requests = [...s.requests]
   await s.alice.peer.replay()
   await vi.advanceTimersByTimeAsync(65_000)
-  expect(s.calls).toHaveLength(calls)
+  expect(recoveryCalls()).toEqual(calls)
+  expect(s.requests).toEqual(requests)
+  expect(new Set(s.refusedReads)).toEqual(new Set([s.topic]))
   s.publications.push('001')
   s.setReply(false)
   await s.finish()
@@ -215,14 +221,18 @@ test('a malformed envelope blocks recovery without a publish or an abandonment',
   expect(await s.alice.recoveryJournal.abandoned()).toEqual([])
 })
 
-test('a stored delegated attempt without a chain capability allows catch-up', async () => {
+test('a stored delegated attempt without a chain capability refuses configuration before replay', async () => {
   const { s, stored } = await storedAttempt()
-  delete s.hub.chain
+  const unsupported: LogHub = s.hub
+  delete unsupported.chain
   await s.restart()
-  await expect(s.alice.peer.replay()).resolves.toBeDefined()
+  await expect(s.alice.peer.replay()).rejects.toMatchObject({
+    name: 'HubActivationError',
+    phase: 'configuration',
+  })
   expect(s.alice.recoveryJournal.record()).toEqual(stored)
   expect(s.published).toHaveLength(1)
-  await expect(s.finish()).rejects.toThrow('chain capability')
+  expect(s.calls).toEqual([])
 })
 
 test('restart abandons an accepted attempt then publishes against the current parent head', async () => {
@@ -257,7 +267,8 @@ test('a put that stores and rejects is replayed after the candidate is discarded
 })
 
 test('an accepted attempt with a matching fingerprint completes adoption', async () => {
-  const { s, stored } = await storedAttempt()
+  const { s, stored } = await storedAttempt(true)
+  s.alice.recoveryJournal.revive()
   const candidate = s.candidate
   if (candidate == null) throw new Error('Missing candidate')
   const key = await candidate.confirmationKey({

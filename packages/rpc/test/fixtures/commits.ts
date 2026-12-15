@@ -1,5 +1,6 @@
-import { deriveChainID, encodeSignedHubStatement } from '@kumiai/hub-chain'
+import { deriveBoundTopicID, deriveChainID, encodeSignedHubStatement } from '@kumiai/hub-chain'
 import type { HubPublishParams } from '@kumiai/hub-tunnel'
+import { toB64 } from '@sozai/codec'
 
 import { digestAppliedCommit } from '../../src/classify.js'
 import { decodeCommitFrame, encodeCommitFrame } from '../../src/commit-frame.js'
@@ -51,7 +52,11 @@ export async function publishCommit(params: PublishCommitParams): Promise<{ sequ
       },
     })
   const { sealed } = await crypto.sealEntries(encodeLedgerEntries({ entries: entries, tokens: [] }))
-  const topicID = commitTopic(recoverySecret)
+  const tag = commitTopic(recoverySecret)
+  const topicID =
+    params.hubAnchor == null
+      ? tag
+      : deriveBoundTopicID({ chainID: deriveChainID(params.hubAnchor.genesisKey), tag })
   const rotation =
     params.hubAnchor == null
       ? null
@@ -71,6 +76,24 @@ export async function publishCommit(params: PublishCommitParams): Promise<{ sequ
     ...(rotation == null
       ? {}
       : {
+          publishID: `incoming-${epoch}-${committerDID}`,
+          proof: async () =>
+            toB64(
+              encodeSignedHubStatement(
+                (
+                  await createFakeCrypto({
+                    epoch,
+                    localDID: senderDID,
+                    hubAnchor: params.hubAnchor,
+                  }).signHubProof({
+                    audience: 'scripted-hub',
+                    requesterDID: senderDID,
+                    chainID: deriveChainID(params.hubAnchor?.genesisKey ?? new Uint8Array()),
+                    issuedAt: Math.floor(Date.now() / 1000),
+                  })
+                ).signed,
+              ),
+            ),
           transition: {
             rotation: encodeSignedHubStatement(rotation.signed),
             handover: null,

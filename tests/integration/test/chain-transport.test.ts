@@ -2,6 +2,7 @@ import {
   deriveBoundTopicID,
   deriveChainID,
   deriveNodeID,
+  deriveRendezvousKeyPair,
   encodeSignedHubStatement,
   type HubKeyPair,
   type HubStatement,
@@ -32,24 +33,30 @@ import {
   withRotationSigner,
 } from '@kumiai/mls-rpc'
 import { createRealGroupFactory, type RealMember } from '@kumiai/mls-rpc-testing'
-import { commitTopic, createGroupPeer, type HubEpochKey, type JournalEntry } from '@kumiai/rpc'
+import {
+  commitTopic,
+  createGroupPeer,
+  type HubEpochKey,
+  type JournalEntry,
+  rendezvousTopic,
+} from '@kumiai/rpc'
 import { createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { fromUTF, toB64, toB64U } from '@sozai/codec'
+import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test } from 'vitest'
 
 import {
   chat,
-  createMemoryAnchorStore,
-  createMemoryAppCursorStore,
   createMemoryAppOutbox,
   createMemoryCommitJournal,
   encodeJournal,
   type MemoryCommitJournal,
   type Protocols,
 } from './app-lane-e2e.js'
+import { createActivationPeerStores } from './fixtures/activation-host.js'
 import {
   type Connection,
-  mapCommitTopic,
+  observeCommitTraffic,
   type Wire,
   wireFixture,
 } from './fixtures/delegated-recovery.js'
@@ -83,6 +90,8 @@ type Setup = {
   topicID: string
   memberTopic: string
   proof: (member: RealMember) => Promise<string>
+  peerStores: Map<RealMember, ReturnType<typeof createActivationPeerStores>>
+  logSource: string
 }
 
 async function setup({ promoteBob = false, proveBob = true } = {}): Promise<Setup> {
@@ -121,7 +130,7 @@ async function setup({ promoteBob = false, proveBob = true } = {}): Promise<Setu
   const chainID = deriveChainID(genesisKey.publicKey)
   const root = await readHubEpochKey(alice.handle)
   const rootNode = deriveNodeID({ chainID, publicKey: root.publicKey })
-  const commitTag = toB64U(key(3).publicKey)
+  const commitTag = commitTopic(await port(alice).exportRecoverySecret())
   const memberTag = toB64U(key(4).publicKey)
   const topicID = deriveBoundTopicID({ chainID, tag: commitTag })
   const memberTopic = deriveBoundTopicID({ chainID, tag: memberTag })
@@ -131,14 +140,25 @@ async function setup({ promoteBob = false, proveBob = true } = {}): Promise<Setu
       chainID,
       rootEpoch: root.epoch,
       rootKey: root.publicKey,
-      rendezvousKey: key(5).publicKey,
+      rendezvousKey: deriveRendezvousKeyPair(await port(alice).exportRecoverySecret()).publicKey,
       initialControllerKey: controller.publicKey,
       commitTag,
-      rendezvousTag: toB64U(key(6).publicKey),
+      rendezvousTag: rendezvousTopic(await port(alice).exportRecoverySecret()),
     },
     genesisKey,
   )
-  await a.raw.registerChain({ genesisKey: toB64(genesisKey.publicKey), genesis: toB64(genesis) })
+  const logSource = `hub:${await wire.store.storeID()}`
+  const peerStores = new Map<RealMember, ReturnType<typeof createActivationPeerStores>>()
+  for (const member of [alice, bob, carol]) {
+    const stores = createActivationPeerStores()
+    await stores.source({
+      groupID: member.handle.groupID,
+      anchored: true,
+      requested: { logSource },
+    })
+    peerStores.set(member, stores)
+  }
+  await peerStores.get(alice)?.registrationStore.put(genesis)
   const proof = async (member: RealMember) => {
     const result = await signHubProofForHandle({
       handle: member.handle,
@@ -149,17 +169,10 @@ async function setup({ promoteBob = false, proveBob = true } = {}): Promise<Setu
     })
     return toB64(encodeSignedHubStatement(result.signed))
   }
-  for (const [connection, member] of [
-    [a, alice],
-    [b, bob],
-    [c, carol],
-  ] as const) {
-    if (member === bob && !proveBob) continue
-    await connection.raw.proveChain({ proof: await proof(member) })
-  }
-  await a.raw.bindChain({ chainID: toB64U(chainID), tags: [memberTag] })
-  return {
+  const result: Setup = {
     wire,
+    peerStores,
+    logSource,
     alice,
     bob,
     carol,
@@ -174,6 +187,17 @@ async function setup({ promoteBob = false, proveBob = true } = {}): Promise<Setu
     memberTopic,
     proof,
   }
+  for (const member of [alice, bob, carol]) {
+    if (member === bob && !proveBob) continue
+    const admission = wire.connect(member.identity)
+    const boot = await peerFixture({ s: result, member, connection: admission })
+    await boot.peer.resync()
+    await boot.peer.dispose()
+    await boot.peer.drained()
+    await admission.adapter.dispose()
+  }
+  await a.raw.bindChain({ chainID: toB64U(chainID), tags: [memberTag] })
+  return result
 }
 
 type RemovalParams = {
@@ -276,18 +300,22 @@ async function peerFixture({
     },
   })
   const crypto = createGroupCrypto({ access })
-  const realMLS = port(member)
+  const realMLS = createGroupMLS({ access, identity: member.identity, entrySlot: member.slot })
   const localTopic = commitTopic(await realMLS.exportRecoverySecret())
-  const { hub, mls, live, fetched, published, errors, processed } = mapCommitTopic({
+  const { hub, mls, live, fetched, published, errors, processed } = observeCommitTraffic({
     adapter: connection.adapter,
     realMLS,
-    localTopic,
     boundTopic: s.topicID,
   })
   expect(hub.info).toEqual(expect.any(Function))
   expect(await hub.info?.()).toEqual(await connection.raw.info())
+  const stores = s.peerStores.get(member)
+  if (stores == null) throw new Error('Missing host stores')
   const peer = createGroupPeer<Protocols>({
-    logSource: 'loopback:test',
+    runtime: createRuntime({ now: () => s.wire.now() * 1000 }),
+    onError: ({ error }) => errors.push(error),
+    logSource: s.logSource,
+    ...stores,
     hub,
     crypto,
     mls,
@@ -296,8 +324,6 @@ async function peerFixture({
     journal,
     appOutbox: createMemoryAppOutbox(),
     appOutboxLimit: 128,
-    anchorStore: createMemoryAnchorStore(),
-    appCursorStore: createMemoryAppCursorStore(),
     protocols: { chat },
     handlers: {
       chat: { 'chat/changed': () => {}, 'chat/posted': () => {}, 'chat/double': () => ({}) },
@@ -349,14 +375,14 @@ test('regression guard: a bound commit published through one peer mux is receive
     journal,
     adoptJournalled: crashBeforeAdoption,
   })
-  await expect(committer.peer.replay()).rejects.toBe(interruptedAdoption)
+  await expect.poll(() => committer.errors.includes(interruptedAdoption)).toBe(true)
   const sequenceID = journal.slot()?.acceptedAs
   expect(sequenceID).toEqual(expect.any(String))
   await expect.poll(() => Number(s.bob.handle.epoch)).toBe(epoch + 1)
   expect(receiver.processed).toHaveLength(1)
   expect(receiver.processed[0]).toMatchObject({
     commit: pending.commit,
-    transition: { ...transition, topicID: receiver.localTopic },
+    transition: { ...transition, topicID: s.topicID },
     context: { senderDID: s.alice.identity.id },
   })
   await receiver.peer.resync()
@@ -376,7 +402,6 @@ test('regression guard: a bound commit published through one peer mux is receive
       transition,
     })
   }
-  await s.b.raw.proveChain({ proof: await s.proof(s.bob) })
   const info = await s.b.raw.chainInfo({
     chainID: toB64U(s.chainID),
     nodes: [toB64U(rotation.parent), toB64U(rotation.child)],
@@ -475,7 +500,7 @@ async function seedAccepted(s: Setup) {
     journal,
     adoptJournalled: crashBeforeAdoption,
   })
-  await expect(committer.peer.replay()).rejects.toBe(interruptedAdoption)
+  await expect.poll(() => committer.errors.includes(interruptedAdoption)).toBe(true)
   const sequenceID = journal.slot()?.acceptedAs
   if (sequenceID == null) throw new Error('Publish was not accepted')
   await committer.peer.dispose()
@@ -488,18 +513,14 @@ async function seedAccepted(s: Setup) {
 test('regression guard: accepted replay after witness adoption keeps the original sequence and marks the persistent journal accepted', async () => {
   const s = await setup()
   const seeded = await seedAccepted(s)
-  const witness = port(s.bob)
-  expect(
-    await witness.processCommit({
+  const witness = await peerFixture({ s, member: s.bob, connection: s.b })
+  await witness.peer.resync()
+  expect(witness.processed).toContainEqual(
+    expect.objectContaining({
       commit: seeded.pending.commit,
-      context: {
-        senderDID: s.alice.identity.id,
-        resolveCarriedTokens: async () => seeded.pending.tokens,
-      },
       transition: { ...seeded.transition, topicID: s.topicID },
     }),
-  ).toMatchObject({ advanced: true })
-  await s.b.raw.proveChain({ proof: await s.proof(s.bob) })
+  )
   const before = await s.b.raw.chainInfo({
     chainID: toB64U(s.chainID),
     nodes: [toB64U(seeded.rotation.parent), toB64U(seeded.rotation.child)],
@@ -512,7 +533,7 @@ test('regression guard: accepted replay after witness adoption keeps the origina
     journal: seeded.journal,
     adoptJournalled: crashBeforeAdoption,
   })
-  await expect(restart.peer.replay()).rejects.toBe(interruptedAdoption)
+  await expect.poll(() => restart.errors.includes(interruptedAdoption)).toBe(true)
   expect(restart.published.length).toBeGreaterThan(0)
   expect(restart.published.every((result) => result.sequenceID === seeded.sequenceID)).toBe(true)
   expect(seeded.journal.slot()).toMatchObject({ ...seeded.entry, acceptedAs: seeded.sequenceID })
@@ -553,7 +574,9 @@ for (const mismatch of ['rotation', 'sender'] as const) {
       connection: s.wire.connect(member.identity),
       journal: seeded.journal,
     })
-    await expect(restart.peer.replay()).rejects.toBeInstanceOf(InvalidStatementError)
+    await expect
+      .poll(() => restart.errors.some((error) => error instanceof InvalidStatementError))
+      .toBe(true)
     expect(restart.errors.some((error) => error instanceof InvalidStatementError)).toBe(true)
     expect(seeded.journal.slot()).toMatchObject({ transition })
     expect(seeded.journal.slot()?.acceptedAs).toBeUndefined()
@@ -603,10 +626,13 @@ for (const parentState of ['live', 'superseded', 'dead'] as const) {
         chainID: s.chainID,
         issuedAt: s.wire.now(),
       })
-      await s.a.raw.proveChain({ proof: toB64(encodeSignedHubStatement(proof.signed)) })
+      const proveWinningSiblingForHostileParent = () =>
+        s.a.raw.proveChain({ proof: toB64(encodeSignedHubStatement(proof.signed)) })
+      await proveWinningSiblingForHostileParent()
     }
     if (parentState === 'dead') {
-      await pending.onAccepted()
+      const installLosingBranch = pending.onAccepted
+      await installLosingBranch()
       const neverAccepted = await removal({
         s,
         victim: s.bob,
@@ -642,7 +668,9 @@ for (const parentState of ['live', 'superseded', 'dead'] as const) {
       expect(restart.errors.some((error) => error instanceof HeadMismatchError)).toBe(true)
       expect(journal.slot()).toBeNull()
     } else {
-      await expect(restart.peer.replay()).rejects.toBeInstanceOf(SupersededError)
+      await expect
+        .poll(() => restart.errors.some((error) => error instanceof SupersededError))
+        .toBe(true)
       expect(journal.slot()).toEqual(replayEntry)
     }
   })

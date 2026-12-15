@@ -8,7 +8,7 @@ import {
   verifyHubStatement,
 } from '@kumiai/hub-chain'
 import { HUB_ERROR_CODES, hubErrorCodeOf } from '@kumiai/hub-protocol'
-import type { HubChainCapability, LogHub } from '@kumiai/hub-tunnel'
+import type { HubChainCapability, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
 import { createKeyedQueue } from '@sozai/async'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 import type { Now } from '@sozai/runtime'
@@ -20,6 +20,7 @@ import type { AnchorSlotQueue } from './anchor-slot.js'
 import type { GroupCrypto, HubEpochKey } from './crypto.js'
 import { HubActivationError } from './errors.js'
 import type { HubGroupIdentity } from './hub-activation.js'
+import { InstalledProofUnavailableError } from './proof-readiness.js'
 
 export type HubProofManager = {
   checkSaved(position?: ProvedPosition): Promise<void>
@@ -50,6 +51,25 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
   let generation = 0
   let invalidation = 0
   let armed: ProvedPosition | undefined
+  const waiting = new Set<() => void>()
+  const wake = () => {
+    for (const resolve of [...waiting]) resolve()
+  }
+  signal.addEventListener('abort', wake, { once: true })
+  const wait = (version: number, subscription: AbortSignal) => {
+    subscription.throwIfAborted()
+    signal.throwIfAborted()
+    if (armed != null || generation !== version) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        waiting.delete(done)
+        subscription.removeEventListener('abort', done)
+        resolve()
+      }
+      waiting.add(done)
+      subscription.addEventListener('abort', done, { once: true })
+    })
+  }
   const fail = (cause: string): never => {
     throw new HubActivationError({ phase: 'proof', cause })
   }
@@ -57,17 +77,18 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
     invalidation++
     generation++
     armed = undefined
+    wake()
   }
-  const context = () => {
+  const context = (rendezvous = false) => {
     signal.throwIfAborted()
     const chain = hub.chain
     if (chain == null || !chain.audience) return fail('Missing authenticated chain capability')
     const audience = normalizeDID(chain.audience)
-    const version = generation
+    const version = rendezvous ? invalidation : generation
     const check = () => {
       signal.throwIfAborted()
       if (
-        generation !== version ||
+        (rendezvous ? invalidation : generation) !== version ||
         hub.chain !== chain ||
         normalizeDID(chain.audience) !== audience
       )
@@ -216,6 +237,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
           await checkInstalled(key)
           check()
           armed = structuredClone(position)
+          wake()
           return position
         }),
       )
@@ -231,7 +253,10 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
       track(async () => {
         const { chain, check } = context()
         const saved = armed
-        if (saved == null) return fail('Installed proof is not armed')
+        if (saved == null) {
+          const version = generation
+          throw new InstalledProofUnavailableError((signal) => wait(version, signal))
+        }
         const { key, position } = await installed(chain)
         check()
         if (
@@ -246,7 +271,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
       }),
     rendezvousProof: () =>
       track(async () => {
-        const { audience, check } = context()
+        const { audience, check } = context(true)
         let secret: Uint8Array | undefined
         let rendezvous: HubKeyPair | undefined
         try {
@@ -276,4 +301,17 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
       await slots.drained()
     },
   }
+}
+
+export function hubPublicationProof(params: {
+  identity: HubGroupIdentity
+  proofs: HubProofManager
+  request: HubPublishParams
+}) {
+  return params.request.topicID === params.identity.rendezvousTopicID ||
+    (params.request.topicID === params.identity.commitTopicID &&
+      params.request.transition?.rotation != null &&
+      params.request.transition.delegation != null)
+    ? params.proofs.rendezvousProof
+    : params.proofs.epochProof
 }

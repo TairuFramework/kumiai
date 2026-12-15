@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from 'node:util'
+import type { AdoptionRecord } from '@kumiai/rpc'
+import { createMemoryPeerStoresFixture } from '@kumiai/rpc-testing'
+
 export type SourceAssociation = { logSource: string; hubStoreID?: string }
 
 export type ActivationHost = {
@@ -101,5 +105,32 @@ export function createActivationHost(params: {
           handoff: { next: structuredClone(request.next), complete: true },
         })
       }),
+  }
+}
+
+export function createActivationPeerStores() {
+  const fixture = createMemoryPeerStoresFixture()
+  const duties = new Map<string, AdoptionRecord>()
+  const metadata = new Map<string, Uint8Array>()
+  const host = createActivationHost({
+    read: async (key) => metadata.get(key)?.slice() ?? null,
+    write: async ({ key, value }) => {
+      metadata.set(key, value.slice())
+    },
+  })
+  return {
+    ...fixture.stores,
+    adoptionObligations: {
+      list: async () => structuredClone([...duties.values()]),
+      put: async (record: AdoptionRecord) => {
+        const prior = duties.get(record.publishID)
+        if (prior != null && !isDeepStrictEqual(prior, record)) throw new Error('Conflicting duty')
+        duties.set(record.publishID, structuredClone(record))
+      },
+      clear: async (publishID: string) => {
+        duties.delete(publishID)
+      },
+    },
+    source: host.source,
   }
 }

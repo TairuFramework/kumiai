@@ -266,6 +266,7 @@ test('queued app reads refused for missing proof do not delay delegated recovery
   const s = await delegatedPeers({ queuedApp: true })
   expect(await s.alice.appOutbox.list()).toHaveLength(1)
   s.refuseCommitReads()
+  await expect(s.alice.peer.resync()).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
   s.lookups.push(liveParent())
   s.publications.push('001')
   s.verdicts.push('confirmed')
@@ -274,7 +275,7 @@ test('queued app reads refused for missing proof do not delay delegated recovery
   expect(Date.now() - started).toBeLessThan(1000)
   expect(s.published).toHaveLength(1)
   expect(s.refusedReads.length).toBeGreaterThan(0)
-  expect(new Set(s.refusedReads)).toEqual(new Set([commitTopic(new Uint8Array(32).fill(0x93))]))
+  expect(new Set(s.refusedReads)).toEqual(new Set([s.topic]))
   expect(
     s.calls.filter((call) => typeof call === 'object' && call != null && 'refusedRead' in call),
   ).toEqual(s.refusedReads.map((topicID) => ({ refusedRead: topicID })))
@@ -525,13 +526,15 @@ test.each(['request publish failure', 'waiting for the reply'])(
   },
 )
 
-test('a missing chain capability still allows ledger gathering', async () => {
+test('a missing chain capability refuses configuration before ledger gathering', async () => {
   const s = await delegatedPeers({ withChain: false })
   vi.spyOn(s.alice.mls, 'isLedgerComplete').mockResolvedValue(false)
-  await expect(s.finish()).rejects.toThrow('chain capability')
-  const kinds = s.hub.published.map((p) => decodeHandshakeFrame(p.payload).kind)
-  expect(kinds).toContain(HANDSHAKE_KIND.ledgerRequest)
-  expect(kinds).not.toContain(HANDSHAKE_KIND.recoveryRequest)
+  await expect(s.finish()).rejects.toMatchObject({
+    name: 'HubActivationError',
+    phase: 'configuration',
+  })
+  expect(s.hub.published).toEqual([])
+  expect(s.calls).toEqual([])
 })
 
 test('a group without a hub anchor publishes without a transition', async () => {

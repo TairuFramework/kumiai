@@ -20,6 +20,7 @@ import { createRuntime, type Now } from '@sozai/runtime'
 import { asDeliveryPosition, type DeliveryPosition } from './cursor.js'
 import { PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
+import { InstalledProofUnavailableError } from './proof-readiness.js'
 
 export type SubscribeFailure = {
   topicID: string
@@ -133,7 +134,7 @@ type PendingAck = {
 }
 
 type TopicSubscription =
-  | { kind: 'asking'; ready: Promise<void> }
+  | { kind: 'asking'; ready: Promise<void>; abort: AbortController }
   | { kind: 'held' }
   | {
       kind: 'refused'
@@ -193,12 +194,16 @@ export function createHubMux(params: HubMuxParams): HubMux {
     topicID: string
     options: HubSubscribeOptions | undefined
     attempt: number
+    signal: AbortSignal
+    rearmed: boolean
   }
 
   const attemptSubscribe = async ({
     topicID,
     options,
     attempt,
+    signal,
+    rearmed,
   }: AttemptSubscribeParams): Promise<void> => {
     let proofFailed = false
     const proof = options?.proof
@@ -220,11 +225,16 @@ export function createHubMux(params: HubMuxParams): HubMux {
               },
             }),
       })
-      if (disposed) return
+      if (disposed || signal.aborted) return
       subscriptions.set(topicID, { kind: 'held' })
       return
     } catch (error) {
-      if (disposed) return
+      if (disposed || signal.aborted) return
+      if (rearmed && error instanceof InstalledProofUnavailableError) {
+        await error.wait(signal).catch(() => {})
+        if (disposed || signal.aborted) return
+        return attemptSubscribe({ topicID, options, attempt, signal, rearmed })
+      }
       const permanent = proofFailed || isPermanentSubscribeFailure(error)
       const delay = retryDelaysMs[attempt]
       if (permanent || delay === undefined) {
@@ -239,18 +249,27 @@ export function createHubMux(params: HubMuxParams): HubMux {
         return
       }
       await sleep(delay)
-      if (disposed) return
-      await attemptSubscribe({ topicID, options, attempt: attempt + 1 })
+      if (disposed || signal.aborted) return
+      await attemptSubscribe({ topicID, options, attempt: attempt + 1, signal, rearmed })
     }
   }
 
-  const startSubscribe = (topicID: string, options: HubSubscribeOptions | undefined): void => {
+  const startSubscribe = (
+    topicID: string,
+    options: HubSubscribeOptions | undefined,
+    rearmed = false,
+  ): void => {
+    const previous = subscriptions.get(topicID)
+    if (previous?.kind === 'asking') previous.abort.abort()
+    const abort = new AbortController()
     let settle: () => void = () => {}
     const ready = new Promise<void>((resolve) => {
       settle = resolve
     })
-    subscriptions.set(topicID, { kind: 'asking', ready })
-    void attemptSubscribe({ topicID, options, attempt: 0 }).finally(settle)
+    subscriptions.set(topicID, { kind: 'asking', ready, abort })
+    void attemptSubscribe({ topicID, options, attempt: 0, signal: abort.signal, rearmed }).finally(
+      settle,
+    )
   }
 
   const retain = (topicID: string, options?: HubSubscribeOptions): void => {
@@ -291,7 +310,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const { options } = state
     subscriptions.delete(topicID)
     if ((refcount.get(topicID) ?? 0) > 0) {
-      startSubscribe(topicID, options)
+      startSubscribe(topicID, options, true)
     }
   }
 
@@ -313,8 +332,14 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const current = refcount.get(topicID) ?? 0
     if (current <= 0) return
     const next = current - 1
-    if (next === 0) refcount.delete(topicID)
-    else refcount.set(topicID, next)
+    if (next === 0) {
+      refcount.delete(topicID)
+      const state = subscriptions.get(topicID)
+      if (state?.kind === 'asking') {
+        state.abort.abort()
+        subscriptions.delete(topicID)
+      }
+    } else refcount.set(topicID, next)
   }
 
   const onInbound = ({ topicID, listener, options }: OnInboundParams): (() => void) => {
@@ -595,6 +620,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       disposed = true
       publishSuspended = true
       disposePromise = (async () => {
+        for (const state of subscriptions.values()) if (state.kind === 'asking') state.abort.abort()
         for (const wake of [...sleeping]) wake()
         pending.clear()
         for (const sink of [...sinks]) {

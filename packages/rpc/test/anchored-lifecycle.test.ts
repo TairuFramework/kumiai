@@ -357,6 +357,7 @@ async function fixture(
     coordinator,
     watcher,
     runInLane,
+    replayJournal: replay,
     prepare,
     activate,
     onError: options.defaultReporter ? undefined : host.onError,
@@ -1689,20 +1690,22 @@ test.each(['invalidProof', 'stranded'] as const)(
   },
 )
 
-test('rendezvous authority permits authenticated catch-up before an unknown installed node can open', async () => {
+test('an unknown installed node restores exact journals without walking member history', async () => {
+  vi.useFakeTimers()
   const f = await fixture()
   f.nodes.delete(f.installed)
   const rendezvous = vi.spyOn(f.proofs, 'rendezvousProof')
-  f.catchUp.mockImplementationOnce(async () => {
-    expect(rendezvous).toHaveBeenCalledOnce()
-    expect(() => f.lifecycle.assertPublishing()).toThrow()
-    f.mls.adopt(f.mls.buildCommit())
-    await f.proofs.proveInstalled()
-    return 'complete'
-  })
-  await f.lifecycle.check({ trigger: 'startup' })
-  expect(f.durable().proved?.nodeID).toBe(f.child)
-  expect(() => f.lifecycle.assertPublishing()).not.toThrow()
+  await expect(f.lifecycle.check({ trigger: 'startup' })).rejects.toBeInstanceOf(NodeUnknownError)
+  expect(rendezvous).toHaveBeenCalledOnce()
+  expect(f.replay).toHaveBeenCalledOnce()
+  expect(f.catchUp).not.toHaveBeenCalled()
+  expect(f.activate).not.toHaveBeenCalled()
+  expect(() => f.lifecycle.assertPublishing()).toThrow()
+  await vi.advanceTimersByTimeAsync(1999)
+  expect(f.replay).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(f.replay).toHaveBeenCalledTimes(2)
+  expect(f.catchUp).not.toHaveBeenCalled()
 })
 
 test.each(['prepare', 'activate'] as const)(

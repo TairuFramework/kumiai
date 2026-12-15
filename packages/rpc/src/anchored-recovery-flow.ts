@@ -19,10 +19,14 @@ import {
 
 export type AnchoredRecoveryFlow = {
   attempt(params: { record: OpenRecoveryRecord; pending: PendingRecovery }): Promise<boolean>
+  isAdopting(): boolean
+  discard(): void
+  owns(publishID: string): boolean
   resume(): Promise<boolean>
   drained(): Promise<void>
 }
 export type AnchoredRecoveryFlowParams = {
+  runInLane?: <T>(work: () => Promise<T>) => Promise<T>
   mls: GroupMLS
   journal: RecoveryJournal
   publish: (record: OpenRecoveryRecord) => Promise<{ position: string }>
@@ -51,11 +55,13 @@ export function createAnchoredRecoveryFlow(
     record: OpenRecoveryRecord
     pending: PendingRecovery
     confirmed: boolean
+    adopting?: boolean
     started: { epoch: number; fingerprint: Uint8Array }
     abandoning?: { fresh: boolean }
     renewalRefused?: boolean
   }
   let candidate: Candidate | undefined
+  let ownership: string | undefined
   let tail: Promise<unknown> = Promise.resolve()
   const work = new Set<Promise<unknown>>()
   const check = () => params.signal.throwIfAborted()
@@ -182,7 +188,7 @@ export function createAnchoredRecoveryFlow(
     await params.requestFresh()
     return false
   }
-  const continueCandidate = async (current: Candidate): Promise<boolean> => {
+  const continueCandidate = async (current: Candidate, inLane = false): Promise<boolean> => {
     const { record, pending } = current
     if (!(await publication(record))) return false
     if (current.abandoning != null) return abandon(record, current.abandoning.fresh)
@@ -216,27 +222,33 @@ export function createAnchoredRecoveryFlow(
     } finally {
       key.fill(0)
     }
-    await params.reconcileIntent(record)
-    check()
-    const adopted = await params.walker.adoptRecovery(async () => {
-      const currentState = await state(record)
-      if (
-        !(
-          currentState.epoch === current.started.epoch &&
-          sameKey(currentState.fingerprint, current.started.fingerprint)
-        ) &&
-        !(await installed(record))
-      )
-        return false
+    const install = async () => {
+      if (candidate !== current) return false
+      current.adopting = true
+      await params.reconcileIntent(record)
       check()
-      await params.adopt(pending)
-      check()
-      if (!(await installed(record))) throw new Error('Recovery adoption is unresolved')
-      return true
-    })
-    if (!adopted) return abandon(record, true)
-    return finish(record)
+      const adopted = await params.walker.adoptRecovery(async () => {
+        const currentState = await state(record)
+        if (
+          !(
+            currentState.epoch === current.started.epoch &&
+            sameKey(currentState.fingerprint, current.started.fingerprint)
+          ) &&
+          !(await installed(record))
+        )
+          return false
+        check()
+        await params.adopt(pending)
+        check()
+        if (!(await installed(record))) throw new Error('Recovery adoption is unresolved')
+        return true
+      })
+      if (!adopted) return abandon(record, true)
+      return finish(record)
+    }
+    return inLane || params.runInLane == null ? install() : params.runInLane(install)
   }
+
   const resume = async (): Promise<boolean> => {
     await loadIntent()
     const stored = await params.journal.get()
@@ -263,7 +275,7 @@ export function createAnchoredRecoveryFlow(
     }
     if (candidate?.record.publishID === record.publishID) {
       candidate.record = record
-      return continueCandidate(candidate)
+      return continueCandidate(candidate, true)
     }
     if (!(await publication(record))) return false
     if (!(await installed(record))) return abandon(record, true)
@@ -307,15 +319,19 @@ export function createAnchoredRecoveryFlow(
           })
         check()
         await loadIntent()
-        candidate = { record: opened, pending, confirmed: false, started }
         await params.journal.put({
           publishID: opened.publishID,
           identity: opened.identity,
           content: opened.content,
         })
         check()
+        candidate = { record: opened, pending, confirmed: false, started }
+        ownership = opened.publishID
         return continueCandidate(candidate)
       }),
+    isAdopting: () => candidate?.adopting === true,
+    discard,
+    owns: (publishID) => ownership === publishID,
     resume: () => enqueue(resume),
     async drained() {
       while (work.size > 0) await Promise.allSettled([...work])

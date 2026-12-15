@@ -790,7 +790,9 @@ export async function recoveryFlowFixture(
       publishReplyLost = true
     },
     expire: () => {
-      now += 601_000
+      const notAfter = candidate.record.attempt.delegated?.notAfter
+      if (notAfter == null) throw new Error('Missing candidate deadline')
+      now = Math.max(now + 601_000, (notAfter + 1) * 1000)
     },
     setVerdict: (value: typeof verdict) => {
       verdict = value

@@ -28,6 +28,7 @@ import {
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
 import type {
+  AdoptionObligations,
   Anchor,
   AnchorStore,
   AppCursorStore,
@@ -41,6 +42,7 @@ import type {
   PendingCommit,
   ReceiveLaneEnded,
   RecoveryEvent,
+  RegistrationStore,
 } from '@kumiai/rpc'
 import { createGroupPeer } from '@kumiai/rpc'
 import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
@@ -176,6 +178,9 @@ export type Member = {
 }
 
 export type MakeMemberParams = {
+  logSource?: string
+  registrationStore?: RegistrationStore
+  adoptionObligations?: AdoptionObligations
   hub: WireHub
   identity: OwnIdentity
   group: GroupHandle
@@ -241,7 +246,9 @@ export function makeMember(params: MakeMemberParams): Member {
   const connection = hub.connect(identity)
   const appOutbox = restartOf?.appOutbox ?? createMemoryAppOutbox()
   const peer = createGroupPeer<Protocols>({
-    logSource: 'loopback:test',
+    logSource: params.logSource ?? 'loopback:test',
+    registrationStore: params.registrationStore,
+    adoptionObligations: params.adoptionObligations,
     appOutboxLimit: 128,
     onRecovery: params.onRecovery,
     onReceiveEnded: params.onReceiveEnded,

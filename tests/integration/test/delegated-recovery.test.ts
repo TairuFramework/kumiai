@@ -1,18 +1,27 @@
 import {
   deriveBoundTopicID,
   deriveChainID,
+  deriveNodeID,
   deriveRendezvousKeyPair,
   encodeSignedHubStatement,
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import { removeMember, restoreGroupState, serializeGroupState } from '@kumiai/mls'
+import {
+  commitLedgerEntries,
+  ledgerEntryDigest,
+  ROLE_ENTRY_TYPE,
+  removeMember,
+  restoreGroupState,
+  serializeGroupState,
+  signLedgerEntry,
+} from '@kumiai/mls'
 import {
   createGroupCrypto,
   createGroupMLS,
   createLedgerEntrySlot,
+  guardedReplace,
   readHubEpochKey,
-  signHubProofForHandle,
   simpleHandleAccess,
   withRotationSigner,
 } from '@kumiai/mls-rpc'
@@ -20,32 +29,30 @@ import { createRealGroupFactory, type RealMember } from '@kumiai/mls-rpc-testing
 import {
   commitTopic,
   createGroupPeer,
-  encodeCommitFrame,
-  encodeHandshakeFrame,
   encodeRecoveryAttempt,
   type GroupMLS,
-  HANDSHAKE_KIND,
   openRecoveryRecord,
   recoveryIdentity,
   rendezvousTopic,
   type SubscribeFailure,
-  sealCommitCompanion,
 } from '@kumiai/rpc'
 import { controlRecoveryClock, createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
-import { toB64, toB64U } from '@sozai/codec'
+import { toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import {
   chat,
-  createMemoryAnchorStore,
-  createMemoryAppCursorStore,
   createMemoryAppOutbox,
   createMemoryCommitJournal,
   encodeJournal,
-  type Protocols,
 } from './app-lane-e2e.js'
-import { type Connection, mapCommitTopic, wireFixture } from './fixtures/delegated-recovery.js'
+import { createActivationPeerStores } from './fixtures/activation-host.js'
+import {
+  type Connection,
+  observeCommitTraffic,
+  wireFixture,
+} from './fixtures/delegated-recovery.js'
 import { drainUntil } from './fixtures/drain.js'
 
 let pendingWork = 0
@@ -66,7 +73,7 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-async function setup(skew = 0, unadopted = false) {
+async function setup(skew = 0, unadopted = false, rendezvousOnly = false) {
   controlRecoveryClock(0)
   const wire = wireFixture(cleanup)
   const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(101))
@@ -77,13 +84,20 @@ async function setup(skew = 0, unadopted = false) {
   const alice = real.committer
   const bob = real.members[0]
   if (bob == null) throw new Error('Missing rejoiner')
-  const access = (member: RealMember) =>
-    simpleHandleAccess({
+  const handles = new Map<RealMember, ReturnType<typeof simpleHandleAccess>>()
+  const access = (member: RealMember) => {
+    const prior = handles.get(member)
+    if (prior != null) return prior
+    const next = simpleHandleAccess({
       handle: () => member.handle,
       adopt: (next) => {
         member.handle = next
       },
     })
+    handles.set(member, next)
+    return next
+  }
+  let responding = true
   const port = (member: RealMember, offset = 0): GroupMLS => {
     const mls = createGroupMLS({
       access: access(member),
@@ -94,7 +108,10 @@ async function setup(skew = 0, unadopted = false) {
     return {
       ...mls,
       createRecoveryRequest: (params) => trackWork(() => mls.createRecoveryRequest(params)),
-      sealGroupInfo: (request) => trackWork(() => mls.sealGroupInfo(request)),
+      sealGroupInfo: (request) =>
+        responding
+          ? trackWork(() => mls.sealGroupInfo(request))
+          : Promise.reject(new Error('Recovery responder is offline')),
       applyRecovery: (params) => trackWork(() => mls.applyRecovery(params)),
       processCommit: (params) => trackWork(() => mls.processCommit(params)),
     }
@@ -122,37 +139,19 @@ async function setup(skew = 0, unadopted = false) {
       rendezvousTag: rendezvous,
     },
   })
-  await a.raw.registerChain({
-    genesisKey: toB64(genesis.publicKey),
-    genesis: toB64(encodeSignedHubStatement(signed)),
-  })
-  const prove = async (member: RealMember, connection: Connection) => {
-    const proof = await signHubProofForHandle({
-      handle: member.handle,
-      audience: wire.identity.id,
-      requesterDID: member.identity.id,
-      chainID,
-      issuedAt: wire.now(),
-    })
-    await connection.raw.proveChain({ proof: toB64(encodeSignedHubStatement(proof.signed)) })
+  const stores = new Map<RealMember, ReturnType<typeof createActivationPeerStores>>()
+  const logSource = `hub:${await wire.store.storeID()}`
+  for (const member of [alice, ...real.members]) {
+    const saved = createActivationPeerStores()
+    await saved.source({ groupID: member.handle.groupID, anchored: true, requested: { logSource } })
+    stores.set(member, saved)
   }
-  await prove(alice, a)
-  await b.raw.proveChain({
-    proof: toB64(
-      encodeSignedHubStatement(
-        signHubStatement({
-          secretKey: rendezvousKey.secretKey,
-          statement: {
-            kind: 'rendezvousProof',
-            audience: wire.identity.id,
-            requesterDID: bob.identity.id,
-            chainID,
-            issuedAt: wire.now(),
-          },
-        }),
-      ),
-    ),
-  })
+  const creatorStores = stores.get(alice)
+  if (creatorStores == null) throw new Error('Missing creator stores')
+  await creatorStores.registrationStore.put(encodeSignedHubStatement(signed))
+  const prove = async (member: RealMember, _connection: Connection) => {
+    await finish((member === alice ? responder : requester).peer.resync())
+  }
   let delivery = true
   const withheld = new Set<string>()
   const make = (
@@ -161,25 +160,39 @@ async function setup(skew = 0, unadopted = false) {
     realMLS = port(member),
     journal = createMemoryRecoveryJournal(),
   ) => {
-    const mapped = mapCommitTopic({
+    const saved = stores.get(member)
+    if (saved == null) throw new Error('Missing host stores')
+    const mapped = observeCommitTraffic({
       adapter: connection.adapter,
       realMLS,
-      localTopic,
       boundTopic: topicID,
       deliverCommit: (message) =>
         member !== alice || (delivery && !withheld.has(message.sequenceID)),
     })
+    const subscribe = mapped.hub.subscribe
+    mapped.hub.subscribe = (params) => trackWork(async () => subscribe(params))
     const publish = mapped.hub.publish
     mapped.hub.publish = (params) => trackWork(() => publish(params))
     const fetchTopic = mapped.hub.fetchTopic
     mapped.hub.fetchTopic = (params) => trackWork(() => fetchTopic(params))
     const chain = mapped.hub.chain
     if (chain != null) {
-      mapped.hub.chain = { ...chain, info: (params) => trackWork(() => chain.info(params)) }
+      mapped.hub.chain = {
+        get audience() {
+          return chain.audience
+        },
+        register: (params) => trackWork(() => chain.register(params)),
+        bind: (params) => trackWork(() => chain.bind(params)),
+        prove: (params) => trackWork(() => chain.prove(params)),
+        control: (params) => trackWork(() => chain.control(params)),
+        info: (params) => trackWork(() => chain.info(params)),
+      }
     }
+    const activationErrors: Array<unknown> = []
     const subscriptionFailures: Array<SubscribeFailure> = []
-    const peer = createGroupPeer<Protocols>({
-      logSource: 'loopback:test',
+    const peer = createGroupPeer<Record<string, typeof chat>>({
+      logSource,
+      ...saved,
       runtime: createRuntime({ monotonicNow: () => Date.now() }),
       hub: mapped.hub,
       mls: mapped.mls,
@@ -189,14 +202,13 @@ async function setup(skew = 0, unadopted = false) {
       journal: createMemoryCommitJournal(),
       appOutbox: createMemoryAppOutbox(),
       appOutboxLimit: 128,
-      anchorStore: createMemoryAnchorStore(),
-      appCursorStore: createMemoryAppCursorStore(),
       protocols: { chat },
       handlers: {
         chat: { 'chat/changed': () => {}, 'chat/posted': () => {}, 'chat/double': () => ({}) },
       },
       adoptJournalled: async () => {},
       recovery: { timeoutMs: 120, deadlineMs: 600, getDelayMs: () => 5 },
+      onError: ({ error }) => activationErrors.push(error),
       onSubscribeFailed: (failure) => subscriptionFailures.push(failure),
     })
     cleanup.push(async () => {
@@ -206,15 +218,17 @@ async function setup(skew = 0, unadopted = false) {
       } else {
         for (const failure of subscriptionFailures) {
           expect(failure).toMatchObject({
-            topicID: localTopic,
+            topicID,
             permanent: false,
             error: { code: 'HUB_PROOF_REQUIRED' },
           })
         }
       }
     })
-    return { ...mapped, peer, journal, subscriptionFailures }
+    return { ...mapped, peer, journal, subscriptionFailures, activationErrors }
   }
+  const responder = make(alice, a, aliceMLS)
+  await finish(responder.peer.resync())
   if (unadopted) {
     const carol = real.members[1]
     if (carol == null) throw new Error('Missing removed member')
@@ -233,50 +247,58 @@ async function setup(skew = 0, unadopted = false) {
         journal: encodeJournal(removed.newGroup),
         onDiscarded: () => {},
         onAccepted: async () => {
-          alice.handle = removed.newGroup
+          await guardedReplace({ access: access(alice), next: removed.newGroup })
         },
       },
     })
-    if (pending.signRotation == null) throw new Error('Missing signer')
-    const signed = await pending.signRotation({
-      chainID,
-      committerDID: alice.identity.id,
-      commitTopic: topicID,
-      expectedHead: null,
-      publishID: 'unadopted-parent',
-    })
-    const companion = await sealCommitCompanion({
-      sealEntries: createGroupCrypto({ access: access(alice) }).sealEntries,
-      entries: [],
-      tokens: pending.tokens,
-    })
-    await a.adapter.publish({
-      senderDID: alice.identity.id,
-      topicID,
-      payload: encodeHandshakeFrame({
-        kind: HANDSHAKE_KIND.commit,
-        payload: encodeCommitFrame({ commit: pending.commit, sealedEntries: companion.sealed }),
-      }),
-      retain: 'log',
-      publishID: 'unadopted-parent',
-      expectedHead: null,
-      transition: {
-        rotation: encodeSignedHubStatement(signed.signed),
-        delegation: null,
-        handover: null,
-      },
-    })
-    await pending.onAccepted()
-    await prove(alice, a)
+    expect(await finish(responder.peer.commit({ build: async () => pending }))).toBeDefined()
+    const childKey = await readHubEpochKey(alice.handle)
+    const signed = {
+      parent: deriveNodeID({ chainID, publicKey: root.publicKey }),
+      child: deriveNodeID({ chainID, publicKey: childKey.publicKey }),
+    }
     const info = await a.adapter.chain?.info({
       chainID: toB64U(chainID),
       nodes: [toB64U(signed.parent), toB64U(signed.child)],
     })
     expect(info?.nodes?.map(({ state }) => state)).toEqual(['live', 'live'])
+    await access(bob).mutate(async (handle) =>
+      handle.processMessage({
+        message: pending.commit,
+        resolveCarriedTokens: async () => pending.tokens,
+      }),
+    )
   }
-  const responder = make(alice, a, aliceMLS)
-  await responder.peer.resync()
+  const installUnpublishedBranch = async () => {
+    const offlineRole = await signLedgerEntry({
+      identity: alice.identity,
+      entry: {
+        type: ROLE_ENTRY_TYPE,
+        groupID: bob.handle.groupID,
+        subject: bob.identity.id,
+        value: 'admin',
+      },
+    })
+    real.bodies.set(ledgerEntryDigest(offlineRole), offlineRole)
+    const offlineCommit = await commitLedgerEntries({
+      group: alice.handle,
+      tokens: [offlineRole],
+      yield: false,
+    })
+    await access(bob).mutate(async (handle) =>
+      handle.processMessage({
+        message: offlineCommit.commitMessage,
+        resolveCarriedTokens: async () => offlineCommit.carriedTokens,
+      }),
+    )
+  }
+  if (rendezvousOnly || unadopted) await installUnpublishedBranch()
   const requester = make(bob, b, bobMLS)
+  if (rendezvousOnly || unadopted)
+    await expect(finish(requester.peer.resync())).rejects.toMatchObject({
+      code: 'HUB_NODE_UNKNOWN',
+    })
+  else await finish(requester.peer.resync())
   async function acceptedWithoutAdoption() {
     delivery = false
     requester.journal.crashAt({ method: 'markPublished', applied: false })
@@ -338,6 +360,21 @@ async function setup(skew = 0, unadopted = false) {
   }
   return {
     seedAttempt,
+    access,
+    setResponding: (value: boolean) => {
+      responding = value
+    },
+    adoptAccepted: async ({ commit, position }: { commit: Uint8Array; position: string }) => {
+      delivery = true
+      withheld.delete(position)
+      const before = alice.handle.epoch
+      await finish(responder.peer.resync())
+      expect(alice.handle.epoch).toBe(before + 1n)
+      expect(responder.processed).toContainEqual(
+        expect.objectContaining({ commit, transition: expect.objectContaining({ topicID }) }),
+      )
+      delivery = false
+    },
     withhold: (position: string) => {
       withheld.add(position)
     },
@@ -382,14 +419,14 @@ async function finish(work: Promise<unknown>) {
 }
 
 test('a rejoiner with only rendezvous authority recovers', async () => {
-  const s = await setup()
+  const s = await setup(0, false, true)
   await expect(
     s.b.adapter.fetchTopic({ subscriberDID: s.bob.identity.id, topicID: s.topicID, bound: true }),
   ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
   expect(await finish(s.requester.peer.recover())).toMatchObject({ advanced: true })
   expect(s.bob.handle.epoch).toBe(s.alice.handle.epoch)
   expect(s.requester.delegatedPublications[0]?.params.topicID).toBe(s.topicID)
-  expect(s.requester.subscriptionFailures).toHaveLength(1)
+  expect(s.requester.subscriptionFailures).toHaveLength(0)
 })
 
 test('the rejoiner receives the next commit after it proves and reauthorises', async () => {
@@ -427,23 +464,11 @@ for (const adopted of [false, true]) {
     async () => {
       const s = await setup(0, !adopted)
       const accepted = await s.acceptedWithoutAdoption()
-      if (adopted) {
-        const delegated = accepted.record.attempt.delegated
-        if (delegated == null) throw new Error('Missing delegated transition')
-        expect(
-          await s.responder.mls.processCommit({
-            commit: accepted.record.attempt.commit,
-            context: { senderDID: s.bob.identity.id },
-            transition: {
-              rotation: delegated.rotation,
-              delegation: delegated.delegation,
-              handover: null,
-              topicID: s.localTopic,
-            },
-          }),
-        ).toMatchObject({ advanced: true })
-        await s.prove(s.alice, s.a)
-      }
+      if (adopted)
+        await s.adoptAccepted({
+          commit: accepted.record.attempt.commit,
+          position: accepted.position,
+        })
       const restarted = s.make(
         s.bob,
         s.wire.connect(s.bob.identity),
@@ -559,34 +584,14 @@ test('a refused rejoin leaves the other members able to commit', async () => {
       journal: encodeJournal(removed.newGroup),
       onDiscarded: () => {},
       onAccepted: async () => {
-        s.alice.handle = removed.newGroup
+        await guardedReplace({ access: s.access(s.alice), next: removed.newGroup })
       },
     },
   })
-  if (pending.signRotation == null) throw new Error('Missing rotation signer')
-  const signed = await pending.signRotation({
-    chainID: s.chainID,
-    committerDID: s.alice.identity.id,
-    commitTopic: s.topicID,
-    expectedHead: null,
-    publishID: 'ordinary-removal',
-  })
   await expect(
-    s.a.adapter.publish({
-      senderDID: s.alice.identity.id,
-      topicID: s.topicID,
-      payload: pending.commit,
-      retain: 'log',
-      publishID: 'ordinary-removal',
-      expectedHead: null,
-      transition: {
-        rotation: encodeSignedHubStatement(signed.signed),
-        delegation: null,
-        handover: null,
-      },
-    }),
-  ).resolves.toHaveProperty('sequenceID')
-  await pending.onAccepted()
+    finish(s.responder.peer.commit({ build: async () => pending })),
+  ).resolves.toBeDefined()
+  expect(s.responder.published.at(-1)).toHaveProperty('sequenceID')
   expect(s.alice.handle.epoch).toBe(parent.epoch + 1n)
 })
 
@@ -601,6 +606,7 @@ for (const adopted of [false, true]) {
       await finish(s.requester.peer.dispose())
       await finish(s.b.adapter.dispose())
       const record = await s.seedAttempt()
+      if (adopted) s.setResponding(false)
       const release = Promise.withResolvers<void>()
       const landed = Promise.withResolvers<string>()
       const publish = s.wire.store.publish.bind(s.wire.store)
@@ -652,22 +658,13 @@ for (const adopted of [false, true]) {
       const delegated = record.attempt.delegated
       if (delegated == null) throw new Error('Missing transition')
       if (adopted) {
-        expect(
-          await s.responder.mls.processCommit({
-            commit: record.attempt.commit,
-            context: { senderDID: s.bob.identity.id },
-            transition: {
-              rotation: delegated.rotation,
-              delegation: delegated.delegation,
-              handover: null,
-              topicID: s.localTopic,
-            },
-          }),
-        ).toMatchObject({ advanced: true })
-        await s.prove(s.alice, s.a)
+        await s.adoptAccepted({ commit: record.attempt.commit, position })
+        await expect(finish(restarted.peer.recover())).resolves.toMatchObject({ advanced: false })
+        s.setResponding(true)
       }
       s.setDelivery(true)
-      expect(await finish(restarted.peer.recover())).toMatchObject({ advanced: true })
+      const recovered = await finish(restarted.peer.recover())
+      expect(recovered).toMatchObject({ advanced: true })
       expect(restarted.delegatedPublications.at(-1)?.params.expectedHead).toBe(position)
       expect(s.bob.handle.epoch).toBe(s.alice.handle.epoch)
     },

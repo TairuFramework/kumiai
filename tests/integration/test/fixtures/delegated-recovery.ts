@@ -9,23 +9,17 @@ import type { HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
 import type { GroupMLS, GroupMLSProcessCommitParams } from '@kumiai/rpc'
 import { createRuntime } from '@sozai/runtime'
 
-export function mapCommitTopic({
+export function observeCommitTraffic({
   adapter,
   realMLS,
-  localTopic,
   boundTopic,
   deliverCommit = () => true,
 }: {
   adapter: LogHub
   realMLS: GroupMLS
-  localTopic: string
   boundTopic: string
   deliverCommit?: (message: StoredMessage) => boolean
 }) {
-  const outbound = (topicID: string) => (topicID === localTopic ? boundTopic : topicID)
-  const inbound = (message: StoredMessage): StoredMessage => {
-    return message.topicID === boundTopic ? { ...message, topicID: localTopic } : message
-  }
   const live: Array<StoredMessage> = []
   const fetched: Array<StoredMessage> = []
   const published: Array<{ sequenceID: string }> = []
@@ -35,16 +29,19 @@ export function mapCommitTopic({
   const processed: Array<GroupMLSProcessCommitParams> = []
   const hub: LogHub = {
     info: adapter.info?.bind(adapter),
+    get connectionGate() {
+      return adapter.connectionGate
+    },
     events: adapter.events,
     chain: adapter.chain,
-    subscribe: (params) => adapter.subscribe({ ...params, topicID: outbound(params.topicID) }),
+    subscribe: (params) => adapter.subscribe(params),
     unsubscribe: (params) => {
-      return adapter.unsubscribe?.({ ...params, topicID: outbound(params.topicID) })
+      return adapter.unsubscribe?.(params)
     },
     publish: async (params) => {
       if (params.transition?.delegation != null) delegatedAttempts.push(params)
       try {
-        const result = await adapter.publish({ ...params, topicID: outbound(params.topicID) })
+        const result = await adapter.publish(params)
         published.push(result)
         if (params.transition?.delegation != null) delegatedPublications.push({ params, ...result })
         return result
@@ -54,17 +51,13 @@ export function mapCommitTopic({
       }
     },
     fetchTopic: async (params) => {
-      const result = await adapter.fetchTopic({
-        ...params,
-        topicID: outbound(params.topicID),
-        ...(params.topicID === localTopic ? { bound: true } : {}),
-      })
+      const result = await adapter.fetchTopic(params)
       fetched.push(...result.messages.filter((message) => message.topicID === boundTopic))
       return {
         ...result,
-        messages: result.messages
-          .filter((message) => message.topicID !== boundTopic || deliverCommit(message))
-          .map(inbound),
+        messages: result.messages.filter(
+          (message) => message.topicID !== boundTopic || deliverCommit(message),
+        ),
       }
     },
     receive: (params) => {
@@ -75,7 +68,7 @@ export function mapCommitTopic({
         async *[Symbol.asyncIterator]() {
           for await (const message of subscription) {
             if (message.topicID === boundTopic) live.push(message)
-            if (message.topicID !== boundTopic || deliverCommit(message)) yield inbound(message)
+            if (message.topicID !== boundTopic || deliverCommit(message)) yield message
           }
         },
       }
@@ -85,12 +78,7 @@ export function mapCommitTopic({
     ...realMLS,
     processCommit: async (params) => {
       processed.push(params)
-      return realMLS.processCommit({
-        ...params,
-        ...(params.transition == null
-          ? {}
-          : { transition: { ...params.transition, topicID: outbound(params.transition.topicID) } }),
-      })
+      return realMLS.processCommit(params)
     },
   }
   return {
@@ -128,6 +116,7 @@ export function wireFixture(
     store,
     transport: first.server,
     purge: false,
+    rateLimits: { perDID: { rate: 10000, burst: 10000 }, perTopic: { rate: 10000, burst: 10000 } },
     now: () => now,
   })
   let firstUsed = false

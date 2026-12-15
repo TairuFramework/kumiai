@@ -42,6 +42,7 @@ export type AnchoredLifecycleParams = {
   coordinator: () => AdoptionCoordinator
   watcher: () => InstalledNodeWatcher
   runInLane: <T>(work: () => Promise<T>) => Promise<T>
+  replayJournal: () => Promise<void>
   prepare: () => Promise<void>
   activate: () => Promise<void>
   onError?: (params: { error: unknown; trigger: AdoptionTrigger }) => void
@@ -215,7 +216,6 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
         fresh()
       }
       let rounds = 0
-      let rendezvous = false
       let reconciled: AdoptionResult | undefined
       while (true) {
         try {
@@ -224,11 +224,14 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
           break
         } catch (error) {
           fresh()
-          if (hubErrorCodeOf(error) === HUB_ERROR_CODES.nodeUnknown && !rendezvous) {
+          if (hubErrorCodeOf(error) === HUB_ERROR_CODES.nodeUnknown) {
             await params.proofs.rendezvousProof()
             fresh()
-            rendezvous = true
-          } else if (hubErrorCodeOf(error) === HUB_ERROR_CODES.staleEpoch && rounds < 3) rounds++
+            await params.replayJournal()
+            fresh()
+            throw error
+          }
+          if (hubErrorCodeOf(error) === HUB_ERROR_CODES.staleEpoch && rounds < 3) rounds++
           else throw error
           coordinator ??= params.coordinator()
           reconciled = await coordinator.checkInLane({ trigger })
