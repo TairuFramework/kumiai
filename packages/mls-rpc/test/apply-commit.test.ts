@@ -1,8 +1,14 @@
+import type { OwnIdentity } from '@kokuin/token'
+import { createIdentity } from '@kokuin/token'
 import {
+  commitInvite,
   commitLedgerEntries,
+  createInvite,
+  createKeyPackageBundle,
   type GroupHandle,
   ledgerEntryDigest,
   MissingLedgerEntriesError,
+  processWelcome,
   removeMember,
   signLedgerEntry,
 } from '@kumiai/mls'
@@ -18,6 +24,8 @@ import { expect, test, vi } from 'vitest'
 import { simpleHandleAccess } from '../src/access.js'
 import { applyCommit } from '../src/apply-commit.js'
 import { createGroupMLS } from '../src/mls.js'
+import { fixtureOptions } from './fixtures/capability-tokens.js'
+import { timedBinding } from './fixtures/controller.js'
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
@@ -155,13 +163,16 @@ test('an own authenticated commit is refused and names its committer', async () 
   const own = (await commitLedgerEntries({ group: self.handle, tokens: [token] })).commitMessage
   const resolve = vi.fn(group.resolveLedgerEntries)
   const before = self.handle.epoch
+  const persist = vi.fn(async () => {})
 
   const result = await applyCommit({
     handle: self.handle,
     commit: own,
+    persist,
     ...context({ group, self, resolve }),
   })
 
+  expect(persist).not.toHaveBeenCalled()
   expect(result).toMatchObject({ advanced: false, committerDID: self.identity.id })
   expect(resolve).not.toHaveBeenCalled()
   expect(self.handle.epoch).toBe(before)
@@ -427,5 +438,87 @@ test('unanchored commits keep optional metadata refusal semantics', async () => 
     persist,
   })
   expect(withoutTransition.advanced).toBe(true)
+  expect(persist).toHaveBeenCalledOnce()
+})
+
+test('a same-DID sibling leaf commit applies without accepting an own-leaf commit', async () => {
+  const identity = await createIdentity({
+    keys: [
+      { alg: 'EdDSA', purpose: 'sig' },
+      { alg: 'EdDSA', purpose: 'sig' },
+    ],
+  })
+  const second = identity.keys[1]
+  if (second == null) throw new Error('Missing sibling key')
+  const sibling: OwnIdentity = {
+    ...identity,
+    publicKey: second.publicKey,
+    privateKey: second.privateKey,
+    signToken: (request) =>
+      identity.signToken({ ...request, kid: second.fragment, embedLongForm: true }),
+  }
+  const group = await createRealGroupFactory(createLedgerEntrySlot, {
+    committerIdentity: identity,
+  })(0, 'apply-commit-sibling')
+  const author = group.committer
+  const at = Math.floor(Date.now() / 1000)
+  const bundle = await createKeyPackageBundle(
+    fixtureOptions({
+      identity: sibling,
+      now: Date.now,
+      controller: await timedBinding({ identity: sibling, iat: at, exp: at + 3600 }),
+    }),
+  )
+  const { invite } = await createInvite({
+    group: author.handle,
+    identity: author.identity,
+    recipientDID: author.identity.id,
+    permission: 'admin',
+  })
+  const admitted = await commitInvite({
+    group: author.handle,
+    invite,
+    keyPackage: bundle.publicPackage,
+    now: Date.now,
+  })
+  author.handle = admitted.newGroup
+  const slot = createLedgerEntrySlot()
+  const { group: handle } = await processWelcome({
+    identity: sibling,
+    invite,
+    welcome: admitted.welcomeMessage,
+    keyPackageBundle: bundle,
+    options: { resolveLedgerEntries: slot.resolve },
+  })
+  expect(handle.ownLeafIndex).not.toBe(author.handle.ownLeafIndex)
+  const commit = await noteCommit(group, ['sibling'])
+  const port = createGroupMLS({
+    access: simpleHandleAccess({
+      handle: () => handle,
+      adopt: async () => {
+        throw new Error('Unexpected header replacement')
+      },
+    }),
+    identity: sibling,
+    entrySlot: slot,
+  })
+  expect(await port.readCommitHeader(commit)).toEqual({
+    epoch: Number(handle.epoch),
+    committerDID: author.identity.id,
+  })
+  const resolve = vi.fn(group.resolveLedgerEntries)
+  const persist = vi.fn(async () => {})
+  const result = await applyCommit({
+    handle,
+    commit,
+    entrySlot: slot,
+    ownDID: author.identity.id,
+    senderDID: author.identity.id,
+    resolveLedgerEntries: resolve,
+    persist,
+  })
+  expect(result.advanced).toBe(true)
+  expect(handle.epoch).toBe(author.handle.epoch)
+  expect(resolve).toHaveBeenCalled()
   expect(persist).toHaveBeenCalledOnce()
 })

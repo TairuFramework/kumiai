@@ -91,7 +91,11 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
   const header = await handle.readCommitHeader(commit, { yield: params.yield })
   if (header == null || readMessageEpoch(commit) !== before) return refused()
   const committerDID = header.committerDID
-  if (committerDID != null && normalizeDID(committerDID) === normalizeDID(ownDID)) {
+  if (
+    header.committerLeafIndex != null
+      ? header.committerLeafIndex === handle.ownLeafIndex
+      : committerDID != null && normalizeDID(committerDID) === normalizeDID(ownDID)
+  ) {
     return refused(committerDID)
   }
 

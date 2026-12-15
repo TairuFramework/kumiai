@@ -13,6 +13,7 @@ import { fromB64U, toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 
 import { createAdoptionCoordinator } from './adoption.js'
+import { RollbackSuspectedError } from './adoption-errors.js'
 import type { AdoptionCoordinator } from './adoption-types.js'
 import { requestedNodes, validateInfo } from './adoption-validation.js'
 import type { Anchor, AnchorSlot } from './anchor.js'
@@ -771,10 +772,14 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
               !mls.sendAdmission().admissible,
             probe: async () => {
               if (commitTopicID == null) throw new Error('Commit topic is unavailable')
+              const installed = await proofs?.position()
               const result = checkedFetchResult(
                 await mux.fetchTopic({
                   topicID: commitTopicID,
-                  ...(floor.position != null ? { after: floor.position } : {}),
+                  ...(installed == null
+                    ? {}
+                    : { node: installed.nodeID, requireBound: installed.chainID, bound: true }),
+                  ...(installed == null && floor.position != null ? { after: floor.position } : {}),
                   limit: 1,
                 }),
               )
@@ -3426,7 +3431,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         if (records == null || disposed) return
         await appLane.restore(records)
         return
-      } catch {
+      } catch (error) {
+        if (error instanceof RollbackSuspectedError) throw error
         if (disposed) return
         await Promise.race([
           new Promise<void>((resolve) => {

@@ -1,20 +1,23 @@
 import { isDeepStrictEqual } from 'node:util'
-import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { RequestError } from '@enkaku/client'
+import type { OwnIdentity } from '@kokuin/token'
+import { createIdentity, randomIdentity } from '@kokuin/token'
 import {
   decodeHubStatement,
   encodeSignedHubStatement,
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
+import { hubErrorFromCode } from '@kumiai/hub-protocol'
+import type { GroupHandle, Invite, KeyPackageBundle, SerializedGroupState } from '@kumiai/mls'
 import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  type GroupHandle,
   ledgerEntryDigest,
+  mergeReceiveState,
   processWelcome,
   restoreGroupState,
-  type SerializedGroupState,
   serializeGroupState,
 } from '@kumiai/mls'
 import {
@@ -30,14 +33,17 @@ import {
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
 import { createMemoryGroupStateWorld } from '@kumiai/mls-rpc-testing'
-import {
-  type AdoptionRecord,
-  createGroupPeer,
-  type GroupCrypto,
-  type GroupMLS,
-  type GroupPeerParams,
-  type SecurityNotice,
+import type {
+  AdoptionRecord,
+  ControllerSignRequest,
+  GroupCrypto,
+  GroupMLS,
+  GroupPeerParams,
+  PendingAppFrame,
+  SecurityNotice,
 } from '@kumiai/rpc'
+import { createGroupPeer } from '@kumiai/rpc'
+import type { MemoryPeerStores } from '@kumiai/rpc-testing'
 import { createMemoryPeerStoresFixture, createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
 import { fromB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
@@ -50,15 +56,54 @@ import {
   encodeJournal,
 } from '../app-lane-e2e.js'
 import { createActivationHost } from './activation-host.js'
+import { fixtureOptions } from './capability-tokens.js'
+import type { Connection } from './delegated-recovery.js'
 import { wireFixture } from './delegated-recovery.js'
+import { timedBinding } from './lifecycle.js'
 
 export type ActivationVariant = 'ordinary' | 'registry'
 type PeerParams = Extract<GroupPeerParams<{ chat: typeof chat }>, { mls: GroupMLS }>
+type ConfiguredPeerParams = Omit<PeerParams, 'protocols'> & {
+  protocols: Record<string, typeof chat>
+}
 export type ActivationHooks = {
+  sharedConnection?: Connection
   hub?: (hub: PeerParams['hub']) => PeerParams['hub']
   crypto?: (crypto: GroupCrypto) => GroupCrypto
   mls?: (mls: GroupMLS) => GroupMLS
-  params?: (params: PeerParams) => PeerParams
+  params?: (params: PeerParams) => ConfiguredPeerParams
+}
+
+type ActivationPeerStores = {
+  stores: MemoryPeerStores
+  reopen(): Promise<MemoryPeerStores>
+}
+
+export async function activationDeviceIdentities() {
+  const identity = await createIdentity({
+    keys: [
+      { alg: 'EdDSA', purpose: 'sig' },
+      { alg: 'EdDSA', purpose: 'sig' },
+    ],
+  })
+  const second = identity.keys[1]
+  if (second == null) throw new Error('Missing second device key')
+  const device: OwnIdentity = {
+    ...identity,
+    privateKey: second.privateKey,
+    publicKey: second.publicKey,
+    signToken: (request) =>
+      identity.signToken({ ...request, kid: second.fragment, embedLongForm: true }),
+  }
+  const atTime = Math.floor(Date.now() / 1000)
+  const keyPackageBundle = await createKeyPackageBundle(
+    fixtureOptions({
+      identity: device,
+      now: Date.now,
+      controller: await timedBinding({ identity: device, iat: atTime, exp: atTime + 3600 }),
+    }),
+  )
+  return { identity, device, keyPackageBundle }
 }
 
 export async function activationScenario(params: {
@@ -66,6 +111,8 @@ export async function activationScenario(params: {
   identity?: OwnIdentity
   cleanup: Array<() => Promise<unknown>>
   creatorHooks?: ActivationHooks
+  approveController?: boolean
+  durablePending?: boolean
   unanchored?: boolean
   pinHubIdentity?: boolean
 }) {
@@ -113,7 +160,7 @@ export async function activationScenario(params: {
   const open = async (input: {
     identity: OwnIdentity
     snapshot: SerializedGroupState
-    stores?: ReturnType<typeof createMemoryPeerStoresFixture>
+    stores?: ActivationPeerStores
     hooks?: ActivationHooks
     creator?: boolean
   }) => {
@@ -125,7 +172,7 @@ export async function activationScenario(params: {
       serialized: snapshot,
       resolveLedgerEntries: entrySlot.resolve,
     })
-    const world = createMemoryGroupStateWorld()
+    let world = createMemoryGroupStateWorld()
     let registry = new GroupHandleRegistry({ scopes: world.scopes, runtime: createRuntime() })
     const seed = async () => {
       if (params.variant === 'registry')
@@ -154,7 +201,7 @@ export async function activationScenario(params: {
     const expectation = params.pinHubIdentity
       ? { hubStoreID: await wire.store.storeID() }
       : undefined
-    let connection = wire.connect(input.identity, expectation)
+    let connection = input.hooks?.sharedConnection ?? wire.connect(input.identity, expectation)
     await connection.adapter.info?.()
     const duties = new Map<string, AdoptionRecord>()
     const obligations = {
@@ -174,32 +221,102 @@ export async function activationScenario(params: {
     const notices: Array<SecurityNotice> = []
     const errors: Array<unknown> = []
     const plaintexts: Array<unknown> = []
+    const pendingRecords = new Map<string, PendingAppFrame>()
+    const pending = {
+      list: async (): Promise<Array<PendingAppFrame>> =>
+        params.variant === 'ordinary'
+          ? structuredClone([...pendingRecords.values()])
+          : (await world.scopes.store(world.scopes.base)).listOpened(group.groupID),
+      complete: async (id: string): Promise<void> => {
+        if (params.variant === 'ordinary') pendingRecords.delete(id)
+        else await (await world.scopes.store(world.scopes.base)).completeOpened(group.groupID, id)
+      },
+    }
     const construct = () => {
       const crypto =
         params.variant === 'ordinary'
-          ? createGroupCrypto({ access })
+          ? createGroupCrypto({
+              access,
+              ...(params.durablePending
+                ? {
+                    pending: {
+                      ...pending,
+                      persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
+                        snapshot = mergeReceiveState(snapshot, state)
+                        pendingRecords.set(record.frame.id, structuredClone(record))
+                      },
+                    },
+                  }
+                : {}),
+            })
           : createRegistryGroupCrypto({
               registry,
+              ...(params.durablePending
+                ? { pending: { ...pending, scope: world.scopes.base } }
+                : {}),
               groupID: group.groupID,
               initialEpoch: Number(group.epoch),
               runtime: createRuntime(),
             })
+      const peerHub: PeerParams['hub'] =
+        input.hooks?.sharedConnection == null
+          ? connection.adapter
+          : {
+              ...connection.adapter,
+              chain: connection.adapter.chain,
+              events: connection.adapter.events,
+              connectionGate: connection.adapter.connectionGate,
+              info: connection.adapter.info?.bind(connection.adapter),
+              unsubscribe: undefined,
+              subscribe: async ({ topicID, retention, requireBound, proof }) => {
+                try {
+                  await connection.raw.subscribe({
+                    topicID,
+                    retention,
+                    requireBound,
+                    proof: await proof?.(),
+                  })
+                } catch (error) {
+                  if (error instanceof RequestError)
+                    throw hubErrorFromCode({ code: error.code, message: error.message }) ?? error
+                  throw error
+                }
+              },
+            }
       const peerParams: PeerParams = {
         ...source,
         ...ports,
         runtime: createRuntime({ now: () => wire.now() * 1000 }),
         recovery: { getDelayMs: () => 0 },
         registrationStore: input.creator ? ports.registrationStore : undefined,
-        hub: input.hooks?.hub?.(connection.adapter) ?? connection.adapter,
+        hub: input.hooks?.hub?.(peerHub) ?? peerHub,
         crypto: input.hooks?.crypto?.(crypto) ?? crypto,
         mls: createGroupMLS({
           access,
           identity: input.identity,
+          yield: false,
           entrySlot,
           runtime: createRuntime({ now: () => wire.now() * 1000 }),
         }),
         localDID: input.identity.id,
         adoptionObligations: obligations,
+        ...(params.approveController
+          ? {
+              controllerSigner: {
+                controllerKey: async () => ({
+                  alg: 'Ed25519' as const,
+                  bytes: controller.publicKey,
+                }),
+                signController: async (request: ControllerSignRequest) => ({
+                  alg: 'Ed25519' as const,
+                  bytes: signHubStatement({
+                    statement: decodeHubStatement(request.statement),
+                    secretKey: controller.secretKey,
+                  }).signature,
+                }),
+              },
+            }
+          : {}),
         journal,
         recoveryJournal,
         appOutbox: outbox,
@@ -232,14 +349,19 @@ export async function activationScenario(params: {
         },
       }
       if (input.hooks?.mls != null) peerParams.mls = input.hooks.mls(peerParams.mls)
-      return { peer: createGroupPeer(input.hooks?.params?.(peerParams) ?? peerParams), crypto }
+      return {
+        peer: createGroupPeer<Record<string, typeof chat>>(
+          input.hooks?.params?.(peerParams) ?? peerParams,
+        ),
+        crypto,
+      }
     }
     let current = construct()
     const close = async () => {
       await current.peer.dispose()
       await current.peer.drained()
       await registry.dispose()
-      await connection.adapter.dispose()
+      if (input.hooks?.sharedConnection == null) await connection.adapter.dispose()
     }
     params.cleanup.push(close)
     return {
@@ -264,6 +386,7 @@ export async function activationScenario(params: {
       notices,
       errors,
       plaintexts,
+      pending,
       close,
       installUnpublishedCommit: async (input: {
         commit: Uint8Array
@@ -287,23 +410,27 @@ export async function activationScenario(params: {
         })
       },
       snapshot: async () => access.read((handle) => structuredClone(serializeGroupState(handle))),
-      restart: async (options?: { resync?: boolean }) => {
-        snapshot = await access.read((handle) => structuredClone(serializeGroupState(handle)))
+      restart: async (options?: { resync?: boolean; snapshot?: SerializedGroupState }) => {
+        snapshot =
+          options?.snapshot ??
+          (await access.read((handle) => structuredClone(serializeGroupState(handle))))
         await close()
         ports = await stores.reopen()
         if (params.variant === 'registry') {
+          if (options?.snapshot != null) world = createMemoryGroupStateWorld()
           registry = new GroupHandleRegistry({ scopes: world.scopes, runtime: createRuntime() })
           group = await restoreGroupState({
             serialized: snapshot,
             resolveLedgerEntries: entrySlot.resolve,
           })
+          if (options?.snapshot != null) await seed()
         } else
           group = await restoreGroupState({
             serialized: structuredClone(snapshot),
             resolveLedgerEntries: entrySlot.resolve,
           })
         access = makeAccess()
-        connection = wire.connect(input.identity, expectation)
+        connection = input.hooks?.sharedConnection ?? wire.connect(input.identity, expectation)
         await connection.adapter.info?.()
         current = construct()
         if (options?.resync !== false) await current.peer.resync()
@@ -318,17 +445,18 @@ export async function activationScenario(params: {
     creator: true,
     hooks: params.creatorHooks,
   })
-  const prepareAdmission = async (input: {
+  type AdmissionParams = {
     member: typeof creator
     identity?: OwnIdentity
     permission?: 'admin' | 'member'
-    keyPackageBundle?: import('@kumiai/mls').KeyPackageBundle
+    keyPackageBundle?: KeyPackageBundle
     hooks?: ActivationHooks
-  }) => {
+  }
+  const prepareAdmission = async (input: AdmissionParams) => {
     const identity = input.identity ?? randomIdentity()
     const bundle =
       input.keyPackageBundle ?? (await createKeyPackageBundle({ identity, now: Date.now }))
-    let admission: { invite: import('@kumiai/mls').Invite; welcome: Uint8Array } | undefined
+    let admission: { invite: Invite; welcome: Uint8Array } | undefined
     await input.member.peer.commit({
       build: buildInviteCommit({
         access: input.member.access,
@@ -374,8 +502,7 @@ export async function activationScenario(params: {
       },
     }
   }
-  const invite = async (input: Parameters<typeof prepareAdmission>[0]) =>
-    (await prepareAdmission(input)).admit()
+  const invite = async (input: AdmissionParams) => (await prepareAdmission(input)).admit()
   return { wire, controller, creator, invite, prepareAdmission, open, original, genesis, source }
 }
 
@@ -390,6 +517,31 @@ export function withholdCommitTraffic(hub: PeerParams['hub']): PeerParams['hub']
       const result = await hub.fetchTopic(request)
       return { ...result, messages: [] }
     },
+    receive: (request) => {
+      const subscription = hub.receive(request)
+      return {
+        ...subscription,
+        [Symbol.asyncIterator]() {
+          const iterator = subscription[Symbol.asyncIterator]()
+          return {
+            next: async () => {
+              while (true) {
+                const result = await iterator.next()
+                if (result.done || result.value.transition == null) return result
+              }
+            },
+            return: iterator.return?.bind(iterator),
+          }
+        },
+      }
+    },
+  }
+}
+export function withholdLiveCommitTraffic(hub: PeerParams['hub']): PeerParams['hub'] {
+  return {
+    ...hub,
+    chain: hub.chain,
+    events: hub.events,
     receive: (request) => {
       const subscription = hub.receive(request)
       return {
