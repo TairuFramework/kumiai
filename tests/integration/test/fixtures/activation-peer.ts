@@ -18,6 +18,7 @@ import {
   restoreGroupState,
   serializeGroupState,
 } from '@kumiai/mls'
+import type { CreateHubAnchoredGroupParams } from '@kumiai/mls-rpc'
 import {
   buildInviteCommit,
   createGroupCrypto,
@@ -53,10 +54,16 @@ import {
   decodeJournal,
   encodeJournal,
 } from '../app-lane-e2e.js'
+import type { SourceAssociation } from './activation-host.js'
 import { createActivationHost } from './activation-host.js'
 import { fixtureOptions } from './capability-tokens.js'
 import { wireFixture } from './delegated-recovery.js'
 import { timedBinding } from './lifecycle.js'
+
+export type ActivationMetadata = {
+  read(key: string): Promise<Uint8Array | null>
+  write(params: { key: string; value: Uint8Array }): Promise<void>
+}
 
 export type ActivationVariant = 'ordinary' | 'registry'
 type PeerParams = Extract<GroupPeerParams<{ chat: typeof chat }>, { mls: GroupMLS }>
@@ -111,24 +118,31 @@ export async function activationScenario(params: {
   durablePending?: boolean
   unanchored?: boolean
   pinHubIdentity?: boolean
+  associateSource?: (associate: () => Promise<SourceAssociation>) => Promise<SourceAssociation>
+  metadata?: ActivationMetadata
+  create?: (params: CreateHubAnchoredGroupParams) => Promise<void>
 }) {
   const wire = wireFixture(params.cleanup)
   const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(63))
   const creatorIdentity = params.identity ?? randomIdentity()
   const creatorStores = createMemoryPeerStoresFixture()
   const metadata = new Map<string, Uint8Array>()
-  const host = createActivationHost({
-    read: async (key) => metadata.get(key)?.slice() ?? null,
-    write: async ({ key, value }) => {
-      metadata.set(key, value.slice())
+  const host = createActivationHost(
+    params.metadata ?? {
+      read: async (key) => metadata.get(key)?.slice() ?? null,
+      write: async ({ key, value }) => {
+        metadata.set(key, value.slice())
+      },
     },
-  })
+  )
   const logSource = `hub:${await wire.store.storeID()}`
-  const source = await host.source({
-    groupID: 'activation-scenario',
-    anchored: !params.unanchored,
-    requested: { logSource },
-  })
+  const associate = () =>
+    host.source({
+      groupID: 'activation-scenario',
+      anchored: !params.unanchored,
+      requested: { logSource },
+    })
+  const source = await (params.associateSource?.(associate) ?? associate())
   let original: SerializedGroupState | undefined
   if (params.unanchored) {
     const created = await createGroup({
@@ -138,7 +152,7 @@ export async function activationScenario(params: {
     })
     original = structuredClone(serializeGroupState(created.group))
   } else
-    await createHubAnchoredGroup({
+    await (params.create ?? createHubAnchoredGroup)({
       identity: creatorIdentity,
       groupID: 'activation-scenario',
       now: Date.now,
@@ -477,7 +491,18 @@ export async function activationScenario(params: {
     }
   }
   const invite = async (input: AdmissionParams) => (await prepareAdmission(input)).admit()
-  return { wire, controller, creator, invite, prepareAdmission, open, original, genesis, source }
+  return {
+    wire,
+    controller,
+    creator,
+    invite,
+    prepareAdmission,
+    open,
+    original,
+    genesis,
+    source,
+    host,
+  }
 }
 
 export function withholdCommitTraffic(hub: PeerParams['hub']): PeerParams['hub'] {

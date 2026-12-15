@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises'
 import type { OwnIdentity } from '@kokuin/token'
-import { normalizeDID } from '@kokuin/token'
+import { normalizeDID, randomIdentity } from '@kokuin/token'
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { deriveBoundTopicID, deriveNodeID } from '@kumiai/hub-chain'
 import type { StoredMessage } from '@kumiai/hub-protocol'
@@ -13,6 +13,7 @@ import type {
 } from '@kumiai/hub-tunnel'
 import {
   commitLedgerEntries,
+  createKeyPackageBundle,
   mergeReceiveState,
   restoreGroupState,
   signLedgerEntry,
@@ -93,12 +94,12 @@ async function sendReady<T>(params: {
   throw new Error('Unresolved member publication')
 }
 
-async function advance(member: CommitMember): Promise<void> {
+async function advance(member: CommitMember, groupID?: string): Promise<void> {
   const token = await signLedgerEntry({
     identity: member.identity,
     entry: {
       type: 'app.cursor',
-      groupID: await member.access.read((handle) => handle.groupID),
+      groupID: groupID ?? (await member.access.read((handle) => handle.groupID)),
       subject: member.identity.id,
       value: crypto.randomUUID(),
     },
@@ -213,14 +214,22 @@ test.each(['ordinary', 'registry'] as const)(
   'restores and devices preserve exact keys through repeated advances (%s)',
   async (variant) => {
     const devices = await activationDeviceIdentities()
-    const f = await activationScenario({
-      variant,
-      cleanup,
-      approveController: true,
-      identity: devices.identity,
-      creatorHooks: { hub: withholdLiveCommitTraffic },
-    })
-    await f.creator.peer.resync()
+    const carolIdentity = randomIdentity()
+    const [scenario, keyPackage] = await Promise.allSettled([
+      activationScenario({
+        variant,
+        cleanup,
+        approveController: true,
+        identity: devices.identity,
+        creatorHooks: { hub: withholdLiveCommitTraffic },
+      }),
+      createKeyPackageBundle({ identity: carolIdentity, now: Date.now }),
+    ])
+    if (scenario.status === 'rejected') throw scenario.reason
+    if (keyPackage.status === 'rejected') throw keyPackage.reason
+    const f = scenario.value
+    await f.creator.peer.replay()
+    const groupID = await f.creator.access.read((handle) => handle.groupID)
     const processed: Array<{
       request: GroupMLSProcessCommitParams
       header: CommitHeader | null
@@ -247,7 +256,7 @@ test.each(['ordinary', 'registry'] as const)(
     })
     await f.creator.connection.goOffline()
     const device = await admission.admit()
-    await device.peer.reconcileAdoptions()
+    await device.peer.replay()
     expect(normalizeDID(device.identity.id)).toBe(normalizeDID(f.creator.identity.id))
     expect(devices.device.publicKey).not.toEqual(devices.identity.publicKey)
     const deviceLeaf = await device.access.read((handle) => handle.ownLeafIndex)
@@ -257,14 +266,14 @@ test.each(['ordinary', 'registry'] as const)(
     expect(await device.outbox.getCommitCursor()).not.toMatchObject({ stranded: true })
     await device.connection.goOffline()
     await f.creator.connection.goOnline()
-    await advance(f.creator)
+    await advance(f.creator, groupID)
     const child = (await f.creator.stores.stores.anchorStore.load())?.proved
     if (child == null) throw new Error('Missing accepted child proof')
     expect(child.epoch).toBe(parent.epoch + 1)
     expect(child.nodeID).not.toBe(parent.nodeID)
     await f.creator.connection.goOffline()
     await device.connection.goOnline()
-    await device.peer.resync()
+    await expect.poll(() => proof(device)).toEqual(await proof(f.creator))
     expect(processed).toHaveLength(1)
     const applied = processed[0]
     if (applied == null) throw new Error('Missing ordinary peer commit attempt')
@@ -285,7 +294,7 @@ test.each(['ordinary', 'registry'] as const)(
     for (let index = 1; index < 10; index++) {
       const author = index % 2 === 0 ? f.creator : device
       const follower = index % 2 === 0 ? device : f.creator
-      await advance(author)
+      await advance(author, groupID)
       await author.connection.goOffline()
       await follower.connection.goOnline()
       await expect.poll(() => proof(follower)).toEqual(await proof(author))
@@ -293,16 +302,22 @@ test.each(['ordinary', 'registry'] as const)(
       expect(await proof(follower)).toEqual({ ...(await proof(author)) })
       onlineAdvances++
     }
-    const carol = await f.invite({ member: f.creator, permission: 'admin' })
-    await carol.peer.resync()
+    const carol = await f.invite({
+      member: f.creator,
+      identity: carolIdentity,
+      keyPackageBundle: keyPackage.value,
+      permission: 'admin',
+    })
+    await carol.peer.replay()
     await f.creator.connection.goOffline()
     await device.connection.goOnline()
-    await device.peer.resync()
+    await expect.poll(() => proof(device)).toEqual(await proof(f.creator))
     await device.close()
     await f.creator.connection.goOnline()
     for (let index = 0; index < 5; index++) {
-      await advance(f.creator)
-      await carol.peer.resync()
+      await advance(f.creator, groupID)
+      await expect.poll(() => proof(carol)).toEqual(await proof(f.creator))
+      await carol.peer.replay()
       await carol.peer
         .protocol('chat')
         .dispatch('chat/posted', { data: { label: `offline-${index}` } })
@@ -311,7 +326,7 @@ test.each(['ordinary', 'registry'] as const)(
     }
     await f.creator.close()
     await device.restart({ resync: false })
-    await device.peer.reconcileAdoptions()
+    await device.peer.replay()
     await device.peer.retryAppDelivery()
     await expect
       .poll(() =>
@@ -337,7 +352,7 @@ test.each(['ordinary', 'registry'] as const)(
     if (installedCursor == null) throw new Error('Missing restored cursor')
     await device.outbox.putCommitCursor({ ...installedCursor, stranded: true })
     await device.restart({ resync: false })
-    await device.peer.reconcileAdoptions()
+    await device.peer.replay()
     const restoredCursor = await device.outbox.getCommitCursor()
     if (restoredCursor == null) throw new Error('Missing stranded cursor')
     expect(onlineAdvances).toBe(10)
