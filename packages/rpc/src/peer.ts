@@ -2009,6 +2009,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       await adoptJournalled(entry.journal)
     }
 
+    const handleEpoch = await mls.readEpoch()
+    if (disposed) return false
+    if (entry.acceptedAs == null && handleEpoch > entry.epoch) return loseAttempt()
+
     if (entry.acceptedAs != null) {
       const accepted = asLogPosition(entry.acceptedAs)
       reconciledHead = accepted
@@ -2061,8 +2065,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       return true
     }
 
-    const handleEpoch = await mls.readEpoch()
-    if (disposed) return false
     if (handleEpoch !== entry.epoch) {
       throw new JournalEpochError(
         `commit replay: the journalled commit was framed at epoch ${entry.epoch}, and this group is now at ${handleEpoch}. A commit is adopted in onAccepted, and nowhere else.`,

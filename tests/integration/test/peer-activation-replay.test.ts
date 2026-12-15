@@ -24,10 +24,20 @@ function removal(params: { access: HandleAccess; memberDID: string }) {
   })
 }
 
-test.each(['ordinary', 'registry'] as const)(
-  'a different winner applied during refresh settles the losing journal across reopen (%s)',
-  async (variant) => {
+test.each([
+  ['ordinary', 'complete'],
+  ['registry', 'complete'],
+  ['ordinary', 'same-peer'],
+  ['registry', 'same-peer'],
+  ['ordinary', 'reopen'],
+  ['registry', 'reopen'],
+] as const)(
+  'a different winner applied during refresh settles the losing journal across reopen (%s, %s)',
+  async (variant, resume) => {
     let mode: 'healthy' | 'crash' | 'stale' = 'healthy'
+    let parentEpoch = 0
+    let interrupted = false
+    let settling = false
     const order: Array<string> = []
     const f = await activationScenario({
       variant,
@@ -38,6 +48,21 @@ test.each(['ordinary', 'registry'] as const)(
           const hub = withholdLiveCommitTraffic(adapter)
           return {
             ...hub,
+            fetchTopic: async (request) => {
+              if (
+                mode === 'stale' &&
+                resume !== 'complete' &&
+                !interrupted &&
+                f.creator.crypto.epoch() > parentEpoch
+              ) {
+                expect((await f.creator.stores.stores.anchorStore.load())?.proved?.epoch).toBe(
+                  parentEpoch + 1,
+                )
+                interrupted = true
+                throw new Error('Child fetch interrupted')
+              }
+              return hub.fetchTopic(request)
+            },
             publish: async (request) => {
               if (request.transition != null) {
                 if (mode === 'crash') throw new Error('Publication interrupted')
@@ -56,7 +81,7 @@ test.each(['ordinary', 'registry'] as const)(
             journal: {
               ...journal,
               clear: async (publishID) => {
-                if (mode === 'stale') {
+                if (settling) {
                   expect((await duties.list()).some((duty) => duty.publishID === publishID)).toBe(
                     true,
                   )
@@ -68,7 +93,7 @@ test.each(['ordinary', 'registry'] as const)(
             adoptionObligations: {
               ...duties,
               clear: async (publishID) => {
-                if (mode === 'stale') order.push('duty.clear')
+                if (settling) order.push('duty.clear')
                 await duties.clear(publishID)
               },
             },
@@ -79,7 +104,7 @@ test.each(['ordinary', 'registry'] as const)(
     await f.creator.peer.resync()
     const bob = await f.invite({ member: f.creator, permission: 'admin' })
     await bob.peer.resync()
-    const parentEpoch = f.creator.crypto.epoch()
+    parentEpoch = f.creator.crypto.epoch()
     mode = 'crash'
     await expect(
       f.creator.peer.commit({
@@ -105,11 +130,26 @@ test.each(['ordinary', 'registry'] as const)(
       }),
     })
     mode = 'stale'
+    settling = true
+    if (resume !== 'complete') {
+      await expect(f.creator.peer.replay()).rejects.toThrow('Child fetch interrupted')
+      expect(interrupted).toBe(true)
+      expect(f.creator.crypto.epoch()).toBe(parentEpoch + 1)
+      expect(await f.creator.journal.get()).toEqual(original)
+      expect(original.acceptedAs).toBeUndefined()
+      expect((await f.creator.stores.stores.anchorStore.load())?.proved?.epoch).toBe(
+        parentEpoch + 1,
+      )
+      expect(order).toEqual([])
+      mode = 'healthy'
+      if (resume === 'reopen') await f.creator.restart()
+    }
     const result = await f.creator.peer.replay()
     expect(result.lost).toEqual({ kind: original.kind, journal: original.journal })
     expect(f.creator.crypto.epoch()).toBe(parentEpoch + 1)
     expect(await f.creator.journal.get()).toBeNull()
     expect(order[0]).toBe('journal.clear')
+    settling = false
     mode = 'healthy'
     await f.creator.peer.resync()
     await f.creator.restart()

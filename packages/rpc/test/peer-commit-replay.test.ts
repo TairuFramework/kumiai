@@ -569,6 +569,7 @@ describe('restart replay closes the crash window', () => {
     ).rejects.toThrow()
     expect(alice.welcomes).toEqual(['dave'])
     expect(alice.mls.epoch()).toBe(2)
+    expect(journal.slot()?.epoch).toBe(1)
     expect(journal.slot()?.acceptedAs).toBeDefined()
 
     const restarted = makeMLSPeer({
@@ -577,8 +578,8 @@ describe('restart replay closes the crash window', () => {
       recoverySecret,
       options: { restartOf: alice, journal },
     })
-    await restarted.peer.replay()
-    await restarted.peer.replay()
+    expect(await restarted.peer.replay()).toEqual({})
+    expect(await restarted.peer.replay()).toEqual({})
 
     expect(restarted.mls.epoch()).toBe(2)
     expect(restarted.welcomes).toEqual(['dave'])
@@ -632,7 +633,7 @@ describe('restart replay closes the crash window', () => {
     await restarted.peer.dispose()
   })
 
-  test('a host that adopted outside onAccepted is refused: its commit cannot be re-sealed', async () => {
+  test('an unaccepted entry behind the installed epoch settles lost without publication', async () => {
     const hub = new FakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x3b)
     const poison = 'signed-token: carol is an admin'
@@ -645,14 +646,10 @@ describe('restart replay closes the crash window', () => {
       bodies: [poison],
     })
     const slot = journal.slot() as JournalEntry
-    seed.mls.adopt(slot.commit)
+    seed.mls.adopt(seed.mls.buildCommit([]))
     await seed.peer.dispose()
     expect(slot.epoch).toBe(1)
     expect(seed.mls.epoch()).toBe(2)
-
-    const bob = makeMLSPeer({ hub, localDID: 'bob', recoverySecret })
-    const carol = makeMLSPeer({ hub, localDID: 'carol', recoverySecret })
-    await flush()
 
     const alice = makeMLSPeer({
       hub,
@@ -664,24 +661,44 @@ describe('restart replay closes the crash window', () => {
       },
     })
 
-    await expect(alice.peer.replay()).rejects.toThrow(JournalEpochError)
-    await flush()
-
+    expect(await alice.peer.replay()).toEqual({
+      lost: { kind: 'ledger', tokens: [poison], journal: slot.journal },
+    })
     expect(commitFrames(hub, recoverySecret)).toHaveLength(0)
-    expect(journal.slot()).not.toBeNull()
-
-    const token = 'signed-token: dave is an admin'
-    await expect(
-      bob.peer.commit({ build: buildLedgerCommit({ member: bob, tokens: [token] }) }),
-    ).resolves.toEqual({})
-    await flush()
-
-    expect(bob.mls.ledgerIDs()).toEqual([memoryEntryID(token)])
-    expect(carol.mls.ledgerIDs()).toEqual([memoryEntryID(token)])
-    expect(carol.mls.epoch()).toBe(2)
+    expect(journal.slot()).toBeNull()
+    expect(alice.mls.epoch()).toBe(2)
+    expect(alice.mls.ledgerIDs()).toEqual([])
 
     await alice.peer.dispose()
-    await bob.peer.dispose()
-    await carol.peer.dispose()
+  })
+
+  test('an installed epoch below the journal epoch still refuses replay', async () => {
+    const hub = new FakeHub()
+    const recoverySecret = new Uint8Array(32).fill(0x3c)
+    const seed = makeMLSPeer({ hub, localDID: 'alice', recoverySecret })
+    await seed.peer.dispose()
+    const original = await journalledButNeverPublished(seed, {
+      expectedHead: null,
+      kind: 'ledger',
+      tokens: [],
+      bodies: [],
+    })
+    const entry = await original.get()
+    if (entry == null) throw new Error('Missing journal')
+    const journal = createMemoryCommitJournal({ slot: { ...entry, epoch: entry.epoch + 1 } })
+    const alice = makeMLSPeer({
+      hub,
+      localDID: 'alice',
+      recoverySecret,
+      options: { restartOf: seed, journal },
+    })
+    try {
+      await expect(alice.peer.replay()).rejects.toThrow(JournalEpochError)
+      expect(journal.slot()).toEqual({ ...entry, epoch: entry.epoch + 1 })
+      expect(alice.mls.epoch()).toBe(entry.epoch)
+      expect(commitFrames(hub, recoverySecret)).toHaveLength(0)
+    } finally {
+      await alice.peer.dispose()
+    }
   })
 })
