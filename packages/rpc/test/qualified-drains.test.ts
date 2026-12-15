@@ -15,6 +15,7 @@ import { createFakeCrypto } from './fixtures/fake-crypto.js'
 test('parent thirty does not cover child twenty', async () => {
   const hub = new DurableFakeHub()
   const mux = createHubMux({ hub, localDID: 'bob' })
+  mux.start()
   const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
   const sender = createFakeCrypto({ epoch: 1, localDID: 'alice' })
   const anchor = { secret: new Uint8Array(32).fill(1), epoch: 1 }
@@ -115,6 +116,7 @@ test('explicit bound gaps ignore sparse or empty metadata', async () => {
   for (const gap of [false, true]) {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     vi.spyOn(mux, 'fetchTopic').mockResolvedValue({ messages: [], oldest: '20', head: '30', gap })
     const lane = createAppLane({
       logSource: 'hub:A',
@@ -147,6 +149,7 @@ test('explicit bound gaps ignore sparse or empty metadata', async () => {
 function historyFixture() {
   const hub = new DurableFakeHub()
   const mux = createHubMux({ hub, localDID: 'bob' })
+  mux.start()
   const store = createMemoryPeerStores().appCursorStore
   const anchor = { secret: new Uint8Array(32).fill(1), epoch: 1 }
   const topicID = protocolTopic({ ...anchor, protocol: 'chat' })
@@ -599,6 +602,7 @@ test.each(['future epoch', 'different authority', 'different source'])(
 test('unanchored production drains omit authority', async () => {
   const hub = new DurableFakeHub()
   const mux = createHubMux({ hub, localDID: 'bob' })
+  mux.start()
   const store = createMemoryPeerStores().appCursorStore
   const load = vi.spyOn(store, 'load')
   const fetch = vi

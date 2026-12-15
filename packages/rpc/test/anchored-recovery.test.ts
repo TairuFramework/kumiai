@@ -169,6 +169,7 @@ async function fixture() {
       signal: new AbortController().signal,
     })
     const mux = createHubMux({ hub, localDID: 'did:key:alice' })
+    mux.start()
     onTestFinished(() => mux.dispose())
     const rearm = mux.rearmTopic
     vi.spyOn(mux, 'rearmTopic').mockImplementation((topicID) => {

@@ -299,6 +299,7 @@ function fixture(epoch = 0) {
   const onError = vi.fn()
   const controller = new AbortController()
   const mux = createHubMux({ hub, localDID: 'did:key:receiver', onReceiveEnded: () => {} })
+  mux.start()
   const createWalker = () =>
     createAnchoredCommitWalker({
       source,

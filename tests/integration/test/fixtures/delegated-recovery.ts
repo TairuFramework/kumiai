@@ -104,27 +104,32 @@ export function wireFixture(
   initialNow = Math.floor(Date.now() / 1000),
 ) {
   let now = initialNow
-  const identity = randomIdentity()
+  let identity = randomIdentity()
   const first: WireTransport = new DirectTransports()
   const transports = [first]
-  const store = createMemoryStore()
-  const hub = createHub({
-    identity,
-    signReply: true,
-    replay: { now: () => Date.now() },
-    monotonicNow: () => Date.now(),
-    store,
-    transport: first.server,
-    purge: false,
-    rateLimits: { perDID: { rate: 10000, burst: 10000 }, perTopic: { rate: 10000, burst: 10000 } },
-    now: () => now,
-  })
+  let store = createMemoryStore()
+  const makeHub = (transport: WireTransport['server']) =>
+    createHub({
+      identity,
+      signReply: true,
+      replay: { now: () => Date.now() },
+      monotonicNow: () => Date.now(),
+      store,
+      transport,
+      purge: false,
+      rateLimits: {
+        perDID: { rate: 10000, burst: 10000 },
+        perTopic: { rate: 10000, burst: 10000 },
+      },
+      now: () => now,
+    })
+  let hub = makeHub(first.server)
   let firstUsed = false
   cleanup.push(async () => {
     await hub.server.dispose()
     await Promise.all(transports.map((transport) => transport.dispose()))
   })
-  const connect = (memberIdentity: OwnIdentity) => {
+  const connect = (memberIdentity: OwnIdentity, expectation?: { hubStoreID: string }) => {
     let current = first
     const clients: Array<Client<HubProtocol>> = []
     const newClient = () => {
@@ -144,6 +149,7 @@ export function wireFixture(
     }
     const raw = new HubClient({ client: newClient() })
     const adapter = createHubLike({
+      ...expectation,
       localDID: memberIdentity.id,
       runtime: createRuntime(),
       authenticatedHub: {
@@ -168,8 +174,21 @@ export function wireFixture(
     return { raw, adapter, disconnect: () => current.dispose() }
   }
   return {
-    store,
-    identity,
+    get store() {
+      return store
+    },
+    get identity() {
+      return identity
+    },
+    replaceServer: async () => {
+      await hub.dispose()
+      await Promise.all(transports.map((transport) => transport.dispose()))
+      identity = randomIdentity()
+      store = createMemoryStore()
+      const replacement: WireTransport = new DirectTransports()
+      transports.push(replacement)
+      hub = makeHub(replacement.server)
+    },
     connect,
     now: () => now,
     advance: () => {

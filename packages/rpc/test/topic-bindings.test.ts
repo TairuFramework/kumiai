@@ -1,6 +1,6 @@
 import { deriveChainID, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import type { ChainNodeStatus } from '@kumiai/hub-protocol'
-import { TopicNotBoundError } from '@kumiai/hub-protocol'
+import { HUB_ERROR_CODES, hubErrorFromCode, TopicNotBoundError } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { createMemoryPeerStores, FakeHub } from '@kumiai/rpc-testing'
 import { toB64U } from '@sozai/codec'
@@ -14,7 +14,12 @@ import { createTopicBindings } from '../src/topic-bindings.js'
 import { createTopicResolver } from '../src/topic-resolver.js'
 import { adoptionGenesis } from './fixtures/adoption-genesis.js'
 
-function fixture() {
+function fixture(input?: {
+  bindError?: Error
+  onRefusal?: () => void
+  holdBind?: Promise<void>
+  bindEntered?: () => void
+}) {
   const genesisKey = hubKeyPairFromSeed(new Uint8Array(32).fill(1)).publicKey
   const chainID = deriveChainID(genesisKey)
   const identity: HubGroupIdentity = {
@@ -40,6 +45,9 @@ function fixture() {
   const topicID = createTopicResolver({ chainID }).resolve(toB64U(new Uint8Array(32).fill(10)))
   const bind = vi.fn(async () => {
     order.push('bind')
+    input?.bindEntered?.()
+    await input?.holdBind
+    if (input?.bindError != null) throw input.bindError
     missing = false
     return { topicIDs: [topicID] }
   })
@@ -75,14 +83,16 @@ function fixture() {
   const checkSaved = vi.fn(async () => {})
   const epochProof = vi.fn(async () => 'proof')
   const info = vi.spyOn(hub.chain, 'info')
+  const abort = new AbortController()
   const bindings = createTopicBindings({
     source: 'hub:A',
     identity,
     hub,
     localDID: 'alice',
-    signal: new AbortController().signal,
+    signal: abort.signal,
     loadTrustedCursor: load,
     onRollback: notice,
+    onRefusal: input?.onRefusal,
     installedStatus: async () => ({
       nodeID: position.nodeID,
       state: status,
@@ -100,6 +110,7 @@ function fixture() {
     },
   })
   return {
+    abort,
     bindings,
     hub,
     info,
@@ -455,6 +466,7 @@ test('production preparation precedes each guarded qualified history fetch', asy
   f.setMissing(false)
   f.setStatus('superseded')
   const mux = createHubMux({ hub: f.hub, localDID: 'alice' })
+  mux.start()
   const fetch = vi.spyOn(mux, 'fetchTopic').mockImplementation(async (params) => {
     f.order.push('fetch')
     expect(f.order.at(-2)).toBe('guard')
@@ -527,4 +539,46 @@ test('mismatched bind replies cannot establish binding evidence', async () => {
   )
   expect(await f.bindings.prepare({ tag: appTag, historical: true })).toBe('empty')
   expect(f.notice).not.toHaveBeenCalled()
+})
+
+test.each([HUB_ERROR_CODES.staleEpoch, HUB_ERROR_CODES.superseded])(
+  'a refused binding triggers installed status without replacing the original error (%s)',
+  async (code) => {
+    const error = hubErrorFromCode({ code, message: 'Authenticated bind refusal' })
+    if (error == null) throw new Error('Missing refusal error')
+    let triggered = 0
+    const f = fixture({
+      bindError: error,
+      onRefusal: () => {
+        triggered++
+      },
+    })
+    await expect(
+      f.bindings.prepare({ tag: toB64U(new Uint8Array(32).fill(10)), historical: false }),
+    ).rejects.toBe(error)
+    expect(triggered).toBe(1)
+  },
+)
+
+test('an aborted binding ignores a late authenticated refusal', async () => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const error = hubErrorFromCode({ code: HUB_ERROR_CODES.superseded, message: 'Late bind refusal' })
+  if (error == null) throw new Error('Missing refusal error')
+  let triggered = 0
+  const f = fixture({
+    bindError: error,
+    holdBind: release.promise,
+    bindEntered: () => entered.resolve(),
+    onRefusal: () => {
+      triggered++
+    },
+  })
+  const work = f.bindings.prepare({ tag: toB64U(new Uint8Array(32).fill(10)), historical: false })
+  await entered.promise
+  f.abort.abort()
+  release.resolve()
+  await expect(work).rejects.toBeInstanceOf(Error)
+  await f.bindings.drained()
+  expect(triggered).toBe(0)
 })

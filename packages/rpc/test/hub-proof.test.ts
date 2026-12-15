@@ -582,6 +582,7 @@ for (const ending of ['armed', 'replaced', 'disposed'] as const) {
     hub.subscribe = subscribe
     const failures: Array<SubscribeFailure> = []
     const mux = createHubMux({ hub, localDID: 'alice', onSubscribeFailed: (f) => failures.push(f) })
+    mux.start()
     try {
       mux.retainTopic('commit', { proof: f.manager.epochProof })
       await expect.poll(() => failures.length).toBe(1)
@@ -623,6 +624,7 @@ for (const ending of ['armed', 'replaced', 'disposed'] as const) {
     })
     const failures: Array<SubscribeFailure> = []
     const mux = createHubMux({ hub, localDID: 'alice', onSubscribeFailed: (f) => failures.push(f) })
+    mux.start()
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     try {

@@ -99,6 +99,7 @@ export type OnInboundParams = {
 }
 
 export type HubMux = {
+  start: () => void
   chain: HubChainCapability | undefined
   readonly bus: Omit<BroadcastBus, 'publish'> & {
     publish: (params: Pick<MuxPublishParams, 'topicID' | 'payload' | 'node'>) => Promise<void>
@@ -166,6 +167,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const subscriptions = new Map<string, TopicSubscription>()
   const topicOptions = new Map<string, HubSubscribeOptions | undefined>()
   const sinks = new Set<Sink>()
+  let started = false
   let disposed = false
   let disposePromise: Promise<void> | undefined
   let publishSuspended = false
@@ -277,12 +279,14 @@ export function createHubMux(params: HubMuxParams): HubMux {
   }
 
   const retain = (topicID: string, options?: HubSubscribeOptions): void => {
+    if (disposed) return
     refcount.set(topicID, (refcount.get(topicID) ?? 0) + 1)
     const previous = topicOptions.get(topicID)
     const upgraded = previous?.proof == null && options?.proof != null
     const retainedOptions =
       previous?.proof == null ? options : { ...options, proof: previous.proof }
     topicOptions.set(topicID, retainedOptions)
+    if (!started) return
     const state = subscriptions.get(topicID)
     if (state == null) {
       startSubscribe({ topicID, options: retainedOptions })
@@ -381,14 +385,14 @@ export function createHubMux(params: HubMuxParams): HubMux {
     }
   }
 
-  const subscription = hub.receive({ subscriberDID: localDID })
-  const iterator = subscription[Symbol.asyncIterator]()
+  let subscription: HubReceiveSubscription | undefined
+  let iterator: AsyncIterator<StoredMessage> | undefined
 
   const pending = new Map<string, PendingAck>()
 
   const ackUpstream = (position: DeliveryPosition): void => {
     try {
-      void Promise.resolve(subscription.ack?.(position)).catch(() => {})
+      void Promise.resolve(subscription?.ack?.(position)).catch(() => {})
     } catch {}
   }
 
@@ -424,11 +428,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
       onReceiveEnded?.(ended)
     } catch {}
   }
-  void (async () => {
+  const receive = async (activeIterator: AsyncIterator<StoredMessage>): Promise<void> => {
     while (true) {
       let result: IteratorResult<StoredMessage>
       try {
-        result = await iterator.next()
+        result = await activeIterator.next()
       } catch (error) {
         reportEnded({ error })
         return
@@ -478,7 +482,17 @@ export function createHubMux(params: HubMuxParams): HubMux {
         } catch {}
       }
     }
-  })()
+  }
+
+  const start = (): void => {
+    if (disposed || started) return
+    started = true
+    subscription = hub.receive({ subscriberDID: localDID })
+    iterator = subscription[Symbol.asyncIterator]()
+    void receive(iterator)
+    for (const topicID of refcount.keys())
+      startSubscribe({ topicID, options: topicOptions.get(topicID) })
+  }
 
   const bus: HubMux['bus'] = {
     publish: async ({ topicID, payload, node }) => {
@@ -603,6 +617,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   }
 
   return {
+    start,
     get chain() {
       return hub.chain
     },
@@ -633,7 +648,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
         }
         refcount.clear()
         listeners.clear()
-        const closed = iterator.return?.()
+        subscription?.return?.()
+        const closed = iterator?.return?.()
         if (closed != null) void Promise.resolve(closed).catch(() => {})
       })()
       return disposePromise

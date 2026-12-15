@@ -40,7 +40,16 @@ export type LogDeliveryParams = {
   deliveredLimit: number
 }
 
-export function createLogDelivery(params: LogDeliveryParams) {
+export type LogDelivery = {
+  trigger: () => void
+  beginWalk: () => number
+  certify: (epoch: number, started: number) => void
+  rejoined: (anchorEpoch: number) => void
+  removed: () => void
+  close: () => void
+}
+
+export function createLogDelivery(params: LogDeliveryParams): LogDelivery {
   const monotonicNow = params.monotonicNow ?? createRuntime().monotonicNow
   const publications = new Map<number, Publication>()
   const proven = new Set<number>()

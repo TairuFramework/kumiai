@@ -1,5 +1,6 @@
 import { type GroupHandle, serializeGroupState } from '@kumiai/mls'
 import {
+  createLedgerEntrySlot,
   createRegistryGroupCrypto,
   createRegistryHandleAccess,
   type DeleteGroupStateParams,
@@ -668,4 +669,20 @@ test('delete must preserve the store method receiver', async () => {
     scopes.store = original
     for (const entry of g.members) await entry.registry.dispose()
   }
+})
+
+test('registry access installs its ledger slot on the mutation working handle', async () => {
+  const s = await setup()
+  const entrySlot = createLedgerEntrySlot()
+  const params = {
+    registry: s.alice.registry,
+    groupID: s.groupID,
+    scope: s.alice.world.scopes.base,
+    initialEpoch: 2,
+    entrySlot,
+  }
+  const access = createRegistryHandleAccess(params)
+  await access.mutate(async (working) => {
+    expect(working.resolveLedgerEntries).toBe(entrySlot.resolve)
+  })
 })

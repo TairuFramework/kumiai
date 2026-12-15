@@ -53,11 +53,13 @@ export async function localAnchorPeer(params: { anchored: boolean; registry: boo
   const member = params.registry
     ? await createRegistryMember({ groupID: group.groupID, did: identity.id, handle: group })
     : undefined
+  const entrySlot = createLedgerEntrySlot()
   const access =
     member == null
       ? simpleHandleAccess({ handle: () => group, adopt: () => {} })
       : createRegistryHandleAccess({
           registry: member.registry,
+          entrySlot,
           groupID: group.groupID,
           initialEpoch: Number(group.epoch),
           scope: member.world.scopes.base,
@@ -71,7 +73,7 @@ export async function localAnchorPeer(params: { anchored: boolean; registry: boo
           initialEpoch: Number(group.epoch),
           runtime: createRuntime(),
         })
-  const mls = createGroupMLS({ access, identity, entrySlot: createLedgerEntrySlot() })
+  const mls = createGroupMLS({ access, identity, entrySlot })
   const serverIdentity = randomIdentity()
   const wire = new DirectTransports<
     AnyServerMessageOf<HubProtocol>,

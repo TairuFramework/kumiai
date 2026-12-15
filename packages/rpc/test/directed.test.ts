@@ -69,6 +69,7 @@ type MemberParams = {
 function member({ hub, localDID, handlers, unwrap, onWrapAAD }: MemberParams) {
   const crypto = createFakeCrypto({ localDID })
   const mux = createHubMux({ hub, localDID })
+  mux.start()
   const topicID = inboxTopic({ secret: SECRET, epoch: EPOCH, memberDID: localDID })
   const acceptor = createInboxAcceptor({
     mux,
@@ -103,6 +104,7 @@ type CallerParams = {
 function caller({ hub, localDID, memberDID, sessionID, onWrapAAD }: CallerParams) {
   const crypto = createFakeCrypto({ localDID })
   const mux = createHubMux({ hub, localDID })
+  mux.start()
   const receiveTopicID = inboxTopic({ secret: SECRET, epoch: EPOCH, memberDID: localDID })
   const created = createDirectedClient<Protocol>({
     mux,
@@ -543,6 +545,7 @@ describe('directed RPC security', () => {
     const calls: Array<number> = []
     const bobCrypto = createFakeCrypto({ localDID: 'bob' })
     const bobMux = createHubMux({ hub, localDID: 'bob' })
+    bobMux.start()
 
     let seen = 0
     const delayedUnwrap: GroupUnwrap = async (bytes) => {
@@ -594,6 +597,7 @@ describe('directed RPC security', () => {
 
 test('directed requests and delayed acceptor replies forward the complete sealed frame', async () => {
   const mux = createHubMux({ hub: new FakeHub(), localDID: 'alice' })
+  mux.start()
   const published: Array<{ topicID: string; payload: Uint8Array; node?: string }> = []
   const publish = mux.mailbox.publish
   mux.mailbox.publish = async (frame) => {
@@ -690,6 +694,7 @@ test('directed requests and delayed acceptor replies forward the complete sealed
 
 test('unrouted replies preserve sealing nodes after asynchronous preparation', async () => {
   const mux = createHubMux({ hub: new FakeHub(), localDID: 'alice' })
+  mux.start()
   const sealed = { topicID: 'final:bob', payload: new Uint8Array([1]), node: 'parent' }
   let deliver: ((message: OpenedInbound) => void) | undefined
   let sent: unknown

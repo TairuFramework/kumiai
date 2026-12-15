@@ -71,6 +71,7 @@ test('frameCapBeforeSideEffects', async () => {
 test('all publishing routes reject oversized final payloads', async () => {
   const hub = new FakeHub()
   const mux = createHubMux({ hub, localDID: 'alice' })
+  mux.start()
   mux.retainTopic('topic:frames')
   try {
     const payload = new Uint8Array(MAX_RAW_BYTES + 1)
@@ -120,6 +121,7 @@ test('public frame guard checks the payload view at the base64 boundary', () => 
 test('control reply limits include handshake and request framing', async () => {
   const hub = new FakeHub()
   const mux = createHubMux({ hub, localDID: 'alice' })
+  mux.start()
   mux.retainTopic('topic:replies')
   try {
     const requestID = 'reply-request'

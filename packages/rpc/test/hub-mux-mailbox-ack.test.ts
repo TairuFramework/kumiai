@@ -20,6 +20,7 @@ describe('the mailbox facade relays its ack', () => {
   test('a scoped receive acks the frame it read', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     mux.mailbox.subscribe({ subscriberDID: 'bob', topicID: 'topic:x' })
     const subscription = mux.mailbox.receive({ subscriberDID: 'bob', topicID: 'topic:x' })
@@ -46,6 +47,7 @@ describe('the mailbox facade relays its ack', () => {
   test('a scoped receive is not a holder for another topic', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     mux.mailbox.subscribe({ subscriberDID: 'bob', topicID: 'topic:x' })
     mux.mailbox.receive({ subscriberDID: 'bob', topicID: 'topic:x' })
@@ -77,6 +79,7 @@ describe('the mailbox facade relays its ack', () => {
   test('closing after receiving a message abandons the claim rather than acking it', async () => {
     const { hub: wrappedHub, ackCalls } = hubCountingAcks(new DurableFakeHub())
     const mux = createHubMux({ hub: wrappedHub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     mux.mailbox.subscribe({ subscriberDID: 'bob', topicID: 'topic:x' })
     const subscription = mux.mailbox.receive({ subscriberDID: 'bob', topicID: 'topic:x' })
@@ -101,6 +104,7 @@ describe('the mailbox facade relays its ack', () => {
   test('closing with a frame still queued and never read produces no upstream ack', async () => {
     const { hub: wrappedHub, ackCalls } = hubCountingAcks(new DurableFakeHub())
     const mux = createHubMux({ hub: wrappedHub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     mux.mailbox.subscribe({ subscriberDID: 'bob', topicID: 'topic:x' })
     const subscription = mux.mailbox.receive({ subscriberDID: 'bob', topicID: 'topic:x' })
@@ -128,6 +132,7 @@ describe('the mailbox facade relays its ack', () => {
   test("the consumer's explicit ack still produces exactly one upstream ack", async () => {
     const { hub: wrappedHub, ackCalls } = hubCountingAcks(new DurableFakeHub())
     const mux = createHubMux({ hub: wrappedHub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     mux.mailbox.subscribe({ subscriberDID: 'bob', topicID: 'topic:x' })
     const subscription = mux.mailbox.receive({ subscriberDID: 'bob', topicID: 'topic:x' })
@@ -154,6 +159,7 @@ describe('the mailbox facade relays its ack', () => {
   test('a closed sink does not strand a co-held entry', async () => {
     const { hub: wrappedHub, ackCalls } = hubCountingAcks(new DurableFakeHub())
     const mux = createHubMux({ hub: wrappedHub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     mux.mailbox.subscribe({ subscriberDID: 'bob', topicID: 'topic:x' })
     const a = mux.mailbox.receive({ subscriberDID: 'bob', topicID: 'topic:x' })
@@ -185,6 +191,7 @@ describe('the mailbox facade relays its ack', () => {
   test('acking a sequenceID after its sink already closed produces no upstream ack', async () => {
     const { hub: wrappedHub, ackCalls } = hubCountingAcks(new DurableFakeHub())
     const mux = createHubMux({ hub: wrappedHub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     mux.mailbox.subscribe({ subscriberDID: 'bob', topicID: 'topic:x' })
     const subscription = mux.mailbox.receive({ subscriberDID: 'bob', topicID: 'topic:x' })

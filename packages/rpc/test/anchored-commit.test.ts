@@ -271,36 +271,39 @@ test('preserves exact signed handover and successor duty evidence', async () => 
     statement: {
       kind: 'controllerHandover',
       chainID: deriveChainID(h.identity.anchor.genesisKey),
-      epoch: 1,
+      epoch: 0,
       index: 1,
       controllerKey: successor.publicKey,
     },
   })
-  h.pending.signRotation = async (transcript) => {
-    const parent = h.parentKey.publicKey
-    const chainID = transcript.chainID
-    const childKey = hubKeyPairFromSeed(new Uint8Array(32).fill(4)).publicKey
-    const parentNode = deriveNodeID({ chainID, publicKey: parent })
-    return {
-      parent: parentNode,
-      child: h.child,
-      childKey,
-      epoch: 1,
-      handover,
-      signed: signHubStatement({
-        secretKey: h.parentKey.secretKey,
-        statement: {
-          ...transcript,
-          kind: 'rotation',
-          parent: parentNode,
-          epoch: 1,
-          childKey,
-          handover: digestSignedHubStatement(handover),
-        },
-      }),
-    }
+  const pending: typeof h.pending = {
+    ...h.pending,
+    signRotation: async (transcript) => {
+      const parent = h.parentKey.publicKey
+      const chainID = transcript.chainID
+      const childKey = hubKeyPairFromSeed(new Uint8Array(32).fill(4)).publicKey
+      const parentNode = deriveNodeID({ chainID, publicKey: parent })
+      return {
+        parent: parentNode,
+        child: h.child,
+        childKey,
+        epoch: 1,
+        handover,
+        signed: signHubStatement({
+          secretKey: h.parentKey.secretKey,
+          statement: {
+            ...transcript,
+            kind: 'rotation',
+            parent: parentNode,
+            epoch: 1,
+            childKey,
+            handover: digestSignedHubStatement(handover),
+          },
+        }),
+      }
+    },
   }
-  const fields = await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+  const fields = await h.lane.prepare({ pending, publishID: 'publish' })
   expect(fields.transition?.handover).toEqual(encodeSignedHubStatement(handover))
   expect((await h.obligations.list())[0]?.handover).toEqual({
     index: 1,

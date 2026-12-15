@@ -93,7 +93,10 @@ export async function checkAdoption({
   }
   const unknown = async (position: { nodeID: string; epoch: number }) => {
     const proved = await proof()
-    if (proved != null && position.epoch >= proved.epoch) rollback(position)
+    if (proved == null) return
+    if (proved.nodeID === position.nodeID) rollback(position)
+    const info = await lookup([proved.nodeID])
+    if (requestedNodes(info, [proved.nodeID]).get(proved.nodeID)?.state === null) rollback(position)
   }
   const lookup = async (nodes?: Array<string>): Promise<HubChainInfo> => {
     fresh()

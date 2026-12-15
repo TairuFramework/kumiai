@@ -50,6 +50,7 @@ export type ReadHandleParams<T, TScope> = {
 }
 
 export type WithHandleReplacingParams<T, TScope> = {
+  options?: HandleCallOptions
   groupID: string
   fn: (
     handle: GroupHandle,

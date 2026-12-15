@@ -56,6 +56,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
       localDID: 'bob',
       onReceiveEnded: (event) => ended.push(event),
     })
+    mux.start()
 
     const got: Array<string> = []
     mux.onInbound({ topicID: 'topic:x', listener: (message) => got.push(message.sequenceID) })
@@ -81,6 +82,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
       localDID: 'bob',
       onReceiveEnded: (event) => ended.push(event),
     })
+    mux.start()
     mux.onInbound({ topicID: 'topic:x', listener: () => {} })
     await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })
     await flush()
@@ -107,6 +109,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
         hub: wrapped.hub,
         localDID: 'bob',
       })
+      mux.start()
       mux.onInbound({ topicID: 'topic:x', listener: () => {} })
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })
       await flush()
@@ -137,6 +140,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
         localDID: 'bob',
         onReceiveEnded: (event) => ended.push(event),
       })
+      mux.start()
       mux.onInbound({ topicID: 'topic:x', listener: () => {} })
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })
       await flush()
@@ -176,6 +180,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
         hub: wrapped.hub,
         localDID: 'bob',
       })
+      mux.start()
       mux.onInbound({ topicID: 'topic:x', listener: () => {} })
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })
       await flush()
@@ -205,6 +210,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
         hub: wrapped.hub,
         localDID: 'bob',
       })
+      mux.start()
       mux.onInbound({ topicID: 'topic:x', listener: () => {} })
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })
       await flush()
@@ -228,6 +234,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
       localDID: 'bob',
       onReceiveEnded: (event) => ended.push(event),
     })
+    mux.start()
     const got: Array<string> = []
     mux.onInbound({ topicID: 'topic:x', listener: (message) => got.push(message.sequenceID) })
     await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })

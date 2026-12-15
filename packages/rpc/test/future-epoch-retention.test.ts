@@ -175,6 +175,7 @@ test('future mailbox frames stay unacknowledged within existing limits', async (
     }
   })
   const mux = createHubMux({ hub, localDID: 'bob' })
+  mux.start()
   const receiver = createFakeCrypto({ epoch: 1, localDID: 'bob' })
   const sender = createFakeCrypto({ epoch: 2, localDID: 'alice' })
   const redelivered: Array<Uint8Array> = []
@@ -211,6 +212,7 @@ test('future mailbox frames stay unacknowledged within existing limits', async (
 test('advancing past an unopened mailbox epoch may discard the frame without a mailbox barrier', async () => {
   const hub = new DurableFakeHub()
   const mux = createHubMux({ hub, localDID: 'bob' })
+  mux.start()
   const receiver = createFakeCrypto({ epoch: 3, localDID: 'bob' })
   const sender = createFakeCrypto({ epoch: 2, localDID: 'alice' })
   const delivered = vi.fn()

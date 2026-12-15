@@ -260,6 +260,7 @@ export async function mlsControllerHistory({
   const access = registryPath
     ? createRegistryHandleAccess({
         registry,
+        entrySlot: alice.slot,
         groupID: alice.handle.groupID,
         scope: world.scopes.base,
         initialEpoch: Number(alice.handle.epoch),

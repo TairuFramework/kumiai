@@ -249,7 +249,9 @@ with 0.10 peers. See the `@kumiai/rpc` README for the delivery and retention bou
 `GroupMLS.processCommit` is handed a `resolveLedgerEntries` scoped to **one** commit's frame - the
 signed ledger-entry bodies ride that frame and nowhere else. But `GroupHandle` takes its resolver
 once, in `GroupOptions`, and offers no way to change it afterwards. So the indirection has to be
-installed when the group is _built_:
+installed when the group is _built_. Registry-backed hosts pass the same slot to
+`createRegistryHandleAccess({ entrySlot, ... })` and `createGroupMLS({ entrySlot, ... })`
+so registry mutations install it on restored working handles:
 
 ```ts
 import {

@@ -1,5 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
-import { HUB_ERROR_CODES, hubErrorCodeOf } from '@kumiai/hub-protocol'
+import { type ChainNodeStatus, HUB_ERROR_CODES, hubErrorCodeOf } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { getBackoffDelay } from '@sozai/async'
 import { getReporter } from '@sozai/log'
@@ -16,6 +16,7 @@ import type {
   OnSecurityNotice,
   SecurityNotice,
 } from './adoption-types.js'
+import { requestedNodes, validateInfo } from './adoption-validation.js'
 import type { AnchorSlotQueue } from './anchor-slot.js'
 import { HubActivationError, PeerDisposedError } from './errors.js'
 import { createHostBoundary } from './host-boundary.js'
@@ -27,6 +28,7 @@ import type { InstalledNodeWatcher } from './node-status.js'
 export type AnchoredLifecycle = {
   checkInLane(params: { trigger: AdoptionTrigger }): Promise<void>
   check(params: { trigger: AdoptionTrigger }): Promise<void>
+  catchUp(status: ChainNodeStatus): void
   reconcileAdoptions(): Promise<AdoptionResult>
   assertPublishing(): void
   disconnect(): void
@@ -71,6 +73,8 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
   let classified = false
   let classificationRevision = 0
   let watcher: InstalledNodeWatcher | undefined
+  let watchedNode: string | undefined
+  let catchingUp: number | undefined
   let coordinator: AdoptionCoordinator | undefined
   let retirement = Promise.resolve()
   let pending:
@@ -257,6 +261,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
         throw new HubActivationError({ phase: 'proof', cause: 'Installed proof is not durable' })
       const currentWatcher = params.watcher()
       watcher = currentWatcher
+      watchedNode = position.nodeID
       currentWatcher.replace({ ...position, root: position.nodeID === rootNodeID })
       const status = await currentWatcher.check()
       fresh()
@@ -440,6 +445,88 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
   return {
     checkInLane: (request) => track(inLane(request, false)),
     check,
+    catchUp(status) {
+      if (
+        status.state !== 'superseded' ||
+        status.nodeID !== watchedNode ||
+        disposed ||
+        params.signal.aborted ||
+        !connected ||
+        securityBlocked ||
+        checking ||
+        pending?.generation === generation ||
+        catchingUp === generation
+      )
+        return
+      const version = generation
+      const chain = params.hub.chain
+      const audience = chain == null ? '' : normalizeDID(chain.audience)
+      const fresh = () => assertCurrent({ version, chain, audience })
+      catchingUp = version
+      publishing = false
+      authorised = undefined
+      const operation = track(
+        params.runInLane(async () => {
+          fresh()
+          if (coordinator == null || chain == null) return
+          await params.proofs.proveInstalled()
+          fresh()
+          const result = await coordinator.checkInLane({ trigger: 'timer' })
+          fresh()
+          const position = await params.proofs.position()
+          fresh()
+          if (position.nodeID === status.nodeID || result.state !== 'ready') return
+          const saved = (await params.slots.load())?.proved
+          fresh()
+          if (
+            saved?.nodeID !== position.nodeID ||
+            saved.epoch !== position.epoch ||
+            saved.chainID !== identity.chainID ||
+            saved.audience !== audience
+          )
+            throw new HubActivationError({
+              phase: 'proof',
+              cause: 'Installed proof is not durable',
+            })
+          const info = await chain.info({ chainID: identity.chainID, nodes: [position.nodeID] })
+          fresh()
+          validateInfo(info, identity.anchor.genesisKey)
+          if (requestedNodes(info, [position.nodeID]).get(position.nodeID)?.state !== 'live') return
+          await params.prepare()
+          fresh()
+          await params.activate()
+          fresh()
+          const finalPosition = await params.proofs.position()
+          fresh()
+          if (
+            finalPosition.nodeID !== position.nodeID ||
+            finalPosition.epoch !== position.epoch ||
+            coordinator.state() !== 'ready'
+          )
+            throw new HubActivationError({
+              phase: 'proof',
+              cause: 'Installed position changed during activation',
+            })
+          watchedNode = position.nodeID
+          watcher?.replace({ ...position, root: false })
+          failure = undefined
+          attempt = 0
+          clearTimer()
+          authorised = { chain, audience, nodeID: position.nodeID, epoch: position.epoch }
+          publishing = true
+        }),
+      )
+      void operation.then(
+        () => {
+          if (catchingUp === version) catchingUp = undefined
+        },
+        (error) => {
+          if (catchingUp === version) catchingUp = undefined
+          if (!disposed && connected && version === generation)
+            notifyHost(onError, { error, trigger: 'timer' })
+        },
+      )
+    },
     reconcileAdoptions() {
       if (disposed) return Promise.reject(new PeerDisposedError('Anchored lifecycle is disposed'))
       if (hostRequest?.generation === generation) return hostRequest.promise

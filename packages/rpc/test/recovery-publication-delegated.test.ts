@@ -735,6 +735,7 @@ test.each(['localFactory', 'hub'] as const)(
         if (connectionBlocked) throw connectionError
       },
     })
+    mux.start()
     onTestFinished(() => mux.dispose())
     let installed = false
     const factory = vi.fn(async () => {

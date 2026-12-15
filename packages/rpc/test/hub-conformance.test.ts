@@ -75,6 +75,7 @@ function createMuxMailboxHub(options: {
     localDID: MUX_LOCAL_DID,
     onSubscribeFailed: () => {},
   })
+  mux.start()
   muxInstances.push(mux)
   return Object.assign(mux.mailbox, {
     redeliver: () => inner.redeliver(MUX_LOCAL_DID),

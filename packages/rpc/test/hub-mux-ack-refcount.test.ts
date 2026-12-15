@@ -18,6 +18,7 @@ describe('the mux refcounts acks across its holders', () => {
       }),
       localDID: 'bob',
     })
+    mux.start()
     mux.retainTopic('topic:early')
     await hub.publish({ senderDID: 'alice', topicID: 'topic:early', payload: payload() })
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -57,6 +58,7 @@ describe('the mux refcounts acks across its holders', () => {
   test('the first listener owns every unmatched frame even when registration re-enters', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     try {
       mux.retainTopic('topic:early')
       await hub.publish({ senderDID: 'alice', topicID: 'topic:early', payload: payload() })
@@ -89,6 +91,7 @@ describe('the mux refcounts acks across its holders', () => {
     let clock = 1000
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', ackTTLMs: 60_000, monotonicNow: () => clock })
+    mux.start()
     try {
       mux.retainTopic('topic:early')
       await hub.publish({ senderDID: 'alice', topicID: 'topic:early', payload: payload() })
@@ -116,6 +119,7 @@ describe('the mux refcounts acks across its holders', () => {
   test('one holder acking does not ack upstream while another still holds the message', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     let ackFirst: (() => void) | undefined
     let ackSecond: (() => void) | undefined
@@ -150,6 +154,7 @@ describe('the mux refcounts acks across its holders', () => {
   test('a holder acking twice does not free a message another holder still holds', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     let ackFirst: (() => void) | undefined
     mux.onInbound({
@@ -175,6 +180,7 @@ describe('the mux refcounts acks across its holders', () => {
   test('a message no holder is interested in is left pending, not acked', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
     mux.retainTopic('topic:unwatched')
     await flush()
 
@@ -193,6 +199,7 @@ describe('the mux refcounts acks across its holders', () => {
     await hub.publish({ senderDID: 'alice', topicID: 'topic:inbox', payload: payload() })
 
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
     await flush()
 
     hub.redeliver('bob')
@@ -222,6 +229,7 @@ describe('the mux refcounts acks across its holders', () => {
       onSubscribeFailed: () => {},
       ackTTLMs: 0,
     })
+    mux.start()
 
     let ackFirst: (() => void) | undefined
     mux.onInbound({
@@ -247,6 +255,7 @@ describe('the mux refcounts acks across its holders', () => {
   test('a listener acking synchronously does not free a message a live sink still holds', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
     const sub = mux.mailbox.receive({ subscriberDID: 'bob' })
     void (async () => {
       for await (const _ of sub) {
@@ -273,6 +282,7 @@ describe('the mux refcounts acks across its holders', () => {
       throw new Error('ack boom')
     })
     const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    mux.start()
 
     const received: Array<string> = []
     mux.onInbound({

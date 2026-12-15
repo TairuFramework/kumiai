@@ -174,7 +174,7 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
         })
         if (
           !sameKey(statement.chainID, transcript.chainID) ||
-          statement.epoch !== signed.epoch ||
+          statement.epoch !== epoch ||
           statement.index !== local.index + 1
         )
           protocol('Signed handover differs from rotation')

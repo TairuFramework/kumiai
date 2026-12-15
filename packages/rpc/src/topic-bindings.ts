@@ -31,6 +31,7 @@ export type TopicBindingsParams = {
   installedStatus: () => Promise<ChainNodeStatus>
   loadTrustedCursor: (key: AppCursorKey) => Promise<string | null>
   onRollback: (proved: ProvedPosition) => void
+  onRefusal?: () => void
   signal: AbortSignal
 }
 
@@ -150,7 +151,15 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
         await proofs.epochProof()
         await check()
         if (options.tag == null) return fail('Missing binding tag')
-        const result = await chain.bind({ chainID: identity.chainID, tags: [options.tag] })
+        const result = await chain
+          .bind({ chainID: identity.chainID, tags: [options.tag] })
+          .catch(async (error: unknown) => {
+            await check()
+            const code = hubErrorCodeOf(error)
+            if (code === HUB_ERROR_CODES.staleEpoch || code === HUB_ERROR_CODES.superseded)
+              params.onRefusal?.()
+            throw error
+          })
         await check()
         if (result.topicIDs.length !== 1 || result.topicIDs[0] !== options.topicID)
           return fail('Binding returned a different topic')

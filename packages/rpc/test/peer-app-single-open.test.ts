@@ -52,6 +52,7 @@ test('restored retired records survive failed guards without handler delivery or
   const { createHubMux } = await import('../src/hub-mux.js')
   const hub = new DurableFakeHub()
   const mux = createHubMux({ hub, localDID: 'bob' })
+  mux.start()
   const completed: Array<string> = []
   const records = [
     {
@@ -119,6 +120,7 @@ test.each(['current', 'retired', 'unknown'])(
     const { vi } = await import('vitest')
     const hub = new DurableFakeHub()
     const mux = createHubMux({ hub, localDID: 'bob' })
+    mux.start()
     const record = {
       frame: {
         id: kind,

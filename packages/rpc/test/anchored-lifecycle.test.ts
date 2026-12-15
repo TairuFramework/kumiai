@@ -533,6 +533,7 @@ async function composeStartupHistory(f: Awaited<ReturnType<typeof fixture>>) {
     localDID,
     assertPublishing: () => f.lifecycle.assertPublishing(),
   })
+  mux.start()
   const listener = vi.spyOn(mux, 'onInbound')
   const appLane = createAppLane({
     logSource: source,
@@ -875,6 +876,7 @@ test('propagation and stale epoch retries preserve queued work', async () => {
     localDID: 'did:peer:4zAlice',
     assertPublishing: () => f.lifecycle.assertPublishing(),
   })
+  mux.start()
   const attemptQueuedWork = async (attempts: number) => {
     const queue = createAppOutboxAcceptance({
       outbox,
@@ -1802,4 +1804,110 @@ test('a transient host failure after an advance closes authority and schedules l
   expect(f.durable().proved?.nodeID).toBe(f.child)
   expect(f.watcher).toHaveBeenCalledTimes(2)
   expect(() => f.lifecycle.assertPublishing()).not.toThrow()
+})
+
+test('superseded statuses share one catch-up pass without recursive checks or queued work', async () => {
+  vi.useFakeTimers()
+  const f = await fixture()
+  await f.lifecycle.check({ trigger: 'startup' })
+  await f.runInLane(async () => {})
+  f.catchUp.mockClear()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const status: ChainNodeStatus = {
+    nodeID: f.installed,
+    state: 'superseded',
+    adoptedChild: f.child,
+    head: null,
+  }
+  const watcher = f.watcher.mock.results[0]?.value
+  if (watcher == null) throw new Error('Missing watcher')
+  const check = vi.spyOn(watcher, 'check')
+  f.statuses.mockImplementation((value) => {
+    if (value.state === 'superseded') f.lifecycle.catchUp(value)
+  })
+  f.catchUp.mockImplementationOnce(async () => {
+    entered.resolve()
+    f.statuses(status)
+    await release.promise
+    return 'complete'
+  })
+  f.lifecycle.catchUp(status)
+  await expect.poll(() => f.catchUp.mock.calls.length).toBe(1)
+  await entered.promise
+  f.lifecycle.catchUp(status)
+  release.resolve()
+  await f.runInLane(async () => {})
+  await f.runInLane(async () => {})
+  expect(f.catchUp).toHaveBeenCalledOnce()
+  expect(check).not.toHaveBeenCalled()
+  expect(f.notices).toEqual([])
+  expect(f.watcher).toHaveBeenCalledOnce()
+  expect(vi.getTimerCount()).toBe(1)
+})
+
+test('a failed superseded pass keeps its watcher and retries activation on the next status', async () => {
+  vi.useFakeTimers()
+  const f = await fixture()
+  await f.lifecycle.check({ trigger: 'startup' })
+  await f.runInLane(async () => {})
+  const status: ChainNodeStatus = {
+    nodeID: f.installed,
+    state: 'superseded',
+    adoptedChild: f.child,
+    head: null,
+  }
+  f.nodes.set(f.installed, status)
+  f.catchUp.mockImplementationOnce(async () => {
+    f.mls.adopt(f.mls.buildCommit())
+    await f.proofs.proveInstalled()
+    return 'complete'
+  })
+  f.activate.mockRejectedValueOnce(new Error('runtime unavailable'))
+  f.lifecycle.catchUp(status)
+  await f.runInLane(async () => {})
+  expect(() => f.lifecycle.assertPublishing()).toThrow()
+  expect(f.errors.map(String)).toEqual(['Error: runtime unavailable'])
+  expect(f.notices).toEqual([])
+  expect(f.watcher).toHaveBeenCalledOnce()
+  expect(vi.getTimerCount()).toBe(1)
+  f.lifecycle.catchUp(status)
+  await f.runInLane(async () => {})
+  expect(() => f.lifecycle.assertPublishing()).not.toThrow()
+  expect(f.durable().proved?.nodeID).toBe(f.child)
+  expect(f.watcher).toHaveBeenCalledOnce()
+  expect(vi.getTimerCount()).toBe(1)
+})
+
+test('disposal cancels a held superseded pass and draining waits for its work', async () => {
+  const f = await fixture()
+  await f.lifecycle.check({ trigger: 'startup' })
+  await f.runInLane(async () => {})
+  f.activate.mockClear()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  f.catchUp.mockImplementationOnce(async () => {
+    entered.resolve()
+    await release.promise
+    return 'complete'
+  })
+  f.lifecycle.catchUp({
+    nodeID: f.installed,
+    state: 'superseded',
+    adoptedChild: f.child,
+    head: null,
+  })
+  await entered.promise
+  f.lifecycle.dispose()
+  let drained = false
+  const draining = f.lifecycle.drained().then(() => {
+    drained = true
+  })
+  await Promise.resolve()
+  expect(drained).toBe(false)
+  release.resolve()
+  await draining
+  expect(f.activate).not.toHaveBeenCalled()
+  expect(f.errors).toEqual([])
+  expect(f.notices).toEqual([])
 })

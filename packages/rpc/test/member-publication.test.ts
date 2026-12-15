@@ -38,6 +38,7 @@ function fixture(
     return subscribe(params)
   })
   const mux = createHubMux({ hub, localDID: 'alice' })
+  mux.start()
   const base = createFakeCrypto({ epoch: 1, localDID: 'alice' })
   const anchor = { secret: new Uint8Array(32).fill(1), epoch: 1 }
   let state = { nodeID: 'parent', epoch: 1, handle: {} }

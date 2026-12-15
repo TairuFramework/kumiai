@@ -223,6 +223,7 @@ export async function recoveryFlowFixture(
   })
   const waiters = new Map<string, ConfirmationWaiter>()
   const mux = createHubMux({ hub: adapter, localDID: device.id, subscribeRetryDelaysMs: [] })
+  mux.start()
   onTestFinished(() => mux.dispose())
   const rearm = mux.rearmTopic
   vi.spyOn(mux, 'rearmTopic').mockImplementation((topicID) => {

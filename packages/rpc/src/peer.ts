@@ -2,7 +2,12 @@ import type { ProtocolDefinition } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import { defaultJitter, encodeEventFrame } from '@kumiai/broadcast'
 import { encodeSignedHubStatement } from '@kumiai/hub-chain'
-import type { ChainNodeStatus, StoredMessage } from '@kumiai/hub-protocol'
+import {
+  type ChainNodeStatus,
+  HUB_ERROR_CODES,
+  hubErrorCodeOf,
+  type StoredMessage,
+} from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { fromB64U, toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
@@ -17,7 +22,11 @@ import { type AnchoredLifecycle, createAnchoredLifecycle } from './anchored-life
 import { type AnchoredRecoveryFlow, createAnchoredRecoveryFlow } from './anchored-recovery-flow.js'
 import { type AnchoredCommitWalker, createAnchoredCommitWalker } from './anchored-walk.js'
 import { type AppDeliveryResumed, type AppDeliveryStalled, createAppLane } from './app-lane.js'
-import { type CommitCursor, createAppOutboxAcceptance } from './app-outbox.js'
+import {
+  type AppOutboxAcceptance,
+  type CommitCursor,
+  createAppOutboxAcceptance,
+} from './app-outbox.js'
 import {
   type AppliedCommit,
   classifyCommit,
@@ -79,7 +88,12 @@ import {
 import { createHubMux, type HubMux } from './hub-mux.js'
 import { createHubProofManager, type HubProofManager, hubPublicationProof } from './hub-proof.js'
 import { createCommitEntryResolvers, sealCommitCompanion } from './ledger-entries.js'
-import { checkedFetchResult, createLogDelivery, type EpochFloor } from './log-delivery.js'
+import {
+  checkedFetchResult,
+  createLogDelivery,
+  type EpochFloor,
+  type LogDelivery,
+} from './log-delivery.js'
 import { createInstalledNodeWatcher, type InstalledNodeWatcher } from './node-status.js'
 import { createEpochRuntime } from './peer-epoch.js'
 import {
@@ -311,13 +325,21 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       return transport.events
     },
     info: readHubInfo,
-    publish: (request) =>
-      transport.publish({
-        ...request,
-        ...(hubIdentity == null || proofs == null
-          ? {}
-          : { proof: hubPublicationProof({ identity: hubIdentity, proofs, request }) }),
-      }),
+    publish: async (request) => {
+      try {
+        return await transport.publish({
+          ...request,
+          ...(hubIdentity == null || proofs == null
+            ? {}
+            : { proof: hubPublicationProof({ identity: hubIdentity, proofs, request }) }),
+        })
+      } catch (error) {
+        const code = hubErrorCodeOf(error)
+        if (code === HUB_ERROR_CODES.staleEpoch || code === HUB_ERROR_CODES.superseded)
+          watcher?.trigger()
+        throw error
+      }
+    },
     subscribe: (request) =>
       transport.subscribe({
         ...request,
@@ -709,111 +731,115 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   const { buildEpoch, teardownEpoch, rebuildEpoch, epochSettled, surfaceFor, sealForSegment } =
     epochRuntime
 
-  const appOutboxAcceptance =
-    mls == null
-      ? undefined
-      : createAppOutboxAcceptance({
-          outbox: params.appOutbox,
-          limit: params.appOutboxLimit,
-          admission: () => mls.sendAdmission(),
-        })
-
+  let appOutboxAcceptance: AppOutboxAcceptance | undefined
+  let logDelivery: LogDelivery | undefined
   let floor: EpochFloor = { epoch: crypto.epoch(), position: null, covered: true }
   let locallyRemoved = false
-  const logDelivery =
-    appOutboxAcceptance == null || mls == null
-      ? undefined
-      : createLogDelivery({
-          monotonicNow,
-          queue: appOutboxAcceptance,
-          ready: async () => {
-            await ready
-            if (heldJournalID != null) {
+  const initAppDelivery = (): void => {
+    appOutboxAcceptance =
+      mls == null
+        ? undefined
+        : createAppOutboxAcceptance({
+            outbox: params.appOutbox,
+            limit: params.appOutboxLimit,
+            admission: () => mls.sendAdmission(),
+          })
+
+    logDelivery =
+      appOutboxAcceptance == null || mls == null
+        ? undefined
+        : createLogDelivery({
+            monotonicNow,
+            queue: appOutboxAcceptance,
+            ready: async () => {
+              await ready
+              if (heldJournalID != null) {
+                await runSerial(async () => {
+                  if (await replayJournal()) await rebuildEpoch()
+                })
+              }
+            },
+            floor: () => floor,
+            held: () =>
+              logSendsHeld() ||
+              locallyRemoved ||
+              isStranded() ||
+              anchorRecoveryPending ||
+              sealBarrier != null ||
+              sealError != null ||
+              activeRecovery != null ||
+              !mls.sendAdmission().admissible,
+            probe: async () => {
+              if (commitTopicID == null) throw new Error('Commit topic is unavailable')
+              const result = checkedFetchResult(
+                await mux.fetchTopic({
+                  topicID: commitTopicID,
+                  ...(floor.position != null ? { after: floor.position } : {}),
+                  limit: 1,
+                }),
+              )
+              commitLogHead = result.head == null ? null : asLogPosition(result.head)
+              return result
+            },
+            pull: async () => {
               await runSerial(async () => {
                 if (await replayJournal()) await rebuildEpoch()
+                await ensureLedger(monotonicNow() + recoveryTimeoutMs)
+                await reconcileCommits()
               })
-            }
-          },
-          floor: () => floor,
-          held: () =>
-            logSendsHeld() ||
-            locallyRemoved ||
-            isStranded() ||
-            anchorRecoveryPending ||
-            sealBarrier != null ||
-            sealError != null ||
-            activeRecovery != null ||
-            !mls.sendAdmission().admissible,
-          probe: async () => {
-            if (commitTopicID == null) throw new Error('Commit topic is unavailable')
-            const result = checkedFetchResult(
-              await mux.fetchTopic({
-                topicID: commitTopicID,
-                ...(floor.position != null ? { after: floor.position } : {}),
-                limit: 1,
-              }),
-            )
-            commitLogHead = result.head == null ? null : asLogPosition(result.head)
-            return result
-          },
-          pull: async () => {
-            await runSerial(async () => {
-              if (await replayJournal()) await rebuildEpoch()
-              await ensureLedger(monotonicNow() + recoveryTimeoutMs)
-              await reconcileCommits()
-            })
-            await healIfRequested()
-          },
-          heal: async () => {
-            healRequested = true
-            await healIfRequested()
-          },
-          seal: async (entry) => {
-            while (true) {
-              const at = anchor
-              const frame = await sealForSegment({
-                name: entry.protocol,
-                bytes: entry.data,
-                intent: 'log',
-              })
-              const epoch = crypto.frameEpoch(frame.payload)
-              const snapshot = floor
-              const admission = mls.sendAdmission()
-              if (anchor !== at || sealBarrier != null || snapshot.epoch !== epoch) continue
-              if (sealError != null) throw sealError
-              if (!admission.admissible || admission.epoch !== epoch) {
-                throw new Error('Application admission snapshot moved')
+              await healIfRequested()
+            },
+            heal: async () => {
+              healRequested = true
+              await healIfRequested()
+            },
+            seal: async (entry) => {
+              while (true) {
+                const at = anchor
+                const frame = await sealForSegment({
+                  name: entry.protocol,
+                  bytes: entry.data,
+                  intent: 'log',
+                })
+                const epoch = crypto.frameEpoch(frame.payload)
+                const snapshot = floor
+                const admission = mls.sendAdmission()
+                if (anchor !== at || sealBarrier != null || snapshot.epoch !== epoch) continue
+                if (sealError != null) throw sealError
+                if (!admission.admissible || admission.epoch !== epoch) {
+                  throw new Error('Application admission snapshot moved')
+                }
+                return { ...frame, floor: snapshot }
               }
-              return { ...frame, floor: snapshot }
-            }
-          },
-          put: (entry) => params.appOutbox.put(entry),
-          publish: (frame) => {
-            if (logSendsHeld()) return null
-            let settle = (): void => {}
-            const completion = new Promise<void>((resolve) => {
-              settle = resolve
-            })
-            logSubmissions.add(completion)
-            const finish = (): void => {
-              logSubmissions.delete(completion)
-              settle()
-            }
-            try {
-              const submission = mux.publish({ ...frame, retain: 'log' })
-              void submission.then(finish, finish)
-              return submission
-            } catch (error) {
-              finish()
-              throw error
-            }
-          },
-          remove: (seq) => params.appOutbox.remove(seq),
-          clear: () => params.appOutbox.clear(),
-          cleared: (notice) => notifyHost(params.onAppOutboxCleared, notice),
-          deliveredWindowMs: appLogRetentionSeconds * 1000,
-          deliveredLimit: params.appOutboxLimit,
-        })
+            },
+            put: (entry) => params.appOutbox.put(entry),
+            publish: (frame) => {
+              if (logSendsHeld()) return null
+              let settle = (): void => {}
+              const completion = new Promise<void>((resolve) => {
+                settle = resolve
+              })
+              logSubmissions.add(completion)
+              const finish = (): void => {
+                logSubmissions.delete(completion)
+                settle()
+              }
+              try {
+                const submission = mux.publish({ ...frame, retain: 'log' })
+                void submission.then(finish, finish)
+                return submission
+              } catch (error) {
+                finish()
+                throw error
+              }
+            },
+            remove: (seq) => params.appOutbox.remove(seq),
+            clear: () => params.appOutbox.clear(),
+            cleared: (notice) => notifyHost(params.onAppOutboxCleared, notice),
+            deliveredWindowMs: appLogRetentionSeconds * 1000,
+            deliveredLimit: params.appOutboxLimit,
+          })
+  }
 
   const recoveryDiscards = new Set<() => void>()
   const registerRecoveryDiscard = (cleanup: () => void): (() => void) => {
@@ -948,7 +974,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   let healRequested = false
   let activeRecovery: Promise<{ advanced: boolean }> | null = null
   let refusalHeld = false
-  const recoverySession = newPublishID()
+  let recoverySession: string
   let freshSpent = false
   let expiredRecoveryPublication: string | null = null
   type RecoveryCandidate = {
@@ -3449,7 +3475,6 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     }
     commitTopicID = group.commitTopicID
     rendezvousTopicID = group.rendezvousTopicID
-    transport = wrapAnchoredHub(boundary, hostHub)
     const manager = createHubProofManager({
       identity: group,
       crypto,
@@ -3476,6 +3501,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       proofs: manager,
       localDID,
       installedStatus,
+      onRefusal: () => watcher?.trigger(),
       loadTrustedCursor: async (key) => (await appCursorStore?.load(key)) ?? null,
       onRollback: (position) =>
         notifyHost(params.onSecurityNotice, {
@@ -3573,6 +3599,15 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       signal: abort.signal,
     })
     walker = incoming
+    const activateRuntime = async () => {
+      if (commitUnsubscribe == null)
+        installControlListeners({
+          commitTopicID: group.commitTopicID,
+          rendezvousTopicID: group.rendezvousTopicID,
+        })
+      await restorePending()
+      await rebuildEpoch()
+    }
     const active = createAnchoredLifecycle({
       identity: group,
       hub,
@@ -3626,6 +3661,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           identity: group,
           chain: () => hub.chain,
           onStatus: (status) => {
+            if (status.state === 'superseded') lifecycle?.catchUp(status)
             if (status.state === 'dead')
               void lifecycle?.check({ trigger: 'adoptedRotation' }).catch(() => {})
           },
@@ -3640,15 +3676,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         await replayJournal()
       },
       prepare,
-      activate: async () => {
-        if (commitUnsubscribe == null)
-          installControlListeners({
-            commitTopicID: group.commitTopicID,
-            rendezvousTopicID: group.rendezvousTopicID,
-          })
-        await restorePending()
-        await rebuildEpoch()
-      },
+      activate: activateRuntime,
       onSecurityNotice: params.onSecurityNotice,
       onError: params.onError,
       signal: abort.signal,
@@ -3729,7 +3757,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       },
       prepare,
       checkLifecycle: () => active.checkInLane({ trigger: 'adoptedRotation' }),
-      buildRuntime: rebuildEpoch,
+      buildRuntime: activateRuntime,
       requestFresh: async () => {
         recoveryFreshRequested = true
         healRequested = true
@@ -3761,7 +3789,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     })
   }
 
-  const ready = (async () => {
+  const configured = (async () => {
     await assertPeerAnchorConfiguration({ crypto, mls })
     if (
       params.hubStoreID != null &&
@@ -3781,9 +3809,19 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             phase: 'configuration',
             cause: 'Anchored peers require chain capability and obligations',
           })
-        await composeAnchored(hubIdentity)
+        transport = wrapAnchoredHub(boundary, hostHub)
       }
     }
+    if (disposed) return
+    recoverySession = newPublishID()
+    mux.start()
+    initAppDelivery()
+  })()
+  const ready = (async () => {
+    await configured
+    if (disposed) return
+    if (hubIdentity != null) await composeAnchored(hubIdentity)
+    if (disposed) return
     if (mls != null) {
       await loadIntent()
     }
@@ -3868,6 +3906,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     const key = String(name)
     return {
       dispatch: async (prc, config) => {
+        await configured
         assertLive()
         const protocol = protocols[key]
         if (protocol == null) throw new Error(`Unknown protocol: ${key}`)

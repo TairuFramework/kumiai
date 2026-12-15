@@ -216,6 +216,7 @@ async function historyFixture() {
     },
   })
   const mux = createHubMux({ hub: reader, localDID: readerIdentity.id })
+  mux.start()
   const notices = vi.fn()
   const delivered: Array<string> = []
   const events = new EventEmitter<BusEvents>()
