@@ -1,4 +1,6 @@
 import {
+  decodeHubStatement,
+  decodeSignedHubStatement,
   deriveChainID,
   deriveRendezvousKeyPair,
   encodeSignedHubStatement,
@@ -8,6 +10,7 @@ import {
 import { InvalidStatementError, StaleEpochError, SupersededError } from '@kumiai/hub-protocol'
 import type { HubPublishParams } from '@kumiai/hub-tunnel'
 import { createMemoryPeerStores, createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
+import { toB64U } from '@sozai/codec'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { JournalEntry } from '../src/commit.js'
@@ -65,6 +68,11 @@ async function replayFixture() {
   const attempts: Array<HubPublishParams> = []
   let refuse: (request: HubPublishParams) => Promise<void> = async () => {}
   let proofs = 0
+  const order: Array<string> = []
+  let duplicatePage = false
+  let echoUnaccepted = false
+  let interruptAdoption = false
+  let differentChild = false
   const obligations = createAdoptionStore().port
   const peer = createGroupPeer({
     ...stores,
@@ -74,19 +82,59 @@ async function replayFixture() {
         ...chain,
         prove: async (request) => {
           proofs++
+          order.push('prove')
           return chain.prove(request)
         },
+      },
+      fetchTopic: async (request) => {
+        order.push('walk')
+        const result = await hub.fetchTopic(request)
+        if (duplicatePage && result.messages.length > 0)
+          return { ...result, messages: [...result.messages, ...result.messages] }
+        const attempt = attempts.at(-1)
+        if (echoUnaccepted && attempt?.transition != null) {
+          const rotation = decodeHubStatement(
+            decodeSignedHubStatement(attempt.transition.rotation).statement,
+          )
+          if (rotation.kind !== 'rotation') throw new Error('Missing rotation')
+          const sequenceID = '000000000001'
+          return {
+            ...result,
+            head: sequenceID,
+            oldest: sequenceID,
+            messages: [
+              {
+                topicID: attempt.topicID,
+                sequenceID,
+                senderDID: attempt.senderDID,
+                payload: attempt.payload,
+                nodeID: toB64U(rotation.parent),
+                transition: attempt.transition,
+              },
+            ],
+          }
+        }
+        return result
       },
       publish: async (request) => {
         if (request.transition != null) {
           attempts.push(request)
+          order.push('publish')
           await refuse(request)
         }
         return hub.publish(request)
       },
     },
     logSource: 'hub:refresh',
-    crypto,
+    crypto: {
+      ...crypto,
+      hubEpochKey: async () => {
+        const key = await crypto.hubEpochKey()
+        return differentChild
+          ? { ...key, publicKey: hubKeyPairFromSeed(new Uint8Array(32).fill(71)).publicKey }
+          : key
+      },
+    },
     mls,
     journal,
     recoveryJournal: createMemoryRecoveryJournal(),
@@ -98,6 +146,7 @@ async function replayFixture() {
     handlers: {},
     adoptJournalled: async (bytes) => {
       if (mls.epoch() === 1) mls.adopt(bytes)
+      if (interruptAdoption) throw new Error('Adoption interrupted')
     },
     onError: () => {},
   })
@@ -137,7 +186,9 @@ async function replayFixture() {
   if (original == null) throw new Error('Missing journal')
   attempts.length = 0
   proofs = 0
+  order.length = 0
   return {
+    order,
     peer,
     journal,
     original,
@@ -145,6 +196,19 @@ async function replayFixture() {
     hub,
     obligations,
     originalDuties: await obligations.list(),
+    stores,
+    interruptAdoption: () => {
+      interruptAdoption = true
+    },
+    differentChild: () => {
+      differentChild = true
+    },
+    duplicatePage: () => {
+      duplicatePage = true
+    },
+    echoUnaccepted: () => {
+      echoUnaccepted = true
+    },
     get proofs() {
       return proofs
     },
@@ -156,19 +220,31 @@ async function replayFixture() {
 
 function exactReplay(attempts: Array<HubPublishParams>, original: JournalEntry) {
   for (const attempt of attempts) {
+    expect(attempt.payload).toEqual(attempts[0]?.payload)
     expect(attempt.publishID).toBe(original.publishID)
     expect(attempt.expectedHead).toBe(original.expectedHead)
     expect(attempt.transition).toEqual(original.transition)
   }
 }
 
-test('stale replay uses a local three-round refresh budget', async () => {
+test('stale replay republishes before walking with a local three-round refresh budget', async () => {
   const f = await replayFixture()
   f.refuse(async () => {
     if (f.attempts.length <= 3) throw new StaleEpochError()
   })
   await f.peer.replay()
   expect(f.attempts).toHaveLength(4)
+  expect(f.order.slice(0, 9)).toEqual([
+    'publish',
+    'prove',
+    'publish',
+    'walk',
+    'prove',
+    'publish',
+    'walk',
+    'prove',
+    'publish',
+  ])
   expect(f.proofs).toBeGreaterThanOrEqual(4)
   exactReplay(f.attempts, f.original)
   expect(await f.journal.get()).toBeNull()
@@ -183,6 +259,18 @@ test('exhausted replay throws the typed refusal and retains the exact journal on
     await expect(f.peer.replay()).rejects.toBeInstanceOf(StaleEpochError)
     expect(f.attempts).toHaveLength(4 * (operation + 1))
     expect(f.proofs).toBe(3 * (operation + 1))
+    expect(f.order.slice(10 * operation)).toEqual([
+      'publish',
+      'prove',
+      'publish',
+      'walk',
+      'prove',
+      'publish',
+      'walk',
+      'prove',
+      'publish',
+      'walk',
+    ])
     expect(await f.journal.get()).toEqual(f.original)
     expect(await f.obligations.list()).toEqual(f.originalDuties)
     expect(f.originalDuties).toHaveLength(1)
@@ -201,16 +289,18 @@ test('blocked replay returns its typed host error without refresh or journal cle
   expect(await f.journal.get()).toEqual(f.original)
 })
 
-test('an exact accepted commit found during refresh wins over another publication refusal', async () => {
+test('an exact accepted commit is authenticated by republishing before any walk', async () => {
   const f = await replayFixture()
   let accepted: string | undefined
   f.refuse(async (request) => {
-    if (f.attempts.length > 1) throw new InvalidStatementError()
+    if (f.attempts.length > 1) return
     accepted = (await f.hub.publish(request)).sequenceID
     throw new StaleEpochError()
   })
   await f.peer.replay()
-  expect(f.attempts).toHaveLength(1)
+  expect(f.attempts).toHaveLength(2)
+  expect(f.order.slice(0, 3)).toEqual(['publish', 'prove', 'publish'])
+  exactReplay(f.attempts, f.original)
   expect(accepted).toBeDefined()
   expect(await f.journal.get()).toBeNull()
 })
@@ -225,4 +315,44 @@ test('superseded replay preserves the original caller refusal and journal before
   expect(f.proofs).toBe(0)
   expect(await f.journal.get()).toEqual(f.original)
   expect(await f.obligations.list()).toEqual(f.originalDuties)
+})
+
+test('refresh preserves forward-page validation for accepted journal frames', async () => {
+  const f = await replayFixture()
+  f.duplicatePage()
+  f.refuse(async (request) => {
+    if (f.attempts.length === 1) await f.hub.publish(request)
+    throw new StaleEpochError()
+  })
+  await expect(f.peer.replay()).rejects.toThrow('hub returned non-increasing log positions')
+  expect(await f.journal.get()).toEqual(f.original)
+})
+
+test('matching fetch bytes without acceptance evidence leave the journal unaccepted', async () => {
+  const f = await replayFixture()
+  f.echoUnaccepted()
+  f.refuse(async () => {
+    throw new StaleEpochError()
+  })
+  await expect(f.peer.replay()).rejects.toBeInstanceOf(StaleEpochError)
+  expect(f.attempts).toHaveLength(4)
+  expect(await f.journal.get()).toEqual(f.original)
+  expect(await f.obligations.list()).toEqual(f.originalDuties)
+})
+
+test('a same-epoch different child cannot bypass anchor rotation during accepted replay', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {})
+  f.interruptAdoption()
+  await expect(f.peer.replay()).rejects.toThrow('Adoption interrupted')
+  const accepted = await f.journal.get()
+  expect(accepted?.acceptedAs).toBeDefined()
+  expect((await f.stores.anchorStore.load())?.pending).toBeUndefined()
+  f.differentChild()
+  await expect(f.peer.replay()).rejects.toThrow('Adoption interrupted')
+  expect((await f.stores.anchorStore.load())?.pending).toMatchObject({
+    epochBefore: 2,
+    epochAfter: 2,
+  })
+  expect(await f.journal.get()).toEqual(accepted)
 })

@@ -4,6 +4,7 @@ import { defaultJitter, encodeEventFrame } from '@kumiai/broadcast'
 import {
   decodeHubStatement,
   decodeSignedHubStatement,
+  deriveNodeID,
   encodeSignedHubStatement,
 } from '@kumiai/hub-chain'
 import {
@@ -42,7 +43,6 @@ import {
   CommitDeadlineError,
   type CommitJournal,
   isHeadMismatch,
-  type JournalEntry,
   JournalEpochError,
   type LaneResult,
   type LostCommit,
@@ -296,7 +296,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   let lifecycle: AnchoredLifecycle | undefined
   let anchoredCommit: AnchoredCommitLane | undefined
   let walker: AnchoredCommitWalker | undefined
-  let refreshCommitReplay: ((entry: JournalEntry) => Promise<string | undefined>) | undefined
+  let refreshCommitReplay: (() => Promise<void>) | undefined
   let recoveryFlow: AnchoredRecoveryFlow | undefined
   let recoveryFlowRunning = false
   let recoveryResumed = false
@@ -1995,6 +1995,15 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     if (disposed || entry == null) return false
     if (entry.holdsLogSends === true) await settleLogSubmissions()
     if (disposed) return false
+    const loseAttempt = async (): Promise<false> => {
+      await journal.clear(entry.publishID)
+      if (disposed) return false
+      lostCommit =
+        entry.kind === 'ledger'
+          ? { kind: 'ledger', tokens: entry.bodies, journal: entry.journal }
+          : { kind: entry.kind, journal: entry.journal }
+      return false
+    }
     const adoptIfLive = async (): Promise<void> => {
       if (disposed) return
       await adoptJournalled(entry.journal)
@@ -2008,16 +2017,43 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         sequenceID: accepted,
         digest: digestAppliedCommit(entry.commit),
       })
-      await advanceHandle({
-        port: mls,
-        ratchet: adoptIfLive,
-        identity: {
-          epochAfter: entry.epoch + 1,
-          forced: false,
-          advance: digestAppliedCommit(entry.commit),
-        },
-        floorPosition: accepted,
-      })
+      await resolveAnchorRotation({ port: mls })
+      let alreadyInstalled = false
+      if (
+        proofs != null &&
+        hubIdentity != null &&
+        entry.transition != null &&
+        anchorPending == null &&
+        !anchorRecoveryPending
+      ) {
+        const rotation = decodeHubStatement(
+          decodeSignedHubStatement(entry.transition.rotation).statement,
+        )
+        const installed = await proofs.position()
+        if (disposed) return false
+        alreadyInstalled =
+          rotation.kind === 'rotation' &&
+          toB64U(rotation.chainID) === hubIdentity.chainID &&
+          rotation.commitTopic === commitTopicID &&
+          rotation.publishID === entry.publishID &&
+          rotation.expectedHead === entry.expectedHead &&
+          rotation.epoch === entry.epoch + 1 &&
+          installed.epoch === rotation.epoch &&
+          installed.nodeID ===
+            toB64U(deriveNodeID({ chainID: rotation.chainID, publicKey: rotation.childKey }))
+      }
+      if (alreadyInstalled) await adoptIfLive()
+      else
+        await advanceHandle({
+          port: mls,
+          ratchet: adoptIfLive,
+          identity: {
+            epochAfter: entry.epoch + 1,
+            forced: false,
+            advance: digestAppliedCommit(entry.commit),
+          },
+          floorPosition: accepted,
+        })
       if (disposed) return false
       await anchoredCommit?.adopted()
       await journal.clear(entry.publishID)
@@ -2058,15 +2094,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         break
       } catch (error) {
         if (disposed) return false
-        if (isHeadMismatch(error)) {
-          await journal.clear(entry.publishID)
-          if (disposed) return false
-          lostCommit =
-            entry.kind === 'ledger'
-              ? { kind: 'ledger', tokens: entry.bodies, journal: entry.journal }
-              : { kind: entry.kind, journal: entry.journal }
-          return false
-        }
+        if (isHeadMismatch(error)) return loseAttempt()
         if (hubErrorCodeOf(error) === HUB_ERROR_CODES.superseded) throw error
         const refusal = await anchoredCommit?.replayRefusal({ entry, error })
         if (disposed) return false
@@ -2081,14 +2109,18 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           const blocked = new HubActivationError({ phase: 'proof', cause: error })
           throw blocked
         }
-        if (refusal !== 'refresh' || refreshCommitReplay == null || refreshRounds === 3) throw error
-        refreshRounds++
-        const accepted = await refreshCommitReplay(entry)
-        if (disposed) return false
-        if (accepted != null) {
-          sequenceID = accepted
-          break
+        if (refusal !== 'refresh' || refreshCommitReplay == null) throw error
+        if (refreshRounds > 0) {
+          const advanced = await walker?.walk()
+          if (disposed) return false
+          const winner = appliedByEpoch.get(entry.epoch)
+          if (advanced && winner != null && winner.digest !== digestAppliedCommit(entry.commit))
+            return loseAttempt()
         }
+        if (refreshRounds === 3) throw error
+        refreshRounds++
+        await refreshCommitReplay()
+        if (disposed) return false
       }
     }
     await journal.markAccepted({ publishID: entry.publishID, sequenceID })
@@ -3564,58 +3596,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         historical: false,
       })
     }
-    let refreshingReplay: { entry: JournalEntry; found: Error; accepted?: string } | undefined
     const incoming = createAnchoredCommitWalker({
       source: logSource,
       identity: group,
-      mux: {
-        ...mux,
-        get chain() {
-          return mux.chain
-        },
-        fetchTopic: async (request) => {
-          const result = await mux.fetchTopic(request)
-          const refresh = refreshingReplay
-          const transition = refresh?.entry.transition
-          if (refresh == null || transition == null) return result
-          const rotation = decodeHubStatement(
-            decodeSignedHubStatement(transition.rotation).statement,
-          )
-          if (rotation.kind !== 'rotation')
-            throw new HubActivationError({ phase: 'proof', cause: 'Invalid replay rotation' })
-          for (const message of result.messages) {
-            if (
-              message.topicID === group.commitTopicID &&
-              message.nodeID === toB64U(rotation.parent) &&
-              normalizeDID(message.senderDID) === normalizeDID(localDID) &&
-              message.transition != null &&
-              toB64U(message.transition.rotation) === toB64U(transition.rotation) &&
-              (message.transition.handover == null ? null : toB64U(message.transition.handover)) ===
-                (transition.handover == null ? null : toB64U(transition.handover)) &&
-              (message.transition.delegation == null
-                ? null
-                : toB64U(message.transition.delegation)) ===
-                (transition.delegation == null ? null : toB64U(transition.delegation))
-            ) {
-              const frame = decodeHandshakeFrame(message.payload)
-              if (frame.version !== HANDSHAKE_VERSION || frame.kind !== HANDSHAKE_KIND.commit)
-                throw new HubActivationError({
-                  phase: 'proof',
-                  cause: 'Invalid accepted replay frame',
-                })
-              const accepted = decodeCommitFrame(frame.payload)
-              if (toB64U(accepted.commit) !== toB64U(refresh.entry.commit))
-                throw new HubActivationError({
-                  phase: 'proof',
-                  cause: 'Accepted replay commit differs',
-                })
-              refresh.accepted = message.sequenceID
-              throw refresh.found
-            }
-          }
-          return result
-        },
-      },
+      mux,
       mls: port,
       outbox: params.appOutbox,
       proofs: manager,
@@ -3684,22 +3668,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       signal: abort.signal,
     })
     walker = incoming
-    refreshCommitReplay = async (entry) => {
+    refreshCommitReplay = async () => {
       await manager.proveInstalled()
-      if (disposed) return undefined
-      const refresh: NonNullable<typeof refreshingReplay> = {
-        entry,
-        found: new Error('Exact accepted replay found'),
-      }
-      refreshingReplay = refresh
-      try {
-        await incoming.walk()
-      } catch (error) {
-        if (error !== refresh.found) throw error
-      } finally {
-        refreshingReplay = undefined
-      }
-      return refresh.accepted
     }
     const activateRuntime = async () => {
       if (commitUnsubscribe == null)
