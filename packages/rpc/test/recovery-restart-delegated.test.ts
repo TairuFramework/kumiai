@@ -428,7 +428,10 @@ test.each(['record', 'envelope', 'consistency', 'unanchored'] as const)(
     expect(s.alice.recoveryJournal.intent()).toEqual(intent)
     get.mockResolvedValue(null)
     expect((await s.alice.peer.replay()).reenact).toEqual(['role:carol=admin'])
-    expect(s.alice.recoveryJournal.intent()).toBeNull()
+    expect(decodeOwedIntent(s.alice.recoveryJournal.intent() ?? new Uint8Array())).toEqual({
+      owed: ['role:carol=admin'],
+      awaitingBootstrap: null,
+    })
   },
 )
 
@@ -445,7 +448,11 @@ test('entries owed before a blocked attempt are still returned while its own ent
   })
   await s.restart()
   expect((await s.alice.peer.replay()).reenact).toEqual(['role:dave=admin'])
-  expect(s.alice.recoveryJournal.intent()).toEqual(awaitingIntent(stored.publishID))
+  expect(decodeOwedIntent(s.alice.recoveryJournal.intent() ?? new Uint8Array())).toEqual({
+    owed: ['role:dave=admin'],
+    awaitingBootstrap,
+  })
+  expect((await s.alice.peer.replay()).reenact).toBeUndefined()
 })
 
 test('clearing consistency in recover preserves the unresolved publication until reconciliation', async () => {
@@ -479,7 +486,10 @@ test('clearing consistency in recover preserves the unresolved publication until
   release()
   await vi.advanceTimersByTimeAsync(1000)
   await recovery
-  expect(s.alice.recoveryJournal.intent()).toBeNull()
+  expect(decodeOwedIntent(s.alice.recoveryJournal.intent() ?? new Uint8Array())).toEqual({
+    owed: ['role:carol=admin'],
+    awaitingBootstrap: null,
+  })
 })
 
 test('a record error during live adoption retries without discarding the candidate or blocking commits', async () => {

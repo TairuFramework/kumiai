@@ -352,7 +352,7 @@ describe('recovery journal crash boundaries', { concurrent: false }, () => {
       expect(failed).toBe(transient)
       expect(reenact).toEqual([owed])
       expect(events.filter((event) => event.phase === 'bootstrapped')).toHaveLength(1)
-      expect(readOwedIntent(journal.intent())).toBeNull()
+      expect(readOwedIntent(journal.intent())).toEqual({ owed: [owed], awaitingBootstrap: null })
       expect(readRecoveryRecord(journal.record())).toBeNull()
       expect((await alice.peer.replay()).reenact ?? []).toEqual([])
     },

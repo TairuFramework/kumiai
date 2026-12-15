@@ -1549,7 +1549,12 @@ test.each(['ordinary', 'registry'] as const)(
         const resumed = await bob.peer.replay()
         expect([...recovered.reenact, ...(resumed.reenact ?? [])]).toContain(owedToken)
         expect(await bob.recoveryJournal.get()).toBeNull()
-        expect(await bob.recoveryJournal.getIntent()).toBeNull()
+        expect(
+          decodeOwedIntent((await bob.recoveryJournal.getIntent()) ?? new Uint8Array()),
+        ).toEqual({
+          owed: [owedToken],
+          awaitingBootstrap: null,
+        })
         expect((await bob.stores.stores.anchorStore.load())?.proved?.epoch).toBe(bob.crypto.epoch())
       } finally {
         await bob.peer.dispose()

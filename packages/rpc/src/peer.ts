@@ -148,7 +148,6 @@ import {
 import type { RecoveryJournal } from './recovery-journal.js'
 import {
   classifyRecordSuccessor,
-  drainedOwedIntent,
   mergeOwedIntent,
   type OwedEntriesIntent,
   type RecordSuccessor,
@@ -664,7 +663,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             const replayed = await replayJournal()
             if (mls != null && (await ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
               ledgerReady = true
-              await finalizeBootstrap(mls, recoveryJournal)
+              await finalizeBootstrap(mls)
             }
             if (disposed) return
             const pulled = await pullCommits()
@@ -1090,6 +1089,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   } | null = null
   let rejoinRuntimeNeedsBuild = false
 
+  const handedOwed = new Set<string>()
   let owedIntent: OwedEntriesIntent | null = null
   let intentUncertain = false
   let intentChain: Promise<void> = Promise.resolve()
@@ -1123,6 +1123,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       if (intentUncertain) await loadIntent()
       if (intentBlock != null) throw intentBlock
       const intent = next(owedIntent)
+      if (intent === owedIntent) return
       if (intent == null) {
         if (owedIntent != null) await recoveryJournal.clearIntent()
       } else await recoveryJournal.putIntent(encodeOwedIntent(intent))
@@ -1134,16 +1135,40 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     return update
   }
 
+  const settleHeldEntries = async ({
+    port,
+    bootstrapEntries,
+  }: {
+    port: GroupMLS
+    bootstrapEntries?: Array<string>
+  }): Promise<void> => {
+    if (recoveryJournal == null) return
+    if (bootstrapEntries == null && !intentUncertain && !owedIntent?.owed.length) return
+    const held = new Set(await port.getLedger())
+    assertLive()
+    await updateIntent(recoveryJournal, (current) => {
+      const settled =
+        bootstrapEntries == null ? current : settleOwedIntent({ current, owed: bootstrapEntries })
+      if (settled == null) return null
+      const owed = settled.owed.filter((token) => !held.has(token))
+      if (owed.length === 0 && settled.awaitingBootstrap == null && settled.inFlight == null)
+        return null
+      return owed.length === settled.owed.length ? settled : { ...settled, owed }
+    })
+  }
+
   const drainOwed = async (): Promise<Array<string>> => {
     if (mls == null || intentBlock != null) return []
-    let reenact: Array<string> = []
     try {
-      await updateIntent(recoveryJournal, (current) => {
-        if (current == null) return null
-        reenact = current.owed
-        return drainedOwedIntent(current)
+      return await intentChain.then(async () => {
+        if (intentUncertain) await loadIntent()
+        if (intentBlock != null) return []
+        const reenact = [...new Set(owedIntent?.owed ?? [])].filter(
+          (token) => !handedOwed.has(token),
+        )
+        for (const token of reenact) handedOwed.add(token)
+        return reenact
       })
-      return reenact
     } catch {
       return []
     }
@@ -1495,6 +1520,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       await observe()
       await resolveAnchorRotation({ port, knownUnlanded: true, landed: true })
       if (confirmedRecovery && anchorPending == null) anchorRecoveryPending = false
+      await settleHeldEntries({ port })
       return advanced
     } catch (error) {
       try {
@@ -1874,7 +1900,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           if (disposed) return
           const replayed = await replayJournal()
           if (mls != null && (await ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
-            await finalizeBootstrap(mls, recoveryJournal)
+            await finalizeBootstrap(mls)
           }
           if (disposed) return
           const pulled = await pullCommits()
@@ -1949,7 +1975,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       const ledgerReady = await ensureLedger(monotonicNow() + recoveryTimeoutMs)
       if (disposed) return
       if (ledgerReady) {
-        await finalizeBootstrap(mls, recoveryJournal)
+        await finalizeBootstrap(mls)
         if (disposed) return
       }
       await pullCommits()
@@ -2428,6 +2454,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       commits: commitTopicID,
       recoveryJournal,
     })
+    await settleHeldEntries({ port: mls })
     return replayed || adopted
   }
 
@@ -2452,10 +2479,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     }
   }
 
-  const finalizeBootstrap = async (
-    port: GroupMLS,
-    recoveryJournal: RecoveryJournal,
-  ): Promise<void> => {
+  const finalizeBootstrap = async (port: GroupMLS): Promise<void> => {
     assertLive()
     if (awaitingBootstrap == null) return
     if (
@@ -2470,10 +2494,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     const { attemptID, trigger, entries } = awaitingBootstrap
     await repairRejoin()
     assertLive()
-    const held = new Set(await port.getLedger())
-    assertLive()
-    const owed = entries.filter((token) => !held.has(token))
-    await updateIntent(recoveryJournal, (current) => settleOwedIntent({ current, owed }))
+    await settleHeldEntries({ port, bootstrapEntries: entries })
     if (bootstrapHealRequested) {
       healRequested = false
       bootstrapHealRequested = false
@@ -2503,7 +2524,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       deadlineMs: Math.max(recoveryTimeoutMs, recoveryDeadlineMs),
     })
     if (disposed) return false
-    return await new Promise<boolean>((resolve) => {
+    const bootstrapped = await new Promise<boolean>((resolve) => {
       let settled = false
       const bootstraps = new Set<Promise<void>>()
       const finish = (complete: boolean): void => {
@@ -2553,6 +2574,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         })
         .catch(() => {})
     })
+    if (bootstrapped) await settleHeldEntries({ port })
+    return bootstrapped
   }
 
   const commit = async ({
@@ -2602,7 +2625,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           'commit: the ledger is incomplete, so this handle rejoined the group and its bootstrap has not completed — its roster has reset, and a commit built now would be judged against a group whose admins it cannot see. It must finish bootstrapping its ledger before it can commit again.',
         )
       }
-      await finalizeBootstrap(mls, recoveryJournal)
+      await finalizeBootstrap(mls)
       assertLive()
 
       const deadline = monotonicNow() + commitDeadlineMs
@@ -2750,7 +2773,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     return runSerial(async () => {
       if (await replayJournal()) await rebuildEpoch()
       if (mls != null && (await ensureLedger(monotonicNow() + recoveryTimeoutMs))) {
-        await finalizeBootstrap(mls, recoveryJournal)
+        await finalizeBootstrap(mls)
       }
       assertLive()
       return await takeLost()
@@ -2886,8 +2909,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         assertLive()
         if (recoveryBlock() != null) throw recoveryBlock()
         if (pendingRecoveryClear != null) throw new Error('Recovery publication clear is pending')
-        if (await ensureLedger(monotonicNow() + recoveryTimeoutMs))
-          await finalizeBootstrap(port, recoveryJournal)
+        if (await ensureLedger(monotonicNow() + recoveryTimeoutMs)) await finalizeBootstrap(port)
         assertLive()
         return 'continue'
       })
@@ -3364,14 +3386,10 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           }
           assertLive()
 
-          const held = new Set(await port.getLedger())
-          assertLive()
-          const reenact = (awaitingBootstrap?.entries ?? inFlight).filter(
-            (token) => !held.has(token),
-          )
-          await updateIntent(recoveryJournal, (current) =>
-            settleOwedIntent({ current, owed: reenact }),
-          )
+          await settleHeldEntries({
+            port,
+            bootstrapEntries: awaitingBootstrap?.entries ?? inFlight,
+          })
           bootstrapHealRequested = false
           recoveryGeneration += 1
           clearRecoveryRetry()

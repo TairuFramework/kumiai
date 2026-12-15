@@ -6,7 +6,7 @@ import { encodeOwedIntent } from '../src/recovery-record.js'
 import { commitTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
-import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
+import { buildLedgerCommit, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 import { readOwedIntent, readRecoveryRecord } from './fixtures/recovery-record.js'
 import { members, recovery } from './fixtures/unconfirmed-recovery.js'
 
@@ -179,25 +179,85 @@ describe('durable owed entries', { concurrent: false }, () => {
     expect((await restarted.peer.replay()).reenact).toEqual([s.owed])
   })
 
-  test('a drain completes the intent durably', async () => {
-    const s = await healWithOwedEntry()
-    await s.trigger()
-    await s.completed()
-    expect(readOwedIntent(s.bob.recoveryJournal?.intent())?.owed).toEqual([s.owed])
-    expect((await s.bob.peer.replay()).reenact).toEqual([s.owed])
-    expect(readOwedIntent(s.bob.recoveryJournal?.intent())).toBeNull()
-    expect((await s.bob.peer.replay()).reenact).toBeUndefined()
-  })
-
-  test('a failing drain completion hands nothing out and keeps the entries owed', async () => {
+  test('a handoff whose durable clear would fail hands entries out once and keeps them owed', async () => {
     const s = await healWithOwedEntry()
     await s.trigger()
     await s.completed()
     s.bob.recoveryJournal?.failNext('clearIntent')
-    expect((await s.bob.peer.replay()).reenact).toBeUndefined()
-    expect(readOwedIntent(s.bob.recoveryJournal?.intent())?.owed).toEqual([s.owed])
     expect((await s.bob.peer.replay()).reenact).toEqual([s.owed])
+    expect(readOwedIntent(s.bob.recoveryJournal?.intent())?.owed).toEqual([s.owed])
+    expect((await s.bob.peer.replay()).reenact).toBeUndefined()
+    const restarted = await s.restart()
+    expect((await restarted.peer.replay()).reenact).toEqual([s.owed])
+    expect((await restarted.peer.replay()).reenact).toBeUndefined()
+    expect(readOwedIntent(restarted.recoveryJournal?.intent())?.owed).toEqual([s.owed])
   })
+
+  test('a repeated token in the durable intent is handed out only once', async () => {
+    const s = await healWithOwedEntry()
+    await s.trigger()
+    await s.completed()
+    await s.bob.peer.dispose()
+    await s.bob.recoveryJournal?.putIntent(
+      encodeOwedIntent({ owed: [s.owed, s.owed], awaitingBootstrap: null }),
+    )
+    const restarted = await s.restart()
+    expect((await restarted.peer.replay()).reenact).toEqual([s.owed])
+    expect((await restarted.peer.replay()).reenact).toBeUndefined()
+  })
+
+  test('an adopted ledger commit settles held entries without another handoff', async () => {
+    const s = await healWithOwedEntry()
+    await s.trigger()
+    await s.completed()
+    expect((await s.bob.peer.replay()).reenact).toEqual([s.owed])
+    expect(readOwedIntent(s.bob.recoveryJournal?.intent())?.owed).toEqual([s.owed])
+    await s.bob.peer.commit({ build: buildLedgerCommit({ member: s.bob, tokens: [s.owed] }) })
+    expect(await s.bob.mls.getLedger()).toContain(s.owed)
+    expect(readOwedIntent(s.bob.recoveryJournal?.intent())).toBeNull()
+    expect((await (await s.restart()).peer.replay()).reenact).toBeUndefined()
+  })
+
+  test.each(['before', 'landed'] as const)(
+    'settlement of a partial ledger preserves every unheld entry when its write fails %s',
+    async (timing) => {
+      const s = await healWithOwedEntry()
+      await s.trigger()
+      await s.completed()
+      await s.bob.peer.dispose()
+      const journal = s.bob.recoveryJournal
+      if (journal == null) throw new Error('Missing journal')
+      const unheld = 'role:alice=admin'
+      await journal.putIntent(encodeOwedIntent({ owed: [s.owed, unheld], awaitingBootstrap: null }))
+      const restarted = await s.restart()
+      expect((await restarted.peer.replay()).reenact).toEqual([s.owed, unheld])
+      journal.crashAt({ method: 'putIntent', applied: timing === 'landed' })
+      await publishCommit({
+        hub: s.hub,
+        senderDID: 'carol',
+        recoverySecret: s.recoverySecret,
+        epoch: restarted.mls.epoch(),
+        ledgerBefore: await restarted.mls.getLedger(),
+        entries: [s.owed],
+      })
+      await drainUntil({ done: () => journal.crashed(), description: 'settlement write refused' })
+      expect(await restarted.mls.getLedger()).toContain(s.owed)
+      expect(readOwedIntent(journal.intent())?.owed).toContain(unheld)
+      journal.revive()
+      await restarted.peer.replay()
+      expect(readOwedIntent(journal.intent())?.owed).toEqual([unheld])
+      expect((await restarted.peer.replay()).reenact).toBeUndefined()
+      await restarted.peer.dispose()
+      const fresh = makeMLSPeer({
+        hub: s.hub,
+        localDID: 'bob',
+        recoverySecret: s.recoverySecret,
+        options: { restartOf: restarted, recovery },
+      })
+      s.peers.push(fresh)
+      expect((await fresh.peer.replay()).reenact).toEqual([unheld])
+    },
+  )
 
   test('an intent write failure stops the heal before adoption', async () => {
     const s = await healWithOwedEntry()
@@ -311,8 +371,7 @@ describe('durable owed entries', { concurrent: false }, () => {
     expect([...recovered.reenact, ...(replayed.reenact ?? []), ...(final.reenact ?? [])]).toEqual([
       s.owed,
     ])
-    expect(readOwedIntent(s.bob.recoveryJournal?.intent())).toBeNull()
-    expect(s.bob.recoveryJournal?.trace()).toContain('clearIntent')
+    expect(readOwedIntent(s.bob.recoveryJournal?.intent())?.owed).toEqual([s.owed])
   })
 
   test('a failing intent read at startup rejects replay instead of dropping owed entries', async () => {

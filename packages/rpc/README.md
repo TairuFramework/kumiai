@@ -294,9 +294,11 @@ replacement. For groups without a hub anchor, superseded and refused confirmatio
 one-fresh-publication session limit.
 
 Automatic healing and calls to `recover()` share one in-flight attempt. Joiners get its result or
-error; they do not start another attempt. Owed `reenact` entries are kept until the first
-`recover()`, `commit()` or `replay()` that drains them. A direct `recover()` can therefore return
-entries stashed by an earlier automatic heal. Each entry is handed out once.
+error; they do not start another attempt. Owed `reenact` entries stay durably owed until the
+applied MLS ledger holds them. `recover()`, `commit()` and `replay()` hand each entry out at most
+once per peer instance. A direct `recover()` can therefore return entries retained by an earlier
+automatic heal. A fresh peer hands out every entry still owed - hosts may receive the same entries
+again after a restart and must re-enact them idempotently.
 
 `onStrand` and terminal `onRecovery` notices run after the producing commit-lane operation settles.
 `started` is dispatched earlier. None is awaited; throws and rejections are swallowed. `onAppWindowPruned`
