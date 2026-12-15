@@ -624,7 +624,9 @@ reload parks mutations until an explicit lifecycle `load()` succeeds. Proof fact
 remain disarmed until proof persistence succeeds; reconnect and lifecycle invalidation
 must disarm them. Rendezvous signing uses the narrow recovery-secret exporter wired
 from `GroupMLS.exportRecoverySecret`, and clears the exported secret and derived R
-private key in `finally`. These helpers remain private until lifecycle activation.
+private key in `finally`. Ordinary anchored peers compose these private helpers during
+startup and persist installed proof before arming bound publication. Hosts provide durable
+anchor storage and the narrow MLS exporter; the peer owns proof orchestration.
 
 The private anchored app drain prepares every actual walk step, including MLS epochs that
 share an app anchor. Historical topics use guarded subscriptions and `requireBound` reads;
@@ -648,8 +650,9 @@ Only records produced by this peer's guarded reads belong in those stores. Impor
 public unwrap results and external opens must use separate stores; inbox ingress creates
 no durable receipt. Provenance is a host ownership contract, not a field on pending records.
 Detection covers touched topics with surviving trusted evidence, and makes no claim for
-untouched topics or a restart after all trusted records have disappeared. These helpers
-remain private until the anchored lifecycle is connected through ordinary peer creation.
+untouched topics or a restart after all trusted records have disappeared. Ordinary anchored
+peers use the private binding coordinator for current and historical topics. Hosts supply
+the isolated durable stores; the peer owns guarded reads and binding preparation.
 
 ## Confirmed anchored recovery
 
@@ -659,8 +662,9 @@ then persists the accepted position and candidate fingerprint before waiting for
 over the bound rendezvous topic. Confirmation authenticates the exact applied commit and key;
 it grants no candidate possession. Only confirmed candidates proceed to durable owed-intent
 reconciliation and durable MLS/anchor adoption. The flow verifies the installed handle's
-fingerprint before calling the finalisation tail. These collaborators remain private; ordinary
-peer recovery selection is unchanged.
+fingerprint before calling the finalisation tail. Ordinary anchored peers select this private
+flow for recovery attempts and restart reconciliation. Hosts supply the durable recovery
+journal and MLS adoption implementation; the peer owns confirmation and recovery ordering.
 
 The private `finishAnchoredRecovery` tail starts only after confirmation, fingerprint and
 owed-intent reconciliation, and durable installation of the recovered MLS child. It proves
