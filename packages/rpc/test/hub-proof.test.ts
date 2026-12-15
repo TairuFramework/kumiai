@@ -606,6 +606,63 @@ for (const ending of ['armed', 'replaced', 'disposed'] as const) {
   })
 }
 
+for (const ending of ['armed', 'replaced', 'disposed'] as const) {
+  test(`targeted rearm retries a proof invalidated in flight until ${ending}`, async () => {
+    const f = await fixture()
+    await f.manager.proveInstalled()
+    const hub = new FakeHub()
+    let refused = true
+    const accepted: Array<string> = []
+    const baseSubscribe = hub.subscribe.bind(hub)
+    const subscribe = vi.spyOn(hub, 'subscribe').mockImplementation(async (params) => {
+      const proof = await params.proof?.()
+      if (refused) throw new AuthorizationDeniedError()
+      if (proof != null) accepted.push(proof)
+      const { proof: _, ...plain } = params
+      await baseSubscribe(plain)
+    })
+    const failures: Array<SubscribeFailure> = []
+    const mux = createHubMux({ hub, localDID: 'alice', onSubscribeFailed: (f) => failures.push(f) })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    try {
+      mux.retainTopic('commit', { proof: f.manager.epochProof })
+      await expect.poll(() => failures.length).toBe(1)
+      refused = false
+      const readKey = f.crypto.hubEpochKey.bind(f.crypto)
+      vi.spyOn(f.crypto, 'hubEpochKey').mockImplementationOnce(async () => {
+        const key = await readKey()
+        entered.resolve()
+        await release.promise
+        return key
+      })
+      mux.rearmTopic('commit')
+      await entered.promise
+      f.manager.disarm()
+      if (ending === 'disposed') await mux.dispose()
+      if (ending === 'replaced') f.installReplacement(9)
+      release.resolve()
+      if (ending !== 'disposed') {
+        const position = await f.manager.proveInstalled()
+        await expect(mux.fetchTopic({ topicID: 'commit' })).resolves.toBeDefined()
+        expect(accepted).toHaveLength(1)
+        const encoded = accepted[0]
+        if (encoded == null) throw new Error('Missing accepted proof')
+        const statement = decodeHubStatement(decodeSignedHubStatement(fromB64(encoded)).statement)
+        expect(statement.kind).toBe('proof')
+        if (statement.kind !== 'proof') throw new Error('Expected epoch proof')
+        expect(toB64U(statement.node)).toBe(position.nodeID)
+      }
+      expect(failures).toHaveLength(1)
+      if (ending === 'disposed') expect(accepted).toEqual([])
+      expect(subscribe).toHaveBeenCalledTimes(ending === 'disposed' ? 2 : 3)
+    } finally {
+      release.resolve()
+      await mux.dispose()
+    }
+  })
+}
+
 test('only explicit delegated transitions on the final commit topic select rendezvous authority', async () => {
   const f = await fixture()
   const transition = {

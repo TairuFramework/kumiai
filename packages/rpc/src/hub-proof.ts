@@ -79,7 +79,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
     armed = undefined
     wake()
   }
-  const context = (rendezvous = false) => {
+  const context = ({ rendezvous = false, retryable = false } = {}) => {
     signal.throwIfAborted()
     const chain = hub.chain
     if (chain == null || !chain.audience) return fail('Missing authenticated chain capability')
@@ -87,19 +87,27 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
     const version = rendezvous ? invalidation : generation
     const check = () => {
       signal.throwIfAborted()
-      if (
-        (rendezvous ? invalidation : generation) !== version ||
-        hub.chain !== chain ||
-        normalizeDID(chain.audience) !== audience
-      )
+      if (hub.chain !== chain || normalizeDID(chain.audience) !== audience)
         fail('Proof context changed')
+      if ((rendezvous ? invalidation : generation) !== version) {
+        if (retryable) {
+          const current = generation
+          throw new InstalledProofUnavailableError(
+            (signal) => wait(current, signal),
+            'Proof context changed',
+          )
+        }
+        fail('Proof context changed')
+      }
     }
     return { chain, audience, check }
   }
   const installed = async (
     chain: HubChainCapability,
+    check: () => void,
   ): Promise<{ key: HubEpochKey; position: ProvedPosition }> => {
     const key = structuredClone(await crypto.hubEpochKey())
+    check()
     if (key.epoch !== crypto.epoch()) fail('Installed epoch changed')
     return {
       key,
@@ -113,8 +121,9 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
       },
     }
   }
-  const checkInstalled = async (key: HubEpochKey) => {
+  const checkInstalled = async (key: HubEpochKey, check: () => void) => {
     const current = await crypto.hubEpochKey()
+    check()
     if (
       current.epoch !== key.epoch ||
       crypto.epoch() !== key.epoch ||
@@ -172,7 +181,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
       issuedAt,
     })
     proofParams.check()
-    await checkInstalled(proofParams.key)
+    await checkInstalled(proofParams.key, proofParams.check)
     proofParams.check()
     const proof = verifyHubStatement({
       signed: signed.signed,
@@ -216,13 +225,13 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
           const { chain, check } = context()
           await checkSaved()
           check()
-          const { key, position } = await installed(chain)
+          const { key, position } = await installed(chain, check)
           check()
           const proof = await signEpoch({ key, position, check })
           check()
           const result = await chain.prove({ proof })
           check()
-          await checkInstalled(key)
+          await checkInstalled(key, check)
           check()
           if (
             result.node !== position.nodeID ||
@@ -234,7 +243,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
             fail('Hub did not prove the installed node')
           await slots.mutate({ kind: 'proved', proved: position })
           check()
-          await checkInstalled(key)
+          await checkInstalled(key, check)
           check()
           armed = structuredClone(position)
           wake()
@@ -245,19 +254,19 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
     position: () =>
       track(async () => {
         const { chain, check } = context()
-        const { position } = await installed(chain)
+        const { position } = await installed(chain, check)
         check()
         return position
       }),
     epochProof: () =>
       track(async () => {
-        const { chain, check } = context()
+        const { chain, check } = context({ retryable: true })
         const saved = armed
         if (saved == null) {
           const version = generation
           throw new InstalledProofUnavailableError((signal) => wait(version, signal))
         }
-        const { key, position } = await installed(chain)
+        const { key, position } = await installed(chain, check)
         check()
         if (
           position.nodeID !== saved.nodeID ||
@@ -271,7 +280,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
       }),
     rendezvousProof: () =>
       track(async () => {
-        const { audience, check } = context(true)
+        const { audience, check } = context({ rendezvous: true })
         let secret: Uint8Array | undefined
         let rendezvous: HubKeyPair | undefined
         try {

@@ -77,6 +77,7 @@ export async function publishCommit(params: PublishCommitParams): Promise<{ sequ
       ? {}
       : {
           publishID: `incoming-${epoch}-${committerDID}`,
+          expectedHead: params.expectedHead ?? null,
           proof: async () =>
             toB64(
               encodeSignedHubStatement(

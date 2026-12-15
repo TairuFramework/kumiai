@@ -345,7 +345,7 @@ test.each([
   },
   {
     verdict: 'silent',
-    name: 'unbound future commits cannot start anchored recovery or read intent',
+    name: 'replay during silent confirmation leaves the live attempt in control of its intent',
   },
 ] as const)('$name', async ({ verdict }) => {
   const s = await delegatedPeers()
@@ -376,20 +376,44 @@ test.each([
     await s.alice.peer.replay()
     await s.alice.peer.resync()
   } else {
-    const cursor = await s.alice.appOutbox.getCommitCursor()
-    await publishCommit({
-      hub: s.hub,
-      senderDID: 'bob',
-      recoverySecret: new Uint8Array(32).fill(0x93),
-      epoch: 5,
+    const settling = expect(s.alice.peer.recover()).resolves.toMatchObject({ advanced: false })
+    await drainUntil({ done: () => replayed, description: 'confirmation replay' })
+    await drainUntil({
+      done: async () => {
+        await vi.advanceTimersByTimeAsync(10)
+        return s.events.some((event) => event.phase === 'failed' && event.reason === 'unconfirmed')
+      },
+      description: 'unconfirmed attempt settles',
     })
-    await s.alice.peer.resync()
+    await settling
+    const attempts = s.events.filter((event) => event.phase === 'started').length
     await vi.advanceTimersByTimeAsync(1000)
-    expect(s.requests).toEqual([])
-    expect(s.events.filter((event) => event.phase === 'started')).toEqual([])
-    expect(await s.alice.appOutbox.getCommitCursor()).toEqual(cursor)
+    await drainUntil({
+      done: () => s.events.filter((event) => event.phase === 'started').length > attempts,
+      description: 'scheduled retry starts',
+      timeoutMs: 2000,
+    })
   }
-  expect(replayed).toBe(verdict === 'confirmed')
+  expect(replayed).toBe(true)
+  expect(reads).not.toHaveBeenCalled()
+})
+
+test('unbound future commits cannot start anchored recovery or read intent', async () => {
+  const s = await delegatedPeers()
+  await s.alice.peer.replay()
+  const reads = vi.spyOn(s.alice.recoveryJournal, 'getIntent')
+  const cursor = await s.alice.appOutbox.getCommitCursor()
+  await publishCommit({
+    hub: s.hub,
+    senderDID: 'bob',
+    recoverySecret: new Uint8Array(32).fill(0x93),
+    epoch: 5,
+  })
+  await s.alice.peer.resync()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(s.requests).toEqual([])
+  expect(s.events.filter((event) => event.phase === 'started')).toEqual([])
+  expect(await s.alice.appOutbox.getCommitCursor()).toEqual(cursor)
   expect(reads).not.toHaveBeenCalled()
 })
 

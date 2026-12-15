@@ -254,11 +254,15 @@ export function createHubMux(params: HubMuxParams): HubMux {
     }
   }
 
-  const startSubscribe = (
-    topicID: string,
-    options: HubSubscribeOptions | undefined,
+  const startSubscribe = ({
+    topicID,
+    options,
     rearmed = false,
-  ): void => {
+  }: {
+    topicID: string
+    options: HubSubscribeOptions | undefined
+    rearmed?: boolean
+  }): void => {
     const previous = subscriptions.get(topicID)
     if (previous?.kind === 'asking') previous.abort.abort()
     const abort = new AbortController()
@@ -281,7 +285,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     topicOptions.set(topicID, retainedOptions)
     const state = subscriptions.get(topicID)
     if (state == null) {
-      startSubscribe(topicID, retainedOptions)
+      startSubscribe({ topicID, options: retainedOptions })
       return
     }
     if (state.kind !== 'refused') {
@@ -289,7 +293,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
         const retained = retainedOptions
         const ready = state.kind === 'asking' ? state.ready : Promise.resolve()
         void ready.then(() => {
-          if (!disposed) startSubscribe(topicID, retained)
+          if (!disposed) startSubscribe({ topicID, options: retained })
         })
       }
       return
@@ -300,7 +304,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     ) {
       return
     }
-    startSubscribe(topicID, retainedOptions)
+    startSubscribe({ topicID, options: retainedOptions })
   }
 
   const rearmTopic = (topicID: string): void => {
@@ -310,7 +314,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const { options } = state
     subscriptions.delete(topicID)
     if ((refcount.get(topicID) ?? 0) > 0) {
-      startSubscribe(topicID, options, true)
+      startSubscribe({ topicID, options, rearmed: true })
     }
   }
 

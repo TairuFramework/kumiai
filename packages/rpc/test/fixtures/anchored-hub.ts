@@ -34,6 +34,9 @@ export class ScriptedRecoveryHub extends FakeHub {
   #genesisKey: Uint8Array
   #genesis: Uint8Array | undefined
   #keys = new Map<string, Uint8Array>()
+  #epochs = new Map<string, number>()
+  #nonces = new Set<string>()
+  #accepted = new Map<string, { rotation: Uint8Array; senderDID: string; sequenceID: string }>()
   #heads = new Map<string, string | null>()
   #bindings = new Map<string, string>()
   #proofs = new Map<string, Set<string>>()
@@ -61,6 +64,7 @@ export class ScriptedRecoveryHub extends FakeHub {
         this.#genesis = genesis.slice()
         const root = toB64U(deriveNodeID({ chainID: value.chainID, publicKey: value.rootKey }))
         this.#keys.set(root, value.rootKey)
+        this.#epochs.set(root, value.rootEpoch)
         this.#heads.set(root, null)
         for (const tag of [value.commitTag, value.rendezvousTag])
           this.#bindings.set(deriveBoundTopicID({ chainID: value.chainID, tag }), chainID)
@@ -146,6 +150,7 @@ export class ScriptedRecoveryHub extends FakeHub {
   }
 
   async authorizePublication(params: HubPublishParams) {
+    if (this.#acceptedReplay(params) != null) return
     const delegated = params.transition?.delegation != null
     if (!delegated) return this.#authorize({ ...params, did: params.senderDID })
     if (params.proof != null) {
@@ -291,48 +296,50 @@ export class ScriptedRecoveryHub extends FakeHub {
     if (params.liveHead === true || (params.bound === true && !this.#bindings.has(params.topicID)))
       throw new TopicNotBoundError()
     const { proof: _, requireBound: __, node: ___, bound: ____, liveHead: _____, ...plain } = params
-    const result = await super.fetchTopic(plain)
-    const positions =
-      params.node == null
-        ? []
-        : (this.#positions.get(JSON.stringify([params.topicID, params.node])) ?? [])
+    const member = this.#bindings.has(params.topicID) && params.topicID !== this.#topics?.rendezvous
+    if (!member) return super.fetchTopic(plain)
+    const { limit, ...unlimited } = plain
+    const result = await super.fetchTopic(unlimited)
+    const nodes =
+      params.node == null ? [...(this.#proofs.get(params.subscriberDID) ?? [])] : [params.node]
+    const positions = nodes
+      .flatMap((node) => this.#positions.get(JSON.stringify([params.topicID, node])) ?? [])
+      .sort()
     const retained = positions.filter(
       (position) => result.oldest != null && position >= result.oldest,
     )
+    const selected = result.messages.filter((message) =>
+      nodes.includes(this.#nodes.get(message.payload) ?? ''),
+    )
     return {
-      ...result,
-      ...(params.node == null
-        ? {}
-        : {
-            head: retained.at(-1) ?? null,
-            oldest: retained[0] ?? null,
-            gap:
-              result.gap &&
-              positions.some(
-                (position) =>
-                  result.oldest != null &&
-                  position < result.oldest &&
-                  (params.after == null || position > params.after),
-              ),
-          }),
-      messages: result.messages
-        .filter(
-          (message) =>
-            this.#nodes.get(message.payload) == null ||
-            (params.node == null
-              ? this.#proofs.get(params.subscriberDID)?.has(this.#nodes.get(message.payload) ?? '')
-              : this.#nodes.get(message.payload) === params.node),
-        )
-        .map((message) => ({
-          ...message,
-          ...(this.#nodes.has(message.payload)
-            ? {
-                nodeID: this.#nodes.get(message.payload),
-                transition: this.#transitions.get(message.payload),
-              }
-            : {}),
-        })),
+      head: positions.at(-1) ?? null,
+      oldest: retained[0] ?? null,
+      gap:
+        result.gap &&
+        positions.some(
+          (position) =>
+            (result.oldest == null || position < result.oldest) &&
+            (params.after == null || position > params.after),
+        ),
+      messages: (limit == null ? selected : selected.slice(0, limit)).map((message) => ({
+        ...message,
+        nodeID: this.#nodes.get(message.payload),
+        transition: this.#transitions.get(message.payload),
+      })),
     }
+  }
+
+  #acceptedReplay(params: HubPublishParams): string | null {
+    const accepted = params.publishID == null ? null : this.#accepted.get(params.publishID)
+    if (accepted == null) return null
+    if (
+      params.topicID !== this.#topics?.commit ||
+      params.senderDID !== accepted.senderDID ||
+      params.transition == null ||
+      toB64U(params.transition.rotation) !== toB64U(accepted.rotation)
+    )
+      throw new InvalidStatementError('Accepted rotation identity mismatch')
+    return accepted.sequenceID
   }
 
   validateTransition(params: HubPublishParams) {
@@ -340,7 +347,17 @@ export class ScriptedRecoveryHub extends FakeHub {
       throw new InvalidStatementError()
     const signed = decodeSignedHubStatement(params.transition.rotation)
     const value = decodeHubStatement(signed.statement)
-    if (value.kind !== 'rotation') throw new Error('Missing rotation')
+    if (value.kind !== 'rotation') throw new InvalidStatementError('Missing rotation')
+    if (this.#acceptedReplay(params) != null) return value
+    if (
+      params.node != null ||
+      params.publishID == null ||
+      params.expectedHead === undefined ||
+      (params.retain != null && params.retain !== 'log') ||
+      params.transition.handover != null ||
+      value.handover != null
+    )
+      throw new InvalidStatementError('Unsupported rotation inputs')
     const parent = this.#keys.get(toB64U(value.parent))
     if (parent == null) throw new NodeUnknownError()
     let signer = parent
@@ -352,9 +369,13 @@ export class ScriptedRecoveryHub extends FakeHub {
       })
       if (
         toB64U(delegation.parent) !== toB64U(value.parent) ||
-        delegation.requesterDID !== params.senderDID
+        delegation.requesterDID !== params.senderDID ||
+        toB64U(delegation.chainID) !== this.chainID() ||
+        delegation.notAfter < Math.floor(Date.now() / 1000) ||
+        delegation.notAfter > Math.floor(Date.now() / 1000) + 900 ||
+        this.#nonces.has(toB64U(delegation.nonce))
       )
-        throw new Error('Wrong delegation')
+        throw new InvalidStatementError('Invalid delegation bindings or expiry or spent nonce')
       signer = delegation.delegateKey
     }
     verifyHubStatement({ signed, publicKey: signer, kind: 'rotation' })
@@ -363,16 +384,33 @@ export class ScriptedRecoveryHub extends FakeHub {
       value.commitTopic !== params.topicID ||
       value.committerDID !== params.senderDID ||
       value.expectedHead !== (params.expectedHead ?? null) ||
-      value.publishID !== params.publishID
+      value.publishID !== params.publishID ||
+      value.epoch !== (this.#epochs.get(toB64U(value.parent)) ?? -1) + 1
     )
-      throw new Error('Wrong rotation transcript')
+      throw new InvalidStatementError('Wrong rotation transcript')
     return value
   }
 
   acceptScriptedTransition(params: HubPublishParams, sequenceID: string) {
+    if (this.#acceptedReplay(params) != null) return
+    const transition = params.transition
+    if (transition == null) throw new InvalidStatementError()
     const value = this.validateTransition(params)
     const child = toB64U(deriveNodeID({ chainID: value.chainID, publicKey: value.childKey }))
     this.#keys.set(child, value.childKey)
+    this.#epochs.set(child, value.epoch)
+    if (params.transition?.delegation != null) {
+      const delegation = decodeHubStatement(
+        decodeSignedHubStatement(params.transition.delegation).statement,
+      )
+      if (delegation.kind !== 'delegation') throw new InvalidStatementError()
+      this.#nonces.add(toB64U(delegation.nonce))
+    }
+    this.#accepted.set(value.publishID, {
+      rotation: transition.rotation.slice(),
+      senderDID: params.senderDID,
+      sequenceID,
+    })
     this.#parents.set(child, { parent: toB64U(value.parent), committer: params.senderDID })
     this.#heads.set(toB64U(value.parent), sequenceID)
     this.#heads.set(child, sequenceID)
@@ -382,7 +420,9 @@ export class ScriptedRecoveryHub extends FakeHub {
   }
 
   async publish(params: HubPublishParams) {
-    await this.#authorize({ ...params, did: params.senderDID })
+    const replay = this.#acceptedReplay(params)
+    if (replay != null) return { sequenceID: replay }
+    await this.authorizePublication(params)
     const rotation = params.transition == null ? null : this.validateTransition(params)
     if (params.topicID === this.#topics?.commit && rotation == null)
       throw new InvalidStatementError()
@@ -405,7 +445,7 @@ export class ScriptedRecoveryHub extends FakeHub {
       this.#transitions.set(params.payload, structuredClone(params.transition))
     const { proof: _, node: __, transition: ___, ...plain } = params
     const result = await super.publish(plain)
-    if (node != null) {
+    if (node != null && params.retain === 'log') {
       const key = JSON.stringify([params.topicID, node])
       const positions = this.#positions.get(key) ?? []
       if (!positions.includes(result.sequenceID)) positions.push(result.sequenceID)

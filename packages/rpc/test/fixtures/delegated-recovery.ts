@@ -324,7 +324,6 @@ export async function delegatedPeers(
         params.senderDID === 'alice' &&
         decodeHandshakeFrame(params.payload).kind === HANDSHAKE_KIND.commit)
     ) {
-      await hub.authorizePublication(params)
       validatePublication(params)
       beforePublish?.()
       const { proof: _, ...wire } = params
@@ -333,6 +332,7 @@ export async function delegatedPeers(
       let result: { sequenceID: string }
       try {
         result = await script.publish()
+        await hub.authorizePublication(params)
       } catch (error) {
         childLookup =
           error instanceof Error && 'code' in error && error.code === 'HUB_INVALID_STATEMENT'
