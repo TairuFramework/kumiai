@@ -3,7 +3,8 @@ import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import { createHubLike, HubClient, type ReconnectingDeviceHub } from '@kumiai/hub-client'
-import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
+import type { HubProtocol, PublishParams, StoredMessage } from '@kumiai/hub-protocol'
+import { RateLimitedError } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
 import type { GroupMLS, GroupMLSProcessCommitParams } from '@kumiai/rpc'
@@ -108,13 +109,22 @@ export function wireFixture(
   const first: WireTransport = new DirectTransports()
   const transports = [first]
   let store = createMemoryStore()
+  const publicationAttempts: Array<PublishParams> = []
+  const limitedTopics = new Set<string>()
   const makeHub = (transport: WireTransport['server']) =>
     createHub({
       identity,
       signReply: true,
       replay: { now: () => Date.now() },
       monotonicNow: () => Date.now(),
-      store,
+      store: {
+        ...store,
+        publish: async (request) => {
+          publicationAttempts.push(request)
+          if (limitedTopics.delete(request.topicID)) throw new RateLimitedError()
+          return store.publish(request)
+        },
+      },
       transport,
       purge: false,
       rateLimits: {
@@ -147,6 +157,7 @@ export function wireFixture(
       clients.push(client)
       return client
     }
+    let offline: PromiseWithResolvers<void> | undefined
     const raw = new HubClient({ client: newClient() })
     const adapter = createHubLike({
       ...expectation,
@@ -155,7 +166,20 @@ export function wireFixture(
       authenticatedHub: {
         identity: memberIdentity,
         getHubDID: () => identity.id,
-        createTransport: () => {
+        createTransport: async (signal) => {
+          if (offline != null) {
+            const gate = offline
+            await new Promise<void>((resolve, reject) => {
+              const abort = () => reject(signal.reason)
+              signal.addEventListener('abort', abort, { once: true })
+              void gate.promise.then(() => {
+                signal.removeEventListener('abort', abort)
+                resolve()
+              })
+              if (signal.aborted) abort()
+            })
+          }
+          signal.throwIfAborted()
           current = new DirectTransports()
           transports.push(current)
           hub.server.handle(current.server)
@@ -171,7 +195,20 @@ export function wireFixture(
       await adapter.dispose()
       await Promise.all(clients.map((client) => client.dispose()))
     })
-    return { raw, adapter, disconnect: () => current.dispose() }
+    return {
+      raw,
+      adapter,
+      disconnect: () => current.dispose(),
+      goOffline: async () => {
+        offline ??= Promise.withResolvers<void>()
+        await current.dispose()
+      },
+      goOnline: async () => {
+        offline?.resolve()
+        offline = undefined
+        await adapter.retryNow()
+      },
+    }
   }
   return {
     get store() {
@@ -190,6 +227,8 @@ export function wireFixture(
       hub = makeHub(replacement.server)
     },
     connect,
+    publicationAttempts,
+    rateLimitNextPublication: (topicID: string) => limitedTopics.add(topicID),
     now: () => now,
     advance: () => {
       now += 301
@@ -201,6 +240,8 @@ export type Connection = {
   raw: HubClient
   adapter: ReconnectingDeviceHub
   disconnect: () => Promise<void>
+  goOffline: () => Promise<void>
+  goOnline: () => Promise<void>
 }
 
 export type Wire = {

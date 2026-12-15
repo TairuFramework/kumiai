@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util'
-import { RequestError } from '@enkaku/client'
 import type { OwnIdentity } from '@kokuin/token'
 import { createIdentity, randomIdentity } from '@kokuin/token'
 import {
@@ -8,7 +7,6 @@ import {
   hubKeyPairFromSeed,
   signHubStatement,
 } from '@kumiai/hub-chain'
-import { hubErrorFromCode } from '@kumiai/hub-protocol'
 import type { GroupHandle, Invite, KeyPackageBundle, SerializedGroupState } from '@kumiai/mls'
 import {
   createGroup,
@@ -57,7 +55,6 @@ import {
 } from '../app-lane-e2e.js'
 import { createActivationHost } from './activation-host.js'
 import { fixtureOptions } from './capability-tokens.js'
-import type { Connection } from './delegated-recovery.js'
 import { wireFixture } from './delegated-recovery.js'
 import { timedBinding } from './lifecycle.js'
 
@@ -67,7 +64,6 @@ type ConfiguredPeerParams = Omit<PeerParams, 'protocols'> & {
   protocols: Record<string, typeof chat>
 }
 export type ActivationHooks = {
-  sharedConnection?: Connection
   hub?: (hub: PeerParams['hub']) => PeerParams['hub']
   crypto?: (crypto: GroupCrypto) => GroupCrypto
   mls?: (mls: GroupMLS) => GroupMLS
@@ -201,7 +197,7 @@ export async function activationScenario(params: {
     const expectation = params.pinHubIdentity
       ? { hubStoreID: await wire.store.storeID() }
       : undefined
-    let connection = input.hooks?.sharedConnection ?? wire.connect(input.identity, expectation)
+    let connection = wire.connect(input.identity, expectation)
     await connection.adapter.info?.()
     const duties = new Map<string, AdoptionRecord>()
     const obligations = {
@@ -258,38 +254,13 @@ export async function activationScenario(params: {
               initialEpoch: Number(group.epoch),
               runtime: createRuntime(),
             })
-      const peerHub: PeerParams['hub'] =
-        input.hooks?.sharedConnection == null
-          ? connection.adapter
-          : {
-              ...connection.adapter,
-              chain: connection.adapter.chain,
-              events: connection.adapter.events,
-              connectionGate: connection.adapter.connectionGate,
-              info: connection.adapter.info?.bind(connection.adapter),
-              unsubscribe: undefined,
-              subscribe: async ({ topicID, retention, requireBound, proof }) => {
-                try {
-                  await connection.raw.subscribe({
-                    topicID,
-                    retention,
-                    requireBound,
-                    proof: await proof?.(),
-                  })
-                } catch (error) {
-                  if (error instanceof RequestError)
-                    throw hubErrorFromCode({ code: error.code, message: error.message }) ?? error
-                  throw error
-                }
-              },
-            }
       const peerParams: PeerParams = {
         ...source,
         ...ports,
         runtime: createRuntime({ now: () => wire.now() * 1000 }),
         recovery: { getDelayMs: () => 0 },
         registrationStore: input.creator ? ports.registrationStore : undefined,
-        hub: input.hooks?.hub?.(peerHub) ?? peerHub,
+        hub: input.hooks?.hub?.(connection.adapter) ?? connection.adapter,
         crypto: input.hooks?.crypto?.(crypto) ?? crypto,
         mls: createGroupMLS({
           access,
@@ -357,11 +328,15 @@ export async function activationScenario(params: {
       }
     }
     let current = construct()
+    let closed = false
     const close = async () => {
+      if (closed) return
+      closed = true
       await current.peer.dispose()
       await current.peer.drained()
+      snapshot = await access.read((handle) => structuredClone(serializeGroupState(handle)))
       await registry.dispose()
-      if (input.hooks?.sharedConnection == null) await connection.adapter.dispose()
+      await connection.adapter.dispose()
     }
     params.cleanup.push(close)
     return {
@@ -411,10 +386,8 @@ export async function activationScenario(params: {
       },
       snapshot: async () => access.read((handle) => structuredClone(serializeGroupState(handle))),
       restart: async (options?: { resync?: boolean; snapshot?: SerializedGroupState }) => {
-        snapshot =
-          options?.snapshot ??
-          (await access.read((handle) => structuredClone(serializeGroupState(handle))))
         await close()
+        snapshot = options?.snapshot ?? snapshot
         ports = await stores.reopen()
         if (params.variant === 'registry') {
           if (options?.snapshot != null) world = createMemoryGroupStateWorld()
@@ -430,8 +403,9 @@ export async function activationScenario(params: {
             resolveLedgerEntries: entrySlot.resolve,
           })
         access = makeAccess()
-        connection = input.hooks?.sharedConnection ?? wire.connect(input.identity, expectation)
+        connection = wire.connect(input.identity, expectation)
         await connection.adapter.info?.()
+        closed = false
         current = construct()
         if (options?.resync !== false) await current.peer.resync()
         return current.peer

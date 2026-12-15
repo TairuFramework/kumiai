@@ -5,7 +5,12 @@ import { encodeEventFrame } from '@kumiai/broadcast'
 import { deriveBoundTopicID, deriveNodeID } from '@kumiai/hub-chain'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { HUB_ERROR_CODES, hubErrorCodeOf, TopicNotBoundError } from '@kumiai/hub-protocol'
-import type { HubFetchTopicParams, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
+import type {
+  HubBaseSubscribeParams,
+  HubFetchTopicParams,
+  HubPublishParams,
+  LogHub,
+} from '@kumiai/hub-tunnel'
 import {
   commitLedgerEntries,
   mergeReceiveState,
@@ -57,6 +62,7 @@ import { drainUntil } from './fixtures/drain.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
+  vi.useRealTimers()
   for (const close of cleanup.splice(0).reverse()) await close()
 })
 
@@ -118,6 +124,92 @@ async function advance(member: CommitMember): Promise<void> {
 }
 
 test.each(['ordinary', 'registry'] as const)(
+  'subscription proof ownership survives adapter replacement (%s)',
+  async (variant) => {
+    const firstProof = Promise.withResolvers<void>()
+    const replacementProof = Promise.withResolvers<void>()
+    let proofCalls = 0
+    let holdSubscription = false
+    let subscriptionSettled = false
+    let subscription: HubBaseSubscribeParams | undefined
+    let deviceHub: LogHub | undefined
+    const f = await activationScenario({
+      variant,
+      cleanup,
+      creatorHooks: {
+        hub: (hub) => {
+          deviceHub = hub
+          return {
+            ...withholdLiveCommitTraffic(hub),
+            subscribe: async (request) => {
+              if (subscription != null) return hub.subscribe(request)
+              subscription = {
+                ...request,
+                proof: async () => {
+                  const signed = await request.proof?.()
+                  if (signed == null) throw new Error('Missing member subscription proof')
+                  if (holdSubscription) {
+                    proofCalls++
+                    if (proofCalls === 1) await firstProof.promise
+                    if (proofCalls === 2) await replacementProof.promise
+                  }
+                  return signed
+                },
+              }
+              return hub.subscribe(subscription)
+            },
+          }
+        },
+      },
+    })
+    const device = f.creator
+    cleanup.push(async () => {
+      firstProof.resolve()
+      replacementProof.resolve()
+    })
+    await device.peer.resync()
+    if (deviceHub == null || subscription == null) throw new Error('Missing device subscription')
+    holdSubscription = true
+    const subscribing = Promise.resolve(deviceHub.subscribe(subscription)).then(() => {
+      subscriptionSettled = true
+    })
+    void subscribing.catch(() => {})
+    await expect.poll(() => proofCalls).toBe(1)
+    const connectionEvents: Array<string> = []
+    device.connection.adapter.events?.on('status', (event) => {
+      connectionEvents.push(event.type)
+    })
+    await device.connection.disconnect()
+    const replacing = device.connection.adapter.retryNow()
+    await expect.poll(() => connectionEvents).toContain('reconnecting')
+    firstProof.resolve()
+    await expect.poll(() => proofCalls).toBe(2)
+    expect(subscriptionSettled).toBe(false)
+    replacementProof.resolve()
+    await replacing
+    await subscribing
+    await device.peer.resync()
+    expect(subscriptionSettled).toBe(true)
+    let substitutedProofCalls = 0
+    await deviceHub.subscribe({
+      ...subscription,
+      proof: async () => {
+        substitutedProofCalls++
+        throw new Error('A retained proof factory was replaced')
+      },
+    })
+    expect(substitutedProofCalls).toBe(0)
+    const beforeReplay = proofCalls
+    await device.connection.disconnect()
+    await device.connection.adapter.retryNow()
+    expect(proofCalls).toBeGreaterThan(beforeReplay)
+    await device.peer.resync()
+    expect(substitutedProofCalls).toBe(0)
+    await deviceHub.unsubscribe?.(subscription)
+  },
+)
+
+test.each(['ordinary', 'registry'] as const)(
   'restores and devices preserve exact keys through repeated advances (%s)',
   async (variant) => {
     const devices = await activationDeviceIdentities()
@@ -134,13 +226,13 @@ test.each(['ordinary', 'registry'] as const)(
       header: CommitHeader | null
       result: ProcessCommitResult
     }> = []
-    const device = await f.invite({
+    const creatorLeaf = await f.creator.access.read((handle) => handle.ownLeafIndex)
+    const admission = await f.prepareAdmission({
       member: f.creator,
       identity: devices.device,
       keyPackageBundle: devices.keyPackageBundle,
       permission: 'admin',
       hooks: {
-        sharedConnection: f.creator.connection,
         hub: withholdLiveCommitTraffic,
         mls: (mls) => ({
           ...mls,
@@ -153,20 +245,25 @@ test.each(['ordinary', 'registry'] as const)(
         }),
       },
     })
-    await device.peer.resync()
+    await f.creator.connection.goOffline()
+    const device = await admission.admit()
+    await device.peer.reconcileAdoptions()
     expect(normalizeDID(device.identity.id)).toBe(normalizeDID(f.creator.identity.id))
     expect(devices.device.publicKey).not.toEqual(devices.identity.publicKey)
-    const creatorLeaf = await f.creator.access.read((handle) => handle.ownLeafIndex)
     const deviceLeaf = await device.access.read((handle) => handle.ownLeafIndex)
     expect(deviceLeaf).not.toBe(creatorLeaf)
     const parent = (await device.stores.stores.anchorStore.load())?.proved
     if (parent == null) throw new Error('Missing admitted device proof')
     expect(await device.outbox.getCommitCursor()).not.toMatchObject({ stranded: true })
+    await device.connection.goOffline()
+    await f.creator.connection.goOnline()
     await advance(f.creator)
     const child = (await f.creator.stores.stores.anchorStore.load())?.proved
     if (child == null) throw new Error('Missing accepted child proof')
     expect(child.epoch).toBe(parent.epoch + 1)
     expect(child.nodeID).not.toBe(parent.nodeID)
+    await f.creator.connection.goOffline()
+    await device.connection.goOnline()
     await device.peer.resync()
     expect(processed).toHaveLength(1)
     const applied = processed[0]
@@ -189,15 +286,20 @@ test.each(['ordinary', 'registry'] as const)(
       const author = index % 2 === 0 ? f.creator : device
       const follower = index % 2 === 0 ? device : f.creator
       await advance(author)
-      await follower.peer.resync()
+      await author.connection.goOffline()
+      await follower.connection.goOnline()
+      await expect.poll(() => proof(follower)).toEqual(await proof(author))
       expect(follower.crypto.epoch()).toBe(author.crypto.epoch())
       expect(await proof(follower)).toEqual({ ...(await proof(author)) })
       onlineAdvances++
     }
     const carol = await f.invite({ member: f.creator, permission: 'admin' })
     await carol.peer.resync()
+    await f.creator.connection.goOffline()
+    await device.connection.goOnline()
     await device.peer.resync()
     await device.close()
+    await f.creator.connection.goOnline()
     for (let index = 0; index < 5; index++) {
       await advance(f.creator)
       await carol.peer.resync()
@@ -207,7 +309,9 @@ test.each(['ordinary', 'registry'] as const)(
       await expect.poll(async () => (await carol.outbox.list()).length).toBe(0)
       offlineAdvances++
     }
-    await device.restart()
+    await f.creator.close()
+    await device.restart({ resync: false })
+    await device.peer.reconcileAdoptions()
     await device.peer.retryAppDelivery()
     await expect
       .poll(() =>
@@ -232,7 +336,8 @@ test.each(['ordinary', 'registry'] as const)(
     const installedCursor = await device.outbox.getCommitCursor()
     if (installedCursor == null) throw new Error('Missing restored cursor')
     await device.outbox.putCommitCursor({ ...installedCursor, stranded: true })
-    await device.restart()
+    await device.restart({ resync: false })
+    await device.peer.reconcileAdoptions()
     const restoredCursor = await device.outbox.getCommitCursor()
     if (restoredCursor == null) throw new Error('Missing stranded cursor')
     expect(onlineAdvances).toBe(10)
@@ -389,14 +494,16 @@ test.each(['ordinary', 'registry'] as const)(
       .filter((value) => value.transition != null)
       .at(-1)?.sequenceID
     if (hiddenChildPosition == null) throw new Error('Missing hidden child commit')
+    await f.creator.close()
     const hostileParentSibling = await f.open({
       identity: f.creator.identity,
       snapshot,
-      hooks: { sharedConnection: f.creator.connection, hub: receiver.wrap },
+      hooks: { hub: receiver.wrap },
     })
     await hostileParentSibling.peer.resync()
     await advance(hostileParentSibling)
     await hostileParentSibling.close()
+    await f.creator.restart()
     receiver.setOffline(false)
     receiver.fetches.splice(0)
     await bob.peer.resync()
@@ -948,13 +1055,12 @@ test.each(['ordinary', 'registry'] as const)(
     let muteMailbox = false
     const deliveries: Array<StoredMessage> = []
     const acks: Array<string> = []
-    const device = await f.invite({
+    const admission = await f.prepareAdmission({
       member: f.creator,
       identity: devices.device,
       permission: 'admin',
       keyPackageBundle: devices.keyPackageBundle,
       hooks: {
-        sharedConnection: f.creator.connection,
         crypto: (crypto) => ({
           ...crypto,
           unwrap: async (request) => {
@@ -1001,7 +1107,6 @@ test.each(['ordinary', 'registry'] as const)(
         },
       },
     })
-    await device.peer.resync()
     const sent = restrictedTraffic()
     const carol = await f.invite({
       member: f.creator,
@@ -1009,11 +1114,17 @@ test.each(['ordinary', 'registry'] as const)(
       hooks: { hub: sent.wrap },
     })
     await carol.peer.resync()
+    await f.creator.close()
+    const device = await admission.admit()
     allowCatchUp = true
     await device.peer.resync()
     allowCatchUp = false
     muted.setOffline(true)
+    await device.close()
+    await f.creator.restart()
     await advance(f.creator)
+    await f.creator.close()
+    await device.restart()
     await carol.peer.resync()
     await carol.peer.protocol('chat').dispatch('chat/changed', { data: { future: true } })
     const futureFrame = sent.publications.at(-1)?.sequenceID
@@ -1026,8 +1137,8 @@ test.each(['ordinary', 'registry'] as const)(
     const acksBeforeOpen = acks.filter((position) => position === futureFrame)
     expect(acksBeforeOpen).toEqual([])
     const beforeReconnect = deliveries.length
-    await f.creator.connection.disconnect()
-    await f.creator.connection.adapter.retryNow()
+    await device.connection.disconnect()
+    await device.connection.adapter.retryNow()
     await expect
       .poll(() =>
         deliveries.slice(beforeReconnect).some((message) => message.sequenceID === futureFrame),
@@ -1037,6 +1148,9 @@ test.each(['ordinary', 'registry'] as const)(
       .slice(beforeReconnect)
       .map((message) => message.sequenceID)
     expect(reconnectDeliveries).toContain(futureFrame)
+    await device.close()
+    muted.setOffline(false)
+    await f.creator.restart()
     const otherDevice = f.creator.connection.adapter.receive({
       subscriberDID: f.creator.identity.id,
     })
@@ -1054,13 +1168,15 @@ test.each(['ordinary', 'registry'] as const)(
     )
     expect(afterOtherDeviceAck).toEqual([])
     otherDevice.return?.()
+    muted.setOffline(true)
     await carol.peer.protocol('chat').dispatch('chat/changed', { data: { unopened: true } })
     const unopened = sent.publications.at(-1)
     if (unopened == null) throw new Error('Missing unopened mailbox frame')
     const unopenedEpoch = carol.crypto.epoch()
     await advance(f.creator)
+    await f.creator.close()
     allowCatchUp = true
-    await device.peer.resync()
+    await device.restart()
     expect(device.crypto.epoch()).toBeGreaterThan(unopenedEpoch)
     await expect(device.crypto.unwrap({ bytes: unopened.payload })).rejects.toBeInstanceOf(Error)
     expect(device.plaintexts).not.toContainEqual({ unopened: true })
@@ -1100,7 +1216,6 @@ test.each(['ordinary', 'registry'] as const)(
     const devices = await activationDeviceIdentities()
     const sealed = new Map<string, string>()
     const publications: Array<HubPublishParams> = []
-    const transports: Array<LogHub> = []
     const ownPublications: Array<Array<HubPublishParams>> = []
     let chainID: Uint8Array = new Uint8Array()
     let delayReply = false
@@ -1112,6 +1227,21 @@ test.each(['ordinary', 'registry'] as const)(
     const outboxFail = Promise.withResolvers<void>()
     let holdOutbox = true
     const hooks: ActivationHooks = {
+      params: (params) => ({
+        ...params,
+        handlers: {
+          chat: {
+            ...params.handlers.chat,
+            'chat/double': async () => {
+              if (delayReply) {
+                heldReplies++
+                await release.promise
+              }
+              return { delayed: true }
+            },
+          },
+        },
+      }),
       crypto: (crypto) => ({
         ...crypto,
         wrap: async (request) => {
@@ -1122,7 +1252,6 @@ test.each(['ordinary', 'registry'] as const)(
         },
       }),
       hub: (hub) => {
-        const view = ownPublications.length
         const own: Array<HubPublishParams> = []
         ownPublications.push(own)
         const transport = {
@@ -1132,7 +1261,7 @@ test.each(['ordinary', 'registry'] as const)(
               publications.push(request)
               own.push(request)
             }
-            if (view === 1 && request.retain === 'log' && holdOutbox) {
+            if (request.transition == null && request.retain === 'log' && holdOutbox) {
               holdOutbox = false
               outboxEntered.resolve()
               await outboxRelease.promise
@@ -1144,7 +1273,6 @@ test.each(['ordinary', 'registry'] as const)(
             return hub.publish(request)
           },
         }
-        transports.push(transport)
         return transport
       },
     }
@@ -1154,45 +1282,27 @@ test.each(['ordinary', 'registry'] as const)(
       identity: devices.identity,
       creatorHooks: {
         ...hooks,
-        params: (params) => ({
-          ...params,
-          handlers: {
-            chat: {
-              ...params.handlers.chat,
-              'chat/double': async () => {
-                if (delayReply) {
-                  heldReplies++
-                  await release.promise
-                }
-                return { delayed: true }
-              },
-            },
-          },
-        }),
         hub: (hub) => hooks.hub?.(withholdCommitTraffic(hub)) ?? hub,
       },
     })
     await f.creator.peer.resync()
     chainID = fromB64U((await proof(f.creator)).chainID)
-    const device = await f.invite({
+    const admission = await f.prepareAdmission({
       member: f.creator,
       identity: devices.device,
       permission: 'admin',
       keyPackageBundle: devices.keyPackageBundle,
-      hooks: { ...hooks, sharedConnection: f.creator.connection },
+      hooks,
     })
-    await device.peer.resync()
     const observer = await f.invite({ member: f.creator, hooks })
     await observer.peer.resync()
-    await device.peer.resync()
-    const parent = await proof(device)
     await sendReady({
       peer: f.creator.peer,
       send: () =>
         f.creator.peer.protocol('chat').dispatch('chat/changed', { data: { parent: true } }),
     })
-    const original = publications.at(-1)
-    if (original == null) throw new Error('Missing original member frame')
+    const parentFrame = publications.at(-1)
+    if (parentFrame == null) throw new Error('Missing original member frame')
     const parentClient = await f.creator.peer.protocol('chat').to(observer.identity.id)
     await parentClient.request('chat/double', { param: {} })
     const delayedClient = await observer.peer.protocol('chat').to(f.creator.identity.id)
@@ -1205,6 +1315,16 @@ test.each(['ordinary', 'registry'] as const)(
     const delayed = delayedClient.request('chat/double', { param: {} })
     void delayed.catch(() => {})
     await expect.poll(() => heldReplies).toBe(1)
+    const beforeLateReply = ownPublications[0]?.length ?? 0
+    release.resolve()
+    delayReply = false
+    await delayed
+    await expect.poll(() => ownPublications[0]?.length ?? 0).toBeGreaterThan(beforeLateReply)
+    await f.creator.close()
+    const device = await admission.admit()
+    await device.peer.resync()
+    const parent = await proof(device)
+    const devicePublications = ownPublications.at(-1)
     await device.peer.protocol('chat').dispatch('chat/posted', { data: { outbox: true } })
     await outboxEntered.promise
     await advance(device)
@@ -1214,17 +1334,15 @@ test.each(['ordinary', 'registry'] as const)(
     expect((await device.stores.stores.anchorStore.load())?.anchor).toEqual(
       (await f.creator.stores.stores.anchorStore.load())?.anchor,
     )
-    const beforeLateReply = ownPublications[0]?.length ?? 0
-    release.resolve()
-    delayReply = false
-    await delayed
-    await expect.poll(() => ownPublications[0]?.length ?? 0).toBeGreaterThan(beforeLateReply)
     await sendReady({
       peer: device.peer,
       send: () => device.peer.protocol('chat').dispatch('chat/changed', { data: { child: true } }),
     })
     outboxRelease.resolve()
     await outboxLanded.promise
+    await device.connection.disconnect()
+    await device.connection.adapter.retryNow()
+    await device.peer.resync()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       outboxFail.resolve()
@@ -1237,27 +1355,64 @@ test.each(['ordinary', 'registry'] as const)(
     } finally {
       vi.useRealTimers()
     }
-    const outboxAttempts = ownPublications[1]?.filter((frame) => frame.retain === 'log')
+    const outboxAttempts = devicePublications?.filter((frame) => frame.retain === 'log')
     expect(outboxAttempts).toHaveLength(2)
     expect(outboxAttempts?.map((frame) => frame.node)).toEqual([parent.nodeID, child.nodeID])
     expect(outboxAttempts?.[1]?.payload).not.toEqual(outboxAttempts?.[0]?.payload)
     expect(publications.at(-1)?.node).toBe(child.nodeID)
-    await f.creator.connection.disconnect()
-    await f.creator.connection.adapter.retryNow()
-    await f.creator.peer.resync()
-    const replayTransport = transports[0]
-    if (replayTransport == null) throw new Error('Missing recorded transport')
-    await replayTransport.publish(original)
-    const retry = publications.at(-1)
-    if (retry == null) throw new Error('Missing actual transport replay')
-    expect(retry.payload).toEqual(original.payload)
     await observer.peer.resync()
     const childClient = await device.peer.protocol('chat').to(observer.identity.id)
     await childClient.request('chat/double', { param: {} })
+    const topicID = parentFrame.topicID
+    f.wire.rateLimitNextPublication(topicID)
+    const attemptOffset = f.wire.publicationAttempts.length
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const sending = device.peer.protocol('chat').dispatch('chat/posted', {
+        data: { paced: true },
+      })
+      void sending.catch(() => {})
+      await drainUntil({
+        done: async () => f.wire.publicationAttempts.length > attemptOffset,
+        description: 'rate-limited member publication',
+      })
+      const firstAttempt = f.wire.publicationAttempts[attemptOffset]
+      if (firstAttempt?.chain?.kind !== 'member')
+        throw new Error('Missing paced member publication')
+      const original = { payload: firstAttempt.payload, node: firstAttempt.chain.nodeID }
+      expect(original.node).toBe(child.nodeID)
+      let advanceSettled = false
+      const advancing = advance(device)
+      void advancing
+        .finally(() => {
+          advanceSettled = true
+        })
+        .catch(() => {})
+      await drainUntil({
+        done: async () => advanceSettled,
+        description: 'handle advance during paced retry',
+      })
+      await advancing
+      expect((await proof(device)).nodeID).not.toBe(original.node)
+      await vi.advanceTimersByTimeAsync(1000)
+      await sending
+      await drainUntil({
+        done: async () => (await device.outbox.list()).length === 0,
+        description: 'paced publication acknowledgement',
+      })
+      const retriedAttempt = f.wire.publicationAttempts
+        .slice(attemptOffset + 1)
+        .find((attempt) => toB64(attempt.payload) === toB64(original.payload))
+      if (retriedAttempt?.chain?.kind !== 'member') throw new Error('Missing adapter-paced retry')
+      const retry = { payload: retriedAttempt.payload, node: retriedAttempt.chain.nodeID }
+      expect(retry.payload).toEqual(original.payload)
+      expect(retry.node).toBe(original.node)
+    } finally {
+      vi.useRealTimers()
+    }
     const sealingNodes = publications.map((frame) => sealed.get(toB64(frame.payload)))
     expect(sealingNodes.every((node) => node != null)).toBe(true)
     expect(publications.map((frame) => frame.node)).toEqual(sealingNodes)
-    expect(retry.node).toBe(original.node)
     expect(publications.some((frame) => frame.node === parent.nodeID)).toBe(true)
     expect(publications.some((frame) => frame.node === child.nodeID)).toBe(true)
     expect(new Set(publications.map((frame) => frame.topicID)).size).toBeGreaterThan(1)
@@ -1355,13 +1510,12 @@ test.each(['ordinary', 'registry'] as const)(
     await f.creator.peer.resync()
     let interrupt = false
     const traffic = restrictedTraffic()
-    const device = await f.invite({
+    const admission = await f.prepareAdmission({
       member: f.creator,
       identity: devices.device,
       keyPackageBundle: devices.keyPackageBundle,
       permission: 'admin',
       hooks: {
-        sharedConnection: f.creator.connection,
         hub: traffic.wrap,
         params: (params) => ({
           ...params,
@@ -1376,11 +1530,17 @@ test.each(['ordinary', 'registry'] as const)(
         }),
       },
     })
+    await f.creator.close()
+    const device = await admission.admit()
     await device.peer.resync()
     const snapshot = await device.snapshot()
     const parent = await proof(device)
     interrupt = true
+    await device.close()
+    await f.creator.restart()
     await advance(f.creator)
+    await f.creator.close()
+    await device.restart({ resync: false })
     await expect(device.peer.resync()).rejects.toThrow('Child cursor write interrupted')
     const child = await proof(device)
     expect(child.epoch).toBe(2)
