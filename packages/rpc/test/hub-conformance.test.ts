@@ -276,6 +276,21 @@ test.each([
   expect(info.nodes?.[0]?.state).toBeNull()
 })
 
+test.each(['publish', 'authorizePublication'] as const)(
+  'registered scripted hub rejects commit-node attribution on accepted replay through %s',
+  async (operation) => {
+    const f = await registeredHub()
+    const request = f.publication()
+    const accepted = await f.hub.publish(request)
+    const before = f.hub.published.length
+    await expect(f.hub[operation]({ ...request, node: f.child })).rejects.toBeInstanceOf(
+      InvalidStatementError,
+    )
+    expect(f.hub.published).toHaveLength(before)
+    await expect(f.hub.publish(request)).resolves.toEqual(accepted)
+  },
+)
+
 test('registered scripted hub replays only the exact accepted rotation after delegation expiry and adoption', async () => {
   const f = await registeredHub()
   vi.useFakeTimers({ toFake: ['Date'] })

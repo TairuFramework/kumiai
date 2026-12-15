@@ -330,6 +330,8 @@ export class ScriptedRecoveryHub extends FakeHub {
   }
 
   #acceptedReplay(params: HubPublishParams): string | null {
+    if (params.topicID === this.#topics?.commit && params.node !== undefined)
+      throw new InvalidStatementError('Node requires a member topic')
     const accepted = params.publishID == null ? null : this.#accepted.get(params.publishID)
     if (accepted == null) return null
     if (
