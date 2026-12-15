@@ -415,6 +415,7 @@ export async function hostileAncestorAdoption(params: {
   cleanup: Array<() => Promise<unknown>>
   creatorHooks?: ActivationHooks
   supersededInstalled?: boolean
+  pinHubIdentity?: boolean
 }) {
   let approveInitial = true
   const rootSettled = Promise.withResolvers<void>()

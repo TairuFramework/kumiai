@@ -10,6 +10,7 @@ import {
   signHubStatement,
 } from '@kumiai/hub-chain'
 import { HUB_ERROR_CODES, hubErrorFromCode } from '@kumiai/hub-protocol'
+import type { MailboxHubEvent } from '@kumiai/hub-tunnel'
 import {
   commitLedgerEntries,
   createGroup,
@@ -32,6 +33,7 @@ import {
   RollbackSuspectedError,
 } from '@kumiai/rpc'
 import { fromB64U, toB64U } from '@sozai/codec'
+import { EventEmitter } from '@sozai/event'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -1012,11 +1014,19 @@ test.each(['ordinary', 'registry'] as const)(
       const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(63))
       const entered = Promise.withResolvers<void>()
       const released = Promise.withResolvers<void>()
+      const readStatus = Promise.withResolvers<void>()
+      const classified = Promise.withResolvers<void>()
+      const heldStates: Array<string | null> = []
       let hold = false
+      let heldClaimed = false
+      let watcherActive = 0
+      let withholdLive = false
       let recording = false
       let active = 0
       let maxConcurrentLookups = 0
       let lookups = 0
+      let ticking = false
+      let watcherLookups = 0
       const f = await activationScenario({
         variant,
         cleanup,
@@ -1027,24 +1037,49 @@ test.each(['ordinary', 'registry'] as const)(
             return {
               ...hub,
               events: hub.events,
+              receive: (request) => {
+                const subscription = hub.receive(request)
+                return {
+                  ...subscription,
+                  async *[Symbol.asyncIterator]() {
+                    for await (const message of subscription) {
+                      if (withholdLive && message.transition != null) continue
+                      yield message
+                    }
+                  },
+                }
+              },
               chain: {
                 ...chain,
                 info: async (request) => {
                   const observed = recording && request.nodes?.length === 1
+                  const held = observed && hold && !heldClaimed
+                  if (held) heldClaimed = true
+                  const watcherRequest = observed && (held || ticking)
                   if (observed) {
                     active++
                     lookups++
-                    maxConcurrentLookups = Math.max(maxConcurrentLookups, active)
+                    if (ticking) watcherLookups++
+                  }
+                  if (watcherRequest) {
+                    watcherActive++
+                    maxConcurrentLookups = Math.max(maxConcurrentLookups, watcherActive)
                   }
                   try {
-                    const result = await chain.info(request)
-                    if (observed && hold) {
+                    if (held) {
                       entered.resolve()
+                      await readStatus.promise
+                    }
+                    const result = await chain.info(request)
+                    if (held) {
+                      heldStates.push(result.nodes?.[0]?.state ?? null)
+                      classified.resolve()
                       await released.promise
                     }
                     return result
                   } finally {
                     if (observed) active--
+                    if (watcherRequest) watcherActive--
                   }
                 },
               },
@@ -1076,10 +1111,9 @@ test.each(['ordinary', 'registry'] as const)(
         expect(rootPeriodicChecks).toBe(0)
         recording = false
         vi.useRealTimers()
-        const bob = await f.invite({ member: f.creator })
+        const bob = await f.invite({ member: f.creator, permission: 'admin' })
         await bob.peer.resync()
         await expect.poll(async () => (await f.creator.obligations.list()).length).toBe(0)
-        await bob.close()
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         await settle(f.creator.peer.resync())
         hold = true
@@ -1087,6 +1121,16 @@ test.each(['ordinary', 'registry'] as const)(
         await vi.advanceTimersByTimeAsync(2000)
         await drainUntil({ done: () => active > 0, description: 'held installed watcher lookup' })
         await settle(entered.promise)
+        const parent = (await f.creator.stores.stores.anchorStore.load())?.proved
+        if (parent == null) throw new Error('Missing watched parent')
+        let replacementNode: string | undefined
+        if (replacement !== 'handle') {
+          withholdLive = true
+          const successor = await settle(f.invite({ member: bob }))
+          await settle(successor.peer.resync())
+          replacementNode = (await successor.stores.stores.anchorStore.load())?.proved?.nodeID
+          await settle(successor.close())
+        }
         const priorNotices = f.creator.notices.length
         let replacementWork: Promise<unknown> | undefined
         let drainedSettledWhileHeld = false
@@ -1101,11 +1145,59 @@ test.each(['ordinary', 'registry'] as const)(
           replacementWork = f.creator.connection.disconnect()
           await settle(replacementWork ?? Promise.resolve())
           f.creator.peer.reauthorize()
+          f.creator.peer.reauthorize()
         } else {
-          replacementWork = f.invite({ member: f.creator })
+          const epoch = f.creator.crypto.epoch()
+          replacementWork = f.invite({ member: bob })
           void replacementWork.catch(() => {})
+          await drainUntil({
+            done: () => f.creator.crypto.epoch() === epoch + 1,
+            description: 'durable handle replacement before releasing the retired lookup',
+          })
+          await drainUntil({
+            done: async () => {
+              try {
+                await f.creator.peer.protocol('chat').dispatch('chat/changed', { data: {} })
+                return false
+              } catch {
+                return true
+              }
+            },
+            description: 'replacement lifecycle closes publication before held status release',
+          })
         }
+        if (replacement === 'handle') {
+          const key = await f.creator.crypto.hubEpochKey()
+          replacementNode = toB64U(
+            deriveNodeID({
+              chainID: fromB64U(parent.chainID),
+              publicKey: key.publicKey,
+            }),
+          )
+        }
+        if (replacementNode == null) throw new Error('Missing replacement child')
+        const hostileController = f.creator.connection.adapter.chain
+        if (hostileController == null) throw new Error('Missing hostile controller capability')
+        const beforeAdoption = await hostileController.info({ chainID: parent.chainID })
+        await hostileController.control({
+          statement: encodeSignedHubStatement(
+            signHubStatement({
+              secretKey: f.controller.secretKey,
+              statement: {
+                kind: 'controllerAdoption',
+                chainID: fromB64U(parent.chainID),
+                parent: fromB64U(parent.nodeID),
+                child: fromB64U(replacementNode),
+                seq: beforeAdoption.controllerSeq + 1,
+              },
+            }),
+          ),
+        })
+        readStatus.resolve()
+        await settle(classified.promise)
+        expect(heldStates).toEqual(['superseded'])
         hold = false
+        withholdLive = false
         released.resolve()
         await vi.advanceTimersByTimeAsync(2)
         await settle(replacementWork ?? Promise.resolve())
@@ -1117,6 +1209,7 @@ test.each(['ordinary', 'registry'] as const)(
           )
         expect(maxConcurrentLookups).toBe(1)
         expect(staleEffects).toEqual([])
+        await settle(bob.close())
         if (replacement === 'dispose') {
           expect(drainedSettledWhileHeld).toBe(true)
           const before = lookups
@@ -1124,14 +1217,29 @@ test.each(['ordinary', 'registry'] as const)(
           expect(lookups).toBe(before)
           await settle(f.creator.restart())
         } else await settle(f.creator.peer.resync())
-        const before = lookups
-        await vi.advanceTimersByTimeAsync(2000)
-        await drainUntil({
-          done: () => lookups > before && active === 0,
-          description: 'replacement watcher schedule',
-        })
+        await settle(
+          f.creator.peer.protocol('chat').dispatch('chat/changed', {
+            data: { replacement },
+          }),
+        )
+        for (const delay of [2000, 4000, 8000]) {
+          const before = watcherLookups
+          ticking = true
+          try {
+            vi.advanceTimersByTime(delay)
+          } finally {
+            ticking = false
+          }
+          await vi.advanceTimersByTimeAsync(0)
+          await drainUntil({
+            done: () => active === 0,
+            description: 'single replacement watcher tick completes',
+          })
+          expect(watcherLookups - before, `${replacement}: ${delay}`).toBe(1)
+        }
       } finally {
         hold = false
+        readStatus.resolve()
         released.resolve()
         recording = false
         await settle(f.creator.peer.dispose())
@@ -1141,6 +1249,175 @@ test.each(['ordinary', 'registry'] as const)(
     }
   },
   90000,
+)
+
+async function verifyRetiredDeadWatcher({
+  variant,
+  replaceHub,
+}: {
+  variant: 'ordinary' | 'registry'
+  replaceHub: boolean
+}) {
+  const entered = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  const heldStates: Array<string | null> = []
+  const connected: Array<() => void> = []
+  let hold = false
+  let active = 0
+  let disconnected = false
+  let suppressConnected = false
+  let recording = false
+  let proofCalls = 0
+  let slotLoads = 0
+  const f = await hostileAncestorAdoption({
+    variant,
+    cleanup,
+    pinHubIdentity: replaceHub,
+    creatorHooks: {
+      hub: (hub) => {
+        const chain = hub.chain
+        const events = hub.events
+        if (chain == null || events == null) throw new Error('Missing authenticated watcher hub')
+        const forwarded = new EventEmitter<{ status: MailboxHubEvent }>()
+        const off = events.on('status', (event) => {
+          if (event.type === 'connected' && suppressConnected) {
+            connected.push(() => forwarded.fire('status', event))
+            return
+          }
+          forwarded.fire('status', event)
+          if (event.type === 'disconnected' || event.type === 'reconnecting') disconnected = true
+        })
+        cleanup.push(async () => off())
+        return {
+          ...hub,
+          events: forwarded,
+          chain: {
+            ...chain,
+            info: async (request) => {
+              active++
+              try {
+                const result = await chain.info(request)
+                if (hold && request.nodes?.length === 1) {
+                  heldStates.push(result.nodes?.[0]?.state ?? null)
+                  entered.resolve()
+                  await released.promise
+                }
+                return result
+              } finally {
+                active--
+              }
+            },
+            prove: async (request) => {
+              if (recording) proofCalls++
+              return chain.prove(request)
+            },
+          },
+        }
+      },
+      params: (params) => {
+        const store = params.anchorStore
+        if (store == null) throw new Error('Missing watcher observation store')
+        return {
+          ...params,
+          anchorStore: {
+            ...store,
+            load: async () => {
+              if (recording) slotLoads++
+              return store.load()
+            },
+          },
+        }
+      },
+    },
+  })
+  await f.heldRoot.close()
+  await f.sibling.close()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await f.creator.peer.resync()
+    await f.adopt()
+    hold = true
+    await vi.advanceTimersByTimeAsync(2000)
+    await entered.promise
+    expect(heldStates).toEqual(['dead'])
+    suppressConnected = true
+    if (replaceHub) {
+      const previous = f.wire.identity.id
+      await f.wire.replaceServer()
+      expect(f.wire.identity.id).not.toBe(previous)
+    } else await f.creator.connection.disconnect()
+    if (replaceHub) {
+      let gateSettled = false
+      const gate = f.creator.connection.adapter.connectionGate?.ready().finally(() => {
+        gateSettled = true
+      })
+      void gate?.catch(() => {})
+      await drainUntil({
+        done: async () => {
+          await vi.advanceTimersByTimeAsync(1)
+          return gateSettled
+        },
+        description: 'replacement hub identity is refused by the public connection gate',
+      })
+      await expect(gate).rejects.toMatchObject({ name: 'HubIdentityChangedError' })
+    }
+    await drainUntil({
+      done: () => disconnected,
+      description: 'public disconnect invalidates watcher',
+    })
+    await expect(
+      f.creator.peer.protocol('chat').dispatch('chat/changed', { data: {} }),
+    ).rejects.toBeDefined()
+    recording = true
+    hold = false
+    released.resolve()
+    await drainUntil({
+      done: () => active === 0 || slotLoads > 0 || proofCalls > 0,
+      description: 'retired authenticated dead result completes without starting a stale action',
+    })
+    await vi.advanceTimersByTimeAsync(2)
+    expect(slotLoads).toBe(0)
+    expect(proofCalls).toBe(0)
+    expect(active).toBe(0)
+    expect(f.creator.notices).toEqual([])
+    await expect(
+      f.creator.peer.protocol('chat').dispatch('chat/changed', { data: {} }),
+    ).rejects.toBeDefined()
+    if (replaceHub) {
+      await f.creator.peer.dispose()
+      await f.creator.peer.drained()
+      await vi.advanceTimersByTimeAsync(7200000)
+      expect(slotLoads).toBe(0)
+      expect(proofCalls).toBe(0)
+      expect(f.creator.notices).toEqual([])
+    } else {
+      recording = false
+      suppressConnected = false
+      for (const notify of connected.splice(0)) notify()
+      f.creator.peer.reauthorize()
+      f.creator.peer.reauthorize()
+      await drainUntil({
+        done: () => f.creator.notices.some((notice) => notice.kind === 'superseded'),
+        description: 'replacement lifecycle independently classifies actual dead node',
+      })
+      expect(f.creator.notices.filter((notice) => notice.kind === 'superseded')).toHaveLength(1)
+      await expect(
+        f.creator.peer.protocol('chat').dispatch('chat/changed', { data: {} }),
+      ).rejects.toBeDefined()
+    }
+  } finally {
+    hold = false
+    released.resolve()
+    await f.creator.peer.dispose()
+    await f.creator.connection.adapter.dispose()
+    await f.creator.close()
+    vi.useRealTimers()
+  }
+}
+
+test.each(['ordinary', 'registry'] as const)(
+  'a retired dead watcher cannot reopen a disconnected lifecycle (%s)',
+  async (variant) => verifyRetiredDeadWatcher({ variant, replaceHub: false }),
 )
 
 test.each(['ordinary', 'registry'] as const)(
@@ -1395,115 +1672,7 @@ test.each(['ordinary', 'registry'] as const)(
 
 test.each(['ordinary', 'registry'] as const)(
   'a replaced hub identity cannot consume a held installed lookup (%s)',
-  async (variant) => {
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(63))
-    const events: Array<string> = []
-    let hold = false
-    let replaced = false
-    let lateProofs = 0
-    const f = await activationScenario({
-      variant,
-      cleanup,
-      pinHubIdentity: true,
-      creatorHooks: {
-        hub: (hub) => {
-          const chain = hub.chain
-          if (chain == null) throw new Error('Missing identity replacement chain')
-          const off = hub.events?.on('status', (event) => {
-            events.push(event.type)
-          })
-          if (off != null)
-            cleanup.push(async () => {
-              off()
-            })
-          return {
-            ...hub,
-            events: hub.events,
-            chain: {
-              ...chain,
-              get audience() {
-                return chain.audience
-              },
-              info: async (request) => {
-                const result = await chain.info(request)
-                if (hold && request.nodes?.length === 1) {
-                  entered.resolve()
-                  await release.promise
-                }
-                return result
-              },
-              prove: async (request) => {
-                if (replaced) lateProofs++
-                return chain.prove(request)
-              },
-            },
-          }
-        },
-        params: (params) => ({
-          ...params,
-          controllerSigner: {
-            controllerKey: async () => ({ alg: 'Ed25519', bytes: controller.publicKey }),
-            signController: async (request) => ({
-              alg: 'Ed25519',
-              bytes: signHubStatement({
-                statement: decodeHubStatement(request.statement),
-                secretKey: controller.secretKey,
-              }).signature,
-            }),
-          },
-        }),
-      },
-    })
-    try {
-      await f.creator.peer.resync()
-      const bob = await f.invite({ member: f.creator })
-      await bob.peer.resync()
-      await bob.close()
-      await expect
-        .poll(async () => {
-          await f.creator.peer.reconcileAdoptions()
-          return (await f.creator.obligations.list()).length
-        })
-        .toBe(0)
-      const previous = f.wire.identity.id
-      hold = true
-      const lookup = f.creator.peer.reconcileAdoptions()
-      void lookup.catch(() => {})
-      await entered.promise
-      const noticesBefore = f.creator.notices.length
-      events.length = 0
-      replaced = true
-      await f.wire.replaceServer()
-      expect(f.wire.identity.id).not.toBe(previous)
-      await expect
-        .poll(() => events.includes('disconnected') || events.includes('reconnecting'))
-        .toBe(true)
-      await expect(f.creator.connection.adapter.connectionGate?.ready()).rejects.toMatchObject({
-        name: 'HubIdentityChangedError',
-      })
-      hold = false
-      release.resolve()
-      await lookup.catch(() => {})
-      await f.creator.peer.dispose()
-      await f.creator.peer.drained()
-      const staleEffects = f.creator.notices.slice(noticesBefore)
-      expect(staleEffects).toEqual([])
-      expect(lateProofs).toBe(0)
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      await vi.advanceTimersByTimeAsync(7200000)
-      expect(f.creator.notices.slice(noticesBefore)).toEqual([])
-      expect(lateProofs).toBe(0)
-    } finally {
-      hold = false
-      release.resolve()
-      await f.creator.peer.dispose()
-      await f.creator.peer.drained()
-      vi.useRealTimers()
-    }
-  },
-  60000,
+  async (variant) => verifyRetiredDeadWatcher({ variant, replaceHub: true }),
 )
 
 test.each(['ordinary', 'registry'] as const)(

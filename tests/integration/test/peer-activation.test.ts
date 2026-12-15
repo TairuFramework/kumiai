@@ -39,6 +39,9 @@ import {
 import { createMemoryGroupStateWorld } from '@kumiai/mls-rpc-testing'
 import {
   type AdoptionRecord,
+  type AnchorStore,
+  type AppOutbox,
+  type CommitCursor,
   commitTopic,
   createGroupPeer,
   decodeOwedIntent,
@@ -68,6 +71,7 @@ import {
 } from './fixtures/activation-peer.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { wireFixture } from './fixtures/delegated-recovery.js'
+import { drainUntil } from './fixtures/drain.js'
 import { timedBinding } from './fixtures/lifecycle.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
@@ -1276,6 +1280,9 @@ test.each(['ordinary', 'registry'] as const)(
       let owedToken: string | undefined
       let commitTopicID = ''
       let adoptedChild: string | undefined
+      let measuringRecovery = false
+      const clearedCursors: Array<CommitCursor | null> = []
+      let clearedOrder: Array<string> = []
       const f = await activationScenario({ variant, cleanup })
       await f.creator.peer.resync()
       const bob = await f.invite({
@@ -1289,7 +1296,7 @@ test.each(['ordinary', 'registry'] as const)(
               chain: {
                 ...chain,
                 prove: async (request) => {
-                  order.push('prove')
+                  if (measuringRecovery) order.push('prove')
                   return chain.prove(request)
                 },
               },
@@ -1306,18 +1313,15 @@ test.each(['ordinary', 'registry'] as const)(
               },
               subscribe: async (request) => {
                 await hub.subscribe(request)
+                if (measuringRecovery && adoptedChild != null && request.retention == null)
+                  order.push(request.topicID === commitTopicID ? 'prepare.commit' : 'prepare.other')
                 if (
+                  measuringRecovery &&
                   adoptedChild != null &&
                   request.topicID === commitTopicID &&
                   request.retention != null
                 )
-                  order.push('rearm')
-                if (
-                  adoptedChild != null &&
-                  request.topicID !== commitTopicID &&
-                  request.retention != null
-                )
-                  order.push('build')
+                  order.push('control.listen')
               },
             }
           },
@@ -1370,7 +1374,11 @@ test.each(['ordinary', 'registry'] as const)(
                   order.push('abandon')
                 },
                 clear: async (publishID) => {
-                  order.push('clear')
+                  if (measuringRecovery) {
+                    order.push('clear')
+                    clearedCursors.push(await params.appOutbox.getCommitCursor())
+                    clearedOrder = [...order]
+                  }
                   await journal.clear(publishID)
                 },
               },
@@ -1473,6 +1481,9 @@ test.each(['ordinary', 'registry'] as const)(
           ...(decodeOwedIntent(retainedIntent).inFlight ?? []),
           ...(decodeOwedIntent(retainedIntent).awaitingBootstrap?.entries ?? []),
         ]).toContain(owedToken)
+        order.length = 0
+        adoptedChild = undefined
+        measuringRecovery = true
         const recovered = await bob.peer.recover()
         await expect
           .poll(async () => {
@@ -1493,44 +1504,50 @@ test.each(['ordinary', 'registry'] as const)(
             )
           })
         await expect.poll(() => bob.recoveryJournal.get()).toBeNull()
+        measuringRecovery = false
+        const child = (await bob.stores.stores.anchorStore.load())?.proved
+        if (child == null) throw new Error('Missing recovered proof')
+        const clearedCursor = clearedCursors.at(-1)
+        expect(clearedCursor).toEqual({
+          source: f.source.logSource,
+          position: null,
+          epoch: child.epoch,
+          authority: { audience: child.audience, chainID: child.chainID, nodeID: child.nodeID },
+        })
+        expect(clearedCursor?.authority?.nodeID).not.toBe(parent.nodeID)
+        expect(await bob.outbox.getCommitCursor()).toEqual(clearedCursor)
+        const confirmIndex = clearedOrder.lastIndexOf('confirm')
+        const durableAdoptIndex = clearedOrder.lastIndexOf('durable.adopt')
+        const proveIndex = clearedOrder.indexOf('prove', durableAdoptIndex)
+        const proofSaveIndex = clearedOrder.indexOf('proof.save', durableAdoptIndex)
+        const prepareIndex = clearedOrder.indexOf('prepare.commit', proofSaveIndex)
+        const lifecycleIndex = clearedOrder.indexOf('prove', prepareIndex)
+        const runtimeListenIndex = clearedOrder.indexOf('control.listen', prepareIndex)
+        const buildIndex = clearedOrder.indexOf('prepare.other', runtimeListenIndex)
+        const clearIndex = clearedOrder.indexOf('clear', buildIndex)
+        for (const index of [
+          confirmIndex,
+          durableAdoptIndex,
+          proveIndex,
+          proofSaveIndex,
+          prepareIndex,
+          lifecycleIndex,
+          runtimeListenIndex,
+          buildIndex,
+          clearIndex,
+        ])
+          expect(index, JSON.stringify(clearedOrder)).toBeGreaterThanOrEqual(0)
+        expect(confirmIndex).toBeLessThan(durableAdoptIndex)
+        expect(durableAdoptIndex).toBeLessThan(proveIndex)
+        expect(proveIndex).toBeLessThan(proofSaveIndex)
+        expect(proofSaveIndex).toBeLessThan(prepareIndex)
+        expect(prepareIndex).toBeLessThan(lifecycleIndex)
+        expect(proofSaveIndex).toBeLessThan(runtimeListenIndex)
+        expect(runtimeListenIndex).toBeLessThan(buildIndex)
+        expect(buildIndex).toBeLessThan(clearIndex)
         await bob.peer.resync()
         const resumed = await bob.peer.replay()
         expect([...recovered.reenact, ...(resumed.reenact ?? [])]).toContain(owedToken)
-        expect((await bob.stores.stores.anchorStore.load())?.proved?.nodeID).toBe(adoptedChild)
-        await f.creator.peer.resync()
-        const beforeSuccessor = bob.crypto.epoch()
-        const successor = await f.invite({ member: f.creator })
-        await successor.peer.resync()
-        await expect
-          .poll(async () => {
-            await bob.peer.resync()
-            return bob.crypto.epoch()
-          })
-          .toBe(beforeSuccessor + 1)
-          .catch(async (cause) => {
-            throw new Error(
-              JSON.stringify({
-                errors: bob.errors.map(String),
-                resolver: await bob.access.read((handle) => typeof handle.resolveLedgerEntries),
-                installed: (await bob.stores.stores.anchorStore.load())?.proved,
-                expected: (await f.creator.stores.stores.anchorStore.load())?.proved,
-              }),
-              { cause },
-            )
-          })
-        const confirmIndex = order.lastIndexOf('confirm')
-        const durableAdoptIndex = order.lastIndexOf('durable.adopt')
-        const proveIndex = order.indexOf('prove', durableAdoptIndex)
-        const proofSaveIndex = order.indexOf('proof.save', durableAdoptIndex)
-        const rearmIndex = order.indexOf('rearm', durableAdoptIndex)
-        expect(confirmIndex).toBeGreaterThanOrEqual(0)
-        expect(durableAdoptIndex).toBeGreaterThanOrEqual(0)
-        expect(proveIndex).toBeGreaterThanOrEqual(0)
-        expect(proofSaveIndex).toBeGreaterThanOrEqual(0)
-        expect(rearmIndex).toBeGreaterThanOrEqual(0)
-        expect(confirmIndex).toBeLessThan(durableAdoptIndex)
-        expect(durableAdoptIndex).toBeLessThan(proveIndex)
-        expect(proofSaveIndex).toBeLessThan(rearmIndex)
         expect(await bob.recoveryJournal.get()).toBeNull()
         expect(await bob.recoveryJournal.getIntent()).toBeNull()
         expect((await bob.stores.stores.anchorStore.load())?.proved?.epoch).toBe(bob.crypto.epoch())
@@ -1542,6 +1559,316 @@ test.each(['ordinary', 'registry'] as const)(
     }
   },
   90000,
+)
+
+test.each(['ordinary', 'registry'] as const)(
+  'recovery rearms refused commit coverage before runtime activation (%s)',
+  async (variant) => {
+    for (const rendezvousOnly of [false, true]) {
+      const f = await activationScenario({ variant, cleanup })
+      await f.creator.peer.resync()
+      const secret = await createGroupMLS({
+        access: f.creator.access,
+        identity: f.creator.identity,
+        entrySlot: createLedgerEntrySlot(),
+      }).exportRecoverySecret()
+      const root = (await f.creator.stores.stores.anchorStore.load())?.proved
+      if (root == null) throw new Error('Missing registered root')
+      const commitID = deriveBoundTopicID({
+        chainID: fromB64U(root.chainID),
+        tag: commitTopic(secret),
+      })
+      const rendezvousID = deriveBoundTopicID({
+        chainID: fromB64U(root.chainID),
+        tag: rendezvousTopic(secret),
+      })
+      const order: Array<string> = []
+      const preparedCursors: Array<CommitCursor | null> = []
+      const clearedCursors: Array<CommitCursor | null> = []
+      let outbox: AppOutbox | undefined
+      let anchorStore: AnchorStore | undefined
+      let measuring = false
+      const refused = Promise.withResolvers<void>()
+      let clearedOrder: Array<string> = []
+      const bob = await f.invite({
+        member: f.creator,
+        hooks: {
+          hub: (hub) => {
+            const chain = hub.chain
+            if (chain == null) throw new Error('Missing recovery chain')
+            return {
+              ...hub,
+              events: hub.events,
+              chain: {
+                ...chain,
+                prove: async (request) => {
+                  if (measuring) order.push('prove')
+                  return chain.prove(request)
+                },
+              },
+              subscribe: async (request) => {
+                if (request.topicID === commitID && request.retention != null) {
+                  if (!measuring)
+                    throw hubErrorFromCode({
+                      code: HUB_ERROR_CODES.authorizationDenied,
+                      message: 'Explicitly refused retained commit subscription',
+                    })
+                  order.push('rearm')
+                }
+                await hub.subscribe(request)
+                if (!measuring || request.retention != null) return
+                if (request.topicID === commitID) {
+                  order.push('prepare')
+                  if (preparedCursors.length === 0) {
+                    const cursor = (await outbox?.getCommitCursor()) ?? null
+                    preparedCursors.push(cursor)
+                    const child = (await anchorStore?.load())?.proved
+                    if (child == null)
+                      throw new Error('Missing proved recovery child at preparation')
+                    expect(cursor).toEqual({
+                      source: f.source.logSource,
+                      position: null,
+                      epoch: child.epoch,
+                      authority: {
+                        audience: child.audience,
+                        chainID: child.chainID,
+                        nodeID: child.nodeID,
+                      },
+                    })
+                  }
+                } else if (request.topicID !== rendezvousID) order.push('app')
+              },
+            }
+          },
+          mls: (mls) => ({
+            ...mls,
+            applyRecovery: async (request) => {
+              const candidate = await mls.applyRecovery(request)
+              if (candidate == null || 'renewalRequired' in candidate) return candidate
+              return {
+                ...candidate,
+                onAccepted: async () => {
+                  await candidate.onAccepted()
+                  if (measuring) order.push('adopt')
+                },
+              }
+            },
+          }),
+          params: (params) => {
+            const journal = params.recoveryJournal
+            const store = params.anchorStore
+            if (store == null) throw new Error('Missing recovery proof store')
+            outbox = params.appOutbox
+            anchorStore = store
+            return {
+              ...params,
+              onSubscribeFailed: () => refused.resolve(),
+              anchorStore: {
+                ...store,
+                save: async (slot) => {
+                  await store.save(slot)
+                  if (measuring && order.includes('adopt') && slot.proved != null)
+                    order.push('proof.save')
+                },
+              },
+              recovery: { timeoutMs: 500, deadlineMs: 5000, getDelayMs: () => 0 },
+              recoveryJournal: {
+                ...journal,
+                clear: async (publishID) => {
+                  if (measuring) {
+                    order.push('clear')
+                    clearedOrder = [...order]
+                    clearedCursors.push(await params.appOutbox.getCommitCursor())
+                  }
+                  await journal.clear(publishID)
+                },
+              },
+            }
+          },
+        },
+      })
+      await refused.promise
+      await expect(bob.peer.resync()).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
+      const savedParent = (await bob.stores.stores.anchorStore.load())?.proved
+      if (savedParent == null) throw new Error('Missing authenticated parent coverage')
+      await bob.outbox.putCommitCursor({
+        source: f.source.logSource,
+        position: null,
+        epoch: savedParent.epoch,
+        authority: {
+          audience: savedParent.audience,
+          chainID: savedParent.chainID,
+          nodeID: savedParent.nodeID,
+        },
+      })
+      const parentCursor = await bob.outbox.getCommitCursor()
+      if (rendezvousOnly) {
+        const token = await signLedgerEntry({
+          identity: f.creator.identity,
+          entry: {
+            type: ROLE_ENTRY_TYPE,
+            groupID: 'activation-scenario',
+            subject: bob.identity.id,
+            value: 'admin',
+          },
+        })
+        const offline = await f.creator.access.read((group) =>
+          commitLedgerEntries({ group, tokens: [token], yield: false }),
+        )
+        await bob.installUnpublishedCommit({
+          commit: offline.commitMessage,
+          ledgerEntries: [token],
+          carriedTokens: offline.carriedTokens,
+        })
+        await expect(bob.peer.resync()).rejects.toMatchObject({ code: 'HUB_NODE_UNKNOWN' })
+      }
+      const parent = (await bob.stores.stores.anchorStore.load())?.proved
+      if (parent == null) throw new Error('Missing installed recovery parent')
+      const carol = await f.invite({ member: f.creator })
+      await carol.peer.resync()
+      const info = await f.creator.connection.adapter.chain?.info({
+        chainID: parent.chainID,
+        nodes: [parent.nodeID],
+      })
+      const head = info?.nodes?.[0]?.head
+      if (head == null) throw new Error('Missing retained parent commit')
+      await f.wire.store.trim({ topicID: commitID, before: `${head}~` })
+      if (!rendezvousOnly)
+        await expect(bob.peer.resync()).rejects.toMatchObject({ code: 'HUB_AUTHORIZATION_DENIED' })
+      measuring = true
+      try {
+        expect(await bob.peer.recover()).toMatchObject({ advanced: true })
+        const child = (await bob.stores.stores.anchorStore.load())?.proved
+        if (child == null) throw new Error('Missing recovery child')
+        const expected = {
+          source: f.source.logSource,
+          position: null,
+          epoch: child.epoch,
+          authority: { audience: child.audience, chainID: child.chainID, nodeID: child.nodeID },
+        }
+        expect(preparedCursors).toEqual([expected])
+        expect(clearedCursors).toEqual([expected])
+        expect(await bob.outbox.getCommitCursor()).toEqual(expected)
+        expect(expected.authority.nodeID).not.toBe(parent.nodeID)
+        expect(expected.authority.nodeID).not.toBe(parentCursor?.authority?.nodeID)
+        const adoptIndex = clearedOrder.indexOf('adopt')
+        const proveIndex = clearedOrder.indexOf('prove', adoptIndex)
+        const proofSaveIndex = clearedOrder.indexOf('proof.save', proveIndex)
+        const prepareIndex = clearedOrder.indexOf('prepare', proofSaveIndex)
+        const rearmIndex = clearedOrder.indexOf('rearm', prepareIndex)
+        const lifecycleIndex = clearedOrder.indexOf('prove', rearmIndex)
+        const buildIndex = clearedOrder.lastIndexOf('app')
+        const clearIndex = clearedOrder.indexOf('clear')
+        for (const index of [
+          adoptIndex,
+          proveIndex,
+          proofSaveIndex,
+          prepareIndex,
+          rearmIndex,
+          lifecycleIndex,
+          buildIndex,
+          clearIndex,
+        ])
+          expect(index, JSON.stringify(clearedOrder)).toBeGreaterThanOrEqual(0)
+        expect(adoptIndex).toBeLessThan(proveIndex)
+        expect(proveIndex).toBeLessThan(proofSaveIndex)
+        expect(proofSaveIndex).toBeLessThan(prepareIndex)
+        expect(proofSaveIndex).toBeLessThan(rearmIndex)
+        expect(prepareIndex).toBeLessThan(rearmIndex)
+        expect(rearmIndex).toBeLessThan(lifecycleIndex)
+        expect(lifecycleIndex).toBeLessThan(buildIndex)
+        expect(
+          clearedOrder.filter((step) => step === 'app'),
+          JSON.stringify(clearedOrder),
+        ).toHaveLength(7)
+        expect(buildIndex).toBeLessThan(clearIndex)
+        expect(await bob.recoveryJournal.get()).toBeNull()
+      } finally {
+        measuring = false
+        await bob.close()
+      }
+    }
+  },
+)
+
+test.each(['ordinary', 'registry'] as const)(
+  'blocked startup recovery installs live control listeners (%s)',
+  async (variant) => {
+    const f = await activationScenario({ variant, cleanup })
+    await f.creator.peer.resync()
+    const bob = await f.invite({ member: f.creator })
+    await bob.peer.resync()
+    const parent = (await bob.stores.stores.anchorStore.load())?.proved
+    if (parent == null) throw new Error('Missing recovery parent')
+    const secret = await createGroupMLS({
+      access: bob.access,
+      identity: bob.identity,
+      entrySlot: createLedgerEntrySlot(),
+    }).exportRecoverySecret()
+    const topicID = deriveBoundTopicID({
+      chainID: fromB64U(parent.chainID),
+      tag: commitTopic(secret),
+    })
+    await bob.close()
+    const carol = await f.invite({ member: f.creator })
+    await carol.peer.resync()
+    const info = await f.creator.connection.adapter.chain?.info({
+      chainID: parent.chainID,
+      nodes: [parent.nodeID],
+    })
+    const head = info?.nodes?.[0]?.head
+    if (head == null) throw new Error('Missing retention boundary')
+    await f.wire.store.trim({ topicID, before: `${head}~` })
+    const settle = async <T>(operation: Promise<T>): Promise<T> => {
+      let settled = false
+      const completion = operation.finally(() => {
+        settled = true
+      })
+      void completion.catch(() => {})
+      await drainUntil({
+        done: async () => {
+          await vi.advanceTimersByTimeAsync(1)
+          return settled
+        },
+        description: 'recovery setup completes before lifecycle retry ticks',
+      })
+      return completion
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      await bob.restart({ resync: false })
+      expect(await settle(bob.peer.recover())).toMatchObject({ advanced: true })
+      expect(performance.now()).toBeLessThan(2000)
+      expect(await bob.recoveryJournal.get()).toBeNull()
+      const recoveredMLS = createGroupMLS({
+        access: bob.access,
+        identity: bob.identity,
+        entrySlot: createLedgerEntrySlot(),
+      })
+      const creatorMLS = createGroupMLS({
+        access: f.creator.access,
+        identity: f.creator.identity,
+        entrySlot: createLedgerEntrySlot(),
+      })
+      await recoveredMLS.bootstrapLedger(await creatorMLS.getLedger())
+      expect(await recoveredMLS.isLedgerComplete()).toBe(true)
+      await settle(f.creator.peer.resync())
+      const epoch = bob.crypto.epoch()
+      expect(epoch).toBe(f.creator.crypto.epoch())
+      await settle(f.invite({ member: f.creator }))
+      expect(performance.now()).toBeLessThan(2000)
+      await drainUntil({
+        done: async () =>
+          bob.crypto.epoch() === epoch + 1 &&
+          (await bob.stores.stores.anchorStore.load())?.proved?.epoch === epoch + 1,
+        description: 'recovered peer receives a live successor without foreground repair',
+      })
+      expect(bob.crypto.epoch()).toBe(epoch + 1)
+    } finally {
+      await bob.close()
+      vi.useRealTimers()
+    }
+  },
 )
 
 test.each(['ordinary', 'registry'] as const)(
