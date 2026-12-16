@@ -2,6 +2,7 @@ import {
   decodeHubStatement,
   decodeSignedHubStatement,
   deriveChainID,
+  deriveNodeID,
   deriveRendezvousKeyPair,
   encodeSignedHubStatement,
   hubKeyPairFromSeed,
@@ -13,12 +14,17 @@ import { createMemoryPeerStores, createMemoryRecoveryJournal } from '@kumiai/rpc
 import { toB64U } from '@sozai/codec'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import type { SecurityNotice } from '../src/adoption-types.js'
 import type { JournalEntry } from '../src/commit.js'
 import { createGroupPeer } from '../src/peer.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { createAdoptionStore } from './fixtures/adoption-store.js'
 import { ScriptedRecoveryHub } from './fixtures/anchored-hub.js'
-import { createFakeCrypto, withFakeRotationSigner } from './fixtures/fake-crypto.js'
+import {
+  createFakeCrypto,
+  fakeEpochSecret,
+  withFakeRotationSigner,
+} from './fixtures/fake-crypto.js'
 import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
@@ -73,6 +79,10 @@ async function replayFixture() {
   let echoUnaccepted = false
   let interruptAdoption = false
   let differentChild = false
+  const settlement: Array<string> = []
+  let failDutyClear = false
+  const notices: Array<SecurityNotice> = []
+  const forkNoticed = Promise.withResolvers<void>()
   const obligations = createAdoptionStore().port
   const peer = createGroupPeer({
     ...stores,
@@ -136,9 +146,25 @@ async function replayFixture() {
       },
     },
     mls,
-    journal,
+    journal: {
+      ...journal,
+      clear: async (publishID) => {
+        settlement.push('journal')
+        await journal.clear(publishID)
+      },
+    },
     recoveryJournal: createMemoryRecoveryJournal(),
-    adoptionObligations: obligations,
+    adoptionObligations: {
+      ...obligations,
+      clear: async (publishID) => {
+        settlement.push('duty')
+        if (failDutyClear) {
+          failDutyClear = false
+          throw new Error('Duty clear interrupted')
+        }
+        await obligations.clear(publishID)
+      },
+    },
     appOutbox: createMemoryAppOutbox(),
     appOutboxLimit: 128,
     localDID: 'alice',
@@ -147,6 +173,10 @@ async function replayFixture() {
     adoptJournalled: async (bytes) => {
       if (mls.epoch() === 1) mls.adopt(bytes)
       if (interruptAdoption) throw new Error('Adoption interrupted')
+    },
+    onSecurityNotice: (notice) => {
+      notices.push(notice)
+      if (notice.kind === 'forkDetected') forkNoticed.resolve()
     },
     onError: () => {},
   })
@@ -170,7 +200,7 @@ async function replayFixture() {
             commit,
             journal: commit,
             tokens: [],
-            bodies: [],
+            bodies: ['opaque ledger body'],
             kind: 'ledger',
             hubWitness: { needsController: true },
             onAccepted: async () => {
@@ -189,6 +219,73 @@ async function replayFixture() {
   order.length = 0
   return {
     order,
+    settlement,
+    notices,
+    forkNoticed: forkNoticed.promise,
+    failDutyClear: () => {
+      failDutyClear = true
+    },
+    supersede: async () => {
+      const transition = original.transition
+      if (transition == null) throw new Error('Missing transition')
+      const rotation = decodeHubStatement(decodeSignedHubStatement(transition.rotation).statement)
+      if (rotation.kind !== 'rotation') throw new Error('Missing rotation')
+      const winner = hubKeyPairFromSeed(new Uint8Array(32).fill(71))
+      const parent = hubKeyPairFromSeed(
+        fakeEpochSecret({ epoch: 1, label: 'kumiai/hub-epoch-key/v1', length: 32 }),
+      )
+      const request = {
+        topicID: rotation.commitTopic,
+        senderDID: 'alice',
+        payload: new Uint8Array([71]),
+        retain: 'log' as const,
+        expectedHead: rotation.expectedHead,
+        publishID: 'winning-publication',
+        transition: {
+          rotation: encodeSignedHubStatement(
+            signHubStatement({
+              secretKey: parent.secretKey,
+              statement: {
+                ...rotation,
+                childKey: winner.publicKey,
+                publishID: 'winning-publication',
+              },
+            }),
+          ),
+          handover: null,
+          delegation: null,
+        },
+      }
+      server.acceptScriptedTransition(request, '000000000001')
+      const observer = server.connection('bob').chain
+      if (observer == null) throw new Error('Missing observer chain')
+      const proof = await crypto.signHubProof({
+        audience: chain.audience,
+        requesterDID: 'bob',
+        chainID: rotation.chainID,
+        issuedAt: Math.floor(Date.now() / 1000),
+      })
+      await observer.prove({
+        proof: encodeSignedHubStatement(proof.signed),
+      })
+      const node = deriveNodeID({ chainID: rotation.chainID, publicKey: winner.publicKey })
+      await observer.prove({
+        proof: encodeSignedHubStatement(
+          signHubStatement({
+            secretKey: winner.secretKey,
+            statement: {
+              kind: 'proof',
+              audience: chain.audience,
+              requesterDID: 'bob',
+              chainID: rotation.chainID,
+              node,
+              issuedAt: Math.floor(Date.now() / 1000),
+            },
+          }),
+        ),
+      })
+      return toB64U(node)
+    },
     peer,
     journal,
     original,
@@ -305,16 +402,72 @@ test('an exact accepted commit is authenticated by republishing before any walk'
   expect(await f.journal.get()).toBeNull()
 })
 
-test('superseded replay preserves the original caller refusal and journal before duty reconciliation', async () => {
+test.each([false, true])(
+  'superseded replay settles lost intent with authenticated winner %s',
+  async (authenticated) => {
+    const f = await replayFixture()
+    f.refuse(async () => {
+      if (!authenticated) throw new SupersededError()
+    })
+    const winner = authenticated ? await f.supersede() : undefined
+    const result = await f.peer.replay()
+    expect(await f.journal.get()).toBeNull()
+    expect(await f.obligations.list()).toEqual([])
+    expect(f.settlement).toEqual(['journal', 'duty'])
+    if (authenticated) {
+      await f.forkNoticed
+      expect(f.notices).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'forkDetected',
+            parentNodeID: f.originalDuties[0]?.parentNodeID,
+            childNodeID: f.originalDuties[0]?.childNodeID,
+            adoptedChildNodeID: winner,
+          }),
+          expect.objectContaining({
+            kind: 'superseded',
+            nodeID: f.originalDuties[0]?.parentNodeID,
+          }),
+        ]),
+      )
+    }
+    expect(result.lost).toEqual({
+      kind: 'ledger',
+      tokens: f.original.bodies,
+      journal: f.original.journal,
+    })
+    expect(f.attempts).toHaveLength(1)
+    expect(f.proofs).toBe(authenticated ? 1 : 0)
+    await f.peer.replay()
+    expect(f.attempts).toHaveLength(1)
+    expect(f.proofs).toBe(authenticated ? 1 : 0)
+  },
+)
+
+test('superseded replay retains lost journal and bodies when post-clear duty reconciliation fails', async () => {
   const f = await replayFixture()
   f.refuse(async () => {
     throw new SupersededError()
   })
-  await expect(f.peer.replay()).rejects.toBeInstanceOf(SupersededError)
+  f.failDutyClear()
+  await expect(f.peer.replay()).rejects.toThrow('Duty clear interrupted')
+  expect(await f.journal.get()).toBeNull()
+  expect(await f.obligations.list()).toEqual(f.originalDuties)
+  expect(f.original.bodies).toEqual(['opaque ledger body'])
+  expect(f.original.journal.length).toBeGreaterThan(0)
+  const result = await f.peer.replay()
+  expect(result.lost).toEqual({
+    kind: 'ledger',
+    tokens: f.original.bodies,
+    journal: f.original.journal,
+  })
+  await f.peer.reconcileAdoptions()
+  expect(await f.obligations.list()).toEqual([])
+  expect(f.settlement).toEqual(['journal', 'duty', 'duty'])
   expect(f.attempts).toHaveLength(1)
   expect(f.proofs).toBe(0)
-  expect(await f.journal.get()).toEqual(f.original)
-  expect(await f.obligations.list()).toEqual(f.originalDuties)
+  expect((await f.peer.replay()).lost).toBeUndefined()
+  expect(f.attempts).toHaveLength(1)
 })
 
 test('refresh preserves forward-page validation for accepted journal frames', async () => {

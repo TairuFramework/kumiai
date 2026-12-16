@@ -196,16 +196,18 @@ test.each(['ordinary', 'registry'] as const)(
       ...subscription,
       proof: async () => {
         substitutedProofCalls++
-        throw new Error('A retained proof factory was replaced')
+        const signed = await subscription?.proof?.()
+        if (signed == null) throw new Error('Missing replacement subscription proof')
+        return signed
       },
     })
-    expect(substitutedProofCalls).toBe(0)
+    expect(substitutedProofCalls).toBe(1)
     const beforeReplay = proofCalls
     await device.connection.disconnect()
     await device.connection.adapter.retryNow()
     expect(proofCalls).toBeGreaterThan(beforeReplay)
     await device.peer.resync()
-    expect(substitutedProofCalls).toBe(0)
+    expect(substitutedProofCalls).toBeGreaterThan(1)
     await deviceHub.unsubscribe?.(subscription)
   },
 )

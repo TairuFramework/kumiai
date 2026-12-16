@@ -174,9 +174,13 @@ Give each peer a separate `shared.createView()` and external tunnels `shared.hub
 The wrapper handles local fan-out, topic filtering, acknowledgement ownership and consumer teardown.
 
 
-For each retained topic, the first supplied proof factory remains authoritative.
-Later proof-less subscriptions retain that factory. Conflicting factories keep the first, in both the adapter and RPC mux.
-A later subscriber can supply a factory when earlier subscribers supplied none.
+Each subscribe creates a local retain with its proof options and optional `ownerSignal`.
+Subscribe and reconnect use the most recent live retain's proof factory. Aborting an owner
+signal removes its retains locally without sending a wire unsubscribe; topics with no live
+owners stop resubscribing. Retains without a signal last for the adapter lifetime.
+Explicit `unsubscribe` accepts the same optional `ownerSignal` to release that owner’s retain.
+Without a signal it releases an unsignalled retain, or decrements the aggregate count while
+preserving signalled registrations for reconnect. Conflicting chain guards are rejected.
 
 ## Recovering from access denial
 

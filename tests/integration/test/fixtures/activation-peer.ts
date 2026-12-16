@@ -57,6 +57,7 @@ import {
 import type { SourceAssociation } from './activation-host.js'
 import { createActivationHost } from './activation-host.js'
 import { fixtureOptions } from './capability-tokens.js'
+import { fixtureResolveControllerChain } from './controller-head.js'
 import { wireFixture } from './delegated-recovery.js'
 import { timedBinding } from './lifecycle.js'
 
@@ -174,6 +175,7 @@ export async function activationScenario(params: {
     hooks?: ActivationHooks
     creator?: boolean
     wire?: typeof wire
+    connection?: ReturnType<typeof wire.connect>
     source?: SourceAssociation
   }) => {
     const openWire = input.wire ?? wire
@@ -183,6 +185,7 @@ export async function activationScenario(params: {
     let snapshot = structuredClone(input.snapshot)
     const entrySlot = createLedgerEntrySlot()
     let group = await restoreGroupState({
+      resolveControllerChain: fixtureResolveControllerChain,
       serialized: snapshot,
       resolveLedgerEntries: entrySlot.resolve,
     })
@@ -215,7 +218,7 @@ export async function activationScenario(params: {
     const expectation = params.pinHubIdentity
       ? { hubStoreID: await wire.store.storeID() }
       : undefined
-    let connection = openWire.connect(input.identity, expectation)
+    let connection = input.connection ?? openWire.connect(input.identity, expectation)
     await connection.adapter.info?.()
     const duties = new Map<string, AdoptionRecord>()
     const obligations = {
@@ -330,6 +333,7 @@ export async function activationScenario(params: {
         },
         adoptJournalled: async (bytes) => {
           const restored = await restoreGroupState({
+            resolveControllerChain: fixtureResolveControllerChain,
             serialized: decodeJournal(bytes),
             resolveLedgerEntries: entrySlot.resolve,
           })
@@ -354,7 +358,7 @@ export async function activationScenario(params: {
       await current.peer.drained()
       snapshot = await access.read((handle) => structuredClone(serializeGroupState(handle)))
       await registry.dispose()
-      await connection.adapter.dispose()
+      if (input.connection == null) await connection.adapter.dispose()
     }
     params.cleanup.push(close)
     return {
@@ -411,12 +415,14 @@ export async function activationScenario(params: {
           if (options?.snapshot != null) world = createMemoryGroupStateWorld()
           registry = new GroupHandleRegistry({ scopes: world.scopes, runtime: createRuntime() })
           group = await restoreGroupState({
+            resolveControllerChain: fixtureResolveControllerChain,
             serialized: snapshot,
             resolveLedgerEntries: entrySlot.resolve,
           })
           if (options?.snapshot != null) await seed()
         } else
           group = await restoreGroupState({
+            resolveControllerChain: fixtureResolveControllerChain,
             serialized: structuredClone(snapshot),
             resolveLedgerEntries: entrySlot.resolve,
           })
@@ -487,6 +493,7 @@ export async function activationScenario(params: {
           invite: accepted.invite,
           welcome: accepted.welcome,
           keyPackageBundle: bundle,
+          options: { resolveControllerChain: fixtureResolveControllerChain },
         })
         const snapshot = serializeGroupState(admitted.group)
         await options?.persist?.(structuredClone(snapshot))

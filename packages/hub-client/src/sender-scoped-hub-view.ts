@@ -30,7 +30,7 @@ export function createSenderScopedHubView({
     publish,
     subscribe: ({ subscriberDID, topicID, ...options }) =>
       hub.subscribe({ subscriberDID, topicID, ...options }),
-    unsubscribe: ({ subscriberDID, topicID }) => hub.unsubscribe?.({ subscriberDID, topicID }),
+    unsubscribe: (params) => hub.unsubscribe?.(params),
     receive: ({ subscriberDID, ...options }) =>
       hub.receive({ subscriberDID, ...options, senderDID: peerDID }),
     ...(hub.events != null ? { events: hub.events } : {}),

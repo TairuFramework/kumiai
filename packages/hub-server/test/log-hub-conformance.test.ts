@@ -42,6 +42,7 @@ function createStoreAsLogHub(options: {
   return {
     info: async () => ({ storeID: await store.storeID() }),
     subscribe: async ({ subscriberDID, topicID, ...subscribeOptions }) => {
+      subscribeOptions.ownerSignal?.throwIfAborted()
       if (subscribeOptions.requireBound !== undefined)
         throw new TopicNotBoundError('Topic is not bound to the expected chain')
       if (subscribeOptions.proof != null) {

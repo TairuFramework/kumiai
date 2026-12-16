@@ -588,3 +588,32 @@ test('anchored hub unsubscription remains tracked cleanup after the boundary clo
   await boundary.drained(Promise.resolve())
   expect(raw.subscriberCount('topic')).toBe(0)
 })
+
+test('drain rechecks cleanup started after its idle wake', async () => {
+  const boundary = createHostBoundary()
+  const first = Promise.withResolvers<void>()
+  const second = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const work = boundary.wrap(() => first.promise)()
+  boundary.close()
+  let settled = false
+  const drain = boundary.drained(Promise.resolve()).then(() => {
+    settled = true
+  })
+  await Promise.resolve()
+  const continuation = work.then(() =>
+    boundary.cleanup(async () => {
+      entered.resolve()
+      await second.promise
+    }),
+  )
+  first.resolve()
+  await entered.promise
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(settled).toBe(false)
+  second.resolve()
+  await continuation
+  await drain
+  expect(settled).toBe(true)
+})

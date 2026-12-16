@@ -350,10 +350,11 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     subscribe: (request) =>
       transport.subscribe({
         ...request,
+        ownerSignal: abort.signal,
         ...(hubIdentity == null ? {} : { requireBound: hubIdentity.chainID }),
         ...proofOptions(request.topicID),
       }),
-    unsubscribe: (request) => transport.unsubscribe?.(request),
+    unsubscribe: (request) => transport.unsubscribe?.({ ...request, ownerSignal: abort.signal }),
     fetchTopic: (request) =>
       transport.fetchTopic({
         ...request,
@@ -545,7 +546,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     anchorPending = undefined
     sealError = undefined
     finishSealBarrier()
-    await slots?.mutate({ kind: 'anchor', update: () => ({ anchor }) })
+    const captured = anchor
+    await slots?.mutate({ kind: 'anchor', update: () => ({ anchor: captured }) })
     appLane.reset()
   }
 
@@ -553,7 +555,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     anchorPending = undefined
     sealError = undefined
     finishSealBarrier()
-    await slots?.mutate({ kind: 'anchor', update: () => ({ anchor }) })
+    const captured = anchor
+    await slots?.mutate({ kind: 'anchor', update: () => ({ anchor: captured }) })
   }
   const requireAnchorRecovery = (): void => {
     anchorRecoveryPending = true
@@ -1497,7 +1500,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             forced: identity.forced,
             advance: identity.advance,
           }
-    await slots?.mutate({ kind: 'anchor', update: () => ({ anchor, pending: record }) })
+    const captured = anchor
+    await slots?.mutate({ kind: 'anchor', update: () => ({ anchor: captured, pending: record }) })
     assertLive()
     anchorPending = record
     if (sealBarrier == null)
@@ -2129,16 +2133,9 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
       } catch (error) {
         if (disposed) return false
         if (isHeadMismatch(error)) return loseAttempt()
-        if (hubErrorCodeOf(error) === HUB_ERROR_CODES.superseded) throw error
         const refusal = await anchoredCommit?.replayRefusal({ entry, error })
         if (disposed) return false
-        if (refusal === 'lost') {
-          lostCommit =
-            entry.kind === 'ledger'
-              ? { kind: 'ledger', tokens: entry.bodies, journal: entry.journal }
-              : { kind: entry.kind, journal: entry.journal }
-          return false
-        }
+        if (refusal === 'lost') return false
         if (refusal === 'blocked' && hubErrorCodeOf(error) == null) {
           const blocked = new HubActivationError({ phase: 'proof', cause: error })
           throw blocked
@@ -3874,6 +3871,12 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         monotonicNow() >= recoveryRequestKey.expiresAt,
     })
     anchoredCommit = createAnchoredCommitLane({
+      onLost: (entry) => {
+        lostCommit =
+          entry.kind === 'ledger'
+            ? { kind: 'ledger', tokens: entry.bodies, journal: entry.journal }
+            : { kind: entry.kind, journal: entry.journal }
+      },
       identity: group,
       localDID,
       hub,

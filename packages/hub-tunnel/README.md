@@ -11,7 +11,7 @@ Peer-to-peer transport tunnelled through a hub relay. Carries any `@enkaku` prot
 | Type | Fields |
 | --- | --- |
 | `HubPublishParams` | `senderDID`, `topicID`, byte `payload`, optional `node`, `retain`, `expectedHead`, `publishID`, `transition` and `proof` |
-| `HubSubscribeOptions` | Optional `retention` and `proof` |
+| `HubSubscribeOptions` | Optional `requireBound`, `retention`, `proof` and `ownerSignal` |
 | `HubFetchTopicParams` | `subscriberDID`, `topicID`, optional `node`, `after`, `limit`, `proof`, `liveHead: true` and `bound: true` |
 | `HubPublishTransition` | Byte `rotation`, nullable byte `handover` and `delegation` |
 | `HubProofFactory` | `() => Promise<string>`, returning a base64 proof statement |
@@ -178,3 +178,10 @@ invalidate queued work before serving the new log; continuously connected replac
 unsupported. Each server start reads and caches `storeID()` once. SQL `hub_meta` identity
 survives reopen; memory identity lasts one store construction. IDs provide equality and
 linkability only: cloning or restoring an ID does not certify unchanged data.
+
+`ownerSignal` scopes a local subscription retain to its owner. Aborting it releases only local
+state, without a wire unsubscribe. Reconnect uses the most recent live owner's proof factory;
+topics without live owners stop resubscribing. Omit it to retain for the adapter lifetime.
+
+Explicit unsubscribe may carry the subscribe `ownerSignal` to release that local retain.
+Without a signal, aggregate release preserves signalled owner registrations.

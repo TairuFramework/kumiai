@@ -26,6 +26,7 @@ import { applyCommit } from '../src/apply-commit.js'
 import { createGroupMLS } from '../src/mls.js'
 import { fixtureOptions } from './fixtures/capability-tokens.js'
 import { timedBinding } from './fixtures/controller.js'
+import { fixtureResolveControllerChain } from './fixtures/controller-head.js'
 
 const createRealGroup = createRealGroupFactory(createLedgerEntrySlot)
 
@@ -461,6 +462,7 @@ test('a same-DID sibling leaf commit applies without accepting an own-leaf commi
     committerIdentity: identity,
   })(0, 'apply-commit-sibling')
   const author = group.committer
+  author.handle = author.handle.clone({ resolveControllerChain: fixtureResolveControllerChain })
   const at = Math.floor(Date.now() / 1000)
   const bundle = await createKeyPackageBundle(
     fixtureOptions({
@@ -488,7 +490,10 @@ test('a same-DID sibling leaf commit applies without accepting an own-leaf commi
     invite,
     welcome: admitted.welcomeMessage,
     keyPackageBundle: bundle,
-    options: { resolveLedgerEntries: slot.resolve },
+    options: {
+      resolveLedgerEntries: slot.resolve,
+      resolveControllerChain: fixtureResolveControllerChain,
+    },
   })
   expect(handle.ownLeafIndex).not.toBe(author.handle.ownLeafIndex)
   const commit = await noteCommit(group, ['sibling'])

@@ -304,7 +304,14 @@ export function createAnchoredCommitWalker(
         await params.drain()
         check()
         pendingAdvance = { selection: current, position: message.sequenceID }
-        const applied = await params.apply(message)
+        let applied: ProcessCommitResult
+        try {
+          applied = await params.apply(message)
+        } catch (error) {
+          check()
+          params.onError(error)
+          throw error
+        }
         check()
         if (applied.advanced) {
           pendingAdvance.epoch = applied.epochAfter

@@ -228,11 +228,13 @@ async function setup(variant: CryptoVariant) {
     strand: () => {
       commitGap = true
     },
-    restart: async () => {
+    restart: async (reuseAdapter = false) => {
       await activePeer.dispose()
       await activePeer.drained()
-      await connection.adapter.dispose()
-      connection = wire.connect(identity)
+      if (!reuseAdapter) {
+        await connection.adapter.dispose()
+        connection = wire.connect(identity)
+      }
       if (variant === 'registry') {
         group = await access.read((handle) => handle)
         durable = structuredClone(serializeGroupState(group))
@@ -2640,4 +2642,40 @@ test.each(['ordinary', 'registry'] as const)(
     }
   },
   60000,
+)
+
+test.each(['ordinary', 'registry'] as const)(
+  'a replacement peer activates on the same host-owned adapter (%s)',
+  async (variant) => {
+    const f = await setup(variant)
+    const replacement = await f.restart(true)
+    await expect(replacement.reconcileAdoptions()).resolves.toMatchObject({ state: 'ready' })
+    await replacement.resync()
+    await expect(replacement.reconcileAdoptions()).resolves.toMatchObject({ state: 'ready' })
+  },
+)
+
+test.each(['ordinary', 'registry'] as const)(
+  'an earlier live peer receives after a later shared-adapter peer disposes (%s)',
+  async (variant) => {
+    const f = await activationScenario({ variant, cleanup })
+    await f.creator.peer.resync()
+    const writer = await f.invite({ member: f.creator })
+    await writer.peer.resync()
+    await f.creator.peer.resync()
+    const snapshot = await f.creator.access.read((handle) => serializeGroupState(handle))
+    const later = await f.open({
+      identity: f.creator.identity,
+      snapshot,
+      connection: f.creator.connection,
+    })
+    await later.peer.resync()
+    await later.peer.dispose()
+    await later.peer.drained()
+    await f.creator.connection.disconnect()
+    await f.creator.connection.adapter.retryNow()
+    await writer.peer.protocol('chat').dispatch('chat/posted', { data: { survivingOwner: true } })
+    await f.creator.peer.resync()
+    await expect.poll(() => f.creator.plaintexts).toContainEqual({ survivingOwner: true })
+  },
 )

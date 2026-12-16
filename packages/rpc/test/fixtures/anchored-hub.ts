@@ -286,6 +286,7 @@ export class ScriptedRecoveryHub extends FakeHub {
   }
 
   async subscribe(params: HubBaseSubscribeParams) {
+    params.ownerSignal?.throwIfAborted()
     await this.#authorize({ ...params, did: params.subscriberDID })
     const { proof: _, requireBound: __, ...plain } = params
     await super.subscribe(plain)

@@ -58,6 +58,7 @@ export type AnchoredCommitLaneParams = {
   installedStatus: () => Promise<ChainNodeStatus>
   prepareAfterAdvance: () => Promise<void>
   signal: AbortSignal
+  onLost?: (entry: JournalEntry) => void
 }
 export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): AnchoredCommitLane {
   const identity = structuredClone(params.identity)
@@ -79,6 +80,7 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
   const rejectHead: AnchoredCommitLane['rejectHead'] = async ({ entry, pending }) => {
     const { check } = await context()
     await params.journal.clear(entry.publishID)
+    params.onLost?.(entry)
     check()
     pending?.onDiscarded()
     check()

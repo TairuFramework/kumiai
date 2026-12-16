@@ -77,6 +77,7 @@ function logHubOver(store: HubStore): ConformanceLogHub {
   return {
     info: async () => ({ storeID: await store.storeID() }),
     subscribe: async ({ subscriberDID, topicID, ...options }) => {
+      options.ownerSignal?.throwIfAborted()
       if (options.requireBound !== undefined)
         throw new TopicNotBoundError('Topic is not bound to the expected chain')
       if (options.proof != null) {

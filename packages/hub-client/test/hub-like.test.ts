@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { Client, RequestError } from '@enkaku/client'
+import { Client, RequestError, ServerAuthenticationError } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
 import { ErrorCodes } from '@enkaku/protocol'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
@@ -12,7 +12,11 @@ import {
   type StoredMessage,
 } from '@kumiai/hub-protocol'
 import { DEFAULT_RATE_LIMITS } from '@kumiai/hub-server'
-import { createSharedHub, type MailboxHubEvent } from '@kumiai/hub-tunnel'
+import {
+  createSharedHub,
+  type HubBaseSubscribeParams,
+  type MailboxHubEvent,
+} from '@kumiai/hub-tunnel'
 import { defer } from '@sozai/async'
 import { equalBytes } from '@sozai/bytes'
 import { toB64 } from '@sozai/codec'
@@ -20,13 +24,16 @@ import { getLogger, reset, setup } from '@sozai/log'
 import { createRuntime as createClockRuntime, type Fetch } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import { createBufferedPeerHubView } from '../src/buffered-peer-hub-view.js'
 import {
   type CreateHubLikeParams,
   createHubLike,
   type HubLikeEvent,
   isAccessDenied,
 } from '../src/hub-like.js'
+import { createPeerScopedHubView } from '../src/peer-scoped-hub-view.js'
 import { createRequestPacer, HUB_REQUEST_PACE, type RequestPacer } from '../src/request-pacer.js'
+import { TopicSubscriptions } from '../src/topic-subscriptions.js'
 import { startTestRelay, type TestRelay } from './support/relay.js'
 
 function req<T>(value: T | undefined): T {
@@ -2421,10 +2428,10 @@ describe('subscription proof factories', () => {
       expect(calls).toEqual(['first'])
       grants.shift()?.()
       await second
-      expect(calls).toEqual(['first', 'first'])
+      expect(calls).toEqual(['first', 'second'])
       expect(fake.requests.map((r) => r.param)).toEqual([
         { topicID: 'queued', retention: undefined, proof: 'first' },
-        { topicID: 'queued', retention: undefined, proof: 'first' },
+        { topicID: 'queued', retention: undefined, proof: 'second' },
       ])
     } finally {
       grants.shift()?.()
@@ -2528,7 +2535,7 @@ describe('request proof factory failures', () => {
 })
 
 test.each(['proof first', 'proof later'] as const)(
-  'shared subscribers retain the first proof factory: %s',
+  'shared subscribers retain the latest proof factory: %s',
   async (order) => {
     const fakes: Array<FakeClient> = []
     let calls = 0
@@ -2555,18 +2562,19 @@ test.each(['proof first', 'proof later'] as const)(
     try {
       await first.subscribe({ ...subscription, ...(order === 'proof first' ? { proof } : {}) })
       await second.subscribe({ ...subscription, ...(order === 'proof later' ? { proof } : {}) })
-      await shared.createView().subscribe({ ...subscription, proof: async () => 'conflicting' })
+      await shared.createView().subscribe({ ...subscription, proof: async () => 'latest' })
       const before = calls
       req(fakes[0]).endChannel()
-      await pollUntil({ predicate: () => fakes.length === 2 && calls > before, timeoutMs: 500 })
+      await pollUntil({ predicate: () => fakes.length === 2, timeoutMs: 500 })
       await pollUntil({
         predicate: () => req(fakes[1]).requests.some((r) => r.procedure === 'hub/v1/subscribe'),
         timeoutMs: 500,
       })
       expect(req(fakes[1]).requests).toContainEqual({
         procedure: 'hub/v1/subscribe',
-        param: { topicID: 'shared', retention: undefined, proof: `fresh-${before + 1}` },
+        param: { topicID: 'shared', retention: undefined, proof: 'latest' },
       })
+      expect(calls).toBe(before)
     } finally {
       shared.dispose()
       await adapter.dispose()
@@ -4046,3 +4054,199 @@ test('queued ciphertext keeps its sealing node through an adapter reconnect', as
     await adapter.dispose()
   }
 })
+
+test('the latest retainer supplies proof after the first proof factory dies', async () => {
+  const fake = createFakeClient()
+  let firstAlive = true
+  const topics = new TopicSubscriptions({
+    pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+    signal: new AbortController().signal,
+    getClient: () => fake.client,
+    getConnection: () => 1,
+    isDisposed: () => false,
+  })
+  await topics.subscribe('shared', {
+    requireBound: 'chain',
+    proof: async () => {
+      if (!firstAlive) throw new Error('first peer disposed')
+      return 'first'
+    },
+  })
+  firstAlive = false
+  await topics.subscribe('shared', { requireBound: 'chain', proof: async () => 'second' })
+  await topics.resubscribe('shared')
+  expect(
+    fake.requests.filter((r) => r.procedure === 'hub/v1/subscribe').map((r) => r.param),
+  ).toEqual([
+    { topicID: 'shared', requireBound: 'chain', retention: undefined, proof: 'first' },
+    { topicID: 'shared', requireBound: 'chain', retention: undefined, proof: 'second' },
+    { topicID: 'shared', requireBound: 'chain', retention: undefined, proof: 'second' },
+  ])
+  expect(topics.release('shared')).toBe(false)
+  expect(topics.release('shared')).toBe(true)
+})
+
+test.each(['later', 'earlier', 'all', 'failed'] as const)(
+  'owner retains choose a live proof after %s release',
+  async (released) => {
+    const fake = createFakeClient()
+    const topics = new TopicSubscriptions({
+      pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+      signal: new AbortController().signal,
+      getClient: () => fake.client,
+      getConnection: () => 1,
+      isDisposed: () => false,
+    })
+    const a = new AbortController()
+    const b = new AbortController()
+    await topics.subscribe('shared', { ownerSignal: a.signal, proof: async () => 'A' })
+    if (released === 'earlier') a.abort()
+    if (released === 'failed') {
+      await expect(
+        topics.subscribe('shared', {
+          ownerSignal: b.signal,
+          proof: async () => {
+            throw new Error('B refused')
+          },
+        }),
+      ).rejects.toThrow('B refused')
+    } else {
+      await topics.subscribe('shared', { ownerSignal: b.signal, proof: async () => 'B' })
+    }
+    if (released === 'later' || released === 'all') b.abort()
+    if (released === 'all') a.abort()
+    const before = fake.requests.length
+    expect(fake.requests.filter((r) => r.procedure === 'hub/v1/unsubscribe')).toEqual([])
+    expect(topics.has('shared')).toBe(released !== 'all')
+    await topics.resubscribe('shared')
+    const requests = fake.requests.slice(before)
+    expect(requests.map((r) => r.param)).toEqual(
+      released === 'all'
+        ? []
+        : [
+            {
+              topicID: 'shared',
+              requireBound: undefined,
+              retention: undefined,
+              proof: released === 'earlier' ? 'B' : 'A',
+            },
+          ],
+    )
+  },
+)
+
+test.each(['transient', 'authentication'])(
+  'unsignalled %s recovery preserves guarded options and release counts',
+  async (kind) => {
+    let refuse = true
+    const fake = createFakeClient({
+      subscribeError: () =>
+        refuse
+          ? kind === 'transient'
+            ? new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'busy' })
+            : new ServerAuthenticationError({
+                code: ErrorCodes.REPLY_INVALID_SIGNATURE,
+                expected: 'server',
+              })
+          : undefined,
+    })
+    const topics = new TopicSubscriptions({
+      pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+      signal: new AbortController().signal,
+      getClient: () => fake.client,
+      getConnection: () => 1,
+      isDisposed: () => false,
+    })
+    await expect(
+      topics.subscribe('guarded', { requireBound: 'chain', proof: async () => 'proof' }),
+    ).rejects.toBeInstanceOf(Error)
+    refuse = false
+    await topics.resubscribe('guarded')
+    expect(fake.requests.at(-1)?.param).toMatchObject({ requireBound: 'chain', proof: 'proof' })
+    await topics.subscribe('guarded', { requireBound: 'chain', proof: async () => 'live' })
+    expect(topics.release('guarded')).toBe(true)
+    expect(topics.has('guarded')).toBe(false)
+  },
+)
+
+test.each(['A', 'B', 'aggregate'] as const)(
+  'explicit %s release preserves the other owner through abort and reconnect',
+  async (released) => {
+    const fake = createFakeClient()
+    const topics = new TopicSubscriptions({
+      pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+      signal: new AbortController().signal,
+      getClient: () => fake.client,
+      getConnection: () => 1,
+      isDisposed: () => false,
+    })
+    const a = new AbortController()
+    const b = new AbortController()
+    await topics.subscribe('shared', { ownerSignal: a.signal, proof: async () => 'A' })
+    await topics.subscribe('shared', { ownerSignal: b.signal, proof: async () => 'B' })
+    expect(
+      topics.release(
+        'shared',
+        released === 'aggregate' ? undefined : released === 'A' ? a.signal : b.signal,
+      ),
+    ).toBe(false)
+    ;(released === 'A' ? a : b).abort()
+    await topics.resubscribe('shared')
+    expect(topics.has('shared')).toBe(true)
+    expect(fake.requests.at(-1)?.param).toMatchObject({ proof: released === 'A' ? 'B' : 'A' })
+    expect(fake.requests.filter((r) => r.procedure === 'hub/v1/unsubscribe')).toEqual([])
+  },
+)
+
+test.each(['plain', 'buffered'] as const)(
+  '%s view replays the surviving owner after overlapping and sequential subscriptions',
+  async (kind) => {
+    const fake = createFakeClient()
+    const topics = new TopicSubscriptions({
+      pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+      signal: new AbortController().signal,
+      getClient: () => fake.client,
+      getConnection: () => 1,
+      isDisposed: () => false,
+    })
+    const peerDID = randomIdentity().id
+    const params = {
+      peerDID,
+      hub: {
+        subscribe: async ({ topicID, ...options }: HubBaseSubscribeParams) => {
+          await topics.subscribe(topicID, options)
+        },
+        publish: async () => ({ sequenceID: '1' }),
+        receive: () => ({ async *[Symbol.asyncIterator]() {} }),
+      },
+    }
+    const view =
+      kind === 'plain'
+        ? createPeerScopedHubView(params)
+        : createBufferedPeerHubView({
+            ...params,
+            groupID: 'group',
+            monotonicNow: () => 0,
+            epochs: {
+              inspectEpoch: () => undefined,
+              currentEpoch: () => null,
+              onEpochChanged: () => () => {},
+            },
+          })
+    const request = { subscriberDID: peerDID, topicID: 'shared' }
+    const a = new AbortController()
+    const b = new AbortController()
+    const c = new AbortController()
+    await view.subscribe({ ...request, ownerSignal: a.signal, proof: async () => 'A' })
+    await view.subscribe({ ...request, ownerSignal: b.signal, proof: async () => 'B' })
+    b.abort()
+    await topics.resubscribe('shared')
+    expect(fake.requests.at(-1)?.param).toMatchObject({ proof: 'A' })
+    a.abort()
+    await view.subscribe({ ...request, ownerSignal: c.signal, proof: async () => 'C' })
+    await topics.resubscribe('shared')
+    expect(fake.requests.at(-1)?.param).toMatchObject({ proof: 'C' })
+    expect(fake.requests.filter((r) => r.procedure === 'hub/v1/unsubscribe')).toEqual([])
+    if ('dispose' in view) view.dispose()
+  },
+)

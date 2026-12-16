@@ -723,3 +723,12 @@ the walker's serialized adoption boundary. Intervening catch-up, including a dif
 same-epoch state, abandons the obsolete candidate without replacing the newer handle.
 An installed fingerprint belonging to the candidate still allows idempotent adoption retries
 to finish outstanding persistence effects.
+
+
+Hosts must keep peer stores and the shared hub adapter open until `dispose()` followed by
+`drained()` has completed. A replacement peer may then reuse the same adapter; each
+subscription carries the peer disposal signal. Reconnect uses the most recent live
+owner's proof factory. Disposal releases local retains without sending wire unsubscribe.
+
+The hub records a proof before the peer saves it durably. A crash between those steps causes a
+fresh proof on restart; rollback detection covers the last durably saved proof.

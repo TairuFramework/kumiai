@@ -1029,9 +1029,10 @@ class HubLikeAdapter {
   unsubscribe = async ({
     subscriberDID: _subscriberDID,
     topicID,
+    ownerSignal,
   }: HubBaseUnsubscribeParams): Promise<void> => {
     this.#assertActive()
-    if (!this.#topics.release(topicID)) return
+    if (!this.#topics.release(topicID, ownerSignal)) return
     this.#failedTopics.delete(topicID)
     if (this.#reconnectGate != null) return
     await this.#ready()

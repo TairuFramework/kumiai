@@ -34,6 +34,11 @@ export function createPeerScopedHubView({
     ...(hub.info == null ? {} : { info: hub.info.bind(hub) }),
     publish: (params: MailboxPublishParams) => hub.publish(params),
     subscribe: async ({ subscriberDID, topicID, ...options }): Promise<void> => {
+      options.ownerSignal?.throwIfAborted()
+      if (options.ownerSignal != null) {
+        await hub.subscribe({ subscriberDID, topicID, ...options })
+        return
+      }
       if (armed.has(topicID)) {
         return
       }
@@ -45,7 +50,9 @@ export function createPeerScopedHubView({
         throw error
       }
     },
-    unsubscribe: (): void => {},
+    unsubscribe: (params) => {
+      if (params.ownerSignal != null) return hub.unsubscribe?.(params)
+    },
     receive: ({ subscriberDID, ...options }): HubReceiveSubscription => {
       const inner = hub.receive({ subscriberDID, ...options })
       const innerIterator = inner[Symbol.asyncIterator]()

@@ -52,6 +52,7 @@ export class DurableFakeHub implements LogHub {
   }
 
   subscribe({ subscriberDID, topicID, ...options }: HubBaseSubscribeParams): void | Promise<void> {
+    options.ownerSignal?.throwIfAborted()
     if (options.requireBound !== undefined)
       throw new TopicNotBoundError('Topic is not bound to the expected chain')
     if (options.proof != null) {

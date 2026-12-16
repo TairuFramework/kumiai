@@ -23,9 +23,9 @@ export function createRecordingHub(inner: LogHub): RecordingHub {
         record(`subscribe:${topicID}`)
         return inner.subscribe({ subscriberDID, topicID, ...options })
       },
-      unsubscribe: ({ subscriberDID, topicID }) => {
-        record(`unsubscribe:${topicID}`)
-        return inner.unsubscribe?.({ subscriberDID, topicID })
+      unsubscribe: (params) => {
+        record(`unsubscribe:${params.topicID}`)
+        return inner.unsubscribe?.(params)
       },
       receive: ({ subscriberDID, ...options }) => {
         record('receive')

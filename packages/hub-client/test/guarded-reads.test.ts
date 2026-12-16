@@ -181,13 +181,12 @@ test('conflicting explicit guards reject without changing retained subscriptions
     await expect(topics.subscribe(topicID)).resolves.toBe(true)
     await topics.resubscribe(topicID)
     expect(request).toHaveBeenCalledTimes(3)
-    for (const [, options] of request.mock.calls) {
-      expect(options?.param).toMatchObject({
-        topicID,
-        requireBound: chainID,
-        proof: 'retained-proof',
-      })
-    }
+    expect(request.mock.calls.map(([, options]) => options?.param)).toEqual([
+      { topicID, requireBound: chainID, retention: undefined, proof: 'retained-proof' },
+      { topicID, requireBound: chainID, retention: undefined },
+      { topicID, requireBound: chainID, retention: undefined },
+    ])
+    expect(proof).toHaveBeenCalledTimes(1)
     expect(topics.release(topicID)).toBe(false)
     expect(topics.release(topicID)).toBe(true)
   } finally {

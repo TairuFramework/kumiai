@@ -30,6 +30,8 @@ export type TopicSubscriptionsParams = {
   logger?: Logger
 }
 
+type Retain = { options: HubSubscribeOptions; held: boolean; detach: () => void }
+
 export class TopicSubscriptions {
   #work = new Set<Promise<unknown>>()
   #pacer: RequestPacer
@@ -39,7 +41,8 @@ export class TopicSubscriptions {
   #isDisposed: () => boolean
   #logger?: Logger
   #activeTopics = new Map<string, number>()
-  #topicOptions = new Map<string, HubSubscribeOptions | undefined>()
+  #legacyRecovery = new Map<string, HubSubscribeOptions>()
+  #retains = new Map<string, Array<Retain>>()
   #pendingRemovals = new Map<
     string,
     { generation?: string; failedClient?: Client<HubProtocol>; error?: unknown }
@@ -96,10 +99,13 @@ export class TopicSubscriptions {
 
   forget(topicID: string): void {
     this.#activeTopics.delete(topicID)
-    this.#topicOptions.delete(topicID)
+    this.#legacyRecovery.delete(topicID)
+    for (const record of this.#retains.get(topicID) ?? []) record.detach()
+    this.#retains.delete(topicID)
   }
 
   resubscribe(topicID: string, onAttempt?: (topicID: string) => void): Promise<void> {
+    if (this.#getClient() == null && !this.#isDisposed()) return Promise.resolve()
     const client = this.#topicClient()
     const connection = this.#getConnection()
     return this.#topicOperations.run(topicID, () =>
@@ -114,7 +120,7 @@ export class TopicSubscriptions {
               client,
               connection,
               topicID,
-              options: this.#topicOptions.get(topicID),
+              options: this.#options(topicID),
             })
           }
         },
@@ -125,52 +131,59 @@ export class TopicSubscriptions {
   async subscribe(topicID: string, options?: HubSubscribeOptions): Promise<boolean> {
     const client = this.#topicClient()
     const connection = this.#getConnection()
+    options?.ownerSignal?.throwIfAborted()
+    let record: Retain | undefined
     this.#subscribingTopics.set(topicID, (this.#subscribingTopics.get(topicID) ?? 0) + 1)
     try {
       await this.#topicOperations.run(topicID, async () => {
-        const previousOptions = this.#topicOptions.get(topicID)
-        const retainedOptions = this.#retainOptions(topicID, options)
+        record = this.#addRetain(topicID, options)
         this.#pendingRemovals.delete(topicID)
-        try {
-          await pacedRequest({
-            pacer: this.#pacer,
-            signal: this.#signal,
-            request: async () => {
-              this.#assertCurrent(client, connection)
-              if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
-                await this.#subscribeTopic({
-                  client,
-                  connection,
-                  topicID,
-                  options: retainedOptions,
-                })
-              }
-            },
-          })
-        } catch (error) {
-          if (
-            (isSubscriptionProofFailure(error) ||
-              (error instanceof RequestError && isPermanentSubscribeFailure(asHubError(error)))) &&
-            this.#topicOptions.get(topicID) === retainedOptions
-          ) {
-            this.#topicOptions.set(topicID, previousOptions)
-          }
-          throw error
-        }
+        await pacedRequest({
+          pacer: this.#pacer,
+          signal: this.#signal,
+          request: async () => {
+            this.#assertCurrent(client, connection)
+            if (options?.ownerSignal?.aborted) return
+            if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
+              await this.#subscribeTopic({
+                client,
+                connection,
+                topicID,
+                options: this.#options(topicID),
+              })
+            }
+          },
+        })
       })
       this.#assertCurrent(client, connection)
-      this.retain(topicID, options)
+      if (record != null && this.#retains.get(topicID)?.includes(record)) {
+        record.held = true
+        this.#activeTopics.set(topicID, (this.#activeTopics.get(topicID) ?? 0) + 1)
+      }
       return true
     } catch (error) {
+      if (
+        isSubscriptionProofFailure(error) ||
+        error instanceof RequestError ||
+        error instanceof ServerAuthenticationError ||
+        error instanceof TopicNotBoundError ||
+        options?.ownerSignal?.aborted
+      ) {
+        if (record != null) this.#dropRetain(topicID, record)
+      }
+      if (options?.ownerSignal?.aborted) throw options.ownerSignal.reason
       if (isSubscriptionProofFailure(error)) throw error.error
       if (error instanceof TopicNotBoundError) throw error
       const hubError = asHubError(error)
       if (error instanceof ServerAuthenticationError) {
-        this.#armTopic(topicID)
+        if (options?.ownerSignal == null) {
+          this.#legacyRecovery.set(topicID, record?.options ?? options ?? {})
+          this.#armTopic(topicID)
+        }
         throw error
       }
       if (!(error instanceof RequestError)) {
-        this.#armTopic(topicID)
+        if (record != null && this.#retains.get(topicID)?.includes(record)) this.#armTopic(topicID)
         this.#logger?.debug('hub-like subscribe deferred to the next connection', {
           topicID,
           error,
@@ -178,7 +191,10 @@ export class TopicSubscriptions {
         return false
       }
       if (!isPermanentSubscribeFailure(hubError)) {
-        this.#armTopic(topicID)
+        if (options?.ownerSignal == null) {
+          this.#legacyRecovery.set(topicID, record?.options ?? options ?? {})
+          this.#armTopic(topicID)
+        }
       }
       throw hubError
     } finally {
@@ -187,25 +203,35 @@ export class TopicSubscriptions {
         this.#subscribingTopics.set(topicID, subscribing)
       } else {
         this.#subscribingTopics.delete(topicID)
-        if (!this.#activeTopics.has(topicID)) this.#topicOptions.delete(topicID)
       }
     }
   }
 
-  release(topicID: string): boolean {
-    const remaining = (this.#activeTopics.get(topicID) ?? 0) - 1
-    if (remaining > 0) {
+  release(topicID: string, ownerSignal?: AbortSignal): boolean {
+    const records = this.#retains.get(topicID)
+    const record = records?.find((entry) => entry.held && entry.options.ownerSignal === ownerSignal)
+    if (ownerSignal != null && record == null) return false
+    if (record == null) {
+      const remaining = Math.max(0, (this.#activeTopics.get(topicID) ?? 0) - 1)
+      this.#activeTopics.set(topicID, remaining)
+    }
+    if (record != null) this.#dropRetain(topicID, record)
+    const remaining = this.#activeTopics.get(topicID) ?? 0
+    if (remaining > 0 || records?.some((entry) => entry.options.ownerSignal != null)) {
       this.#activeTopics.set(topicID, remaining)
       return false
     }
     this.#activeTopics.delete(topicID)
+    this.#legacyRecovery.delete(topicID)
     if (this.#subscribingTopics.has(topicID)) return false
-    this.#topicOptions.delete(topicID)
+    for (const record of this.#retains.get(topicID) ?? []) record.detach()
+    this.#retains.delete(topicID)
     this.#pendingRemovals.set(topicID, { generation: this.#topicGenerations.get(topicID) })
     return true
   }
 
   remove(topicID: string): Promise<void> {
+    if (this.#getClient() == null && !this.#isDisposed()) return Promise.resolve()
     const client = this.#topicClient()
     const connection = this.#getConnection()
     return this.#topicOperations.run(topicID, async () => {
@@ -263,13 +289,20 @@ export class TopicSubscriptions {
   }
 
   retain(topicID: string, options?: HubSubscribeOptions): void {
-    this.#retainOptions(topicID, options)
+    const record = this.#addRetain(topicID, options)
     this.#pendingRemovals.delete(topicID)
+    if (!this.#retains.get(topicID)?.includes(record)) return
+    record.held = true
     this.#activeTopics.set(topicID, (this.#activeTopics.get(topicID) ?? 0) + 1)
   }
 
-  #retainOptions(topicID: string, options?: HubSubscribeOptions): HubSubscribeOptions | undefined {
-    const previous = this.#topicOptions.get(topicID)
+  #options(topicID: string): HubSubscribeOptions | undefined {
+    return this.#retains.get(topicID)?.at(-1)?.options ?? this.#legacyRecovery.get(topicID)
+  }
+
+  #addRetain(topicID: string, options?: HubSubscribeOptions): Retain {
+    options?.ownerSignal?.throwIfAborted()
+    const previous = this.#options(topicID)
     if (
       previous?.requireBound != null &&
       options?.requireBound != null &&
@@ -280,15 +313,46 @@ export class TopicSubscriptions {
     const retained = {
       ...options,
       ...(previous?.requireBound == null ? {} : { requireBound: previous.requireBound }),
-      ...(previous?.proof == null ? {} : { proof: previous.proof }),
     }
-    this.#topicOptions.set(topicID, retained)
-    return retained
+    const onAbort = () => this.#dropRetain(topicID, record)
+    const record: Retain = {
+      options: retained,
+      held: false,
+      detach: () => retained.ownerSignal?.removeEventListener('abort', onAbort),
+    }
+    const records = this.#retains.get(topicID) ?? []
+    records.push(record)
+    this.#retains.set(topicID, records)
+    retained.ownerSignal?.addEventListener('abort', onAbort, { once: true })
+    return record
+  }
+
+  #dropRetain(topicID: string, record: Retain): void {
+    const records = this.#retains.get(topicID)
+    const index = records?.indexOf(record) ?? -1
+    if (records == null || index === -1) return
+    records.splice(index, 1)
+    record.detach()
+    if (record.held) {
+      const remaining = (this.#activeTopics.get(topicID) ?? 0) - 1
+      if (remaining > 0) this.#activeTopics.set(topicID, remaining)
+      else if (records.some((entry) => entry.options.ownerSignal != null))
+        this.#activeTopics.set(topicID, 0)
+      else this.#activeTopics.delete(topicID)
+    }
+    if (records.length === 0) {
+      this.#retains.delete(topicID)
+      this.#activeTopics.delete(topicID)
+    }
   }
 
   clear(): void {
     this.#activeTopics.clear()
-    this.#topicOptions.clear()
+    for (const records of this.#retains.values()) {
+      for (const record of records) record.detach()
+    }
+    this.#retains.clear()
+    this.#legacyRecovery.clear()
     this.#pendingRemovals.clear()
     this.#topicGenerations.clear()
   }

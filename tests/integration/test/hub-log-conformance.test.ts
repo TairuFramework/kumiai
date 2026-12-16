@@ -109,6 +109,7 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
     hub: {
       info: async () => await client('did:key:info').info(),
       subscribe: async ({ subscriberDID: did, topicID: label, ...subscription }) => {
+        subscription.ownerSignal?.throwIfAborted()
         const proof = await subscription.proof?.()
         await request(client(did).subscribe({ ...subscription, topicID: topic(label), proof }))
       },

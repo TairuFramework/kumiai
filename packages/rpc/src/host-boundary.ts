@@ -304,7 +304,7 @@ export function createHostBoundary(): HostBoundary {
     drained: async (teardown) => {
       if (!closed) throw new Error('Host boundary must be closed before draining')
       await teardown.catch(() => {})
-      if (active !== 0)
+      while (active !== 0)
         await new Promise<void>((resolve) => {
           idle.add(resolve)
         })

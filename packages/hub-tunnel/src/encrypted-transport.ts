@@ -78,8 +78,8 @@ function wrapHub({
     subscribe({ subscriberDID, topicID, ...options }): Promise<void> | void {
       return hub.subscribe({ subscriberDID, topicID, ...options })
     },
-    unsubscribe({ subscriberDID, topicID }): Promise<void> | void {
-      return hub.unsubscribe?.({ subscriberDID, topicID })
+    unsubscribe(params): Promise<void> | void {
+      return hub.unsubscribe?.(params)
     },
     receive({ subscriberDID, ...options }): HubReceiveSubscription {
       const inner = hub.receive({ subscriberDID, ...options })

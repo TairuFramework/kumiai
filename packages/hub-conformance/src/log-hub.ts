@@ -24,6 +24,7 @@ export type ConformancePublishParams = {
 }
 
 export type ConformanceMailboxHubSubscribeParams = {
+  ownerSignal?: AbortSignal
   requireBound?: string
   subscriberDID: string
   topicID: string
@@ -32,6 +33,7 @@ export type ConformanceMailboxHubSubscribeParams = {
 }
 
 export type ConformanceMailboxHubUnsubscribeParams = {
+  ownerSignal?: AbortSignal
   subscriberDID: string
   topicID: string
 }
@@ -146,6 +148,31 @@ export function testMailboxHubConformance<Hub extends ConformanceMailboxHub>(
   const { createHub, maxRetention, maxDepth, label } = params
 
   describe(`${label}: MailboxHub conformance`, () => {
+    test('already-aborted owners reject before proof evaluation or membership effects', async () => {
+      const hub = await createHub({ maxRetention, maxDepth })
+      const owner = new AbortController()
+      const error = new Error('owner disposed')
+      owner.abort(error)
+      let calls = 0
+      for (const proof of [
+        undefined,
+        async () => {
+          calls++
+          return 'proof'
+        },
+      ]) {
+        await expect(
+          Promise.resolve().then(() =>
+            hub.subscribe({ subscriberDID: BOB, topicID: TOPIC, ownerSignal: owner.signal, proof }),
+          ),
+        ).rejects.toBe(error)
+      }
+      expect(calls).toBe(0)
+      const toBob = hub.receive({ subscriberDID: BOB })
+      await hub.publish({ senderDID: ALICE, topicID: TOPIC, payload: payload(1) })
+      expect(await drain({ subscription: toBob, limit: 1, timeoutMs: 50 })).toEqual([])
+    })
+
     test('shared and wire hub views preserve store identity', async () => {
       const hub = await createHub({ maxRetention, maxDepth })
       if (!params.supportsInfo) {

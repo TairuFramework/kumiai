@@ -55,6 +55,7 @@ export type HubPublishParams = MailboxPublishParams & {
 }
 
 export type HubSubscribeOptions = {
+  ownerSignal?: AbortSignal
   requireBound?: string
   retention?: number
   proof?: HubProofFactory
@@ -85,6 +86,7 @@ export type HubBaseSubscribeParams = {
 } & HubSubscribeOptions
 
 export type HubBaseUnsubscribeParams = {
+  ownerSignal?: AbortSignal
   subscriberDID: string
   topicID: string
 }
