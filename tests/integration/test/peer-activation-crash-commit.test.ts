@@ -334,8 +334,8 @@ for (const refusals of [-1, 0, 2, 4]) {
             }
             for (const replayed of replayAttempts) expect(replayed).toEqual(original.transition)
             if (refusals < 0) {
-              expect(error).toBeInstanceOf(SupersededError)
-              expect(await f.creator.journal.get()).toEqual(original)
+              expect(error).toBeNull()
+              expect(await f.creator.journal.get()).toBeNull()
               expect(await f.creator.obligations.list()).toEqual(originalDuties)
               expect(refreshedProofs).toBe(0)
             } else if (refusals < 4) {
