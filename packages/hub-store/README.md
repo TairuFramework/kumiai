@@ -143,22 +143,7 @@ PostgreSQL; database races, restart, bounded-work and query-plan tests add backe
 
 ## Delivery and storage limits
 
-Held, unproved rows remain in storage until explicit acknowledgement, unsubscribe cleanup,
-trim/depth or retention deletion removes them; later proof releases only surviving rows. They use
-no receive credit or buffer while held. Receipts are per DID, so one same-DID device's explicit
-mailbox acknowledgement affects the others. Mailboxes guarantee live completion or expiry:
-passing the sealing epoch can lose a message even on one device. A future-node frame already
-transmitted may return on reconnect; duplicate proof need not resend it on the same channel.
-No mailbox drain barrier is supplied.
-
-Default log depth is 1,000 per topic and maximum requested retention is 30 days, configurable.
-Depth does not bound mailboxes or recipient bytes. Purge uses max(requested age, store default,
-subscriber retention); `createHub` defaults hourly with a seven-day age floor and can disable it.
-SQL's default 90-day idle subscription reaper stops new fan-out but leaves queued rows deliverable
-under proof without re-subscription until payload expiry; memory has no reaper. A subscribed frame
-can create one delivery row per recipient DID; a mailbox payload remains while any row remains.
-There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
-inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
+See the [hub server README](../hub-server/README.md#delivery-and-storage-limits).
 
 ## Hot-path benchmark
 
@@ -211,54 +196,9 @@ Each case uses 1000 ms measurement, 250 ms warm-up and at least 20 iterations.
 | Postgres | Warm scoped fetch, one frame | N/A | 5.0626 / 210.04 / 5 |
 | Postgres | Warm receive pump, one frame | N/A | 2.2001 / 492.32 / 3 |
 
-Authenticated `hub/v1/info` accepts `{}` and returns `{ storeID: string }`.
-`HubClient.info()` validates this response. Hub and mailbox views may expose
-`info()` and shared views forward it. This is separate from unauthenticated
-HTTP DID/protocol discovery. Info requires an authenticated caller and consumes
-the per-DID rate limit. Each server start reads and caches the store ID once.
+## Store identity
 
-The SQL `hub_meta` identity survives reopen. A memory store generates a new ID
-for each construction. IDs support equality and linkability only: cloning or
-restoring an ID does not certify unchanged data. Restart the hub when replacing
-or recreating its database so old connections and queued work are dropped.
-
-
-## Host source ownership and handoff
-
-Start deployments with fresh hub, anchor and cursor stores. There is no legacy reader or
-migration service. The host durably associates each group's stores with its log before peer
-construction and before the first source-dependent normal or recovery journal write. A
-`logSource` is a non-empty string of at most 128 printable ASCII characters, compared only
-for equality. For a new hub association, call authenticated `HubClient.info()` directly and
-persist the association with `logSource: "hub:<storeID>"` and `hubStoreID: storeID`. Obtain loopback IDs from the
-durable log owner and persist `loopback:<id>` for that log. Endpoint URLs, server DIDs and
-absence of cursors cannot establish ownership.
-
-On restart, use the saved association, including when either journal exists without a cursor
-or the hub was reset while stopped. Fresh `info()` must never overwrite that association.
-Resolve uncertain metadata writes by inspecting durable storage before allowing construction
-or journal writes. Construct adapters and peers from saved expectations without awaiting
-adapter readiness: offline construction is supported. Supply the same `hubStoreID` to the
-adapter and its views. The checked connection gates first use and every reconnect. Conflicting
-view expectations fail before topic use. Omitting `hubStoreID` leaves change detection to the
-host. Keep the live log, source and adapter expectation immutable.
-
-An unanchored source switch requires idempotent settlement and durable clearance of the
-normal `CommitJournal` against its original log. Disposal and `drained()` follow. Durable
-cleanup then removes the recovery record and abandoned positions while preserving
-owed-entry intent. Disposal and
-drain alone do not establish journal clearance. An accepted journal's `acceptedAs` and an
-unaccepted journal's exact signed commit and `expectedHead` belong only to the original log.
-If that log is unavailable, reset or uncleared, retain the journal and original ownership and
-block replacement construction. Retain original ownership metadata through uncertain cleanup
-or reassignment writes until durable inspection resolves the outcome. Reassign ownership
-only after every obligation completes. Then use the new source namespace with empty pending
-stores and no copied commit or app coverage, so initial fetches omit `after`. Anchored source
-reassignment is unsupported. Own a group with one peer and complete disposal and drain before
-handover. Shared hubs remain host-owned.
-
-Restart the hub whenever replacing or recreating its database. Drop existing connections and
-invalidate queued work before serving the new log. Continuously connected replacement is
-unsupported. Each server start reads and caches `storeID()` once. SQL `hub_meta` identity
-survives reopen. Memory identity lasts one store construction. IDs provide equality and
-linkability only: cloning or restoring an ID does not certify unchanged data.
+`storeID()` is required. The SQL identity lives in `hub_meta` and survives reopen. A memory store
+gets a new ID per construction. IDs give equality and linkability only: a cloned or restored ID
+does not certify unchanged data. Anchored deployments need fresh stores; there is no old-schema
+migration. See [host source ownership](../rpc/README.md#host-source-ownership-and-handoff).

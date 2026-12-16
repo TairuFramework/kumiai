@@ -307,85 +307,56 @@ Persisted notices can be lost on crash or dispose. Notices are not replayed, so 
 Each write must be durable before resolution. Clearing entries preserves the cursor. Group deletion clears both.
 The peer writes a cursor only after MLS state for its paired epoch is durable.
 Hosts must finish MLS persistence before successful commit processing or adoption returns.
-The shipped unbound peer seeds the commit walk when the stored epoch equals `GroupMLS.readEpoch()`.
-PR 5 additionally requires the current log source for all groups and audience/chain/installed-node
-authority for anchored groups; no topic-only fallback survives activation.
+The peer seeds the commit walk only when the stored epoch equals `GroupMLS.readEpoch()` and the
+log source matches, plus audience, chain and installed node for anchored groups. There is no
+topic-only fallback.
 An epoch mismatch rejects its coverage and preserves the record with a durable strand.
 A matching cursor lets undelivered entries resume without a recovery rejoin, costing at most one duplicate per entry.
 A stranded peer keeps the durable position before the frame that stranded it and records `stranded: true`.
 A restart at the same epoch then re-raises the strand and heals, including after a losing fork it had already stepped past.
 Recovery request keys remain available for at least the configured recovery or ledger deadline, with a 120-second minimum.
 
-## Guarded historical preparation and cursor ownership
+## Anchored reads and cursor ownership
 
-The private anchored drain prepares each actual anchor/MLS walk step before fetching.
-It verifies chain genesis and authority, then subscribes with `requireBound`. Fetches
-also carry `requireBound`, the installed `node`, and `bound: true`. Superseded peers
-may read existing bindings but cannot create missing ones. Missing historical bindings without contrary evidence mean empty history for that step.
-The next epoch triggers a fresh check even when the app anchor has not changed. Missing static commit or rendezvous
-bindings block activation. Only explicit per-node `gap: true` reports retention loss.
-`oldest > after`, `head > after`, and empty pages alone are insufficient. An explicit
-bound gap also reports on a first read without a saved cursor, including an empty page.
-Its notice uses `cursor: ''` for the boundary before the first position. Unanchored
-first reads retain their existing notification behaviour. Notices are deduplicated
-by the full cursor key and boundary, so loss at one node cannot suppress another's.
+Invariants for anchored app and commit reads:
 
-App coverage and fetched positions use the exact durable `AppCursorKey`: source, final
-topic ID, audience, chain ID and node ID. Unanchored keys contain source and topic only.
-A parent's higher position cannot cover a child's lower position on the same app topic.
-Old keys and subscriptions survive anchor changes. Cursor coverage never comes from a
-saved proof, and an authority mismatch never falls back to an unqualified cursor.
-Completed frames and pending cursor writes survive rejected saves. Before another read, the lane reloads the exact durable key to resolve whether the write
-landed. It retries persistence if needed and retires completed frames only once coverage
-is established.
-A failed reload blocks progress. Reset reloads durable coverage while preserving this
-retry work and completed-frame delivery state.
+- **Exact keys.** Coverage and fetched positions use the full key: source, final topic ID and, for
+  anchored groups, `{ audience, chainID, nodeID }`. A parent's position never covers a child's,
+  even on an unchanged app topic. A saved proof never supplies coverage, and an authority mismatch
+  never falls back to an unqualified cursor. Old keys and subscriptions survive anchor changes.
+- **Guarded preparation.** Each walk step verifies chain genesis and authority, then subscribes and
+  fetches with `requireBound`, the installed `node` and `bound: true`. Superseded peers may read
+  existing bindings but never create them. A missing historical binding without contrary evidence
+  is empty history for that step. Missing commit or rendezvous bindings block activation.
+- **Gaps.** Only explicit per-node `gap: true` reports retention loss, including on a first read
+  (notice `cursor: ''`). Empty pages, sparse positions, `oldest > after` and `head > after` do not.
+  Notices deduplicate by full cursor key and boundary. Unanchored reads keep their existing rules.
+- **Write uncertainty.** A rejected cursor save keeps completed frames and pending writes; the lane
+  reloads the exact key before the next read and retries. A failed reload or load blocks progress.
+- **Vanished bindings.** A surviving cursor, trusted pending record or prior validated binding
+  success makes a vanished binding a rollback suspicion at the matching proved node, never a
+  rebind. Unguarded success supplies no evidence. Restored trusted pending records are guarded
+  before delivery or completion.
+- **Provenance is a host contract.** Peer stores hold only same-source, same-audience records from
+  guarded peer activity. Imported cursors and public unwrap or external opens use separate stores.
+  Inbox ingress creates no durable receipt, untouched topics are not enumerated, and absence cannot
+  be detected after a restart without surviving trusted records.
 
-Before guarding or binding a topic at an installed node, the binding coordinator loads its
-exact cursor key. It awaits the actual host-isolated durable load.
-A failed load blocks progress. A non-null load preserves binding evidence even if a
-later load or cursor replacement misses. Validated binding, guarded subscription/fetch
-and member publication successes also establish evidence, including empty successes.
-If such a binding disappears, report rollback at the matching proved node/epoch and
-preserve evidence rather than rebinding. Legacy unguarded success supplies no evidence.
+## Anchored commit walk
 
-Restored trusted pending records for current, retired and unknown protocols are guarded
-before delivery or completion. Failure preserves durable records and delivery deduplication.
-Hosts own provenance: these stores must contain only same-source, same-audience records
-from guarded peer activity. Isolate imported cursors and public unwrap/external opens in
-separate stores. Neither is a trusted receipt. Inbox ingress alone creates no durable
-receipt. There is no receipt field or listing API, and untouched topics are not enumerated.
-After restart without surviving trusted records, absence cannot be detected. The helpers
-remain private until final anchored lifecycle wiring.
-
-## Private anchored commit walk
-
-The anchored incoming helper keeps commit coverage under the same qualified key as
-app reads: `{ source, topicID: finalCommitTopicID, authority: { audience, chainID,
-nodeID } }`. Its durable `CommitCursor` stores `{ source, position, epoch,
-authority, stranded? }`. The commit topic is fixed by the group's verified identity.
-Coverage is eligible only at the matching installed epoch. A rejected source,
-authority or epoch keeps the original cursor and durably marks it stranded before
-any advance. A failed load or strand write blocks progress.
-
-Each fetch uses the final commit topic, `requireBound: chainID`, `node` and
-`bound: true`. An advance drains the old node, applies and durably adopts MLS, then proves and saves the
-installed child. It certifies the consumed position under the parent node and parent
-epoch. It then replaces coverage and prepares the child before reconciliation and the next
-fetch. This repeats even when the app anchor stays
-unchanged. Failed advance phases remain pending and retry before another fetch.
-Replacement writes a child cursor with a null position when the child has no coverage. A
-normal restart therefore distinguishes certified parent coverage from foreign records. The remaining parent page is discarded. A child starts without `after` unless that
-exact child's key and epoch have certified coverage. A parent position or saved
-proof never seeds it. Push acceptance positions never certify commit coverage.
-Off-node deliveries trigger the installed-node watcher instead.
-
-Authenticated envelope and parent/derived-child inspection precedes legacy fork
-classification. Dead or excluded children are skipped at the current parent so
-its adopted winner can be followed. Old sibling ordering cannot cause loss.
-Unknown status or a failed lookup parks dependent work. Malformed identities are
-reported and ignored without a strand or recovery verdict. Applied candidates
-still undergo full MLS transition, exporter, sender and handover verification.
-Only an explicit bound `gap: true` strands for retention loss, including a first
-read with no saved cursor. Sparse positions and empty or head-ahead pages do not.
-The helper remains private pending lifecycle activation.
+- Commit coverage uses `{ source, topicID: finalCommitTopicID, authority }`; the durable
+  `CommitCursor` adds `position` and `epoch`. Coverage is eligible only at the matching installed
+  epoch. A rejected source, authority or epoch keeps the original cursor and durably marks it
+  stranded before any advance.
+- Each fetch uses the final commit topic, `requireBound: chainID`, `node` and `bound: true`.
+- An advance drains the old node, durably adopts MLS, proves and saves the child, certifies the
+  consumed parent position, then writes child coverage (null position if none) and prepares the
+  child before the next fetch. The parent page remainder is discarded. Failed phases retry before
+  another fetch.
+- A child starts without `after` unless its exact key and epoch have certified coverage. Push
+  positions never certify coverage; off-node deliveries only wake the installed-node watcher.
+- Authenticated envelope and parent/child inspection precedes fork classification. Dead or
+  excluded children are skipped at the current parent. Unknown status or a failed lookup parks
+  dependent work. Malformed identities are reported and ignored. Applied candidates still get full
+  MLS transition, exporter, sender and handover verification.
+- Only explicit bound `gap: true` strands for retention loss.

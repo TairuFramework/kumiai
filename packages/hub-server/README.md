@@ -341,54 +341,9 @@ can create one delivery row per recipient DID; a mailbox payload remains while a
 There is no hard recipient row/byte quota. Without timely purge, finite retention and bounded
 inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
 
-Authenticated `hub/v1/info` accepts `{}` and returns `{ storeID: string }`.
-`HubClient.info()` validates this response. Hub and mailbox views may expose
-`info()` and shared views forward it. This is separate from unauthenticated
-HTTP DID/protocol discovery. Info requires an authenticated caller and consumes
-the per-DID rate limit. Each server start reads and caches the store ID once.
+## Store identity
 
-The SQL `hub_meta` identity survives reopen. A memory store generates a new ID
-for each construction. IDs support equality and linkability only: cloning or
-restoring an ID does not certify unchanged data. Restart the hub when replacing
-or recreating its database so old connections and queued work are dropped.
-
-
-## Host source ownership and handoff
-
-Start deployments with fresh hub, anchor and cursor stores. There is no legacy reader or
-migration service. The host durably associates each group's stores with its log before peer
-construction and before the first source-dependent normal or recovery journal write. A
-`logSource` is a non-empty string of at most 128 printable ASCII characters, compared only
-for equality. For a new hub association, call authenticated `HubClient.info()` directly and
-persist the association with `logSource: "hub:<storeID>"` and `hubStoreID: storeID`. Obtain loopback IDs from the
-durable log owner and persist `loopback:<id>` for that log. Endpoint URLs, server DIDs and
-absence of cursors cannot establish ownership.
-
-On restart, use the saved association, including when either journal exists without a cursor
-or the hub was reset while stopped. Fresh `info()` must never overwrite that association.
-Resolve uncertain metadata writes by inspecting durable storage before allowing construction
-or journal writes. Construct adapters and peers from saved expectations without awaiting
-adapter readiness: offline construction is supported. Supply the same `hubStoreID` to the
-adapter and its views. The checked connection gates first use and every reconnect. Conflicting
-view expectations fail before topic use. Omitting `hubStoreID` leaves change detection to the
-host. Keep the live log, source and adapter expectation immutable.
-
-An unanchored source switch requires idempotent settlement and durable clearance of the
-normal `CommitJournal` against its original log. Disposal and `drained()` follow. Durable
-cleanup then removes the recovery record and abandoned positions while preserving
-owed-entry intent. Disposal and
-drain alone do not establish journal clearance. An accepted journal's `acceptedAs` and an
-unaccepted journal's exact signed commit and `expectedHead` belong only to the original log.
-If that log is unavailable, reset or uncleared, retain the journal and original ownership and
-block replacement construction. Retain original ownership metadata through uncertain cleanup
-or reassignment writes until durable inspection resolves the outcome. Reassign ownership
-only after every obligation completes. Then use the new source namespace with empty pending
-stores and no copied commit or app coverage, so initial fetches omit `after`. Anchored source
-reassignment is unsupported. Own a group with one peer and complete disposal and drain before
-handover. Shared hubs remain host-owned.
-
-Restart the hub whenever replacing or recreating its database. Drop existing connections and
-invalidate queued work before serving the new log. Continuously connected replacement is
-unsupported. Each server start reads and caches `storeID()` once. SQL `hub_meta` identity
-survives reopen. Memory identity lasts one store construction. IDs provide equality and
-linkability only: cloning or restoring an ID does not certify unchanged data.
+Each server start reads and caches `storeID()` once and serves it on authenticated `hub/v1/info`.
+Restart the hub whenever its database is replaced or recreated, so old connections and queued
+work are dropped. Continuously connected replacement is unsupported. Hosts persist the
+expectation per [host source ownership](../rpc/README.md#host-source-ownership-and-handoff).

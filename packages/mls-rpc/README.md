@@ -46,7 +46,6 @@ depend on both.
 ## Hub-anchored creation
 
 The package root exports `createHubAnchoredGroup` and `CreateHubAnchoredGroupParams`.
-The creator has no separate public subpath.
 
 ```ts
 type CreateHubAnchoredGroupParams = Omit<CreateGroupParams, 'hub'> & {
@@ -60,42 +59,19 @@ function createHubAnchoredGroup(
 ): Promise<CreateGroupResult>
 ```
 
-`CreateGroupParams` and `CreateGroupResult` come from `@kumiai/mls`.
-`ControllerSigner` and `RegistrationStore` come from `@kumiai/rpc`.
-The creator generates the genesis key, obtains the host's controller public key, builds MLS
-in memory and durably stores the signed public genesis. Temporary signing secrets are erased
-before `persist(result)` runs. That callback must resolve only after durable group and credential
-storage. Registry hosts can seed the registry and await the outer transaction commit.
-An uncertain persistence result requires durable inspection. Do not create a second group or
-clear its registration record until the outcome is known.
+`CreateGroupParams` and `CreateGroupResult` come from `@kumiai/mls`; `ControllerSigner` and
+`RegistrationStore` from `@kumiai/rpc`. The creator durably stores the signed public genesis and
+erases temporary signing secrets before calling `persist(result)`.
 
-Pass the result through the shared crypto/MLS access and ordinary `createGroupPeer`.
-Anchored peers require durable adoption obligations and authenticated `hub.chain`, including
-controllerless anchors. Creator peers pass the same registration store. Joiners may omit it.
-Startup registers exact stored genesis bytes before first topic use, or verifies existing
-genesis. It then proves the installed epoch, saves proof and prepares bound lanes before
-member publication.
-No host register/prove sequence or activation flag is needed.
+- `persist` must resolve only after the group and credentials are durable. Registry hosts can
+  seed the registry and await the outer transaction commit.
+- After an uncertain `persist`, inspect durable storage first. Never create a second group or
+  clear the registration record until the outcome is known.
 
-The host retains controller secrets and old keys for the group lifetime. Both signer methods
-route by algorithm-tagged `genesisKey`. A deferred `signController` returns `null` promptly.
-After approval call `peer.reconcileAdoptions(): Promise<AdoptionResult>` for fresh evidence and
-statement bytes. External controllers verify their own group copy before submitting approval.
-Signer-request and security-notice `groupID` is the final commit topic ID. Hosts resolve notices
-through a local `chainID` context map, since notices carry no genesis key.
-
-The peer defers mux receive until configuration preflight succeeds. It owns the non-root
-installed-node watcher, which continues hourly while live or superseded. Superseded status
-schedules catch-up without a security notice. Stale-epoch journal replay allows at most three
-catch-up/prove rounds per replay, then returns a typed failure and retains the journal.
-See the [peer lifecycle and delivery limits](../rpc/README.md#hub-anchored-peers) for retry,
-recovery, mailbox, retention and storage contracts. Deploy fresh stores. No migration,
-controller reset/reopen or anchored source switch is supported. Authenticated insider lockout
-requires a new group. Unanchored groups retain their wire bytes and perform no chain work.
-Source-qualified cursors and deferred receive startup apply to every peer.
-
-The hub permits one receive connection per DID. Same-DID devices alternate online connections.
-A new connection evicts the previous receiver. Rows and acknowledgements remain per DID.
+Run the result through ordinary `createGroupPeer`, passing the same registration store on the
+creator. Startup registers genesis, proves the installed epoch and binds lanes; no host
+register/prove sequence or activation flag is needed. Peer requirements, controller custody and
+limits are in the [peer README](../rpc/README.md#hub-anchored-peers).
 
 ## Hub chain signing
 
@@ -303,9 +279,8 @@ with 0.10 peers. See the `@kumiai/rpc` README for the delivery and retention bou
 `GroupMLS.processCommit` is handed a `resolveLedgerEntries` scoped to **one** commit's frame - the
 signed ledger-entry bodies ride that frame and nowhere else. But `GroupHandle` takes its resolver
 once, in `GroupOptions`, and offers no way to change it afterwards. So the indirection has to be
-installed when the group is _built_. Registry-backed hosts pass the same slot to
-`createRegistryHandleAccess({ entrySlot, ... })` and `createGroupMLS({ entrySlot, ... })`
-so registry mutations install it on restored working handles:
+installed when the group is _built_. Registry-backed hosts pass the same slot to both
+`createRegistryHandleAccess({ entrySlot, ... })` and `createGroupMLS({ entrySlot, ... })`:
 
 ```ts
 import {
@@ -369,10 +344,9 @@ if (result.applied) {
 ```
 
 It refuses non-Commit bytes, a frame at another epoch, and this handle's own authenticated leaf
-commit before any resolver or mutation runs. `GroupHandle.readCommitHeader` supplies optional
-`committerLeafIndex`. A different leaf with the same DID passes normal commit validation.
-Headers without a leaf index retain the existing DID-based self-commit check. The RPC header
-port does not expose the leaf index. `applied` means the handle took the commit's state. `advanced`
+commit before any resolver or mutation runs. Self-commit uses the optional
+`committerLeafIndex` from `GroupHandle.readCommitHeader`, falling back to the DID without it, so
+another leaf of the same DID passes normal validation. `applied` means the handle took the commit's state. `advanced`
 means the epoch moved. A commit removing this member is applied without advancing. The result
 carries both rosters, the ledger length before, the committer, and the verified non-`kumiai.*`
 entries the commit appended, repeats kept. `MissingLedgerEntriesError`, resolver faults and store

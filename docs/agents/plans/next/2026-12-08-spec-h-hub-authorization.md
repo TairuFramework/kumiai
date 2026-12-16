@@ -4,47 +4,22 @@ Date: 2026-12-07. Base: kumiai main at `58b22e94` (PR #137). Code claims below w
 that commit, unless marked "(recon)". A "(recon)" claim comes from an earlier survey and was not
 re-read. Paths are relative to the kumiai root, and line numbers may have drifted since then.
 
-Status, 2026-12-15: slice 1 shipped in PR #141. Hub enforcement slices 2a and 2b have shipped.
-Slice 3 PR 5 (activation) is implemented on branch `feat/spec-h-activation`, including exact-node
-cursors, sibling status checks and the installed-node watcher. Final acceptance and integration
-remain open. This plan stays in `next/`. Fresh hub, anchor and cursor stores and a coordinated
-0.14 release are required.
-There is no legacy migration or controller reset/reopen. Slice 4 still owns wake, discovery and
-default-policy changes. Implementation status does not assert a merge or passing final gates.
+Status, 2026-12-15: slices 1 (PR #141), 2a and 2b shipped. Slice 3 PR 5 (activation) is
+implemented on `feat/spec-h-activation`; final acceptance and integration are open, so this plan
+stays in `next/`. Requires fresh hub, anchor and cursor stores and the coordinated 0.14 release;
+no legacy migration or controller reset/reopen. Slice 4 owns wake, discovery and default policy.
 Read `docs/agents/plans/completed/2026-12-08-spec-h-chain-primitives.partial.md` for slice 1 details and differences from this design.
 Read `docs/agents/plans/next/2026-12-08-spec-h-follow-ups.md` for requirements handed to later slices.
 
 ## Activation contract
 
-Ordinary `createGroupPeer` now activates anchored groups on `feat/spec-h-activation`.
-The mls-rpc root exports `createHubAnchoredGroup(params): Promise<CreateGroupResult>`.
-Its signer, registration store and durable persistence callback complete creation before return.
-Anchored peers require authenticated chain capability and durable adoption obligations, even
-without a controller. Existing joiners may omit registration storage. The peer registers exact
-pending genesis, verifies admission, proves each installed epoch and saves proof before bound use.
-
-Host controller secrets remain host-owned for the group lifetime. Route signer calls by
-algorithm-tagged genesis key. Deferred signing returns null promptly. Approval calls
-`peer.reconcileAdoptions(): Promise<AdoptionResult>` for fresh evidence and statement bytes.
-Notice/request `groupID` is the final commit topic ID. Route notices through local chain context.
-Receive startup follows configuration preflight. Unknown installed nodes allow rendezvous repair,
-but no unarmed member walk. Delegated publication uses rendezvous proof. Confirmation precedes
-durable recovery adoption, installed proof/save and targeted subscription re-arm.
-
-Non-root node checks continue hourly while live or superseded. Superseded status schedules
-single-flight catch-up without a security notice. Failed lookup decides nothing. Replay stale
-epochs permit at most three catch-up/prove rounds per replay, then a typed failure retains the
-journal and duty. Unanchored wire bytes and chain-free behaviour remain. Source-qualified cursors
-and deferred receive apply to every peer. Mailbox live completion or expiry and retained-row
-storage limits below remain unchanged. Authenticated insider lockout requires a new group.
-
-Same-DID sibling-leaf commits apply normally. The own leaf remains refused as self-commit.
-The hub permits one receive connection per DID, so devices alternate online connections and a
-new connection evicts the previous receiver. Concurrent same-DID device coverage follows the
-[per-connection receive PR](2026-12-15-hub-per-connection-receive.md), after activation.
-Rows and acknowledgements remain per DID. See the
-[peer README](../../../../packages/rpc/README.md#hub-anchored-peers) and
-[slice 3 plan](2026-12-09-spec-h-slice-3-peer-integration.md) for the full host contract.
+The [peer README](../../../../packages/rpc/README.md#hub-anchored-peers) holds the host contract,
+and the [slice 3 plan](2026-12-09-spec-h-slice-3-peer-integration.md) its decisions. In short:
+`createHubAnchoredGroup` creates, ordinary `createGroupPeer` activates, each installed epoch is
+proved and saved before bound use, approval calls `peer.reconcileAdoptions()`, and recovery
+confirms before durable adoption. The hub permits one receive connection per DID; concurrent
+same-DID devices follow the
+[per-connection receive PR](2026-12-15-hub-per-connection-receive.md).
 
 ## Intent and why
 
@@ -752,8 +727,7 @@ absence. A Welcome child gains no unproved parent history. Prove every installed
 `proved: {audience, chainID, nodeID, epoch}` durably before relying on it or clearing the associated
 journal. This field records rollback evidence, not hub selection. No candidate or speculative
 recovery proof is introduced. Confirmation gates installed-child adoption/proof under the recovery
-lifecycle. Guarded binding reads and confirmation-before-adoption recovery ordering are approved
-and implemented on the activation branch.
+lifecycle.
 
 Activation also requires source-qualified app/commit cursors for all groups, additional audience,
 chain and node isolation for anchored groups, and immediate page switching on handle advance.
@@ -872,14 +846,12 @@ no suite case still runs both suites.
    The approved exact-node possession amendment replaces the read contract with cumulative H, declared-node
    member inserts, any-live binding, exact/union metadata, permanent removal maxima and retained pending
    scans with revision expectations. Channel-wide credit and frame-free live-head requests remain.
-   Hub-conformance covers real stores and doubles. Deployment requires fresh stores. Slice 3
-   activation is implemented on `feat/spec-h-activation`.
-3. **Peer integration (activation implemented on `feat/spec-h-activation`. Final acceptance open).** Bound topic IDs, register, bind, prove, signed rotation in the journal,
+   Hub-conformance covers real stores and doubles. Deployment requires fresh stores.
+3. **Peer integration (implemented on `feat/spec-h-activation`; final acceptance open).** Bound topic IDs, register, bind, prove, signed rotation in the journal,
    recovery delegation, lone-witness controller adoption. Activation also requires sealing-node capture,
    source-qualified app/commit cursors for every group, node filters/page switching for anchored groups,
-   and authenticated sibling/status effects with continuous silent-adoption checks. Guarded binding
-   reads and confirmation-before-adoption ordering are approved and implemented. Vanished-binding
-   detection uses bounded known-success evidence. No durable inbox receipt is promised.
+   and authenticated sibling/status effects with continuous silent-adoption checks. Vanished-binding
+   detection uses bounded known-success evidence; no durable inbox receipt is promised.
    Integration tests cover:
    - removal on every lane
    - two-member removal adopted by the controller
