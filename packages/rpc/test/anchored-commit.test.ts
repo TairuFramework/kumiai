@@ -12,6 +12,7 @@ import { HUB_ERROR_CODES, hubErrorFromCode } from '@kumiai/hub-protocol'
 import { toB64U } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
+import { isHeadMismatch } from '../src/commit.js'
 import { createAnchoredCommitHarness as fixture } from './fixtures/adoption-write-ahead.js'
 import { deferred } from './fixtures/single-connection-host.js'
 
@@ -23,7 +24,11 @@ test('normal rotations use explicit parent CAS and duty write ahead', async () =
     liveHead: true,
   })
   expect(new Set([h.cachedInfo.head, live.head, h.parentInfo.head]).size).toBe(3)
-  const transcript = await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+  const transcript = await h.lane.prepare({
+    pending: h.pending,
+    publishID: 'publish',
+    builtEpoch: 0,
+  })
   h.order.push('prepare.return')
   expect(h.cachedInfo.head).not.toBe(h.parentInfo.head)
   expect(h.hub.chain?.info).toHaveBeenCalledExactlyOnceWith({
@@ -65,13 +70,42 @@ test('normal rotations use explicit parent CAS and duty write ahead', async () =
   expect(await h.journal.get()).toBeNull()
 })
 
+test('an epoch advanced by the in-lane adoption check rebases instead of signing a stale rotation', async () => {
+  const h = fixture()
+  h.checkInLane.mockImplementationOnce(async () => {
+    h.order.push('checkInLane')
+    h.installChild()
+    return { state: 'ready' as const, pending: 0 }
+  })
+  const error = await h.lane
+    .prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 })
+    .catch((e) => e)
+  expect(isHeadMismatch(error)).toBe(true)
+  expect(h.pending.signRotation).not.toHaveBeenCalled()
+  expect(await h.obligations.list()).toEqual([])
+  expect(await h.journal.get()).toBeNull()
+})
+
+test('a commit built before the installed epoch advanced rebases instead of signing', async () => {
+  const h = fixture()
+  h.installChild()
+  const error = await h.lane
+    .prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 })
+    .catch((e) => e)
+  expect(isHeadMismatch(error)).toBe(true)
+  expect(h.pending.signRotation).not.toHaveBeenCalled()
+  expect(await h.obligations.list()).toEqual([])
+})
+
 test.each(['signer', 'witness'] as const)(
   'missing anchored %s metadata is a port error',
   async (missing) => {
     const h = fixture()
     if (missing === 'signer') h.pending.signRotation = undefined
     else h.pending.hubWitness = null
-    await expect(h.lane.prepare({ pending: h.pending, publishID: 'publish' })).rejects.toThrow()
+    await expect(
+      h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 }),
+    ).rejects.toThrow()
     expect(await h.obligations.list()).toEqual([])
   },
 )
@@ -86,9 +120,11 @@ test('held duty prevents prepare from returning journal fields', async () => {
     await h.storage.port.put(record)
   })
   let returned = false
-  const work = h.lane.prepare({ pending: h.pending, publishID: 'publish' }).then(() => {
-    returned = true
-  })
+  const work = h.lane
+    .prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 })
+    .then(() => {
+      returned = true
+    })
   await entered.promise
   expect(returned).toBe(false)
   held.resolve()
@@ -109,14 +145,14 @@ test.each(['sign', 'put', 'landed put', 'prove', 'save'] as const)(
         throw new Error('fault')
       })
     if (fault === 'sign' || fault === 'put' || fault === 'landed put') {
-      await expect(h.lane.prepare({ pending: h.pending, publishID: 'publish' })).rejects.toThrow(
-        'fault',
-      )
+      await expect(
+        h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 }),
+      ).rejects.toThrow('fault')
       expect(await h.obligations.list()).toHaveLength(fault === 'landed put' ? 1 : 0)
       expect(await h.journal.get()).toBeNull()
       return
     }
-    const fields = await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+    const fields = await h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 })
     await h.journal.put({ ...h.entry, ...fields })
     const journalBefore = await h.journal.get()
     const dutyBefore = await h.obligations.list()
@@ -178,7 +214,7 @@ test.each([true, false])(
 
 test('crash between rejection clears retains safe duty and lost intent', async () => {
   const h = fixture()
-  await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+  await h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 })
   await h.journal.put(h.entry)
   h.pending.onDiscarded = () => {
     throw new Error('crash')
@@ -259,7 +295,9 @@ test.each([
       signed: signHubStatement({ secretKey: h.parentKey.secretKey, statement: changed }),
     }
   }
-  await expect(h.lane.prepare({ pending: h.pending, publishID: 'publish' })).rejects.toThrow()
+  await expect(
+    h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 }),
+  ).rejects.toThrow()
   expect(await h.obligations.list()).toEqual([])
 })
 
@@ -303,7 +341,7 @@ test('preserves exact signed handover and successor duty evidence', async () => 
       }
     },
   }
-  const fields = await h.lane.prepare({ pending, publishID: 'publish' })
+  const fields = await h.lane.prepare({ pending, publishID: 'publish', builtEpoch: 0 })
   expect(fields.transition?.handover).toEqual(encodeSignedHubStatement(handover))
   expect((await h.obligations.list())[0]?.handover).toEqual({
     index: 1,
@@ -315,7 +353,7 @@ test('controllerless anchors still write required duties', async () => {
   const h = fixture()
   h.mls.hubController = async () => null
   h.info.controllerKey = null
-  await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+  await h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 })
   expect((await h.obligations.list())[0]).toMatchObject({
     signerKey: null,
     signerIndex: 0,
@@ -326,7 +364,7 @@ test('controllerless anchors still write required duties', async () => {
 test('rotations without a duty retain signed transition fields', async () => {
   const h = fixture()
   h.pending.hubWitness = { needsController: false }
-  const fields = await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+  const fields = await h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 })
   expect(fields.transition?.rotation).toBeInstanceOf(Uint8Array)
   expect(await h.obligations.list()).toEqual([])
 })
@@ -336,7 +374,9 @@ test.each(['superseded', 'dead', null] as const)(
   async (state) => {
     const h = fixture()
     h.cachedInfo.state = state
-    await expect(h.lane.prepare({ pending: h.pending, publishID: 'publish' })).rejects.toThrow()
+    await expect(
+      h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 }),
+    ).rejects.toThrow()
     expect(h.pending.signRotation).not.toHaveBeenCalled()
   },
 )
@@ -362,7 +402,7 @@ test('parent duty uses local controller evidence while the hub lags in matching 
     index: 1,
     history: [h.controller.publicKey, current],
   })
-  await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+  await h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 })
   expect((await h.obligations.list())[0]).toMatchObject({
     signerKey: { alg: 'Ed25519', bytes: current },
     signerIndex: 1,
@@ -373,7 +413,7 @@ test.each(['installedStatus', 'prepare'] as const)(
   'adopted %s failure retains journal and duty',
   async (fault) => {
     const h = fixture()
-    const fields = await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+    const fields = await h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 })
     await h.journal.put({ ...h.entry, ...fields })
     const journalBefore = await h.journal.get()
     const dutyBefore = await h.obligations.list()
@@ -388,9 +428,9 @@ test.each(['installedStatus', 'prepare'] as const)(
 
 test('repeated preparation preserves one duty and rejects conflicting signer evidence', async () => {
   const h = fixture()
-  await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+  await h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 })
   const original = await h.obligations.list()
-  await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
+  await h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 })
   expect(await h.obligations.list()).toEqual(original)
   expect(original).toHaveLength(1)
   const current = hubKeyPairFromSeed(new Uint8Array(32).fill(11)).publicKey
@@ -399,16 +439,16 @@ test('repeated preparation preserves one duty and rejects conflicting signer evi
     index: 1,
     history: [h.controller.publicKey, current],
   })
-  await expect(h.lane.prepare({ pending: h.pending, publishID: 'publish' })).rejects.toThrow(
-    'conflict',
-  )
+  await expect(
+    h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 }),
+  ).rejects.toThrow('conflict')
   expect(await h.obligations.list()).toEqual(original)
 })
 
 test('clearing a prepared duty preserves other publication evidence', async () => {
   const h = fixture()
-  await h.lane.prepare({ pending: h.pending, publishID: 'publish' })
-  await h.lane.prepare({ pending: h.pending, publishID: 'other' })
+  await h.lane.prepare({ pending: h.pending, publishID: 'publish', builtEpoch: 0 })
+  await h.lane.prepare({ pending: h.pending, publishID: 'other', builtEpoch: 0 })
   const other = (await h.obligations.list()).find((record) => record.publishID === 'other')
   expect(other).toBeDefined()
   await h.obligations.clear('publish')

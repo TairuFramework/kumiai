@@ -8,6 +8,7 @@ import {
 } from '@kumiai/hub-chain'
 import {
   type ChainNodeStatus,
+  HeadMismatchError,
   HUB_ERROR_CODES,
   hubErrorCodeOf,
   hubRetryKind,
@@ -38,6 +39,7 @@ export type AnchoredCommitLane = {
   prepare(params: {
     pending: PendingCommit
     publishID: string
+    builtEpoch: number
   }): Promise<Pick<JournalEntry, 'expectedHead' | 'transition'>>
   adopted(): Promise<void>
   rejectHead(params: { entry: JournalEntry; pending?: PendingCommit }): Promise<void>
@@ -88,7 +90,7 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
     check()
   }
   return {
-    async prepare({ pending, publishID }) {
+    async prepare({ pending, publishID, builtEpoch }) {
       const { chain, audience, check } = await context()
       if (
         pending.signRotation == null ||
@@ -99,12 +101,14 @@ export function createAnchoredCommitLane(params: AnchoredCommitLaneParams): Anch
       const result = await params.checkInLane({ trigger: 'hostRequest' })
       check()
       if (result.state !== 'ready') protocol('Adoption is not ready for publication')
+      const epoch = await params.mls.readEpoch()
+      check()
+      if (epoch !== builtEpoch)
+        throw new HeadMismatchError('Installed epoch advanced while preparing the commit')
       const status = await params.installedStatus()
       check()
       if (status.state !== 'live') protocol('Installed node is not live')
       const position = await params.proofs.position()
-      check()
-      const epoch = await params.mls.readEpoch()
       check()
       if (
         position.chainID !== identity.chainID ||

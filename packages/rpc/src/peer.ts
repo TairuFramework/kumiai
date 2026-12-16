@@ -45,6 +45,7 @@ import {
   CommitDeadlineError,
   type CommitJournal,
   isHeadMismatch,
+  type JournalEntry,
   JournalEpochError,
   type LaneResult,
   type LostCommit,
@@ -2645,6 +2646,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
 
         await mls.prepareCommitBuild?.()
         assertLive()
+        const builtEpoch = await mls.readEpoch()
+        assertLive()
         let built: PendingCommit
         try {
           built = await build()
@@ -2673,7 +2676,22 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           assertLive()
 
           const publishID = newPublishID()
-          const prepared = await anchoredCommit?.prepare({ pending, publishID })
+          let prepared: Pick<JournalEntry, 'expectedHead' | 'transition'> | undefined
+          try {
+            prepared = await anchoredCommit?.prepare({
+              pending,
+              publishID,
+              builtEpoch,
+            })
+          } catch (error) {
+            if (!isHeadMismatch(error)) throw error
+            assertLive()
+            if (monotonicNow() >= deadline)
+              throw new CommitDeadlineError('commit: build kept rebasing past its deadline', {
+                cause: error,
+              })
+            continue
+          }
           const expectedHead = prepared?.expectedHead ?? commitLogHead
           const { payload, epoch: framedEpoch } = await frameCommit({
             commit: pending.commit,
