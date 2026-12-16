@@ -1,9 +1,12 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes, equalBytes } from '@sozai/bytes'
+import { LRUCache } from '@sozai/cache'
 import { fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
 
 import { assertHubPublicKey } from './chain.js'
+
+const VERIFIED_HUB_STATEMENTS = new LRUCache<string, true>({ maxEntries: 4096 })
 
 export type HubStatement =
   | {
@@ -436,8 +439,12 @@ export function verifyHubStatement<TKind extends HubStatementKind>(
     assertBytes(signed.signature, 64)
     assertBytes(signed.statement)
     assertHubPublicKey(publicKey)
-    if (!ed25519.verify(signed.signature, signed.statement, publicKey, { zip215: false })) {
-      throw new HubStatementError('Invalid hub statement signature')
+    const verifiedKey = toB64U(sha256(concatBytes([publicKey, signed.signature, signed.statement])))
+    if (!VERIFIED_HUB_STATEMENTS.has(verifiedKey)) {
+      if (!ed25519.verify(signed.signature, signed.statement, publicKey, { zip215: false })) {
+        throw new HubStatementError('Invalid hub statement signature')
+      }
+      VERIFIED_HUB_STATEMENTS.set(verifiedKey, true)
     }
 
     const statement = decodeHubStatement(signed.statement)

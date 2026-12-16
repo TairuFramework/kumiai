@@ -130,6 +130,17 @@ export function createAnchoredRecoveryFlow(
       derived?.key.fill(0)
     }
   }
+  const candidateDead = async (record: OpenRecoveryRecord): Promise<boolean> => {
+    const delegated = record.attempt.delegated
+    const chain = params.mux.chain
+    if (delegated == null || chain == null) return false
+    const state = await chain.info({ chainID: delegated.chainID, nodes: [delegated.child] }).then(
+      (info) => info.nodes?.find((node) => node.nodeID === delegated.child)?.state,
+      () => null,
+    )
+    check()
+    return state === 'dead'
+  }
   const finish = async (record: OpenRecoveryRecord): Promise<boolean> => {
     await finishAnchoredRecovery({
       record,
@@ -208,8 +219,11 @@ export function createAnchoredRecoveryFlow(
         check()
         if (outcome.kind === 'error') throw outcome.error
         if (outcome.kind === 'disposed') throw new Error('Recovery confirmation disposed')
-        if (outcome.kind === 'unconfirmed')
-          return params.requestKeyExpired(record) ? abandon(record, true) : false
+        if (outcome.kind === 'unconfirmed') {
+          if (params.requestKeyExpired(record) || (await candidateDead(record)))
+            return abandon(record, true)
+          return false
+        }
         if (outcome.kind !== 'confirmed') {
           if (outcome.kind === 'refused' && ['binding', 'lapse', 'floor'].includes(outcome.refusal))
             current.renewalRefused = true

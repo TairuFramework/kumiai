@@ -334,6 +334,25 @@ test('expired request authority cannot confirm or install an unconfirmed candida
   }
 })
 
+test('an unconfirmed candidate whose sibling won adoption is abandoned for a fresh request', async () => {
+  const f = await recoveryFlowFixture({ distinctBranches: true })
+  const member = f.bob.restart()
+  f.setVerdict('unconfirmed')
+  f.hooks.confirm = async () => {
+    await f.adoptMemberCommit(member)
+  }
+  expect(await f.flow.attempt(f.candidate)).toBe(false)
+  const child = f.candidate.record.attempt.delegated?.child
+  if (child == null) throw new Error('Missing candidate child')
+  const status = await f.chain.info({ chainID: f.identity.chainID, nodes: [child] })
+  expect(status.nodes?.[0]?.state).toBe('dead')
+  expect(f.journal.record()?.abandoned).toBe(true)
+  expect(f.freshRequests).toHaveLength(1)
+  expect(f.order.indexOf('markAbandoned')).toBeLessThan(f.order.indexOf('requestFresh'))
+  expect(f.adopted).not.toHaveBeenCalled()
+  expect(f.savedProof()).toBeNull()
+})
+
 test.each(['confirmation', 'intent'] as const)(
   'recovery preserves intervening installed progress during held %s',
   async (phase) => {

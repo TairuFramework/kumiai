@@ -671,7 +671,7 @@ for (const parentState of ['live', 'superseded', 'dead'] as const) {
       await expect
         .poll(() => restart.errors.some((error) => error instanceof SupersededError))
         .toBe(true)
-      expect(journal.slot()).toEqual(replayEntry)
+      expect(journal.slot()).toBeNull()
     }
   })
 }

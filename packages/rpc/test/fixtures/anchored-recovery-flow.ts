@@ -761,8 +761,55 @@ export async function recoveryFlowFixture(
     branches.set(member.epoch(), member.snapshot().lineage)
     return result.sequenceID
   }
+  const witness = randomIdentity()
+  const witnessWire = new DirectTransports<
+    AnyServerMessageOf<HubProtocol>,
+    AnyClientMessageOf<HubProtocol>
+  >()
+  server.server.handle(witnessWire.server)
+  const witnessAdapter = createHubLike({
+    runtime: createRuntime(),
+    localDID: witness.id,
+    authenticatedHub: {
+      identity: witness,
+      getHubDID: () => serverIdentity.id,
+      createTransport: () => witnessWire.client,
+    },
+  })
+  onTestFinished(async () => {
+    await witnessAdapter.dispose()
+    await witnessWire.dispose()
+  })
+  const witnessProve = async (epoch: number, lineage: string) => {
+    const witnessChain = witnessAdapter.chain
+    if (witnessChain == null) throw new Error('Missing witness chain')
+    await witnessChain.prove({
+      proof: encodeSignedHubStatement(
+        signHubStatement({
+          secretKey: key(epoch, lineage).secretKey,
+          statement: {
+            kind: 'proof',
+            chainID,
+            node: deriveNodeID({ chainID, publicKey: key(epoch, lineage).publicKey }),
+            audience: serverIdentity.id,
+            requesterDID: witness.id,
+            issuedAt: Math.floor(now / 1000),
+          },
+        }),
+      ),
+    })
+  }
+  const adoptMemberCommit = async (member = bob) => {
+    const at = member.epoch()
+    const parentLineage = member.snapshot().lineage
+    const sequenceID = await publishMemberCommit(member)
+    await witnessProve(at, parentLineage)
+    await witnessProve(member.epoch(), member.snapshot().lineage)
+    return sequenceID
+  }
   return {
     ...current,
+    adoptMemberCommit,
     publishMemberCommit,
     candidate,
     makeCandidate,

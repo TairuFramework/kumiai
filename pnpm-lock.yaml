@@ -375,6 +375,9 @@ importers:
       '@sozai/bytes':
         specifier: 'catalog:'
         version: 0.1.0
+      '@sozai/cache':
+        specifier: 'catalog:'
+        version: 0.1.0
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.5.1

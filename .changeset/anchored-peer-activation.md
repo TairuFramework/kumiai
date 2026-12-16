@@ -1,4 +1,5 @@
 ---
+'@kumiai/hub-chain': minor
 '@kumiai/hub-client': minor
 '@kumiai/hub-conformance': minor
 '@kumiai/hub-protocol': minor

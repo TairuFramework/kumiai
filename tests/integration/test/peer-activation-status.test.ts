@@ -1158,7 +1158,7 @@ test.each(['ordinary', 'registry'] as const)(
           await drainUntil({
             done: async () => {
               try {
-                await f.creator.peer.protocol('chat').dispatch('chat/changed', { data: {} })
+                await settle(f.creator.peer.protocol('chat').dispatch('chat/changed', { data: {} }))
                 return false
               } catch {
                 return true

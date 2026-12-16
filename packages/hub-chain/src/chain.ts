@@ -2,6 +2,7 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@sozai/bytes'
+import { LRUCache } from '@sozai/cache'
 import { fromB64U, fromUTF, toB64U } from '@sozai/codec'
 
 const CHAIN_LABEL = fromUTF('kumiai/hub-chain/v1')
@@ -9,6 +10,7 @@ const NODE_LABEL = fromUTF('kumiai/hub-node/v1')
 const TOPIC_LABEL = fromUTF('kumiai/hub-topic/v1')
 const RENDEZVOUS_LABEL = fromUTF('kumiai/hub-rendezvous/v1')
 const CONTROLLER_LABEL = fromUTF('kumiai/hub-controller/v1')
+const VALID_HUB_PUBLIC_KEYS = new LRUCache<string, true>({ maxEntries: 1024 })
 
 export type HubKeyPair = {
   publicKey: Uint8Array
@@ -35,6 +37,9 @@ export function assertHubPublicKey(key: Uint8Array): void {
     throw new TypeError('Hub public key must be 32 bytes')
   }
 
+  const cacheKey = toB64U(key)
+  if (VALID_HUB_PUBLIC_KEYS.has(cacheKey)) return
+
   try {
     const point = ed25519.Point.fromBytes(key, false)
     if (point.isSmallOrder() || !point.isTorsionFree()) {
@@ -43,6 +48,7 @@ export function assertHubPublicKey(key: Uint8Array): void {
   } catch (cause) {
     throw new TypeError('Invalid hub public key', { cause })
   }
+  VALID_HUB_PUBLIC_KEYS.set(cacheKey, true)
 }
 
 export function hubKeyPairFromSeed(seed: Uint8Array): HubKeyPair {
