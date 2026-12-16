@@ -711,6 +711,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           return { nodeID: position.nodeID, epoch: position.epoch, handle: handleGeneration }
         },
         assertPublishing: assertMemberPublishing,
+        waitForPublishing: () => active.waitForPublishing(),
       }
     },
     boundary,

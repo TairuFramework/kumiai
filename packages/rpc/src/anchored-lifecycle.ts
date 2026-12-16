@@ -1,7 +1,7 @@
 import { normalizeDID } from '@kokuin/token'
 import { type ChainNodeStatus, HUB_ERROR_CODES, hubErrorCodeOf } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
-import { getBackoffDelay } from '@sozai/async'
+import { getBackoffDelay, raceSignal } from '@sozai/async'
 import { getReporter } from '@sozai/log'
 
 import {
@@ -31,6 +31,7 @@ export type AnchoredLifecycle = {
   catchUp(status: ChainNodeStatus): void
   reconcileAdoptions(): Promise<AdoptionResult>
   assertPublishing(): void
+  waitForPublishing(): Promise<void> | undefined
   disconnect(): void
   dispose(): void
   drained(): Promise<void>
@@ -62,6 +63,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
   const onNotice =
     params.onSecurityNotice == null ? undefined : callbacks.wrap(params.onSecurityNotice)
   const work = new Set<Promise<unknown>>()
+  let publicationWait = new AbortController()
   let generation = 0
   let disposed = false
   let connected = true
@@ -69,6 +71,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
   let securityBlocked = false
   let failure: { error: unknown } | undefined
   let repairing = false
+  let passInFlight: { generation: number; promise: Promise<void> } | undefined
   let checking = false
   let classified = false
   let classificationRevision = 0
@@ -125,6 +128,8 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     retire()
   }
   const invalidate = () => {
+    publicationWait.abort()
+    publicationWait = new AbortController()
     generation++
     clearTimer()
     close()
@@ -355,9 +360,12 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
   const inLane = async (request: { trigger: AdoptionTrigger }, activate: boolean) => {
     if (checking) return
     checking = true
+    const current = { generation, promise: pass(request, activate) }
+    passInFlight = current
     try {
-      await pass(request, activate)
+      await current.promise
     } finally {
+      if (passInFlight === current) passInFlight = undefined
       checking = false
       classified = false
     }
@@ -596,6 +604,21 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
       }
       void request.then(settled, settled)
       return request
+    },
+    waitForPublishing() {
+      if (disposed || params.signal.aborted || !connected || securityBlocked) return
+      if (publishing && coordinator?.state() === 'ready') return
+      const queued = pending?.generation === generation ? pending : undefined
+      const current = queued ?? passInFlight
+      if (current != null && current.generation !== generation) return
+      const inFlight =
+        queued?.followUp ??
+        current?.promise ??
+        (publishing && coordinator?.state() === 'reconciling'
+          ? track(params.runInLane(async () => {}))
+          : undefined)
+      if (inFlight == null) return
+      return raceSignal(inFlight, publicationWait.signal).catch(() => {})
     },
     assertPublishing() {
       if (disposed || params.signal.aborted)

@@ -4250,3 +4250,206 @@ test.each(['plain', 'buffered'] as const)(
     if ('dispose' in view) view.dispose()
   },
 )
+
+test('aggregate consumption cannot subtract a later unsignalled owner on abort', async () => {
+  const fake = createFakeClient()
+  const topics = new TopicSubscriptions({
+    pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+    signal: new AbortController().signal,
+    getClient: () => fake.client,
+    getConnection: () => 1,
+    isDisposed: () => false,
+  })
+  const a = new AbortController()
+  await topics.subscribe('shared', { ownerSignal: a.signal, proof: async () => 'A' })
+  expect(topics.release('shared')).toBe(false)
+  await topics.subscribe('shared', { proof: async () => 'U' })
+  a.abort()
+  expect(topics.topics()).toEqual(['shared'])
+  await topics.resubscribe('shared')
+  expect(fake.requests.at(-1)?.param).toMatchObject({ proof: 'U' })
+  expect(fake.requests.filter((r) => r.procedure === 'hub/v1/unsubscribe')).toEqual([])
+  expect(topics.release('shared')).toBe(true)
+  expect(topics.has('shared')).toBe(false)
+})
+
+test.each(['reject', 'abort', 'release'] as const)(
+  'legacy recovery survives temporary owner %s without gaining a held reference',
+  async (ending) => {
+    let refuse = true
+    const fake = createFakeClient({
+      subscribeError: () =>
+        refuse ? new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'busy' }) : undefined,
+    })
+    const topics = new TopicSubscriptions({
+      pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+      signal: new AbortController().signal,
+      getClient: () => fake.client,
+      getConnection: () => 1,
+      isDisposed: () => false,
+    })
+    await expect(
+      topics.subscribe('shared', { requireBound: 'chain', proof: async () => 'U' }),
+    ).rejects.toBeInstanceOf(Error)
+    refuse = false
+    const a = new AbortController()
+    const owner = topics.subscribe('shared', {
+      ownerSignal: a.signal,
+      proof: async () => {
+        if (ending === 'reject') throw new Error('A refused')
+        return 'A'
+      },
+    })
+    if (ending === 'reject') await expect(owner).rejects.toThrow('A refused')
+    else {
+      await owner
+      if (ending === 'release') expect(topics.release('shared', a.signal)).toBe(false)
+      else a.abort()
+    }
+    expect(topics.topics()).toEqual(['shared'])
+    await topics.resubscribe('shared')
+    expect(fake.requests.at(-1)?.param).toMatchObject({ requireBound: 'chain', proof: 'U' })
+    await topics.subscribe('shared', { proof: async () => 'live-U' })
+    expect(fake.requests.at(-1)?.param).toMatchObject({ requireBound: 'chain', proof: 'live-U' })
+    expect(topics.release('shared')).toBe(true)
+    expect(topics.has('shared')).toBe(false)
+    const before = fake.requests.length
+    await topics.resubscribe('shared')
+    expect(fake.requests).toHaveLength(before)
+  },
+)
+
+test.each([true, false])('subscription accounting matrix with signalled=%s', async (signalled) => {
+  for (const action of [
+    'ok',
+    'transient',
+    'transport',
+    'permanent',
+    'releaseSignal',
+    'releaseAggregate',
+    'abort',
+    'reconnect',
+  ] as const) {
+    let failure: Error | undefined
+    const fake = createFakeClient({ subscribeError: () => failure })
+    const owner = new AbortController()
+    const topics = new TopicSubscriptions({
+      pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+      signal: new AbortController().signal,
+      getClient: () => fake.client,
+      getConnection: () => 1,
+      isDisposed: () => false,
+    })
+    if (action === 'transient')
+      failure = new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'busy' })
+    if (action === 'transport') failure = new Error('socket closed')
+    if (action === 'permanent')
+      failure = new RequestError({ code: HUB_ERROR_CODES.retentionExceeded, message: 'too long' })
+    const subscribing = topics.subscribe('matrix', {
+      ownerSignal: signalled ? owner.signal : undefined,
+      requireBound: 'chain',
+      proof: async () => 'owner-proof',
+    })
+    if (action === 'transport') await expect(subscribing).resolves.toBe(false)
+    else if (failure == null) await subscribing
+    else await expect(subscribing).rejects.toBeInstanceOf(Error)
+    failure = undefined
+    if (action === 'releaseSignal') expect(topics.release('matrix', owner.signal)).toBe(signalled)
+    if (action === 'releaseAggregate') expect(topics.release('matrix')).toBe(!signalled)
+    if (action === 'abort') owner.abort()
+    const eligible =
+      action === 'permanent'
+        ? false
+        : action === 'transient'
+          ? !signalled
+          : action === 'releaseSignal' || action === 'abort'
+            ? !signalled
+            : action === 'releaseAggregate'
+              ? signalled
+              : true
+    expect(topics.has('matrix'), action).toBe(eligible)
+    expect(topics.topics(), action).toEqual(eligible ? ['matrix'] : [])
+    const before = fake.requests.length
+    await topics.resubscribe('matrix')
+    if (eligible)
+      expect(fake.requests.at(-1)?.param, action).toMatchObject({
+        requireBound: 'chain',
+        proof: 'owner-proof',
+      })
+    else expect(fake.requests, action).toHaveLength(before)
+    expect(
+      fake.requests.filter((r) => r.procedure === 'hub/v1/unsubscribe'),
+      action,
+    ).toEqual([])
+    if (action === 'transport') {
+      await topics.subscribe('matrix', {
+        ownerSignal: signalled ? owner.signal : undefined,
+        requireBound: 'chain',
+        proof: async () => 'owner-proof',
+      })
+    }
+    if (eligible && action === 'releaseAggregate') {
+      owner.abort()
+      expect(topics.has('matrix')).toBe(false)
+    } else if (eligible) {
+      expect(topics.release('matrix', signalled ? owner.signal : undefined), action).toBe(true)
+      expect(topics.has('matrix')).toBe(false)
+    }
+  }
+})
+
+test('consumed owner registration can still be explicitly released', async () => {
+  const fake = createFakeClient()
+  const topics = new TopicSubscriptions({
+    pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+    signal: new AbortController().signal,
+    getClient: () => fake.client,
+    getConnection: () => 1,
+    isDisposed: () => false,
+  })
+  const a = new AbortController()
+  await topics.subscribe('shared', { ownerSignal: a.signal, proof: async () => 'A' })
+  expect(topics.release('shared')).toBe(false)
+  expect(topics.release('shared', a.signal)).toBe(true)
+  expect(topics.has('shared')).toBe(false)
+})
+
+test.each(['beforeSuccess', 'afterSuccess'] as const)(
+  'releasing an unsignalled deferred registration %s preserves the held owner count and proof',
+  async (releaseAt) => {
+    let refuse = false
+    const fake = createFakeClient({
+      subscribeError: () => (refuse ? new Error('socket closed') : undefined),
+    })
+    const topics = new TopicSubscriptions({
+      pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+      signal: new AbortController().signal,
+      getClient: () => fake.client,
+      getConnection: () => 1,
+      isDisposed: () => false,
+    })
+    const a = new AbortController()
+    await topics.subscribe('shared', {
+      ownerSignal: a.signal,
+      requireBound: 'chain',
+      proof: async () => 'A',
+    })
+    refuse = true
+    await expect(topics.subscribe('shared', { proof: async () => 'deferred-U' })).resolves.toBe(
+      false,
+    )
+    refuse = false
+    if (releaseAt === 'afterSuccess')
+      await topics.subscribe('shared', { proof: async () => 'successful-U' })
+    expect(topics.release('shared')).toBe(false)
+    await topics.resubscribe('shared')
+    expect(fake.requests.at(-1)?.param).toMatchObject({ requireBound: 'chain', proof: 'A' })
+    await topics.subscribe('shared', { proof: async () => 'live-U' })
+    a.abort()
+    expect(topics.has('shared')).toBe(true)
+    await topics.resubscribe('shared')
+    expect(fake.requests.at(-1)?.param).toMatchObject({ requireBound: 'chain', proof: 'live-U' })
+    expect(topics.release('shared')).toBe(true)
+    expect(topics.has('shared')).toBe(false)
+  },
+)

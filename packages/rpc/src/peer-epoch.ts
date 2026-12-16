@@ -47,6 +47,7 @@ export type MemberLaneContext = {
   prepare(tag: string): Promise<void>
   sealingState(): Promise<{ nodeID: string; epoch: number; handle: object }>
   assertPublishing(): void
+  waitForPublishing?(): Promise<void> | undefined
 }
 
 export type EpochRuntimeParams<Protocols extends Record<string, ProtocolDefinition>> = {
@@ -322,6 +323,22 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
     return params.member?.resolve(tag) ?? tag
   }
 
+  const publicationReady = (): Promise<void> | undefined => {
+    const waiting = params.member?.waitForPublishing?.()
+    if (waiting == null) {
+      params.member?.assertPublishing()
+      return
+    }
+    return waiting.then(() => {
+      const recheck = params.member?.waitForPublishing?.()
+      if (recheck == null) {
+        params.member?.assertPublishing()
+        return
+      }
+      return recheck.then(() => params.member?.assertPublishing())
+    })
+  }
+
   const seal = async (options: {
     tag: (at: Anchor) => string
     bytes: Uint8Array
@@ -341,7 +358,8 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
       const captured = await params.member?.sealingState()
       const tag = options.tag(at)
       await params.member?.prepare(tag)
-      params.member?.assertPublishing()
+      const afterPreparation = publicationReady()
+      if (afterPreparation != null) await afterPreparation
       const topicID = params.member?.resolve(tag) ?? tag
       const payload = await crypto.wrap({
         bytes: options.bytes,
@@ -350,7 +368,8 @@ export function createEpochRuntime<Protocols extends Record<string, ProtocolDefi
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       const refusedAfter = sealError()
       if (refusedAfter != null) throw refusedAfter
-      params.member?.assertPublishing()
+      const afterWrap = publicationReady()
+      if (afterWrap != null) await afterWrap
       const current = await params.member?.sealingState()
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       const finalError = sealError()

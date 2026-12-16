@@ -42,6 +42,7 @@ import { createHubMux } from '../src/hub-mux.js'
 import { createHubProofManager } from '../src/hub-proof.js'
 import { createLogDelivery } from '../src/log-delivery.js'
 import { createInstalledNodeWatcher } from '../src/node-status.js'
+import { createEpochRuntime } from '../src/peer-epoch.js'
 import { protocolTopic } from '../src/topic.js'
 import { createTopicBindings } from '../src/topic-bindings.js'
 import { createTopicResolver } from '../src/topic-resolver.js'
@@ -67,6 +68,8 @@ async function fixture(
     defaultReporter?: boolean
     epoch?: number
     history?: boolean
+    ready?: () => Promise<void>
+    beforeObligationsList?: () => Promise<void>
   } = {},
 ) {
   const order: Array<string> = []
@@ -151,7 +154,14 @@ async function fixture(
       },
     }),
   )
-  const obligations = createAdoptionStore().port
+  const adoptionStore = createAdoptionStore().port
+  const obligations = {
+    ...adoptionStore,
+    list: async () => {
+      await options.beforeObligationsList?.()
+      return adoptionStore.list()
+    },
+  }
   const journal = createMemoryCommitJournal()
   const notices: Array<SecurityNotice> = []
   const errors: Array<unknown> = []
@@ -236,6 +246,7 @@ async function fixture(
     expectedStoreID: 'store',
     ready: vi.fn(async () => {
       order.push('connectionGate')
+      await options.ready?.()
     }),
     drained: vi.fn(async () => {}),
   }
@@ -1910,4 +1921,158 @@ test('disposal cancels a held superseded pass and draining waits for its work', 
   expect(f.activate).not.toHaveBeenCalled()
   expect(f.errors).toEqual([])
   expect(f.notices).toEqual([])
+})
+
+test.each([
+  'healthy',
+  'healthyInLane',
+  'healthyCoordinator',
+  'blockedAtEntry',
+  'dead',
+  'disposed',
+  'aborted',
+  'disconnected',
+] as const)('sealing waits for an overlapping lifecycle check that ends %s', async (ending) => {
+  const checkEntered = Promise.withResolvers<void>()
+  const checkRelease = Promise.withResolvers<void>()
+  let holdCheck = false
+  const f = await fixture(false, {
+    beforeObligationsList: async () => {
+      if (holdCheck && ending === 'healthyCoordinator') {
+        checkEntered.resolve()
+        await checkRelease.promise
+      }
+    },
+    ready: async () => {
+      if (holdCheck) {
+        checkEntered.resolve()
+        await checkRelease.promise
+      }
+    },
+  })
+  await f.lifecycle.check({ trigger: 'startup' })
+  const waitEntered = Promise.withResolvers<void>()
+  const prepEntered = Promise.withResolvers<void>()
+  const prepRelease = Promise.withResolvers<void>()
+  const mux = createHubMux({ hub: f.hub, localDID: 'did:peer:4zAlice' })
+  const handle = {}
+  const anchor = { secret: new Uint8Array(32).fill(7), epoch: 1 }
+  const runtime = createEpochRuntime({
+    boundary: f.boundary,
+    mux,
+    crypto: f.crypto,
+    localDID: 'did:peer:4zAlice',
+    protocols: { chat },
+    handlers: {
+      chat: { 'chat/changed': () => {}, 'chat/posted': () => {}, 'chat/echo': () => ({}) },
+    },
+    suppress: undefined,
+    runtime: undefined,
+    appLogRetentionSeconds: 60,
+    anchor: () => anchor,
+    sealBarrier: () => undefined,
+    sealError: () => undefined,
+    isDisposed: () => f.abort.signal.aborted,
+    note: () => {},
+    requestAppPull: async () => {},
+    member: {
+      resolve: (tag) => tag,
+      prepare: async () => {
+        prepEntered.resolve()
+        await prepRelease.promise
+      },
+      sealingState: async () => ({ ...(await f.proofs.position()), handle }),
+      assertPublishing: () => f.lifecycle.assertPublishing(),
+      waitForPublishing: () => {
+        if (holdCheck) waitEntered.resolve()
+        return f.lifecycle.waitForPublishing()
+      },
+    },
+  })
+  if (ending === 'blockedAtEntry') {
+    holdCheck = true
+    const checking = f.lifecycle.check({ trigger: 'reconnect' })
+    await checkEntered.promise
+    let rejected = false
+    const sending = runtime
+      .sealForSegment({ name: 'chat', bytes: new Uint8Array([1]) })
+      .catch((error) => {
+        rejected = true
+        expect(error).toMatchObject({
+          name: 'HubActivationError',
+          cause: 'Anchored publication is blocked',
+        })
+      })
+    try {
+      await Promise.resolve()
+      expect(rejected).toBe(true)
+    } finally {
+      prepRelease.resolve()
+      checkRelease.resolve()
+      await checking
+      await sending
+      await mux.dispose()
+    }
+    return
+  }
+  const sending = runtime.sealForSegment({ name: 'chat', bytes: new Uint8Array([1]) })
+  const outcome = sending.then(
+    (value) => ({ value, error: undefined }),
+    (error) => ({ value: undefined, error }),
+  )
+  try {
+    await prepEntered.promise
+    holdCheck = true
+    const checking =
+      ending === 'healthyCoordinator'
+        ? f.coordinators[0]?.reconcile({ trigger: 'timer' }).then(() => {})
+        : ending === 'healthyInLane'
+          ? f.runInLane(() => f.lifecycle.checkInLane({ trigger: 'reconnect' }))
+          : f.lifecycle.check({ trigger: 'reconnect' })
+    if (checking == null) throw new Error('Missing coordinator check')
+    void checking.catch(() => {})
+    await checkEntered.promise
+    prepRelease.resolve()
+    await waitEntered.promise
+    if (ending === 'disposed' || ending === 'aborted' || ending === 'disconnected') {
+      if (ending === 'disposed') f.lifecycle.dispose()
+      else if (ending === 'aborted') f.abort.abort()
+      else f.lifecycle.disconnect()
+      expect((await outcome).error).toBeInstanceOf(Error)
+    } else {
+      if (ending === 'dead')
+        f.nodes.set(f.installed, {
+          nodeID: f.installed,
+          state: 'dead',
+          adoptedChild: null,
+          head: null,
+        })
+      checkRelease.resolve()
+      await checking
+      const result = await outcome
+      if (ending === 'healthy' || ending === 'healthyInLane' || ending === 'healthyCoordinator') {
+        expect(result.error).toBeUndefined()
+        expect(result.value?.node).toBe(f.installed)
+      } else {
+        expect(result.error).toMatchObject({
+          name: 'HubActivationError',
+          phase: 'proof',
+          cause: 'Anchored publication is blocked',
+        })
+      }
+    }
+    checkRelease.resolve()
+    await checking.catch(() => {})
+  } finally {
+    prepRelease.resolve()
+    checkRelease.resolve()
+    await mux.dispose()
+  }
+})
+
+test('an open publication gate needs no asynchronous wait', async () => {
+  const f = await fixture()
+  await f.lifecycle.check({ trigger: 'startup' })
+  expect(f.lifecycle.waitForPublishing()).toBeUndefined()
+  expect(() => f.lifecycle.assertPublishing()).not.toThrow()
 })

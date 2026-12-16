@@ -209,15 +209,29 @@ export class TopicSubscriptions {
 
   release(topicID: string, ownerSignal?: AbortSignal): boolean {
     const records = this.#retains.get(topicID)
-    const record = records?.find((entry) => entry.held && entry.options.ownerSignal === ownerSignal)
+    const record =
+      records?.find((entry) => entry.held && entry.options.ownerSignal === ownerSignal) ??
+      records?.find((entry) => entry.options.ownerSignal === ownerSignal)
     if (ownerSignal != null && record == null) return false
+    if (ownerSignal == null) this.#legacyRecovery.delete(topicID)
+    for (const deferred of records?.filter(
+      (entry) => entry !== record && !entry.held && entry.options.ownerSignal === ownerSignal,
+    ) ?? []) {
+      this.#dropRetain(topicID, deferred)
+    }
     if (record == null) {
+      const consumed = records?.find((entry) => entry.held)
+      if (consumed != null) consumed.held = false
       const remaining = Math.max(0, (this.#activeTopics.get(topicID) ?? 0) - 1)
       this.#activeTopics.set(topicID, remaining)
     }
     if (record != null) this.#dropRetain(topicID, record)
     const remaining = this.#activeTopics.get(topicID) ?? 0
-    if (remaining > 0 || records?.some((entry) => entry.options.ownerSignal != null)) {
+    if (
+      remaining > 0 ||
+      records?.some((entry) => entry.options.ownerSignal != null) ||
+      this.#legacyRecovery.has(topicID)
+    ) {
       this.#activeTopics.set(topicID, remaining)
       return false
     }
@@ -344,6 +358,7 @@ export class TopicSubscriptions {
       this.#retains.delete(topicID)
       this.#activeTopics.delete(topicID)
     }
+    if (this.#legacyRecovery.has(topicID)) this.#armTopic(topicID)
   }
 
   clear(): void {
