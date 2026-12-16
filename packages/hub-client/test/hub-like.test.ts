@@ -4453,3 +4453,42 @@ test.each(['beforeSuccess', 'afterSuccess'] as const)(
     expect(topics.has('shared')).toBe(false)
   },
 )
+
+test.each(['abort', 'release'] as const)(
+  'a transport-deferred unsignalled registration survives the last owner %s',
+  async (ending) => {
+    let refuse = false
+    const fake = createFakeClient({
+      subscribeError: () => (refuse ? new Error('socket closed') : undefined),
+    })
+    const topics = new TopicSubscriptions({
+      pacer: createRequestPacer({ rate: 18, burst: 40, monotonicNow: () => 0 }),
+      signal: new AbortController().signal,
+      getClient: () => fake.client,
+      getConnection: () => 1,
+      isDisposed: () => false,
+    })
+    const a = new AbortController()
+    await topics.subscribe('shared', {
+      ownerSignal: a.signal,
+      requireBound: 'chain',
+      proof: async () => 'A',
+    })
+    refuse = true
+    await expect(topics.subscribe('shared', { proof: async () => 'deferred-U' })).resolves.toBe(
+      false,
+    )
+    refuse = false
+    if (ending === 'release') expect(topics.release('shared', a.signal)).toBe(false)
+    else a.abort()
+    expect(topics.topics()).toEqual(['shared'])
+    await topics.resubscribe('shared')
+    expect(fake.requests.at(-1)?.param).toMatchObject({
+      requireBound: 'chain',
+      proof: 'deferred-U',
+    })
+    expect(fake.requests.filter((r) => r.procedure === 'hub/v1/unsubscribe')).toEqual([])
+    expect(topics.release('shared')).toBe(true)
+    expect(topics.has('shared')).toBe(false)
+  },
+)

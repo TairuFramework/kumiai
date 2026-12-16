@@ -227,11 +227,7 @@ export class TopicSubscriptions {
     }
     if (record != null) this.#dropRetain(topicID, record)
     const remaining = this.#activeTopics.get(topicID) ?? 0
-    if (
-      remaining > 0 ||
-      records?.some((entry) => entry.options.ownerSignal != null) ||
-      this.#legacyRecovery.has(topicID)
-    ) {
+    if (remaining > 0 || (records?.length ?? 0) > 0 || this.#legacyRecovery.has(topicID)) {
       this.#activeTopics.set(topicID, remaining)
       return false
     }
@@ -350,8 +346,7 @@ export class TopicSubscriptions {
     if (record.held) {
       const remaining = (this.#activeTopics.get(topicID) ?? 0) - 1
       if (remaining > 0) this.#activeTopics.set(topicID, remaining)
-      else if (records.some((entry) => entry.options.ownerSignal != null))
-        this.#activeTopics.set(topicID, 0)
+      else if (records.length > 0) this.#activeTopics.set(topicID, 0)
       else this.#activeTopics.delete(topicID)
     }
     if (records.length === 0) {
