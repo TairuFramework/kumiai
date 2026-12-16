@@ -23,6 +23,7 @@ import type {
   LogHub,
 } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
+import { defer } from '@sozai/async'
 import { fromB64, fromB64U, toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
 
@@ -370,14 +371,8 @@ test('failed persistence and connection checks leave epoch proofs disarmed', asy
 test('late signatures cannot rearm or retarget the installed position', async () => {
   const f = await fixture()
   await f.manager.proveInstalled()
-  let release = () => {}
-  let started = () => {}
-  const entered = new Promise<void>((resolve) => {
-    started = resolve
-  })
-  const wait = new Promise<void>((resolve) => {
-    release = resolve
-  })
+  const { promise: entered, resolve: started } = defer<void>()
+  const { promise: wait, resolve: release } = defer<void>()
   const sign = f.crypto.signHubProof.bind(f.crypto)
   vi.spyOn(f.crypto, 'signHubProof').mockImplementationOnce(async (params) => {
     const signed = await sign(params)
@@ -485,14 +480,8 @@ test('a root proof returns null despite its own adopted child and arms epoch pro
 test('disarm invalidates proof requests waiting behind a saved lookup', async () => {
   const f = await fixture()
   await f.slots.mutate({ kind: 'proved', proved: f.saved })
-  let release = () => {}
-  let started = () => {}
-  const entered = new Promise<void>((resolve) => {
-    started = resolve
-  })
-  const wait = new Promise<void>((resolve) => {
-    release = resolve
-  })
+  const { promise: entered, resolve: started } = defer<void>()
+  const { promise: wait, resolve: release } = defer<void>()
   const info = f.chain.info.bind(f.chain)
   vi.mocked(f.chain.info).mockImplementationOnce(async (params) => {
     started()

@@ -295,7 +295,7 @@ async function fixture(
   }
   let tail = Promise.resolve()
   let inLane = false
-  const runInLane = <T>(work: () => Promise<T>) => {
+  const runInLane = <TResult>(work: () => Promise<TResult>) => {
     const pending = tail.then(async () => {
       inLane = true
       try {

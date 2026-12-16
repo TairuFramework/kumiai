@@ -44,7 +44,7 @@ export type AnchoredLifecycleParams = {
   slots: AnchorSlotQueue
   coordinator: () => AdoptionCoordinator
   watcher: () => InstalledNodeWatcher
-  runInLane: <T>(work: () => Promise<T>) => Promise<T>
+  runInLane: <TResult>(work: () => Promise<TResult>) => Promise<TResult>
   replayJournal: () => Promise<void>
   prepare: () => Promise<void>
   activate: () => Promise<void>
@@ -96,7 +96,7 @@ export function createAnchoredLifecycle(params: AnchoredLifecycleParams): Anchor
     | undefined
   const emitted = new Set<string>()
   const backgroundChecks = new WeakSet<Promise<void>>()
-  const track = <T>(promise: Promise<T>): Promise<T> => {
+  const track = <TResult>(promise: Promise<TResult>): Promise<TResult> => {
     work.add(promise)
     void promise.then(
       () => work.delete(promise),

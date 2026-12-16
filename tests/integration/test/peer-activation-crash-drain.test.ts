@@ -26,7 +26,10 @@ for (const held of [
         let disposed = false
         let prematureJournalClear = false
         const lateSends: Array<string> = []
-        const hold = async <T>(kind: typeof held, operation: () => Promise<T>): Promise<T> => {
+        const hold = async <TResult>(
+          kind: typeof held,
+          operation: () => Promise<TResult>,
+        ): Promise<TResult> => {
           const result = await operation()
           if (active && kind === held) {
             entered.resolve()

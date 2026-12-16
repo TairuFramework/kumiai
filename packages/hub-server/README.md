@@ -342,12 +342,12 @@ There is no hard recipient row/byte quota. Without timely purge, finite retentio
 inputs there is no finite storage bound. Quotas and proof-age subscription policy are separate work.
 
 Authenticated `hub/v1/info` accepts `{}` and returns `{ storeID: string }`.
-`HubClient.info()` validates this response; hub and mailbox views may expose
+`HubClient.info()` validates this response. Hub and mailbox views may expose
 `info()` and shared views forward it. This is separate from unauthenticated
 HTTP DID/protocol discovery. Info requires an authenticated caller and consumes
 the per-DID rate limit. Each server start reads and caches the store ID once.
 
-The SQL `hub_meta` identity survives reopen; a memory store generates a new ID
+The SQL `hub_meta` identity survives reopen. A memory store generates a new ID
 for each construction. IDs support equality and linkability only: cloning or
 restoring an ID does not certify unchanged data. Restart the hub when replacing
 or recreating its database so old connections and queued work are dropped.
@@ -355,7 +355,7 @@ or recreating its database so old connections and queued work are dropped.
 
 ## Host source ownership and handoff
 
-Start deployments with fresh hub, anchor and cursor stores; there is no legacy reader or
+Start deployments with fresh hub, anchor and cursor stores. There is no legacy reader or
 migration service. The host durably associates each group's stores with its log before peer
 construction and before the first source-dependent normal or recovery journal write. A
 `logSource` is a non-empty string of at most 128 printable ASCII characters, compared only
@@ -369,25 +369,26 @@ or the hub was reset while stopped. Fresh `info()` must never overwrite that ass
 Resolve uncertain metadata writes by inspecting durable storage before allowing construction
 or journal writes. Construct adapters and peers from saved expectations without awaiting
 adapter readiness: offline construction is supported. Supply the same `hubStoreID` to the
-adapter and its views; the checked connection gates first use and every reconnect. Conflicting
+adapter and its views. The checked connection gates first use and every reconnect. Conflicting
 view expectations fail before topic use. Omitting `hubStoreID` leaves change detection to the
 host. Keep the live log, source and adapter expectation immutable.
 
-An unanchored source switch requires idempotent settlement and durable clearance of the normal
-`CommitJournal` against its original log, then disposal and `drained()`, then durable cleanup of
-the recovery record and abandoned positions while preserving owed-entry intent. Disposal and
+An unanchored source switch requires idempotent settlement and durable clearance of the
+normal `CommitJournal` against its original log. Disposal and `drained()` follow. Durable
+cleanup then removes the recovery record and abandoned positions while preserving
+owed-entry intent. Disposal and
 drain alone do not establish journal clearance. An accepted journal's `acceptedAs` and an
 unaccepted journal's exact signed commit and `expectedHead` belong only to the original log.
 If that log is unavailable, reset or uncleared, retain the journal and original ownership and
 block replacement construction. Retain original ownership metadata through uncertain cleanup
 or reassignment writes until durable inspection resolves the outcome. Reassign ownership
-only after every obligation completes; then use the new source namespace with empty pending
+only after every obligation completes. Then use the new source namespace with empty pending
 stores and no copied commit or app coverage, so initial fetches omit `after`. Anchored source
 reassignment is unsupported. Own a group with one peer and complete disposal and drain before
-handover; shared hubs remain host-owned.
+handover. Shared hubs remain host-owned.
 
 Restart the hub whenever replacing or recreating its database. Drop existing connections and
-invalidate queued work before serving the new log; continuously connected replacement is
+invalidate queued work before serving the new log. Continuously connected replacement is
 unsupported. Each server start reads and caches `storeID()` once. SQL `hub_meta` identity
-survives reopen; memory identity lasts one store construction. IDs provide equality and
+survives reopen. Memory identity lasts one store construction. IDs provide equality and
 linkability only: cloning or restoring an ID does not certify unchanged data.

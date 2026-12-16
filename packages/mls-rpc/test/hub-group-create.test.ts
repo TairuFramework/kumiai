@@ -2,6 +2,7 @@ import { randomIdentity } from '@kokuin/token'
 import * as hubChain from '@kumiai/hub-chain'
 import * as mls from '@kumiai/mls'
 import { commitTopic, rendezvousTopic } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -60,20 +61,12 @@ function fixture() {
   return { create, params, order, seeds, fetch, stored: () => stored }
 }
 
-function gate() {
-  let resolve = () => {}
-  const promise = new Promise<void>((done) => {
-    resolve = done
-  })
-  return { promise, resolve }
-}
-
 test('creation stores signed genesis before durable MLS persistence', async () => {
   const f = fixture()
-  const putEntered = gate()
-  const releasePut = gate()
-  const persistEntered = gate()
-  const releasePersist = gate()
+  const putEntered = defer<void>()
+  const releasePut = defer<void>()
+  const persistEntered = defer<void>()
+  const releasePersist = defer<void>()
   const put = f.params.registrationStore.put
   f.params.registrationStore.put = async (bytes) => {
     await put(bytes)

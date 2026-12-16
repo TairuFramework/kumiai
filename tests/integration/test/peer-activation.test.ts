@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import type { OwnIdentity } from '@kokuin/token'
 import { createIdentity, normalizeDID, randomIdentity } from '@kokuin/token'
 import {
   decodeHubStatement,
@@ -11,6 +12,8 @@ import {
   signHubStatement,
 } from '@kumiai/hub-chain'
 import { HUB_ERROR_CODES, hubErrorFromCode } from '@kumiai/hub-protocol'
+import type { HubPublishTransition } from '@kumiai/hub-tunnel'
+import type { GroupHandle, SerializedGroupState } from '@kumiai/mls'
 import {
   commitHubHandover,
   commitLedgerEntries,
@@ -21,6 +24,7 @@ import {
   serializeGroupState,
   signLedgerEntry,
 } from '@kumiai/mls'
+import type { InviteCommitResult } from '@kumiai/mls-rpc'
 import {
   buildInviteCommit,
   buildLedgerCommit,
@@ -37,6 +41,7 @@ import {
   withRotationSigner,
 } from '@kumiai/mls-rpc'
 import { createMemoryGroupStateWorld } from '@kumiai/mls-rpc-testing'
+import type { ControllerSignRequest, GroupCrypto } from '@kumiai/rpc'
 import {
   type AdoptionRecord,
   type AnchorStore,
@@ -64,6 +69,7 @@ import {
   encodeJournal,
 } from './app-lane-e2e.js'
 import { createActivationHost } from './fixtures/activation-host.js'
+import type { ActivationHooks } from './fixtures/activation-peer.js'
 import {
   activationScenario,
   hostileAncestorAdoption,
@@ -85,7 +91,7 @@ async function setup(variant: CryptoVariant) {
   const identity = randomIdentity()
   const stores = createMemoryPeerStoresFixture()
   const controller = hubKeyPairFromSeed(new Uint8Array(32).fill(33))
-  let durable: import('@kumiai/mls').SerializedGroupState | undefined
+  let durable: SerializedGroupState | undefined
   const created = await createHubAnchoredGroup({
     identity,
     groupID: 'ordinary-anchored-root',
@@ -371,7 +377,7 @@ test.each(['ordinary', 'registry'] as const)(
     const f = await setup(variant)
     const invite =
       (rejectAdoption: boolean) =>
-      async ({ group }: { group: import('@kumiai/mls').GroupHandle }) => {
+      async ({ group }: { group: GroupHandle }) => {
         const joining = randomIdentity()
         const bundle = await createKeyPackageBundle({ identity: joining, now: Date.now })
         return {
@@ -385,12 +391,9 @@ test.each(['ordinary', 'registry'] as const)(
           ).invite,
           keyPackage: bundle.publicPackage,
           options: {
-            serializeJournal: ({
-              result,
-            }: {
-              result: import('@kumiai/mls-rpc').InviteCommitResult
-            }) => encodeJournal(result.newGroup),
-            adopt: async ({ result }: { result: import('@kumiai/mls-rpc').InviteCommitResult }) => {
+            serializeJournal: ({ result }: { result: InviteCommitResult }) =>
+              encodeJournal(result.newGroup),
+            adopt: async ({ result }: { result: InviteCommitResult }) => {
               await guardedReplace({ access: f.access, next: result.newGroup })
               if (rejectAdoption) throw new Error('durable adoption landed but rejected')
             },
@@ -433,9 +436,9 @@ test.each(['ordinary', 'registry'] as const)(
   'two member removal retains controller duty before journal (%s)',
   async (variant) => {
     for (const authority of ['local', 'external', 'handover'] as const) {
-      const requests: Array<import('@kumiai/rpc').ControllerSignRequest> = []
+      const requests: Array<ControllerSignRequest> = []
       const approved = new Set<string>()
-      const independentCopies: Array<import('@kumiai/mls').SerializedGroupState> = []
+      const independentCopies: Array<SerializedGroupState> = []
       const successor = hubKeyPairFromSeed(new Uint8Array(32).fill(79))
       const order: Array<string> = []
       let controller: ReturnType<typeof hubKeyPairFromSeed> | undefined
@@ -910,7 +913,7 @@ test.each(['ordinary', 'registry'] as const)(
   'replay after witness adoption retains original transcript and position (%s)',
   async (variant) => {
     const accepted: Array<{
-      transition: import('@kumiai/hub-tunnel').HubPublishTransition
+      transition: HubPublishTransition
       sequenceID: string
       expectedHead: string | null | undefined
     }> = []
@@ -1100,7 +1103,7 @@ test.each(['ordinary', 'registry'] as const)(
     let removed = false
     let attemptsAfterRemoval = 0
     let hubAttemptsAfterRemoval = 0
-    const attemptRemovedSend = <T>(send: () => Promise<T>): Promise<T> => {
+    const attemptRemovedSend = <TResult>(send: () => Promise<TResult>): Promise<TResult> => {
       attemptsAfterRemoval++
       return send()
     }
@@ -1275,7 +1278,7 @@ test.each(['ordinary', 'registry'] as const)(
       const recoveryEvents: Array<unknown> = []
       const attempts: Array<{
         publishID: string | undefined
-        transition: import('@kumiai/hub-tunnel').HubPublishTransition
+        transition: HubPublishTransition
         sequenceID: string
       }> = []
       let crash = true
@@ -1826,7 +1829,7 @@ test.each(['ordinary', 'registry'] as const)(
     const head = info?.nodes?.[0]?.head
     if (head == null) throw new Error('Missing retention boundary')
     await f.wire.store.trim({ topicID, before: `${head}~` })
-    const settle = async <T>(operation: Promise<T>): Promise<T> => {
+    const settle = async <TResult>(operation: Promise<TResult>): Promise<TResult> => {
       let settled = false
       const completion = operation.finally(() => {
         settled = true
@@ -1890,7 +1893,7 @@ test.each(['ordinary', 'registry'] as const)(
       let recording = false
       let boundCommit = ''
       let boundRendezvous = ''
-      let cryptoPort: import('@kumiai/rpc').GroupCrypto | undefined
+      let cryptoPort: GroupCrypto | undefined
       let supersededBinds = 0
       const superseded = new Set<string>()
       const note = (node: string, phase: string) => {
@@ -2173,7 +2176,7 @@ test.each(['ordinary', 'registry'] as const)(
     let candidateAdoptions = 0
     let candidateControls = 0
     let appliedWinner = ''
-    let cryptoPort: import('@kumiai/rpc').GroupCrypto | undefined
+    let cryptoPort: GroupCrypto | undefined
     let rejectCandidate: (() => Promise<void>) | undefined
     const bob = await f.invite({
       member: f.creator,
@@ -2318,7 +2321,7 @@ test.each(['ordinary', 'registry'] as const)(
     })
     const second = identity.keys[1]
     if (second == null) throw new Error('Missing second device key')
-    const device: import('@kokuin/token').OwnIdentity = {
+    const device: OwnIdentity = {
       ...identity,
       privateKey: second.privateKey,
       publicKey: second.publicKey,
@@ -2383,7 +2386,7 @@ test.each(['ordinary', 'registry'] as const)(
       const f = await activationScenario({ variant, cleanup })
       await f.creator.peer.resync()
       const admission = await f.prepareAdmission({ member: f.creator })
-      let persisted: import('@kumiai/mls').SerializedGroupState | undefined
+      let persisted: SerializedGroupState | undefined
       let persistenceCalls = 0
       await expect(
         admission.admit({
@@ -2395,7 +2398,7 @@ test.each(['ordinary', 'registry'] as const)(
         }),
       ).rejects.toThrow('Welcome persistence acknowledgement lost')
       const order: Array<string> = []
-      const hooks: import('./fixtures/activation-peer.js').ActivationHooks = {
+      const hooks: ActivationHooks = {
         hub: (hub) => ({
           ...hub,
           chain: hub.chain,
@@ -2499,7 +2502,7 @@ test.each(['ordinary', 'registry'] as const)(
     const successor = hubKeyPairFromSeed(new Uint8Array(32).fill(91))
     const release = Promise.withResolvers<void>()
     const entered = Promise.withResolvers<void>()
-    const requests: Array<import('@kumiai/rpc').ControllerSignRequest> = []
+    const requests: Array<ControllerSignRequest> = []
     const cleared: Array<string> = []
     let holding = false
     let changed = false

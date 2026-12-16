@@ -1,5 +1,6 @@
 import { decodeHubStatement } from '@kumiai/hub-chain'
 import { ControllerStaleError } from '@kumiai/hub-protocol'
+import { sleep } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { adoptionChain } from './fixtures/adoption-chain.js'
@@ -20,7 +21,7 @@ test.each(['timer', 'hostRequest', 'dispose'] as const)(
       f.runInLane(async () => {
         if (failing) {
           barriers++
-          await new Promise((resolve) => setTimeout(resolve, 1))
+          await sleep(1)
           throw error
         }
         return work()

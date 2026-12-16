@@ -215,7 +215,9 @@ export type GroupPeerAdoptionMethods = { reconcileAdoptions(): Promise<AdoptionR
 
 export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>> =
   GroupPeerAdoptionMethods & {
-    protocol: <K extends keyof Protocols>(name: K) => ProtocolSurface<Protocols[K]>
+    protocol: <TProtocolName extends keyof Protocols>(
+      name: TProtocolName,
+    ) => ProtocolSurface<Protocols[TProtocolName]>
     dropAppFrame: (params: GroupPeerDropAppFrameParams) => Promise<void>
     retryAppDelivery: (topicID?: string) => Promise<void>
     commit: (params: GroupPeerCommitParams) => Promise<LaneResult>

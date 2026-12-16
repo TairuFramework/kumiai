@@ -19,7 +19,7 @@ export type AdoptionSigningParams = {
   signal: AbortSignal
   check: () => Promise<AdoptionCheckResult>
   pending: (notice: SecurityNotice) => void
-  track: <T>(promise: Promise<T>) => Promise<T>
+  track: <TResult>(promise: Promise<TResult>) => Promise<TResult>
 }
 export function pendingAdoption({
   candidate,

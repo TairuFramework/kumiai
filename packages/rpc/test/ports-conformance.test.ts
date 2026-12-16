@@ -430,11 +430,15 @@ testGroupMLSConformance({
     let committerEpoch = 0
     let addCount = 0
 
-    const transitionAt = (
-      epoch: number,
-      handover: Uint8Array | null = null,
+    const transitionAt = ({
+      epoch,
+      handover = null,
       delegated = false,
-    ): CommitTransition | undefined => {
+    }: {
+      epoch: number
+      handover?: Uint8Array | null
+      delegated?: boolean
+    }): CommitTransition | undefined => {
       if (hub == null) return undefined
       const chainID = deriveChainID(hub.genesisKey)
       const parentKey = hubKeyPairFromSeed(
@@ -503,7 +507,7 @@ testGroupMLSConformance({
     for (const member of members) {
       await member.mls.processCommit({
         commit: seed,
-        transition: transitionAt(0),
+        transition: transitionAt({ epoch: 0 }),
         context: {
           senderDID: COMMITTER_DID,
           resolveLedgerEntries: async () => ledgerTokens,
@@ -521,7 +525,10 @@ testGroupMLSConformance({
       return {
         commit,
         context: { senderDID: COMMITTER_DID },
-        transition: transitionAt(committerEpoch - 1, encodeSignedHubStatement(handover)),
+        transition: transitionAt({
+          epoch: committerEpoch - 1,
+          handover: encodeSignedHubStatement(handover),
+        }),
       }
     }
 
@@ -564,7 +571,7 @@ testGroupMLSConformance({
         })
         committerEpoch += 1
         return {
-          transition: transitionAt(committerEpoch - 1, null, options?.delegated),
+          transition: transitionAt({ epoch: committerEpoch - 1, delegated: options?.delegated }),
           hubWitness: hub == null ? null : { needsController: true },
           commit,
           context: { senderDID: COMMITTER_DID },

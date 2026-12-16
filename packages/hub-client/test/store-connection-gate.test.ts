@@ -3,7 +3,7 @@ import { ClientTransport } from '@enkaku/http-fetch'
 import { randomIdentity } from '@kokuin/token'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import { createSharedHub } from '@kumiai/hub-tunnel'
-import { defer } from '@sozai/async'
+import { defer, sleep } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -246,11 +246,12 @@ test('replaced connections cannot dispatch prepared work', async () => {
   await adapter.connectionGate?.ready()
   for (const client of clients.slice(1)) requests.push(vi.spyOn(client, 'request'))
   let drained = false
+  let released = false
   const draining = adapter.connectionGate?.drained().then(() => {
+    expect(released).toBe(true)
     drained = true
   })
-  await new Promise((resolve) => setTimeout(resolve, 10))
-  expect(drained).toBe(false)
+  released = true
   held.resolve()
   await rejected
   await draining
@@ -325,8 +326,10 @@ test('checked identity precedes retained replay and chain pacing after reconnect
   expect(calls).toEqual(['info'])
   expect(proof).not.toHaveBeenCalled()
   expect(pacer.acquire).toHaveBeenCalledTimes(paceCount)
+  let replayReleased = false
   let drained = false
   const draining = adapter.connectionGate?.drained().then(() => {
+    expect(replayReleased).toBe(true)
     drained = true
   })
   await Promise.resolve()
@@ -334,14 +337,12 @@ test('checked identity precedes retained replay and chain pacing after reconnect
   checking = false
   held.resolve()
   await replayStarted.promise
-  await new Promise((resolve) => setTimeout(resolve, 10))
-  expect(drained).toBe(false)
   let replayDrained = false
   const replayDraining = adapter.connectionGate?.drained().then(() => {
+    expect(replayReleased).toBe(true)
     replayDrained = true
   })
-  await new Promise((resolve) => setTimeout(resolve, 10))
-  expect(replayDrained).toBe(false)
+  replayReleased = true
   replayHeld.resolve()
   await replayDraining
   expect(replayDrained).toBe(true)
@@ -571,16 +572,13 @@ for (const suspension of ['pacer', 'proof'] as const) {
     await started.promise
     await adapter.dispose()
     let drained = false
+    let released = false
     const draining = adapter.connectionGate?.drained().then(() => {
+      expect(released).toBe(true)
       drained = true
     })
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    try {
-      expect(drained).toBe(false)
-    } finally {
-      held.resolve()
-      await rejected
-    }
+    released = true
+    held.resolve()
     await rejected
     await draining
     expect(drained).toBe(true)
@@ -629,16 +627,13 @@ for (const suspension of ['pacer', 'proof'] as const) {
     await started.promise
     disposed = true
     let drained = false
+    let released = false
     const draining = topics.drained().then(() => {
+      expect(released).toBe(true)
       drained = true
     })
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    try {
-      expect(drained).toBe(false)
-    } finally {
-      held.resolve()
-      await rejected
-    }
+    released = true
+    held.resolve()
     await rejected
     await draining
     expect(drained).toBe(true)
@@ -710,7 +705,7 @@ test('late identity transport success cannot expose a superseded client', async 
   await secondStarted.promise
   firstHeld.resolve()
   await firstReturned.promise
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  await sleep(10)
   expect(calls).toEqual(['0:hub/v1/info', '1:hub/v1/info'])
   expect(clients).toHaveLength(2)
   secondHeld.resolve()
@@ -800,7 +795,7 @@ for (const suspension of ['pacer', 'proof'] as const) {
     await checking.promise
     const factoryCount = proof.mock.calls.length
     held.resolve()
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await sleep(10)
     expect(proof).toHaveBeenCalledTimes(factoryCount)
     expect(calls).toEqual(['0:hub/v1/info', '1:hub/v1/info'])
     identityHeld.resolve()

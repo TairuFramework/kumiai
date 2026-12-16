@@ -592,10 +592,10 @@ for (const boundary of ['control', 'duty.clear'] as const) {
         async (variant) => {
           let active = false
           let hits = 0
-          const invoke = async <T>(
+          const invoke = async <TResult>(
             kind: typeof boundary,
-            operation: () => Promise<T>,
-          ): Promise<T> => {
+            operation: () => Promise<TResult>,
+          ): Promise<TResult> => {
             if (!active || kind !== boundary) return operation()
             hits++
             if (timing === 'landed') await operation()
@@ -1324,10 +1324,10 @@ for (const boundary of ['adopt', 'prove', 'slot.save', 'prepare', 'journal.clear
           let hits = 0
           let signatures = 0
           let publications = 0
-          const invoke = async <T>(
+          const invoke = async <TResult>(
             kind: typeof boundary,
-            operation: () => Promise<T>,
-          ): Promise<T> => {
+            operation: () => Promise<TResult>,
+          ): Promise<TResult> => {
             if (!replaying || boundary !== kind) return operation()
             hits++
             if (timing === 'landed') await operation()

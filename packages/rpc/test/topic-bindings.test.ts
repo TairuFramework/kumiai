@@ -3,6 +3,7 @@ import type { ChainNodeStatus } from '@kumiai/hub-protocol'
 import { HUB_ERROR_CODES, hubErrorFromCode, TopicNotBoundError } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { createMemoryPeerStores, FakeHub } from '@kumiai/rpc-testing'
+import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
 
@@ -265,13 +266,8 @@ test('trusted loads use the exact installed key without authority fallback', asy
 
 test('replaced installed positions cannot finish a suspended cursor load', async () => {
   const f = fixture()
-  let finish: (value: string | null) => void = () => {}
-  f.load.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve
-      }),
-  )
+  const { promise, resolve: finish } = defer<string | null>()
+  f.load.mockImplementationOnce(() => promise)
   const operation = f.bindings.prepare({
     tag: toB64U(new Uint8Array(32).fill(10)),
     historical: false,

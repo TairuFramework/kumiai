@@ -8,6 +8,7 @@ import { RateLimitedError } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
 import type { GroupMLS, GroupMLSProcessCommitParams } from '@kumiai/rpc'
+import { raceSignal } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
 
 export function observeCommitTraffic({
@@ -169,15 +170,7 @@ export function wireFixture(
         createTransport: async (signal) => {
           if (offline != null) {
             const gate = offline
-            await new Promise<void>((resolve, reject) => {
-              const abort = () => reject(signal.reason)
-              signal.addEventListener('abort', abort, { once: true })
-              void gate.promise.then(() => {
-                signal.removeEventListener('abort', abort)
-                resolve()
-              })
-              if (signal.aborted) abort()
-            })
+            await raceSignal(gate.promise, signal)
           }
           signal.throwIfAborted()
           current = new DirectTransports()

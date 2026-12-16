@@ -44,7 +44,7 @@ export type ConformanceMailboxHubReceiveParams = {
 }
 
 export type ConformanceMailboxHub = {
-  readonly connectionGate?: {
+  connectionGate?: {
     expectedStoreID: string
     ready(): Promise<void>
     drained(): Promise<void>

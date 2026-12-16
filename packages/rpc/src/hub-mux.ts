@@ -101,10 +101,10 @@ export type OnInboundParams = {
 export type HubMux = {
   start: () => void
   chain: HubChainCapability | undefined
-  readonly bus: Omit<BroadcastBus, 'publish'> & {
+  bus: Omit<BroadcastBus, 'publish'> & {
     publish: (params: Pick<MuxPublishParams, 'topicID' | 'payload' | 'node'>) => Promise<void>
   }
-  readonly mailbox: Omit<MailboxHub, 'publish'> & {
+  mailbox: Omit<MailboxHub, 'publish'> & {
     publish: (
       params: Parameters<MailboxHub['publish']>[0] & { node?: string },
     ) => ReturnType<MailboxHub['publish']>

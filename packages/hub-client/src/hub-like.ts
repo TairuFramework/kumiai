@@ -250,7 +250,7 @@ class HubLikeAdapter {
     this.info = this.#tracked(this.info)
   }
 
-  #track<T>(task: Promise<T>): Promise<T> {
+  #track<TResult>(task: Promise<TResult>): Promise<TResult> {
     this.#work.add(task)
     void task.finally(() => this.#work.delete(task)).catch(() => {})
     return task

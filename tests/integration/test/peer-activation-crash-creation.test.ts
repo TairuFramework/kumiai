@@ -27,10 +27,10 @@ for (const creationBoundary of [
           let gateSucceeded = false
           const registrations: Array<Uint8Array> = []
           const startupFailed = Promise.withResolvers<unknown>()
-          const invoke = async <T>(
+          const invoke = async <TResult>(
             boundary: typeof creationBoundary,
-            operation: () => Promise<T>,
-          ): Promise<T> => {
+            operation: () => Promise<TResult>,
+          ): Promise<TResult> => {
             if (!armed || boundary !== creationBoundary) return operation()
             hits++
             if (timing === 'landed') await operation()

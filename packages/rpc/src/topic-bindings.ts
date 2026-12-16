@@ -49,7 +49,7 @@ export function createTopicBindings(params: TopicBindingsParams): TopicBindings 
   }
   const bindingKey = (topicID: string, audience: string) =>
     JSON.stringify([source, audience, identity.chainID, topicID])
-  const track = <T>(operation: () => Promise<T>): Promise<T> => {
+  const track = <TResult>(operation: () => Promise<TResult>): Promise<TResult> => {
     const pending = operation()
     work.add(pending)
     void pending.then(

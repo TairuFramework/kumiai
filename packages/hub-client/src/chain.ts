@@ -10,7 +10,7 @@ import type { RequestPacer } from './request-pacer.js'
 
 type CreateChainParams = {
   ready: () => Promise<Client<HubProtocol>>
-  track: <T>(task: Promise<T>) => Promise<T>
+  track: <TResult>(task: Promise<TResult>) => Promise<TResult>
   assertCurrent: (client: Client<HubProtocol>, connection: number) => void
   getConnection: () => number
   getAudience: () => string

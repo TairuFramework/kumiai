@@ -73,10 +73,10 @@ for (const boundary of [
           let commitID = ''
           const attempts: Array<HubPublishTransition> = []
           let recoverySucceeded = false
-          const invoke = async <T>(
+          const invoke = async <TResult>(
             kind: RecoveryBoundary,
-            operation: () => Promise<T>,
-          ): Promise<T> => {
+            operation: () => Promise<TResult>,
+          ): Promise<TResult> => {
             if (!active || kind !== boundary) return operation()
             hits++
             if (timing === 'landed') await operation()

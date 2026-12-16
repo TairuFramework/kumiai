@@ -13,7 +13,7 @@ adapter connection. A newly connected device takes over.
 
 Own receive writers per authenticated connection so same-DID devices can stay online together.
 Keep mailbox storage and acknowledgement per DID. Any authenticated same-DID device may
-acknowledge a row; acknowledgement remains final for that DID. Do not duplicate mailbox rows
+acknowledge a row. Acknowledgement remains final for that DID. Do not duplicate mailbox rows
 per device or imply independent per-device delivery guarantees.
 
 ## Constraints and design work

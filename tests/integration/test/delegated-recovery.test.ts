@@ -73,7 +73,15 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-async function setup(skew = 0, unadopted = false, rendezvousOnly = false) {
+async function setup({
+  skew = 0,
+  unadopted = false,
+  rendezvousOnly = false,
+}: {
+  skew?: number
+  unadopted?: boolean
+  rendezvousOnly?: boolean
+} = {}) {
   controlRecoveryClock(0)
   const wire = wireFixture(cleanup)
   const genesis = hubKeyPairFromSeed(new Uint8Array(32).fill(101))
@@ -419,7 +427,7 @@ async function finish(work: Promise<unknown>) {
 }
 
 test('a rejoiner with only rendezvous authority recovers', async () => {
-  const s = await setup(0, false, true)
+  const s = await setup({ rendezvousOnly: true })
   await expect(
     s.b.adapter.fetchTopic({ subscriberDID: s.bob.identity.id, topicID: s.topicID, bound: true }),
   ).rejects.toMatchObject({ code: 'HUB_PROOF_REQUIRED' })
@@ -441,12 +449,12 @@ test('the rejoiner receives the next commit after it proves and reauthorises', a
 })
 
 test.each([300, -600])('a responder clock %s is accepted', async (skew) => {
-  const s = await setup(skew)
+  const s = await setup({ skew })
   expect(await finish(s.requester.peer.recover())).toMatchObject({ advanced: true })
 })
 
 test.each([301, -601])('a responder clock %s is refused and backs off', async (skew) => {
-  const s = await setup(skew)
+  const s = await setup({ skew })
   const epoch = s.bob.handle.epoch
   expect(await finish(s.requester.peer.recover())).toMatchObject({ advanced: false })
   expect(s.bob.handle.epoch).toBe(epoch)
@@ -462,7 +470,7 @@ for (const adopted of [false, true]) {
       ? 'a rejoiner recovers again after another member adopted its abandoned child'
       : 'a rejoiner recovers from a live unadopted parent that has an abandoned child',
     async () => {
-      const s = await setup(0, !adopted)
+      const s = await setup({ unadopted: !adopted })
       const accepted = await s.acceptedWithoutAdoption()
       if (adopted)
         await s.adoptAccepted({
@@ -567,7 +575,7 @@ test('an unconfirmed commit is replaced under the current parent head after its 
 })
 
 test('a refused rejoin leaves the other members able to commit', async () => {
-  const s = await setup(301)
+  const s = await setup({ skew: 301 })
   expect(await finish(s.requester.peer.recover())).toMatchObject({ advanced: false })
   const parent = s.alice.handle
   const leafIndex = parent.findMemberLeafIndex(s.bob.identity.id)

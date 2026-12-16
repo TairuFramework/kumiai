@@ -51,7 +51,10 @@ export class CommitFault {
   get active(): boolean {
     return this.#active
   }
-  async invoke<T>(boundary: CommitBoundary, operation: () => Promise<T>): Promise<T> {
+  async invoke<TResult>(
+    boundary: CommitBoundary,
+    operation: () => Promise<TResult>,
+  ): Promise<TResult> {
     if (!this.#active || boundary !== this.#boundary) return operation()
     this.#hits++
     if (this.#timing === 'landed') await operation()

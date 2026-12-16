@@ -1,6 +1,7 @@
 import { deriveChainID, deriveNodeID, hubKeyPairFromSeed } from '@kumiai/hub-chain'
 import type { ChainNodeStatus } from '@kumiai/hub-protocol'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
+import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -41,7 +42,6 @@ function fixture() {
   let unknown = false
   let active = 0
   let maxConcurrentLookups = 0
-  let release: () => void = () => {}
   let barrier: Promise<void> | undefined
   const info = vi.fn(async ({ nodes = [] }: { nodes?: Array<string> }) => {
     active++
@@ -133,12 +133,11 @@ function fixture() {
       failure = value
     },
     hold: () => {
-      barrier = new Promise<void>((resolve) => {
-        release = resolve
-      })
+      const held = defer<void>()
+      barrier = held.promise
       return () => {
         barrier = undefined
-        release()
+        held.resolve()
       }
     },
     changeHub: () => {

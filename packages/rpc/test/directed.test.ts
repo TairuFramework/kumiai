@@ -3,6 +3,7 @@ import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { ProcedureHandlers } from '@enkaku/server'
 import { encodeFrame } from '@kumiai/hub-tunnel'
 import { FakeHub } from '@kumiai/rpc-testing'
+import { defer } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -622,14 +623,8 @@ test('directed requests and delayed acceptor replies forward the complete sealed
     },
   })
   let deliver: ((message: OpenedInbound) => void) | undefined
-  let release: (() => void) | undefined
-  let entered: (() => void) | undefined
-  const handlerEntered = new Promise<void>((resolve) => {
-    entered = resolve
-  })
-  const delayed = new Promise<void>((resolve) => {
-    release = resolve
-  })
+  const { promise: handlerEntered, resolve: entered } = defer<void>()
+  const { promise: delayed, resolve: release } = defer<void>()
   const acceptor = createInboxAcceptor({
     mux,
     localDID: 'alice',

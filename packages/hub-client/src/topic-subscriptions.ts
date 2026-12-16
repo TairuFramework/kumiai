@@ -1,7 +1,7 @@
 import { type Client, RequestError, ServerAuthenticationError } from '@enkaku/client'
 import { type HubProtocol, TopicNotBoundError } from '@kumiai/hub-protocol'
 import type { HubSubscribeOptions } from '@kumiai/hub-tunnel'
-import { createKeyedQueue } from '@sozai/async'
+import { createKeyedQueue, onAbort } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
 import { asHubError, isPermanentSubscribeFailure } from './hub-errors.js'
@@ -324,16 +324,14 @@ export class TopicSubscriptions {
       ...options,
       ...(previous?.requireBound == null ? {} : { requireBound: previous.requireBound }),
     }
-    const onAbort = () => this.#dropRetain(topicID, record)
     const record: Retain = {
       options: retained,
       held: false,
-      detach: () => retained.ownerSignal?.removeEventListener('abort', onAbort),
+      detach: onAbort(retained.ownerSignal, () => this.#dropRetain(topicID, record)),
     }
     const records = this.#retains.get(topicID) ?? []
     records.push(record)
     this.#retains.set(topicID, records)
-    retained.ownerSignal?.addEventListener('abort', onAbort, { once: true })
     return record
   }
 

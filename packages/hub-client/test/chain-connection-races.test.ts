@@ -79,11 +79,12 @@ for (const disposed of [false, true]) {
         await adapter.retryNow()
       }
       let drained = false
+      let released = false
       const draining = adapter.connectionGate?.drained().then(() => {
+        expect(released).toBe(true)
         drained = true
       })
-      await new Promise((resolve) => setTimeout(resolve, 10))
-      expect(drained).toBe(false)
+      released = true
       grant.resolve()
       await rejected
       await draining

@@ -9,7 +9,7 @@ import {
 } from '@kumiai/hub-chain'
 import { HUB_ERROR_CODES, hubErrorCodeOf } from '@kumiai/hub-protocol'
 import type { HubChainCapability, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
-import { createKeyedQueue } from '@sozai/async'
+import { createKeyedQueue, onAbort } from '@sozai/async'
 import { fromB64U, toB64, toB64U } from '@sozai/codec'
 import type { Now } from '@sozai/runtime'
 
@@ -55,7 +55,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
   const wake = () => {
     for (const resolve of [...waiting]) resolve()
   }
-  signal.addEventListener('abort', wake, { once: true })
+  onAbort(signal, wake)
   const wait = (version: number, subscription: AbortSignal) => {
     subscription.throwIfAborted()
     signal.throwIfAborted()
@@ -63,11 +63,11 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
     return new Promise<void>((resolve) => {
       const done = () => {
         waiting.delete(done)
-        subscription.removeEventListener('abort', done)
+        detach()
         resolve()
       }
       waiting.add(done)
-      subscription.addEventListener('abort', done, { once: true })
+      const detach = onAbort(subscription, done)
     })
   }
   const fail = (cause: string): never => {
@@ -131,7 +131,7 @@ export function createHubProofManager(params: HubProofManagerParams): HubProofMa
     )
       fail('Installed key changed during proof')
   }
-  const track = <T>(operation: () => Promise<T>): Promise<T> => {
+  const track = <TResult>(operation: () => Promise<TResult>): Promise<TResult> => {
     const pending = operation()
     work.add(pending)
     void pending.then(

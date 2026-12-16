@@ -1,6 +1,7 @@
 import { normalizeDID } from '@kokuin/token'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
+import { createMutex } from '@sozai/async'
 
 import type { ProvedPosition } from './adoption-types.js'
 import { protocol } from './adoption-validation.js'
@@ -49,7 +50,7 @@ export function createAnchoredCommitWalker(
   let connection: HubMux['chain']
   let pendingAdvance: { selection: Selection; position: string; epoch?: number } | undefined
   let generation = 0
-  let tail: Promise<unknown> = Promise.resolve()
+  const mutex = createMutex()
   const work = new Set<Promise<unknown>>()
   let rejected: CommitCursor | undefined
   let stranded = false
@@ -62,9 +63,8 @@ export function createAnchoredCommitWalker(
       nodeID: installed.nodeID,
     },
   })
-  const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
-    const pending = tail.then(operation)
-    tail = pending.catch(() => {})
+  const enqueue = <TResult>(operation: () => Promise<TResult>): Promise<TResult> => {
+    const pending = mutex.run(operation)
     work.add(pending)
     void pending.then(
       () => work.delete(pending),

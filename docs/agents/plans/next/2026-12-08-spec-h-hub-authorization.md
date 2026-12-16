@@ -7,7 +7,7 @@ re-read. Paths are relative to the kumiai root, and line numbers may have drifte
 Status, 2026-12-15: slice 1 shipped in PR #141. Hub enforcement slices 2a and 2b have shipped.
 Slice 3 PR 5 (activation) is implemented on branch `feat/spec-h-activation`, including exact-node
 cursors, sibling status checks and the installed-node watcher. Final acceptance and integration
-remain open; this plan stays in `next/`. Fresh hub, anchor and cursor stores and a coordinated
+remain open. This plan stays in `next/`. Fresh hub, anchor and cursor stores and a coordinated
 0.14 release are required.
 There is no legacy migration or controller reset/reopen. Slice 4 still owns wake, discovery and
 default-policy changes. Implementation status does not assert a merge or passing final gates.
@@ -17,28 +17,28 @@ Read `docs/agents/plans/next/2026-12-08-spec-h-follow-ups.md` for requirements h
 ## Activation contract
 
 Ordinary `createGroupPeer` now activates anchored groups on `feat/spec-h-activation`.
-The mls-rpc root exports `createHubAnchoredGroup(params): Promise<CreateGroupResult>`;
-its signer, registration store and durable persistence callback complete creation before return.
+The mls-rpc root exports `createHubAnchoredGroup(params): Promise<CreateGroupResult>`.
+Its signer, registration store and durable persistence callback complete creation before return.
 Anchored peers require authenticated chain capability and durable adoption obligations, even
 without a controller. Existing joiners may omit registration storage. The peer registers exact
 pending genesis, verifies admission, proves each installed epoch and saves proof before bound use.
 
 Host controller secrets remain host-owned for the group lifetime. Route signer calls by
-algorithm-tagged genesis key. Deferred signing returns null promptly; approval calls
+algorithm-tagged genesis key. Deferred signing returns null promptly. Approval calls
 `peer.reconcileAdoptions(): Promise<AdoptionResult>` for fresh evidence and statement bytes.
 Notice/request `groupID` is the final commit topic ID. Route notices through local chain context.
 Receive startup follows configuration preflight. Unknown installed nodes allow rendezvous repair,
-but no unarmed member walk. Delegated publication uses rendezvous proof; confirmation precedes
+but no unarmed member walk. Delegated publication uses rendezvous proof. Confirmation precedes
 durable recovery adoption, installed proof/save and targeted subscription re-arm.
 
 Non-root node checks continue hourly while live or superseded. Superseded status schedules
-single-flight catch-up without a security notice; failed lookup decides nothing. Replay stale
+single-flight catch-up without a security notice. Failed lookup decides nothing. Replay stale
 epochs permit at most three catch-up/prove rounds per replay, then a typed failure retains the
-journal and duty. Unanchored wire bytes and chain-free behaviour remain; source-qualified cursors
+journal and duty. Unanchored wire bytes and chain-free behaviour remain. Source-qualified cursors
 and deferred receive apply to every peer. Mailbox live completion or expiry and retained-row
 storage limits below remain unchanged. Authenticated insider lockout requires a new group.
 
-Same-DID sibling-leaf commits apply normally; the own leaf remains refused as self-commit.
+Same-DID sibling-leaf commits apply normally. The own leaf remains refused as self-commit.
 The hub permits one receive connection per DID, so devices alternate online connections and a
 new connection evicts the previous receiver. Concurrent same-DID device coverage follows the
 [per-connection receive PR](2026-12-15-hub-per-connection-receive.md), after activation.
@@ -518,8 +518,8 @@ hub, because the rejoiner is its committer. No speculative recovery proof is int
 approved slice 3 recovery ordering confirms before durable adoption and installed proof/save.
 
 **Recovery durability.** Every MLS peer requires a `RecoveryJournal`. Its opaque signed attempt
-is durable before publication. Replay reuses its `publishID`, `expectedHead` and signed bytes;
-restart reconciles it before commit reads. The record includes:
+is durable before publication. Replay reuses its `publishID`, `expectedHead` and signed bytes.
+Restart reconciles it before commit reads. The record includes:
 
 - the delegation;
 - the signed rotation, byte for byte, so replay matches step 1 of the check order;
@@ -872,14 +872,14 @@ no suite case still runs both suites.
    The approved exact-node possession amendment replaces the read contract with cumulative H, declared-node
    member inserts, any-live binding, exact/union metadata, permanent removal maxima and retained pending
    scans with revision expectations. Channel-wide credit and frame-free live-head requests remain.
-   Hub-conformance covers real stores and doubles. Deployment requires fresh stores; slice 3
+   Hub-conformance covers real stores and doubles. Deployment requires fresh stores. Slice 3
    activation is implemented on `feat/spec-h-activation`.
-3. **Peer integration (activation implemented on `feat/spec-h-activation`; final acceptance open).** Bound topic IDs, register, bind, prove, signed rotation in the journal,
+3. **Peer integration (activation implemented on `feat/spec-h-activation`. Final acceptance open).** Bound topic IDs, register, bind, prove, signed rotation in the journal,
    recovery delegation, lone-witness controller adoption. Activation also requires sealing-node capture,
    source-qualified app/commit cursors for every group, node filters/page switching for anchored groups,
    and authenticated sibling/status effects with continuous silent-adoption checks. Guarded binding
    reads and confirmation-before-adoption ordering are approved and implemented. Vanished-binding
-   detection uses bounded known-success evidence; no durable inbox receipt is promised.
+   detection uses bounded known-success evidence. No durable inbox receipt is promised.
    Integration tests cover:
    - removal on every lane
    - two-member removal adopted by the controller
@@ -918,7 +918,7 @@ Kubun relay wiring follows in Kubun.
    the perf probe.
 9. **Controller-signed adoption.** The group controller key, bound at genesis, can sign an adoption
    that supersedes the parent. The anchor holds only the initial key `C_0`; the current key lives in
-   MLS group state; the anchor remains immutable. It resolves the lone-witness case, where no non-committer can prove.
+   MLS group state. The anchor remains immutable. It resolves the lone-witness case, where no non-committer can prove.
    Groups without a controller are a stopgap, isolated in one branch (section 3).
 10. **No controller reopen or reset.** Reopening or resetting a node strands members who
     have already advanced past it, because MLS state cannot roll back: `applyCommit` refuses a commit not framed at the current epoch

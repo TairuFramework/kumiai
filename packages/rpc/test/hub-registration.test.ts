@@ -16,6 +16,7 @@ import {
 } from '@kumiai/hub-protocol'
 import type { HubChainCapability } from '@kumiai/hub-tunnel'
 import { createMemoryPeerStores } from '@kumiai/rpc-testing'
+import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import { expect, test, vi } from 'vitest'
 
@@ -261,13 +262,9 @@ test('registration rejects the wrong reply chain and reloads uncertain storage',
 
 test('verification coalesces and abort keeps started work drainable', async () => {
   const f = await fixture()
-  let release = () => {}
-  vi.mocked(f.chain.register).mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        release = () => resolve({ chainID: f.params.identity.chainID })
-      }),
-  )
+  const gate = defer<{ chainID: string }>()
+  const release = () => gate.resolve({ chainID: f.params.identity.chainID })
+  vi.mocked(f.chain.register).mockImplementationOnce(() => gate.promise)
   const coordinator = createRegistrationCoordinator(f.params)
   const first = coordinator.verify()
   const second = coordinator.verify()
@@ -338,13 +335,9 @@ test('missing chain capability fails before storage reads', async () => {
 
 test('abort during a store read prevents registration and remains drainable', async () => {
   const f = await fixture()
-  let release = () => {}
-  vi.mocked(f.store.get).mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        release = () => resolve(f.bytes)
-      }),
-  )
+  const gate = defer<Uint8Array | null>()
+  const release = () => gate.resolve(f.bytes)
+  vi.mocked(f.store.get).mockImplementationOnce(() => gate.promise)
   const coordinator = createRegistrationCoordinator(f.params)
   const verifying = coordinator.verify()
   const rejected = expect(verifying).rejects.toThrow('Disposed')

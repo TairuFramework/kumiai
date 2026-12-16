@@ -47,6 +47,7 @@ import {
   recoveryIdentity,
 } from '@kumiai/rpc'
 import { createMemoryPeerStoresFixture, createMemoryRecoveryJournal } from '@kumiai/rpc-testing'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import {
@@ -284,7 +285,7 @@ function hubServers() {
     monotonicNow: () => performance.now(),
     fetch,
     getRandomID: () => crypto.randomUUID(),
-    getRandomValues: <T extends ArrayBufferView>(values: T): T => {
+    getRandomValues: <TView extends ArrayBufferView>(values: TView): TView => {
       new Uint8Array(values.buffer, values.byteOffset, values.byteLength).set(
         crypto.getRandomValues(new Uint8Array(values.byteLength)),
       )
@@ -1203,14 +1204,8 @@ test('saved store expectations gate first connection and every replacement', asy
   expect(await adapter.info?.()).toEqual(info)
   await offlinePeer.dispose()
   await offlinePeer.drained()
-  let releaseProof = () => {}
-  let proofStarted = () => {}
-  const started = new Promise<void>((resolve) => {
-    proofStarted = resolve
-  })
-  const held = new Promise<void>((resolve) => {
-    releaseProof = resolve
-  })
+  const { promise: started, resolve: proofStarted } = defer<void>()
+  const { promise: held, resolve: releaseProof } = defer<void>()
   const pending = adapter.publish({
     senderDID: caller.id,
     topicID: 'Q'.repeat(43),

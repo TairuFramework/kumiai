@@ -73,10 +73,10 @@ type CommitMember = {
   peer: Pick<GroupPeer<Protocols>, 'commit'>
 }
 
-async function sendReady<T>(params: {
+async function sendReady<TResult>(params: {
   peer: Pick<GroupPeer<Protocols>, 'resync'>
-  send: () => Promise<T>
-}): Promise<T> {
+  send: () => Promise<TResult>
+}): Promise<TResult> {
   for (let attempt = 0; attempt < 3; attempt++) {
     await params.peer.resync()
     try {

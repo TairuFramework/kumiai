@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { AdoptionRecord } from '@kumiai/rpc'
 import { createMemoryPeerStoresFixture } from '@kumiai/rpc-testing'
+import { createMutex } from '@sozai/async'
 
 export type SourceAssociation = { logSource: string; hubStoreID?: string }
 
@@ -39,14 +40,9 @@ export function createActivationHost(params: {
   read: (key: string) => Promise<Uint8Array | null>
   write: (params: { key: string; value: Uint8Array }) => Promise<void>
 }): ActivationHost {
-  let tail = Promise.resolve()
-  const serialise = <T>(work: () => Promise<T>): Promise<T> => {
-    const result = tail.then(work)
-    tail = result.then(
-      () => {},
-      () => {},
-    )
-    return result
+  const mutex = createMutex()
+  const serialise = <TResult>(work: () => Promise<TResult>): Promise<TResult> => {
+    return mutex.run(work)
   }
   const keyOf = (groupID: string) => `source:${groupID}`
   const load = async (groupID: string): Promise<Ownership | null> => {

@@ -102,7 +102,7 @@ export type HubConnectionGate = {
 }
 
 export type HubBase = {
-  readonly connectionGate?: HubConnectionGate
+  connectionGate?: HubConnectionGate
   info?: () => Promise<{ storeID: string }>
   subscribe: (params: HubBaseSubscribeParams) => Promise<void> | void
   unsubscribe?: (params: HubBaseUnsubscribeParams) => Promise<void> | void

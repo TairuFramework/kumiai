@@ -15,6 +15,7 @@ import {
   type StoredMessage,
 } from '@kumiai/hub-protocol'
 import type { LogHub } from '@kumiai/hub-tunnel'
+import { defer } from '@sozai/async'
 import { fromB64U, toB64U } from '@sozai/codec'
 import { createRuntime } from '@sozai/runtime'
 
@@ -830,10 +831,7 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
             put: (entry) => params.appOutbox.put(entry),
             publish: (frame) => {
               if (logSendsHeld()) return null
-              let settle = (): void => {}
-              const completion = new Promise<void>((resolve) => {
-                settle = resolve
-              })
+              const { promise: completion, resolve: settle } = defer<void>()
               logSubmissions.add(completion)
               const finish = (): void => {
                 logSubmissions.delete(completion)

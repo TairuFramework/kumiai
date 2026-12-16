@@ -24,6 +24,7 @@ import {
   createLedgerEntrySlot,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
+import type { GroupCrypto } from '@kumiai/rpc'
 import {
   type ControllerSignRequest,
   commitTopic,
@@ -681,7 +682,7 @@ test.each(['ordinary', 'registry'] as const)(
       for (const trigger of ['send', 'bind'] as const) {
         const entered = Promise.withResolvers<void>()
         const release = Promise.withResolvers<void>()
-        let cryptoPort: import('@kumiai/rpc').GroupCrypto | undefined
+        let cryptoPort: GroupCrypto | undefined
         let localDID = ''
         let delivered = false
         let bindRefusals = 0
@@ -994,7 +995,7 @@ test.each(['ordinary', 'registry'] as const)(
 test.each(['ordinary', 'registry'] as const)(
   'watcher replacement invalidates every held result (%s)',
   async (variant) => {
-    const settle = async <T>(work: Promise<T>): Promise<T> => {
+    const settle = async <TResult>(work: Promise<TResult>): Promise<TResult> => {
       if (!vi.isFakeTimers()) return work
       let settled = false
       const completion = work.finally(() => {

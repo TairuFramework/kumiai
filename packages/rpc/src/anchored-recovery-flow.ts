@@ -1,3 +1,4 @@
+import { createMutex } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 
 import { sameKey } from './adoption-validation.js'
@@ -26,7 +27,7 @@ export type AnchoredRecoveryFlow = {
   drained(): Promise<void>
 }
 export type AnchoredRecoveryFlowParams = {
-  runInLane?: <T>(work: () => Promise<T>) => Promise<T>
+  runInLane?: <TResult>(work: () => Promise<TResult>) => Promise<TResult>
   mls: GroupMLS
   journal: RecoveryJournal
   publish: (record: OpenRecoveryRecord) => Promise<{ position: string }>
@@ -62,15 +63,14 @@ export function createAnchoredRecoveryFlow(
   }
   let candidate: Candidate | undefined
   let ownership: string | undefined
-  let tail: Promise<unknown> = Promise.resolve()
+  const mutex = createMutex()
   const work = new Set<Promise<unknown>>()
   const check = () => params.signal.throwIfAborted()
   const enqueue = (operation: () => Promise<boolean>): Promise<boolean> => {
-    const pending = tail.then(async () => {
+    const pending = mutex.run(async () => {
       check()
       return operation()
     })
-    tail = pending.catch(() => {})
     work.add(pending)
     void pending.then(
       () => work.delete(pending),
