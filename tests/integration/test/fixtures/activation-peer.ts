@@ -173,7 +173,11 @@ export async function activationScenario(params: {
     stores?: ActivationPeerStores
     hooks?: ActivationHooks
     creator?: boolean
+    wire?: typeof wire
+    source?: SourceAssociation
   }) => {
+    const openWire = input.wire ?? wire
+    const openSource = input.source ?? source
     const stores = input.stores ?? createMemoryPeerStoresFixture()
     let ports = await stores.reopen()
     let snapshot = structuredClone(input.snapshot)
@@ -211,7 +215,7 @@ export async function activationScenario(params: {
     const expectation = params.pinHubIdentity
       ? { hubStoreID: await wire.store.storeID() }
       : undefined
-    let connection = wire.connect(input.identity, expectation)
+    let connection = openWire.connect(input.identity, expectation)
     await connection.adapter.info?.()
     const duties = new Map<string, AdoptionRecord>()
     const obligations = {
@@ -269,9 +273,9 @@ export async function activationScenario(params: {
               runtime: createRuntime(),
             })
       const peerParams: PeerParams = {
-        ...source,
+        ...openSource,
         ...ports,
-        runtime: createRuntime({ now: () => wire.now() * 1000 }),
+        runtime: createRuntime({ now: () => openWire.now() * 1000 }),
         recovery: { getDelayMs: () => 0 },
         registrationStore: input.creator ? ports.registrationStore : undefined,
         hub: input.hooks?.hub?.(connection.adapter) ?? connection.adapter,
@@ -281,7 +285,7 @@ export async function activationScenario(params: {
           identity: input.identity,
           yield: false,
           entrySlot,
-          runtime: createRuntime({ now: () => wire.now() * 1000 }),
+          runtime: createRuntime({ now: () => openWire.now() * 1000 }),
         }),
         localDID: input.identity.id,
         adoptionObligations: obligations,
@@ -417,7 +421,7 @@ export async function activationScenario(params: {
             resolveLedgerEntries: entrySlot.resolve,
           })
         access = makeAccess()
-        connection = wire.connect(input.identity, expectation)
+        connection = openWire.connect(input.identity, expectation)
         await connection.adapter.info?.()
         closed = false
         current = construct()
