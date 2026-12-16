@@ -2072,7 +2072,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
           installed.nodeID ===
             toB64U(deriveNodeID({ chainID: rotation.chainID, publicKey: rotation.childKey }))
       }
-      if (alreadyInstalled) await adoptIfLive()
+      if (hubIdentity == null && handleEpoch > entry.epoch) await saveCommitCursor(accepted)
+      else if (alreadyInstalled) await adoptIfLive()
       else
         await advanceHandle({
           port: mls,

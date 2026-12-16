@@ -356,3 +356,22 @@ test('a same-epoch different child cannot bypass anchor rotation during accepted
   })
   expect(await f.journal.get()).toEqual(accepted)
 })
+
+test('an anchored accepted replay checks the installed child before avoiding another advance', async () => {
+  const f = await replayFixture()
+  f.refuse(async () => {})
+  f.interruptAdoption()
+  await expect(f.peer.replay()).rejects.toThrow('Adoption interrupted')
+  const accepted = await f.journal.get()
+  expect(accepted?.acceptedAs).toBeDefined()
+  await expect(f.peer.replay()).rejects.toThrow('Adoption interrupted')
+  expect((await f.stores.anchorStore.load())?.pending).toBeUndefined()
+  expect(await f.journal.get()).toEqual(accepted)
+  f.differentChild()
+  await expect(f.peer.replay()).rejects.toThrow('Adoption interrupted')
+  expect((await f.stores.anchorStore.load())?.pending).toMatchObject({
+    epochBefore: 2,
+    epochAfter: 2,
+  })
+  expect(await f.journal.get()).toEqual(accepted)
+})

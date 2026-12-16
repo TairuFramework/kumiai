@@ -246,7 +246,10 @@ Hosts must pass `testRecoveryJournalConformance` from `@kumiai/rpc-conformance`.
 
 `adoptJournalled` is the restart half of a pending commit's `onAccepted`, and must be idempotent: the
 peer cannot tell an entry whose `onAccepted` already ran from one whose process died before it, so a
-Welcome goes out again - at-least-once, by design.
+Welcome goes out again - at-least-once, by design. For an accepted unanchored commit,
+an installed epoch greater than the journal's framing epoch establishes that adoption already ran;
+replay saves the cursor and settles the journal without calling `adoptJournalled` again. Anchored
+accepted replay checks the authenticated installed child identity before avoiding another advance.
 
 The hub is asked to retain both the commit log and the app log for **28 days** by default. Two days
 below the reference hub ceiling, deliberately, so an upward override has somewhere to go: a hub
